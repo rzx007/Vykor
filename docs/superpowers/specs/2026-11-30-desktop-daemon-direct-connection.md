@@ -1,6 +1,6 @@
 # Vykor 普通会话直连 daemon 的迁移方案
 
-> 状态：提案。普通会话全面直连、支持独立 Web、SDK 采用 OpenCode API 风格的方向已确认。以下四个阶段均待实施验收。
+> 状态：提案。普通会话全面直连、支持独立 Web、SDK 采用 OpenCode API 风格的方向已确认。已纳入现有 Desktop 三批 UI 扩展及其迁移依赖。以下四个直连阶段均待实施验收。
 
 最终交付是同一套聊天界面在普通浏览器和 Desktop 中运行。只启动 daemon（运行 Agent 并保存会话的后台进程），用户就能新建或继续会话、发送消息、看流式回复、处理普通审批、停止运行并查看会话文件。打开 Electron 后，同一会话可以使用用户授权的嵌入浏览器、电脑控制和本机文件操作。
 
@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | 会话列表、搜索、首屏 | 列表 IPC 将结果分为活动与归档，补桌面分类。首屏另从 `bootstrap()` 聚合会话、项目、模型及本机目录信息。 | 页面 → SDK → daemon。daemon 给出可核实的会话及工作区事实，界面排序、分组。宿主单独提供本机信息。[当前首屏](../../../apps/desktop/src/renderer/src/stores/desktop-session/bootstrap-actions.ts) · [列表与聚合](../../../apps/desktop/src/main/features/session/session-service.ts) |
 | 会话文件 | 文件面板传本机根路径给 Main。daemon 已有按会话列目录、查询文件信息和读取文本的 API。 | 页面 → SDK → daemon → Agent 的实际执行环境。请求只带会话 ID 和相对路径。daemon 根据会话选择工作目录或 Git worktree（独立工作目录），处理 WSL 路径、读取策略和链接边界。[文件面板](../../../apps/desktop/src/renderer/src/components/desktop/tools/files/files-tool.tsx) · [文件 SDK](../../../packages/client/src/resources/files/files-resource.ts) · [执行根解析](../../../packages/server/src/runtime/session-execution-environment.ts) |
-| 普通消息与运行控制 | 页面保存待发送记录。Main 分派普通发送、电脑操作或插件上下文，daemon 保存输入和 Run（一次执行）。新建会话还可能由 Main 分配目录或创建 worktree。 | 页面 → SDK → daemon。daemon 负责创建、受理、排队、审批与运行结果。页面保存草稿、原请求 ID 和待核对状态。需要原生能力时，宿主为该输入单独授权。[发送入口](../../../apps/desktop/src/main/features/session/ipc.ts) · [创建与目录分配](../../../apps/desktop/src/main/features/session/session-operations.ts) |
+| 普通消息与运行控制 | 页面保存待发送记录。Main 分派普通发送、电脑操作或插件上下文，daemon 保存输入和 Run（一次执行）。新建会话还可能由 Main 分配目录或创建 worktree。 | 可信主页面 → SDK → daemon。daemon 负责创建、受理、排队、审批与运行结果。页面保存草稿、原请求 ID 和待核对状态。插件请求原生能力时，由 daemon 核对授权并派发给具备该能力的宿主。[发送入口](../../../apps/desktop/src/main/features/session/ipc.ts) · [创建与目录分配](../../../apps/desktop/src/main/features/session/session-operations.ts) |
 | 会话事件 | Main 按窗口绑定主会话和辅助视图，消费 SDK 事件、合并增量，每个订阅一次投递一批。页面回 ACK，表示该批更新的处理结果。 | 页面直接取快照并接 SSE（持续接收后台事件的 HTTP 连接）。daemon 保存权威状态，SDK 合并变化，界面控制刷新频率。删除事件转发前，须拆出插件、浏览器和电脑仍依赖的窗口绑定。[订阅与 ACK](../../../apps/desktop/src/main/features/session/session-subscription-service.ts) · [SDK 恢复流程](../../../packages/client/src/state/sync.ts) |
 | 管理与本机操作 | 设置、凭据和维护由 Main 通过内部资源访问。本机选目录、浏览、文档预览、保存及系统打开由 Main 核实路径。 | 可信管理入口 → Main 或 CLI → 管理接口。Desktop 本机文件入口 → 具名 IPC → Main，即使 daemon 离线仍可使用。独立 Web 的会话文件始终从 daemon 读取。[管理包](../../../packages/daemon-admin/README.md) · [本机工作区服务](../../../apps/desktop/src/main/features/workspace/README.md) |
 
@@ -57,6 +57,22 @@ OpenCode 在指定提交中只向页面交付本机后台 URL。Electron 对来�
 - **授权范围。** 首批凭据只读获准项目中的会话。daemon 校验操作、会话及所属的文件、图片、附件和事件，到期或撤权就关闭已有流。阶段 3 才开放普通写入和审批，创建或派生会话也须核对工作目录。全局设置、实例凭据、维护和授予新目录留给可信管理入口。Desktop 按实际窗口、顶层文档及来源核验凭据和管理 IPC 的调用者。插件与网页预览沿用隔离来源和沙箱，子页面及宠物窗口无权取得主页面凭据或调用管理接口。[管理包](../../../packages/daemon-admin/README.md) · [preload](../../../apps/desktop/src/preload/index.ts) · [插件文档隔离](../../../apps/desktop/src/main/features/plugin-apps/document-security.ts)
 - **重连与切换。** daemon 提供跨重启可核实的会话库身份。复用旧端口或换端口都要重新握手；只有确认同一库，才可接回待核对的输入。每个标签页或窗口独立取消旧视图，并丢弃切换前的迟到响应。Desktop 销毁窗口或导航时撤销文档授权，切会话时撤回相应原生绑定。[现有订阅的取消与代次检查](../../../packages/client/src/state/session-sync-controller.ts)
 
+## 有限 UI 扩展与原生能力
+
+**普通会话由可信主页面直连。插件需要原生能力时，由 daemon 定义能力接口、核对授权并派发请求，具体宿主提供实现。** 现有三批 Desktop 已有主题、起始页、浮窗、会话视图、按钮、设置和侧栏工作台。它们的桌面验收与独立 Web 的迁移进度分别记录。在普通聊天首先跑通后，Web 可按实际支持的界面位置复用同一份 `components.desktop` 清单、隔离 HTML 和插件 SDK。[有限客户端 UI 扩展设计与三批验收](./2026-10-28-desktop-ui-extensions-design.md)
+
+| 从哪里发起 | 目标调用链 | 谁持有状态、谁能决定结果 |
+| --- | --- | --- |
+| 插件显示界面或操作草稿 | 主题、品牌和图片由可信主页面绘制。脚本在隔离 iframe（嵌入页面）中，经 `@vykor/plugins/desktop-sdk` 和专属消息通道请求界面宿主打开自己的视图、定位消息或插入草稿。 | 界面宿主是承载该页面的 Web 或 Desktop 客户端，掌握当前挂载、可见性和草稿。侧栏 `main.page` 即使从聊天打开也只有窗口上下文。`composer.insert` 经用户确认只追加草稿，发送仍由用户从普通聊天入口发起。[插件 SDK](../../../packages/plugins/src/desktop-sdk.ts) · [侧栏工作台示例](../../../examples/plugins/sidebar-workbench/README.md) |
+| 插件读取会话 | iframe 请求绑定会话的摘要、分页消息或指定工具详情。可信主页面通过 `@rzx/client` 取得获准会话的数据，界面宿主复用同一快照及事件流，按当前视图的权限筛出可见字段。插件订阅只收到内容变更通知和游标。 | daemon 核验当前连接的会话访问权，依据安装记录给出该贡献已获批的能力。宿主把两者与当前挂载的会话、版本和可见性逐次核对。会话页固定原会话，只有声明跟随的浮窗随当前会话切换。插件没有主页面令牌、原始快照或自己的 daemon 事件流。[会话权限与字段筛选](../../../apps/desktop/src/main/features/desktop-extensions/session-access.ts) · [绑定与切换](../../../apps/desktop/src/main/features/desktop-extensions/window-sessions.ts) |
+| 同一插件的工具需要操作原生浏览器或电脑 | 由已启用的 Agent 工具或获准的业务 App 操作进入 daemon。daemon 按具名能力定义核对插件身份、安装批准、所属会话、本次执行及所需的用户批准，再派发给与该目标绑定的宿主。 | 宿主执行前复核实际窗口、标签页或设备及本机许可，把结果连同原请求 ID 回给 daemon。daemon 将结果关联回原操作。没有合适宿主时只报告该动作不可用。显示插件页面不会启用同包工具，有限 SDK 也没有任意工具或原生调用入口。[本轮插件工具权限](../../plugin-capability-invocation-design.md) · [浏览器能力接口](../../../packages/server/src/application/browser-tools/browser-host.ts) · [电脑派发复核](../../../packages/server/src/application/computer-tools/computer-bridge.ts) |
+
+以嵌入浏览器为例，daemon 约定可请求的动作、参数及结果，Electron 实现对实际标签页的操作。以后接入另一种宿主时，沿用同一接口和授权判定即可。现有浏览器、电脑桥接是这条路径的参照，目前没有供任意插件页面直接调用的通用原生接口。[daemon 浏览器接口](../../../packages/server/src/application/browser-tools/browser-host.ts) · [Desktop 浏览器实现](../../../apps/desktop/src/main/features/browser/browser-agent-service.ts)
+
+**目录和资源。** 当前 Main 的 `DesktopPluginResource` 通过管理连接读取贡献目录和资源。迁到 Web 时，可信主页面只需能读已启用、已批准的条目和指定资源。沿用 daemon 对安装来源、包摘要、资源 ID 和内容摘要的核验，安装、卸载、修改授权留在管理入口。Web 加载脚本时也须隔离来源、限制网络并核对实际挂载文档，不能把插件 HTML 放进主页面的权限范围。[daemon 目录与资源核验](../../../packages/server/src/application/default-services/extensions/desktop-contributions.ts) · [Desktop 当前读取入口](../../../apps/desktop/src/main/features/plugin/desktop-plugin-resource.ts)
+
+**替换 Main 的订阅前。** 当前扩展通过 `primaryExtensionSession` 取窗口已确认的主会话，通过 `onPrimaryExtensionUpdate` 接收变化，通过 `activitySubscriptions.onDesktopCatalog` 得知插件变更。直连后，由可信主页面把窗口当前已打开的会话与 SDK 快照对应起来，安装和撤权仍以 daemon 为准。插件自报的会话 ID、侧栏路由以及缓存目录都不能证明授权。只有三个消费者都接上替代来源，才可删除旧投递与确认。[当前接线](../../../apps/desktop/src/main/features/desktop-extensions/runtime.ts) · [主会话订阅](../../../apps/desktop/src/main/features/session/session-subscription-service.ts)
+
 ## 分阶段实施与回退
 
 各批用真实入口验证，可以模拟模型、切断连接或丢弃回包。Desktop 只在旧通道与协议仍兼容且操作已获授权时切回 IPC。权限被拒时直接显示错误。独立 Web 缺少能力时只停用受影响的功能。
@@ -69,12 +85,16 @@ OpenCode 在指定提交中只向页面交付本机后台 URL。Electron 对来�
 
 **回退**　Desktop 恢复旧的列表、搜索和启动聚合。Web 在缺少限权能力时提示所需版本。实例令牌留在受信进程内。
 
+本阶段 Web 只需内置侧栏即可验收。插件目录不可用时，普通会话列表仍应可用。已有 Desktop 扩展继续走已验收的入口。
+
 ### 阶段 2 · 先迁会话文件，再迁实时订阅
 
 | 可独立交付 | 通过条件 | 回退 |
 | --- | --- | --- |
 | **文件树和文本预览**接已有文件 API，传会话 ID 和相对路径。[文件路由](../../../packages/server/src/http/routes/session-files.ts) | 项目根与 worktree 各放一份同名文件，预览显示 Agent 使用的那份。覆盖 WSL、越界链接、拒读、截断、切会话时迟到的响应。 | 停用会话预览并显示原因，用户仍可显式打开本机浏览。 |
 | **实时订阅**由 SDK 取快照、接事件和恢复，页面可合并连续文本刷新。[现有同步流程](../../client-sync-flow.md) | CLI 在该会话发消息，两个网页标签和 Desktop 都能看到增量与终态。关一页、A→B 快切、断线、同库重启均能恢复正确视图。换库丢弃旧游标。用长回复核对界面能跟上，且保留审批与结束状态。 | Desktop 先取消直连，再从原 IPC 取新快照。Web 保留已授权的文件与列表读取，提示实时视图已离线。 |
+
+迁移已有扩展订阅时，用「会话记录」的摘要浮窗和正文面板打开同一会话。浮窗只能读摘要，面板只能读已绑定会话的可见消息。切到另一会话后，旧分页结果应被丢弃；撤回正文权限后，隐藏标签再次打开也不能显示旧正文。用「侧栏工作台」验证从聊天进入仍无会话读取权。按客户端验证这三个场景后再切换相应入口。[会话记录示例](../../../examples/plugins/session-records/README.md) · [既有 Electron 验收](../../../apps/desktop/tests/plugin-apps-electron/session-records-check.ts)
 
 ### 阶段 3 · 创建、发送与运行控制
 
@@ -84,10 +104,12 @@ OpenCode 在指定提交中只向页面交付本机后台 URL。Electron 对来�
 
 **回退**　Desktop 仅将后续新操作切回旧入口，结果未知的请求继续按原 ID 核对。关闭视图只取消订阅，停止运行须由用户明确指定目标。
 
+从扩展触发“引用到草稿”时，取消应保持原草稿，确认后只追加一次，两种情况的新增发送数都为零。之后用户主动发送仍使用同一个输入 ID 核对机制。
+
 ### 阶段 4 · 可选原生能力与旧 IPC 退役
 
-**交付**　复用浏览器、电脑和插件各自的桥接与授权，把它们需要的窗口会话绑定从聊天转发器中拆出。核对辅助视图、全局活动和通知的消费者后，删除普通会话的 preload 方法、IPC 代理、事件投递和 ACK。BobanNomi 可供参考的是按需启用宿主能力，普通聊天继续走同一套公开 SDK。[浏览器桥](../../../apps/desktop/src/main/features/browser/browser-bridge.ts) · [窗口与会话复核](../../../apps/desktop/src/main/features/browser/browser-agent-service.ts) · [原订阅服务](../../../apps/desktop/src/main/features/session/session-subscription-service.ts)
+**交付**　复用 daemon 的浏览器、电脑具名接口与对应宿主实现，把原生操作依赖的窗口会话绑定从聊天转发器中拆出。插件扩展、辅助视图、全局活动和通知均已切换后，才删除普通会话的 preload 方法、IPC 代理、事件投递和 ACK。Desktop 本机选目录、浏览和预览继续支持离线使用。[daemon 浏览器派发](../../../packages/server/src/application/browser-tools/browser-bridge.ts) · [Desktop 窗口与标签复核](../../../apps/desktop/src/main/features/browser/browser-agent-service.ts) · [业务 App 请求与回执](../../../packages/server/src/application/session/plugins/plugin-app-operation-service.ts)
 
-**验收**　Web 发起会话，Desktop 为该会话授权浏览器能力，退出 Desktop 后网页仍能聊天。审批后切换窗口、会话、标签页或断开宿主，Main 在实际派发前复核目标；已派发而结果不明的操作先核对。辅助与全局事件各守授权范围，维护模式阻止新操作。
+**验收**　从 Web 发起会话，通过已启用的工具请求原生操作。没有合适宿主时该动作不可用；连接持有目标的 Desktop 并取得授权后，由它执行一次并回报原请求。审批期间切换窗口、标签页、会话或撤权，旧目标不能执行。派发后断线标记“待核对”，不得自动重放或改派给另一宿主。退出 Desktop 后 Web 仍能聊天。另验扩展目录暂时不可读时保留工作台草稿并暂停宿主调用；升级需确认重载，停用、撤回显示权或切换数据来源后旧挂载立即失效。辅助与全局事件各守授权范围，维护模式阻止新操作。[侧栏工作台验收记录](../plans/2026-11-30-desktop-ui-extensions-batch-3.md)
 
-**回退**　按项停用原生能力。普通 IPC 删除前可切回已有实现，删除后使用已验证的兼容版本，保留原请求记录。
+**回退**　按项停用出错的扩展或原生能力，保留普通聊天及原请求记录。普通会话 IPC 删除前可切回已验证的旧实现。原生动作始终经过 daemon 核权和派发，没有有效授权就停止该动作。
