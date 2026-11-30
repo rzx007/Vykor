@@ -139,7 +139,7 @@ export async function checkSessionRecords({ win, evaluate, wait, click, frame, d
   const prefs = await inView("记录显示偏好", "保存行间距")
   await prefs.executeJavaScript("document.querySelector('#density').value='紧凑';document.querySelector('#save-density').click()")
   await wait("自定义设置保存", async () => (await visibleText(prefs)).includes("行间距已保存"))
-  await wait("原生设置同步自定义页的保存结果", () => evaluate("document.querySelector('select[aria-label=行间距]')?.value === '紧凑'"))
+  await wait("原生设置同步自定义页的保存结果", () => evaluate("document.querySelector('[role=combobox][aria-label=行间距]')?.textContent.trim() === '紧凑'"))
   await click("返回应用")
   await openChat("冬天的记录", "record-b")
   await inView("当前会话摘要", "冬天的记录")

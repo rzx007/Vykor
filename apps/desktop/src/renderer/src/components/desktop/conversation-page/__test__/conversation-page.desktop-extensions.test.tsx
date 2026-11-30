@@ -410,7 +410,7 @@ it("closes the custom settings view through its own verified port", async () => 
   }
   await render("A")
   const open = Array.from(container.querySelectorAll("button")).find(
-    (button) => button.textContent === "打开 阅读偏好"
+    (button) => button.getAttribute("aria-label") === "打开 阅读偏好"
   )!
   await act(async () => open.click())
   const frame = container.querySelector("iframe")!
@@ -429,6 +429,6 @@ it("closes the custom settings view through its own verified port", async () => 
     port.onmessage!({ data: { version: 1, id: "close", method: "view.close" } } as MessageEvent)
   )
   expect(frame.isConnected).toBe(false)
-  expect(open.textContent).toBe("打开 阅读偏好")
+  expect(open.getAttribute("aria-expanded")).toBe("false")
   expect(release).toHaveBeenCalledOnce()
 })

@@ -39,13 +39,19 @@ async function click(label: string, selector = "button, [role=menuitem]") {
   })()`))
 }
 async function select(label: string, title: string) {
-  await expectEventually("选择 " + title, () => evaluate(`(() => {
-    const select = document.querySelector(${JSON.stringify("select[aria-label='" + label + "']")});
-    const option = Array.from(select?.options || []).find(o => o.text.trim() === ${JSON.stringify(title)});
-    if (!option || select.disabled) return false;
-    select.value = option.value; select.dispatchEvent(new Event("change", {bubbles:true})); return true
+  await openOptions(label)
+  await click(title, '[role="option"]')
+  await expectEventually("保存 " + title, () => evaluate(`document.querySelector(${JSON.stringify('[role="combobox"][aria-label="' + label + '"]')})?.textContent.trim() === ${JSON.stringify(title)}`))
+}
+async function openOptions(label: string) {
+  await expectEventually("聚焦 " + label, () => evaluate(`(() => {
+    const control = document.querySelector(${JSON.stringify('[role="combobox"][aria-label="' + label + '"]')});
+    if (!control || control.disabled) return false;
+    control.focus(); return true;
   })()`))
-  await expectEventually("保存 " + title, () => evaluate(`document.querySelector(${JSON.stringify("select[aria-label='" + label + "']")})?.selectedOptions[0]?.text.trim() === ${JSON.stringify(title)}`))
+  win.webContents.sendInputEvent({ type: "keyDown", keyCode: "ArrowDown" })
+  win.webContents.sendInputEvent({ type: "keyUp", keyCode: "ArrowDown" })
+  await expectEventually("展开 " + label, () => evaluate("!!document.querySelector('[role=listbox]')"))
 }
 async function appearance() { await click("打开设置"); await click("外观", "[data-settings-sidebar] button") }
 async function start() { await click("返回应用"); await click("新对话", "nav button") }
@@ -107,7 +113,7 @@ async function run() {
     const left = await evaluate<number>(section + ".offsetLeft")
     await evaluate("document.querySelector('[aria-label=\"移动 计时器\"]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}))")
     await expectEventually("键盘移动浮窗", () => evaluate(section + ".offsetLeft < " + left))
-    await click("重启恢复 计时器", "input")
+    await click("重启恢复 计时器", "[role=switch]")
     await click("打开浮窗 临时计时器")
     await readyTimer("临时计时器")
     await start()
@@ -133,7 +139,7 @@ async function run() {
     await expectEventually("减少动态显示静态封面", () => evaluate("!document.querySelector('iframe[title=像素狐狸]') && [...document.images].some(i=>i.alt==='像素狐狸' && i.naturalWidth)"))
     await appearance()
     await click("导入本机图片或动画")
-    await expectEventually("登记本机图片", () => evaluate("document.querySelector('select[aria-label=起始页造型]')?.selectedOptions[0]?.text.includes('import')"))
+    await expectEventually("登记本机图片", () => evaluate("document.querySelector('[role=combobox][aria-label=起始页造型]')?.textContent.includes('import')"))
     await rename(join(profile, "import.png"), join(profile, "moved.png"))
     await start()
     await expectEventually("移动原文件后仍可显示", () => evaluate("[...document.images].some(i=>i.alt.includes('import') && i.naturalWidth)"))
@@ -159,7 +165,10 @@ async function run() {
     await changePlugin("disable")
     await expectEventually("从后台停用后移除静置浮窗", () => evaluate("!document.querySelector('iframe[title=计时器]')"))
     await appearance()
-    await expectEventually("停用后移除候选", () => evaluate("!!document.querySelector('select[aria-label=起始页造型]') && ![...document.querySelectorAll('option')].some(o=>o.text==='狐狸画像')"))
+    await openOptions("起始页造型")
+    assert.equal(await evaluate("[...document.querySelectorAll('[role=option]')].some(o => o.textContent.includes('狐狸画像'))"), false)
+    win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Escape" })
+    win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Escape" })
     await changePlugin("enable")
     await click("打开浮窗 计时器")
     await readyTimer()

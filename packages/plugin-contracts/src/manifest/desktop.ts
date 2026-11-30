@@ -143,6 +143,7 @@ export interface DesktopContributionDescription extends DesktopThemeValues {
   navigation?: DesktopSidebarNavigation;
 }
 export interface DesktopContributionEntry extends DesktopContributionDescription {
+  pluginDisplayName?: string;
   pluginId: string;
   scope: "managed" | "user";
   version: string;

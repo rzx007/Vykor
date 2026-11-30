@@ -44,6 +44,7 @@ async function loadWinner(record: InstalledPluginRecord) {
       contributions.push({
         ...entry,
         pluginId: record.id,
+        pluginDisplayName: plugin.manifest.displayName ?? plugin.manifest.name,
         scope: record.scope,
         version: record.currentVersion,
         packageDigest,

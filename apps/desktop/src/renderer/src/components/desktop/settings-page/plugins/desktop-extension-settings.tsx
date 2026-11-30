@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react"
+import { ChevronDown } from "lucide-react"
 import { Link } from "@tanstack/react-router"
 import { Button } from "@renderer/components/ui/button"
 import { Input } from "@renderer/components/ui/input"
 import { Switch } from "@renderer/components/ui/switch"
-import { Field, FieldGroup, FieldTitle } from "@renderer/components/ui/field"
+import { SettingsSelect, SettingsRow } from "../shared/settings-group"
 import { desktopExtensionKey, type DesktopExtensionEntry } from "@shared/desktop-extension-types"
 import { useDesktopExtensions } from "../../shell/desktop-extensions/context"
 import { ExtensionFrame } from "../../shell/desktop-extensions/frame"
@@ -36,7 +37,13 @@ export function DesktopPluginSettings() {
   const [error, setError] = useState("")
   const catalog = host?.snapshot
   useEffect(() => {
-    if (opened && !catalog?.entries.some(entry => entry.placement === "settings.extension" && desktopExtensionKey(entry) === opened)) setOpened("")
+    if (
+      opened &&
+      !catalog?.entries.some(
+        (entry) => entry.placement === "settings.extension" && desktopExtensionKey(entry) === opened
+      )
+    )
+      setOpened("")
   }, [catalog, opened])
   const plugins = new Map<string, DesktopExtensionEntry[]>()
   if (catalog?.online) {
@@ -48,11 +55,7 @@ export function DesktopPluginSettings() {
       else plugins.set(entry.pluginId, [entry])
     }
   }
-  const save = async (
-    pluginId: string,
-    id: string,
-    value: string | boolean | number
-  ) => {
+  const save = async (pluginId: string, id: string, value: string | boolean | number) => {
     try {
       setError("")
       await host!.save({ kind: "setting", pluginId, id, value })
@@ -65,7 +68,9 @@ export function DesktopPluginSettings() {
   return (
     <div className="flex flex-col gap-6">
       {Array.from(plugins, ([pluginId, views]) => {
-        const fields = Object.hasOwn(catalog.settingsByPlugin, pluginId) ? catalog.settingsByPlugin[pluginId] : []
+        const fields = Object.hasOwn(catalog.settingsByPlugin, pluginId)
+          ? catalog.settingsByPlugin[pluginId]
+          : []
         const values = catalog.prefs.pluginSettings?.[pluginId] ?? {}
         return (
           <section
@@ -73,64 +78,85 @@ export function DesktopPluginSettings() {
             id={extensionSettingsAnchor(pluginId)}
             className="flex flex-col gap-4"
           >
-            <h2 className="font-medium">{pluginId}</h2>
-            <FieldGroup>
+            <h2 className="font-heading text-lg font-semibold">
+              {catalog?.entries.find((entry) => entry.pluginId === pluginId)?.pluginDisplayName ??
+                pluginId}
+            </h2>
+            <div className="divide-y divide-border">
               {fields.map((field) => {
                 const value = values[field.id] ?? field.default
                 return (
-                  <Field key={field.id} orientation="responsive">
-                    <FieldTitle>{field.title}</FieldTitle>
-                    {field.type === "boolean" ? (
-                      <Switch
-                        aria-label={field.title}
-                        checked={value === true}
-                        onCheckedChange={(checked) => void save(pluginId, field.id, checked)}
-                      />
-                    ) : field.type === "enum" ? (
-                      <select
-                        className="rounded-lg border bg-background p-1.5 text-sm"
-                        aria-label={field.title}
-                        value={String(value)}
-                        onChange={(ev) => void save(pluginId, field.id, ev.target.value)}
-                      >
-                        {field.options?.map((option) => (
-                          <option key={option}>{option}</option>
-                        ))}
-                      </select>
-                    ) : (
-                      <Input
-                        key={String(value)}
-                        aria-label={field.title}
-                        className="max-w-64"
-                        type={field.type === "number" ? "number" : "text"}
-                        defaultValue={String(value)}
-                        onBlur={(ev) => {
-                          if (ev.target.value === String(value)) return
-                          const next =
-                            field.type === "number" ? ev.target.valueAsNumber : ev.target.value
-                          if (typeof next === "number" && !Number.isFinite(next)) {
-                            ev.target.value = String(value)
-                            setError("请输入有效数字。")
-                            return
+                  <SettingsRow
+                    key={field.id}
+                    title={field.title}
+                    control={
+                      field.type === "boolean" ? (
+                        <Switch
+                          aria-label={field.title}
+                          checked={value === true}
+                          onCheckedChange={(checked) => void save(pluginId, field.id, checked)}
+                        />
+                      ) : field.type === "enum" ? (
+                        <SettingsSelect
+                          label={field.title}
+                          value={String(value)}
+                          options={(field.options ?? []).map((option) => ({
+                            value: option,
+                            label: option,
+                          }))}
+                          onChange={(next) => void save(pluginId, field.id, next)}
+                        />
+                      ) : (
+                        <Input
+                          key={String(value)}
+                          aria-label={field.title}
+                          className={
+                            field.type === "number"
+                              ? "w-24 max-w-full text-right tabular-nums"
+                              : "w-56 max-w-full"
                           }
-                          void save(pluginId, field.id, next)
-                        }}
-                      />
-                    )}
-                  </Field>
+                          type={field.type === "number" ? "number" : "text"}
+                          defaultValue={String(value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" && !event.nativeEvent.isComposing)
+                              event.currentTarget.blur()
+                          }}
+                          onBlur={(ev) => {
+                            if (ev.target.value === String(value)) return
+                            const next =
+                              field.type === "number" ? ev.target.valueAsNumber : ev.target.value
+                            if (typeof next === "number" && !Number.isFinite(next)) {
+                              ev.target.value = String(value)
+                              setError("请输入有效数字。")
+                              return
+                            }
+                            void save(pluginId, field.id, next)
+                          }}
+                        />
+                      )
+                    }
+                  />
                 )
               })}
-            </FieldGroup>
+            </div>
             {views.map((view) => {
               const key = desktopExtensionKey(view),
                 active = key === opened
               return (
                 <div key={key}>
-                  <Button variant="outline" onClick={() => setOpened(active ? "" : key)}>
-                    {(active ? "关闭 " : "打开 ") + view.title}
+                  <Button
+                    variant="ghost"
+                    aria-expanded={active}
+                    aria-controls={active ? "view-" + key : undefined}
+                    aria-label={(active ? "关闭 " : "打开 ") + view.title}
+                    className="min-h-11 w-full justify-between gap-4 px-2 text-left"
+                    onClick={() => setOpened(active ? "" : key)}
+                  >
+                    {view.title}
+                    <ChevronDown aria-hidden="true" className={active ? "rotate-180" : undefined} />
                   </Button>
                   {active && (
-                    <div className="mt-3 h-80 overflow-hidden rounded-lg border">
+                    <div id={"view-" + key} className="mt-2 h-80 overflow-hidden rounded-lg border">
                       <ExtensionFrame entry={view} onClose={() => setOpened("")} />
                     </div>
                   )}
