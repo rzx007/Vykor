@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DaemonControlService, type DaemonControlServiceContext } from "../../../application/control/daemon-control-service.js";
+import { DaemonControlService } from "../../../application/control/daemon-control-service.js";
 import { DaemonOperationGate } from "../../../application/control/daemon-operation-gate.js";
 import { createServiceRoutes } from "../service.js";
 
@@ -160,6 +160,9 @@ function createPluginControl() {
   };
 }
 
+/** 路由层测试只借构造参数类型搭最小上下文；不直接引用含存储类型的上下文接口。 */
+type ControlContext = ConstructorParameters<typeof DaemonControlService>[0];
+
 it("keeps plugin revocation out of a paired catalog load while allowing catalog-only reads", async () => {
   const gate = new DaemonOperationGate();
   const session = { id: "s1", cwd: "/session-workspace" };
@@ -168,7 +171,7 @@ it("keeps plugin revocation out of a paired catalog load while allowing catalog-
     store: { sessions: { get: (id: string) => id === session.id ? session : undefined } },
     runControl: { hasAnyActiveRuns: () => false },
     agentPool: { hasActiveWork: () => false },
-  } as DaemonControlServiceContext);
+  } as ControlContext);
   const usageStarted = Promise.withResolvers<void>();
   const usageFinished = Promise.withResolvers<void>();
   const composerCatalog = vi.fn(async ({ sessionId }: { cwd: string; sessionId?: string }) => {

@@ -398,7 +398,7 @@
     "@vykor/daemon-admin": {
       "directory": "packages/daemon-admin",
       "allowed": ["@rzx/client", "@vykor/protocol"],
-      "allowedDeclarationOrigins": ["@rzx/client", "@vykor/protocol", "@vykor/domain-contracts"],
+      "allowedDeclarationOrigins": ["@rzx/client", "@vykor/protocol", "@vykor/domain-contracts", "@vykor/json-data"],
       "removeByPhase": "P6",
       "migrationId": "M30"
     }
