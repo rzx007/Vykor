@@ -236,8 +236,7 @@ export function createGoalActions({ get, set }: DesktopStoreContext): GoalAction
           const base = {
             model: state.selectedModel,
             ...(state.selectedProvider ? { provider: state.selectedProvider } : {}),
-            permissionMode: state.selectedPermissionMode,
-            workMode: state.selectedWorkMode,
+            ...state.newSessionModes,
             ...(state.selectedEffort ? { effort: state.selectedEffort } : {}),
           }
           const project = state.workspaceMode === "project" ? state.selectedProject : null

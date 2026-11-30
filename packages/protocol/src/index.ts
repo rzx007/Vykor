@@ -1,6 +1,7 @@
 export * from "./session/session.js";
 export * from "./runtime/maintenance.js";
 export * from "./runtime/runtime-config.js";
+export type { CommandCatalogEntry, CommandKind, CommandSelection, CommandSource, RuntimeDefaults } from "@vykor/domain-contracts/sessions";
 export type { ApprovalMode, WorkMode } from "./permissions/approval-mode.js";
 export type { ApprovalReviewEvidence, ApprovalReviewInput, ApprovalReviewOutcome, ApprovalReviewRecord, ApprovalReviewResult } from "./permissions/approval-review.js";
 export * from "./requests/requests.js";

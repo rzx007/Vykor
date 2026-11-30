@@ -323,6 +323,7 @@ export interface DesktopSessionState
   selectedProvider: string | null
   selectedPermissionMode: DesktopPermissionMode
   selectedWorkMode: DesktopWorkMode
+  newSessionModes: { permissionMode?: DesktopPermissionMode; workMode?: DesktopWorkMode }
   pendingModeChanges: Record<string, boolean>
   selectedEffort: string | null
   workspaceMode: DesktopWorkspaceMode

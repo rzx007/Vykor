@@ -16,6 +16,8 @@ const pathValues = { sessionId, assetId, requestId, runId: target.runId, jobId: 
 const argumentsByMethod = {
   protocol: { capabilities: [], health: [] },
   runtime: {
+    getDefaults: [{ cwd: "/workspace" }],
+    listCommands: [{ cwd: "/workspace" }],
     listModels: [], listAgentPersonas: [], listSkills: [], getSessionMcp: [sessionId],
   },
   sessions: {

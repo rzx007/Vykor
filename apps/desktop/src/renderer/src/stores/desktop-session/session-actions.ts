@@ -269,6 +269,7 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
             : (state.selectedProvider ?? state.defaultProvider),
           selectedPermissionMode: state.defaultPermissionMode,
           selectedWorkMode: "execute",
+          newSessionModes: {},
           selectedEffort: previous ? sessionEffort(previous) : state.selectedEffort,
           newConversationRuntime,
           sessionRuntimes: releaseActiveSessionAcknowledgements(state),
@@ -285,6 +286,7 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
 
     async selectPermissionMode(permissionMode) {
       const generation = ++defaultSettingsGeneration
+      const navigationGeneration = primaryNavigationGeneration
       set((state) => ({ pendingModeChanges: { ...state.pendingModeChanges, new: true } }))
       try {
         const request = defaultSettingsWrite.then(() =>
@@ -297,8 +299,13 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
         await request
         if (generation !== defaultSettingsGeneration) return
         set((state) => ({
-          selectedPermissionMode: state.activeSessionId ? state.selectedPermissionMode : permissionMode,
           defaultPermissionMode: permissionMode,
+          ...(!state.activeSessionId && navigationGeneration === primaryNavigationGeneration
+            ? {
+                selectedPermissionMode: permissionMode,
+                newSessionModes: { ...state.newSessionModes, permissionMode },
+              }
+            : {}),
         }))
       } catch (error) {
         if (generation !== defaultSettingsGeneration) return
@@ -310,7 +317,10 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
     },
 
     selectWorkMode(workMode) {
-      set({ selectedWorkMode: workMode })
+      set((state) => ({
+        selectedWorkMode: workMode,
+        newSessionModes: { ...state.newSessionModes, workMode },
+      }))
     },
 
     async updateSessionWorkMode(sessionId, workMode, isCurrent) {
@@ -418,14 +428,17 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       clearPersistedActiveSessionId()
       const workspace = resolveSessionWorkspace(get().projects, session)
       const newConversationRuntime = createEmptySessionRuntime()
+      const permissionMode = sessionPermissionMode(session, get().defaultPermissionMode)
+      const workMode = sessionWorkMode(session)
       set((state) => ({
         activeSessionId: null,
         sessionView: null,
         ...workspace,
         selectedModel: session.model,
         selectedProvider: sessionProvider(session, get().defaultProvider),
-        selectedPermissionMode: sessionPermissionMode(session, get().defaultPermissionMode),
-        selectedWorkMode: sessionWorkMode(session),
+        selectedPermissionMode: permissionMode,
+        selectedWorkMode: workMode,
+        newSessionModes: { permissionMode, workMode },
         selectedEffort: sessionEffort(session),
         selectedProjectGit: false,
         selectedProjectGitCheckedAt: null,

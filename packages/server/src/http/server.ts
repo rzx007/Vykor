@@ -240,7 +240,10 @@ export class VykorHttpServer {
     this.jobs = this.application.jobs;
     this.eventHub = new HttpEventHub(this.application.events);
     this.terminalEvents = new TerminalHttpEventHub(this.terminals);
-    this.mountRoutes(options.registeredDaemonControl, computerToken);
+    this.mountRoutes(options.registeredDaemonControl, computerToken, async (cwd) => {
+      if (cwd && options.getSettingsForCwd) return { ...await options.getSettingsForCwd(cwd) };
+      return await this.services.settings?.get() ?? { ...(options.getSettings?.() ?? options.settings) };
+    });
   }
 
   get url(): string | undefined {
@@ -317,7 +320,11 @@ export class VykorHttpServer {
     throwFailures(failures, "Vykor server shutdown failed");
   }
 
-  private mountRoutes(registeredDaemon?: RegisteredDaemonControl, computerToken?: string): void {
+  private mountRoutes(
+    registeredDaemon: RegisteredDaemonControl | undefined,
+    computerToken: string | undefined,
+    resolveRuntimeSettings: (cwd?: string) => Promise<Record<string, unknown>>,
+  ): void {
     this.app.onError((error) =>
       errorResponse(
         500,
@@ -392,6 +399,7 @@ export class VykorHttpServer {
         memoryManagementReady: Boolean(this.services.memory?.update && this.services.memory?.clear),
         version: this.version,
         commandCatalog: this.services.commandCatalog,
+        resolveRuntimeSettings,
         settingsService: this.services.settings,
         providerService: this.services.provider,
         modelService: this.services.model,

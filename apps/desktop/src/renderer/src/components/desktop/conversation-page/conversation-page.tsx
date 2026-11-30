@@ -132,7 +132,10 @@ function ConversationPane({
   const selectedModel = useDesktopSessionStore((state) => state.selectedModel)
   const selectedProvider = useDesktopSessionStore((state) => state.selectedProvider)
   const selectedPermissionMode = useDesktopSessionStore((state) => state.selectedPermissionMode)
-  const selectedWorkMode = useDesktopSessionStore((state) => state.selectedWorkMode)
+  const selectedWorkMode = useDesktopSessionStore((state) =>
+    state.activeSessionId ? state.selectedWorkMode : state.newSessionModes.workMode
+  )
+  const newSessionPermissionMode = useDesktopSessionStore((state) => state.newSessionModes.permissionMode)
   const modeChangePending = useDesktopSessionStore((state) =>
     Boolean(state.pendingModeChanges[state.activeSessionId ?? "new"])
   )
@@ -588,7 +591,7 @@ function ConversationPane({
             models={models}
             selectedModel={selectedModel}
             selectedProvider={selectedProvider}
-            selectedPermissionMode={selectedPermissionMode}
+            selectedPermissionMode={newSessionPermissionMode}
             workMode={selectedWorkMode}
             modeChangePending={modeChangePending}
             onWorkModeChange={changeWorkMode}

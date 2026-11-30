@@ -47,6 +47,15 @@ export async function startVykorDaemon(
   };
   const startupAgentEnvironment = settingsRef.current.agentEnvironment;
   const kindOverride = process.env.VYKOR_AGENT_ENVIRONMENT === "native" || process.env.VYKOR_AGENT_ENVIRONMENT === "wsl" ? process.env.VYKOR_AGENT_ENVIRONMENT : undefined;
+  const getSettingsForCwd = async (cwd: string) => {
+    const effective = await loadSettings(undefined, {
+      includeProject: true,
+      projectRoot: cwd,
+    });
+    const project = (await loadProjectSettings(cwd))?.agentEnvironment;
+    return { ...effective, agentEnvironment: mergeAgentEnvironmentSettings(startupAgentEnvironment,
+      project, kindOverride ? { kind: kindOverride } : undefined) };
+  };
   const executionOwner = new ExecutionRuntimeOwner();
   try {
     return await startVykorServer({
@@ -56,18 +65,10 @@ export async function startVykorDaemon(
       channelConfigStore: options.channelConfigStore ?? new ChannelConfigStore(),
       settings: settingsRef.current,
       getSettings: () => settingsRef.current,
-      getSettingsForCwd: async (cwd) => {
-        const effective = await loadSettings(undefined, {
-          includeProject: true,
-          projectRoot: cwd,
-        });
-        const project = (await loadProjectSettings(cwd))?.agentEnvironment;
-        return { ...effective, agentEnvironment: mergeAgentEnvironmentSettings(startupAgentEnvironment,
-          project, kindOverride ? { kind: kindOverride } : undefined) };
-      },
+      getSettingsForCwd,
       services: {
-        commandCatalog: createDefaultCommandCatalog(() => settingsRef.current),
-        ...createDefaultApplicationServices(settingsRef, startupAgentEnvironment, executionOwner, options.version),
+        commandCatalog: createDefaultCommandCatalog(getSettingsForCwd),
+        ...createDefaultApplicationServices(settingsRef, startupAgentEnvironment, executionOwner, options.version, getSettingsForCwd),
       },
     });
   } catch (error) {

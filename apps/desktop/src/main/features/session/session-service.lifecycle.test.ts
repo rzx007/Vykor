@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { HttpTransport, VykorClient, type SessionStateSnapshot } from "@rzx/client"
+import { saveProjectSettings } from "@vykor/host-config"
 import { startVykorDaemon } from "@vykor/server/daemon-host"
 import { gitSettingsService } from "../settings/git-settings-service"
 const send = vi.hoisted(() => vi.fn())
@@ -248,6 +249,7 @@ it("creates a Desktop Git worktree session and reads the worktree locally", asyn
     await writeFile(join(project, "same.txt"), "project version")
     git("add", ".")
     git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--quiet", "-m", "fixture")
+    await saveProjectSettings({ permission: { mode: "plan" } }, project)
 
     daemon = await startVykorDaemon({
       host: "127.0.0.1", port: 0, storePath: join(root, "test.db"), logger: () => {},
@@ -275,6 +277,7 @@ it("creates a Desktop Git worktree session and reads the worktree locally", asyn
     expect(duplicateError).toMatchObject({ message: "Session cwd must be within the project directory" })
     expect(session.projectId).toBe(projectId)
     expect(session.cwd).not.toBe(project)
+    expect(session.metadata.runtime).toMatchObject({ approvalMode: "ask", workMode: "plan" })
     await writeFile(join(session.cwd, "same.txt"), "worktree version")
     await writeFile(join(session.cwd, "worktree-only.txt"), "")
     expect((await workspaceService.listFiles({ rootPath: session.cwd })).entries)
@@ -284,6 +287,13 @@ it("creates a Desktop Git worktree session and reads the worktree locally", asyn
     await expect(client.sessions.create({
       projectId, cwd: session.cwd, model: "fixture", metadata: session.metadata,
     })).rejects.toThrow("Session cwd must be within the project directory")
+
+    await saveProjectSettings({ permission: { mode: "full_access" } }, project)
+    expect((await client.runtime.getDefaults()).approvalMode).toBe("ask")
+    const next = await desktopSessionService.createSession({
+      projectId, cwd: project, model: "fixture", taskLocation: "current",
+    })
+    expect(next.metadata.runtime).toMatchObject({ approvalMode: "ask", workMode: "execute" })
   } finally {
     for (const mock of mocks) mock.mockRestore()
     vi.unstubAllEnvs()

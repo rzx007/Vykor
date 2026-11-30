@@ -8,7 +8,7 @@ import {
 } from "@rzx/client";
 import { AuthResource, ProviderResource, SystemResource } from "@vykor/daemon-admin/configuration";
 import { KnowledgeResource } from "@vykor/daemon-admin/knowledge";
-import { CommandCatalogResource, DevelopmentResource, ProjectResource } from "@vykor/daemon-admin/workspace";
+import { DevelopmentResource, ProjectResource } from "@vykor/daemon-admin/workspace";
 import { PluginResource } from "@vykor/daemon-admin/plugins";
 
 import type { FrontendConfig } from "../../types";
@@ -18,13 +18,10 @@ export interface DefaultRuntimeSettings {
   model: string;
   approvalMode?: ApprovalMode;
   workMode?: WorkMode;
+  pluginsEnabled?: boolean;
   provider?: string;
   baseUrl?: string;
   apiFormat?: "anthropic" | "openai";
-}
-
-export function stringSetting(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() ? value : undefined;
 }
 
 export function normalizeSessionMode(value: unknown): "coordinator" | null {
@@ -42,10 +39,10 @@ export function shouldAutoActivateSession(
 ): boolean {
   const runtime = readSessionRuntimeConfig(session);
   return runtime.model === defaultModel
-    && (pluginsEnabled == null || (runtime.pluginsEnabled ?? true) === pluginsEnabled);
+    && (runtime.pluginsEnabled ?? true) === (pluginsEnabled ?? true);
 }
 
-export type TuiDaemonAdmin = SessionCommandAdmin & { catalog: Pick<CommandCatalogResource, "listCommands"> };
+export type TuiDaemonAdmin = SessionCommandAdmin;
 
 export function createDaemonConnection(daemon: FrontendConfig["daemon"]) {
   if (!daemon?.url) return null;
@@ -63,7 +60,6 @@ export function createDaemonConnection(daemon: FrontendConfig["daemon"]) {
       return admin = {
         system: new SystemResource(transport),
         knowledge: new KnowledgeResource(transport),
-        catalog: new CommandCatalogResource(transport),
         providers: new ProviderResource(transport),
         auth: new AuthResource(transport),
         projects: new ProjectResource(transport),

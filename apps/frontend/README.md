@@ -6,6 +6,8 @@
 
 `src/index.tsx` 读取 `VYKOR_FRONTEND_CONFIG` 并启动终端渲染器，`src/App.tsx` 创建界面。`src/hooks/useServerSync.ts` 通过 `@rzx/client` 提交会话操作、回复权限、读取快照和消费 SSE 变化。输入、消息、权限、Run 和后台任务保存在 daemon，前端保存当前选择、弹窗和显示状态。
 
+初始化时，TUI 用 SDK 按工作目录读取运行默认值和命令目录。CLI 只传入显式的运行选项。恢复最近会话时，TUI 核对模型和会话的插件开关。默认值请求失败时，TUI 显示错误并停止发送。
+
 设置、知识、工作区和插件通过对应的 `@vykor/daemon-admin` 子入口访问。[TUI 斜杠命令](src/hooks/commands/README.md)在本包分发，使用 daemon 报告的工作目录。AskUser 待答请求和工具审批分别显示，回复作用于当前会话中对应的待处理请求，状态继续以同步结果为准。Bun 构建会将公开 SDK 和管理资源打入终端入口。
 
 完整链路见 [TUI 流程](../../docs/tui-flow.md)与[客户端同步](../../docs/client-sync-flow.md)。本包不能直接读取会话数据库，也不创建第二套 Agent 或权限执行入口。

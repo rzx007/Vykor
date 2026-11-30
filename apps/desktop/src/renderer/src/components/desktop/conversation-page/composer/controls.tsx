@@ -103,7 +103,7 @@ export function PermissionModeMenu({
   className,
   disabled = false,
 }: {
-  selected: DesktopPermissionMode
+  selected?: DesktopPermissionMode
   onSelect: (mode: DesktopPermissionMode) => void
   className?: string
   disabled?: boolean

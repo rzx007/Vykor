@@ -6,42 +6,8 @@
  * expand into normal session prompts.
  */
 
-export type CommandKind = "session" | "template";
-export type CommandSelection = "execute" | "submenu" | "insert";
-
-export type CommandSource =
-  | "builtin"
-  | "bundled"
-  | "user"
-  | "plugin"
-  | "project";
-
-interface CommandCatalogEntryBase {
-  /** Slash form, e.g. `/models` or `/commit`. */
-  name: string;
-  displayName?: string;
-  description?: string;
-  source?: CommandSource;
-  argumentHint?: string;
-  /** Selection behavior for clients that provide a native command adapter. */
-  selection?: CommandSelection;
-  /** State-changing commands may only be selected from an otherwise empty composer. */
-  requiresEmptyComposer?: boolean;
-}
-
-export interface SessionCommandCatalogEntry extends CommandCatalogEntryBase {
-  kind: "session";
-  path?: never;
-}
-
-export interface TemplateCommandCatalogEntry extends CommandCatalogEntryBase {
-  kind: "template";
-  skillName: string;
-  /** Absolute path of the current skill definition; empty for embedded bundled skills. */
-  path: string;
-}
-
-export type CommandCatalogEntry = SessionCommandCatalogEntry | TemplateCommandCatalogEntry;
+import type { CommandCatalogEntry } from "@vykor/domain-contracts/sessions";
+export type { CommandCatalogEntry, CommandKind, CommandSelection, CommandSource, SessionCommandCatalogEntry, TemplateCommandCatalogEntry } from "@vykor/domain-contracts/sessions";
 
 export interface ListCommandsInput {
   cwd: string;

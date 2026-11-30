@@ -21,6 +21,8 @@ const client = new VykorClient({
 });
 const providers = await client.runtime.listModels();
 console.log(providers.flatMap(provider => provider.models));
+const defaults = await client.runtime.getDefaults({ cwd: "/workspace" });
+const commands = await client.runtime.listCommands({ cwd: "/workspace" });
 ```
 
 地址、token、可用模型和服务端工作目录由调用方提供。构造客户端不发送请求、不启动后台，也不改变全局配置。首次资源请求会检查 daemon 的协议版本；SDK 版本与 CLI 版本可以不同，通信协议必须相同。
@@ -32,7 +34,7 @@ console.log(providers.flatMap(provider => provider.models));
 | 实例资源 | 作用 |
 | --- | --- |
 | `protocol` | 健康检查、能力查询与协议兼容检查 |
-| `runtime` | 只读查询已有模型、Agent persona、技能和会话 MCP 状态 |
+| `runtime` | 只读查询运行默认值、命令目录、已有模型、Agent persona、技能和会话 MCP 状态 |
 | `sessions` | 创建/配置、输入准入与队列、运行中断/恢复、分叉/回退、Goal、历史/结果/用量、归档/删除 |
 | `permissions` | 查询待处理请求，回复工具审批或回答 Agent 提问 |
 | `attachments` | 上传、读取、下载和删除附件 |
@@ -46,7 +48,9 @@ console.log(providers.flatMap(provider => provider.models));
 
 正文读取当前支持有 `/proc` 的 Linux/WSL，以及可用 PowerShell 和 `fsutil` 校验的本地 NTFS 单硬链接文件；WSL 目录扫描还需 Bash 与 GNU coreutils 9+。其他 Windows 卷、UNC 和 macOS 暂不支持正文读取。 [工作区文件指南](https://rzx007.github.io/Vykor/client-sdk/guides/files/)
 
-`runtime` 提供 `listModels`、`listAgentPersonas`、`listSkills` 和 `getSessionMcp`，只读取 daemon 已配置的能力。会话快照、reducer（合并快照和事件的函数）、选择函数及同步控制器从根入口导出，供不同界面共用一套恢复流程。请求 metadata 与工具输入/输出保留扩展数据。
+`runtime.getDefaults({ cwd })` 返回指定工作目录的模型、提供商、审批和工作模式等默认值。省略 `cwd` 时读取全局默认值。目录路径由 daemon 解释。 `runtime.listCommands({ cwd })` 返回该目录的命令列表。模板命令可作为技能引用随普通消息发送，界面动作和会话操作由调用方映射到对应入口。两种读取都使用已配置的 daemon。
+
+会话快照、reducer（合并快照和事件的函数）、选择函数及同步控制器从根入口导出，供不同界面共用一套恢复流程。请求 metadata 与工具输入/输出保留扩展数据。
 
 CLI、TUI 和 Desktop 与第三方使用同一套生命周期资源。渠道、设置和插件等管理功能由内部 `@vykor/daemon-admin` 的分组入口提供。Desktop 本地便签与其他桌面功能走各自的产品入口。 [公开契约](https://rzx007.github.io/Vykor/client-sdk/reference/overview/) · [首方接入](https://github.com/rzx007/Vykor/blob/main/docs/product-surface-integration.md)
 

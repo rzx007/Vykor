@@ -317,18 +317,14 @@ describe("DesktopSessionService.listCommands", () => {
       { name: "/skills", kind: "session" as const, selection: "execute" as const, requiresEmptyComposer: true },
       { name: "/writing-plans", skillName: "writing-plans", kind: "template" as const, path: "D:/skills/writing-plans/SKILL.md" },
     ])
-    const path = vi.fn((value: string) => value)
-    const service = serviceWithClient({}, {
-      path,
-      request: async () => ({ commands: await listCommands() }),
-    })
+    const service = serviceWithClient({ runtime: { listCommands } })
 
     await expect(service.listCommands(process.cwd())).resolves.toEqual([
       expect.objectContaining({ name: "/compact", kind: "session" }),
       expect.objectContaining({ name: "/skills", kind: "session" }),
       expect.objectContaining({ name: "/writing-plans", kind: "template" }),
     ])
-    expect(path).toHaveBeenCalledWith("/commands", { cwd: process.cwd() })
+    expect(listCommands).toHaveBeenCalledWith({ cwd: process.cwd() })
   })
 
   it("runs compact through the native session API", async () => {

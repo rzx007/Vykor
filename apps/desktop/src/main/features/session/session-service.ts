@@ -14,7 +14,7 @@ import { VykorApiError, type HttpTransport, type VykorClient } from "@rzx/client
 import { ProtocolDataError, type PluginAppConversationRequest } from "@vykor/protocol"
 import { SystemResource } from "@vykor/daemon-admin/configuration"
 import { KnowledgeResource } from "@vykor/daemon-admin/knowledge"
-import { CommandCatalogResource, DevelopmentResource } from "@vykor/daemon-admin/workspace"
+import { DevelopmentResource } from "@vykor/daemon-admin/workspace"
 import { ProjectResource } from "./project-resource"
 import type {
   CheckoutDesktopProjectBranchInput,
@@ -27,7 +27,6 @@ import type {
   DesktopComposerCatalog,
   DesktopCompactSessionResult,
   DesktopDaemonStatus,
-  DesktopPermissionMode,
   DesktopProject,
   DesktopProjectDetails,
   DesktopProjectDirectory,
@@ -96,7 +95,6 @@ import { SessionSubscriptionService, toDesktopSessionRecord } from "./session-su
 import { GlobalActivitySubscriptionService } from "../activity/global-activity-subscription-service"
 import type { DesktopActivityUpdate } from "../../../shared/activity-types"
 import {
-  normalizePermissionMode,
   requirePermissionMode,
   requireString,
   resolveRequiredPath,
@@ -245,8 +243,8 @@ export class DesktopSessionService {
     })
     const client = await this.agentClient()
     const transport = await this.daemonTransport(client)
-    const [settings, providers, allSessions, projectRecords, capabilities] = await Promise.all([
-      new SystemResource(transport).getSettings(),
+    const [defaults, providers, allSessions, projectRecords, capabilities] = await Promise.all([
+      client.runtime.getDefaults(),
       client.runtime.listModels(),
       client.sessions.list({ includeArchived: true, limit: 400 }),
       new ProjectResource(transport).list(),
@@ -261,13 +259,13 @@ export class DesktopSessionService {
       .map(toDesktopSessionRecord)
     const models = providers.flatMap((provider) => provider.models)
     const runtimeSnapshot = resolveDesktopRuntimeSnapshot(models, {
-      model: settings["model"],
-      provider: settings["provider"],
+      model: defaults.model,
+      provider: defaults.provider,
     })
     const defaultModel =
-      settings.modelDisabled === true ? null : (runtimeSnapshot.defaultModel ?? null)
+      defaults.modelDisabled ? null : (runtimeSnapshot.defaultModel ?? null)
     const defaultProvider = runtimeSnapshot.defaultProvider
-    const defaultPermissionMode = readSettingsPermissionMode(settings)
+    const defaultPermissionMode = defaults.approvalMode
 
     const channelSessionCwds = new Set(
       allSessions
@@ -331,8 +329,7 @@ export class DesktopSessionService {
   }
 
   async listCommands(cwdInput: string): Promise<DesktopCommandCatalogEntry[]> {
-    const client = { system: new CommandCatalogResource(await this.daemonTransport()) }
-    return await this.operations.listCommands(client, cwdInput)
+    return await this.operations.listCommands(await this.agentClient(), cwdInput)
   }
 
   async getComposerCatalog(cwdInput: string, sessionId?: string): Promise<DesktopComposerCatalog> {
@@ -454,8 +451,7 @@ export class DesktopSessionService {
 
   async createSession(input: CreateDesktopSessionInput): Promise<DesktopSessionRecord> {
     const client = await this.agentClient()
-    const system = new SystemResource(await this.daemonTransport(client))
-    return await this.operations.createSession({ sessions: client.sessions, runtime: client.runtime, system }, input)
+    return await this.operations.createSession(client, input)
   }
 
   async renameProject(input: RenameDesktopProjectInput): Promise<DesktopProject> {
@@ -880,10 +876,5 @@ function sortSessions(sessions: DesktopSessionRecord[]): DesktopSessionRecord[] 
   return [...sessions].sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
-function readSettingsPermissionMode(settings: Record<string, unknown>): DesktopPermissionMode {
-  const permission = settings["permission"]
-  if (!permission || typeof permission !== "object" || Array.isArray(permission)) return "ask"
-  return normalizePermissionMode((permission as Record<string, unknown>)["mode"]) ?? "ask"
-}
 
 export const desktopSessionService = new DesktopSessionService()

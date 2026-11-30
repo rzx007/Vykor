@@ -285,7 +285,7 @@ describe("system routes", () => {
     const app = createSystemRoutes({
       control: daemonControl(),
       commandCatalog: {
-        list: () => [{ name: "/custom", kind: "template", source: "project" }],
+        list: () => [{ name: "/custom", kind: "template", source: "project", path: "/repo/SKILL.md", skillName: "custom" }],
       },
     });
 
@@ -301,6 +301,23 @@ describe("system routes", () => {
     expect(body.commands.some((command) => command.name === "/model")).toBe(
       false,
     );
+  });
+
+  it("returns only typed runtime defaults resolved for the work directory", async () => {
+    const resolveRuntimeSettings = vi.fn(async () => ({
+      model: "project-model", provider: "provider", modelDisabled: false,
+      permission: { mode: "plan" }, maxTurns: 8, showReasoning: true, plugins: { enabled: false },
+      baseUrl: "https://private.invalid", apiKey: "fixture-secret", systemPrompt: "private instructions",
+    }));
+    const app = createSystemRoutes({ control: daemonControl(), resolveRuntimeSettings });
+
+    const response = await app.request("/runtime/defaults?cwd=%2Fproject");
+    expect(response.status).toBe(200);
+    expect(resolveRuntimeSettings).toHaveBeenCalledWith("/project");
+    expect(await response.json()).toEqual({
+      model: "project-model", provider: "provider", modelDisabled: false,
+      approvalMode: "ask", workMode: "plan", maxTurns: 8, showReasoning: true, pluginsEnabled: false,
+    });
   });
 
   it("allows soft settings updates while session runs are active", async () => {

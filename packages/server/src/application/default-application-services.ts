@@ -1,6 +1,6 @@
 import type { ExecutionRuntimeOwner } from "@vykor/execution-node";
 import type { AgentPersonaService } from "./settings-api.js";
-import type { AgentEnvironmentSettings } from "@vykor/host-config";
+import type { AgentEnvironmentSettings, Settings } from "@vykor/host-config";
 import { createHash } from "node:crypto";
 import { preflightWsl } from "@vykor/sandbox";
 import {
@@ -56,7 +56,13 @@ export function createDefaultAgentPersonaService(): AgentPersonaService {
 }
 
 /** Complete resource-service set installed by the opinionated daemon application. */
-export function createDefaultApplicationServices(ref: DaemonSettingsRef, activeDefault: AgentEnvironmentSettings | undefined, executionOwner: ExecutionRuntimeOwner, hostVersion?: string) {
+export function createDefaultApplicationServices(
+  ref: DaemonSettingsRef,
+  activeDefault: AgentEnvironmentSettings | undefined,
+  executionOwner: ExecutionRuntimeOwner,
+  hostVersion: string | undefined,
+  getSettingsForCwd: (cwd: string) => Promise<Settings>,
+) {
   return {
     settings: createDefaultSettingsService(ref, {
       agentEnvironment: createDefaultAgentEnvironmentService(activeDefault ?? ref.current.agentEnvironment),
@@ -65,7 +71,7 @@ export function createDefaultApplicationServices(ref: DaemonSettingsRef, activeD
     model: createDefaultModelService(ref),
     memory: createDefaultMemoryService(executionOwner),
     auth: createDefaultAuthService(),
-    context: createDefaultContextService(ref),
+    context: createDefaultContextService(ref, undefined, { getSettingsForCwd }),
     dream: createDefaultDreamService(ref, executionOwner),
     profile: createDefaultProfileService(),
     outputStyle: createDefaultOutputStyleService(),

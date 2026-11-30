@@ -51,6 +51,43 @@
         }
       }
     },
+    "/runtime/defaults": {
+      "get": {
+        "tags": ["runtime"],
+        "operationId": "runtime.getDefaults",
+        "summary": "读取 Agent 的运行默认值",
+        "parameters": [
+          {"$ref":"#/components/parameters/ProtocolVersion"},
+          {"name":"cwd","in":"query","schema":{"type":"string"},"description":"daemon 所在机器的绝对工作目录。省略时读取全局默认值。"}
+        ],
+        "responses": {
+          "200": {"description":"读取成功。","content":{"application/json":{"schema":{"$ref":"#/components/schemas/RuntimeDefaults"}}}},
+          "401": {"$ref":"#/components/responses/Unauthorized"},
+          "426": {"$ref":"#/components/responses/ProtocolMismatch"},
+          "default": {"description":"HTTP 错误。","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}
+        }
+      }
+    },
+    "/commands": {
+      "get": {
+        "tags": ["runtime"],
+        "operationId": "runtime.listCommands",
+        "summary": "列出工作目录的会话命令和技能模板",
+        "parameters": [
+          {"$ref":"#/components/parameters/ProtocolVersion"},
+          {"name":"cwd","in":"query","required":true,"schema":{"type":"string"},"description":"daemon 所在机器的工作目录。"}
+        ],
+        "responses": {
+          "200": {"description":"读取成功。","content":{"application/json":{"schema":{
+            "type":"object","required":["commands"],
+            "properties":{"commands":{"type":"array","items":{"$ref":"#/components/schemas/CommandCatalogEntry"}}}
+          }}}},
+          "401": {"$ref":"#/components/responses/Unauthorized"},
+          "426": {"$ref":"#/components/responses/ProtocolMismatch"},
+          "default": {"description":"HTTP 错误。","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}
+        }
+      }
+    },
     "/models": {
       "get": {
         "tags": ["runtime"],
@@ -2980,6 +3017,38 @@
           }
         },
         "required": ["name","displayName","models"]
+      },
+      "RuntimeDefaults": {
+        "type": "object",
+        "required": ["modelDisabled", "approvalMode", "workMode", "showReasoning", "pluginsEnabled"],
+        "properties": {
+          "model": {"type":"string"},
+          "provider": {"type":"string"},
+          "modelDisabled": {"type":"boolean"},
+          "approvalMode": {"type":"string","enum":["ask","auto_review","full_access"]},
+          "workMode": {"type":"string","enum":["execute","plan"]},
+          "maxTurns": {"type":"integer","minimum":0},
+          "showReasoning": {"type":"boolean"},
+          "pluginsEnabled": {"type":"boolean"}
+        }
+      },
+      "CommandCatalogEntry": {
+        "type": "object",
+        "required": ["name", "kind"],
+        "properties": {
+          "name": {"type":"string"},
+          "kind": {"type":"string","enum":["session","template"]},
+          "displayName": {"type":"string"},
+          "description": {"type":"string"},
+          "source": {"type":"string","enum":["builtin","bundled","user","plugin","project"]},
+          "argumentHint": {"type":"string"},
+          "selection": {"type":"string","enum":["execute","submenu","insert"]},
+          "requiresEmptyComposer": {"type":"boolean"},
+          "skillName": {"type":"string"},
+          "path": {"type":"string"}
+        },
+        "if": {"properties":{"kind":{"const":"template"}}},
+        "then": {"required":["skillName","path"]}
       },
       "AgentPersona": {
         "type": "object",

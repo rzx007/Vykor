@@ -76,6 +76,7 @@ console.log("packed Node client and service: ok");
 
   writeFileSync(join(sandbox, "consumer.ts"), `
 import { VykorClient, FilesResource, syncEvents, waitForRun, type SessionRecord, type SessionRunRecord,
+  type RuntimeDefaults, type CommandCatalogEntry,
   type SessionDirectoryResult, type SessionFileInfo, type SessionTextFileResult,
   type SessionFindFilesResult, type SessionSearchFilesResult, type SessionFileErrorCode,
 } from "@rzx/client";
@@ -87,6 +88,11 @@ import { Service, type EnsureServiceOptions, type ServiceEndpoint } from "@rzx/c
 const client = new VykorClient({ baseUrl: "http://127.0.0.1:8787" });
 async function consume(endpoint: ServiceEndpoint) {
   const connected = new VykorClient(Service.clientOptions(endpoint));
+  const defaults: RuntimeDefaults = await connected.runtime.getDefaults({ cwd: "/workspace" });
+  const commands: CommandCatalogEntry[] = await connected.runtime.listCommands({ cwd: "/workspace" });
+  void [defaults.model, defaults.approvalMode, commands[0]?.kind];
+  // @ts-expect-error provider credentials are not Agent runtime defaults
+  defaults.apiKey;
   const session: SessionRecord = await connected.sessions.create({ cwd: "/workspace", model: "configured-model" });
   const files: FilesResource = connected.files;
   const signal = AbortSignal.timeout(1000);

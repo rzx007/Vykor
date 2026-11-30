@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Composer } from "../composer"
 import { PermissionModeMenu } from "../controls"
 import { emptyComposerDocument } from "@renderer/stores/desktop-session/composer-document"
+import { NEW_CONVERSATION_SCOPE } from "@renderer/stores/desktop-session/composer-draft-state"
 
 describe("Composer attach button", () => {
   let container: HTMLDivElement
@@ -169,13 +170,17 @@ describe("Composer attach button", () => {
     const onWorkModeChange = vi.fn()
     const onSelectPermissionMode = vi.fn()
     const props = {
-      id: "plan-toggle", draft: emptyComposerDocument, sending: false, models: [],
+      id: "plan-toggle", composerScope: NEW_CONVERSATION_SCOPE, draft: emptyComposerDocument, sending: false, models: [],
       selectedModel: null, selectedProvider: null, modelLabel: "模型",
       permissionMode: "full_access" as const, effort: null,
       onDraftChange: vi.fn(), onSubmit: vi.fn(), onSelectModel: vi.fn(),
       onSelectPermissionMode, onSelectEffort: vi.fn(), onWorkModeChange,
     }
     await act(async () => root.render(createElement(Composer, props)))
+    const useExecute = [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent?.includes("默认工作模式"))
+    await act(async () => useExecute!.click())
+    expect(onWorkModeChange).toHaveBeenCalledExactlyOnceWith("execute")
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="添加上下文"]')!.click())
     const option = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')]
       .find((button) => button.textContent?.includes("计划模式"))

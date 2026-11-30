@@ -9,8 +9,7 @@ it("writes approval and work modes independently when creating a session", async
     ...input, id: "new", title: "", status: "idle", createdAt: 1, updatedAt: 1,
   }))
   const client = {
-    system: { getSettings: async () => ({}) },
-    runtime: { listModels: async () => [{ models: [{ id: "model", providerName: "local" }] }] },
+    runtime: { getDefaults: vi.fn(async () => ({ modelDisabled: false, approvalMode: "ask", workMode: "execute", showReasoning: false })), listModels: async () => [{ models: [{ id: "model", providerName: "local" }] }] },
     sessions: { create },
   }
   await new SessionOperations().createSession(client as never, {

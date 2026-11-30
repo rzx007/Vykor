@@ -13,8 +13,8 @@ import {
   type ModelProviderInfo,
   type VykorClientState,
   type SessionRecord,
+  type CommandCatalogEntry,
 } from "@rzx/client";
-import type { CommandCatalogEntry } from "@vykor/daemon-admin/workspace";
 
 import type { FrontendConfig, McpServerSnapshot, TranscriptItem } from "../types";
 import {
@@ -41,7 +41,6 @@ import {
   shouldAutoActivateSession,
   shouldCoalesceClientState,
   statusSessionMode,
-  stringSetting,
   type DefaultRuntimeSettings,
   type TuiDaemonAdmin,
 } from "./sync-submodules";
@@ -507,31 +506,28 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
       try {
         await client.protocol.health();
         const cwd = daemon.cwd ?? process.cwd();
-        const { catalog, system } = getAdmin();
-        const [settings, sessions, commands] = await Promise.all([
-          system.getSettings().catch(() => ({}) as Record<string, unknown>),
+        const [defaults, sessions, commands] = await Promise.all([
+          client.runtime.getDefaults({ cwd }),
           client.sessions.list({ cwd, limit: 20 }),
-          catalog.listCommands({ cwd }).catch(() => [] as CommandCatalogEntry[]),
+          client.runtime.listCommands({ cwd }).catch(() => [] as CommandCatalogEntry[]),
         ]);
-        const model = daemon.model ?? stringSetting(settings.model) ?? "default";
-        setShowReasoning(settings.showReasoning === true);
-        const provider = stringSetting(settings.provider);
-        const baseUrl = stringSetting(settings.baseUrl);
-        const apiFormat = settings.apiFormat === "anthropic" || settings.apiFormat === "openai" ? settings.apiFormat : undefined;
-        const permission = settings.permission && typeof settings.permission === "object"
-          ? settings.permission as Record<string, unknown> : {};
-        const approvalMode = normalizeApprovalMode(daemon.approvalMode ?? daemon.permissionMode ?? permission.mode) ?? "ask";
+        if (cancelled) return;
+        const model = daemon.model ?? defaults.model ?? "default";
+        setShowReasoning(defaults.showReasoning);
+        const provider = defaults.provider;
+        const maxTurns = daemon.maxTurns ?? defaults.maxTurns;
+        const pluginsEnabled = daemon.pluginsEnabled ?? defaults.pluginsEnabled;
+        const approvalMode = normalizeApprovalMode(daemon.approvalMode ?? daemon.permissionMode)
+          ?? defaults.approvalMode;
         const workMode = isWorkMode(daemon.workMode) ? daemon.workMode
-          : (daemon.permissionMode ?? permission.mode) === "plan" ? "plan" : "execute";
+          : daemon.permissionMode === "plan" ? "plan" : defaults.workMode;
         defaultRuntimeRef.current = {
           model,
           approvalMode,
           workMode,
+          pluginsEnabled,
           ...(provider ? { provider } : {}),
-          ...(baseUrl ? { baseUrl } : {}),
-          ...(apiFormat ? { apiFormat } : {}),
         };
-        if (cancelled) return;
         listedSessionsRef.current = Object.fromEntries(sessions.map((session) => [session.id, session]));
         setCommandCatalog(commands);
         setStatus((current) => ({
@@ -542,17 +538,19 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
           approval_mode: approvalMode,
           permission_mode: approvalMode,
           work_mode: workMode,
-          ...(typeof daemon?.maxTurns === "number" ? { max_turns: daemon.maxTurns } : {}),
+          max_turns: maxTurns,
           session_mode: statusSessionMode(daemon?.sessionMode),
         }));
         const session = sessions[0];
-        if (session && shouldAutoActivateSession(session, model, daemon?.pluginsEnabled)) {
+        if (session && shouldAutoActivateSession(session, model, pluginsEnabled)) {
           activateSession(session);
           void client.sessions.get(session.id).catch(() => {});
         }
         setReady(true);
       } catch (error) {
         if (cancelled) return;
+        clientRef.current = null;
+        adminRef.current = null;
         setReady(true);
         reportError(error instanceof Error ? error.message : String(error));
       }
@@ -693,7 +691,7 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
         workMode: statusRef.current.work_mode ?? initialWorkMode,
         maxTurns: statusRef.current.max_turns ?? daemon?.maxTurns,
         sessionMode: nextSessionModeRef.current,
-        pluginsEnabled: daemon?.pluginsEnabled,
+        pluginsEnabled: defaultRuntimeRef.current.pluginsEnabled,
       });
       const session = await client.sessions.create({
         cwd,
@@ -713,9 +711,9 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
 
   useEffect(() => {
     if (!ready || sentInitialPromptRef.current || !config.initial_prompt) return;
-    sentInitialPromptRef.current = true;
     const client = clientRef.current;
     if (!client) return;
+    sentInitialPromptRef.current = true;
     setLocalBusy(true);
     void (async () => {
       const session = activeSessionId ? (clientState.sessions[activeSessionId] ?? (await client.sessions.get(activeSessionId))) : await createAndSwitchSession();

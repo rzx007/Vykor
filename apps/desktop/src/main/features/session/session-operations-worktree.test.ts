@@ -10,8 +10,8 @@ const ownerRoot = resolve("test-owner")
 const worktreePath = resolve("test-tasks", "tree")
 const base = { projectId: "project", cwd: ownerRoot, model: "model", provider: "provider", taskLocation: "worktree" as const }
 function client() {
-  return { system: { getSettings: vi.fn(async () => ({})) },
-    runtime: { listModels: vi.fn(async () => [{ name: "provider", models: [{ id: "model", providerName: "provider" }] }]) },
+  return {
+    runtime: { getDefaults: vi.fn(async () => ({ modelDisabled: false, approvalMode: "ask", workMode: "execute", showReasoning: false })), listModels: vi.fn(async () => [{ name: "provider", models: [{ id: "model", providerName: "provider" }] }]) },
     sessions: { create: vi.fn(async (input: Record<string, unknown>) => ({ ...input, id: "session", title: "", status: "idle", createdAt: 1, updatedAt: 1 })), archive: vi.fn(async () => ({})) } }
 }
 beforeEach(() => { vi.resetAllMocks(); git.createTaskWorktree.mockResolvedValue({ id: "tree", path: worktreePath, branch: "task/tree" }) })
@@ -46,7 +46,7 @@ describe("task worktree creation", () => {
   })
   it("rejects a disabled model before allocating a worktree", async () => {
     const api = client()
-    api.system.getSettings.mockResolvedValue({ modelDisabled: true })
+    api.runtime.getDefaults.mockImplementation(async () => ({ modelDisabled: true, approvalMode: "ask", workMode: "execute", showReasoning: false }))
     await expect(new SessionOperations().createSession(api as never, base)).rejects.toThrow(/默认模型已停用/)
     expect(git.createTaskWorktree).not.toHaveBeenCalled()
   })

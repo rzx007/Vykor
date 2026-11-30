@@ -63,8 +63,7 @@ export function createStartSessionAction(
       selectedProvider,
       defaultModel,
       defaultProvider,
-      selectedPermissionMode,
-      selectedWorkMode,
+      newSessionModes,
       selectedEffort,
     } = get()
     const model = selectedModel ?? defaultModel
@@ -103,25 +102,20 @@ export function createStartSessionAction(
       const project = workspaceMode === "project" && selectedProject
         ? await resolveProjectForSession(selectedProject, set)
         : null
-      const sessionInput: CreateDesktopSessionInput =
-        workspaceMode === "project" && project
-          ? {
-              projectId: project.id,
-              ...(options?.taskLocation ? { taskLocation: options.taskLocation } : {}),
-              cwd: selectedProject?.path ?? project.path,
-              model,
-              ...(provider ? { provider } : {}),
-              permissionMode: selectedPermissionMode,
-              workMode: selectedWorkMode,
-              ...(selectedEffort ? { effort: selectedEffort } : {}),
-            }
-          : {
-              model,
-              ...(provider ? { provider } : {}),
-              permissionMode: selectedPermissionMode,
-              workMode: selectedWorkMode,
-              ...(selectedEffort ? { effort: selectedEffort } : {}),
-            }
+      const runtime = {
+        model,
+        ...(provider ? { provider } : {}),
+        ...newSessionModes,
+        ...(selectedEffort ? { effort: selectedEffort } : {}),
+      }
+      const sessionInput: CreateDesktopSessionInput = project
+        ? {
+            ...runtime,
+            projectId: project.id,
+            ...(options?.taskLocation ? { taskLocation: options.taskLocation } : {}),
+            cwd: selectedProject?.path ?? project.path,
+          }
+        : runtime
       // 创建会话
       const session = await window.desktop.sessions.create(sessionInput)
       startedSessionId = session.id
@@ -191,6 +185,7 @@ export function createStartSessionAction(
           ...(ownsCurrentPage
             ? {
                 activeSessionId: session.id,
+                newSessionModes: {},
               }
             : {}),
         }

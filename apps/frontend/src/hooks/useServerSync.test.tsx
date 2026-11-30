@@ -475,6 +475,10 @@ test("useServerSync hydrates daemon state and sends prompt/permission replies", 
       return jsonResponse({ ok: true });
     }
     if (pathname === "/capabilities") return capabilitiesResponse();
+    if (pathname === "/runtime/defaults") return jsonResponse({
+      model: "settings-model", provider: "openrouter", modelDisabled: false,
+      approvalMode: "ask", workMode: "execute", maxTurns: 50, showReasoning: false,
+    });
     if (pathname === "/settings" && init?.method === "PATCH") {
       const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
       return jsonResponse({
@@ -1104,10 +1108,11 @@ test("useServerSync hydrates daemon state and sends prompt/permission replies", 
   }
 
   expect(captured?.ready).toBe(true);
-  for (const path of ["/commands", "/sessions"]) {
+  for (const path of ["/runtime/defaults", "/commands", "/sessions"]) {
     const request = calls.map(call => new URL(call.url)).find(url => url.pathname === path);
     expect(request?.searchParams.get("cwd")).toBe(session.cwd);
   }
+  expect(calls.some(({ url }) => new URL(url).pathname === "/settings")).toBe(false);
   expect(captured?.transcript.map((item) => item.text)).toContain("hello from daemon");
   expect(captured?.transcript).toContainEqual(
     expect.objectContaining({
@@ -1521,7 +1526,7 @@ test("useServerSync reconnects the active session when daemon identity changes",
     const pathname = requestUrl.pathname;
     if (pathname === "/health") return jsonResponse({ ok: true });
     if (pathname === "/capabilities") return capabilitiesResponse();
-    if (pathname === "/settings") return jsonResponse({ settings: { model: "m" } });
+    if (pathname === "/runtime/defaults") return jsonResponse({ model: "m", modelDisabled: false, approvalMode: "ask", workMode: "execute", showReasoning: false });
     if (pathname === "/commands") return jsonResponse({ commands: [] });
     if (pathname === "/sessions") return jsonResponse({ sessions: [session] });
     if (pathname === "/sessions/s1") return jsonResponse({ session });
@@ -1604,9 +1609,10 @@ test("useServerSync starts on the new-session home when the latest session uses 
     const pathname = new URL(String(url)).pathname;
     if (pathname === "/health") return jsonResponse({ ok: true });
     if (pathname === "/capabilities") return capabilitiesResponse();
-    if (pathname === "/settings")
+    if (pathname === "/runtime/defaults")
       return jsonResponse({
-        settings: { model: "new-model", provider: "openrouter" },
+        model: "new-model", provider: "openrouter", modelDisabled: false,
+        approvalMode: "ask", workMode: "execute", showReasoning: false,
       });
     if (pathname === "/commands") return jsonResponse({ commands: [] });
     if (pathname === "/sessions" && init?.method === "POST") {
@@ -1922,7 +1928,7 @@ function workflowJobFixture(options: {
     });
     if (requestUrl.pathname === "/health") return jsonResponse({ ok: true });
     if (requestUrl.pathname === "/capabilities") return capabilitiesResponse();
-    if (requestUrl.pathname === "/settings") return jsonResponse({ settings: { model: "m" } });
+    if (requestUrl.pathname === "/runtime/defaults") return jsonResponse({ model: "m", modelDisabled: false, approvalMode: "ask", workMode: "execute", showReasoning: false });
     if (requestUrl.pathname === "/commands") return jsonResponse({ commands: [] });
     if (requestUrl.pathname === "/sessions") return jsonResponse({ sessions: [session] });
     if (requestUrl.pathname === `/sessions/${session.id}`) return jsonResponse({ session });
@@ -2926,7 +2932,7 @@ test("useServerSync ignores stale Jobs responses after switching sessions", asyn
     const requestUrl = new URL(String(url));
     if (requestUrl.pathname === "/health") return jsonResponse({ ok: true });
     if (requestUrl.pathname === "/capabilities") return capabilitiesResponse();
-    if (requestUrl.pathname === "/settings") return jsonResponse({ settings: { model: "m" } });
+    if (requestUrl.pathname === "/runtime/defaults") return jsonResponse({ model: "m", modelDisabled: false, approvalMode: "ask", workMode: "execute", showReasoning: false });
     if (requestUrl.pathname === "/commands") return jsonResponse({ commands: [] });
     if (requestUrl.pathname === "/sessions") return jsonResponse({ sessions: [sessionA, sessionB] });
     if (requestUrl.pathname === `/sessions/${sessionA.id}` || requestUrl.pathname === `/sessions/${sessionB.id}`) {

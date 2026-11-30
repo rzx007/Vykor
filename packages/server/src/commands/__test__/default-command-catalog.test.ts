@@ -108,6 +108,11 @@ describe("createDefaultCommandCatalog", () => {
       expect(commands.map((command) => command.name)).toContain(
         "/scoped:command-b",
       );
+      const scopedCatalog = createDefaultCommandCatalog(async (cwd) => ({
+        ...settings, plugins: { ...settings.plugins, enabled: cwd !== cwdB },
+      }));
+      expect((await scopedCatalog.list({ cwd: cwdA })).map(({ name }) => name)).toContain("/scoped:command-a");
+      expect((await scopedCatalog.list({ cwd: cwdB })).some(({ source }) => source === "plugin")).toBe(false);
       expect(getAgentDefinition("dev.vykor.plugin-a:reviewer", discoveryA.agentDefinitions)?.model).toBe("model-a");
     } finally {
       if (previousConfigDir === undefined) {

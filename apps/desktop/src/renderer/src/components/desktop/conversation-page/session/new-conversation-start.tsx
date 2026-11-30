@@ -124,7 +124,7 @@ export function NewConversationStart({
   models: DesktopModel[]
   selectedModel: string | null
   selectedProvider: string | null
-  selectedPermissionMode: DesktopPermissionMode
+  selectedPermissionMode?: DesktopPermissionMode
   workMode?: DesktopWorkMode
   modeChangePending?: boolean
   onWorkModeChange?: (mode: DesktopWorkMode) => void

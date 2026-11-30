@@ -6,7 +6,7 @@ import {
   formatContextUsageReport,
   type ContextUsageSnapshot,
 } from "@vykor/core";
-import { getCredentialsFilePath, getConfigDir } from "@vykor/host-config";
+import { getCredentialsFilePath, getConfigDir, type Settings } from "@vykor/host-config";
 import {
   buildPromptLayers,
   buildPromptLedgerSegments,
@@ -71,6 +71,7 @@ export function createDefaultContextService(
       cwd: string;
       previousContextWindow?: number;
     }) => Promise<ContextUsageSnapshot | null>;
+    getSettingsForCwd?: (cwd: string) => Promise<Settings>;
     listProviders?: () => Promise<ModelProviderInfo[]> | ModelProviderInfo[];
     resolveModelLimits?: (input: {
       model: string;
@@ -78,10 +79,11 @@ export function createDefaultContextService(
     }) => Promise<ModelContextLimits> | ModelContextLimits;
   } = {},
 ): ContextService {
+  const getSettingsForCwd = options.getSettingsForCwd ?? (() => readCurrentSettings(ref));
   const service: ContextService = {
     async composerCatalog({ cwd, sessionId }) {
       const loadCatalog = async () => {
-        const settings = await readCurrentSettings(ref);
+        const settings = await getSettingsForCwd(cwd);
         const { pluginCapabilityInventory, skillRegistry } = await discoverVykorExtensions(cwd, settings);
         return {
           commands: mergeCommandCatalog(listSkillCommands(skillRegistry)),
@@ -97,7 +99,7 @@ export function createDefaultContextService(
       });
     },
     async plugins({ cwd }) {
-      const settings = await readCurrentSettings(ref);
+      const settings = await getSettingsForCwd(cwd);
       const { pluginCapabilityInventory } = await discoverVykorExtensions(cwd, settings);
       return { plugins: listPluginCatalogEntries(pluginCapabilityInventory) };
     },

@@ -15,6 +15,8 @@
 
 `chooseProject` 通过系统弹窗选择目录，通过 `readLocalProjectDirectory` 读取本机 Git 分支。打开侧栏已登记的项目也使用本机分支读取入口。新目录在创建 Agent 会话前调用 `inspectProject`，用 daemon 返回的项目 ID 创建会话。
 
+`bootstrap` 通过公开 SDK 读取全局运行默认值。创建会话时，Main 用用户的全局审批设置和项目的默认工作模式，输入框中明确选择的模式优先。单独读取命令时使用公开 SDK。输入框合并读取命令、插件与用量时走同一个内部请求。
+
 ## 新增代码和测试
 
 `read-tool-image-preview.ts` 仍只接受后台保存的成功 Read 图片结果；其 Native 历史路径先经 `resolveManagedHistoryPath` 解析并检查真实边界，再执行原图片格式、大小和解码限制。附件卡片使用 assetId，继续走已授权的附件下载流程；不会改写历史正文、工具参数原文或 Shell 命令。

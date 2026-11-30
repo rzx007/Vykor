@@ -135,7 +135,7 @@ try {
     aborts(timeout),
   ]);
   await Promise.race([exercise(baseUrl, token), failedProvider.promise, aborts(timeout)]);
-  console.log("installed CLI + independent SDK: idempotence, approval, question, reconnect, transcript and targeted stop ok");
+  console.log("installed CLI + independent SDK: runtime defaults, commands, idempotence, approval, question, reconnect, transcript and targeted stop ok");
 } catch (error) {
   if (diagnostics) console.error(diagnostics);
   throw error;
@@ -200,8 +200,19 @@ async function exercise(baseUrl, token) {
   assert.equal(browserHost.status, 404);
   const models = await first.runtime.listModels();
   assert.ok(models.some(item => item.models.some(entry => entry.id === model)), "CLI must expose its configured model");
+  const defaults = await first.runtime.getDefaults({ cwd: workspace, signal: timeout });
+  assert.equal(defaults.model, model);
+  assert.equal(defaults.provider, provider);
+  assert.equal(defaults.modelDisabled, false);
+  assert.equal(defaults.approvalMode, "ask");
+  assert.equal(defaults.workMode, "execute");
+  assert.equal(defaults.pluginsEnabled, false);
+  for (const key of ["apiKey", "credentials", "baseUrl", "customProviders"]) assert.equal(key in defaults, false);
+  const commands = await first.runtime.listCommands({ cwd: workspace, signal: timeout });
+  assert.ok(commands.some(entry => entry.name === "/compact" && entry.kind === "session"));
   const session = await first.sessions.create({
-    cwd: workspace, model, metadata: { runtime: { model, provider, approvalMode: "ask" } },
+    cwd: workspace, model: defaults.model,
+    metadata: { runtime: { model: defaults.model, provider: defaults.provider, approvalMode: defaults.approvalMode, workMode: defaults.workMode } },
   });
   const observation = subscription(first, session.id);
   await observation.until(update => update.source === "snapshot");

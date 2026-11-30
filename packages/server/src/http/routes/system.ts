@@ -1,4 +1,6 @@
 import { Hono } from "hono";
+import { isAbsolute } from "node:path";
+import { normalizeApprovalMode } from "@vykor/host-config";
 import { executionObservationDto } from "../mappers/execution-observability.js";
 import { withProviderConfigurationUpdate } from "../provider-configuration-update.js";
 
@@ -22,7 +24,7 @@ import type { DaemonControlService } from "../../application/control/index.js";
 import type { ApplicationRetentionService } from "../../application/retention/application-retention-service.js";
 import { DEFAULT_ATTACHMENT_LIMITS } from "@vykor/services";
 import { CURRENT_PROTOCOL_VERSION, parseExecutionObservationFilter } from "@vykor/protocol";
-import type { AttachmentLimits, ServerCapabilities } from "@vykor/protocol";
+import type { AttachmentLimits, RuntimeDefaults, ServerCapabilities } from "@vykor/protocol";
 import { settingsPatchRuntimeImpact } from "../../application/default-services/configuration/settings-service.js";
 import type { PluginLifecycle } from "../../application/session/plugins/plugin-lifecycle.js";
 
@@ -35,6 +37,7 @@ export interface SystemRoutesContext {
   pluginLifecycle?: PluginLifecycle;
   version?: string;
   commandCatalog?: CommandCatalogProvider;
+  resolveRuntimeSettings?: (cwd?: string) => Promise<Record<string, unknown>>;
   settingsService?: SettingsService;
   providerService?: ProviderService;
   modelService?: ModelService;
@@ -211,6 +214,24 @@ export function createSystemRoutes(context: SystemRoutesContext): Hono {
       } finally {
         lease.release();
       }
+    })
+    .get("/runtime/defaults", async (c) => {
+      const cwd = c.req.query("cwd");
+      if (cwd !== undefined && !isAbsolute(cwd)) return errorResponse(400, "cwd must be an absolute path");
+      const settings = await (context.resolveRuntimeSettings?.(cwd) ?? context.settingsService?.get()) ?? {};
+      const permission = settings.permission as { mode?: unknown } | undefined;
+      const plugins = settings.plugins as { enabled?: unknown } | undefined;
+      const { model, provider, maxTurns } = settings;
+      return jsonResponse({
+        ...(typeof model === "string" && model.trim() ? { model } : {}),
+        ...(typeof provider === "string" && provider.trim() ? { provider } : {}),
+        modelDisabled: settings.modelDisabled === true,
+        approvalMode: normalizeApprovalMode(permission?.mode) ?? "ask",
+        workMode: permission?.mode === "plan" ? "plan" : "execute",
+        ...(typeof maxTurns === "number" && Number.isSafeInteger(maxTurns) && maxTurns >= 0 ? { maxTurns } : {}),
+        showReasoning: settings.showReasoning === true,
+        pluginsEnabled: plugins?.enabled !== false,
+      } satisfies RuntimeDefaults);
     })
     .get("/commands", async (c) => {
       const cwd = c.req.query("cwd");

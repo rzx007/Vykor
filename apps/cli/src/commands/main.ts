@@ -236,6 +236,12 @@ export async function mainAction(
     process.chdir(options.cwd);
   }
 
+  const mode = resolveMainEntryMode(prompt, options);
+  if (mode === "tui" && !options.debug) {
+    await runTuiMode(options, prompt);
+    return;
+  }
+
   const overrides: Partial<Settings> = {};
   if (options.model) overrides.model = options.model;
   if (options.apiFormat) overrides.apiFormat = options.apiFormat as Settings["apiFormat"];
@@ -251,8 +257,6 @@ export async function mainAction(
     console.log("Settings:", JSON.stringify(settings, null, 2));
   }
 
-  const mode = resolveMainEntryMode(prompt, options);
-
   if (mode === "dry-run") {
     const { runDryRun } = await import("../dry-run");
     await runDryRun(settings, options);
@@ -264,7 +268,7 @@ export async function mainAction(
     return;
   }
 
-  await runTuiMode(settings, options, prompt);
+  await runTuiMode(options, prompt);
 }
 
 /**
@@ -306,13 +310,11 @@ async function runPrintMode(
  * 前端通过 `useServerSync` 与 daemon 通信。
  * 本进程 stdio inherit 终端给 opentui，等前端退出后 process.exit。详见 docs/tui-flow.md。
  *
- * @param settings - 当前加载的应用设置
  * @param options - 命令行选项，用于启动/attach daemon 并传给前端
  * @param prompt - 可选的初始提示词，写入 frontendConfig.initial_prompt
  * @returns Promise<void>
  */
 async function runTuiMode(
-  settings: Settings,
   options: MainOptions,
   prompt?: string,
 ): Promise<void> {
@@ -343,16 +345,18 @@ async function runTuiMode(
     daemon = await ensureLocalDaemon();
   }
 
+  const modes = resolveRuntimeModes(options, undefined);
   const frontendConfig = JSON.stringify({
     daemon: {
       url: daemon.url,
       token: daemon.token,
-      cwd: options.cwd ? path.resolve(options.cwd) : process.cwd(),
-      model: options.model ?? settings.model,
-      ...resolveRuntimeModes(options, settings.permission.mode),
-      maxTurns: options.maxTurns ?? settings.maxTurns,
+      cwd: process.cwd(),
+      model: options.model,
+      approvalMode: options.permissionMode || options.dangerouslySkipPermissions ? modes.approvalMode : undefined,
+      workMode: options.workMode || options.plan || options.permissionMode === "plan" ? modes.workMode : undefined,
+      maxTurns: options.maxTurns,
       sessionMode: isCoordinatorSessionRequested(options) ? "coordinator" : null,
-      pluginsEnabled: options.plugins === false ? false : settings.plugins?.enabled,
+      pluginsEnabled: options.plugins === false ? false : undefined,
     },
     initial_prompt: prompt ?? null,
     theme: options.theme ?? "default",

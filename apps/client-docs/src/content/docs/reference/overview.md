@@ -21,7 +21,7 @@ API 参考从发布包的两个公开入口生成：
 | `VykorClient` 属性 | 公开能力 |
 | --- | --- |
 | `protocol` | 健康检查、协议和功能能力查询 |
-| `runtime` | `listModels`、`listAgentPersonas`、`listSkills`、`getSessionMcp`，只读查询 daemon 已配置的能力 |
+| `runtime` | `getDefaults`、`listCommands`、`listModels`、`listAgentPersonas`、`listSkills`、`getSessionMcp`，只读查询 daemon 已配置的能力 |
 | `sessions` | 会话创建和配置、输入准入与队列、运行中断和恢复、历史、分叉、回退、Goal、用量、归档和删除 |
 | `permissions` | 查询、批准、拒绝和撤销权限批准 |
 | `attachments` | 上传、读取附件记录、下载和删除 |

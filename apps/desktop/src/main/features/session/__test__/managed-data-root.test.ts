@@ -23,8 +23,7 @@ import { workspaceService } from "../../workspace/workspace-service"
 
 function client(create: (input: any) => Promise<any>) {
   return {
-    system: { getSettings: async () => ({}) },
-    runtime: { listModels: async () => [{ models: [{ id: "model", providerName: "local" }] }] },
+    runtime: { getDefaults: vi.fn(async () => ({ modelDisabled: false, approvalMode: "ask", workMode: "execute", showReasoning: false })), listModels: async () => [{ models: [{ id: "model", providerName: "local" }] }] },
     sessions: { create },
   }
 }
@@ -160,8 +159,7 @@ describe("managed workspace data root", () => {
       join(root, "external-project"),
     ]
     const api = {
-      system: { getSettings: async () => ({}) },
-      runtime: { listModels: async () => [] },
+      runtime: { getDefaults: vi.fn(async () => ({ modelDisabled: false, approvalMode: "ask", workMode: "execute", showReasoning: false })), listModels: async () => [] },
       sessions: { list: async () => [] },
       projects: { list: async () => [...projectPaths, ...realProjectPaths].map((path, id) => ({ id: String(id), path })) },
       protocol: {
@@ -177,7 +175,6 @@ describe("managed workspace data root", () => {
     vi.spyOn(connection, "getTransport").mockResolvedValue({
       path: (path: string) => path,
       request: async (path: string) => {
-        if (path === "/settings") return { settings: await api.system.getSettings() }
         if (path === "/projects") return { projects: await api.projects.list() }
         throw new Error("Unexpected daemon request: " + path)
       },

@@ -3,15 +3,15 @@ import { stat } from "node:fs/promises"
 
 import {
   type AdmitClientPromptInput,
+  type CommandCatalogEntry,
   type VykorClient,
   parseCreateSessionGoalInput,
   parseUpdateSessionGoalInput,
   parseGoalActionInput,
 } from "@rzx/client"
 import { INTERACTIVE_UI_REPLY_FORMAT, type PluginAppConversationRequest } from "@vykor/protocol"
-import type { SystemResource } from "@vykor/daemon-admin/configuration"
 import type { KnowledgeResource } from "@vykor/daemon-admin/knowledge"
-import type { CommandCatalogEntry, CommandCatalogResource, DevelopmentResource } from "@vykor/daemon-admin/workspace"
+import type { DevelopmentResource } from "@vykor/daemon-admin/workspace"
 import type { ProjectResource } from "./project-resource"
 
 import type {
@@ -59,7 +59,6 @@ import { readDesktopMetadata, toDesktopSessionRecord } from "./session-subscript
 import { execGit, listLocalBranches, parseCurrentBranch, requireGitBranchName, toDesktopProject } from "./project-operations-support"
 import {
   hasPromptItems,
-  normalizePermissionMode,
   normalizePromptAttachments,
   requirePermissionMode,
   requireWorkMode,
@@ -73,7 +72,6 @@ import { getGitPreferences } from "../settings/git-settings-storage"
 
 type ProjectClient = { projects: ProjectResource }
 type ProjectInspectionClient = ProjectClient & { development: Pick<DevelopmentResource, "getGitBranch"> }
-type SystemClient = { system: Pick<SystemResource, "getSettings"> }
 type SessionsClient = Pick<VykorClient, "sessions">
 
 type DesktopPromptInput = AdmitClientPromptInput & {
@@ -152,12 +150,11 @@ export class SessionOperations {
   }
 
   async listCommands(
-    client: { system: Pick<CommandCatalogResource, "listCommands"> },
+    client: Pick<VykorClient, "runtime">,
     cwdInput: string
   ): Promise<DesktopCommandCatalogEntry[]> {
     const cwd = resolveRequiredPath(cwdInput)
-    const commands = await client.system.listCommands({ cwd })
-    return toDesktopCommandCatalog(commands)
+    return toDesktopCommandCatalog(await client.runtime.listCommands({ cwd }))
   }
 
   async compactSession(
@@ -234,25 +231,24 @@ export class SessionOperations {
   }
 
   async createSession(
-    client: SessionsClient & Pick<VykorClient, "runtime"> & SystemClient,
+    client: SessionsClient & Pick<VykorClient, "runtime">,
     input: CreateDesktopSessionInput
   ): Promise<DesktopSessionRecord> {
     const model = requireString(input.model, "模型")
-    const settings = await client.system.getSettings()
-    if (settings.modelDisabled === true) throw new Error("默认模型已停用。请先在模型供应商设置中选择可用的默认模型。")
-    const permission = settings.permission
-    const defaultApprovalMode = normalizePermissionMode(permission && typeof permission === "object"
-      ? (permission as Record<string, unknown>).mode : undefined) ?? "ask"
-    const approvalMode = input.permissionMode === undefined ? defaultApprovalMode : requirePermissionMode(input.permissionMode)
-    const workMode = input.workMode === undefined ? "execute" : requireWorkMode(input.workMode)
-    const provider = await resolveProviderForModel(client, model, input.provider)
     const projectId = input.projectId ? requireString(input.projectId, "Project ID") : undefined
+    const projectPath = projectId ? resolveRequiredPath(input.cwd) : undefined
+    const [defaults, projectDefaults] = await Promise.all([
+      client.runtime.getDefaults(),
+      projectPath && input.workMode === undefined ? client.runtime.getDefaults({ cwd: projectPath }) : undefined,
+    ])
+    if (defaults.modelDisabled) throw new Error("默认模型已停用。请先在模型供应商设置中选择可用的默认模型。")
+    const approvalMode = input.permissionMode === undefined ? defaults.approvalMode : requirePermissionMode(input.permissionMode)
+    const workMode = input.workMode === undefined ? (projectDefaults ?? defaults).workMode : requireWorkMode(input.workMode)
+    const provider = await resolveProviderForModel(client, model, input.provider)
     const location = input.taskLocation ?? (projectId ? getGitPreferences().defaultTaskLocation : "current")
     if (location !== "current" && location !== "worktree") throw new Error("未知任务工作位置。")
     if (!projectId && location === "worktree") throw new Error("独立工作目录需要一个 Git 项目。")
-    let cwd = projectId
-      ? resolveRequiredPath(input.cwd)
-      : await allocateOutsideProjectWorkspace(getWorkspacesDir())
+    let cwd = projectPath ?? await allocateOutsideProjectWorkspace(getWorkspacesDir())
     const settingsRoot = cwd
     const gitSettingsService = projectId && location === "worktree"
       ? (await import("../settings/git-settings-service")).gitSettingsService : null

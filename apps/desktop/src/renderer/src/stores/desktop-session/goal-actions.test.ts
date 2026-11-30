@@ -88,6 +88,7 @@ describe("goal actions", () => {
         sessions: {
           getGoal: vi.fn().mockResolvedValue(null),
           create: vi.fn().mockResolvedValue(emptySessionView("s1").session),
+          setDefaultPermissionMode: vi.fn().mockResolvedValue(undefined),
           createGoal: vi.fn().mockResolvedValue(goal()),
           updateGoal: vi.fn().mockResolvedValue(goal("s1", { revision: 1 })),
           goalAction: vi.fn().mockResolvedValue(goal("s1", { status: "paused", revision: 1 })),
@@ -427,7 +428,7 @@ describe("goal actions", () => {
     useDesktopSessionStore.getState().setGoalMode(scope, true)
     useDesktopSessionStore.getState().selectEffort("high")
     useDesktopSessionStore.getState().selectWorkMode("plan")
-    useDesktopSessionStore.setState({ selectedPermissionMode: "full_access" })
+    await useDesktopSessionStore.getState().selectPermissionMode("full_access")
 
     await useDesktopSessionStore.getState().submitGoal(scope)
 

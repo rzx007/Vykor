@@ -63,3 +63,4 @@ export interface AgentPersonaInfo {
   source?: string;
   model?: string;
 }
+export type { CommandCatalogEntry, CommandKind, CommandSelection, CommandSource, RuntimeDefaults } from "@vykor/protocol";

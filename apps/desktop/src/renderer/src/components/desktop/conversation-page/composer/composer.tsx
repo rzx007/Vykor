@@ -15,6 +15,7 @@ import type {
   DesktopSessionRecord,
 } from "@shared/session-types"
 import { selectComposerDocumentText, type ComposerDocument } from "@renderer/stores/desktop-session/composer-document"
+import { NEW_CONVERSATION_SCOPE } from "@renderer/stores/desktop-session/composer-draft-state"
 import { promptQueueOnlyReason } from "@renderer/stores/desktop-session/pending-prompt-state"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session/store"
 import { pluginAppModelContexts } from "../../shell/plugin-apps/plugin-app-model-context"
@@ -57,7 +58,7 @@ export function Composer({
   selectedProvider,
   modelLabel,
   permissionMode,
-  workMode = "execute",
+  workMode,
   modeChangePending = false,
   onWorkModeChange,
   effort,
@@ -115,7 +116,7 @@ export function Composer({
   selectedModel: string | null
   selectedProvider: string | null
   modelLabel: string
-  permissionMode: DesktopPermissionMode
+  permissionMode?: DesktopPermissionMode
   workMode?: DesktopWorkMode
   modeChangePending?: boolean
   onWorkModeChange?: (mode: DesktopWorkMode) => void
@@ -196,8 +197,8 @@ export function Composer({
     if (!onCommand) throw new Error("当前界面不支持该命令。")
     await onCommand(command)
   }
-  const permissionLabel = resolvePermissionModeLabel(permissionMode)
-  const PermissionIcon = permissionModeIcons[permissionMode]
+  const permissionLabel = permissionMode ? resolvePermissionModeLabel(permissionMode) : "默认审批"
+  const PermissionIcon = permissionMode ? permissionModeIcons[permissionMode] : ShieldCheck
   const closePicker = (): void => setActivePicker(null)
   const attachDisabled = attachmentReadOnly || sending
   const canObserve = observationEnabled && !goalMode
@@ -620,7 +621,15 @@ export function Composer({
             />
           </PopoverContent>
         </Popover>
-        {workMode === "plan" ? (
+        {workMode === undefined && composerScope === NEW_CONVERSATION_SCOPE && onWorkModeChange ? (
+          <Button type="button" variant="ghost" shape="pill"
+            className="h-8 shrink-0 px-2 text-xs font-normal text-muted-foreground"
+            disabled={sending || modeChangePending}
+            title="当前使用默认工作模式，点击切换为执行模式"
+            onClick={() => onWorkModeChange("execute")}>
+            默认工作模式
+          </Button>
+        ) : workMode === "plan" ? (
           <div className="ml-1 flex h-8 shrink-0 items-center gap-1 rounded-full bg-secondary pr-3 text-xs">
             <Button type="button" variant="ghost" size="icon-sm" className="rounded-full"
               disabled={sending || modeChangePending} aria-label="退出计划模式" title="当前为计划模式，点击退出"

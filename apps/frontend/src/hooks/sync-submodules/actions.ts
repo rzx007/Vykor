@@ -8,7 +8,7 @@ import {
   type VykorClientState,
   type SessionRecord,
 } from "@rzx/client";
-import type { CommandCatalogEntry } from "@vykor/daemon-admin/workspace";
+import type { CommandCatalogEntry } from "@rzx/client";
 
 import type { FrontendConfig } from "../../types";
 import {

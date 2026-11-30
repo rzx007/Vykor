@@ -33,12 +33,12 @@ export function listSkillCommands(skillRegistry: SkillRegistry): CommandCatalogE
  * Exposes user-invocable skills as template commands; does not host the old REPL registry.
  */
 export function createDefaultCommandCatalog(
-  settings: Settings | (() => Settings),
+  settings: Settings | ((cwd: string) => Settings | Promise<Settings>),
 ): CommandCatalogProvider {
   const getSettings = typeof settings === "function" ? settings : () => settings;
   return {
     async list(input: ListCommandsInput): Promise<CommandCatalogEntry[]> {
-      const { skillRegistry } = await discoverVykorExtensions(input.cwd, getSettings());
+      const { skillRegistry } = await discoverVykorExtensions(input.cwd, await getSettings(input.cwd));
       return listSkillCommands(skillRegistry);
     },
   };

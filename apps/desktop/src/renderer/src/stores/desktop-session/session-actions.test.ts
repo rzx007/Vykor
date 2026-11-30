@@ -674,6 +674,7 @@ describe("desktop session actions", () => {
   it("does not let a pending create reclaim a conversation started from another session", async () => {
     const created = emptySessionView("session-created").session
     const source = emptySessionView("session-source").session
+    source.metadata = { runtime: { approvalMode: "auto_review", workMode: "plan" } }
     let resolveCreate!: (session: typeof created) => void
     const create = vi.fn(
       () =>
@@ -702,6 +703,7 @@ describe("desktop session actions", () => {
       activeSessionId: null,
       newConversationRuntime: { operations: {} },
       selectedModel: source.model,
+      newSessionModes: { permissionMode: "auto_review", workMode: "plan" },
     })
     expect(selectNewConversationSending(useDesktopSessionStore.getState())).toBe(false)
 
@@ -1665,8 +1667,6 @@ describe("desktop session store outside-project mode", () => {
     expect(create).toHaveBeenCalledWith({
       model: "deepseek-chat",
       provider: "deepseek",
-      permissionMode: "ask",
-      workMode: "execute",
     })
     expect(sendPrompt).toHaveBeenCalledWith({
       id: expect.any(String),

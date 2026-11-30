@@ -1,7 +1,6 @@
-import type { HttpTransport } from "@rzx/client";
+import type { CommandCatalogEntry, HttpTransport } from "@rzx/client";
 import { isJsonObject, ProtocolDataError } from "@vykor/protocol";
 import type { ClearMemoryInput, MemoryEntryRecord, PluginCatalogEntry, UpdateMemoryEntryInput } from "@vykor/protocol";
-import type { CommandCatalogEntry } from "../workspace/types.js";
 import type { FactReplacementResult, MemoryListResponse, ProjectFactRecord, StartDreamResponse } from "./types.js";
 
 export class KnowledgeResource {

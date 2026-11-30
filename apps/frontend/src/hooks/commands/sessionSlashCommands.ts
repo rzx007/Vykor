@@ -1,5 +1,5 @@
 import type { VykorClientState } from "@rzx/client";
-import type { CommandCatalogEntry } from "@vykor/daemon-admin/workspace";
+import type { CommandCatalogEntry } from "@rzx/client";
 import {
   dispatchSessionCommand,
   resolveSessionCwd,
