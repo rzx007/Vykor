@@ -3372,7 +3372,7 @@
     },
     {
       "path": "packages/protocol/src/index.ts",
-      "line": 33,
+      "line": 34,
       "text": "export * from \"./extensions/plugin-ui-history.js\";",
       "reason": "Public read-only historical parsers/resource or retired installation inventory; no execution method."
     },
