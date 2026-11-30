@@ -1,0 +1,918 @@
+import { randomUUID } from "node:crypto"
+import type { SessionMessagePartRecord } from "@rzx/client"
+import type {
+  DesktopContributionCatalog,
+  DesktopContributionResource,
+  DesktopResourceRequest,
+} from "@vykor/protocol"
+import { copyPluginAppJson, DESKTOP_PLACEMENTS, isDesktopSettingValue } from "@vykor/protocol"
+import { join } from "node:path"
+import {
+  desktopExtensionMethodParameters,
+  isDesktopExtensionMethod,
+} from "../../../shared/desktop-extension-methods"
+import {
+  desktopExtensionKey,
+  sameExtensionDocument,
+  type DesktopExtensionEntry,
+  type DesktopExtensionKey,
+  type DesktopExtensionPreferenceChange,
+  type DesktopExtensionRequest,
+  type DesktopExtensionsAPI,
+  type DesktopExtensionSnapshot,
+} from "../../../shared/desktop-extension-types"
+import { type IsolatedDocumentStore } from "../plugin-apps/isolated-documents"
+import { ExtensionPreferences } from "./preferences"
+import {
+  checkedImage,
+  firstFrame,
+  hashAsset,
+  importVisualAsset,
+  localVisualImage,
+} from "./start-visual-assets"
+
+import {
+  WindowSessions,
+  abortSessionReads,
+  acceptsSession,
+  sessionPlacement,
+  sessionDenied,
+  type SessionBinding,
+  type SessionDependencies,
+} from "./window-sessions"
+import {
+  readExtensionMessages,
+  readExtensionSummary,
+  readExtensionTool,
+  requireSessionMessage,
+  sessionToolPart,
+} from "./session-access"
+
+export interface ExtensionConnection {
+  getMessagePart?(
+    sessionId: string,
+    messageId: string,
+    partId: string,
+    signal: AbortSignal
+  ): Promise<SessionMessagePartRecord>
+  client: object
+  storePath: string
+  resources: {
+    desktopCatalog(): Promise<DesktopContributionCatalog>
+    desktopResource(
+      input: DesktopResourceRequest
+    ): Promise<DesktopContributionResource & { bytes: Uint8Array }>
+  }
+}
+interface Dependencies extends SessionDependencies {
+  getConnection(): Promise<ExtensionConnection>
+  defaultStorePath: string
+  preferences: ExtensionPreferences
+  documents: IsolatedDocumentStore
+  ownerEpoch(id: number): number | undefined
+  liveFrames?(id: number): number[]
+  chooseFile(owner: number): Promise<string | null>
+  changed(snapshot: DesktopExtensionSnapshot): void
+}
+type Input<K extends keyof DesktopExtensionsAPI> = Parameters<DesktopExtensionsAPI[K]>[0]
+interface Authority {
+  generation: number
+  sourceKey: string
+  connection: ExtensionConnection
+  entries: DesktopExtensionEntry[]
+}
+interface Binding extends SessionBinding {
+  epoch: number
+  mountedCapabilities: string[]
+  handshaken: boolean
+}
+class CatalogOfflineError extends Error {
+  constructor(cause: unknown) {
+    super("desktop_extension_catalog_offline", { cause })
+  }
+}
+function canCloseView(placement: DesktopExtensionEntry["placement"]): boolean {
+  return (
+    sessionPlacement(placement) ||
+    placement === "shell.floating" ||
+    placement === "settings.extension" ||
+    placement === "main.page"
+  )
+}
+const denied = (): never => {
+  throw new Error("desktop_extension_unavailable")
+}
+function keyOf(entry: DesktopExtensionKey): DesktopExtensionKey {
+  return { sourceKey: entry.sourceKey, pluginId: entry.pluginId, id: entry.id }
+}
+function renderAllowed(entry: DesktopExtensionEntry): boolean {
+  return (
+    entry.requiredCapabilities.includes("desktop:render") &&
+    entry.approvedCapabilities.includes("desktop:render")
+  )
+}
+
+export class DesktopExtensionService {
+  private readonly bindings = new Map<string, Binding>()
+  private readonly sessions: WindowSessions
+  private disposed = false
+  private generation = 0
+  private connection?: ExtensionConnection
+  private revision = -1
+  private minRevision = -1
+  private entries: DesktopExtensionEntry[] = []
+  private settingsByPlugin: DesktopContributionCatalog["settingsByPlugin"] = {}
+  private online = false
+  private pendingRead?: {
+    generation: number
+    minimum: number
+    result: Promise<DesktopContributionCatalog>
+  }
+  private retry?: ReturnType<typeof setTimeout>
+  private lastOwner?: number
+  private sourceKey: string
+  constructor(private readonly deps: Dependencies) {
+    this.sessions = new WindowSessions(deps, () => this.bindings.values())
+    this.sourceKey = deps.preferences.sourceKey(deps.defaultStorePath)
+  }
+
+  private ownerEpoch(owner: number): number {
+    if (this.disposed) return denied()
+    return this.deps.ownerEpoch(owner) ?? denied()
+  }
+  private assertOwner(owner: number, epoch: number): void {
+    if (this.ownerEpoch(owner) !== epoch) denied()
+  }
+  private source(source: string): void {
+    if (source !== this.sourceKey) denied()
+  }
+  private assertAuthority(owner: number, epoch: number, auth: Authority): void {
+    this.assertOwner(owner, epoch)
+    if (
+      auth.generation !== this.generation ||
+      auth.connection.client !== this.connection?.client ||
+      auth.sourceKey !== this.sourceKey
+    )
+      denied()
+  }
+  private currentSnapshot(): DesktopExtensionSnapshot {
+    const saved = this.deps.preferences.read(this.sourceKey)
+    const pluginSettings = Object.fromEntries(
+      Object.keys(this.settingsByPlugin).map((id) => [id, this.settings(id, saved.prefs.pluginSettings ?? {})])
+    )
+    return {
+      sourceKey: this.sourceKey,
+      connectionGeneration: this.generation,
+      reloadRequiredBindings: [...this.bindings.values()]
+        .filter((binding) => binding.replaced)
+        .map((binding) => binding.id),
+      online: this.online,
+      revision: this.revision,
+      entries: this.entries,
+      settingsByPlugin: this.settingsByPlugin,
+      prefs: { ...saved.prefs, pluginSettings },
+      localAssets: saved.localAssets.map(({ id, title }) => ({ id, title })),
+    }
+  }
+  private publishSnapshot(): DesktopExtensionSnapshot {
+    const snapshot = this.currentSnapshot()
+    this.deps.changed(snapshot)
+    return snapshot
+  }
+  private offline(connectionChanged = false): void {
+    if (this.online || connectionChanged) {
+      this.online = false
+      this.publishSnapshot()
+    }
+    if (this.retry || this.lastOwner === undefined) return
+    const owner = this.lastOwner
+    this.retry = setTimeout(() => {
+      this.retry = undefined
+      if (this.deps.ownerEpoch(owner) !== undefined) void this.snapshot(owner).catch(() => {})
+    }, 2500)
+    this.retry.unref()
+  }
+  private readCatalog(connection: ExtensionConnection): Promise<DesktopContributionCatalog> {
+    const current = this.pendingRead
+    if (current && current.generation === this.generation && current.minimum === this.minRevision)
+      return current.result
+    const read = {
+      generation: this.generation,
+      minimum: this.minRevision,
+      result: connection.resources.desktopCatalog(),
+    }
+    this.pendingRead = read
+    return read.result.finally(() => {
+      if (this.pendingRead === read) this.pendingRead = undefined
+    })
+  }
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.generation++
+    if (this.retry) clearTimeout(this.retry)
+    this.retry = undefined
+    this.lastOwner = undefined
+    this.connection = undefined
+    this.pendingRead = undefined
+    for (const binding of this.bindings.values()) abortSessionReads(binding)
+    this.bindings.clear()
+    this.sessions.refresh()
+    this.deps.documents.clear(false)
+  }
+  invalidateConnection(): void {
+    if (this.disposed) return
+    for (const binding of this.bindings.values()) {
+      if (binding.entry.placement === "main.page") this.retire(binding)
+      else abortSessionReads(binding)
+    }
+    this.generation++
+    this.connection = undefined
+    this.revision = this.minRevision = -1
+    this.offline(true)
+  }
+  private adopt(connection: ExtensionConnection): void {
+    if (this.connection?.client === connection.client) return
+    const nextKey = this.deps.preferences.sourceKey(connection.storePath)
+    for (const binding of this.bindings.values()) {
+      if (nextKey !== this.sourceKey || binding.entry.placement === "main.page")
+        this.retire(binding)
+    }
+    if (nextKey !== this.sourceKey) {
+      this.entries = []
+      this.settingsByPlugin = {}
+    }
+    this.sourceKey = nextKey
+    this.generation++
+    this.revision = this.minRevision = -1
+    this.connection = connection
+  }
+  private async fresh(owner: number, epoch: number, expectedClient?: object): Promise<Authority> {
+    this.lastOwner = owner
+    const before = this.generation
+    const connection = await this.deps.getConnection().catch((error) => {
+      if (this.generation === before) this.offline()
+      throw new CatalogOfflineError(error)
+    })
+    this.assertOwner(owner, epoch)
+    if (
+      (before !== this.generation && connection.client !== this.connection?.client) ||
+      (expectedClient && expectedClient !== connection.client)
+    )
+      denied()
+    this.adopt(connection)
+    const auth = {
+      generation: this.generation,
+      sourceKey: this.sourceKey,
+      connection,
+      entries: this.entries,
+    }
+    const catalog = await this.readCatalog(connection).catch((error) => {
+      if (auth.generation === this.generation && this.deps.ownerEpoch(owner) === epoch)
+        this.offline(auth.generation !== before)
+      throw new CatalogOfflineError(error)
+    })
+    this.assertAuthority(owner, epoch, auth)
+    if (
+      !Number.isSafeInteger(catalog.revision) ||
+      catalog.revision < Math.max(this.revision, this.minRevision)
+    )
+      denied()
+    const entries = catalog.contributions
+      .map((entry) => ({ ...entry, sourceKey: this.sourceKey }))
+      .filter(renderAllowed)
+    const activePlugins = new Set(entries.map((entry) => entry.pluginId))
+    const settingsByPlugin = Object.fromEntries(
+      Object.entries(catalog.settingsByPlugin).filter(([pluginId]) => activePlugins.has(pluginId))
+    )
+    const changed =
+      !this.online ||
+      this.revision !== catalog.revision ||
+      JSON.stringify(this.entries) !== JSON.stringify(entries) ||
+      JSON.stringify(this.settingsByPlugin) !== JSON.stringify(settingsByPlugin)
+    this.entries = entries
+    this.settingsByPlugin = settingsByPlugin
+    if (this.retry) clearTimeout(this.retry)
+    this.retry = undefined
+    this.online = true
+    this.revision = catalog.revision
+    this.reconcile(entries, connection.client)
+    if (changed) this.publishSnapshot()
+    return { ...auth, entries }
+  }
+  private reconcile(entries: DesktopExtensionEntry[], client: object): void {
+    for (const binding of this.bindings.values()) {
+      const current = entries.find(
+        (entry) => desktopExtensionKey(entry) === desktopExtensionKey(binding.entry)
+      )
+      if (
+        !this.deps.documents.owns(binding.id, binding.owner) ||
+        !current ||
+        current.placement !== binding.entry.placement ||
+        !current.approvedCapabilities.includes("desktop:render")
+      ) {
+        this.retire(binding)
+      } else if (binding.replaced || !sameExtensionDocument(binding.entry, current)) {
+        // A replaced frame cannot rebuild with fewer grants. Remove any private content it rendered.
+        if (binding.mountedCapabilities.some((cap) => !current.approvedCapabilities.includes(cap))) {
+          this.retire(binding)
+        } else {
+          binding.replaced = true
+          abortSessionReads(binding)
+        }
+      } else {
+        if (binding.client !== client) {
+          this.deps.documents.rebind(binding.id, binding.client, client)
+          binding.client = client
+        }
+        // A running frame can lose grants, but cannot acquire newly granted access until remounted.
+        binding.entry = {
+          ...binding.entry,
+          approvedCapabilities: binding.entry.approvedCapabilities.filter((cap) =>
+            current.approvedCapabilities.includes(cap)
+          ),
+        }
+        if (!this.granted(binding, "session.readContent")) abortSessionReads(binding)
+        if (!this.canReadSession(binding)) binding.subscribed = false
+      }
+    }
+    this.sessions.refresh()
+  }
+  private retire(binding: Binding): void {
+    abortSessionReads(binding)
+    this.bindings.delete(binding.id)
+    this.deps.documents.revoke(binding.id)
+    this.sessions.refresh()
+  }
+  releaseOwner(owner: number): void {
+    for (const binding of this.bindings.values()) if (binding.owner === owner) this.retire(binding)
+    this.sessions.releaseOwner(owner)
+    if (this.lastOwner === owner) {
+      if (this.retry) clearTimeout(this.retry)
+      this.retry = undefined
+      this.lastOwner = undefined
+    }
+  }
+
+  observeCatalog(owner: number, client: object, revision?: number): void {
+    const epoch = this.deps.ownerEpoch(owner)
+    if (
+      this.disposed ||
+      epoch === undefined ||
+      (this.connection && this.connection.client !== client)
+    )
+      return
+    if (revision !== undefined && this.connection?.client === client) {
+      if (revision <= this.revision) return
+      this.minRevision = Math.max(this.minRevision, revision)
+      for (const binding of this.bindings.values()) abortSessionReads(binding)
+    }
+    void this.fresh(owner, epoch, client).catch(() => {})
+  }
+  async snapshot(owner: number): Promise<DesktopExtensionSnapshot> {
+    const epoch = this.ownerEpoch(owner)
+    try {
+      await this.fresh(owner, epoch)
+    } catch {
+      this.assertOwner(owner, epoch)
+    }
+    return this.currentSnapshot()
+  }
+  private entry(entries: DesktopExtensionEntry[], key: DesktopExtensionKey): DesktopExtensionEntry {
+    this.source(key.sourceKey)
+    return entries.find((item) => item.pluginId === key.pluginId && item.id === key.id) ?? denied()
+  }
+  private async resource(
+    auth: Authority,
+    entry: DesktopExtensionEntry,
+    resource: DesktopContributionResource
+  ) {
+    const data = await auth.connection.resources.desktopResource({
+      pluginId: entry.pluginId,
+      scope: entry.scope,
+      expectedPackageDigest: entry.packageDigest,
+      resourceId: resource.resourceId,
+    })
+    if (
+      data.resourceId !== resource.resourceId ||
+      data.mimeType !== resource.mimeType ||
+      data.sha256 !== resource.sha256 ||
+      data.bytes.byteLength > 16 * 1024 * 1024 ||
+      hashAsset(data.bytes) !== resource.sha256
+    )
+      denied()
+    return data.bytes
+  }
+  async mount(owner: number, input: Input<"mount">) {
+    const route = this.sessions.routeIdentity(owner),
+      initial = this.deps.primarySession?.(owner)
+    const epoch = this.ownerEpoch(owner),
+      auth = await this.fresh(owner, epoch)
+    const entry = this.entry(auth.entries, input.key)
+    if (
+      entry.placement === "main.page" &&
+      (auth.generation !== input.expectedConnectionGeneration || input.sessionId !== undefined)
+    )
+      return denied()
+    const session = sessionPlacement(entry.placement)
+      ? this.sessions.primary(owner, auth.connection.client)
+      : undefined
+    if (
+      sessionPlacement(entry.placement) &&
+      (!session ||
+        initial?.token !== session.token ||
+        this.sessions.routeIdentity(owner) !== route ||
+        input.sessionId !== session.sessionId)
+    )
+      return sessionDenied()
+    if (
+      !entry.html ||
+      entry.html.mimeType !== "text/html" ||
+      ![
+        "start.visual",
+        "shell.floating",
+        "conversation.view",
+        "tools.panel",
+        "settings.extension",
+        "main.page",
+      ].includes(entry.placement) ||
+      entry.packageDigest !== input.expectedPackageDigest
+    )
+      return denied()
+    const bytes = await this.resource(auth, entry, entry.html)
+    const html = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
+    const current = await this.fresh(owner, epoch)
+    this.assertAuthority(owner, epoch, auth)
+    if (
+      session &&
+      (session.token !== this.sessions.primary(owner, auth.connection.client)?.token ||
+        this.sessions.routeIdentity(owner) !== route)
+    )
+      return sessionDenied()
+    const mountedEntry = this.entry(current.entries, input.key)
+    if (
+      !sameExtensionDocument(entry, mountedEntry) ||
+      [...this.bindings.values()].some(
+        (binding) =>
+          binding.owner === owner &&
+          binding.sessionId === session?.sessionId &&
+          desktopExtensionKey(binding.entry) === desktopExtensionKey(entry)
+      )
+    )
+      return denied()
+    const { mountId, url } = this.deps.documents.register({
+      ownerId: owner,
+      connection: auth.connection.client,
+      html,
+      sha256: entry.html.sha256,
+    })
+    this.bindings.set(mountId, {
+      id: mountId,
+      owner,
+      epoch,
+      client: auth.connection.client,
+      entry: mountedEntry,
+      mountedCapabilities: mountedEntry.approvedCapabilities,
+      visible: !acceptsSession(entry),
+      viewEpoch: 0,
+      sessionId: session?.sessionId,
+      handshaken: false,
+      replaced: false,
+    })
+    return { bindingId: mountId, url }
+  }
+  private binding(owner: number, id: string): Binding {
+    const live = this.deps.liveFrames?.(owner)
+    if (live) this.deps.documents.pruneFrames(owner, live)
+    const binding = this.bindings.get(id)
+    if (
+      !binding ||
+      binding.owner !== owner ||
+      binding.replaced ||
+      binding.epoch !== this.ownerEpoch(owner) ||
+      !this.deps.documents.owns(id, owner, binding.client, true)
+    )
+      return denied()
+    return binding
+  }
+  async handshake(owner: number, { bindingId }: Input<"handshake">): Promise<"ready" | "offline"> {
+    const binding = this.binding(owner, bindingId)
+    if (binding.handshaken) return denied()
+    try {
+      await this.fresh(owner, binding.epoch)
+    } catch (error) {
+      if (error instanceof CatalogOfflineError && this.binding(owner, bindingId) === binding)
+        return "offline"
+      throw error
+    }
+    if (binding !== this.binding(owner, bindingId) || binding.handshaken) denied()
+    binding.handshaken = true
+    return "ready"
+  }
+  release(owner: number, { bindingId }: Input<"release">): void {
+    const binding = this.bindings.get(bindingId)
+    if (!binding) return
+    if (binding.owner !== owner) denied()
+    this.retire(binding)
+  }
+
+  setSessionRoute(owner: number, input: Input<"setSessionRoute">) {
+    this.ownerEpoch(owner)
+    this.sessions.route(owner, input.sessionId)
+  }
+  setFrameVisible(owner: number, input: Input<"setFrameVisible">) {
+    const binding = this.bindings.get(input.bindingId)
+    if (!binding) return
+    if (binding.owner !== owner || binding.epoch !== this.ownerEpoch(owner)) return denied()
+    this.sessions.visible(binding, input.visible)
+  }
+  private granted(binding: Binding, capability: string) {
+    const cap = "desktop:" + capability
+    return (
+      binding.entry.requiredCapabilities.includes(cap) &&
+      binding.entry.approvedCapabilities.includes(cap)
+    )
+  }
+  private canReadSession(binding: Binding) {
+    return (
+      acceptsSession(binding.entry) &&
+      (this.granted(binding, "session.readSummary") || this.granted(binding, "session.readContent"))
+    )
+  }
+  async actionTarget(owner: number, input: Input<"actionTarget">) {
+    const route = this.sessions.routeIdentity(owner),
+      initial = this.deps.primarySession?.(owner)
+    const epoch = this.ownerEpoch(owner),
+      auth = await this.fresh(owner, epoch)
+    const action = this.entry(auth.entries, input.key)
+    const primary = this.sessions.primary(owner, auth.connection.client)
+    if (
+      !primary ||
+      primary.token !== initial?.token ||
+      this.sessions.routeIdentity(owner) !== route ||
+      primary.sessionId !== input.sessionId ||
+      !action.targetId ||
+      !["conversation.header.actions", "composer.actions"].includes(action.placement)
+    )
+      return sessionDenied()
+    const target = this.entry(auth.entries, { ...input.key, id: action.targetId })
+    if (!sessionPlacement(target.placement)) return denied()
+    return keyOf(target)
+  }
+  discardSessionAction(owner: number, input: Input<"discardSessionAction">) {
+    const binding = this.bindings.get(input.bindingId)
+    if (binding?.owner === owner && binding.action?.id === input.actionId)
+      binding.action = undefined
+  }
+  async confirmSessionAction(owner: number, input: Input<"confirmSessionAction">) {
+    const binding = this.binding(owner, input.bindingId)
+    const pending = binding.action
+    if (!pending || pending.id !== input.actionId) return sessionDenied()
+    binding.action = undefined
+    await this.fresh(owner, binding.epoch)
+    const session = this.sessions.check(binding, pending.scope)
+    if (
+      !session ||
+      pending.revision !== this.revision ||
+      this.minRevision > pending.revision ||
+      binding !== this.binding(owner, input.bindingId)
+    )
+      return sessionDenied()
+    if (pending.messageId !== undefined) {
+      if (
+        !this.granted(binding, "session.readContent") ||
+        !this.granted(binding, "navigation.revealMessage")
+      )
+        return sessionDenied()
+      requireSessionMessage(session, pending.messageId)
+      return { sessionId: session.sessionId, messageId: pending.messageId }
+    }
+    if (!this.granted(binding, "composer.insert") || pending.text === undefined)
+      return sessionDenied()
+    return { sessionId: session.sessionId, text: pending.text }
+  }
+  private fieldsFor(pluginId: string) {
+    return Object.hasOwn(this.settingsByPlugin, pluginId) ? this.settingsByPlugin[pluginId] : []
+  }
+  private settings(
+    pluginId: string,
+    all = this.deps.preferences.read(this.sourceKey).prefs.pluginSettings ?? {}
+  ) {
+    const saved = Object.hasOwn(all, pluginId) ? all[pluginId] : undefined
+    return Object.fromEntries(
+      this.fieldsFor(pluginId).map((field) => [
+        field.id,
+        saved && Object.hasOwn(saved, field.id) && isDesktopSettingValue(field, saved[field.id])
+          ? saved[field.id]
+          : field.default,
+      ])
+    )
+  }
+  private saveSetting(pluginId: string, id: unknown, value: unknown) {
+    if (typeof pluginId !== "string") return denied()
+    const field = this.fieldsFor(pluginId).find((item) => item.id === id)
+    if (!field || !isDesktopSettingValue(field, value)) throw new Error("设置字段或值无效。")
+    this.deps.preferences.save(this.sourceKey, {
+      kind: "setting",
+      pluginId,
+      id: field.id,
+      value,
+    })
+    return this.publishSnapshot()
+  }
+
+  async request(owner: number, input: DesktopExtensionRequest): Promise<unknown> {
+    const binding = this.binding(owner, input.bindingId)
+    const { request } = input
+    const method = request.method
+    if (
+      !binding.handshaken ||
+      request.version !== 1 ||
+      typeof request.id !== "string" ||
+      request.id.length > 128 ||
+      !request.id.length ||
+      !isDesktopExtensionMethod(method)
+    )
+      return denied()
+    const params =
+      request.params === undefined ? {} : copyPluginAppJson(request.params, 256 * 1024 + 128)
+    if (!params || typeof params !== "object" || Array.isArray(params)) return denied()
+    const allowed = Object.keys(desktopExtensionMethodParameters[method])
+    if (Object.keys(params).some((key) => !allowed.includes(key))) return denied()
+    const scope = this.sessions.capture(binding)
+    const generation = this.generation,
+      revision = this.revision
+    const auth = await this.fresh(owner, binding.epoch)
+    const checkRequest = () => {
+      this.assertAuthority(owner, binding.epoch, auth)
+      if (
+        generation !== auth.generation ||
+        this.binding(owner, binding.id) !== binding ||
+        this.revision !== revision ||
+        this.minRevision > revision
+      )
+        return denied()
+      const session = this.sessions.check(binding, scope)
+      if (binding.sessionId && !session) return sessionDenied()
+      return session
+    }
+    const session = checkRequest()
+    switch (method) {
+      case "session.readSummary":
+        if (!acceptsSession(binding.entry) || !this.granted(binding, "session.readSummary"))
+          return sessionDenied()
+        return session ? readExtensionSummary(session) : null
+      case "session.readMessages":
+        if (!session || !this.granted(binding, "session.readContent")) return sessionDenied()
+        return readExtensionMessages(session, params, this.sessions.pageScope(binding, scope))
+      case "session.readTool": {
+        if (
+          !session ||
+          !this.granted(binding, "session.readContent") ||
+          !auth.connection.getMessagePart
+        )
+          return sessionDenied()
+        const part = sessionToolPart(session, params.messageId, params.partId)
+        binding.reads ??= new AbortController()
+        const signal = session.signal
+          ? AbortSignal.any([binding.reads.signal, session.signal])
+          : binding.reads.signal
+        const detail = await auth.connection
+          .getMessagePart(session.sessionId, part.messageId, part.id, signal)
+          .catch(sessionDenied)
+        await this.fresh(owner, binding.epoch)
+        const current = checkRequest()
+        if (signal.aborted || !current || !this.granted(binding, "session.readContent"))
+          return sessionDenied()
+        return readExtensionTool(sessionToolPart(current, params.messageId, params.partId), detail)
+      }
+      case "session.subscribe":
+        if (
+          !this.canReadSession(binding) ||
+          (params.active !== undefined && typeof params.active !== "boolean")
+        )
+          return sessionDenied()
+        return this.sessions.subscribe(binding, params.active !== false)
+      case "navigation.revealMessage":
+      case "composer.insert": {
+        if (!session || !this.granted(binding, request.method)) return sessionDenied()
+        const actionId = randomUUID()
+        if (request.method === "navigation.revealMessage") {
+          if (!this.granted(binding, "session.readContent")) return sessionDenied()
+          const message = requireSessionMessage(session, params.messageId)
+          binding.action = { id: actionId, scope, revision, messageId: message.id }
+        } else {
+          if (typeof params.text !== "string" || !params.text.trim() || params.text.length > 32768)
+            return sessionDenied()
+          binding.action = { id: actionId, scope, revision, text: params.text }
+        }
+        return { actionId, sessionId: session.sessionId }
+      }
+      case "settings.read":
+        return this.settings(binding.entry.pluginId)
+      case "settings.write":
+        if (binding.entry.placement !== "settings.extension") return denied()
+        this.saveSetting(binding.entry.pluginId, params.id, params.value)
+        return null
+      case "host.describe": {
+        const available = Object.entries(desktopExtensionMethodParameters).filter(([method]) => {
+          if (method === "session.readSummary" || method === "composer.insert")
+            return acceptsSession(binding.entry) && this.granted(binding, method)
+          if (method === "session.readMessages" || method === "session.readTool")
+            return acceptsSession(binding.entry) && this.granted(binding, "session.readContent")
+          if (method === "navigation.revealMessage")
+            return (
+              acceptsSession(binding.entry) &&
+              this.granted(binding, method) &&
+              this.granted(binding, "session.readContent")
+            )
+          if (method === "session.subscribe") return this.canReadSession(binding)
+          if (method === "settings.write") return binding.entry.placement === "settings.extension"
+          if (method === "view.close") return canCloseView(binding.entry.placement)
+          return true
+        })
+        return {
+          version: 1,
+          placements: DESKTOP_PLACEMENTS,
+          methods: available.map(([name]) => name),
+          parameters: Object.fromEntries(available),
+          placement: binding.entry.placement,
+          capabilities: binding.entry.approvedCapabilities,
+        }
+      }
+      case "context.read":
+      case "context.subscribe": {
+        const { theme, reducedMotion, page } = input.context
+        if (
+          !["light", "dark"].includes(theme) ||
+          typeof reducedMotion !== "boolean" ||
+          typeof page !== "string" ||
+          !/^[a-z][a-z0-9-]{0,40}$/.test(page)
+        )
+          return denied()
+        return {
+          theme,
+          reducedMotion,
+          page,
+          ...(acceptsSession(binding.entry) && {
+            session: session && this.canReadSession(binding) ? { active: true } : null,
+          }),
+        }
+      }
+      case "surface.read":
+      case "surface.subscribe": {
+        const { width, height, pixelRatio, visible } = input.surface
+        if (
+          ![width, height, pixelRatio].every((n) => Number.isFinite(n) && n >= 0 && n <= 65536) ||
+          typeof visible !== "boolean"
+        )
+          return denied()
+        return {
+          width,
+          height,
+          pixelRatio,
+          visible,
+          seed: hashAsset(Buffer.from(desktopExtensionKey(binding.entry))).slice(0, 16),
+        }
+      }
+      case "state.read":
+        return this.deps.preferences.readState(binding.entry, binding.sessionId)
+      case "state.write":
+        if (!Object.hasOwn(params, "value")) return denied()
+        this.deps.preferences.writeState(binding.entry, params.value, binding.sessionId)
+        return null
+      case "view.close":
+        if (!canCloseView(binding.entry.placement)) return denied()
+        return { key: keyOf(binding.entry) }
+      case "view.open": {
+        if (typeof params.id !== "string") return denied()
+        const target = this.entry(auth.entries, { ...keyOf(binding.entry), id: params.id })
+        if (target.placement === "main.page")
+          return { key: keyOf(target), expectedConnectionGeneration: auth.generation }
+        if (
+          target.placement !== "shell.floating" &&
+          !(session && sessionPlacement(target.placement))
+        )
+          return denied()
+        return { key: keyOf(target) }
+      }
+      default:
+        return denied()
+    }
+  }
+
+  async image(owner: number, input: Input<"image">): Promise<string | null> {
+    if (input.kind !== "cover" && input.kind !== "image") return denied()
+    const epoch = this.ownerEpoch(owner),
+      auth = await this.fresh(owner, epoch)
+    const entry = this.entry(auth.entries, input.key)
+    const useFirstFrame =
+      input.kind === "cover" && !entry.cover && entry.placement === "start.visual"
+    const resource = useFirstFrame ? entry.image : entry[input.kind]
+    if (!resource) return null
+    const bytes = await this.resource(auth, entry, resource)
+    let url = await checkedImage(bytes, resource.mimeType)
+    if (useFirstFrame) url = "data:image/png;base64," + (await firstFrame(bytes)).toString("base64")
+    const current = await this.fresh(owner, epoch)
+    this.assertAuthority(owner, epoch, auth)
+    if (!sameExtensionDocument(entry, this.entry(current.entries, input.key))) return denied()
+    return url
+  }
+  async localImage(owner: number, input: Input<"localImage">): Promise<string | null> {
+    const epoch = this.ownerEpoch(owner)
+    this.source(input.sourceKey)
+    if (input.kind !== "image" && input.kind !== "cover") return denied()
+    const asset = this.deps.preferences
+      .read(this.sourceKey)
+      .localAssets.find((item) => item.id === input.id)
+    const result = asset
+      ? await localVisualImage(join(this.deps.preferences.directory, "images"), asset, input.kind)
+      : null
+    this.assertOwner(owner, epoch)
+    this.source(input.sourceKey)
+    return result
+  }
+  async importStartVisual(owner: number, { sourceKey }: Input<"importStartVisual">) {
+    const epoch = this.ownerEpoch(owner)
+    this.source(sourceKey)
+    const path = await this.deps.chooseFile(owner)
+    this.assertOwner(owner, epoch)
+    this.source(sourceKey)
+    if (path) {
+      const asset = await importVisualAsset(join(this.deps.preferences.directory, "images"), path)
+      this.assertOwner(owner, epoch)
+      this.source(sourceKey)
+      this.deps.preferences.selectImported(sourceKey, asset)
+      return this.publishSnapshot()
+    }
+    return this.currentSnapshot()
+  }
+  async savePreference(owner: number, input: Input<"savePreference">) {
+    const epoch = this.ownerEpoch(owner),
+      { change } = input
+    this.source(input.sourceKey)
+    if (change.kind === "setting") {
+      const auth = await this.fresh(owner, epoch)
+      this.assertAuthority(owner, epoch, auth)
+      this.source(input.sourceKey)
+      return this.saveSetting(change.pluginId, change.id, change.value)
+    }
+    let validated: DesktopExtensionPreferenceChange
+    if (change.kind === "startVisual" && (change.value === "builtin" || change.value === "hidden"))
+      validated = change
+    else if (
+      change.kind === "startVisual" &&
+      typeof change.value === "object" &&
+      "localId" in change.value
+    ) {
+      if (
+        !this.deps.preferences
+          .read(this.sourceKey)
+          .localAssets.some((item) => item.id === (change.value as { localId: string }).localId)
+      )
+        return denied()
+      validated = { kind: change.kind, value: { localId: change.value.localId } }
+    } else if ((change.kind === "brand" || change.kind === "theme") && change.value === null)
+      validated = change
+    else {
+      const key = change.kind === "floating" ? change.key : change.value
+      if (!key || typeof key !== "object" || !("sourceKey" in key)) return denied()
+      const layoutOnly =
+        change.kind === "floating" &&
+        change.open !== true &&
+        this.deps.preferences.read(this.sourceKey).prefs.floating[desktopExtensionKey(key)]?.open
+      const entries = layoutOnly ? this.entries : (await this.fresh(owner, epoch)).entries
+      const entry = this.entry(entries, key)
+      const placement = {
+        startVisual: "start.visual",
+        floating: "shell.floating",
+        theme: "appearance.theme",
+        brand: "shell.brand",
+      }[change.kind]
+      if (entry.placement !== placement) return denied()
+      if (change.kind === "floating") {
+        const { rect, restore, open } = change
+        if (
+          rect &&
+          (![rect.x, rect.y, rect.width, rect.height].every(
+            (n) => Number.isFinite(n) && Math.abs(n) <= 65536
+          ) ||
+            rect.width <= 0 ||
+            rect.height <= 0)
+        )
+          return denied()
+        validated = {
+          kind: "floating",
+          key: keyOf(entry),
+          rect: rect && { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+          restore,
+          open,
+        }
+      } else validated = { kind: change.kind, value: keyOf(entry) }
+    }
+    this.assertOwner(owner, epoch)
+    this.source(input.sourceKey)
+    this.deps.preferences.save(input.sourceKey, validated)
+    return this.publishSnapshot()
+  }
+}

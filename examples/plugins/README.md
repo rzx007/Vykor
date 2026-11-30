@@ -1,0 +1,11 @@
+# 插件示例
+
+| 示例 | 从哪里打开 | 数据归属 |
+| --- | --- | --- |
+| [侧栏创作工作台](sidebar-workbench/README.md) | 左侧栏的「创作工作台」 | 页面管理内部标签，宿主按工作台保存便笺和显示偏好 |
+| [会话记录助手](session-records/README.md) | 当前会话的标签、工具面板和扩展设置 | 桌面按批准的能力读取当前会话，宿主保存插件设置和视图筛选 |
+| [Agent Reviewer](agent-reviewer/README.md) | 插件提供的 Agent | 插件清单和 Agent 定义 |
+| [Notes App](notes-app/README.md) | 通过笔记工具打开交互页 | 笔记后台 |
+| [Text Inspector](text-inspector/README.md) | 通过文本检查工具打开交互页 | 传入工具的文本和该次结果 |
+
+每个示例有独立的插件根清单和使用说明。新增示例放在单独目录。

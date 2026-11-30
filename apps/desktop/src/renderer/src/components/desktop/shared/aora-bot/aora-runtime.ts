@@ -41,7 +41,7 @@ function identityHash(name: string): number {
   return hash >>> 0
 }
 
-export function mountAoraAvatar(container: HTMLElement, name: string, size: number): () => void {
+export function mountAoraAvatar(container: HTMLElement, name: string, size: number, staticOnly = false): () => void {
   const hash = identityHash(name)
   const avatar = window.EmotionBall.create(container, {
     emotion: "02",
@@ -59,7 +59,7 @@ export function mountAoraAvatar(container: HTMLElement, name: string, size: numb
     if (disposed) return
     const preference = document.documentElement.dataset.reducedMotion
     const reducedMotion = preference === undefined ? Boolean(media?.matches) : preference === "true"
-    const active = !reducedMotion && document.visibilityState !== "hidden"
+    const active = !staticOnly && !reducedMotion && document.visibilityState !== "hidden"
     avatar.setActive(active)
     if (!active) avatar.renderStatic()
   }

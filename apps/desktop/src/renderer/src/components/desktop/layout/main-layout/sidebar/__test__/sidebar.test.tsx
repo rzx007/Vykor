@@ -8,6 +8,7 @@ import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import { createActivityState } from "@renderer/stores/desktop-session/activity-state"
 import { emptySessionView } from "@renderer/stores/desktop-session/store-test-fixtures"
 import type { DesktopSessionRecord } from "@shared/session-types"
+import type { DesktopExtensionEntry } from "@shared/desktop-extension-types"
 import { SIDEBAR_SECTIONS_STORAGE_KEY } from "../sidebar-section-expansion"
 import { Sidebar as DesktopSidebar } from "../sidebar"
 import { SessionRow } from "../sidebar-session-groups"
@@ -103,6 +104,34 @@ describe("Sidebar collapsible sections and empty states", () => {
     container.remove()
     localStorage.clear()
     vi.clearAllMocks()
+  })
+
+  it("keeps same-title workbenches independently focusable next to the built-in navigation", () => {
+    const first: DesktopExtensionEntry = {
+      sourceKey: "local", pluginId: "first", id: "workbench", title: "工作台", placement: "main.page",
+      navigation: { position: "sidebar", icon: "book-open" }, scope: "user", version: "1",
+      packageDigest: "first", requiredCapabilities: ["desktop:render"], approvedCapabilities: ["desktop:render"],
+    }
+    const second = { ...first, pluginId: "second" }
+    const onOpenWorkbench = vi.fn()
+    const onOpenNotes = vi.fn()
+    const renderEntries = (workbenches: DesktopExtensionEntry[]) => act(() => root.render(
+      <Sidebar open onOpenSettings={vi.fn()} onOpenScheduled={vi.fn()} onOpenPlugins={vi.fn()}
+        onOpenConversation={vi.fn()} onOpenNotes={onOpenNotes} workbenches={workbenches} onOpenWorkbench={onOpenWorkbench} />
+    ))
+    renderEntries([first, second])
+    const buttons = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-label="工作台"]'))
+    for (const button of buttons()) {
+      button.focus()
+      expect(document.activeElement).toBe(button)
+      expect(button.tabIndex).toBe(0)
+      act(() => button.click())
+    }
+    expect(onOpenWorkbench.mock.calls).toEqual([[first], [second]])
+    renderEntries([second])
+    expect(buttons()).toHaveLength(1)
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="便签"]')!.click())
+    expect(onOpenNotes).toHaveBeenCalledOnce()
   })
 
   it("does not rerender the sidebar for text-only updates in a long running conversation", async () => {

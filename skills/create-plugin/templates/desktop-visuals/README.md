@@ -1,0 +1,13 @@
+# 狐狸桌面模板
+
+这个纯界面插件提供起始页图片、会眨眼的 Canvas 狐狸、计时器浮窗、陶土配色和侧栏品牌。四个位置都在 [ui/desktop.json](ui/desktop.json) 中声明，路径相对于插件根目录。
+
+复制整个目录（含 `.vykor-plugin`），为自己的插件修改根清单的 `id`、`name` 和 `displayName`。这些 HTML 已是离线单文件。在复制后的目录运行以下命令即可打包。
+
+```sh
+tar -czf ../desktop-visuals.tar.gz .vykor-plugin ui
+```
+
+在桌面打开 **插件 → 添加 → 导入插件包**，确认桌面显示权限，再到 **设置 → 外观** 选择造型、主题、应用内品牌或打开计时器。打开新对话可看到选定造型。切换页面后计时器仍显示，关闭浮窗结束该实例。
+
+需要读取区域大小或保存视图状态时，可以将浏览器入口 `@vykor/plugins/desktop-sdk` 和插件代码一起打进 HTML。调用 `await connectDesktopHost()` 建立连接后，通过 `host.describe()` 查看当前视图获准使用的接口。

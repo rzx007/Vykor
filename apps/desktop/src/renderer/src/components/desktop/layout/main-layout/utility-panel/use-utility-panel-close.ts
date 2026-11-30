@@ -37,6 +37,7 @@ type CloseOptions = {
   closeOrdinaryTabs: (action: CloseOrdinaryTabsAction) => UtilityPanelRuntimeState
   persistFileTabs: (paths: string[], activePath: string | null) => void
   closeTerminals: (terminalIds: string[]) => void
+  closeExtension?: (tabId: string) => void
   beforeClose?: (
     tabIds: string[],
     preferredActiveTabId: string | undefined,
@@ -114,6 +115,7 @@ export function useUtilityPanelClose(options: CloseOptions) {
     const closing = api.tabs.filter((tab) => value.tabIds.includes(tab.id))
     const ordinaryIds = value.tabIds.filter((id) => !id.startsWith("plugin-app:"))
     if (ordinaryIds.length) {
+      for (const id of ordinaryIds) if (id.startsWith("desktop-extension:")) api.closeExtension?.(id)
       for (const tab of closing) {
         if (tab.filePath) useCodePreviewDrafts.getState().discard(draftKey(tab, value.instance))
       }

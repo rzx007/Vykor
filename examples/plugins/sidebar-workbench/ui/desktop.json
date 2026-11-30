@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "slots": {
+    "main.page": [
+      {
+        "id": "workbench",
+        "title": "创作工作台",
+        "html": "./ui/workbench.html",
+        "navigation": { "position": "sidebar", "icon": "layout-dashboard" }
+      }
+    ]
+  }
+}

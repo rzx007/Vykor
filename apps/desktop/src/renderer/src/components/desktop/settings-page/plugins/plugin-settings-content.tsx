@@ -29,6 +29,7 @@ import { Switch } from "@renderer/components/ui/switch"
 import { cn } from "@renderer/lib/utils"
 import type { DesktopPluginInfo } from "@shared/plugin-types"
 import { ExtensionIcon } from "../../plugin-page/shared/plugin-catalog"
+import { PluginSettingsLink } from "./desktop-extension-settings"
 
 const scopeLabels: Record<DesktopPluginInfo["scope"], string> = {
   user: "用户",
@@ -162,6 +163,7 @@ export function PluginDetailsDialog({
           </DialogDescription>
         </DialogHeader>
         {actions}
+        <PluginSettingsLink pluginId={plugin.identity.id} close={() => onOpenChange(false)} />
         {error ? (
           <Alert variant="destructive">
             <AlertDescription>{error}</AlertDescription>
@@ -193,12 +195,6 @@ export function PluginDetailsDialog({
               <p className="text-xs text-muted-foreground">没有声明贡献内容。</p>
             )}
           </DetailSection>
-          {plugin.uiInventory ? (
-            <DetailSection title="已退役的插件界面">
-              <DetailRow label="历史声明文件" value={String(plugin.uiInventory.manifestCount)} />
-              <p className="text-xs text-muted-foreground">旧插件界面已停用。历史结果保留，原生工具和 Skill 可继续使用。</p>
-            </DetailSection>
-          ) : null}
           <DetailSection title="权限">
             <DetailRow
               label="已批准"

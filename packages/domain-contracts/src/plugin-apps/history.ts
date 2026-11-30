@@ -2,11 +2,6 @@ import { isJsonObject as isPluginUiRecord, isJsonRecord as isPluginUiJsonRecord,
 import { DomainValidationError } from "../validation-error.js";
 const isPluginUiRevision = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const isPluginUiUuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
-export interface PluginUiInventory {
-  manifestCount: number;
-  componentCount: number | null;
-  validatedComponentCount: number;
-}
 
 export interface PluginUiInstanceRecord {
   schemaVersion: 2;

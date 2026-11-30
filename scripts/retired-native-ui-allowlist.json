@@ -234,27 +234,9 @@
     },
     {
       "path": "apps/desktop/src/renderer/src/components/desktop/plugin-page/plugins/__test__/plugin-manager.test.tsx",
-      "line": 306,
-      "text": "          uiInventory: { manifestCount: 1, componentCount: 2, validatedComponentCount: 2 },",
-      "reason": "Regression fixture or assertion for read-only history, retired admission, metadata rejection or removal."
-    },
-    {
-      "path": "apps/desktop/src/renderer/src/components/desktop/plugin-page/plugins/__test__/plugin-manager.test.tsx",
-      "line": 322,
-      "text": "          uiInventory: { manifestCount: 1, componentCount: null, validatedComponentCount: 0 },",
-      "reason": "Regression fixture or assertion for read-only history, retired admission, metadata rejection or removal."
-    },
-    {
-      "path": "apps/desktop/src/renderer/src/components/desktop/settings-page/plugins/plugin-settings-content.tsx",
-      "line": 196,
-      "text": "          {plugin.uiInventory ? (",
-      "reason": "Installed-package retirement notice only; explicitly says old UI is disabled."
-    },
-    {
-      "path": "apps/desktop/src/renderer/src/components/desktop/settings-page/plugins/plugin-settings-content.tsx",
-      "line": 198,
-      "text": "              <DetailRow label=\"历史声明文件\" value={String(plugin.uiInventory.manifestCount)} />",
-      "reason": "Installed-package retirement notice only; explicitly says old UI is disabled."
+      "line": 308,
+      "text": "          diagnostics: [{ severity: \"error\", phase: \"validate\", code: \"plugin_ui_retired\", message: \"此插件使用了已停用的界面声明。\" }],",
+      "reason": "Regression coverage for rejecting the entire retired package and exposing ordinary invalid installation diagnostics."
     },
     {
       "path": "apps/desktop/src/renderer/src/components/desktop/tools/agents/__test__/agents-tool.test.tsx",
@@ -276,27 +258,27 @@
     },
     {
       "path": "docs/native-plugin-authoring.md",
-      "line": 422,
-      "text": "Output Styles、Themes、Monitors、Workflows、Channels、Providers、LSP、Wasm 和受管理二进制仍以当前 Loader 诊断为准；不要把 schema 中预留的字段当作已经开放的能力。页面入口统一为 `components.apps`，使用官方 MCP Apps SDK；旧 `components.ui` 仅供已安装包诊断与历史读取，新导入明确拒绝。Native Tool 的 SDK、Host、权限和数据目录保持独立。页面范围见 [MCP Apps 设计](./superpowers/specs/2026-10-20-mcp-apps-resident-panels-design.md)；其他 Native 能力见 [开发设计](./superpowers/specs/2026-09-09-native-plugin-authoring-v1-design.md)与[实施计划](./superpowers/plans/2026-09-09-native-plugin-authoring-v1.md)。",
-      "reason": "Current retirement notice or historical verification reference."
+      "line": 428,
+      "text": "Output Styles、Themes、Monitors、Workflows、Channels、Providers、LSP、Wasm 和受管理二进制仍以当前 Loader 诊断为准；不要把 schema 中预留的字段当作已经开放的能力。工具交互页使用 `components.apps` 和官方 MCP Apps SDK。主窗口和会话视图使用 `components.desktop` 和桌面 SDK。声明旧 `components.ui` 的插件在导入和已安装包校验时都会整包拒绝，同包的 Skill 和 Native Tool 也不会加载。可在插件管理中手动卸载旧包。Native Tool 的 SDK、Host、权限和数据目录保持独立。页面范围见 [MCP Apps 设计](./superpowers/specs/2026-10-20-mcp-apps-resident-panels-design.md)；其他 Native 能力见 [开发设计](./superpowers/specs/2026-09-09-native-plugin-authoring-v1-design.md)与[实施计划](./superpowers/plans/2026-09-09-native-plugin-authoring-v1.md)。",
+      "reason": "Current documentation: both imports and installed packages reject the retired declaration."
     },
     {
       "path": "docs/plugin-system.html",
       "line": 869,
-      "text": "<div class=\"am-md\"><p>清单描述包内容，不保存用户批准、启用状态或进程状态。新包声明旧 components.ui 时，正常校验会拒绝。</p>",
-      "reason": "Rendered retirement documentation: new package admission rejects the retired UI field; no active declaration."
+      "text": "<div class=\"am-md\"><p>清单描述包内容，不保存用户批准、启用状态或进程状态。导入插件和加载已安装插件时，根清单中声明旧 components.ui 都会导致整包校验失败。可以在插件管理中手动卸载旧包。</p>",
+      "reason": "Current documentation: both imports and installed packages reject the retired declaration."
     },
     {
       "path": "docs/plugin-system.html",
       "line": 1251,
-      "text": "清单描述包内容，不保存用户批准、启用状态或进程状态。新包声明旧 components.ui 时，正常校验会拒绝。",
-      "reason": "Current retirement documentation: new package admission rejects the retired UI field; no active declaration."
+      "text": "清单描述包内容，不保存用户批准、启用状态或进程状态。导入插件和加载已安装插件时，根清单中声明旧 components.ui 都会导致整包校验失败。可以在插件管理中手动卸载旧包。",
+      "reason": "Current documentation: both imports and installed packages reject the retired declaration."
     },
     {
       "path": "docs/plugin-system.md",
       "line": 92,
-      "text": "清单描述包内容，不保存用户批准、启用状态或进程状态。新包声明旧 components.ui 时，正常校验会拒绝。",
-      "reason": "Current retirement documentation: new package admission rejects the retired UI field; no active declaration."
+      "text": "清单描述包内容，不保存用户批准、启用状态或进程状态。导入插件和加载已安装插件时，根清单中声明旧 components.ui 都会导致整包校验失败。可以在插件管理中手动卸载旧包。",
+      "reason": "Current documentation: both imports and installed packages reject the retired declaration."
     },
     {
       "path": "docs/rome-apps-analysis-report.md",
@@ -2881,7 +2863,7 @@
     {
       "path": "docs/superpowers/specs/2026-10-20-mcp-apps-resident-panels-design.md",
       "line": 315,
-      "text": "已安装旧包仍需通过原摘要、身份和 requestedPermissions 校验。保留根清单 `components.ui` 的有限退役识别与历史权限推导，使未篡改的旧包能停用 UI 后继续合法的 Skill/Native Tool；不解析、加载或交付旧 UI 定义/HTML、不生成 UI binding，整体安装摘要仍校验原包所有字节。新安装/重装包含退役入口的包时给出明确迁移错误，不新建旧 UI 安装。该识别只服务诊断和已有安装验证，不是第二种活动 UI schema。",
+      "text": "2026-11-30 起，安装预览、重装和启动加载共用同一套根清单校验。声明 `components.ui` 的插件整包校验失败，同包的技能和工具也不会注册。用户可在插件管理中卸载旧包，再安装作者更新的版本。",
       "reason": "Historical design, migration plan or recorded review; not a live interface."
     },
     {
@@ -2994,291 +2976,273 @@
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 5,
-      "text": "export interface PluginUiInventory {",
-      "reason": "Historical design, migration plan or recorded review; not a live interface."
-    },
-    {
-      "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 11,
+      "line": 6,
       "text": "export interface PluginUiInstanceRecord {",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 42,
+      "line": 37,
       "text": "export interface PluginUiActionReceipt {",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 50,
+      "line": 45,
       "text": "export interface PluginUiActionResponse {",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 51,
+      "line": 46,
       "text": "  receipt: PluginUiActionReceipt;",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 56,
+      "line": 51,
       "text": "export interface PluginUiActionRunMetadata {",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 74,
+      "line": 69,
       "text": "const PLUGIN_UI_LIMITS = { dataBytes: 256 * 1024, actionArgsBytes: 64 * 1024 };",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 101,
+      "line": 96,
       "text": "export function readPluginUiInstance(",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 103,
+      "line": 98,
       "text": "): PluginUiInstanceRecord | undefined {",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 104,
+      "line": 99,
       "text": "  if (!isPluginUiRecord(metadata) || !Object.hasOwn(metadata, \"pluginUi\"))",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 106,
+      "line": 101,
       "text": "  const record = metadata.pluginUi;",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 119,
+      "line": 114,
       "text": "    !isPluginUiRecord(record) ||",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 141,
+      "line": 136,
       "text": "    !isPluginUiUuid(record.instanceId) ||",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 148,
+      "line": 143,
       "text": "    !isPluginUiRevision(record.revision) ||",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 151,
+      "line": 146,
       "text": "    !isPluginUiJsonRecord(record.data, PLUGIN_UI_LIMITS.dataBytes)",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 160,
+      "line": 155,
       "text": "      !isPluginUiRecord(dismissal) ||",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 168,
+      "line": 163,
       "text": "      !isPluginUiUuid(dismissal.requestId) ||",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 170,
+      "line": 165,
       "text": "      !isPluginUiRevision(dismissal.expectedRevision) ||",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 171,
+      "line": 166,
       "text": "      !isPluginUiRevision(dismissal.revision) ||",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 176,
+      "line": 171,
       "text": "  return record as unknown as PluginUiInstanceRecord;",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 180,
+      "line": 175,
       "text": "export function readPluginUiAction(",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 182,
+      "line": 177,
       "text": "): PluginUiActionRunMetadata | undefined {",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 183,
+      "line": 178,
       "text": "  if (!isPluginUiRecord(metadata) || !Object.hasOwn(metadata, \"uiAction\"))",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 185,
+      "line": 180,
       "text": "  const record = metadata.uiAction;",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 195,
+      "line": 190,
       "text": "    !isPluginUiRecord(record) ||",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 212,
+      "line": 207,
       "text": "    !isPluginUiUuid(record.instanceId) ||",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 213,
+      "line": 208,
       "text": "    !isPluginUiUuid(record.requestId) ||",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 217,
+      "line": 212,
       "text": "    !isPluginUiRevision(record.expectedRevision) ||",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 222,
+      "line": 217,
       "text": "    !isPluginUiJsonRecord(record.args, PLUGIN_UI_LIMITS.actionArgsBytes)",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 225,
+      "line": 220,
       "text": "  return record as unknown as PluginUiActionRunMetadata;",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 228,
+      "line": 223,
       "text": "export type PluginUiConversationReceipt =",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 248,
+      "line": 243,
       "text": "export interface PluginUiSubmissionRecord {",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 270,
+      "line": 265,
       "text": "    !isPluginUiRecord(value) ||",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 281,
+      "line": 276,
       "text": "export function parsePluginUiConversationReceipt(",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 283,
+      "line": 278,
       "text": "): PluginUiConversationReceipt {",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 284,
+      "line": 279,
       "text": "  if (!isPluginUiRecord(value)) invalid();",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 305,
+      "line": 300,
       "text": "    !isPluginUiUuid(r.instanceId) ||",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 306,
+      "line": 301,
       "text": "    !isPluginUiRevision(r.revision)",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 312,
+      "line": 307,
       "text": "    !isPluginUiUuid(r.requestId) ||",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 321,
+      "line": 316,
       "text": "  return structuredClone(r) as unknown as PluginUiConversationReceipt;",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 323,
+      "line": 318,
       "text": "export function parsePluginUiSubmissionRecord(",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 325,
+      "line": 320,
       "text": "): PluginUiSubmissionRecord {",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 340,
+      "line": 335,
       "text": "    !isPluginUiUuid(r.requestId) ||",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 341,
+      "line": 336,
       "text": "    !isPluginUiRevision(r.expectedRevision) ||",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 347,
+      "line": 342,
       "text": "    !isPluginUiRevision(r.acceptedAt)",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
     },
     {
       "path": "packages/domain-contracts/src/plugin-apps/history.ts",
-      "line": 350,
+      "line": 345,
       "text": "  return structuredClone(r) as unknown as PluginUiSubmissionRecord;",
       "reason": "Pure parser/type for original schemaVersion 2 historical records; no bridge or runtime."
-    },
-    {
-      "path": "packages/domain-contracts/src/plugin-apps/plugin-management.ts",
-      "line": 3,
-      "text": "import type { PluginUiInventory } from \"./history.js\";",
-      "reason": "插件安装列表保留已有只读历史统计字段。共享领域契约仅定义数据形状。"
-    },
-    {
-      "path": "packages/domain-contracts/src/plugin-apps/plugin-management.ts",
-      "line": 50,
-      "text": "  uiInventory?: PluginUiInventory;",
-      "reason": "插件安装列表保留已有只读历史统计字段。共享领域契约仅定义数据形状。"
     },
     {
       "path": "packages/plugin-sources/scripts/__test__/package-example-plugins.test.ts",
@@ -3294,7 +3258,7 @@
     },
     {
       "path": "packages/plugins/src/__test__/helpers/native-ui.ts",
-      "line": 7,
+      "line": 5,
       "text": "export async function writeNativeUiFixture(",
       "reason": "Files-only old installed package fixture for retirement validation; never loaded as a page."
     },
@@ -3306,57 +3270,15 @@
     },
     {
       "path": "packages/plugins/src/installation/__test__/retired-ui.test.ts",
-      "line": 15,
+      "line": 14,
       "text": "    const plugin = await writeNativeUiFixture(root);",
       "reason": "Regression fixture or assertion for read-only history, retired admission, metadata rejection or removal."
     },
     {
       "path": "packages/plugins/src/installation/__test__/retired-ui.test.ts",
-      "line": 24,
-      "text": "    expect(checked.diagnostics[0]?.code).toBe(\"plugin_ui_retired\");",
-      "reason": "Regression fixture or assertion for read-only history, retired admission, metadata rejection or removal."
-    },
-    {
-      "path": "packages/plugins/src/installation/__test__/retired-ui.test.ts",
-      "line": 32,
-      "text": "    expect(imported.diagnostics[0]?.code).toBe(\"plugin_ui_retired\");",
-      "reason": "Regression fixture or assertion for read-only history, retired admission, metadata rejection or removal."
-    },
-    {
-      "path": "packages/plugins/src/installation/installer.ts",
-      "line": 26,
-      "text": "  if (manifest.components.ui?.length || manifest.components.apps?.length) {",
-      "reason": "Bounded installed-package retirement diagnosis or original permission derivation; new import rejects legacy UI."
-    },
-    {
-      "path": "packages/plugins/src/loading/__test__/load-native-plugin.test.ts",
-      "line": 8,
-      "text": "import { writeNativeUiFixture } from \"../../__test__/helpers/native-ui.js\";",
-      "reason": "Regression fixture or assertion for read-only history, retired admission, metadata rejection or removal."
-    },
-    {
-      "path": "packages/plugins/src/loading/__test__/load-native-plugin.test.ts",
-      "line": 17,
-      "text": "      await writeNativeUiFixture(root);",
-      "reason": "Regression fixture or assertion for read-only history, retired admission, metadata rejection or removal."
-    },
-    {
-      "path": "packages/plugins/src/loading/__test__/load-native-plugin.test.ts",
-      "line": 25,
-      "text": "      expect(changed.components.unsupported?.ui?.diagnostics[0]?.code).toBe(\"plugin_ui_retired\");",
-      "reason": "Regression fixture or assertion for read-only history, retired admission, metadata rejection or removal."
-    },
-    {
-      "path": "packages/plugins/src/loading/load-native-plugin.ts",
-      "line": 36,
-      "text": "  if (plugin.manifest.components.ui?.length) {",
-      "reason": "Bounded installed-package retirement diagnosis or original permission derivation; new import rejects legacy UI."
-    },
-    {
-      "path": "packages/plugins/src/loading/load-native-plugin.ts",
-      "line": 37,
-      "text": "    components.unsupported = { ui: { status: \"unsupported\", diagnostics: [{ severity: \"warning\", phase: \"load\", code: \"plugin_ui_retired\", message: \"components.ui has retired; Native tools and skills remain available\", component: \"ui\", pluginId: plugin.manifest.id }] } };",
-      "reason": "Bounded installed-package retirement diagnosis or original permission derivation; new import rejects legacy UI."
+      "line": 23,
+      "text": "    expect(checked.diagnostics).toEqual([expect.objectContaining({ severity: \"error\", code: \"plugin_ui_retired\" })]);",
+      "reason": "Regression coverage for rejecting the entire retired package and exposing ordinary invalid installation diagnostics."
     },
     {
       "path": "packages/plugins/src/manifest/__test__/validate.test.ts",
@@ -3372,45 +3294,39 @@
     },
     {
       "path": "packages/plugins/src/manifest/__test__/validate.test.ts",
-      "line": 31,
-      "text": "    expect(result.rootManifest?.components.ui).toEqual([\"./ui/manifest.json\"]);",
-      "reason": "Regression fixture or assertion for read-only history, retired admission, metadata rejection or removal."
-    },
-    {
-      "path": "packages/plugins/src/manifest/__test__/validate.test.ts",
       "line": 33,
       "text": "      expect.objectContaining({ component: \"ui\", code: \"plugin_ui_retired\" }),",
       "reason": "Regression fixture or assertion for read-only history, retired admission, metadata rejection or removal."
     },
     {
       "path": "packages/plugins/src/manifest/__test__/validate.test.ts",
-      "line": 38,
-      "text": "    await writeNativeUiFixture(root);",
-      "reason": "Regression fixture or assertion for read-only history, retired admission, metadata rejection or removal."
+      "line": 44,
+      "text": "    expect(result.diagnostics).toEqual([expect.objectContaining({ severity: \"error\", code: \"plugin_ui_retired\" })]);",
+      "reason": "Regression coverage for rejecting the entire retired package and exposing ordinary invalid installation diagnostics."
     },
     {
       "path": "packages/plugins/src/manifest/validate.ts",
-      "line": 100,
-      "text": "  if (parsed.data.components.ui?.length) {",
-      "reason": "Bounded installed-package retirement diagnosis or original permission derivation; new import rejects legacy UI."
+      "line": 113,
+      "text": "        code: \"plugin_ui_retired\",",
+      "reason": "The retired declaration is rejected before any component is loaded, on import and installed verification."
     },
     {
       "path": "packages/plugins/src/manifest/validate.ts",
-      "line": 101,
-      "text": "    diagnostics.push({ severity: options.allowRetiredUi ? \"warning\" : \"error\", phase: \"validate\", code: \"plugin_ui_retired\", message: \"components.ui has retired; migrate to components.apps\", pluginId: parsed.data.id, component: \"ui\" });",
-      "reason": "Bounded installed-package retirement diagnosis or original permission derivation; new import rejects legacy UI."
+      "line": 114,
+      "text": "        message: \"components.ui has retired. Use components.apps for tool pages or components.desktop for desktop views.\",",
+      "reason": "The retired declaration is rejected before any component is loaded, on import and installed verification."
     },
     {
       "path": "packages/protocol/src/extensions/README.md",
-      "line": 13,
+      "line": 14,
       "text": "| [plugin-ui-history.ts](./plugin-ui-history.ts) | `parsePluginUiConversationReceipt`、`parsePluginUiSubmissionRecord`、`parsePluginUiRouteIds` |",
       "reason": "Directory documentation for an existing read-only historical record reader or test fixture; no legacy runtime entry is added."
     },
     {
       "path": "packages/protocol/src/extensions/plugin-ui-history.ts",
       "line": 1,
-      "text": "export { type PluginUiInventory, type PluginUiInstanceRecord, type PluginUiActionReceipt, type PluginUiActionResponse, type PluginUiActionRunMetadata, readPluginUiInstance, readPluginUiAction, type PluginUiConversationReceipt, type PluginUiSubmissionRecord } from \"@vykor/domain-contracts/plugin-apps/history\";",
-      "reason": "P13 reviewed ownership migration: original historical record parsing, reserved metadata defense, or wire error adapter only; no new execution API."
+      "text": "export { type PluginUiInstanceRecord, type PluginUiActionReceipt, type PluginUiActionResponse, type PluginUiActionRunMetadata, readPluginUiInstance, readPluginUiAction, type PluginUiConversationReceipt, type PluginUiSubmissionRecord } from \"@vykor/domain-contracts/plugin-apps/history\";",
+      "reason": "Exports only historical session records and read operations."
     },
     {
       "path": "packages/protocol/src/extensions/plugin-ui-history.ts",
@@ -3486,51 +3402,63 @@
     },
     {
       "path": "packages/server/src/application/daemon-application.ts",
-      "line": 197,
+      "line": 199,
       "text": "  readonly pluginUiHistory?: PluginUiHistoryService;",
       "reason": "Assembles history service and startup settlement, no old activity service."
     },
     {
       "path": "packages/server/src/application/daemon-application.ts",
-      "line": 250,
+      "line": 252,
       "text": "  readonly pluginUiHistory: PluginUiHistoryService;",
       "reason": "Assembles history service and startup settlement, no old activity service."
     },
     {
       "path": "packages/server/src/application/daemon-application.ts",
-      "line": 436,
+      "line": 446,
       "text": "      this.pluginUiHistory = new PluginUiHistoryService({ store });",
       "reason": "Assembles history service and startup settlement, no old activity service."
     },
     {
       "path": "packages/server/src/application/daemon-application.ts",
-      "line": 1163,
+      "line": 1173,
       "text": "        recoverPluginUiActions: () => { retirePluginUiActions(store); this.pluginApps.actions.recover(); },",
       "reason": "Assembles history service and startup settlement, no old activity service."
     },
     {
       "path": "packages/server/src/application/default-services/extensions/__test__/plugin-service.test.ts",
-      "line": 394,
+      "line": 434,
       "text": "    expect(preview).not.toHaveProperty(\"uiInventory\");",
       "reason": "Regression fixture or assertion for read-only history, retired admission, metadata rejection or removal."
     },
     {
       "path": "packages/server/src/application/default-services/extensions/__test__/plugin-service.test.ts",
-      "line": 420,
+      "line": 460,
       "text": "      body: { code: \"plugin_archive_invalid\", diagnostics: [expect.objectContaining({ code: \"plugin_ui_retired\" })] },",
       "reason": "Regression fixture or assertion for read-only history, retired admission, metadata rejection or removal."
     },
     {
-      "path": "packages/server/src/application/default-services/extensions/plugin-service.ts",
-      "line": 354,
-      "text": "        const uiInventory = retiredUiInventory(manifest?.components.ui?.length ?? 0);",
-      "reason": "Bounded installed-package retirement diagnosis or original permission derivation; new import rejects legacy UI."
+      "path": "packages/server/src/application/default-services/extensions/__test__/plugin-service.test.ts",
+      "line": 490,
+      "text": "    expect(discovery.warnings).toContainEqual(expect.stringContaining(\"components.ui has retired\"));",
+      "reason": "Regression coverage for rejecting the entire retired package and exposing ordinary invalid installation diagnostics."
+    },
+    {
+      "path": "packages/server/src/application/default-services/extensions/__test__/plugin-service.test.ts",
+      "line": 494,
+      "text": "      runtimeStatus: { state: \"failed\", code: \"plugin_ui_retired\" },",
+      "reason": "Regression coverage for rejecting the entire retired package and exposing ordinary invalid installation diagnostics."
+    },
+    {
+      "path": "packages/server/src/application/default-services/extensions/__test__/plugin-service.test.ts",
+      "line": 495,
+      "text": "      diagnostics: [{ severity: \"error\", code: \"plugin_ui_retired\" }],",
+      "reason": "Regression coverage for rejecting the entire retired package and exposing ordinary invalid installation diagnostics."
     },
     {
       "path": "packages/server/src/application/default-services/extensions/plugin-service.ts",
-      "line": 379,
-      "text": "          ...(uiInventory ? { uiInventory } : {}),",
-      "reason": "Bounded installed-package retirement diagnosis or original permission derivation; new import rejects legacy UI."
+      "line": 260,
+      "text": "    case \"plugin_ui_retired\":",
+      "reason": "Maps the validation error to a failed installation status for display."
     },
     {
       "path": "packages/server/src/application/recovery/__test__/startup-recovery-service.test.ts",
@@ -4068,7 +3996,7 @@
     },
     {
       "path": "packages/server/src/http/server.ts",
-      "line": 541,
+      "line": 542,
       "text": "    this.app.route(\"/sessions\", createSessionPluginUiHistoryRoutes(this.application.pluginUiHistory));",
       "reason": "Registers read-only history/410 routes only."
     },

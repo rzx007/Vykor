@@ -48,10 +48,10 @@ Resource method
   -> GET /capabilities
   -> checkProtocolCompatibility({ version: CURRENT_PROTOCOL_VERSION })
   -> 成功后缓存握手结果
-  -> 业务请求携带 x-vykor-protocol-version: 7
+  -> 业务请求携带 x-vykor-protocol-version: 8
 ```
 
-当前协议版本为 7，版本必须完全相等。缺少版本、版本不一致或响应格式错误都会在业务请求前失败；Client 不尝试 min/max 范围协商，也不降级到旧协议。
+当前协议版本为 8，版本必须完全相等。缺少版本、版本不一致或响应格式错误都会在业务请求前失败；Client 不尝试 min/max 范围协商，也不降级到旧协议。
 
 ## 单个 Session 的 snapshot-first attach
 

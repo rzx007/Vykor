@@ -27,6 +27,8 @@ import type { ShellAdmissionPorts } from "@vykor/execution-node";
 import type { AgentJobHost } from "@vykor/jobs";
 import { createTaskArchive } from "../jobs/job-snapshots.js";
 import type { Settings } from "@vykor/host-config";
+import { getInstalledPluginStorePath } from "@vykor/host-config";
+import { subscribeInstalledPluginChanges } from "@vykor/plugins";
 import type { ChannelConfigStore } from "@vykor/auth";
 import { createModelCatalogService } from "@vykor/api";
 import type { TerminalProvider } from "@vykor/terminal";
@@ -299,6 +301,7 @@ export class DaemonApplication implements DurableAgentApplication {
   }
   private closePromise?: Promise<void>;
   private releaseContextUsageLiveAssembler?: () => void;
+  private releasePluginChanges?: () => void;
   private readyState: "starting" | "ready" | "failed" | "closing" | "closed" = "starting";
   get diagnosticState() { return { phase: this.readyState, accepting: this.readyState === "ready" && this.operationGate.accepting }; }
   private ownerLease: ApplicationOwnerLease;
@@ -352,6 +355,13 @@ export class DaemonApplication implements DurableAgentApplication {
       // events：窗口订的 SSE。eventPublisher：各处写完 store 后，把增量广播出去。
       this.events = new ApplicationEventService(store.conversations);
       this.eventPublisher = new SessionEventPublisher(store.conversations, this.events);
+      this.releasePluginChanges = subscribeInstalledPluginChanges(getInstalledPluginStorePath(), revision => {
+        try {
+          this.events.broadcastEvent(store.conversations.appendEvent({ type: "plugin.desktop.changed", payload: { revision } }));
+        } catch (error) {
+          options.log({ level: "error", event: "plugin.desktop.changed.publish_failed", error: String(error) });
+        }
+      });
       this.workflows = new SessionWorkflowRunRepository({
         workflows: store.workflows,
         sessionExists: (sessionId) => !!store.sessions.get(sessionId),
@@ -1193,6 +1203,7 @@ export class DaemonApplication implements DurableAgentApplication {
       void this.startupRecovery.catch(() => {});
     } catch (error) {
       createdAgentPool?.stopIdleEviction();
+      this.releasePluginChanges?.();
       this.releaseContextUsageLiveAssembler?.();
       void (async () => {
         try { await createdWorkflowHost?.close(); }
@@ -1238,6 +1249,7 @@ export class DaemonApplication implements DurableAgentApplication {
    * 最后放掉主人锁、关 store。中途失败都攒着，尽量拆干净再一起报。
    */
   private async closeWork(): Promise<void> {
+    this.releasePluginChanges?.();
     this.releaseContextUsageLiveAssembler?.();
     const failures: unknown[] = [];
     // Stop accepting OAuth logins, abort uncommitted ones and let commit

@@ -1,3 +1,4 @@
+import { isOptionalDesktopPermission } from "@vykor/protocol"
 import type { PluginInfo } from "@vykor/protocol"
 
 export type DesktopPluginInfo = PluginInfo
@@ -19,6 +20,13 @@ export interface DesktopPluginGitImportInput extends DesktopPluginContextInput {
 
 export interface DesktopPluginArchiveConfirmInput extends DesktopPluginContextInput {
   selectionId: string
+  optionalPermissions?: string[]
+}
+
+/** The approved selection can only narrow capabilities found in the original install preview. */
+export function selectedPluginPermissions(requested: string[], optional: unknown): string[] {
+  return requested.filter(permission => !isOptionalDesktopPermission(permission) ||
+    (Array.isArray(optional) && optional.includes(permission)))
 }
 
 export interface DesktopPluginArchiveCancelInput {

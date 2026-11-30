@@ -1,8 +1,8 @@
 # 有限客户端 UI 扩展设计
 
-> 状态：设计提案，待评审，尚未实现。本文固定推荐方向和接口边界，不代表现有插件已经支持这些能力。
-> 日期：2026-10-28。
-> 核对基线：Vykor `1c55cd15`；DeepSeek Harness `ddefc45fbc`。其他任务已有的工作区修改保持原样。
+> 第一批已接入起始页造型、全局浮窗、主题和应用内品牌。[第一批验收记录](../plans/2026-11-30-desktop-ui-extensions-batch-1.md)覆盖安装与重启。[第二批实施记录](../plans/2026-11-30-desktop-ui-extensions-batch-2.md#实施与验收记录)覆盖会话数据、视图、按钮和扩展设置。[第三批实施记录](../plans/2026-11-30-desktop-ui-extensions-batch-3.md)覆盖侧栏工作台。
+> 初稿写于 2026-10-28，2026-11-30 补充源码核对。
+> 本次核对 Vykor `efa0ff032` 和 DeepSeek Harness `841f76d3c5`（`v0.2.3-alpha.3`）。初稿参考 Vykor `1c55cd15` 和 DeepSeek Harness `ddefc45fbc`。
 
 ## 1. 目标与已确定需求
 
@@ -33,6 +33,18 @@
 
 本设计不新增通用依赖注入容器、插件服务树、任意事件总线或另一套 Agent 执行系统。SDK 只是浏览器调用封装，放入现有插件包，不单独新增 npm 包。
 
+### 实施第一批之前的源码对照
+
+| 需求 | Vykor 当前支持情况 |
+| --- | --- |
+| 起始页视觉与桌面宠物 | 新对话页使用内置 AoraAvatar。独立宠物已有自己的窗口和偏好文件。起始页导入图片或动画、选择候选项和安装脚本渲染器仍待实现。[起始页](../../../apps/desktop/src/renderer/src/components/desktop/conversation-page/session/new-conversation-start.tsx) · [宠物窗口](../../../apps/desktop/src/main/features/pet/window.ts) · [宠物偏好](../../../apps/desktop/src/main/features/pet/pet-preferences.ts) |
+| 跨页面浮动 UI | 主窗口根部已有 MCP Apps 页面管理器，页面由当前会话的右侧面板显示。通用浮动组件的挂载、拖动缩放和重启恢复仍待实现。[根路由](../../../apps/desktop/src/renderer/src/routes/__root.tsx) · [页面生命周期](../../../apps/desktop/src/renderer/src/components/desktop/shell/plugin-apps/README.md) |
+| 会话视图、右侧面板、按钮和设置 | 插件已可通过 MCP Apps 在会话右侧打开交互页面，收起面板或切换会话会保留页面。独立会话标签、通用右侧面板、头部和输入区按钮、扩展设置仍缺少声明入口。[应用面板](../../../apps/desktop/src/renderer/src/components/desktop/shell/plugin-apps/README.md) · [应用声明](../../../packages/plugin-contracts/src/manifest/manifest.ts) |
+| 从侧栏打开独立工作台 | 这是后续的桌面扩展位置。当前插件页面仍通过会话应用入口打开。 |
+| 配色、字体和应用内品牌 | 用户可以在外观设置里修改配色和字体。`components.themes` 能通过清单校验，加载时标为未支持。插件品牌资源也没有接入点。[外观设置](../../../apps/desktop/src/renderer/src/components/appearance/appearance-settings.tsx) · [插件加载器](../../../packages/plugins/src/loading/load-native-plugin.ts) |
+
+根清单仍没有 `components.desktop` 和 `permissions.desktop`。下文的客户端贡献目录、精确资源读取和 Desktop SDK 都是拟新增接口。[清单校验](../../../packages/plugins/src/manifest/schema-v1.ts)
+
 ### 与 MCP Apps 现行约定的关系
 
 当前插件说明把活页面统一到 MCP Apps，现有 AppBridge 也明确不接收私有协议。新需求需要补充这条产品分类：业务 Apps 继续使用官方协议；客户端贡献使用自己的有限 Desktop 接口。新接口不装到现有 AppBridge 中，不恢复已退役的页面清单和协议。
@@ -51,6 +63,16 @@
 
 现有 `PluginAppDocumentStore` 包含会话身份、页面限额与 App 生命周期，不能直接把会话字段改成可选来承载新需求。实施时只提取文档字节、frame 绑定和请求策略这些共用部分；原 App 策略继续由原适配器负责。
 
+### DeepSeek Harness 新版核对
+
+- 起始页新增 `conversation.hero.frame`。官方品牌包通过它在独立的新对话空白页绘制 Canvas 像素鲸鱼，原输入区仍由宿主管理。Vykor 的脚本渲染器可沿用这种按可见区域挂载、离开时释放资源的做法，资源导入和候选项选择仍按第 10 节设计。[像素鲸鱼注册](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/client/ui-brand-official/src/client/index.ts#L17) · [渲染与清理](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/client/ui-brand-official/src/client/home-whale/renderer.ts#L213)
+- 根部 `shell.overlay`、会话视图和右栏标签浮出在旧基线里已有。新版新增只随 Chat 显示的会话面板，并让资源预览在右栏和浮窗间移动时保留标签身份和正文状态。Vykor 可参考根部浮层的挂载位置及右栏的拖动缩放交互，由主窗口宿主管理跨页面显示和布局恢复。[根部挂载](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/client/ui-layout/src/client/AppFrame.tsx#L292) · [会话面板](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/client/ui-session-panel/README.zh.md#L88) · [右栏浮窗](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/docs/subsystems/sidebar-right.zh.md#L88)
+- 左栏、会话视图和右栏工具的「更多」菜单可以浏览或创建插件。同一个设置页面可从应用设置和插件详情打开。运行中的页面能接收声明过的配置字段变更，密钥留在宿主服务。Vykor 的插件页和扩展设置入口可以共用一份设置定义，由宿主保存，再按字段通知当前视图。[入口菜单](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/client/ui-entry-customization/README.zh.md#L29) · [设置页复用](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/client/ui-plugin-manager/README.zh.md#L106) · [配置同步](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/client/modules/README.zh.md#L50)
+- 原有主题变量覆盖现在也支持替换指定的产品图标，加载前校验 SVG。Vykor 的主题与应用内品牌分别由用户显式选择，可参考限定资源范围和缺失时使用默认项的做法。[主题与图标](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/client/ui-theme/README.zh.md#L42)
+- 脚本和样式隔离是可选实验。脚本运行在同源 iframe，模块共用主页面的 React 和 Cordis。Vykor 的第三方页面按第 8 节在隔离 iframe 中运行，每次访问宿主数据和动作时都要核验能力。[隔离实验](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/client/modules/README.zh.md#L94)
+
+第三方插件 dsh-workbench 把左侧栏的一个入口与主区域的默认面板关联，工作台自己绘制顶部标签和设置。Vykor 的 `main.page` 将侧栏入口写在主区域页面的声明里，由宿主建立关联。一个工作台可以用同一份 HTML 管理内部标签和设置。[dsh-workbench 的宿主位置注册](https://github.com/wm-1688/dsh-workbench/blob/f5f1192b9b670cba0a6dbf05baa0ffd164e5a69e/lib/client.template.js#L10777-L10798) · [工作台内部标签与设置](https://github.com/wm-1688/dsh-workbench/blob/f5f1192b9b670cba0a6dbf05baa0ffd164e5a69e/lib/client.template.js#L9769-L9808)
+
 ## 4. 整体运行流程与负责人
 
 ```text
@@ -58,7 +80,7 @@ Native Plugin 安装记录及不可变资源
               |
     Server 插件应用服务：校验并提供客户端贡献
               |
-       VykorClient.plugins 资源接口
+       DesktopPluginResource 插件资源接口
               |
 Desktop Main：目录、版本、资源、授权、视图绑定、持久偏好
               |
@@ -96,24 +118,20 @@ Desktop 通过 Client 获取资源并核对摘要，不把安装记录中的绝�
 | 字段 | 内容与约束 |
 | --- | --- |
 | `schemaVersion` | 客户端贡献格式版本，首版为 1 |
-| `views` | 具名功能视图；每项声明标识、标题、入口、展示位置和数据范围 |
-| `actions` | 宿主绘制的按钮；声明标识、标题、宿主图标、位置和目标视图 |
-| `startVisuals` | 起始页视觉候选项；包含名称、可选封面，及资源型或渲染器型定义 |
-| `themes` | 主题名称、浅色和深色变量、现有字体选项 |
-| `branding` | 可供用户选择的应用内名称和图片标志 |
-| `settings` | 扩展自己的布尔、文本、数字、枚举设置；复杂设置可声明设置视图 |
+| `slots` | 以宿主开放的界面位置为键，每个值是该位置的贡献列表。视图、按钮、主题、品牌等按各自所在位置声明 |
+| `settings` | 宿主可绘制的布尔、文本、数字、枚举设置。自定义设置页放在 `slots["settings.extension"]` |
 
-视图入口是构建好的单文件 HTML，脚本、样式和图片嵌入文件，不引入运行时构建、CDN 或远程脚本。头像库和效果库可作为构建依赖打包到代码型起始页视图中。品牌、主题与资源型起始页形象作为结构化资源读取，不执行脚本。
+有脚本的界面通过 `html` 指向构建好的单文件 HTML。脚本、样式和图片嵌入文件，安装时使用打包好的离线产物。头像库和效果库也可一起打包。品牌、主题和起始页的图片或动画由宿主读取和绘制。
 
-`startVisuals` 的 `kind` 分为 `asset` 和 `renderer`。前者声明图片或动画及可选封面，后者引用本插件一个展示位置为 `start.visual` 的视图 ID。两类使用同一个选择列表，不要求渲染器再伪装成动画文件。
+`start.visual` 中的一项用 `image` 声明图片或动画，或用 `html` 声明渲染页面。两者选一，可加静态 `cover`。`shell.floating` 的项用 `html` 声明浮窗内容。`main.page` 也用 `html` 声明主区域页面，并通过 `navigation.position: "sidebar"` 请求宿主生成侧栏入口。页面标题和入口标题共用 `title`，`navigation.icon` 从宿主支持的图标里选择。
 
-视图声明的必要信息：
+各位置共用以下约定。
 
 | 信息 | 设计约定 |
 | --- | --- |
 | 身份 | 插件内唯一的 `id`，完整身份由宿主组合插件 ID 与贡献 ID |
-| 位置 | 一个固定位置：起始页视觉、会话标签、工具面板、全局浮动或扩展设置 |
-| 数据归属 | `session` 或 `window`；会话标签必须归属 session，起始页视觉采用 window |
+| 位置 | 由 `slots` 的键决定。每个位置规定自己接收的字段和显示规则 |
+| 数据归属 | `session` 或 `window`。会话标签绑定会话，示例中的起始页、浮窗和主区域页面默认绑在主窗口 |
 | 显示生命周期 | 由位置决定；window 数据范围不代表跨页面常驻 |
 | 能力 | 此视图需要的数据能力和允许使用的宿主动作 |
 | 视图状态版本 | 保存筛选、草稿等数据时使用；不兼容版本不自动猜测转换 |
@@ -123,9 +141,72 @@ Desktop 通过 Client 获取资源并核对摘要，不把安装记录中的绝�
 
 未知位置、重复 ID、资源缺失、能力未声明和版本不支持都返回明确诊断。其他已有效的插件能力按现有组件降级规则处理。
 
-## 6. 首批接入位置
+### 完整声明示例
 
-下列名字是拟采用的公开位置名，尚不是已实现接口。
+这个插件同时提供起始页图片和脚本候选、全局浮窗、侧栏工作台。以下路径都相对于插件包根目录。只需要工作台的插件可以参考[可安装的单页示例](../../../examples/plugins/sidebar-workbench/README.md)。
+
+`.vykor-plugin/plugin.json`
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "example.desktop-pack",
+  "name": "desktop-pack",
+  "version": "0.1.0",
+  "components": {
+    "desktop": "./ui/desktop.json"
+  }
+}
+```
+
+`ui/desktop.json`
+
+```json
+{
+  "schemaVersion": 1,
+  "slots": {
+    "start.visual": [
+      {
+        "id": "sleeping-cat",
+        "title": "睡觉的小猫",
+        "image": "./ui/cat.webp",
+        "cover": "./ui/cat-cover.png"
+      },
+      {
+        "id": "pixel-fox",
+        "title": "像素狐狸",
+        "html": "./ui/fox.html"
+      }
+    ],
+    "shell.floating": [
+      {
+        "id": "focus-timer",
+        "title": "专注计时器",
+        "html": "./ui/timer.html"
+      }
+    ],
+    "main.page": [
+      {
+        "id": "workbench",
+        "title": "创作工作台",
+        "html": "./ui/workbench.html",
+        "navigation": {
+          "position": "sidebar",
+          "icon": "layout-dashboard"
+        }
+      }
+    ]
+  }
+}
+```
+
+- 起始页选择器列出小猫和狐狸。选小猫时由宿主显示动画，选狐狸时才在起始页运行 `fox.html`，离开起始页后释放。
+- 从宿主的浮窗列表打开「专注计时器」，主窗口加载 `timer.html`。切页时保留实例，宿主用 `focus-timer` 找回用户保存的位置。
+- 点击侧栏的「创作工作台」，主区域加载 `workbench.html`。页面内部的标签、设置和弹窗由工作台自己绘制。示例只声明界面入口，读写工作区或提交 Agent 任务需要另行通过已授权的后台能力。
+
+## 6. 拟开放的接入位置
+
+下列名字是拟采用的公开位置名，交付顺序见第 14 节。
 
 | 位置 | 内容 | 规则 |
 | --- | --- | --- |
@@ -135,13 +216,14 @@ Desktop 通过 Client 获取资源并核对摘要，不把安装记录中的绝�
 | `conversation.view` | 对话并列视图 | 新增标签，不能以相同 ID 替换内置对话 |
 | `tools.panel` | 右侧补充视图 | 独立标签，复用现有面板打开和关闭交互 |
 | `shell.floating` | 跨页面浮动视图 | 主窗口根部常驻，由用户明确打开或恢复 |
+| `main.page` | 独立工作台 | 宿主根据页面上的 `navigation` 生成侧栏入口，点击后在主区域打开 |
 | `conversation.header.actions` | 会话头部按钮 | 原生按钮，指向本插件已声明视图 |
 | `composer.actions` | 输入区按钮 | 原生按钮，指向本插件视图；不替换输入框和提交动作 |
 | `settings.extension` | 扩展偏好或设置视图 | 位于扩展设置分组，不插入权限审批等核心设置 |
 
 首版不开放已有 cell 的优先级遮蔽。唯一位置由用户选择，列表位置只接受新贡献。菜单过长时由宿主折叠到扩展菜单，不允许扩展自行调整其他按钮。
 
-侧栏独立页面入口、消息动作和专用工具结果呈现保留为按需增加的位置，不作为本轮基础机制的前置条件。
+侧栏工作台在第三批独立接入。消息动作和专用工具结果呈现按需增加。
 
 ## 7. Desktop SDK：只开放具体用途
 
@@ -227,8 +309,8 @@ SDK 统一处理请求应答、取消、上下文代次和关闭通知。它不�
 
 | 形式 | 作者提供什么 | 谁负责绘制 |
 | --- | --- | --- |
-| `asset` | 名称、PNG/WebP 图片或 GIF/动画 WebP，可选静态封面 | 宿主资源适配器 |
-| `renderer` | 名称、渲染视图 ID、可选封面和配置；视图包含脚本与所用库 | 隔离页面中的作者逻辑 |
+| 资源型 | 名称、`image` 指向的 PNG/WebP 图片或 GIF/动画 WebP、可选 `cover` | 宿主资源适配器 |
+| 代码型 | 名称、`html` 指向的渲染文件、可选 `cover` 和配置。文件包含脚本与所用库 | 隔离页面中的作者逻辑 |
 | 内置默认 | 当前 AoraAvatar 及默认参数 | 应用自带适配器，不作为第三方代码执行 |
 
 代码型扩展可以输出 SVG、Canvas 或 WebGL 视觉内容，使用自己选取的头像库或效果库。库、脚本和依赖随插件构建产物交付，不要求作者遵循 Aora 的形状、表情或动画接口。
@@ -240,15 +322,15 @@ SDK 统一处理请求应答、取消、上下文代次和关闭通知。它不�
 1. 用户在设置的起始页视觉选择中导入图片或动画。
 2. Main 校验文件类型与解码结果，沿用已有 sharp 生成静态 PNG 封面。
 3. 把资源和封面复制到独立的起始页资源目录，以内容摘要命名。
-4. 资源保存成功后，登记 asset 候选并更新选择。
+4. 资源保存成功后，登记图片或动画候选并更新选择。
 
 文件后续移动不影响已经复制的资源。失败时保留原选择，不留下半完成的当前项。
 
 ### 代码型安装与初始化
 
-1. 用户安装包含 renderer 候选的普通客户端扩展包。
-2. 安装校验资源、版本与所需能力，并把它登记到同一个起始页选择列表。
-3. 起始页显示且用户选中该候选时，在 `start.visual` 区域启动对应的隔离视图。
+1. 用户安装扩展包，包在 `start.visual` 下声明一个带 `html` 的候选项。
+2. 安装时校验资源、版本与所需能力，并把它登记到同一个起始页选择列表。
+3. 起始页显示且用户选中该候选时，宿主直接读取该项的 `html`，在起始页区域启动隔离页面。
 4. SDK 提供区域尺寸、像素比例、稳定 seed、用户配置、主题和减少动态效果偏好。
 5. 作者在自己的文档内初始化头像或效果库，绘制并处理局部交互。
 
@@ -280,15 +362,15 @@ SDK 统一处理请求应答、取消、上下文代次和关闭通知。它不�
 
 工具栏按钮由宿主渲染，标题、图标和顺序来自清单；动作只定位本插件声明的界面。这样安装后即可发现入口，不必先启动一份脚本注册按钮。
 
-设置分为宿主绘制的简单字段与独立设置视图。字段仅支持已有输入控件可表达的类型，不引入通用 JSON UI 语言。视图自身状态、全局扩展偏好和会话业务记录分别存放。
+设置分为宿主绘制的简单字段与独立设置视图。字段按插件声明一次，目录在 `settingsByPlugin` 中按插件 ID 返回。同一插件的页面共用这些字段，只有设置页可通过 SDK 写入。视图自身状态、全局扩展偏好和会话业务记录分别存放。
 
 ## 12. 安装、加载、更新与停用
 
 ### 新增服务端读取入口
 
-拟在 `VykorClient.plugins` 增加客户端贡献目录和精确资源读取。服务端由现有插件应用服务校验 installed record、当前版本、内容摘要与批准能力后返回；不创建 Agent，不激活插件 Node 代码。
+桌面主进程通过 `DesktopPluginResource` 读取贡献目录和指定资源。该模块沿用插件管理的后台连接。插件包校验先核实安装身份、声明和内容摘要。桌面目录再按已批准能力返回条目，工具执行入口另行核对所需授权。撤回工具权限后，已获显示授权的离线页面仍可打开。[桌面插件资源](../../../apps/desktop/src/main/features/plugin/desktop-plugin-resource.ts) · [插件管理资源](../../../packages/daemon-admin/src/plugins/plugin-resource.ts)
 
-| 拟新增读取入口 | 参数和返回内容 |
+| 读取入口 | 参数和返回内容 |
 | --- | --- |
 | `plugins.desktopCatalog()`，对应 `GET /plugins/desktop` | 返回已核对的贡献描述、scope、版本、内容摘要、资源目录、所需能力和诊断 |
 | `plugins.desktopResource()`，对应 `GET /plugins/:id/desktop/resources/:resourceId` | 要求 scope 和期望内容摘要；返回精确资源字节、MIME 和 SHA-256 |
@@ -299,7 +381,7 @@ SDK 统一处理请求应答、取消、上下文代次和关闭通知。它不�
 
 这些请求属于新的公开通信能力。实施时按仓库既有规则同步更新 Client、Server 与协议版本，不增加旧 daemon 兼容分支；客户端 SDK 自身使用独立的接口版本握手。
 
-客户端偏好保存于 Main 管理的独立 JSON 文件，原子替换后再通知界面；保存失败不先显示成功。每个插件的持久视图状态上限为 256 KiB，超出时返回错误，不静默截断。这里不保存密钥，也不创建数据库迁移。
+客户端偏好保存于 Main 管理的独立 JSON 文件，原子替换后再通知界面；保存失败不先显示成功。每个插件的当前版本共用 256 KiB 私有状态额度。新版从空状态开始，首次成功保存后替换上一版本状态。某个视图更改状态格式时，只替换该视图的状态。写入超限时返回错误并保留上次成功保存的内容。这里不保存密钥，也不创建数据库迁移。
 
 ### 客户端加载
 
@@ -317,7 +399,7 @@ SDK 统一处理请求应答、取消、上下文代次和关闭通知。它不�
 
 ### 更新
 
-包安装仍使用现有完整性检查和原子发布。已打开的视图固定原版本；新安装版本不热替换 iframe。用户显式重载时，提示未保存草稿并关闭旧实例，再从新版本创建。
+包安装沿用完整性检查和原子发布。已打开的视图固定原版本。主进程在核实包被替换后，把需要重载的页面标识随目录快照发送给界面。即使随后回退到原版本，旧页仍需用户确认后才能重新加载。窗口显示草稿丢失提示，确认后才换页。同一连接暂时无法读取目录时，工作台保留页面和草稿，并暂停宿主调用。新版同时撤回旧页获准的权限时，立即释放旧页面，已打开的会话标签由用户重新打开。
 
 权限增加沿用现有安装预览。新增权限不能在旧视图中立即获得。插件停用、卸载或权限撤回立即终止对应数据与动作访问。
 
@@ -336,8 +418,8 @@ SDK 统一处理请求应答、取消、上下文代次和关闭通知。它不�
 | `packages/plugins/src/installation/` | 继续统一内容摘要、安装预览与批准 |
 | `packages/plugins/src/` | 增加浏览器 SDK 子入口，避免引入新的 npm 包 |
 | `packages/server/src/application/`、`packages/server/src/http/` | 插件目录和精确静态资源读取 |
-| `packages/client/src/resources/plugins/`、`packages/protocol/src/extensions/` | Client Resource 与通信数据 |
-| `apps/desktop/src/main/features/plugin/` | 读取贡献、下载核对资源与安装刷新 |
+| `packages/protocol/src/extensions/` | 客户端贡献目录与资源读取的通信数据 |
+| `apps/desktop/src/main/features/plugin/` | 通过插件管理的 daemon 连接读取贡献，下载并核对资源，处理安装后的刷新 |
 | `apps/desktop/src/main/features/plugin-apps/` | 提取共用的隔离文档基础，保留原 Apps 策略 |
 | `apps/desktop/src/main/features/` | 增加客户端扩展与起始页资源管理分类，不接管独立宠物 |
 | `apps/desktop/src/preload/`、`apps/desktop/src/shared/` | 有限 IPC 与可序列化数据 |
@@ -348,6 +430,8 @@ SDK 统一处理请求应答、取消、上下文代次和关闭通知。它不�
 新增界面复用已有控件；确需新组件时按项目约定先查 beUI，并遵守 Desktop 设计规范。实现阶段由用户查看样式，不主动搭建截图预览。
 
 ## 14. 独立可交付的实施顺序
+
+每批的文件落点、实施步骤和验收条件见对应计划。[第一批](../plans/2026-11-30-desktop-ui-extensions-batch-1.md) · [第二批](../plans/2026-11-30-desktop-ui-extensions-batch-2.md) · [第三批](../plans/2026-11-30-desktop-ui-extensions-batch-3.md)
 
 ### 第一批：资源贡献与全局浮动视图
 
@@ -362,6 +446,10 @@ SDK 统一处理请求应答、取消、上下文代次和关闭通知。它不�
 接入会话摘要、消息分页、工具详情与更新通知，开放会话标签、工具面板、对应按钮和扩展设置。使用一个只读记录列表验证数据、导航和会话切换，不实现完整轨迹产品。
 
 需要业务工具的现有 Apps 保持可用。客户端扩展 SDK 不增加直接工具执行旁路。
+
+### 第三批交付的侧栏工作台
+
+开放 `main.page` 和侧栏入口。先用一个带内部标签的本地 HTML 验证安装后发现入口、主区域打开、切换内部标签和停用清理。工作区数据和 Agent 任务用各自获准的后台能力处理。
 
 ## 15. 验收与失败处理
 
@@ -378,6 +466,7 @@ SDK 统一处理请求应答、取消、上下文代次和关闭通知。它不�
 | 起始页代码型视觉 | 非 Aora 实现可运行；尺寸、主题与减少动态效果输入正确；替换和离开后释放图形资源 |
 | 功能独立 | 修改起始页选择和配置，不改变独立宠物窗口、偏好、交互或实例 |
 | 浮窗交互 | 各主页面常驻，位置可恢复，窗口缩小时可找回，不挡宿主确认框 |
+| 侧栏工作台 | 侧栏入口打开所声明的主区域页面，内部标签可切换，停用后移除入口和页面 |
 | 更新和停用 | 更新不暗换活动代码；停用立即撤入口和能力；其他插件不受影响 |
 | 原 Apps 回归 | 官方 AppBridge、现有工具权限、iframe 来源及草稿关闭规则保持正确 |
 
@@ -399,7 +488,7 @@ SDK 统一处理请求应答、取消、上下文代次和关闭通知。它不�
 
 现有说明把旧 Native UI 退役。本提案不复用其字段和历史记录；新增客户端贡献需要清楚标注与 MCP Apps 的分工，并持续通过退役检查。
 
-本次没有运行扩展原型、替换客户端页面或执行第三方插件代码。现有工作区包含其他任务修改，本次只新增本设计及其文档入口。
+2026-11-30 的参考项目对照依据为两边的本地源码和 Git 历史。OpenHarness 第一批随后在 Windows 桌面验证了从安装插件到跨页面使用、重启恢复的流程，见[第一批验收记录](../plans/2026-11-30-desktop-ui-extensions-batch-1.md#实施与验收记录)。
 
 ## 17. 参考与当前实现依据
 

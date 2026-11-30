@@ -56,6 +56,7 @@
 
 - [插件体系](./plugin-system.md)（[交互版](./plugin-system.html)）：安装、激活、Native Tool、页面与持久数据。
 - [原生插件作者指南](./native-plugin-authoring.md)：清单、各类组件、打包、安装和排障。
+- [桌面 UI 扩展设计](./superpowers/specs/2026-10-28-desktop-ui-extensions-design.md)给出起始页、全局浮窗和侧栏工作台的完整 `slots` 声明。可安装的[会话记录](../examples/plugins/session-records/README.md)和[侧栏工作台](../examples/plugins/sidebar-workbench/README.md)示例各自演示一条桌面入口。
 - [插件市场](./plugin-marketplace.md)：官方及自定义 HTTPS 来源、安装、手动更新、权限和回执。
 - [插件安装与贡献格式](./plugins-contributions-design.md)：Native manifest、不可变快照与外部转换。
 - [插件能力调用](./plugin-capability-invocation-design.md)：选择插件后，本轮运行怎样装配并继承能力限制。
@@ -93,7 +94,6 @@
 - [Vykor 普通会话直连 daemon 的迁移方案](./superpowers/specs/2026-11-30-desktop-daemon-direct-connection.md)记录独立 Web 与 Desktop 的共用调用链、OpenCode 风格 SDK，以及四个阶段的验收和回退方式。
 - [Agent 浏览器操作与可重跑流程需求](./browser-agent-requirements.md)与[实施计划](./superpowers/plans/2026-11-17-browser-agent-and-replay.md)涵盖网页观察、操作与核验、从聊天保存和换参重跑，以及桌面验收标准。
 - [运行中补充设计](./superpowers/specs/2026-11-10-running-follow-up-design.md)与[六项实施计划](./superpowers/plans/2026-11-10-running-follow-up.md)：主聊与侧聊共用发送选择。完全访问默认补充，其他授权默认排队，可为本条切换。验收结果见[运行中补充实施记录](./superpowers/reviews/2026-11-16-running-follow-up.md)。
-- [有限客户端 UI 扩展设计](./superpowers/specs/2026-10-28-desktop-ui-extensions-design.md)：待评审；起始页视觉支持资源和脚本渲染，与独立宠物分开；明确会话视图和全局浮动 UI 的贡献、数据与生命周期。
 - [子代理与工作流生命周期调研及架构建议](./research/2026-10-27-agent-task-lifecycle-comparison.md)：对照五个参考项目，建议明确任务归属、稳定运行身份、分开执行额度与会话保留，并统一 Workflow 收尾；尚未修改生产代码。
 - [存储热路径优化计划](./superpowers/plans/2026-10-27-storage-hot-path-optimization-plan.md)：评估全历史加载、正文常驻和扫描成本；建议先做 Q1 摘要读取与 Q2 先筛选再投影，完整正文按需读取暂缓。附当前版本 12 进程原始基线。
 - [核心 Agent 能力补齐方案](./superpowers/specs/2026-10-26-agent-core-capability-completion-design.md)：原 S1 工具操作控制已由 B 方案替代；S2 可恢复执行、S3 持久审批与 P1 交付能力仍待实施。

@@ -10,7 +10,7 @@
 | [installer.ts](./installer.ts) | `requestedPluginPermissions`、`InstallLocalNativePluginInput`、`InstallLocalNativePluginResult` |
 | [paths.ts](./paths.ts) | `NativePluginPathErrorCode`、`NativePluginPathError`、`resolveNativePluginPath` |
 | [store.ts](./store.ts) | `NativePluginInstallScope`、`InstalledPluginRecord`、`InstalledPluginStoreV1` |
-| [verify.ts](./verify.ts) | `InstalledNativePluginVerification`、`verifyInstalledNativePlugin` |
+| [verify.ts](./verify.ts) | `verifyInstalledNativePlugin` 检查原生能力的运行授权，`verifyInstalledPluginSnapshot` 核实供静态页面读取的包和内容摘要 |
 | [relocation.ts](./relocation.ts) | `relocateInstalledPluginStore`：校验暂存实物，只改安装记录的受管缓存路径 |
 
 ## 入口与处理步骤
@@ -18,6 +18,10 @@
 主要入口或定义见 [cache.ts](./cache.ts)。
 
 准备来源与安装目录，检查插件及批准信息，再写入缓存和安装记录；后续从记录定位并验证安装结果。
+
+桌面插件需要批准 `desktop:render` 才能安装。摘要、正文、原消息定位和追加草稿为四项独立的可选授权。安装记录分别保存插件申请的权限和实际批准的权限，重新导入可以减少授权。
+
+安装记录成功替换且插件信息发生变化后，`subscribeInstalledPluginChanges` 才向订阅者发出新版本号。daemon 将它写入全局事件流，桌面据此更新目录。
 
 ## 状态放在哪里
 

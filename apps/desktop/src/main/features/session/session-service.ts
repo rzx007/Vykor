@@ -112,7 +112,10 @@ const composerCatalogFailures = {
   daemon_invalid_response: { stage: "decode", message: "后台返回的输入框目录格式异常。" },
 } as const
 
-function composerCatalogFailure(code: keyof typeof composerCatalogFailures, status?: number): Error {
+function composerCatalogFailure(
+  code: keyof typeof composerCatalogFailures,
+  status?: number
+): Error {
   const { stage, message } = composerCatalogFailures[code]
   log.error(JSON.stringify({ interface: "GET /context/composer-catalog", stage, code, status }))
   return new Error(message)
@@ -128,31 +131,74 @@ export type DesktopSessionConnection = Pick<
   | "switchDataDirectory"
   | "dispose"
   | "freezeForDataRootMigration"
-> & Partial<Pick<DaemonConnectionService, "getTransport" | "getComputerBridge" | "revokeComputerRun" | "revokeComputerApp" | "replyComputerApproval" | "pauseComputer" | "resumeComputer" | "setComputerCapture" | "confirmComputerCleanup" | "disconnectComputer" | "closeComputerAdmission" | "invalidateComputerView" | "yieldComputerInputToBrowser">>
+> &
+  Partial<
+    Pick<
+      DaemonConnectionService,
+      | "getTransport"
+      | "connectedStorePath"
+      | "getComputerBridge"
+      | "revokeComputerRun"
+      | "revokeComputerApp"
+      | "replyComputerApproval"
+      | "pauseComputer"
+      | "resumeComputer"
+      | "setComputerCapture"
+      | "confirmComputerCleanup"
+      | "disconnectComputer"
+      | "closeComputerAdmission"
+      | "invalidateComputerView"
+      | "yieldComputerInputToBrowser"
+    >
+  >
 
 export class DesktopSessionService {
-  async readAgentActivity(owner: WebContents, input: ReadDesktopAgentActivityInput): Promise<DesktopAgentActivity | null> {
+  async readAgentActivity(
+    owner: WebContents,
+    input: ReadDesktopAgentActivityInput
+  ): Promise<DesktopAgentActivity | null> {
     const sessionId = requireString(input?.sessionId, "会话 ID")
     const jobId = requireString(input?.jobId, "任务 ID")
     const runId = requireString(input?.runId, "运行 ID")
     const token = this.subscriptions.getOwnerSessionToken(owner.id, sessionId)
     if (!token) throw new Error("请先打开所属会话。")
     const client = await this.agentClient()
-    if (this.subscriptions.getOwnerSessionToken(owner.id, sessionId) !== token) throw new Error("会话已切换。")
-    const read = await client.jobs.read({ kind: "agent", jobId, runId }, { sessionId, maxChars: 1, signal: AbortSignal.timeout(10_000) })
-    if (this.subscriptions.getOwnerSessionToken(owner.id, sessionId) !== token) throw new Error("会话已切换。")
+    if (this.subscriptions.getOwnerSessionToken(owner.id, sessionId) !== token)
+      throw new Error("会话已切换。")
+    const read = await client.jobs.read(
+      { kind: "agent", jobId, runId },
+      { sessionId, maxChars: 1, signal: AbortSignal.timeout(10_000) }
+    )
+    if (this.subscriptions.getOwnerSessionToken(owner.id, sessionId) !== token)
+      throw new Error("会话已切换。")
     const job = read.snapshot
-    if (job.id !== jobId || job.kind !== "agent" || job.ownerSession !== sessionId || job.status !== "running" ||
-        job.target.kind !== "agent" || job.target.jobId !== jobId || job.target.runId !== runId) return null
+    if (
+      job.id !== jobId ||
+      job.kind !== "agent" ||
+      job.ownerSession !== sessionId ||
+      job.status !== "running" ||
+      job.target.kind !== "agent" ||
+      job.target.jobId !== jobId ||
+      job.target.runId !== runId
+    )
+      return null
     const activity = asRecord(read.details?.activity)
     if (activity?.runId !== runId) return null
     const model = asRecord(activity.model)
-    if (!model || typeof model.startedAt !== "number" || !Number.isFinite(model.startedAt)) return { runId }
-    return { runId, model: {
-      startedAt: model.startedAt,
-      ...(typeof model.lastStreamAt === "number" && Number.isFinite(model.lastStreamAt) ? { lastStreamAt: model.lastStreamAt } : {}),
-      ...(typeof model.lastProgressAt === "number" && Number.isFinite(model.lastProgressAt) ? { lastProgressAt: model.lastProgressAt } : {}),
-    } }
+    if (!model || typeof model.startedAt !== "number" || !Number.isFinite(model.startedAt))
+      return { runId }
+    return {
+      runId,
+      model: {
+        startedAt: model.startedAt,
+        ...(typeof model.lastStreamAt === "number" && Number.isFinite(model.lastStreamAt)
+          ? { lastStreamAt: model.lastStreamAt }
+          : {}),
+        ...(typeof model.lastProgressAt === "number" && Number.isFinite(model.lastProgressAt)
+          ? { lastProgressAt: model.lastProgressAt }
+          : {}),
+      },
+    }
   }
 
   async readWorkflows(
@@ -178,10 +224,7 @@ export class DesktopSessionService {
     const target = input?.target
     if (target?.kind !== "workflow" || !target.jobId?.trim()) throw new Error("编排目标无效。")
     const token = this.subscriptions.getOwnerSessionToken(owner.id, sessionId)
-    if (
-      !token ||
-      this.subscriptions.getOwnerSessionId(owner.id) !== sessionId
-    )
+    if (!token || this.subscriptions.getOwnerSessionId(owner.id) !== sessionId)
       throw new Error("只能停止当前会话所属的编排。")
     const client = await this.agentClient()
     if (this.subscriptions.getOwnerSessionToken(owner.id, sessionId) !== token)
@@ -195,19 +238,26 @@ export class DesktopSessionService {
     (ownerId, sessionIds) => this.subscriptions.closeDeletedSessions(ownerId, sessionIds)
   )
   readonly operations = new SessionOperations()
-  private readonly pendingComputerPrompts = new Map<string, Set<{ stop: AbortController; view: AbortController }>>()
+  private readonly pendingComputerPrompts = new Map<
+    string,
+    Set<{ stop: AbortController; view: AbortController }>
+  >()
 
   constructor(connection?: DesktopSessionConnection) {
-    this.connection = connection ?? new DaemonConnectionService({
-      onConnected: ({ url, token }) => startBrowserBridge({
-        baseUrl: url,
-        token,
-        releaseComputerInput: (sessionId) => this.connection.yieldComputerInputToBrowser?.(sessionId),
-        getOwnerSessionToken: (ownerId, sessionId) =>
-          this.subscriptions.getOwnerSessionToken(ownerId, sessionId),
-      }),
-      onComputerDaemonRestarted: (client) => this.notifyDaemonRestart(client),
-    })
+    this.connection =
+      connection ??
+      new DaemonConnectionService({
+        onConnected: ({ url, token }) =>
+          startBrowserBridge({
+            baseUrl: url,
+            token,
+            releaseComputerInput: (sessionId) =>
+              this.connection.yieldComputerInputToBrowser?.(sessionId),
+            getOwnerSessionToken: (ownerId, sessionId) =>
+              this.subscriptions.getOwnerSessionToken(ownerId, sessionId),
+          }),
+        onComputerDaemonRestarted: (client) => this.notifyDaemonRestart(client),
+      })
     this.connection.onInvalidated(() => this.subscriptions.clearAll())
   }
 
@@ -338,7 +388,10 @@ export class DesktopSessionService {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const timeout = new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new DOMException("Daemon connection timed out", "TimeoutError")), 45_000)
+        timer = setTimeout(
+          () => reject(new DOMException("Daemon connection timed out", "TimeoutError")),
+          45_000
+        )
       })
       const connection = this.daemonTransport().then(async (current) => {
         await current.ensureProtocol()
@@ -346,28 +399,41 @@ export class DesktopSessionService {
       })
       transport = await Promise.race([timeout, connection])
     } catch (error) {
-      throw composerCatalogFailure(error instanceof Error && error.name === "TimeoutError"
-        ? "daemon_connection_timeout"
-        : "daemon_connection_failed")
+      throw composerCatalogFailure(
+        error instanceof Error && error.name === "TimeoutError"
+          ? "daemon_connection_timeout"
+          : "daemon_connection_failed"
+      )
     } finally {
       clearTimeout(timer)
     }
 
     const signal = AbortSignal.timeout(15_000)
     try {
-      const { commands, plugins, contextUsage } = await new KnowledgeResource(transport).getComposerCatalog({ cwd, sessionId, signal })
+      const { commands, plugins, contextUsage } = await new KnowledgeResource(
+        transport
+      ).getComposerCatalog({ cwd, sessionId, signal })
       return {
-        commands: toDesktopCommandCatalog(commands), plugins,
-        ...(contextUsage !== undefined ? { contextUsage: parseDesktopContextUsageSnapshot(contextUsage) } : {}),
+        commands: toDesktopCommandCatalog(commands),
+        plugins,
+        ...(contextUsage !== undefined
+          ? { contextUsage: parseDesktopContextUsageSnapshot(contextUsage) }
+          : {}),
       }
     } catch (error) {
       const status = error instanceof VykorApiError ? error.status : undefined
       const cause = error instanceof Error ? error.cause : undefined
-      const causeCode = cause && typeof cause === "object" && "code" in cause ? cause.code : undefined
-      if (signal.aborted || (error instanceof Error && error.name === "TimeoutError")
-          || causeCode === "UND_ERR_HEADERS_TIMEOUT" || causeCode === "UND_ERR_BODY_TIMEOUT" || status === 504) {
+      const causeCode =
+        cause && typeof cause === "object" && "code" in cause ? cause.code : undefined
+      if (
+        signal.aborted ||
+        (error instanceof Error && error.name === "TimeoutError") ||
+        causeCode === "UND_ERR_HEADERS_TIMEOUT" ||
+        causeCode === "UND_ERR_BODY_TIMEOUT" ||
+        status === 504
+      ) {
         const failure = composerCatalogFailure("daemon_response_timeout", status)
-        if (sessionId) return { ...await this.getComposerCatalog(cwd), contextUsage: null }
+        if (sessionId) return { ...(await this.getComposerCatalog(cwd)), contextUsage: null }
         throw failure
       }
       if (error instanceof SyntaxError || error instanceof ProtocolDataError) {
@@ -402,11 +468,18 @@ export class DesktopSessionService {
       input.messageId,
       input.partId
     )
-    if (part.type === "text" && part.metadata.generatedImage === true && (
-      !scope || !owner || owner.isDestroyed() ||
-      this.subscriptions.getImageSessionToken(owner.id, input.sessionId) !== scope ||
-      part.sessionId !== input.sessionId || part.messageId !== input.messageId || part.id !== input.partId
-    )) throw new Error("图片所属会话已失效。")
+    if (
+      part.type === "text" &&
+      part.metadata.generatedImage === true &&
+      (!scope ||
+        !owner ||
+        owner.isDestroyed() ||
+        this.subscriptions.getImageSessionToken(owner.id, input.sessionId) !== scope ||
+        part.sessionId !== input.sessionId ||
+        part.messageId !== input.messageId ||
+        part.id !== input.partId)
+    )
+      throw new Error("图片所属会话已失效。")
     return part as import("../../../shared/session-types").DesktopSessionPart
   }
 
@@ -546,7 +619,10 @@ export class DesktopSessionService {
     this.subscriptions.closeAuxSession(webContentsId, input)
   }
 
-  async sendPrompt(input: SendDesktopPromptInput, pluginAppContexts?: PluginAppConversationRequest[]): Promise<void> {
+  async sendPrompt(
+    input: SendDesktopPromptInput,
+    pluginAppContexts?: PluginAppConversationRequest[]
+  ): Promise<void> {
     const client = await this.agentClient()
     await this.operations.sendPrompt(client, input, pluginAppContexts)
   }
@@ -556,10 +632,14 @@ export class DesktopSessionService {
     input: SendDesktopPromptInput,
     authorizeWindow: () => void,
     ownerSignal: AbortSignal,
-    interaction?: ComputerInteraction,
+    interaction?: ComputerInteraction
   ): Promise<void> {
     const sessionId = requireString(input?.sessionId, "会话 ID")
-    if (input.delivery === "steer" || input.expectedActiveRunId !== undefined || input.pluginAppContextIds?.length)
+    if (
+      input.delivery === "steer" ||
+      input.expectedActiveRunId !== undefined ||
+      input.pluginAppContextIds?.length
+    )
       throw new Error("电脑操作需要从主聊天发起一条新的用户消息。")
     const submission = { stop: new AbortController(), view: new AbortController() }
     const ordinarySignal = AbortSignal.any([ownerSignal, submission.stop.signal])
@@ -569,36 +649,50 @@ export class DesktopSessionService {
       authorizeWindow()
       signal.throwIfAborted()
       const active = this.subscriptions.getOwnerSessionId(owner.id)
-      if (active !== sessionId && !(allowControlledReset && active === undefined)) throw new Error("会话已切换。")
+      if (active !== sessionId && !(allowControlledReset && active === undefined))
+        throw new Error("会话已切换。")
     }
     const pending = this.pendingComputerPrompts.get(sessionId) ?? new Set()
     pending.add(submission)
     this.pendingComputerPrompts.set(sessionId, pending)
     try {
-      await this.operations.sendPrompt({
-        sessions: { admitPrompt: async (id, prompt) => {
-          let privateSubmit = false
-          try {
-            authorize()
-            const bridge = await this.connection.getComputerBridge?.(() => authorize(requestedViewWasReset), ownerSignal, () => {
-              requestedViewWasReset = this.subscriptions.getOwnerSessionId(owner.id) === sessionId
-            }, interaction)
-            if (!bridge) throw new Error("当前后台不支持电脑操作。")
-            // Restore the current chat before admitting a run that can immediately ask for consent.
-            if (requestedViewWasReset) await this.subscriptions.waitForPrimarySnapshot(owner.id, sessionId, signal)
-            authorize()
-            privateSubmit = true
-            return await bridge.submit(id, prompt, authorize, signal, ordinarySignal)
-          } catch (error) {
-            if (privateSubmit && !(error instanceof ComputerPromptNotSubmittedError)) throw error
-            // An ordinary message can still be sent when the view moved or the host never received its request.
-            ordinarySignal.throwIfAborted()
-            const client = await this.agentClient()
-            ordinarySignal.throwIfAborted()
-            return client.sessions.admitPrompt(id, prompt, { signal: ordinarySignal })
-          }
-        } },
-      }, input)
+      await this.operations.sendPrompt(
+        {
+          sessions: {
+            admitPrompt: async (id, prompt) => {
+              let privateSubmit = false
+              try {
+                authorize()
+                const bridge = await this.connection.getComputerBridge?.(
+                  () => authorize(requestedViewWasReset),
+                  ownerSignal,
+                  () => {
+                    requestedViewWasReset =
+                      this.subscriptions.getOwnerSessionId(owner.id) === sessionId
+                  },
+                  interaction
+                )
+                if (!bridge) throw new Error("当前后台不支持电脑操作。")
+                // Restore the current chat before admitting a run that can immediately ask for consent.
+                if (requestedViewWasReset)
+                  await this.subscriptions.waitForPrimarySnapshot(owner.id, sessionId, signal)
+                authorize()
+                privateSubmit = true
+                return await bridge.submit(id, prompt, authorize, signal, ordinarySignal)
+              } catch (error) {
+                if (privateSubmit && !(error instanceof ComputerPromptNotSubmittedError))
+                  throw error
+                // An ordinary message can still be sent when the view moved or the host never received its request.
+                ordinarySignal.throwIfAborted()
+                const client = await this.agentClient()
+                ordinarySignal.throwIfAborted()
+                return client.sessions.admitPrompt(id, prompt, { signal: ordinarySignal })
+              }
+            },
+          },
+        },
+        input
+      )
     } finally {
       pending.delete(submission)
       if (!pending.size) this.pendingComputerPrompts.delete(sessionId)
@@ -636,7 +730,8 @@ export class DesktopSessionService {
   invalidateComputerView(nextSessionId?: string): void {
     for (const [sessionId, pending] of this.pendingComputerPrompts) {
       if (sessionId !== nextSessionId)
-        for (const submission of pending) submission.view.abort(new Error("电脑操作的主聊天已切换或隐藏。"))
+        for (const submission of pending)
+          submission.view.abort(new Error("电脑操作的主聊天已切换或隐藏。"))
     }
     this.connection.invalidateComputerView?.(nextSessionId)
   }
@@ -658,14 +753,28 @@ export class DesktopSessionService {
 
   async controlComputer({ action, sessionId, runId }: DesktopComputerControl): Promise<boolean> {
     switch (action) {
-      case "pause": return this.pauseComputer(sessionId, runId)
-        && (await this.connection.confirmComputerCleanup?.(sessionId, runId) ?? true)
-      case "resume": return await this.connection.resumeComputer?.(sessionId, runId) ?? false
+      case "pause":
+        return (
+          this.pauseComputer(sessionId, runId) &&
+          ((await this.connection.confirmComputerCleanup?.(sessionId, runId)) ?? true)
+        )
+      case "resume":
+        return (await this.connection.resumeComputer?.(sessionId, runId)) ?? false
       case "disable_capture":
-      case "enable_capture": return await this.connection.setComputerCapture?.(sessionId, runId, action === "enable_capture") ?? false
+      case "enable_capture":
+        return (
+          (await this.connection.setComputerCapture?.(
+            sessionId,
+            runId,
+            action === "enable_capture"
+          )) ?? false
+        )
       case "stop": {
         const stopped = this.interruptSession({ sessionId, expectedRunId: runId })
-        const [, cleaned] = await Promise.all([stopped, this.connection.confirmComputerCleanup?.(sessionId, runId)])
+        const [, cleaned] = await Promise.all([
+          stopped,
+          this.connection.confirmComputerCleanup?.(sessionId, runId),
+        ])
         return cleaned !== false
       }
     }
@@ -673,7 +782,10 @@ export class DesktopSessionService {
 
   async interruptSession(input: InterruptDesktopSessionInput): Promise<void> {
     const sessionId = requireString(input?.sessionId, "会话 ID")
-    const runId = input.expectedRunId === undefined ? undefined : requireString(input.expectedRunId, "预期运行 ID")
+    const runId =
+      input.expectedRunId === undefined
+        ? undefined
+        : requireString(input.expectedRunId, "预期运行 ID")
     this.connection.revokeComputerRun?.(sessionId, runId)
     if (!runId) {
       for (const pending of this.pendingComputerPrompts.get(sessionId) ?? []) {
@@ -685,15 +797,24 @@ export class DesktopSessionService {
   }
 
   async replyPermission(
-    input: ReplyDesktopPermissionInput, owner?: WebContents, authorizeComputer?: () => void,
+    input: ReplyDesktopPermissionInput,
+    owner?: WebContents,
+    authorizeComputer?: () => void
   ): Promise<void> {
     const id = requireString(input?.permissionId, "权限请求 ID")
     const permission = owner && this.subscriptions.getOwnerPermission(owner.id, id)
     if (permission?.payload.computerApproval === true) {
-      if (!authorizeComputer || !this.connection.replyComputerApproval || permission.status !== "pending")
+      if (
+        !authorizeComputer ||
+        !this.connection.replyComputerApproval ||
+        permission.status !== "pending"
+      )
         throw new Error("这次电脑操作的审批已失效。")
-      if ((input.status !== "approved" && input.status !== "denied") ||
-        (input.decision !== undefined && input.decision !== "once") || input.answer !== undefined) {
+      if (
+        (input.status !== "approved" && input.status !== "denied") ||
+        (input.decision !== undefined && input.decision !== "once") ||
+        input.answer !== undefined
+      ) {
         throw new Error("电脑操作仅接受本次批准或拒绝。")
       }
       authorizeComputer()
@@ -821,12 +942,18 @@ export class DesktopSessionService {
   }
 
   daemonTransport(client?: VykorClient): Promise<HttpTransport> {
-    return this.connection.getTransport?.(client) ?? Promise.reject(new Error("此连接未提供桌面管理功能。"))
+    return (
+      this.connection.getTransport?.(client) ??
+      Promise.reject(new Error("此连接未提供桌面管理功能。"))
+    )
   }
 
   private async projectInspectionClient() {
     const transport = await this.daemonTransport()
-    return { projects: new ProjectResource(transport), development: new DevelopmentResource(transport) }
+    return {
+      projects: new ProjectResource(transport),
+      development: new DevelopmentResource(transport),
+    }
   }
   onDaemonInvalidated(listener: () => void): () => void {
     return this.connection.onInvalidated(listener)
@@ -869,7 +996,9 @@ export class DesktopSessionService {
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
 }
 
 function sortSessions(sessions: DesktopSessionRecord[]): DesktopSessionRecord[] {

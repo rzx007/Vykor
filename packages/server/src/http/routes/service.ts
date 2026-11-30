@@ -250,6 +250,24 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
         );
       }
     })
+    .get("/plugins/desktop", async () => {
+      if (!context.pluginService?.desktopCatalog) return errorResponse(501, "Desktop contributions are not configured");
+      try { return jsonResponse(await context.pluginService.desktopCatalog()); }
+      catch { return errorResponse(409, "Desktop catalog changed or is unavailable"); }
+    })
+    .get("/plugins/:id/desktop/resources/:resourceId", async c => {
+      if (!context.pluginService?.desktopResource) return errorResponse(501, "Desktop resources are not configured");
+      const scope = c.req.query("scope");
+      const expectedPackageDigest = c.req.query("expectedPackageDigest");
+      if ((scope !== "user" && scope !== "managed") || !expectedPackageDigest || !/^[a-f0-9]{64}$/.test(expectedPackageDigest)) {
+        return errorResponse(400, "Valid scope and expectedPackageDigest are required");
+      }
+      try {
+        return jsonResponse(await context.pluginService.desktopResource({
+          pluginId: c.req.param("id"), resourceId: c.req.param("resourceId"), scope, expectedPackageDigest,
+        }));
+      } catch { return errorResponse(409, "Desktop resource is unavailable or changed"); }
+    })
     .get("/plugins", async (c) => {
       if (!context.pluginService)
         return errorResponse(501, "Plugin service is not configured");

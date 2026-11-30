@@ -1,7 +1,7 @@
 import { Box, Folder, GitBranch, Monitor, PanelRight, Plus, Search, X } from "lucide-react"
 import { useRef, useState } from "react"
 
-import { AoraAvatar } from "@renderer/components/desktop/shared/aora-bot/aora-avatar"
+import { StartVisual } from "./start-visual"
 import { Popover, PopoverContent, PopoverTrigger } from "@renderer/components/ui/popover"
 import { ScrollArea } from "@renderer/components/ui/scroll-area"
 import { Separator } from "@renderer/components/ui/separator"
@@ -237,7 +237,7 @@ export function NewConversationStart({
       ) : null}
       <div className="mx-auto flex h-full w-full max-w-190 min-w-0 flex-col items-center justify-center pb-[5vh]">
         <div className="mb-7 flex max-w-full min-w-0 flex-col items-center px-2 text-center">
-          <AoraAvatar name={avatarName} size={64} className="mb-5" />
+          <StartVisual name={avatarName} />
           <h2 className="max-w-full text-[length:var(--ui-font-size-display)] leading-9 font-medium wrap-break-word text-foreground">
             {selectedProject ? (
               <>

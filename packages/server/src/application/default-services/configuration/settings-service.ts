@@ -8,6 +8,7 @@ import {
 } from "@vykor/api";
 
 import type { SettingsService } from "../../settings-api.js";
+import { advanceDesktopPluginRevision } from "@vykor/plugins";
 import type { AgentEnvironmentCapabilities } from "../query-models.js";
 import {
   loadSettings,
@@ -17,10 +18,17 @@ import {
 } from "@vykor/host-config";
 import { validateIsolationConfiguration } from "../../../permissions/settings-management.js";
 import { normalizeSandboxConfig } from "@vykor/sandbox";
-import { importPortableSettings, parsePortableSettings, type PortableSettings } from "../../settings/settings-transfer.js";
+import {
+  importPortableSettings,
+  parsePortableSettings,
+  type PortableSettings,
+} from "../../settings/settings-transfer.js";
 import { validateRuntimeEnvironmentConfig } from "../../../runtime/runtime-settings.js";
 import { validateRequestSelection } from "../../session/interactions/request-selection-validation.js";
-import { catalogProviderModelIds, readCatalogProvider } from "../models/catalog-provider-mapping.js";
+import {
+  catalogProviderModelIds,
+  readCatalogProvider,
+} from "../models/catalog-provider-mapping.js";
 import {
   mergeSettingsPatch,
   readCurrentSettings,
@@ -100,59 +108,169 @@ export function createDefaultSettingsService(
         }
       : {}),
     async get() {
-      return { ...sanitizeSettings(await readCurrentSettings(ref)),
+      return {
+        ...sanitizeSettings(await readCurrentSettings(ref)),
         maxTurnsEditable: process.env.VYKOR_MAX_TURNS === undefined,
-        ...(process.env.VYKOR_MAX_TURNS !== undefined ? { maxTurnsReason: "任务轮数由启动环境变量固定，请调整 VYKOR_MAX_TURNS 后重启后台。" } : {}),
-        ...(options.agentEnvironment?.active?.() ? { runtimeEnvironmentActive: options.agentEnvironment.active() } : {}),
-        ...(options.agentEnvironment?.kindOverride?.() ? { runtimeEnvironmentKindOverride: options.agentEnvironment.kindOverride() } : {}) };
+        ...(process.env.VYKOR_MAX_TURNS !== undefined
+          ? {
+              maxTurnsReason:
+                "任务轮数由启动环境变量固定，请调整 VYKOR_MAX_TURNS 后重启后台。",
+            }
+          : {}),
+        ...(options.agentEnvironment?.active?.()
+          ? { runtimeEnvironmentActive: options.agentEnvironment.active() }
+          : {}),
+        ...(options.agentEnvironment?.kindOverride?.()
+          ? {
+              runtimeEnvironmentKindOverride:
+                options.agentEnvironment.kindOverride(),
+            }
+          : {}),
+      };
     },
     async patch(input) {
-      const { expectedPermission, expectedSandbox, expectedAutoReviewMode, expectedMaxTurns, runtimeEnvironmentChanged, ...patch } = input;
+      const {
+        expectedPermission,
+        expectedSandbox,
+        expectedAutoReviewMode,
+        expectedMaxTurns,
+        runtimeEnvironmentChanged,
+        ...patch
+      } = input;
       if (expectedMaxTurns !== undefined) {
-        if (!Number.isSafeInteger(expectedMaxTurns) || Number(expectedMaxTurns) < 0 || !Number.isSafeInteger(patch.maxTurns) || Number(patch.maxTurns) < 0 || Number(patch.maxTurns) > 1000) throw new Error("任务轮数必须是 0–1000 的整数（0 表示不限制），并包含读取时的原值。");
-        if (process.env.VYKOR_MAX_TURNS !== undefined) throw new Error("任务轮数由启动环境变量固定，不能通过设置页修改。");
+        if (
+          !Number.isSafeInteger(expectedMaxTurns) ||
+          Number(expectedMaxTurns) < 0 ||
+          !Number.isSafeInteger(patch.maxTurns) ||
+          Number(patch.maxTurns) < 0 ||
+          Number(patch.maxTurns) > 1000
+        )
+          throw new Error(
+            "任务轮数必须是 0–1000 的整数（0 表示不限制），并包含读取时的原值。",
+          );
+        if (process.env.VYKOR_MAX_TURNS !== undefined)
+          throw new Error("任务轮数由启动环境变量固定，不能通过设置页修改。");
       }
-      if (runtimeEnvironmentChanged !== undefined && typeof runtimeEnvironmentChanged !== "boolean") throw new Error("运行环境刷新标记无效。");
-      if (expectedAutoReviewMode !== undefined && expectedAutoReviewMode !== "off" && expectedAutoReviewMode !== "risk_based") throw new Error("完成后检查原值无效。");
+      if (
+        runtimeEnvironmentChanged !== undefined &&
+        typeof runtimeEnvironmentChanged !== "boolean"
+      )
+        throw new Error("运行环境刷新标记无效。");
+      if (
+        expectedAutoReviewMode !== undefined &&
+        expectedAutoReviewMode !== "off" &&
+        expectedAutoReviewMode !== "risk_based"
+      )
+        throw new Error("完成后检查原值无效。");
       await readCurrentSettings(ref);
-      if (Object.keys(patch).length === 0) return { settings: sanitizeSettings(ref.current), invalidateRuntimes: runtimeEnvironmentChanged === true };
+      if (Object.keys(patch).length === 0)
+        return {
+          settings: sanitizeSettings(ref.current),
+          invalidateRuntimes: runtimeEnvironmentChanged === true,
+        };
       if (input.importConfiguration !== undefined) {
-        if (Object.keys(input).some(key => key !== "importConfiguration") || !isRecord(input.importConfiguration)) throw new Error("配置导入请求无效。");
+        if (
+          Object.keys(input).some((key) => key !== "importConfiguration") ||
+          !isRecord(input.importConfiguration)
+        )
+          throw new Error("配置导入请求无效。");
         const transfer = input.importConfiguration;
-        if (!Array.isArray(transfer.categories) || transfer.categories.some(category => typeof category !== "string") || !isRecord(transfer.expected)) throw new Error("配置导入必须包含分类和预览原值。");
+        if (
+          !Array.isArray(transfer.categories) ||
+          transfer.categories.some(
+            (category) => typeof category !== "string",
+          ) ||
+          !isRecord(transfer.expected)
+        )
+          throw new Error("配置导入必须包含分类和预览原值。");
         const file = parsePortableSettings(transfer.value);
         const categories = transfer.categories as string[];
-        const saved = await loadSettings(undefined, { includeEnvironment: false });
-        const validationDependencies: Partial<Pick<Settings, "sandbox" | "customProviders">> = {};
-        const environment = categories.includes("environment") ? file.groups.environment?.agentEnvironment : undefined;
+        const saved = await loadSettings(undefined, {
+          includeEnvironment: false,
+        });
+        const validationDependencies: Partial<
+          Pick<Settings, "sandbox" | "customProviders">
+        > = {};
+        const environment = categories.includes("environment")
+          ? file.groups.environment?.agentEnvironment
+          : undefined;
         if (environment) {
           validationDependencies.sandbox = saved.sandbox;
-          await validateRuntimeEnvironmentConfig(environment as AgentEnvironmentSettings, undefined, ref.current.sandbox?.enabled);
+          await validateRuntimeEnvironmentConfig(
+            environment as AgentEnvironmentSettings,
+            undefined,
+            ref.current.sandbox?.enabled,
+          );
         }
-        const model = categories.includes("model") ? file.groups.model : undefined;
+        const model = categories.includes("model")
+          ? file.groups.model
+          : undefined;
         if (model) {
           validationDependencies.customProviders = saved.customProviders;
           const candidate = { ...saved, ...model };
-          if (typeof candidate.model !== "string" || !candidate.model.trim() || (typeof candidate.provider === "string" && !candidate.provider.trim())) throw new Error("导入默认模型必须包含有效供应商和模型名称。");
-          const disabled = model.modelDisabled ?? (model.model ? false : saved.modelDisabled);
+          if (
+            typeof candidate.model !== "string" ||
+            !candidate.model.trim() ||
+            (typeof candidate.provider === "string" &&
+              !candidate.provider.trim())
+          )
+            throw new Error("导入默认模型必须包含有效供应商和模型名称。");
+          const disabled =
+            model.modelDisabled ?? (model.model ? false : saved.modelDisabled);
           if (disabled !== true) {
-            const provider = candidate.provider && candidate.provider !== "auto" ? candidate.provider : detectProvider(candidate.model)?.name;
-            if (!provider) throw new Error("无法确认导入模型的供应商，请明确选择实际配置的供应商。");
+            const provider =
+              candidate.provider && candidate.provider !== "auto"
+                ? candidate.provider
+                : detectProvider(candidate.model)?.name;
+            if (!provider)
+              throw new Error(
+                "无法确认导入模型的供应商，请明确选择实际配置的供应商。",
+              );
             const catalog = await catalogService.load();
-            const selected = await resolveProviderModelSelection({ provider, requestedModel: candidate.model, customProviders: saved.customProviders, catalog });
-            validateRequestSelection({ catalog, provider, model: selected, effort: candidate.effort, explicitEffort: Object.hasOwn(model, "effort"), customProviders: saved.customProviders });
+            const selected = await resolveProviderModelSelection({
+              provider,
+              requestedModel: candidate.model,
+              customProviders: saved.customProviders,
+              catalog,
+            });
+            validateRequestSelection({
+              catalog,
+              provider,
+              model: selected,
+              effort: candidate.effort,
+              explicitEffort: Object.hasOwn(model, "effort"),
+              customProviders: saved.customProviders,
+            });
             candidate.model = selected.trim();
           }
           // Validate and CAS the pair together, including dependencies absent from
           // a partial file. No other category is expanded or overwritten.
-          file.groups.model = { ...model, model: candidate.model, ...(candidate.provider ? { provider: candidate.provider } : {}), modelDisabled: disabled === true };
+          file.groups.model = {
+            ...model,
+            model: candidate.model,
+            ...(candidate.provider ? { provider: candidate.provider } : {}),
+            modelDisabled: disabled === true,
+          };
         }
-        ref.current = await importPortableSettings(file, categories, transfer.expected as unknown as PortableSettings, validationDependencies);
+        ref.current = await importPortableSettings(
+          file,
+          categories,
+          transfer.expected as unknown as PortableSettings,
+          validationDependencies,
+        );
         ref.current = ref.reload ? await ref.reload() : await loadSettings();
-        return { settings: sanitizeSettings(ref.current), restartRuntimes: true };
+        return {
+          settings: sanitizeSettings(ref.current),
+          restartRuntimes: true,
+        };
       }
-      for (const key of ["blockOnUnknownToolOutcome", "workStyle", "replyStyle"]) {
-        if (Object.hasOwn(patch, key) || patch.path === key) throw new Error(`Unknown config key: ${key}`);
+      for (const key of [
+        "blockOnUnknownToolOutcome",
+        "workStyle",
+        "replyStyle",
+      ]) {
+        if (Object.hasOwn(patch, key) || patch.path === key)
+          throw new Error(`Unknown config key: ${key}`);
       }
       assertCurrentEnvironmentPatch(patch);
       let effectivePatch = patch;
@@ -164,12 +282,23 @@ export function createDefaultSettingsService(
         assertCurrentEnvironmentPatch(effectivePatch);
       }
 
-      const next = mergeSettingsPatch(await loadSettings(undefined, { includeEnvironment: false }), effectivePatch);
-      if (effectivePatch.permission !== undefined && !isRecord(effectivePatch.permission)) throw new Error("权限设置必须是对象。");
-      if (effectivePatch.permission !== undefined) next.permission = parsePermissionSettings(next.permission);
+      const next = mergeSettingsPatch(
+        await loadSettings(undefined, { includeEnvironment: false }),
+        effectivePatch,
+      );
+      if (
+        effectivePatch.permission !== undefined &&
+        !isRecord(effectivePatch.permission)
+      )
+        throw new Error("权限设置必须是对象。");
+      if (effectivePatch.permission !== undefined)
+        next.permission = parsePermissionSettings(next.permission);
       if (effectivePatch.sandbox !== undefined) {
-        if (!isRecord(effectivePatch.sandbox)) throw new Error("隔离设置必须是对象。");
-        const { backend: _backend, ...sandbox } = normalizeSandboxConfig(next.sandbox);
+        if (!isRecord(effectivePatch.sandbox))
+          throw new Error("隔离设置必须是对象。");
+        const { backend: _backend, ...sandbox } = normalizeSandboxConfig(
+          next.sandbox,
+        );
         next.sandbox = validateIsolationConfiguration(sandbox);
       }
       const environmentKind = readAgentEnvironmentKind(effectivePatch);
@@ -199,18 +328,60 @@ export function createDefaultSettingsService(
       if (effectivePatch.provider === "auto") {
         delete next.provider;
       }
-      const persistencePatch = typeof effectivePatch.provider === "string"
-        ? { ...effectivePatch, provider: next.provider, model: next.model, baseUrl: next.baseUrl }
-        : effectivePatch;
-      const checkedEdit = expectedPermission !== undefined || expectedSandbox !== undefined || expectedAutoReviewMode !== undefined || expectedMaxTurns !== undefined;
-      await saveSettingsAndRefreshRef(ref, persistencePatch, checkedEdit ? {
-        ...(expectedPermission !== undefined ? { permission: parsePermissionSettings(expectedPermission) } : {}),
-        ...(expectedSandbox !== undefined ? { sandbox: expectedSandbox } : {}),
-        ...(expectedAutoReviewMode !== undefined ? { autoReviewMode: expectedAutoReviewMode } : {}),
-        ...(expectedMaxTurns !== undefined ? { maxTurns: Number(expectedMaxTurns) } : {}),
-      } : undefined);
+      const persistencePatch =
+        typeof effectivePatch.provider === "string"
+          ? {
+              ...effectivePatch,
+              provider: next.provider,
+              model: next.model,
+              baseUrl: next.baseUrl,
+            }
+          : effectivePatch;
+      const checkedEdit =
+        expectedPermission !== undefined ||
+        expectedSandbox !== undefined ||
+        expectedAutoReviewMode !== undefined ||
+        expectedMaxTurns !== undefined;
+      await saveSettingsAndRefreshRef(
+        ref,
+        persistencePatch,
+        checkedEdit
+          ? {
+              ...(expectedPermission !== undefined
+                ? { permission: parsePermissionSettings(expectedPermission) }
+                : {}),
+              ...(expectedSandbox !== undefined
+                ? { sandbox: expectedSandbox }
+                : {}),
+              ...(expectedAutoReviewMode !== undefined
+                ? { autoReviewMode: expectedAutoReviewMode }
+                : {}),
+              ...(expectedMaxTurns !== undefined
+                ? { maxTurns: Number(expectedMaxTurns) }
+                : {}),
+            }
+          : undefined,
+      );
+      if (
+        isRecord(effectivePatch.plugins) &&
+        ("enabled" in effectivePatch.plugins ||
+          "uiEnabled" in effectivePatch.plugins)
+      ) {
+        // The settings have been persisted and the same reference used by the
+        // desktop catalog is fresh. Replaying this patch can retry notification.
+        try {
+          await advanceDesktopPluginRevision();
+        } catch {
+          throw new Error(
+            "插件设置已保存，但桌面目录未能刷新。请重新保存该设置。",
+          );
+        }
+      }
       const normalImpact = settingsPatchRuntimeImpact(effectivePatch);
-      const impact = normalImpact === "none" && runtimeEnvironmentChanged ? "invalidate" : normalImpact;
+      const impact =
+        normalImpact === "none" && runtimeEnvironmentChanged
+          ? "invalidate"
+          : normalImpact;
       return {
         settings: sanitizeSettings(ref.current),
         restartRuntimes: impact === "restart",
@@ -332,7 +503,10 @@ function customProviderModelIds(
       (item as Record<string, unknown>).id === providerName,
   );
   if (!match || typeof match !== "object") return [];
-  if ((match as Record<string, unknown>).source === "models.dev" && readCatalogProvider(catalog, providerName)) {
+  if (
+    (match as Record<string, unknown>).source === "models.dev" &&
+    readCatalogProvider(catalog, providerName)
+  ) {
     return catalogProviderModelIds(catalog, providerName);
   }
   const models = (match as Record<string, unknown>).models;
@@ -393,7 +567,16 @@ function coerceConfigValue(key: string, value: string): unknown {
     return Number.isFinite(parsed) ? parsed : undefined;
   }
   if (key === "permission.mode") {
-    return ["default", "plan", "full_auto", "ask", "auto_review", "full_access"].includes(value) ? value : undefined;
+    return [
+      "default",
+      "plan",
+      "full_auto",
+      "ask",
+      "auto_review",
+      "full_access",
+    ].includes(value)
+      ? value
+      : undefined;
   }
   return value;
 }

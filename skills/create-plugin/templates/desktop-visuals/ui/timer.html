@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>计时器</title>
+<style>
+  :root { color-scheme: light dark; font: 16px system-ui }
+  body { display: grid; place-content: center; gap: .75rem; min-height: 100vh; margin: 0 }
+  output { text-align: center; font: 2rem ui-monospace, monospace }
+  button { padding: .3rem 1rem }
+</style>
+<output aria-label="已用时间">00:00</output>
+<button type="button">开始</button>
+<script>
+  const clock = document.querySelector("output");
+  const button = document.querySelector("button");
+  let start = null, elapsed = 0, interval;
+  function render() {
+    const seconds = Math.floor((elapsed + (start === null ? 0 : Date.now() - start)) / 1000);
+    clock.textContent = [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, "0")).join(":");
+  }
+  button.onclick = () => {
+    if (start === null) {
+      start = Date.now();
+      interval = setInterval(render, 250);
+      button.textContent = "暂停";
+    } else {
+      elapsed += Date.now() - start;
+      start = null;
+      clearInterval(interval);
+      button.textContent = "继续";
+    }
+    render();
+  };
+</script></html>

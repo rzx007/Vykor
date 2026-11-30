@@ -16,6 +16,12 @@
 
 ## 创建完整工程
 
+要从左侧栏打开独立页面，在桌面声明的 `slots["main.page"]` 中指定 `id`、`title`、`html` 和 `navigation`。例如 `"navigation": { "position": "sidebar", "icon": "layout-dashboard" }`。侧栏使用声明的标题，点击才读取页面。页面内的标签、设置和布局由插件负责，保存页面私有数据用 `state.write`。[侧栏工作台示例](../examples/plugins/sidebar-workbench/README.md)
+
+要读取当前会话，可参考[会话记录助手](../examples/plugins/session-records/README.md)。它用同一页离线 HTML 提供会话标签和右侧面板。安装时分别批准摘要、分页正文与工具详情、定位原消息和追加草稿。头部和输入区的按钮通过同插件的 `targetId` 打开视图。
+
+要给主窗口增加起始页造型、浮窗、主题或应用内品牌，可以直接复制[狐狸桌面模板](../skills/create-plugin/templates/desktop-visuals/README.md)。根清单的 `components.desktop` 指向一份按显示位置组织的 `slots` 声明。模板可离线打包，导入后从「设置 → 外观」选择效果。
+
 持有本仓库时，在仓库根目录执行以下命令，将工程生成到相邻独立插件仓库的 `plugins/my-weather` 子目录；申请市场收录时，`source.path` 就是 `plugins/my-weather`。工程子目录不能已经存在；需要 Node.js 24。独立安装 Skill 的作者使用 Skill 绝对路径调用同一脚本：
 
 ```sh
@@ -419,6 +425,6 @@ pnpm --filter @vykor/server exec vitest run src/application/default-services/plu
 
 测试使用临时用户安装记录和真实 Tool Host，不写入开发者日常插件安装状态。样例目录参与相关测试和类型检查的 Turbo 缓存输入，修改样例后会重新验证。
 
-Output Styles、Themes、Monitors、Workflows、Channels、Providers、LSP、Wasm 和受管理二进制仍以当前 Loader 诊断为准；不要把 schema 中预留的字段当作已经开放的能力。页面入口统一为 `components.apps`，使用官方 MCP Apps SDK；旧 `components.ui` 仅供已安装包诊断与历史读取，新导入明确拒绝。Native Tool 的 SDK、Host、权限和数据目录保持独立。页面范围见 [MCP Apps 设计](./superpowers/specs/2026-10-20-mcp-apps-resident-panels-design.md)；其他 Native 能力见 [开发设计](./superpowers/specs/2026-09-09-native-plugin-authoring-v1-design.md)与[实施计划](./superpowers/plans/2026-09-09-native-plugin-authoring-v1.md)。
+Output Styles、Themes、Monitors、Workflows、Channels、Providers、LSP、Wasm 和受管理二进制仍以当前 Loader 诊断为准；不要把 schema 中预留的字段当作已经开放的能力。工具交互页使用 `components.apps` 和官方 MCP Apps SDK。主窗口和会话视图使用 `components.desktop` 和桌面 SDK。声明旧 `components.ui` 的插件在导入和已安装包校验时都会整包拒绝，同包的 Skill 和 Native Tool 也不会加载。可在插件管理中手动卸载旧包。Native Tool 的 SDK、Host、权限和数据目录保持独立。页面范围见 [MCP Apps 设计](./superpowers/specs/2026-10-20-mcp-apps-resident-panels-design.md)；其他 Native 能力见 [开发设计](./superpowers/specs/2026-09-09-native-plugin-authoring-v1-design.md)与[实施计划](./superpowers/plans/2026-09-09-native-plugin-authoring-v1.md)。
 
 页面通过官方 `App` 构造函数的 `availableDisplayModes` 声明支持的显示模式。宿主读取 SDK 1.1.2 的 `AppBridge.getAppCapabilities()` 握手结果；省略声明按 inline-only 处理，只有确认支持 fullscreen 的页面进入侧栏。工具结果的 inline-only 页面保留内联显示位置；菜单没有内联位置，因此会拒绝内联页面。对于本次新打开、没有其他查看器且控制版本未变的空闲应用，宿主会关闭其持久占位并释放查看器；已有、共享或出现操作变化时不自动关闭，在应用目录保留明确的关闭入口。位置切换同步 hostContext，保留同一 iframe 和草稿。

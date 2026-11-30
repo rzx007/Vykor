@@ -6,7 +6,7 @@ import type { PluginPresentation } from "@vykor/plugin-contracts/presentation";
 
 export const NATIVE_PLUGIN_COMPONENT_KINDS = [
   "skills", "agents", "hooks", "mcpServers", "lspServers", "tools", "workflows",
-  "channels", "providers", "ui", "apps", "outputStyles", "themes", "monitors", "binaries",
+  "channels", "providers", "apps", "desktop", "outputStyles", "themes", "monitors", "binaries",
 ] as const;
 
 export type NativePluginComponentKind = (typeof NATIVE_PLUGIN_COMPONENT_KINDS)[number];
@@ -37,8 +37,8 @@ export interface VykorPluginComponents {
   workflows?: string[];
   channels?: string[];
   providers?: string[];
-  ui?: string[];
   apps?: string[];
+  desktop?: string;
   outputStyles?: string[];
   themes?: string[];
   monitors?: string[];
@@ -46,6 +46,7 @@ export interface VykorPluginComponents {
 }
 
 export interface VykorPluginPermissions {
+  desktop?: Array<import("@vykor/plugin-contracts/desktop").DesktopCapability>;
   /** Installation approval for exact reviewed app tools writing the plugin's own data. Not an OS sandbox. */
   pluginData?: Array<"write">;
   filesystem?: string[];
@@ -79,6 +80,7 @@ export interface VykorPluginManifestV1 extends PluginPresentation {
 }
 
 export interface ValidatedNativePlugin {
+  desktop?: import("../components/desktop.js").LoadedDesktopContributions;
   root: string;
   manifestPath: string;
   manifest: VykorPluginManifestV1;
@@ -99,6 +101,7 @@ export interface PluginComponentResult<T> {
 }
 
 export interface NativePluginComponents {
+  desktop?: PluginComponentResult<import("../components/desktop.js").LoadedDesktopContributions>;
   skills?: PluginComponentResult<SkillDefinition[]>;
   agents?: PluginComponentResult<AgentDefinition[]>;
   hooks?: PluginComponentResult<HookDefinition[]>;

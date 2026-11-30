@@ -1,3 +1,4 @@
+import { DesktopExtensionChannels, type DesktopExtensionIpcMap } from "./desktop-extension-types"
 import { BusinessDataChannels, type BusinessDataIpcMap } from "./business-data-types"
 import type { DesktopTextMenuAction, DesktopTextMenuInput } from "./clipboard-types"
 import type { DesktopComputerActivity, DesktopComputerAppGrant, DesktopComputerAvailability, DesktopComputerControl, DesktopComputerInteractionReply, DesktopComputerSettings, DesktopComputerSettingsUpdate } from "./computer-types"
@@ -510,6 +511,7 @@ export const IpcEvents = {
 } as const
 
 export type IpcChannel =
+  | (typeof DesktopExtensionChannels)[keyof typeof DesktopExtensionChannels]
   | (typeof BusinessDataChannels)[keyof typeof BusinessDataChannels]
   | (typeof IpcChannels)[keyof typeof IpcChannels]
   | (typeof TerminalSettingsChannels)[keyof typeof TerminalSettingsChannels]
@@ -560,6 +562,7 @@ export interface PetState {
 
 export interface IpcInvokeMap
   extends
+    DesktopExtensionIpcMap,
     BusinessDataIpcMap,
     TerminalSettingsIpcMap,
     GitSettingsIpcMap,
@@ -1218,7 +1221,7 @@ export interface IpcInvokeMap
   [IpcChannels.marketplaceSetSourceEnabled]: { args: [input: { sourceId: string; enabled: boolean }]; result: { sources: import("@vykor/protocol").MarketplaceSource[] } }
   [IpcChannels.marketplaceRemoveSource]: { args: [input: { sourceId: string }]; result: { sources: import("@vykor/protocol").MarketplaceSource[] } }
   [IpcChannels.marketplacePreview]: { args: [input: import("@vykor/protocol").MarketplaceSelection]; result: import("./plugin-types").DesktopMarketplacePreview }
-  [IpcChannels.marketplaceConfirm]: { args: [input: { cwd: string; selectionId: string }]; result: import("@vykor/protocol").MarketplaceOperation }
+  [IpcChannels.marketplaceConfirm]: { args: [input: DesktopPluginArchiveConfirmInput]; result: import("@vykor/protocol").MarketplaceOperation }
   [IpcChannels.marketplaceCancel]: { args: [input: { selectionId: string }]; result: void }
   [IpcChannels.marketplaceOperation]: { args: [input: { cwd: string; operationId: string }]; result: import("@vykor/protocol").MarketplaceOperation }
   [IpcChannels.pluginImportGit]: {

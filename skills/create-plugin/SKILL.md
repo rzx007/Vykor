@@ -9,8 +9,13 @@ description: Use when creating, extending, validating, packaging, or preparing m
 
 ## 先决定交付什么
 
+要让用户从桌面左侧栏打开工作台，可参考宿主仓库的[侧栏创作工作台](../../examples/plugins/sidebar-workbench/README.md)。声明 `main.page` 和 `navigation.position: "sidebar"`，在一个离线 HTML 内管理自己的标签和设置。
+
+需要读取当前聊天、增加会话标签或工具面板时，参考宿主仓库的[会话记录助手](../../examples/plugins/session-records/README.md)。分别声明摘要、正文、定位和追加草稿能力，定位还需要正文权限。切换会话后从第一页读取，丢弃旧分页游标。示例给出了从桌面安装、打开、关闭后重开与停用的步骤。
+
 - 只有可复用的提示词或操作说明：一个普通 Skill 就够了；用户明确要求插件包时，再加 Native manifest。
 - 需要调用可执行代码：添加 Native Tool 或接入真实 MCP 服务。
+- 需要起始页造型、全局浮窗、配色或应用内品牌时，复制[桌面扩展模板](templates/desktop-visuals/README.md)。它包含可直接打包的 `slots` 清单、图片、Canvas 起始页和计时器。
 - 需要人选择、确认、编辑结果：添加官方 MCP Apps 页面，由同插件 Native Tool 或 MCP 服务提供数据和操作。
 - 需要自动监听事件：按用户要求添加 Hook，不把普通交互做成自动执行。
 
@@ -67,4 +72,4 @@ npm run pack
 
 默认工程锁定官方 `@modelcontextprotocol/ext-apps` 1.1.2、esbuild 0.25.12、JSZip 3.10.1；MCP 后台另用官方 `@modelcontextprotocol/sdk` 1.29.0。jsdom 26.1.0 仅用于测试。作者运行 `npm ci` 和构建；最终用户安装已构建的 ZIP，不运行 npm，也不需要本仓库。不要交付 node_modules 或手改生成的 HTML。
 
-`@vykor/plugins/sdk` 仍为 Native Tool 开发期类型入口，没有运行期 API。页面使用官方 `@modelcontextprotocol/ext-apps`，不另建页面 SDK。
+`@vykor/plugins/sdk` 提供 Native Tool 开发期类型。会话右侧的 MCP Apps 使用官方 `@modelcontextprotocol/ext-apps`。起始页和全局浮窗按需将 `@vykor/plugins/desktop-sdk` 打包进 HTML，连接所属桌面窗口。

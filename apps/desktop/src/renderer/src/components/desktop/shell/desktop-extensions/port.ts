@@ -1,0 +1,325 @@
+import { copyPluginAppJson } from "@vykor/protocol"
+import { isDesktopExtensionMethod } from "@shared/desktop-extension-methods"
+import type { SessionActionHost } from "./session-actions"
+import type {
+  DesktopExtensionContext,
+  DesktopExtensionKey,
+  DesktopExtensionSurface,
+  DesktopExtensionsAPI,
+} from "@shared/desktop-extension-types"
+
+type Topic = "surface" | "context"
+export interface FrameInputs {
+  scope?: string | null
+  handleAction?: SessionActionHost["handleAction"]
+  context: DesktopExtensionContext
+  surface: DesktopExtensionSurface
+  connected: boolean
+  collapsed: boolean
+  open: (key: DesktopExtensionKey, expectedConnectionGeneration?: number) => Promise<void>
+  close: (key: DesktopExtensionKey) => Promise<void>
+}
+
+export function bindFramePort(
+  frame: HTMLIFrameElement,
+  bindingId: string,
+  api: DesktopExtensionsAPI,
+  read: () => FrameInputs,
+  fail: (error: string) => void
+) {
+  let live = true
+  let readyPeer: Window | null = null
+  let connecting = false
+  let handshaken = false
+  let port: MessagePort | undefined
+  let nextId = 0
+  let frameTick = 0
+  let deliveryGeneration = 0
+  let lastAvailability = ""
+  let visible = false
+  let subscribed = false
+  let actionScope = new AbortController()
+  let eventSequence = 0
+  const pending = new Set<string>()
+  const draftRequests = new Set<string>()
+  const topics = new Map<Topic, { sent: string; sequence: number }>()
+  const send = (data: object) => {
+    if (live) port?.postMessage({ version: 1, ...data })
+  }
+  const sessionChanged = async () => {
+    if (!live || !visible || !subscribed) return
+    const epoch = deliveryGeneration,
+      sequence = ++eventSequence
+    const { context, surface } = read()
+    try {
+      const value = await api.request({
+        bindingId,
+        request: { version: 1, id: "session-" + ++nextId, method: "session.subscribe" },
+        context,
+        surface,
+      })
+      if (
+        live &&
+        visible &&
+        subscribed &&
+        epoch === deliveryGeneration &&
+        sequence === eventSequence
+      )
+        send({ event: "session", value })
+    } catch {
+      /* A concurrent close or revocation invalidates this notification. */
+    }
+  }
+  const offSession = api.onSessionChanged?.((event) => {
+    if (event.bindingId === bindingId) void sessionChanged()
+  })
+
+  // A queued authorization may finish after the surface has moved, collapsed or changed source.
+  const publish = () => {
+    frameTick = 0
+    const inputs = read()
+    if (!live || !inputs.connected || inputs.collapsed) {
+      for (const subscription of topics.values()) {
+        subscription.sent = ""
+        subscription.sequence++
+      }
+      return
+    }
+    for (const [name, subscription] of topics) {
+      if (!inputs.surface.visible && name === "context") continue
+      const value = JSON.stringify(inputs[name])
+      if (subscription.sent === value) continue
+      subscription.sent = value
+      const sequence = ++subscription.sequence
+      const epoch = deliveryGeneration
+      void api
+        .request({
+          bindingId,
+          request: { version: 1, id: "event-" + ++nextId, method: name + ".read" },
+          context: inputs.context,
+          surface: inputs.surface,
+        })
+        .then((result) => {
+          const current = read()
+          if (
+            live &&
+            epoch === deliveryGeneration &&
+            topics.get(name) === subscription &&
+            sequence === subscription.sequence &&
+            current.connected &&
+            !current.collapsed &&
+            (name === "surface" || current.surface.visible) &&
+            JSON.stringify(current[name]) === value
+          ) {
+            send({ event: name, value: result })
+          }
+        })
+        .catch(() => {
+          if (sequence === subscription.sequence) subscription.sent = ""
+        })
+    }
+  }
+  const update = () => {
+    const inputs = read()
+    const availability = JSON.stringify([
+      inputs.connected,
+      inputs.collapsed,
+      inputs.surface.visible,
+      inputs.scope,
+    ])
+    if (availability !== lastAvailability) {
+      lastAvailability = availability
+      deliveryGeneration++
+      actionScope.abort()
+      for (const id of draftRequests) send({ id, error: "草稿请求已取消" })
+      draftRequests.clear()
+      actionScope = new AbortController()
+      visible = inputs.connected && !inputs.collapsed && inputs.surface.visible
+      if (port && api.setFrameVisible) {
+        void api
+          .setFrameVisible({ bindingId, visible })
+          .then(sessionChanged)
+          .catch(() => {})
+      }
+      for (const subscription of topics.values()) subscription.sent = ""
+    }
+    if (inputs.connected && readyPeer && !port) void connect()
+    if (live && topics.size && !frameTick) frameTick = requestAnimationFrame(publish)
+  }
+
+  const handle = async ({ data }: MessageEvent) => {
+    const id = data?.id
+    if (
+      !live ||
+      data?.version !== 1 ||
+      typeof id !== "string" ||
+      !id ||
+      id.length > 128 ||
+      pending.has(id)
+    )
+      return
+    if (pending.size >= 16 || !isDesktopExtensionMethod(data.method)) {
+      send({ id, error: "无效的桌面请求" })
+      return
+    }
+    let params
+    try {
+      params = copyPluginAppJson(data.params ?? {}, 256 * 1024 + 64)
+    } catch {
+      send({ id, error: "无效的桌面请求参数" })
+      return
+    }
+    if (!params || typeof params !== "object" || Array.isArray(params)) {
+      send({ id, error: "无效的桌面请求参数" })
+      return
+    }
+    const inputs = read()
+    const subscriptionTopic =
+      data.method === "context.subscribe"
+        ? "context"
+        : data.method === "surface.subscribe"
+          ? "surface"
+          : undefined
+    if (
+      (subscriptionTopic || data.method === "session.subscribe") &&
+      params.active === false &&
+      Object.keys(params).length === 1
+    ) {
+      if (subscriptionTopic) topics.delete(subscriptionTopic)
+      else {
+        subscribed = false
+        void api
+          .request({
+            bindingId,
+            context: inputs.context,
+            surface: inputs.surface,
+            request: { version: 1, id, method: "session.subscribe", params },
+          })
+          .catch(() => {})
+      }
+      send({ id, result: null })
+      return
+    }
+    if (!inputs.connected || inputs.collapsed || !inputs.surface.visible) {
+      send({ id, error: "桌面连接已暂停" })
+      return
+    }
+    pending.add(id)
+    if (data.method === "composer.insert") draftRequests.add(id)
+    const epoch = deliveryGeneration
+    try {
+      const result = await api.request({
+        bindingId,
+        request: { version: 1, id, method: data.method, params },
+        context: inputs.context,
+        surface: inputs.surface,
+      })
+      const current = read()
+      if (
+        !live ||
+        epoch !== deliveryGeneration ||
+        !current.connected ||
+        current.collapsed ||
+        !current.surface.visible
+      )
+        return
+      if (data.method === "navigation.revealMessage" || data.method === "composer.insert") {
+        const action = result as { actionId: string; sessionId: string }
+        const success = await current.handleAction?.(
+          data.method,
+          { ...action, bindingId },
+          typeof params.text === "string" ? params.text : "",
+          actionScope.signal
+        )
+        const after = read()
+        const revealedInSameSession =
+          data.method === "navigation.revealMessage" && after.scope === action.sessionId
+        if (live && after.connected && (epoch === deliveryGeneration || revealedInSameSession)) {
+          send(success ? { id, result: true } : { id, error: "宿主操作未完成" })
+        }
+      } else if (data.method === "view.open" || data.method === "view.close") {
+        const { key, expectedConnectionGeneration } = result as {
+          key: DesktopExtensionKey
+          expectedConnectionGeneration?: number
+        }
+        if (data.method === "view.open") await current.open(key, expectedConnectionGeneration)
+        else await current.close(key)
+        if (live && epoch === deliveryGeneration && read().connected) send({ id, result: null })
+      } else {
+        if (data.method === "session.subscribe") subscribed = true
+        if (subscriptionTopic)
+          topics.set(subscriptionTopic, {
+            sent: JSON.stringify(inputs[subscriptionTopic]),
+            sequence: 0,
+          })
+        send({ id, result })
+        update()
+      }
+    } catch {
+      if (epoch === deliveryGeneration && read().connected) send({ id, error: "宿主未能完成请求" })
+    } finally {
+      pending.delete(id)
+      draftRequests.delete(id)
+    }
+  }
+  async function connect() {
+    const peer = readyPeer
+    if (!live || !peer || connecting || port || peer !== frame.contentWindow || !read().connected)
+      return
+    connecting = true
+    const epoch = deliveryGeneration
+    try {
+      if (!handshaken) {
+        if (await api.handshake({ bindingId }) !== "ready") return
+        handshaken = true
+      }
+      if (!live || peer !== frame.contentWindow || !read().connected) return
+      if (api.setFrameVisible) await api.setFrameVisible({ bindingId, visible })
+      if (!live || peer !== frame.contentWindow || !read().connected || epoch !== deliveryGeneration)
+        return
+      const channel = new MessageChannel()
+      port = channel.port1
+      port.onmessage = (event) => {
+        void handle(event)
+      }
+      peer.postMessage({ type: "vykor.desktop.connect", version: 1 }, "*", [channel.port2])
+    } catch {
+      if (live && read().connected && epoch === deliveryGeneration) {
+        readyPeer = null
+        fail("无法连接插件页面")
+      }
+    } finally {
+      connecting = false
+      if (live && read().connected && epoch !== deliveryGeneration) void connect()
+    }
+  }
+  const handshake = (event: MessageEvent) => {
+    const peer = frame.contentWindow
+    if (
+      !live || !peer || event.source !== peer || event.origin !== "null" || event.data?.version !== 1
+    )
+      return
+    if (event.data?.type === "vykor.desktop.error") {
+      fail("插件页面运行失败")
+      return
+    }
+    if (readyPeer || event.data?.type !== "vykor.desktop.ready") return
+    readyPeer = peer
+    void connect()
+  }
+
+  update()
+  window.addEventListener("message", handshake)
+  return {
+    update,
+    dispose() {
+      live = false
+      actionScope.abort()
+      offSession?.()
+      window.removeEventListener("message", handshake)
+      if (frameTick) cancelAnimationFrame(frameTick)
+      port?.close()
+      topics.clear()
+    },
+  }
+}

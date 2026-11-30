@@ -1,3 +1,4 @@
+import { selectedPluginPermissions } from "../../../shared/plugin-types"
 import { MarketplaceService } from "./marketplace-service"
 import { randomUUID } from "node:crypto"
 import { extname, resolve } from "node:path"
@@ -48,22 +49,53 @@ export class DesktopPluginService {
   private readonly gitSelections: PluginGitSelectionStore
 
   constructor(options: DesktopPluginServiceOptions = {}) {
-    this.marketplace = new MarketplaceService(() => this.daemonClient(), options.now ?? Date.now, () => this.refreshDaemonClient())
+    this.marketplace = new MarketplaceService(
+      () => this.daemonClient(),
+      options.now ?? Date.now,
+      () => this.refreshDaemonClient()
+    )
     this.chooseArchive = options.chooseArchive ?? pickPluginArchive
     this.now = options.now ?? Date.now
     this.createSelectionId = options.createSelectionId ?? randomUUID
-    this.daemonClient = options.daemonClient ?? (async () => ({ plugins: new DesktopPluginResource(await desktopSessionService.daemonTransport()) }))
+    this.daemonClient =
+      options.daemonClient ??
+      (async () => ({
+        plugins: new DesktopPluginResource(await desktopSessionService.daemonTransport()),
+      }))
     this.refreshDaemonClient =
-      options.refreshDaemonClient ?? (async () => ({ plugins: new DesktopPluginResource(await desktopSessionService.refreshDaemonTransport()) }))
+      options.refreshDaemonClient ??
+      (async () => ({
+        plugins: new DesktopPluginResource(await desktopSessionService.refreshDaemonTransport()),
+      }))
     this.selections = new PluginArchiveSelectionStore(this.now)
     this.gitSelections = new PluginGitSelectionStore(this.now)
   }
 
-  async marketplaceCatalog(input: { cwd: string; refresh?: boolean }) { return this.withDaemonRetry(client => client.plugins.marketplaceCatalog({ cwd: normalizeCwd(input.cwd), refresh: input.refresh })) }
-  async marketplaceSources() { return this.withDaemonRetry(client => client.plugins.marketplaceSources()) }
-  async marketplaceAddSource(input: { url: string }) { return (await this.daemonClient()).plugins.marketplaceAddSource({ url: input.url }) }
-  async marketplaceSetSourceEnabled(input: { sourceId: string; enabled: boolean }) { return (await this.daemonClient()).plugins.marketplaceSetSourceEnabled(input.sourceId, { enabled: input.enabled }) }
-  async marketplaceRemoveSource(input: { sourceId: string }) { return (await this.daemonClient()).plugins.marketplaceRemoveSource(input.sourceId) }
+  async desktopResources(
+    client: Awaited<ReturnType<typeof desktopSessionService.agentClient>>
+  ): Promise<DesktopPluginResource> {
+    return new DesktopPluginResource(await desktopSessionService.daemonTransport(client))
+  }
+
+  async marketplaceCatalog(input: { cwd: string; refresh?: boolean }) {
+    return this.withDaemonRetry((client) =>
+      client.plugins.marketplaceCatalog({ cwd: normalizeCwd(input.cwd), refresh: input.refresh })
+    )
+  }
+  async marketplaceSources() {
+    return this.withDaemonRetry((client) => client.plugins.marketplaceSources())
+  }
+  async marketplaceAddSource(input: { url: string }) {
+    return (await this.daemonClient()).plugins.marketplaceAddSource({ url: input.url })
+  }
+  async marketplaceSetSourceEnabled(input: { sourceId: string; enabled: boolean }) {
+    return (await this.daemonClient()).plugins.marketplaceSetSourceEnabled(input.sourceId, {
+      enabled: input.enabled,
+    })
+  }
+  async marketplaceRemoveSource(input: { sourceId: string }) {
+    return (await this.daemonClient()).plugins.marketplaceRemoveSource(input.sourceId)
+  }
 
   async snapshot(input: DesktopPluginContextInput): Promise<DesktopPluginSnapshot> {
     const cwd = normalizeCwd(input.cwd)
@@ -77,13 +109,17 @@ export class DesktopPluginService {
 
   async enable(input: DesktopPluginActionInput): Promise<DesktopPluginSnapshot> {
     const cwd = normalizeCwd(input.cwd)
-    await this.withDaemonRetry((client) => client.plugins.enable(requirePluginId(input.pluginId), { cwd }))
+    await this.withDaemonRetry((client) =>
+      client.plugins.enable(requirePluginId(input.pluginId), { cwd })
+    )
     return await this.snapshot({ cwd })
   }
 
   async disable(input: DesktopPluginActionInput): Promise<DesktopPluginSnapshot> {
     const cwd = normalizeCwd(input.cwd)
-    await this.withDaemonRetry((client) => client.plugins.disable(requirePluginId(input.pluginId), { cwd }))
+    await this.withDaemonRetry((client) =>
+      client.plugins.disable(requirePluginId(input.pluginId), { cwd })
+    )
     return await this.snapshot({ cwd })
   }
 
@@ -173,7 +209,7 @@ export class DesktopPluginService {
         cwd,
         selection.archivePath,
         selection.archiveDigest,
-        selection.requestedPermissions,
+        selectedPluginPermissions(selection.requestedPermissions, input.optionalPermissions),
         selection.replacementRequired
       )
     } catch (error) {
@@ -238,7 +274,9 @@ export class DesktopPluginService {
     }
   }
 
-  async confirmGit(input: DesktopPluginArchiveConfirmInput): Promise<DesktopPluginGitConfirmResult> {
+  async confirmGit(
+    input: DesktopPluginArchiveConfirmInput
+  ): Promise<DesktopPluginGitConfirmResult> {
     const cwd = normalizeCwd(input.cwd)
     const selection = this.gitSelections.consume(input.selectionId)
     if (!selection || selection.cwd !== cwd) return selectionFailure()
@@ -249,7 +287,7 @@ export class DesktopPluginService {
         selection.url,
         selection.ref,
         selection.sourceDigest,
-        selection.requestedPermissions,
+        selectedPluginPermissions(selection.requestedPermissions, input.optionalPermissions),
         selection.replacementRequired
       )
     } catch (error) {
@@ -287,7 +325,9 @@ export class DesktopPluginService {
     approvedPermissions: string[],
     allowSourceChange?: boolean
   ): Promise<void> {
-    await (await this.daemonClient()).plugins.installArchive({
+    await (
+      await this.daemonClient()
+    ).plugins.installArchive({
       cwd,
       archivePath,
       expectedArchiveDigest,
@@ -304,7 +344,9 @@ export class DesktopPluginService {
     approvedPermissions: string[],
     allowSourceChange?: boolean
   ): Promise<void> {
-    await (await this.daemonClient()).plugins.installGit({
+    await (
+      await this.daemonClient()
+    ).plugins.installGit({
       cwd,
       url,
       ...(ref ? { ref } : {}),
@@ -314,9 +356,7 @@ export class DesktopPluginService {
     })
   }
 
-  private async withDaemonRetry<T>(
-    operation: (client: PluginClient) => Promise<T>
-  ): Promise<T> {
+  private async withDaemonRetry<T>(operation: (client: PluginClient) => Promise<T>): Promise<T> {
     try {
       return await operation(await this.daemonClient())
     } catch (error) {
@@ -343,13 +383,16 @@ function requirePluginId(value: string): string {
 function isSupportedPluginArchive(archivePath: string): boolean {
   const lower = archivePath.toLowerCase()
   const extension = extname(lower)
-  return extension === ".zip" || extension === ".tar" || extension === ".tgz" || lower.endsWith(".tar.gz")
+  return (
+    extension === ".zip" ||
+    extension === ".tar" ||
+    extension === ".tgz" ||
+    lower.endsWith(".tar.gz")
+  )
 }
 
 function selectionFailure(): DesktopPluginArchiveFailedResult {
-  return archiveFailure("请重新选择插件包。", [
-    { code: "plugin_archive_selection_invalid" },
-  ])
+  return archiveFailure("请重新选择插件包。", [{ code: "plugin_archive_selection_invalid" }])
 }
 
 function archiveFailureFromError(error: unknown): DesktopPluginArchiveFailedResult {

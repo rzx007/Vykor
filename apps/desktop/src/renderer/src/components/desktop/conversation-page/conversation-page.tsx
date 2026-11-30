@@ -1,4 +1,6 @@
 import { ConversationFind } from "./transcript/conversation-find"
+import { ConversationExtensionTabs, SessionExtensionButtons, TranscriptExtensionTarget } from "../shell/desktop-extensions/session-entries"
+import { SessionViewAnchor, useSessionViews } from "../shell/desktop-extensions/session-views"
 import { submitConversationDraft } from "./session/submit-conversation-draft"
 import { pluginAppModelContexts } from "../shell/plugin-apps/plugin-app-model-context"
 import { MoreHorizontal, PanelRight, SquarePen } from "lucide-react"
@@ -116,6 +118,7 @@ function ConversationPane({
 }: ConversationPaneProps): React.JSX.Element {
   const [composerValidationError, setComposerValidationError] = useState<string | null>(null)
   const [statusOpen, setStatusOpen] = useState(false)
+  const extensionViews = useSessionViews()
   const navigate = useNavigate()
   const messageViewportRef = useRef<HTMLDivElement>(null)
   const activeSessionId = useDesktopSessionStore((state) => state.activeSessionId)
@@ -550,6 +553,7 @@ function ConversationPane({
             </div>
 
             <div className="ml-auto flex shrink-0 items-center gap-1">
+              <SessionExtensionButtons placement="conversation.header.actions" />
               <OpenWithSplitButton folderPath={sessionView?.session.cwd ?? selectedProject?.path} />
               <SessionSummaryPopover
                 onOpenApps={onOpenApps}
@@ -647,10 +651,13 @@ function ConversationPane({
           />
         ) : (
           <>
-            <div className="relative min-h-0 min-w-0 flex-1">
+            <ConversationExtensionTabs />
+            {extensionViews?.selected && <div role="tabpanel" className="min-h-0 flex-1"><SessionViewAnchor id={extensionViews.selected} /></div>}
+            <div hidden={!!extensionViews?.selected} className="relative min-h-0 min-w-0 flex-1">
               <MessageScrollerProvider
                 key={`${activeSessionId ?? "new-session"}:${sessionView?.session.id === activeSessionId ? "ready" : "loading"}`}
               >
+                {activeSessionId && <TranscriptExtensionTarget sessionId={activeSessionId} />}
                 <MessageScroller
                   className={cn(
                     "min-h-0 min-w-0 flex-1",
@@ -804,6 +811,7 @@ function ConversationPane({
                     </Select>
                   </div>
                 ) : null}
+                <SessionExtensionButtons placement="composer.actions" />
                 <Composer
                   composerScope={composerScope}
                   key={composerScope}

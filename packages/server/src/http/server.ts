@@ -408,6 +408,7 @@ export class VykorHttpServer {
         attachmentLimits: this.application.attachments.limits,
         mcpOAuthInstanceId: this.application.mcpOAuthOperations?.oauthInstanceId,
         pluginAppsReady: !!this.application.pluginApps && !!this.application.pluginAppConversation,
+        desktopContributionsReady: !!this.services.plugin?.desktopCatalog && !!this.services.plugin?.desktopResource,
         sessionFilesReady: !!this.application.files,
         browserBridgeReady: () => this.browserBridgeListening,
         pluginLifecycle: this.application.pluginLifecycle,

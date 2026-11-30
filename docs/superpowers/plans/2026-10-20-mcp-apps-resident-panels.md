@@ -436,7 +436,7 @@ GET /sessions/:sessionId/plugin-ui/:instanceId/conversation/submissions/:request
 旧文档/挂载/动作/关闭/交接准入返回 `410 plugin_ui_retired`；不转发到新应用、不签发任何后台凭证。历史模块不得被 runtime 注册或新操作接纳引用。
 
 - [x] **Step 1: 建立切换前扫描清单。** 搜索 VykorPluginUi/createPluginUiClient、旧 bridge methods、components.ui、metadata.ui、package exports 和生成 IIFE。给每个活动引用安排迁移/删除；历史文档、纯历史解析、退役诊断与拒绝测试列精确允许清单，不能用整个 plugin-ui 路径排除来掩盖遗留。
-- [x] **Step 2: 加入旧包与旧历史测试。** 原已安装包仍校验完整摘要、identity、原 requested/approvedPermissions；识别退役 ui 后不解析/交付 HTML，合法 Skill/Native Tool 继续可用。新导入旧 UI 包给明确迁移错误。原 schemaVersion2 回执保持同 ID/指纹/结果，历史结果不能成为新应用来源。
+- [x] **Step 2: 加入旧包与旧历史测试。** 10 月交付时，已安装旧包还能加载同包的技能和工具。11 月 30 日起，已安装与新导入的旧 UI 包均整包拒绝加载。原 schemaVersion2 回执保持同 ID/指纹/结果，历史结果不能成为新应用来源。
 - [x] **Step 3: 停止旧准入并结算在途。** 取消待确认；旧 pending 未开始标中断，running 请求取消并保存真实结果；外部已开始未确认保持 unknown。等待边界结束后撤旧 mount/port/lease。重启恢复只结算/查询，不重放旧 uiAction。
 - [x] **Step 4: 迁移历史读取。** 从旧代码提取纯读解析和查询，按用户会话读取权校验；历史卡片显示文字及停用提示，不提供旧“打开界面”按钮。保留旧 GET 原路径作为唯一历史地址，不再公开执行型 Client 方法。
 - [x] **Step 5: 删除活动代码与导出。** 先迁移并通过新流程的权限/回执等安全回归，再按上述清单删除，更新所有 import、capability、preload、HTTP 注册、构建配置；最终只装配官方 AppBridge。旧 SDK 已经物理移除，不能仅用开关关闭。
@@ -493,7 +493,7 @@ pnpm check-docs
 - [x] app-only 继续复用宿主上限、角色 allowedTools、deny 和环境策略，不绕过 registry 过滤。
 - [x] 主动工具调用消费 Promise 返回值，初始/模型通知单独处理，显示函数不重复执行工具。
 - [x] 原页面、作者模板、生成 HTML、分发包、文档与测试都列入迁移。
-- [x] 旧包退役识别与原权限推导有单独验证，不自动修改安装快照。
+- [x] 10 月交付时验证了旧包权限推导。11 月 30 日已删除该分支，当前测试覆盖已安装和新导入的旧包均被拒绝。
 - [x] 历史读取可保留，不能签发新 UI 或执行凭证。
 - [x] 已按用户最新授权进入全部阶段实施；编码优先、按阶段集中验证，不自动提交或发布。
 

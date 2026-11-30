@@ -3,8 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getInstalledPluginStorePath, getPluginCacheDir } from "@vykor/host-config";
-import { readInstalledPluginStore, updateInstalledPluginStore } from "@vykor/plugins";
+import { discoverVykorExtensions } from "@vykor/agent-runtime";
+import { getInstalledPluginStorePath, getPluginCacheDir, loadSettings } from "@vykor/host-config";
+import { computePluginBehaviorDigest, readInstalledPluginStore, updateInstalledPluginStore } from "@vykor/plugins";
 import { createDefaultPluginService, PluginArchiveFailure } from "../plugin-service.js";
 
 const { nativeToolRuntimeSnapshot } = vi.hoisted(() => ({
@@ -16,7 +17,8 @@ const { nativeToolRuntimeSnapshot } = vi.hoisted(() => ({
   })),
 }));
 
-vi.mock("@vykor/agent-runtime", () => ({
+vi.mock("@vykor/agent-runtime", async (original) => ({
+  ...await original<typeof import("@vykor/agent-runtime")>(),
   getNativeToolRuntimeSnapshot: nativeToolRuntimeSnapshot,
 }));
 
@@ -78,6 +80,44 @@ function crc32(bytes: Buffer): number {
   }
   return (value ^ 0xffffffff) >>> 0;
 }
+
+it("previews, approves and publishes desktop-only ZIPs through the archive service", async () => {
+  const archivePath = await writeArchive("desktop.zip", {
+    ".vykor-plugin/plugin.json": JSON.stringify({ schemaVersion: 1, id: "example.desktop", name: "desktop",
+      version: "1", components: { desktop: "./desktop.json" } }),
+    "desktop.json": JSON.stringify({ schemaVersion: 1, slots: { "shell.floating": [{ id: "clock", title: "Clock", html: "./clock.html" }] } }),
+    "clock.html": "<p>Clock</p>",
+  });
+  const plugins = service();
+  const preview = await plugins.previewArchive!({ cwd: root, archivePath });
+  expect(preview).toMatchObject({ requestedPermissions: ["desktop:render"], approvalRequired: true, inventory: { desktop: 1 } });
+  const request = { cwd: root, archivePath, expectedArchiveDigest: preview.archiveDigest, approvedPermissions: [] as string[] };
+  await expect(plugins.installArchive!(request)).rejects.toThrow();
+  await plugins.installArchive!({ ...request, approvedPermissions: ["desktop:render"] });
+  expect(await plugins.desktopCatalog!()).toMatchObject({ contributions: [{ id: "clock", approvedCapabilities: ["desktop:render"] }] });
+});
+
+it("lets a desktop ZIP keep its summary while withdrawing content on reimport", async () => {
+  const capabilities = ["session.readSummary", "session.readContent"];
+  const archivePath = await writeArchive("records.zip", {
+    ".vykor-plugin/plugin.json": JSON.stringify({ schemaVersion: 1, id: "example.records", name: "records", version: "1",
+      components: { desktop: "./desktop.json" }, permissions: { desktop: capabilities } }),
+    "desktop.json": JSON.stringify({ schemaVersion: 1, slots: {
+      "conversation.view": [{ id: "view", title: "记录", html: "./records.html", capabilities }],
+    } }),
+    "records.html": "<p>记录</p>",
+  });
+  const plugins = service();
+  const preview = await plugins.previewArchive!({ cwd: root, archivePath });
+  const request = { cwd: root, archivePath, expectedArchiveDigest: preview.archiveDigest };
+  await plugins.installArchive!({ ...request, approvedPermissions: preview.requestedPermissions });
+  expect((await plugins.previewArchive!({ cwd: root, archivePath })).approvalRequired).toBe(true);
+  const approved = ["desktop:render", "desktop:session.readSummary"];
+  await plugins.installArchive!({ ...request, approvedPermissions: approved });
+  expect((await plugins.desktopCatalog!()).contributions[0]?.approvedCapabilities).toEqual(approved);
+  expect((await plugins.list({ cwd: root })).plugins[0]?.permissions.missing).toEqual([]);
+  await expect(plugins.installArchive!({ ...request, approvedPermissions: [...approved, "network:all"] })).rejects.toThrow();
+});
 
 async function writeArchive(name: string, files: Record<string, string>): Promise<string> {
   const locals: Buffer[] = [];
@@ -420,6 +460,43 @@ describe("default plugin service archive imports", () => {
       body: { code: "plugin_archive_invalid", diagnostics: [expect.objectContaining({ code: "plugin_ui_retired" })] },
     });
     expect((await readInstalledPluginStore(getInstalledPluginStorePath())).plugins).toEqual({});
+  });
+
+  it("lists a retired installation as invalid and allows ordinary uninstall", async () => {
+    const id = "dev.example.retired";
+    const cachePath = join(root, "retired");
+    await mkdir(join(cachePath, ".vykor-plugin"), { recursive: true });
+    await writeFile(join(cachePath, ".vykor-plugin", "plugin.json"), JSON.stringify({
+      schemaVersion: 1, id, name: "retired", version: "1", components: { ui: ["./ui.json"], tools: ["./tool.js"] },
+    }));
+    await writeFile(join(cachePath, "ui.json"), "{}");
+    await writeFile(join(cachePath, "tool.js"), "throw new Error('retired tool ran')");
+    const behaviorDigest = await computePluginBehaviorDigest(cachePath);
+    const permissions = ["ui:invoke-own-tools", "ui:render"];
+    const storePath = getInstalledPluginStorePath();
+    await updateInstalledPluginStore(storePath, (store) => {
+      store.plugins[`user::${id}`] = {
+        id, currentVersion: "1", scope: "user", enabled: true, origin: "native",
+        installedAt: "original", updatedAt: "original", cachePath, behaviorDigest,
+        requestedPermissions: permissions, approvedPermissions: permissions,
+      };
+    });
+
+    const plugins = service();
+    const stored = await readInstalledPluginStore(storePath);
+    const discovery = await discoverVykorExtensions(root, await loadSettings({}));
+    expect(discovery.plugins).toEqual([]);
+    expect(discovery.pluginCapabilityInventory.nativeToolEntries.size).toBe(0);
+    expect(discovery.warnings).toContainEqual(expect.stringContaining("components.ui has retired"));
+    const result = await plugins.list({ cwd: root });
+    expect(result.plugins).toMatchObject([{
+      identity: { id }, installation: "invalid", activation: "inactive", inventory: {},
+      runtimeStatus: { state: "failed", code: "plugin_ui_retired" },
+      diagnostics: [{ severity: "error", code: "plugin_ui_retired" }],
+    }]);
+    expect(await readInstalledPluginStore(storePath)).toEqual(stored);
+    await plugins.uninstall!({ cwd: root, id });
+    expect((await plugins.list({ cwd: root })).plugins).toEqual([]);
   });
   it("previews a real ZIP without executing Node Tool code", async () => {
     const archive = await writeNativeArchive();

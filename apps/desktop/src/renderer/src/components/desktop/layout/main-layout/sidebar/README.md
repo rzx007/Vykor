@@ -11,7 +11,9 @@
 ## 主要文件
 
 - [sidebar.tsx](sidebar.tsx)
+- 侧栏顶部读取个性化设置里选中的应用内名称和图片。插件停用后恢复内置名称。
 - [sidebar-controls.tsx](sidebar-controls.tsx)
+- 已启用的 `main.page` 工作台排在内置导航之后，按钮使用声明的标题和宿主图标。当前路由决定哪个入口选中，两个插件即使使用相同标题和贡献 ID 也各自打开。
 - [sidebar-session-groups.tsx](sidebar-session-groups.tsx)
 
 ## 维护约定

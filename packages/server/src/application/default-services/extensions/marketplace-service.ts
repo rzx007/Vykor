@@ -1,3 +1,4 @@
+import { isOptionalDesktopPermission } from "@vykor/plugin-contracts/desktop";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -209,7 +210,8 @@ export class PluginMarketplaceService {
     if (incompatibility) throw new Error(incompatibility);
     const archive = await this.repository.download(source, plugin);
     let resolved:
-      Awaited<ReturnType<typeof resolveLocalPluginArchive>> | undefined;
+      | Awaited<ReturnType<typeof resolveLocalPluginArchive>>
+      | undefined;
     try {
       resolved = await resolveLocalPluginArchive(archive.path);
       if (resolved.archiveDigest !== plugin.artifact.sha256)
@@ -282,7 +284,11 @@ export class PluginMarketplaceService {
         replacementRequired,
         approvalRequired:
           replacementRequired ||
-          requested.some((x) => !previous?.approvedPermissions.includes(x)),
+          requested.some(
+            (x) =>
+              isOptionalDesktopPermission(x) ||
+              !previous?.approvedPermissions.includes(x),
+          ),
         sourceName: source.name,
       };
     } catch (error) {
@@ -417,16 +423,20 @@ export class PluginMarketplaceService {
       if (sourceChanged && !input.allowSourceChange)
         throw new Error("更换插件来源需要明确确认。");
       const supplied = [...new Set(input.approvedPermissions)].sort();
-      const exact =
-        supplied.length === candidate.requested.length &&
-        supplied.every((x, i) => x === candidate.requested[i]);
+      const approved =
+        supplied.every((x) => candidate.requested.includes(x)) &&
+        candidate.requested.every(
+          (x) => isOptionalDesktopPermission(x) || supplied.includes(x),
+        );
       const reuse =
         supplied.length === 0 &&
         !sourceChanged &&
+        !candidate.requested.some(isOptionalDesktopPermission) &&
         candidate.requested.every((x) =>
           current?.approvedPermissions.includes(x),
         );
-      if (!exact && !reuse) throw new Error("请确认实际插件请求的全部权限。");
+      if (!approved && !reuse)
+        throw new Error("请确认实际插件请求的必需权限。");
       await save({ ...base, status: "pending", message: "正在安装插件。" });
       if (candidate.cancelled)
         throw new Error("此安装已取消，或插件源已停用。");
@@ -446,10 +456,10 @@ export class PluginMarketplaceService {
         cwd: candidate.cwd,
         sourcePath: candidate.root,
         scope: "user",
-        approvedPermissions: [...candidate.requested],
+        approvedPermissions: reuse ? candidate.requested : supplied,
         provenance,
         operation,
-        reuseApprovedPermissions: reuse && !exact,
+        reuseApprovedPermissions: reuse && !approved,
         allowSourceChange: input.allowSourceChange,
         storePath: this.storePath,
         cacheDir: this.options.cacheDir ?? getPluginCacheDir(),

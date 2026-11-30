@@ -1,4 +1,4 @@
-import { groupPermissions } from "./plugin-permissions"
+import { InstallPermissionFields } from "./install-permission-fields"
 import { Marketplace } from "./marketplace"
 import { useEffect, useRef, useState } from "react"
 import { CircleAlert, Ellipsis, Trash2 } from "lucide-react"
@@ -122,6 +122,7 @@ export function InstalledPluginManager({
   const [manageOpen, setManageOpen] = useState(false)
   const [removal, setRemoval] = useState<{ id: string; name: string } | null>(null)
   const [uninstallError, setUninstallError] = useState<string | null>(null)
+  const [optionalPermissions, setOptionalPermissions] = useState<string[]>([])
   const [approval, setApproval] = useState<Approval | null>(null)
   const [gitDialogOpen, setGitDialogOpen] = useState(false)
   const [gitUrl, setGitUrl] = useState("")
@@ -181,16 +182,17 @@ export function InstalledPluginManager({
     if (result.status === "cancelled") return
     if (result.status === "approval-required") {
       cancelledSelection.current = null
+      setOptionalPermissions([])
       setApproval({ ...result, source })
       return
     }
     if (result.status === "installed") {
       if (result.snapshot) setSnapshot(result.snapshot)
-      notify(
-        result.snapshot
-          ? `${result.pluginName} 已安装或更新，将在下次对话中生效。`
-          : `${result.pluginName} 已安装或更新，将在下次对话中生效。插件列表可刷新。`
-      )
+      const sessionAccess = approval?.requestedPermissions.some(p => p.startsWith("desktop:") && p !== "desktop:render")
+      const next = sessionAccess ? "可在会话中打开扩展。" : approval?.requestedPermissions.includes("desktop:render")
+        ? "桌面扩展已可用。"
+        : "将在下次对话中生效。"
+      notify(`${result.pluginName} 已安装或更新，${next}${result.snapshot ? "" : "插件列表可刷新。"}`)
       return
     }
     if (result.status === "unknown") {
@@ -227,6 +229,7 @@ export function InstalledPluginManager({
       const result = await (approval.source === "git" ? api.confirmGit : api.confirmArchive)({
         cwd: projectPath,
         selectionId: approval.selectionId,
+        ...(optionalPermissions.length > 0 ? { optionalPermissions } : {}),
       })
       if (!mounted.current) return
       setApproval(null)
@@ -640,20 +643,10 @@ export function InstalledPluginManager({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>安装「{approval?.pluginName}」？</AlertDialogTitle>
-            <AlertDialogDescription>{approval?.replacementRequired ? "将替换现有插件并更换安装来源，请确认此操作及以下权限。" : "该插件需要以下权限才能正常工作。"}</AlertDialogDescription>
+            <AlertDialogDescription>{approval?.replacementRequired ? "将替换现有插件并更换安装来源，请确认此操作及以下权限。" : approval?.requestedPermissions.some(p => p.startsWith("desktop:") && p !== "desktop:render") ? "确认安装权限并选择要开放的会话能力。" : "该插件需要以下权限才能正常工作。"}</AlertDialogDescription>
           </AlertDialogHeader>
-          <div className="flex flex-col gap-3 text-sm">
-            {groupPermissions(approval?.requestedPermissions ?? []).map((group) => (
-              <div key={group.label} className="flex flex-col gap-1">
-                <p className="font-medium">{group.label}</p>
-                <ul className="list-disc pl-5 text-muted-foreground">
-                  {group.values.map((value) => (
-                    <li key={value}>{value}</li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
+          <InstallPermissionFields requested={approval?.requestedPermissions ?? []}
+            selected={optionalPermissions} select={setOptionalPermissions} />
           <AlertDialogFooter>
             <AlertDialogCancel disabled={busy} onClick={() => void cancelArchive()}>
               取消

@@ -13,6 +13,8 @@ import {
   type ReactNode,
 } from "react"
 import { MotionConfig } from "motion/react"
+import type { DesktopExtensionEntry } from "@shared/desktop-extension-types"
+import { applyExtensionTheme } from "./extension-theme"
 
 import {
   CODE_FONT_OPTIONS,
@@ -39,6 +41,9 @@ import {
 
 export type AppearanceContextValue = {
   preferences: AppearancePreferences
+  effectivePreferences: AppearancePreferences
+  extensionTheme: DesktopExtensionEntry | null
+  setExtensionTheme: (theme: DesktopExtensionEntry | null) => void
   resolvedTheme: "light" | "dark"
   resolvedReducedMotion: boolean
   /** 主窗口才有值；宠物窗口等其它入口为 null。 */
@@ -114,6 +119,8 @@ function applyAppearanceToRoot(
 
 export function AppearanceProvider({ children }: { children: ReactNode }): ReactElement {
   const [preferences, setPreferences] = useState(readStoredPreferences)
+  const [extensionTheme, setExtensionTheme] = useState<DesktopExtensionEntry | null>(null)
+  const effectivePreferences = useMemo(() => applyExtensionTheme(preferences, extensionTheme), [preferences, extensionTheme])
   const preferencesRef = useRef(preferences)
   const [fontAvailability, setFontAvailability] = useState<Readonly<Record<string, boolean>>>({})
   const [saveState, setSaveState] = useState<AppearanceContextValue["saveState"]>({
@@ -214,12 +221,12 @@ export function AppearanceProvider({ children }: { children: ReactNode }): React
   useLayoutEffect(() => {
     applyAppearanceToRoot(
       document.documentElement,
-      preferences,
+      effectivePreferences,
       resolvedTheme,
       resolvedReducedMotion
     )
     if (windowMaterial) writeWindowMaterialAttributes(document.documentElement, windowMaterial)
-  }, [preferences, resolvedReducedMotion, resolvedTheme, windowMaterial])
+  }, [effectivePreferences, resolvedReducedMotion, resolvedTheme, windowMaterial])
 
   useEffect(() => {
     if (!windowMaterialRef.current || window.electron?.process?.platform !== "win32") return
@@ -300,6 +307,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }): React
   const value = useMemo<AppearanceContextValue>(
     () => ({
       preferences,
+      effectivePreferences,
+      extensionTheme,
+      setExtensionTheme,
       resolvedTheme,
       resolvedReducedMotion,
       windowMaterial,
@@ -313,6 +323,8 @@ export function AppearanceProvider({ children }: { children: ReactNode }): React
     [
       fontAvailability,
       preferences,
+      effectivePreferences,
+      extensionTheme,
       resetAppearance,
       resolvedReducedMotion,
       resolvedTheme,

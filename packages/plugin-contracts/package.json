@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "type": "module",
   "exports": {
+    "./desktop": {
+      "types": "./src/manifest/desktop.ts",
+      "import": "./src/manifest/desktop.ts"
+    },
     "./marketplace": {
       "types": "./src/marketplace/marketplace.ts",
       "import": "./src/marketplace/marketplace.ts"

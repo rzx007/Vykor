@@ -11,6 +11,7 @@
 ## 主要文件
 
 - [utility-panel.tsx](utility-panel.tsx)
+- 用户从空面板或「新建工具标签」打开插件声明的右侧视图。面板负责激活与关闭标签，页面实例按会话保存在[主窗口扩展](../../../shell/desktop-extensions/README.md)。
 - [use-utility-panel-controller.ts](use-utility-panel-controller.ts)
 - [use-utility-panel-runtime.ts](use-utility-panel-runtime.ts)：缓存标签快照，统一计算普通标签关闭后的标签、文件与当前选择。
 - [use-utility-panel-close.ts](use-utility-panel-close.ts)：接收单关、Ctrl+W、关闭其他和关闭右侧请求，按文件、侧聊、普通标签、应用的顺序推进确认与关闭。

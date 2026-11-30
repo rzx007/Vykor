@@ -1,4 +1,7 @@
-import { trackBusinessDataWindow, requestWindowBusinessDataFlush } from "../business-data/window-flush"
+import {
+  trackBusinessDataWindow,
+  requestWindowBusinessDataFlush,
+} from "../business-data/window-flush"
 import { desktopNoteService } from "../notes/note-service"
 import { app, BrowserWindow, nativeTheme, shell, type WebPreferences } from "electron"
 import { release } from "node:os"
@@ -22,7 +25,10 @@ import {
 } from "./window-material"
 import { attachWindowMaterialRuntime } from "./window-material-runtime"
 import { attachWindowsMaterialRepaint } from "./window-material-repaint"
-import { desktopPluginAppDocuments } from "../plugin-apps/document-protocol"
+import {
+  desktopExtensionDocuments,
+  desktopPluginAppDocuments,
+} from "../plugin-apps/document-protocol"
 import { getDesktopPluginAppService } from "../plugin-apps/service-runtime"
 import {
   attachPluginAppWindowPolicy,
@@ -100,8 +106,15 @@ export function createMainWindow(ctx: AppContext): BrowserWindow {
       },
     },
     onCreated: (win) => {
-      getDesktopPluginAppService()?.registerOwner(win.webContents, ctx.paths.rendererUrl ?? pathToFileURL(ctx.paths.indexHtml).href)
-      attachPluginAppWindowPolicy(win.webContents, desktopPluginAppDocuments)
+      getDesktopPluginAppService()?.registerOwner(
+        win.webContents,
+        ctx.paths.rendererUrl ?? pathToFileURL(ctx.paths.indexHtml).href
+      )
+      attachPluginAppWindowPolicy(
+        win.webContents,
+        desktopPluginAppDocuments,
+        desktopExtensionDocuments
+      )
       attachMainWindowBehavior(ctx, win)
       attachMainWindowDiagnostics(win)
       const runtime = attachWindowMaterialRuntime(win, {
@@ -209,10 +222,18 @@ function attachMainWindowBehavior(ctx: AppContext, win: BrowserWindow): void {
     if (isForceQuit()) return
 
     event.preventDefault()
-    closing ??= requestWindowBusinessDataFlush(win.webContents).then(() => desktopNoteService.flush()).then(() => {
-      win.hide()
-      showPetWindow(ctx)
-    }).catch(() => { win.show() }).finally(() => { closing = null })
+    closing ??= requestWindowBusinessDataFlush(win.webContents)
+      .then(() => desktopNoteService.flush())
+      .then(() => {
+        win.hide()
+        showPetWindow(ctx)
+      })
+      .catch(() => {
+        win.show()
+      })
+      .finally(() => {
+        closing = null
+      })
   })
 
   win.on("minimize", () => {

@@ -298,36 +298,21 @@ describe("PluginManager archive import", () => {
     expect(document.body.textContent).not.toContain("UI 定义")
   })
 
-  it("shows old installed metadata as retired without an open instruction", async () => {
+  it("shows the validation error for an invalid installation in its details", async () => {
     api().snapshot.mockResolvedValue({
       ...snapshot,
       plugins: [
         plugin({
-          uiInventory: { manifestCount: 1, componentCount: 2, validatedComponentCount: 2 },
+          installation: "invalid",
+          activation: "inactive",
+          diagnostics: [{ severity: "error", phase: "validate", code: "plugin_ui_retired", message: "此插件使用了已停用的界面声明。" }],
         }),
       ],
     })
     await render()
     await click("查看 Alpha 详情")
     await click("管理")
-    expect(document.body.textContent).toContain("旧插件界面已停用")
-    expect(document.body.textContent).not.toContain("按需打开")
-  })
-
-  it("does not parse or claim a component count for retired definitions", async () => {
-    api().snapshot.mockResolvedValue({
-      ...snapshot,
-      plugins: [
-        plugin({
-          uiInventory: { manifestCount: 1, componentCount: null, validatedComponentCount: 0 },
-        }),
-      ],
-    })
-    await render()
-    await click("查看 Alpha 详情")
-    await click("管理")
-    expect(document.body.textContent).toContain("旧插件界面已停用")
-    expect(document.body.textContent).not.toContain("已校验 0 个 UI 定义")
+    expect(document.body.textContent).toContain("此插件使用了已停用的界面声明。")
   })
 
   it("opens a Git install dialog from the top-menu request and installs with cwd", async () => {
@@ -424,6 +409,23 @@ describe("PluginManager archive import", () => {
 
     expect(props.notify).not.toHaveBeenCalled()
     expect(document.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it("sends only the optional session permissions the user selected", async () => {
+    api().importArchive.mockResolvedValue({
+      status: "approval-required", selectionId: "records", pluginName: "记录",
+      requestedPermissions: ["desktop:render", "desktop:session.readContent", "desktop:session.readSummary"],
+    })
+    api().confirmArchive.mockResolvedValue({ status: "installed", pluginName: "记录" })
+    await render()
+    await requestImport()
+    const summary = document.querySelector<HTMLInputElement>('input[value="desktop:session.readSummary"]')!
+    expect(summary.checked).toBe(false)
+    await act(async () => summary.click())
+    await click("安装")
+    expect(api().confirmArchive).toHaveBeenCalledWith({
+      cwd: "D:/project", selectionId: "records", optionalPermissions: ["desktop:session.readSummary"],
+    })
   })
 
   it("shows one accessible permission confirmation and confirms without resending permissions", async () => {

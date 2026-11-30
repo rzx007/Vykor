@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>像素狐狸</title>
+<style>
+  body { margin: 0; display: grid; place-items: center; height: 100vh }
+  canvas { max-width: 100%; max-height: 100%; image-rendering: pixelated }
+</style>
+<canvas width="96" height="96" aria-label="眨眼的狐狸"></canvas>
+<script>
+  const ctx = document.querySelector("canvas").getContext("2d");
+  const rows = [
+    ".o......o.", ".oo....oo.", ".oooooooo.", "..oooooo..",
+    ".ooeooeoo.", "..owwwwo..", "...wkkw...", "....ww...."
+  ];
+  const palette = { o: "#ce6935", w: "#fff1dd", k: "#37291e", e: "#37291e" };
+  function paint() {
+    ctx.clearRect(0, 0, 96, 96);
+    const blink = performance.now() % 3600 < 180;
+    rows.forEach((row, y) => Array.from(row).forEach((cell, x) => {
+      if (cell === ".") return;
+      ctx.fillStyle = palette[cell];
+      ctx.fillRect(8 + x * 8, 16 + y * 8, 8, cell === "e" && blink ? 2 : 8);
+    }));
+  }
+  paint();
+  setInterval(paint, 150);
+</script></html>

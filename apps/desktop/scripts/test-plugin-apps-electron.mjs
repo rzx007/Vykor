@@ -59,6 +59,8 @@ child.on("close", (code) => {
       /^Error occurred in handler for 'plugin-apps:prepareTool': Error: plugin_app_mount_closed\r?\n/.test(block)
       // Explicit post-cancel call is denied; an already-started refresh can finish after viewer release.
       || /^Error occurred in handler for 'plugin-apps:prepareTool': Error: plugin_app_tool_not_available\r?\n/.test(block)
+      // The same scenario requests a message after the action returns an unknown outcome.
+      || /^Error occurred in handler for 'plugin-apps:prepareMessage': Error: plugin_app_message_unavailable\r?\n/.test(block)
       || /^Error occurred in handler for 'plugin-apps:refresh': Error: plugin_app_mount_closed\r?\n/.test(block)
       || /^Error occurred in handler for 'plugin-apps:invokeTool': VykorApiError: Vykor API request failed with 409\r?\n/.test(block)
         && block.includes("code: 'plugin_app_not_accepted'")

@@ -18,3 +18,5 @@ export * from "./activation/activate.js";
 
 export * from "./components/apps.js";
 export * from "./components/app-resources.js";
+export * from "./components/desktop.js";
+export { isOptionalDesktopPermission } from "@vykor/plugin-contracts/desktop";

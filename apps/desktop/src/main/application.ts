@@ -25,14 +25,23 @@ import {
 } from "./features/daemon-autostart/daemon-entry"
 import icon from "../../resources/icon.png?asset"
 
-import { installPluginAppDocumentProtocol, desktopPluginAppDocuments } from "./features/plugin-apps/document-protocol"
+import {
+  installPluginAppDocumentProtocol,
+  desktopPluginAppDocuments,
+} from "./features/plugin-apps/document-protocol"
+import { createDesktopExtensions } from "./features/desktop-extensions/runtime"
+import { desktopExtensionsIpc } from "./features/desktop-extensions/ipc"
 import { pluginAppMessageReady } from "./features/plugin-apps/message-ready"
 import { clientForPluginApps } from "./features/plugin-apps/plugin-app-client"
 import { DesktopPluginAppService } from "./features/plugin-apps/plugin-app-service"
-import { setDesktopPluginAppService, getDesktopPluginAppService } from "./features/plugin-apps/service-runtime"
+import {
+  setDesktopPluginAppService,
+  getDesktopPluginAppService,
+} from "./features/plugin-apps/service-runtime"
 
 let ctx: AppContext | null = null
 let ipcRegistry: IpcRegistry | null = null
+let desktopExtensions: ReturnType<typeof createDesktopExtensions> | null = null
 let updaterRuntime: ReturnType<typeof startDesktopUpdater> | null = null
 
 const daemonMode = resolveDesktopDaemonMode(process.argv)
@@ -60,7 +69,10 @@ function startDesktopApplication(): void {
     await desktopNoteService.initialize().catch((error) => {
       console.warn("[notes] 本地便签尚未准备好", error)
     })
-    installDocumentPreviewProtocol(session.defaultSession, resolve(__dirname, "../document-preview"))
+    installDocumentPreviewProtocol(
+      session.defaultSession,
+      resolve(__dirname, "../document-preview")
+    )
     installPluginAppDocumentProtocol(desktopPluginAppDocuments, session.defaultSession)
     electronApp.setAppUserModelId(is.dev ? "dev.vykor.desktop" : "app.vykor.desktop")
     app.setName("Vykor")
@@ -93,18 +105,27 @@ function startDesktopApplication(): void {
         const agent = await desktopSessionService.agentClient()
         return clientForPluginApps(agent, await desktopSessionService.daemonTransport(agent))
       },
-      getOwnerSessionToken: (id, sessionId) => desktopSessionService.subscriptions.getOwnerSessionToken(id, sessionId),
+      getOwnerSessionToken: (id, sessionId) =>
+        desktopSessionService.subscriptions.getOwnerSessionToken(id, sessionId),
     })
     setDesktopPluginAppService(pluginApps)
     desktopSessionService.connection.onInvalidated(() => pluginApps.invalidateConnection())
-    desktopSessionService.subscriptions.onOwnerSnapshot((id, view) => pluginApps.observeSession(id, view))
+    desktopSessionService.subscriptions.onOwnerSnapshot((id, view) =>
+      pluginApps.observeSession(id, view)
+    )
 
+    desktopExtensions = createDesktopExtensions(ctx)
     ipcRegistry = new IpcRegistry(ctx)
-    const disconnectComputer = () => { void desktopSessionService.disconnectComputer() }
+    ipcRegistry.register(desktopExtensionsIpc(desktopExtensions.service))
+    const disconnectComputer = () => {
+      void desktopSessionService.disconnectComputer()
+    }
     powerMonitor.on("suspend", disconnectComputer)
     powerMonitor.on("resume", disconnectComputer)
     powerMonitor.on("lock-screen", disconnectComputer)
-    powerMonitor.on("shutdown", () => { void desktopSessionService.closeComputerAdmission() })
+    powerMonitor.on("shutdown", () => {
+      void desktopSessionService.closeComputerAdmission()
+    })
     updaterRuntime = startDesktopUpdater(() => desktopSessionService.closeComputerAdmission())
     for (const contribution of [...allIpcContributions, updaterRuntime.contribution]) {
       ipcRegistry.register(contribution)
@@ -113,9 +134,11 @@ function startDesktopApplication(): void {
     const appContext = ctx
     initializeNotificationActions(
       () => desktopSessionService.agentClient(),
-      (sessionId) => openNotificationSession(sessionId, () =>
-        appContext.windowManager.getMain() ?? appContext.createMainWindow()
-      )
+      (sessionId) =>
+        openNotificationSession(
+          sessionId,
+          () => appContext.windowManager.getMain() ?? appContext.createMainWindow()
+        )
     )
 
     const mainWindow = ctx.windowManager.getMain() ?? createMainWindow(ctx)
@@ -145,6 +168,8 @@ function startDesktopApplication(): void {
     }
   })
 
+  // will-quit runs after renderer windows close; queued IPC still has its handler during teardown.
+  app.once("will-quit", () => ipcRegistry?.dispose())
   let shutdown: Promise<void> | null = null
   let shutdownComplete = false
   app.on("before-quit", (event) => {
@@ -153,27 +178,34 @@ function startDesktopApplication(): void {
     if (shutdown) return
     const releasedComputer = desktopSessionService.closeComputerAdmission()
     shutdown = (async () => {
-      if (!await releasedComputer) {
+      if (!(await releasedComputer)) {
         updaterRuntime?.service.suppressAutoInstall()
-        dialog.showErrorBox("电脑操作已停止", "无法确认自动键鼠已释放。请检查键鼠状态后再打开 Desktop。")
+        dialog.showErrorBox(
+          "电脑操作已停止",
+          "无法确认自动键鼠已释放。请检查键鼠状态后再打开 Desktop。"
+        )
       }
       if (!isDataRootMigrationShutdown()) await flushDesktopBusinessData()
       await desktopNoteService.close()
+      desktopExtensions?.dispose()
       await getDesktopPluginAppService()?.dispose()
       desktopPluginAppDocuments.clear()
       updaterRuntime?.service.dispose()
       updaterRuntime = null
       await Promise.all([desktopTerminalService.dispose(), desktopSessionService.dispose()])
-      ipcRegistry?.dispose()
       destroyTray()
       shutdownComplete = true
       setForceQuit(true)
       app.quit()
-    })().catch(() => {
-      setForceQuit(false)
-      ctx?.windowManager.getMain()?.show()
-      dialog.showErrorBox("未能退出", "业务草稿未能保存。请保留当前窗口，重试保存后再退出。")
-    }).finally(() => { shutdown = null })
+    })()
+      .catch(() => {
+        setForceQuit(false)
+        ctx?.windowManager.getMain()?.show()
+        dialog.showErrorBox("未能退出", "业务草稿未能保存。请保留当前窗口，重试保存后再退出。")
+      })
+      .finally(() => {
+        shutdown = null
+      })
   })
 }
 

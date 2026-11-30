@@ -22,6 +22,7 @@ export function SidebarNavigationButton({
     <button
       type="button"
       onClick={onClick}
+      aria-current={selected ? "page" : undefined}
       aria-label={[label, running && "正在运行", badge > 0 && `${badge} 个结果待查看`]
         .filter(Boolean)
         .join("，")}

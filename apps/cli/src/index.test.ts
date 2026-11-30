@@ -82,4 +82,36 @@ describe("CLI plugin options", () => {
       rmSync(configDir, { recursive: true, force: true });
     }
   });
+
+  it("routes a UI switch from config set to the registered daemon", async () => {
+    const configDir = mkdtempSync(join(tmpdir(), "vykor-cli-plugin-switch-"));
+    vi.stubEnv("VYKOR_CONFIG_DIR", configDir);
+    const actual = await vi.importActual<typeof import("./config-coerce")>("./config-coerce");
+    vi.mocked((await import("./config-coerce")).coerceConfigValue).mockImplementation(actual.coerceConfigValue);
+    const host = await import("@vykor/server/daemon-host");
+    vi.spyOn(host, "readDaemonRegistry").mockReturnValue({ url: "http://localhost:12345", pid: process.pid,
+      token: "test-token", executionSurface: "cli_advanced", startedAt: 1, version: "1", storePath: join(configDir, "store.db") });
+    const { CURRENT_PROTOCOL_VERSION } = await import("@rzx/client");
+    const requests: Request[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).pathname === "/capabilities") return Response.json({ serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: {} });
+      requests.push(request);
+      return Response.json({ settings: { plugins: { uiEnabled: false } } });
+    });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      process.argv = ["node", "vk", "config", "set", "plugins.uiEnabled", "off"];
+      await import("./program.js");
+      await vi.waitFor(() => expect(log).toHaveBeenCalledWith("Updated plugins.uiEnabled"));
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.method).toBe("PATCH");
+      expect(new URL(requests[0]!.url).pathname).toBe("/settings");
+      expect(await requests[0]!.json()).toEqual({ path: "plugins.uiEnabled", value: false });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
 });

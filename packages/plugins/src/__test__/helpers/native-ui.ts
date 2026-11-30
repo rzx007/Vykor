@@ -1,8 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { ValidatedNativePlugin } from "../../shared/types.js";
-
 /** Construct files only; tests choose the real validation/load/install entry to exercise. */
 export async function writeNativeUiFixture(
   root: string,
@@ -18,12 +16,12 @@ export async function writeNativeUiFixture(
       },
     ],
   },
-): Promise<ValidatedNativePlugin> {
+) {
   await mkdir(join(root, ".vykor-plugin"), { recursive: true });
   await mkdir(join(root, "ui"), { recursive: true });
   await mkdir(join(root, "tools"), { recursive: true });
   await mkdir(join(root, "skills", "check"), { recursive: true });
-  const plugin: ValidatedNativePlugin = {
+  const plugin = {
     root,
     manifestPath: join(root, ".vykor-plugin", "plugin.json"),
     manifest: {

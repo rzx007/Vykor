@@ -28,18 +28,22 @@ describe("validateNativePlugin", () => {
     const result = await validateNativePlugin(root);
     expect(result.status).toBe("invalid");
     expect(result.plugin).toBeUndefined();
-    expect(result.rootManifest?.components.ui).toEqual(["./ui/manifest.json"]);
+    expect(result.rootManifest).toBeUndefined();
     expect(result.diagnostics).toEqual(expect.arrayContaining([
       expect.objectContaining({ component: "ui", code: "plugin_ui_retired" }),
     ]));
   });
 
-  it("does not inspect retired UI HTML on installed-package verification", async () => {
-    await writeNativeUiFixture(root);
-    await rm(join(root, "ui", "findings.html"));
-    await mkdir(join(root, "ui", "findings.html"));
-    expect((await validateNativePlugin(root, { allowRetiredUi: true })).status).toBe("valid");
+  it("rejects an empty retired declaration before checking component paths", async () => {
+    await writeManifest({
+      schemaVersion: 1, id: "dev.vykor.empty", name: "empty", version: "1",
+      components: { ui: [], skills: ["./missing"] },
+    });
+    const result = await validateNativePlugin(root);
+    expect(result.status).toBe("invalid");
+    expect(result.diagnostics).toEqual([expect.objectContaining({ severity: "error", code: "plugin_ui_retired" })]);
   });
+
   it("returns a validated plugin and no diagnostics for a valid artifact", async () => {
     await mkdir(join(root, "skills"));
     await writeManifest({

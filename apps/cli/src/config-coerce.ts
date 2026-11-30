@@ -28,6 +28,7 @@ export function coerceConfigValue(key: string, value: string): unknown {
     case "verbose":
     case "fastMode":
     case "plugins.enabled":
+    case "plugins.uiEnabled":
     case "memory.enabled":
     case "memory.sessionMemoryEnabled":
     case "memory.autoExtractEnabled":
@@ -46,7 +47,17 @@ export function coerceConfigValue(key: string, value: string): unknown {
     }
 
     case "permission.mode":
-      if (["ask", "auto_review", "full_access", "default", "plan", "full_auto"].includes(value)) return normalizeApprovalMode(value);
+      if (
+        [
+          "ask",
+          "auto_review",
+          "full_access",
+          "default",
+          "plan",
+          "full_auto",
+        ].includes(value)
+      )
+        return normalizeApprovalMode(value);
       return undefined;
 
     case "autoReview.mode":
@@ -72,9 +83,10 @@ export function buildSettingsPatch(
       return patch;
     }
     const current = settings[head];
-    const base = current && typeof current === "object" && !Array.isArray(current)
-      ? { ...(current as Record<string, unknown>) }
-      : {};
+    const base =
+      current && typeof current === "object" && !Array.isArray(current)
+        ? { ...(current as Record<string, unknown>) }
+        : {};
     if (rest.length === 1) {
       base[leaf] = coerced;
       patch[head] = base;

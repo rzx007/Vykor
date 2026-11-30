@@ -22,6 +22,26 @@ const versionedFixture: DurableEventDefinition = {
 };
 
 describe("DurableEventRegistry", () => {
+  it("persists and replays desktop revision events with global scope and only the revision", () => {
+    const dir = mkdtempSync(join(tmpdir(), "vk-registry-desktop-"));
+    const path = join(dir, "events.db");
+    let store = new SessionStore({ path });
+    try {
+      const type = "plugin.desktop.changed";
+      const payload = { revision: 4 };
+      const saved = store.conversations.appendEvent({ type, payload });
+      expect(saved).toMatchObject({ type, schemaVersion: 1, payload });
+      expect(() => store.conversations.appendEvent({ type, sessionId: "s", payload })).toThrow();
+      expect(() => store.conversations.appendEvent({ type, payload: { ...payload, path: "private" } })).toThrow();
+      expect(() => store.conversations.appendEvent({ type, payload: { revision: -1 } })).toThrow();
+      store.close();
+      store = new SessionStore({ path });
+      expect(store.conversations.listEvents({ afterSeq: saved.seq - 1 })).toEqual([saved]);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   it("accepts the plugin-selection purpose while rejecting invalid attempt purposes and extra fields", () => {
     const payload = { runId: "r", generationId: "g", attempt: 1, purpose: "plugin_selection" };
     expect(defaultDurableEventRegistry.prepareWrite("session.model.attempt.started", payload, "s").payload).toEqual(payload);

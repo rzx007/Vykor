@@ -1,8 +1,12 @@
 import { loadNativeAppMetadata } from "../components/apps.js";
+import { loadDesktopContributions } from "../components/desktop.js";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { PluginDiagnostic } from "../shared/diagnostics.js";
-import { NativePluginPathError, resolveNativePluginPath } from "../installation/paths.js";
+import {
+  NativePluginPathError,
+  resolveNativePluginPath,
+} from "../installation/paths.js";
 import {
   NATIVE_PLUGIN_COMPONENT_KINDS,
   type NativePluginComponentKind,
@@ -13,7 +17,6 @@ import {
 } from "../shared/types.js";
 import { VykorPluginManifestV1Schema } from "./schema-v1.js";
 
-
 export type { NativePluginValidationResult } from "../shared/types.js";
 
 const MANIFEST_RELATIVE_PATH = join(".vykor-plugin", "plugin.json");
@@ -23,29 +26,43 @@ interface ComponentSource {
   declaredPath: string;
 }
 
-function getComponentSources(manifest: VykorPluginManifestV1): ComponentSource[] {
+function getComponentSources(
+  manifest: VykorPluginManifestV1,
+): ComponentSource[] {
   const sources: ComponentSource[] = [];
   for (const kind of NATIVE_PLUGIN_COMPONENT_KINDS) {
     const declarations = manifest.components[kind] as
       | Array<string | NativeToolComponent>
       | undefined;
-    if (declarations === undefined || kind === "ui") continue;
+    // The desktop loader diagnoses its own files and retains unrelated valid contributions.
+    if (declarations === undefined || kind === "desktop")
+      continue;
     for (const declaration of declarations) {
       sources.push({
         kind,
-        declaredPath: typeof declaration === "string" ? declaration : declaration.entry,
+        declaredPath:
+          typeof declaration === "string" ? declaration : declaration.entry,
       });
     }
   }
   return sources;
 }
 
-function invalid(diagnostics: PluginDiagnostic[], rootManifest?: VykorPluginManifestV1): NativePluginValidationResult {
-  return { status: "invalid", ...(rootManifest ? { rootManifest } : {}), diagnostics };
+function invalid(
+  diagnostics: PluginDiagnostic[],
+  rootManifest?: VykorPluginManifestV1,
+): NativePluginValidationResult {
+  return {
+    status: "invalid",
+    ...(rootManifest ? { rootManifest } : {}),
+    diagnostics,
+  };
 }
 
 /** 只接受 `.vykor-plugin/plugin.json`，并验证所有声明组件的真实路径边界。 */
-export async function validateNativePlugin(root: string, options: { allowRetiredUi?: boolean } = {}): Promise<NativePluginValidationResult> {
+export async function validateNativePlugin(
+  root: string,
+): Promise<NativePluginValidationResult> {
   const manifestPath = join(root, MANIFEST_RELATIVE_PATH);
   let source: string;
   try {
@@ -56,7 +73,10 @@ export async function validateNativePlugin(root: string, options: { allowRetired
       {
         severity: "error",
         phase: "parse",
-        code: code === "ENOENT" ? "native_manifest_missing" : "native_manifest_unreadable",
+        code:
+          code === "ENOENT"
+            ? "native_manifest_missing"
+            : "native_manifest_unreadable",
         message:
           code === "ENOENT"
             ? `Native manifest not found at ${MANIFEST_RELATIVE_PATH}`
@@ -83,6 +103,19 @@ export async function validateNativePlugin(root: string, options: { allowRetired
 
   const parsed = VykorPluginManifestV1Schema.safeParse(raw);
   if (!parsed.success) {
+    if (parsed.error.issues.some((issue) =>
+      issue.code === "unrecognized_keys" && issue.path.length === 1 &&
+      issue.path[0] === "components" && issue.keys.includes("ui")
+    )) {
+      return invalid([{
+        severity: "error",
+        phase: "validate",
+        code: "plugin_ui_retired",
+        message: "components.ui has retired. Use components.apps for tool pages or components.desktop for desktop views.",
+        component: "ui",
+        path: manifestPath,
+      }]);
+    }
     return invalid(
       parsed.error.issues.map((issue) => ({
         severity: "error",
@@ -97,17 +130,17 @@ export async function validateNativePlugin(root: string, options: { allowRetired
   }
 
   const diagnostics: PluginDiagnostic[] = [];
-  if (parsed.data.components.ui?.length) {
-    diagnostics.push({ severity: options.allowRetiredUi ? "warning" : "error", phase: "validate", code: "plugin_ui_retired", message: "components.ui has retired; migrate to components.apps", pluginId: parsed.data.id, component: "ui" });
-    if (!options.allowRetiredUi) return invalid(diagnostics, parsed.data);
-  }
   const seenSources = new Map<string, ComponentSource>();
   for (const sourceDeclaration of getComponentSources(parsed.data)) {
     let resolvedPath: string;
     try {
-      resolvedPath = await resolveNativePluginPath(root, sourceDeclaration.declaredPath);
+      resolvedPath = await resolveNativePluginPath(
+        root,
+        sourceDeclaration.declaredPath,
+      );
     } catch (error) {
-      const pathError = error instanceof NativePluginPathError ? error : undefined;
+      const pathError =
+        error instanceof NativePluginPathError ? error : undefined;
       diagnostics.push({
         severity: "error",
         phase: "validate",
@@ -115,7 +148,9 @@ export async function validateNativePlugin(root: string, options: { allowRetired
           pathError?.code === "path_outside_root"
             ? "component_path_outside_root"
             : "component_path_invalid",
-        message: pathError?.message ?? `Cannot resolve component path: ${String(error)}`,
+        message:
+          pathError?.message ??
+          `Cannot resolve component path: ${String(error)}`,
         pluginId: parsed.data.id,
         component: sourceDeclaration.kind,
         path: sourceDeclaration.declaredPath,
@@ -123,8 +158,13 @@ export async function validateNativePlugin(root: string, options: { allowRetired
       continue;
     }
 
-    const canonicalPath = await realpath(resolvedPath).catch(() => resolvedPath);
-    const canonicalKey = process.platform === "win32" ? canonicalPath.toLowerCase() : canonicalPath;
+    const canonicalPath = await realpath(resolvedPath).catch(
+      () => resolvedPath,
+    );
+    const canonicalKey =
+      process.platform === "win32"
+        ? canonicalPath.toLowerCase()
+        : canonicalPath;
     const duplicate = seenSources.get(canonicalKey);
     if (duplicate !== undefined) {
       diagnostics.push({
@@ -156,7 +196,8 @@ export async function validateNativePlugin(root: string, options: { allowRetired
     }
   }
 
-  if (diagnostics.some((diagnostic) => diagnostic.severity === "error")) return invalid(diagnostics, parsed.data);
+  if (diagnostics.some((diagnostic) => diagnostic.severity === "error"))
+    return invalid(diagnostics, parsed.data);
 
   const plugin: ValidatedNativePlugin = {
     root: await realpath(root),
@@ -165,7 +206,25 @@ export async function validateNativePlugin(root: string, options: { allowRetired
   };
   if (plugin.manifest.components.apps) {
     const apps = await loadNativeAppMetadata(plugin);
-    if (apps.status !== "loaded") return invalid(apps.diagnostics, plugin.manifest);
+    if (apps.status !== "loaded")
+      return invalid(apps.diagnostics, plugin.manifest);
+  }
+  if (plugin.manifest.components.desktop) {
+    plugin.desktop = await loadDesktopContributions(plugin);
+    if (
+      Object.keys(plugin.manifest.components).length === 1 &&
+      !plugin.desktop.contributions.length
+    ) {
+      return invalid(
+        plugin.desktop.diagnostics.map((issue) => ({
+          ...issue,
+          component: issue.placement ?? "desktop",
+          severity: "error",
+          phase: "validate",
+        })),
+        plugin.manifest,
+      );
+    }
   }
   return { status: "valid", plugin, diagnostics };
 }

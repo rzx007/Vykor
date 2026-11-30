@@ -12,6 +12,8 @@
 
 - [main-layout.tsx](main-layout.tsx)
 - [main-layout-context.ts](main-layout-context.ts)
+- [workbench-navigation.ts](workbench-navigation.ts) 把来源、插件和贡献 ID 交给同一条工作台路由。重复点击将焦点交还给已打开的页面。
+- [workbench-page.tsx](workbench-page.tsx) 在主区域加载已批准的工作台。同一连接暂时无法读取目录时，工作台保留输入，隐藏页面并暂停 SDK。目录恢复后可以继续编辑。用户确认重新加载才会换到新版本。停用工作台或切换连接会关闭旧页面。
 - [index.ts](index.ts)
 
 ## 子分类

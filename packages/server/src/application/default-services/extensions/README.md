@@ -14,6 +14,7 @@
 
 | 文件 | 主要接口或用途 |
 | --- | --- |
+| [desktop-contributions.ts](./desktop-contributions.ts) | 按启用范围选择同名插件，核对安装包、权限和资源，再向当前桌面返回目录或文件字节。每个位置仅返回该贡献所声明且实际获批的能力。部分会话权限未批准时，已获准的界面和能力仍可使用。 |
 | [hooks-service.ts](./hooks-service.ts) | `createDefaultHooksService` |
 | [marketplace-service.ts](./marketplace-service.ts) | `MarketplaceServiceOptions`、`createMarketplaceService`、`PluginMarketplaceService` |
 | [output-style-service.ts](./output-style-service.ts) | `createDefaultOutputStyleService` |

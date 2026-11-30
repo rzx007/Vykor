@@ -19,4 +19,8 @@
 
 ## 已验收的实施记录
 
+- [桌面 UI 扩展第三批](./plans/2026-11-30-desktop-ui-extensions-batch-3.md#实施与验收记录)记录从真实侧栏打开工作台、返回会话、停用和重载的结果。
+- [桌面 UI 扩展第二批](./plans/2026-11-30-desktop-ui-extensions-batch-2.md#实施与验收记录)记录了会话读取授权、草稿预览及真实会话入口。
+
+- [桌面 UI 扩展第一批](./plans/2026-11-30-desktop-ui-extensions-batch-1.md#实施与验收记录)记录起始页造型、全局浮窗、主题和应用内品牌的 Windows 桌面验收。
 - [Daemon 公开 Agent 契约与应用客户端退役](./plans/2026-11-19-daemon-public-client-convergence.md)记录六批实施结果、旧包退役和 Windows 覆盖升级验证。

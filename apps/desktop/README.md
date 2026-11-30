@@ -27,6 +27,7 @@ Electron + React desktop shell for Vykor.
 - [src/main/features/daemon-autostart](src/main/features/daemon-autostart/README.md)：无窗口后台启动、系统常驻设置与默认回复语言初始化。
 - [src/main/features/settings](src/main/features/settings/README.md)：桌面设置读写、输入校验和快照。
 - [src/main/features/plugin](src/main/features/plugin/README.md): 插件列表、归档和市场安装、权限确认及操作结果。
+- [桌面窗口扩展](src/main/features/desktop-extensions/README.md)负责挂载插件页面、检查当前授权、导入起始页图片与保存偏好。
 - `src/preload`: safe renderer-facing desktop API exposed as `window.desktop`.
 - [src/renderer](src/renderer/README.md)：主窗口页面入口、镂空名称启动画面、主题恢复与就绪退场。
 - [src/renderer/src/assets](src/renderer/src/assets/README.md)：全局样式入口、主题变量，以及按 Markdown、工作区、动效、便签和设置分类的样式。

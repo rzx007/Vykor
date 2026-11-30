@@ -1,3 +1,4 @@
+import { selectedPluginPermissions } from "../../../shared/plugin-types"
 import type { DesktopPluginClient } from "./desktop-plugin-resource"
 import { randomUUID } from "node:crypto"
 import { resolve } from "node:path"
@@ -25,12 +26,12 @@ export class MarketplaceService {
   constructor(
     private client: () => Promise<DesktopPluginClient>,
     private now = Date.now,
-    private queryClient = client,
+    private queryClient = client
   ) {}
 
   async preview(
     sender: WebContents,
-    input: MarketplaceSelection,
+    input: MarketplaceSelection
   ): Promise<DesktopMarketplacePreview> {
     const cwd = resolve(input.cwd)
     for (const [id, selection] of this.selections)
@@ -85,7 +86,7 @@ export class MarketplaceService {
 
   async confirm(
     sender: WebContents,
-    input: { cwd: string; selectionId: string },
+    input: { cwd: string; selectionId: string; optionalPermissions?: string[] }
   ): Promise<MarketplaceOperation> {
     const selection = this.selections.get(input.selectionId)
     if (
@@ -109,7 +110,10 @@ export class MarketplaceService {
         operationId: selection.operationId,
         approvedPermissions:
           selection.preview.approvalRequired || selection.preview.replacementRequired
-            ? [...selection.preview.requestedPermissions]
+            ? selectedPluginPermissions(
+                selection.preview.requestedPermissions,
+                input.optionalPermissions
+              )
             : [],
         ...(selection.preview.replacementRequired ? { allowSourceChange: true } : {}),
       })
@@ -158,7 +162,7 @@ export class MarketplaceService {
 
   async query(
     sender: WebContents,
-    input: { cwd: string; operationId: string },
+    input: { cwd: string; operationId: string }
   ): Promise<MarketplaceOperation> {
     const owner = this.operations.get(input.operationId)
     if (!owner || owner.senderId !== sender.id || owner.cwd !== resolve(input.cwd))

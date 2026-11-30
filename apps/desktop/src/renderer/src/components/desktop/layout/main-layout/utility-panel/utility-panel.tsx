@@ -8,6 +8,8 @@ import {
 } from "@renderer/components/desktop/shell/plugin-apps/panel"
 import type * as React from "react"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { SessionViewAnchor, useSessionViews } from "../../../shell/desktop-extensions/session-views"
+import { useDesktopExtensions } from "../../../shell/desktop-extensions/context"
 
 import {
   BrowserTool,
@@ -119,6 +121,8 @@ export function UtilityPanel({
 }: UtilityPanelProps): React.JSX.Element {
   const workflowAgentTasks = useDesktopSessionStore((state) => state.sessionView?.tasks)
   const pluginApps = usePluginApps()
+  const extensions = useSessionViews()
+  const catalog = useDesktopExtensions()?.snapshot
   const appPages = usePluginAppPages()
   const {
     state: {
@@ -281,7 +285,13 @@ export function UtilityPanel({
   const appTabs: UtilityTab[] = appPages
     .filter((page) => page.controller.state.source.sessionId === activeSessionId)
     .map((page) => ({ id: "plugin-app:" + page.id, tool: "plugin-app", title: page.title }))
-  const visibleTabs = [...storedVisibleTabs, ...appTabs]
+  const extensionTabs: UtilityTab[] = (extensions?.views ?? [])
+    .filter(view => view.sessionId === activeSessionId && view.entry.placement === "tools.panel")
+    .map(view => ({ id: "desktop-extension:" + view.id, tool: "desktop-extension", title: view.entry.title }))
+  const panelOptions = extensions?.sessionId === activeSessionId && catalog?.online ? catalog.entries
+    .filter(entry => entry.placement === "tools.panel")
+    .map(entry => ({ id: JSON.stringify([entry.pluginId, entry.id]), title: entry.title, open: () => leaveImage(() => extensions!.open(entry)) })) : []
+  const visibleTabs = [...storedVisibleTabs, ...appTabs, ...extensionTabs]
   const visibleActiveFilePath =
     fileStateVisible || visibleTabs.some((tab) => tab.filePath === activeFilePath)
       ? activeFilePath
@@ -292,6 +302,13 @@ export function UtilityPanel({
       : null
   // Background results may add a tab; a panel request selects the frame to show.
   const activeTab = visibleTabs.find((tab) => tab.id === activeTabId) ?? storedVisibleTabs[0]
+  const panelRequest = extensions?.panelRequest
+  const handledExtensionRequest = useRef<typeof panelRequest>(null)
+  useEffect(() => {
+    if (!panelRequest || panelRequest === handledExtensionRequest.current || panelRequest.sessionId !== activeSessionId) return
+    handledExtensionRequest.current = panelRequest
+    leaveImage(() => setActiveTabId("desktop-extension:" + panelRequest.id))
+  }, [activeSessionId, leaveImage, panelRequest, setActiveTabId])
   const retainedImageSessionId = open && activeTab?.imageSource
     ? imageSourceAccess(activeTab.imageSource)?.sessionId
     : undefined
@@ -567,7 +584,8 @@ export function UtilityPanel({
     activeSessionId,
     selectedProjectPath,
     tabs,
-    appTabIds: appTabs.map((tab) => tab.id),
+    appTabIds: [...appTabs, ...extensionTabs].map((tab) => tab.id),
+    closeExtension: id => extensions?.close(id.slice("desktop-extension:".length)),
     pluginApps,
     setFileTabs,
     closeOrdinaryTabs,
@@ -863,6 +881,7 @@ export function UtilityPanel({
           </AlertDialogContent>
         </AlertDialog>
         <UtilityPanelTabStrip
+          extensions={panelOptions}
           scopeId={scopeId}
           tabs={visibleTabs}
           browserTabs={browserTabs}
@@ -879,6 +898,7 @@ export function UtilityPanel({
         />
 
         <div className="relative min-h-0 flex-1 bg-conversation">
+          {open && activeTab?.tool === "desktop-extension" && <SessionViewAnchor id={activeTab.id.slice("desktop-extension:".length)} />}
           {activeTab?.tool === "plugin-app" &&
             (activeTab.id.startsWith("plugin-app:") ? (
               activeApp && <PluginAppPanel key={activeApp.id} page={activeApp} visible={open} />
@@ -913,6 +933,7 @@ export function UtilityPanel({
           )}
           {!activeTab && !pendingTerminal && (
             <EmptyUtilityPanelState
+              extensions={panelOptions}
               availableTools={availableTools}
               onAdd={(tool) => leaveImage(() => addTab(tool))}
             />

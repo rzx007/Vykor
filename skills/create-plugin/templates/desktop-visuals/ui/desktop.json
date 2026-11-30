@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "slots": {
+    "start.visual": [
+      { "id": "portrait", "title": "狐狸画像", "image": "./ui/fox.png" },
+      { "id": "fox", "title": "像素狐狸", "html": "./ui/fox.html", "cover": "./ui/fox.png" }
+    ],
+    "shell.floating": [
+      { "id": "timer", "title": "计时器", "html": "./ui/timer.html" }
+    ],
+    "appearance.theme": [
+      { "id": "clay", "title": "陶土", "colors": {
+        "light": { "background": "#f8f2ea", "foreground": "#352820" },
+        "dark": { "background": "#292321", "foreground": "#f5e8df" }
+      } }
+    ],
+    "shell.brand": [
+      { "id": "studio", "title": "狐狸工作室", "name": "狐狸工作室", "image": "./ui/fox.png" }
+    ]
+  }
+}

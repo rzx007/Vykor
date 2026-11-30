@@ -1,4 +1,6 @@
 import { PluginAppsProvider } from "@renderer/components/desktop/shell/plugin-apps/provider"
+import { DesktopExtensionsProvider } from "@renderer/components/desktop/shell/desktop-extensions/provider"
+import { openWorkbench } from "@renderer/components/desktop/layout/main-layout/workbench-navigation"
 import { useEffect } from "react"
 import {
   createRootRoute,
@@ -76,7 +78,7 @@ function DesktopRoot(): React.JSX.Element {
     if (routeReady) markStartupOverlayReady()
   }, [routeReady])
 
-  return (
+  const contents = (
     <PluginAppsProvider>
       <DesktopSessionEventBridge enabled={sessionEventsEnabled} />
       <ComputerInteractionProvider>
@@ -90,4 +92,7 @@ function DesktopRoot(): React.JSX.Element {
       ) : null}
     </PluginAppsProvider>
   )
+  return sessionEventsEnabled
+    ? <DesktopExtensionsProvider pathname={pathname} onOpenWorkbench={(key, generation) => openWorkbench(router, key, generation)}>{contents}</DesktopExtensionsProvider>
+    : contents
 }

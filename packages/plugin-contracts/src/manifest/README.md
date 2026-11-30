@@ -6,13 +6,14 @@
 
 | 文件 | 主要导出 |
 | --- | --- |
+| [desktop.ts](./desktop.ts) | 提供桌面贡献清单、已开放位置和侧栏图标名。`indexDesktopSlots` 检查位置、插件内的 ID 冲突及简单设置字段。声明默认值和保存值均使用 `isDesktopSettingValue` 校验。 |
 | [limits.ts](./limits.ts) | `PLUGIN_APP_MANIFEST_LIMITS`、`PLUGIN_APP_RESOURCE_LIMITS`、`PLUGIN_APP_DATA_LIMITS` |
 | [manifest.ts](./manifest.ts) | `PluginAppResourceDefinition`、`PluginAppNativeToolDefinition`、`PluginAppToolPolicyDefinition` |
 | [validation.ts](./validation.ts) | `ValidationResult`、`isPluginAppResourceUri`、`validatePluginAppManifest` |
 
 ## 入口与处理步骤
 
-主要入口或定义见 [limits.ts](./limits.ts)。
+插件作者通过 `DesktopSlotDeclarations` 查看每个位置接受的字段。设置页只接受 `render`。浮窗声明 `followSession: true` 后可以申请会话能力。插件加载器验证实际 JSON，类型检查会核对它接受的字段与这里的声明是否一致。
 
 来源和安装模块引用这些定义，对输入字段与限额执行纯校验，再决定是否进入后续处理。
 

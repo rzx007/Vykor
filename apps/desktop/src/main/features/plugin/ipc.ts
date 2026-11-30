@@ -97,6 +97,7 @@ export function createPluginIpcContribution(service: PluginIpcService): IpcContr
           handler: (event, input) => {
             const value = input as IpcInvokeMap[typeof IpcChannels.marketplaceConfirm]["args"][0]
             return service.marketplace.confirm(event.sender, {
+              optionalPermissions: value.optionalPermissions,
               cwd: value.cwd,
               selectionId: value.selectionId,
             })
@@ -157,7 +158,11 @@ export function createPluginIpcContribution(service: PluginIpcService): IpcContr
           channel: IpcChannels.pluginConfirmArchive,
           handler: (_event, input) => {
             const value = input as DesktopPluginArchiveConfirmInput
-            return service.confirmArchive({ cwd: value.cwd, selectionId: value.selectionId })
+            return service.confirmArchive({
+              cwd: value.cwd,
+              selectionId: value.selectionId,
+              optionalPermissions: value.optionalPermissions,
+            })
           },
         },
         {
@@ -178,7 +183,11 @@ export function createPluginIpcContribution(service: PluginIpcService): IpcContr
           channel: IpcChannels.pluginConfirmGit,
           handler: (_event, input) => {
             const value = input as DesktopPluginArchiveConfirmInput
-            return service.confirmGit({ cwd: value.cwd, selectionId: value.selectionId })
+            return service.confirmGit({
+              cwd: value.cwd,
+              selectionId: value.selectionId,
+              optionalPermissions: value.optionalPermissions,
+            })
           },
         },
         {

@@ -23,6 +23,7 @@ import type {
   TrayNotificationOptions,
 } from "./ipc-channels"
 import { IpcChannels, type IpcInvokeMap } from "./ipc-channels"
+import type { DesktopExtensionsAPI } from "./desktop-extension-types"
 import type { DesktopPluginAppsAPI } from "./plugin-app-types"
 import type {
   CheckoutDesktopProjectBranchInput,
@@ -222,6 +223,7 @@ export type DesktopAPI = {
   personalizationManagement: PersonalizationManagementAPI
   configurationSettings: ConfigurationSettingsAPI
   providerDefaults: ProviderDefaultsAPI
+  desktopExtensions: DesktopExtensionsAPI
   pluginApps: DesktopPluginAppsAPI
   activity: {
     open: () => Promise<DesktopActivityUpdate>

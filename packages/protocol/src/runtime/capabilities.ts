@@ -1,6 +1,9 @@
-import { parseAttachmentLimits, type AttachmentLimits } from "../attachments/attachment.js";
+import {
+  parseAttachmentLimits,
+  type AttachmentLimits,
+} from "../attachments/attachment.js";
 
-export const CURRENT_PROTOCOL_VERSION = 7;
+export const CURRENT_PROTOCOL_VERSION = 8;
 export const PROTOCOL_VERSION_HEADER = "x-vykor-protocol-version";
 
 export interface ProtocolVersion {
@@ -28,7 +31,11 @@ export interface McpOAuthCapabilities {
 export interface AgentEnvironmentCapabilities {
   native: true;
   wsl: boolean;
-  activeDefault?: { kind: "native" | "wsl"; distribution?: string; fingerprint: string };
+  activeDefault?: {
+    kind: "native" | "wsl";
+    distribution?: string;
+    fingerprint: string;
+  };
 }
 
 export type AttachmentUploadMode = "single" | "resumable";
@@ -103,8 +110,26 @@ function parseAgentEnvironmentCapabilities(
     );
   }
   const active = value.activeDefault;
-  if (active !== undefined && (!isRecord(active) || (active.kind !== "native" && active.kind !== "wsl") || typeof active.fingerprint !== "string" || (active.distribution !== undefined && typeof active.distribution !== "string"))) throw new Error("agentEnvironments.activeDefault is invalid");
-  return { native: true, wsl: value.wsl, ...(active ? { activeDefault: active as unknown as NonNullable<AgentEnvironmentCapabilities["activeDefault"]> } : {}) };
+  if (
+    active !== undefined &&
+    (!isRecord(active) ||
+      (active.kind !== "native" && active.kind !== "wsl") ||
+      typeof active.fingerprint !== "string" ||
+      (active.distribution !== undefined &&
+        typeof active.distribution !== "string"))
+  )
+    throw new Error("agentEnvironments.activeDefault is invalid");
+  return {
+    native: true,
+    wsl: value.wsl,
+    ...(active
+      ? {
+          activeDefault: active as unknown as NonNullable<
+            AgentEnvironmentCapabilities["activeDefault"]
+          >,
+        }
+      : {}),
+  };
 }
 
 export function checkProtocolCompatibility(

@@ -13,12 +13,13 @@
 - [plugin-manager.tsx](plugin-manager.tsx)
 - [plugin-detail.tsx](plugin-detail.tsx)
 - [plugin-editor.tsx](plugin-editor.tsx)
+- [install-permission-fields.tsx](install-permission-fields.tsx) 用于归档、Git 和市场插件安装确认。
 
 ## 维护约定
 
 新增独立子功能时同步补充 README 和父级导航。移动文件时更新导入、动态导入与测试 mock，不保留旧路径转发文件。完整规则见 [Desktop 协作约定](../../AGENTS.md)。
 
-市场浏览与来源管理由 marketplace.tsx 承载；权限确认仅传递主进程生成的选择编号，安装状态来自服务端操作回执，新版本供下次对话使用。
+市场浏览与来源管理由 marketplace.tsx 承载；权限确认传递主进程生成的选择编号及用户勾选的可选会话权限。正式授予的权限由主进程对照原始预览筛选。安装状态来自服务端操作回执，新版本供下次对话使用。
 
 研究与写作、演示文稿等插件统一通过市场或普通插件包安装，不提供应用内置安装和更新入口。已安装记录沿用普通插件的列表、详情、启用、禁用和卸载操作；页面加载不会替用户重新安装或清理插件。顶部菜单的导入请求仍由 plugin-manager.tsx 打开系统文件选择器，并保留权限确认及安装结果提示。
 

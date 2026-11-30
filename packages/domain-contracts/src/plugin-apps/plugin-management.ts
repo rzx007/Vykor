@@ -1,6 +1,5 @@
 import type { MarketplaceProvenance } from "@vykor/plugin-contracts/marketplace";
 import type { PluginPresentation } from "@vykor/plugin-contracts/presentation";
-import type { PluginUiInventory } from "./history.js";
 
 export type PluginRuntimeStatus =
   | { state: "disabled"; message: string; action: "enable" }
@@ -47,7 +46,6 @@ export interface PluginInfo {
   };
   runtimeStatus: PluginRuntimeStatus;
   inventory: Record<string, number>;
-  uiInventory?: PluginUiInventory;
   permissions: { requested: string[]; approved: string[]; missing: string[] };
   diagnostics: Array<{
     severity: "info" | "warning" | "error";

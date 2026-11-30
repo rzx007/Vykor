@@ -12,6 +12,10 @@
     "./sdk": {
       "types": "./src/sdk.ts"
     },
+    "./desktop-sdk": {
+      "types": "./src/desktop-sdk.ts",
+      "import": "./src/desktop-sdk.ts"
+    },
     "./app-client": {
       "types": "./src/app-client/client.ts",
       "import": "./src/app-client/client.ts"

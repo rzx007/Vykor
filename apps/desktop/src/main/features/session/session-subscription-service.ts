@@ -93,11 +93,25 @@ export class SessionSubscriptionService {
   >()
   private readonly liveDeliveries = new WeakMap<SessionSubscription, LiveDeliveryState>()
   private readonly sessionOwners = new WeakMap<SessionSubscription, WebContents>()
-  private readonly invalidationListeners = new Set<(ownerId: number, change?: { nextSessionId?: string; daemonReset?: true }) => void>()
+  private readonly invalidationListeners = new Set<
+    (ownerId: number, change?: { nextSessionId?: string; daemonReset?: true }) => void
+  >()
   private readonly sessionInvalidationListeners = new Set<
     (ownerId: number, sessionId: string) => void
   >()
   private readonly primaryTokens = new WeakMap<SessionSubscription, object>()
+  private readonly extensionSessions = new WeakMap<
+    SessionSubscription,
+    {
+      client: object
+      sessionId: string
+      token: object
+      signal: AbortSignal
+      interrupt: AbortController
+      state: VykorClientState
+    }
+  >()
+  private readonly extensionListeners = new Set<(owner: number) => void>()
   private readonly primarySnapshots = new WeakMap<SessionSubscription, SessionRecord>()
   private readonly agentsDetailRoots = new WeakMap<
     SessionSubscription,
@@ -131,18 +145,73 @@ export class SessionSubscriptionService {
       : undefined
   }
 
+  primaryExtensionSession(ownerId: number) {
+    const primary = this.subscriptions.get(ownerId, primarySubscriptionSlot)
+    return primary && !primary.controller.signal.aborted
+      ? this.extensionSessions.get(primary)
+      : undefined
+  }
+
+  onPrimaryExtensionUpdate(listener: (owner: number) => void): () => void {
+    this.extensionListeners.add(listener)
+    const stopInvalidations = this.onOwnerInvalidated(listener)
+    return () => {
+      this.extensionListeners.delete(listener)
+      stopInvalidations()
+    }
+  }
+
+  private trackExtensionSession(
+    owner: number,
+    subscription: SessionSubscription,
+    client: object,
+    state?: VykorClientState
+  ): void {
+    if (!this.subscriptions.isCurrent(owner, primarySubscriptionSlot, subscription)) return
+    const current = this.extensionSessions.get(subscription)
+    if (state && state.buckets[subscription.sessionId]?.session) {
+      if (current) current.state = state
+      else {
+        const interrupt = new AbortController()
+        const signal = AbortSignal.any([subscription.controller.signal, interrupt.signal])
+        this.extensionSessions.set(subscription, {
+          client,
+          sessionId: subscription.sessionId,
+          token: {},
+          signal,
+          interrupt,
+          state,
+        })
+      }
+    } else {
+      current?.interrupt.abort()
+      this.extensionSessions.delete(subscription)
+    }
+    for (const listener of this.extensionListeners) listener(owner)
+  }
+
   getOwnerSessionRecord(ownerId: number): SessionRecord | undefined {
     const primary = this.subscriptions.get(ownerId, primarySubscriptionSlot)
     if (!primary || primary.controller.signal.aborted) return
     const live = this.liveDeliveries.get(primary)
     if (live?.reconnecting) return
-    return live?.latestState?.buckets[primary.sessionId]?.session ?? this.primarySnapshots.get(primary)
+    return (
+      live?.latestState?.buckets[primary.sessionId]?.session ?? this.primarySnapshots.get(primary)
+    )
   }
 
-  async waitForPrimarySnapshot(ownerId: number, sessionId: string, signal: AbortSignal): Promise<void> {
+  async waitForPrimarySnapshot(
+    ownerId: number,
+    sessionId: string,
+    signal: AbortSignal
+  ): Promise<void> {
     const hasSnapshot = () => {
       const primary = this.subscriptions.get(ownerId, primarySubscriptionSlot)
-      return primary?.sessionId === sessionId && !primary.controller.signal.aborted && this.primarySnapshots.has(primary)
+      return (
+        primary?.sessionId === sessionId &&
+        !primary.controller.signal.aborted &&
+        this.primarySnapshots.has(primary)
+      )
     }
     signal.throwIfAborted()
     if (hasSnapshot()) return
@@ -156,7 +225,9 @@ export class SessionSubscriptionService {
       })
       const abort = () => {
         unlisten()
-        reject(signal.aborted ? signal.reason : new Error("未能重新打开电脑操作所属的聊天，请重试。"))
+        reject(
+          signal.aborted ? signal.reason : new Error("未能重新打开电脑操作所属的聊天，请重试。")
+        )
       }
       waiting.addEventListener("abort", abort, { once: true })
     })
@@ -165,8 +236,10 @@ export class SessionSubscriptionService {
   getOwnerPermission(ownerId: number, permissionId: string): DesktopPermissionRequest | undefined {
     const primary = this.subscriptions.get(ownerId, primarySubscriptionSlot)
     if (!primary || primary.controller.signal.aborted) return
-    const permission = this.liveDeliveries.get(primary)?.latestState
-      ?.buckets[primary.sessionId]?.permissions[permissionId]
+    const permission =
+      this.liveDeliveries.get(primary)?.latestState?.buckets[primary.sessionId]?.permissions[
+        permissionId
+      ]
     if (permission?.sessionId === primary.sessionId) return permission
   }
 
@@ -194,8 +267,11 @@ export class SessionSubscriptionService {
     const root = this.subscriptions.get(ownerId, primarySubscriptionSlot)
     const rootToken = root && this.getOwnerSessionToken(ownerId, root.sessionId)
     if (!rootToken) return undefined
-    return this.subscriptions.find(ownerId, (subscription) =>
-      subscription.sessionId === sessionId && this.sideChatImageRoots.get(subscription) === rootToken
+    return this.subscriptions.find(
+      ownerId,
+      (subscription) =>
+        subscription.sessionId === sessionId &&
+        this.sideChatImageRoots.get(subscription) === rootToken
     )
   }
 
@@ -254,7 +330,9 @@ export class SessionSubscriptionService {
       for (const listener of this.sessionInvalidationListeners) listener(ownerId, sessionId)
   }
 
-  onOwnerInvalidated(listener: (ownerId: number, change?: { nextSessionId?: string; daemonReset?: true }) => void): () => void {
+  onOwnerInvalidated(
+    listener: (ownerId: number, change?: { nextSessionId?: string; daemonReset?: true }) => void
+  ): () => void {
     this.invalidationListeners.add(listener)
     return () => {
       this.invalidationListeners.delete(listener)
@@ -273,7 +351,10 @@ export class SessionSubscriptionService {
     if (child && sessionIds.includes(child.sessionId))
       this.invalidateAuxSession(webContentsId, auxiliarySubscriptionSlot("agents:details"))
     for (const deletedId of sessionIds) {
-      const subscription = this.subscriptions.find(webContentsId, (entry) => entry.sessionId === deletedId)
+      const subscription = this.subscriptions.find(
+        webContentsId,
+        (entry) => entry.sessionId === deletedId
+      )
       if (subscription) this.revokeImageAccess(subscription)
     }
     this.subscriptions.deleteMatchingSessions(webContentsId, new Set(sessionIds))
@@ -477,7 +558,8 @@ export class SessionSubscriptionService {
     sessionId: string
   ): Promise<DesktopSessionView> {
     // Retire the primary view's UI bindings without closing auxiliary chats.
-    for (const listener of this.invalidationListeners) listener(webContents.id, { nextSessionId: sessionId })
+    for (const listener of this.invalidationListeners)
+      listener(webContents.id, { nextSessionId: sessionId })
 
     const controller = new AbortController()
     const subscriptionId = `primary:${this.nextPrimarySubscriptionId++}`
@@ -516,12 +598,19 @@ export class SessionSubscriptionService {
         sessionId,
         controller,
         iterator,
-        subscriptionId
+        subscriptionId,
+        snapshot
       )
     }, 0)
 
     const initialView = this.toView(snapshot.state, sessionId, snapshot.source)
     const session = snapshot.state.buckets[sessionId]?.session
+    this.trackExtensionSession(
+      webContents.id,
+      subscription,
+      client,
+      snapshot.source === "reconnecting" ? undefined : snapshot.state
+    )
     if (session) this.primarySnapshots.set(subscription, session)
     this.observeAgentTasks(webContents.id, subscription, snapshot.state)
     for (const listener of this.snapshotListeners) listener(webContents.id, initialView)
@@ -574,9 +663,14 @@ export class SessionSubscriptionService {
     }
     if (
       /^side-chat:[^:]+$/.test(subscriptionId) &&
-      root && rootToken && childId === undefined &&
-      source?.parentId === root.sessionId && source.storage === "memory" &&
-      fork && typeof fork === "object" && "sourceSessionId" in fork &&
+      root &&
+      rootToken &&
+      childId === undefined &&
+      source?.parentId === root.sessionId &&
+      source.storage === "memory" &&
+      fork &&
+      typeof fork === "object" &&
+      "sourceSessionId" in fork &&
       fork.sourceSessionId === root.sessionId &&
       this.subscriptions.isCurrent(webContents.id, primarySubscriptionSlot, root)
     ) {
@@ -590,7 +684,8 @@ export class SessionSubscriptionService {
         sessionId,
         controller,
         iterator,
-        subscriptionId
+        subscriptionId,
+        snapshot
       )
     }, 0)
     const initialView = this.toView(snapshot.state, sessionId, snapshot.source)
@@ -606,7 +701,8 @@ export class SessionSubscriptionService {
     sessionId: string,
     controller: AbortController,
     iterator: AsyncIterator<SyncEventUpdate>,
-    subscriptionId: string
+    subscriptionId: string,
+    initialUpdate: SyncEventUpdate
   ): Promise<void> {
     const subscription = this.subscriptions.get(webContents.id, slot)
     if (!subscription || subscription.controller !== controller) return
@@ -703,6 +799,7 @@ export class SessionSubscriptionService {
     try {
       await pumpSubscription<SyncEventUpdate>({
         initialIterator: iterator,
+        initialValue: initialUpdate,
         createIterator: () =>
           syncEvents(client, { sessionId, signal: controller.signal, partView: "summary" })[
             Symbol.asyncIterator
@@ -728,6 +825,13 @@ export class SessionSubscriptionService {
             coalescer.dispose()
             return
           }
+          if (slot === primarySubscriptionSlot)
+            this.trackExtensionSession(
+              webContents.id,
+              subscription,
+              client,
+              update.source === "reconnecting" ? undefined : update.state
+            )
           live.latestState = update.state
           live.reconnecting = update.source === "reconnecting"
           const delta = toDesktopSessionPartDelta(update, sessionId)
@@ -759,6 +863,8 @@ export class SessionSubscriptionService {
           coalescer.queue(update.state, update.source)
         },
         onReconnecting: (last) => {
+          if (slot === primarySubscriptionSlot)
+            this.trackExtensionSession(webContents.id, subscription, client)
           live.reconnecting = true
           if (
             slot === primarySubscriptionSlot ||
@@ -894,8 +1000,7 @@ function toDesktopSessionPart(part: SessionMessagePartRecord): DesktopSessionPar
 export function toDesktopSessionRecord(session: SessionRecord): DesktopSessionRecord {
   const desktop = readDesktopMetadata(session.metadata)
   const workspaceMode =
-    desktop["workspaceMode"] === "outside_project" ||
-    isManagedWorkspacePath(session.cwd)
+    desktop["workspaceMode"] === "outside_project" || isManagedWorkspacePath(session.cwd)
       ? "outside_project"
       : "project"
   return { ...session, workspaceMode }

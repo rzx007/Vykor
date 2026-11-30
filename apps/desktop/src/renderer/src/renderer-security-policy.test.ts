@@ -16,7 +16,7 @@ describe("renderer content security policy", () => {
       .find(([name]) => name === "frame-src")
       ?.slice(1)
 
-    expect(frameSources).toEqual(["'self'", "vykor-plugin-app:", "vykor-preview:"])
+    expect(frameSources).toEqual(["'self'", "vykor-plugin-app:", "vykor-preview:", "vykor-desktop-extension:"])
   })
 
   it("allows local blob image previews without allowing remote images", () => {

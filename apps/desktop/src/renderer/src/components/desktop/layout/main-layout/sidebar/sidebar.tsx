@@ -1,8 +1,11 @@
 import {
   Archive,
+  BookOpen,
   Bell,
   Clock3,
   Moon,
+  LayoutDashboard,
+  PanelsTopLeft,
   PlugZap,
   Search,
   Settings,
@@ -18,6 +21,11 @@ import { useMatchRoute } from "@tanstack/react-router"
 import { nextExplicitTheme } from "@renderer/components/appearance/appearance-actions"
 import { useAppearance } from "@renderer/components/appearance/appearance-provider"
 import { SharedLayoutBg } from "@renderer/components/motion/shared-layout-bg"
+import {
+  findEntry,
+  useDesktopExtensions,
+} from "@renderer/components/desktop/shell/desktop-extensions/context"
+import { ExtensionImage } from "@renderer/components/desktop/shell/desktop-extensions/image"
 import { Button } from "@renderer/components/ui/button"
 import {
   getShortcutRevision,
@@ -48,6 +56,8 @@ import {
   selectSessions,
 } from "@renderer/stores/desktop-session/selectors"
 import type { DesktopProject, DesktopSessionRecord } from "@shared/session-types"
+import { desktopExtensionKey, type DesktopExtensionEntry } from "@shared/desktop-extension-types"
+import type { DesktopSidebarIcon } from "@vykor/protocol"
 import { useSessionActionDialogs } from "../../../conversation-page/session/session-action-dialogs"
 import { DaemonAutoStartCard } from "../daemon-autostart-card"
 import { SidebarNavigationButton, SidebarSectionHeader } from "./sidebar-controls"
@@ -76,6 +86,8 @@ type SidebarProps = {
   onOpenNotes?: () => void
   onOpenScheduled: () => void
   onOpenPlugins: () => void
+  workbenches?: DesktopExtensionEntry[]
+  onOpenWorkbench?: (entry: DesktopExtensionEntry) => void
   onOpenConversation: (sessionId?: string | null) => void
 }
 
@@ -84,6 +96,12 @@ const secondaryNavigation = [
   { id: "scheduled", icon: Clock3, label: "定时任务" },
   { id: "plugins", icon: PlugZap, label: "插件" },
 ] as const
+
+const workbenchIcons = {
+  "layout-dashboard": LayoutDashboard,
+  "panels-top-left": PanelsTopLeft,
+  "book-open": BookOpen,
+} satisfies Record<DesktopSidebarIcon, typeof SquarePen>
 
 export function Sidebar({
   open,
@@ -95,6 +113,8 @@ export function Sidebar({
   onOpenNotes,
   onOpenScheduled,
   onOpenPlugins,
+  workbenches = [],
+  onOpenWorkbench,
   onOpenConversation,
 }: SidebarProps): React.JSX.Element {
   useSyncExternalStore(subscribeShortcutChanges, getShortcutRevision)
@@ -166,9 +186,7 @@ export function Sidebar({
   )
   const runningProject = projects.some((project) =>
     sessions.some(
-      (session) =>
-        belongsToProject(session, project) &&
-        runningSessionIds.has(session.id)
+      (session) => belongsToProject(session, project) && runningSessionIds.has(session.id)
     )
   )
   const runningIm = imGroups.some((group) =>
@@ -176,6 +194,12 @@ export function Sidebar({
   )
   const runningRecent = recentSessions.some((session) => runningSessionIds.has(session.id))
 
+  const extensions = useDesktopExtensions()
+  const brand = findEntry(
+    extensions?.snapshot ?? null,
+    extensions?.snapshot?.prefs.brand ?? null,
+    "shell.brand"
+  )
   const notify = (): void => {
     void window.desktop.tray.notify({
       title: "Vykor",
@@ -242,7 +266,10 @@ export function Sidebar({
             type="button"
             className="flex h-8 items-center gap-1 rounded-md px-1.5 text-base font-semibold hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           >
-            Vykor
+            {brand?.image && (
+              <ExtensionImage entry={brand} alt="" className="size-5 object-contain" />
+            )}
+            {brand?.name ?? "Vykor"}
           </button>
           <div className="ml-auto flex items-center gap-0.5">
             <Button
@@ -333,6 +360,27 @@ export function Sidebar({
                 }}
               />
             </div>
+            {workbenches.map((entry) => {
+              const contributionKey = desktopExtensionKey(entry)
+              return (
+                <div key={contributionKey}>
+                  <SidebarNavigationButton
+                    icon={workbenchIcons[entry.navigation!.icon]}
+                    label={entry.title}
+                    selected={
+                      !!matchRoute({
+                        to: "/workbench/$contributionKey",
+                        params: { contributionKey },
+                      })
+                    }
+                    onClick={() => {
+                      onArchiveModeChange(false)
+                      onOpenWorkbench?.(entry)
+                    }}
+                  />
+                </div>
+              )
+            })}
           </SharedLayoutBg>
         </nav>
 

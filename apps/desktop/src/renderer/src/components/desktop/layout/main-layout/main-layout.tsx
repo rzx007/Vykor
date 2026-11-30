@@ -45,6 +45,8 @@ import {
 } from "./sidebar/sidebar-width"
 import { Sidebar } from "./sidebar/sidebar"
 import { UtilityPanel, useUtilityPanelController } from "./utility-panel"
+import { useSessionViews } from "../../shell/desktop-extensions/session-views"
+import { useDesktopExtensions } from "../../shell/desktop-extensions/context"
 import { ConversationStatus } from "./conversation-status/conversation-status"
 import { ImageViewerProvider } from "@renderer/components/desktop/image-viewer/image-viewer-provider"
 import { MessageLinkOpening } from "@renderer/components/desktop/conversation-page/message/markdown/message-link-opening"
@@ -60,6 +62,10 @@ const collapsedWorkspaceLayout: Layout = { conversation: 100, utility: 0 }
 export function MainLayout(): React.JSX.Element {
   const navigate = useNavigate()
   const router = useRouter()
+  const extensions = useDesktopExtensions()
+  const workbenches = extensions?.snapshot?.online && !extensions.catalogError
+    ? extensions.snapshot.entries.filter(entry => entry.placement === "main.page" && entry.navigation?.position === "sidebar")
+    : []
   const historyIndex = useRouterState({
     select: (state) => state.location.state.__TSR_index,
   })
@@ -162,6 +168,13 @@ export function MainLayout(): React.JSX.Element {
   const openWorkflowPanel = useCallback(() => openUtilityTool("workflows"), [openUtilityTool])
   const appPanelRequest = usePluginAppPanelRequest()
   usePluginAppPanelState(activeSessionId, panelOpen)
+  const extensionPanel = useSessionViews()?.panelRequest
+  const handledExtensionPanel = useRef<typeof extensionPanel>(null)
+  useEffect(() => {
+    if (!extensionPanel || handledExtensionPanel.current === extensionPanel || extensionPanel.sessionId !== activeSessionId) return
+    handledExtensionPanel.current = extensionPanel
+    utilityPanel.restore()
+  }, [extensionPanel, activeSessionId, utilityPanel.restore])
   const handledAppPanelRequest = useRef(0)
   useEffect(() => {
     if (!appPanelRequest || handledAppPanelRequest.current === appPanelRequest.sequence) return
@@ -591,6 +604,8 @@ export function MainLayout(): React.JSX.Element {
                   onOpenNotes={() => void navigate({ to: "/notes" })}
                   onOpenScheduled={() => void navigate({ to: "/scheduled" })}
                   onOpenPlugins={() => void navigate({ to: "/plugins" })}
+                  workbenches={workbenches}
+                  onOpenWorkbench={entry => void extensions?.open(entry)}
                   onOpenConversation={openConversationRoute}
                   onOpenSettings={() =>
                     void navigate({

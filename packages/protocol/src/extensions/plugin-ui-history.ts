@@ -1,4 +1,4 @@
-export { type PluginUiInventory, type PluginUiInstanceRecord, type PluginUiActionReceipt, type PluginUiActionResponse, type PluginUiActionRunMetadata, readPluginUiInstance, readPluginUiAction, type PluginUiConversationReceipt, type PluginUiSubmissionRecord } from "@vykor/domain-contracts/plugin-apps/history";
+export { type PluginUiInstanceRecord, type PluginUiActionReceipt, type PluginUiActionResponse, type PluginUiActionRunMetadata, readPluginUiInstance, readPluginUiAction, type PluginUiConversationReceipt, type PluginUiSubmissionRecord } from "@vykor/domain-contracts/plugin-apps/history";
 import { parsePluginUiConversationReceipt as domainConversationReceipt, parsePluginUiSubmissionRecord as domainSubmissionRecord, type PluginUiConversationReceipt, type PluginUiSubmissionRecord } from "@vykor/domain-contracts/plugin-apps/history";
 import { isUuid as isPluginUiUuid } from "../serialization/json.js";
 import { ProtocolValidationError } from "../requests/requests.js";

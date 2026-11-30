@@ -1,4 +1,4 @@
-import { groupPermissions } from "./plugin-permissions"
+import { InstallPermissionFields } from "./install-permission-fields"
 import { useEffect, useRef, useState } from "react"
 import type { MarketplaceCatalog, MarketplaceEntry, MarketplaceOperation } from "@vykor/protocol"
 import type { DesktopMarketplacePreview, DesktopPluginInfo } from "@shared/plugin-types"
@@ -44,6 +44,7 @@ export function Marketplace({
   const [sourcesOpen, setSourcesOpen] = useState(false)
   const [url, setUrl] = useState("")
   const [selected, setSelected] = useState<MarketplaceEntry | null>(null)
+  const [optionalPermissions, setOptionalPermissions] = useState<string[]>([])
   const [approval, setApproval] = useState<DesktopMarketplacePreview | null>(null)
   const [operation, setOperation] = useState<MarketplaceOperation | null>(null)
   const [installedPlugins, setInstalledPlugins] = useState<DesktopPluginInfo[]>([])
@@ -156,6 +157,7 @@ export function Marketplace({
       else {
         approvalEntry.current = entry
         handle.current = result.selectionId
+        setOptionalPermissions([])
         setApproval(result)
       }
     })
@@ -375,18 +377,8 @@ export function Marketplace({
                 : `来自「${approval?.sourceName}」。请确认插件实际申请的权限。`}
             </DialogDescription>
           </DialogHeader>
-          <div className="flex flex-col gap-3 text-sm">
-            {groupPermissions(approval?.requestedPermissions ?? []).map((group) => (
-              <div key={group.label}>
-                <p className="font-medium">{group.label}</p>
-                <ul className="list-disc pl-5 text-muted-foreground">
-                  {group.values.map((value) => (
-                    <li key={value}>{value}</li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
+          <InstallPermissionFields requested={approval?.requestedPermissions ?? []}
+            selected={optionalPermissions} select={setOptionalPermissions} />
           {!approval?.requestedPermissions.length ? (
             <p className="text-sm text-muted-foreground">此插件未申请权限。</p>
           ) : null}
@@ -403,6 +395,7 @@ export function Marketplace({
                   const result = await api.marketplaceConfirm({
                     cwd: projectPath,
                     selectionId: approval.selectionId,
+                    ...(optionalPermissions.length > 0 ? { optionalPermissions } : {}),
                   })
                   handle.current = null
                   if (current !== generation.current) return

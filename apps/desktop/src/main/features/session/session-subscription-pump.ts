@@ -1,4 +1,5 @@
 export interface SubscriptionPumpOptions<T> {
+  initialValue?: T
   initialIterator?: AsyncIterator<T>
   createIterator(): AsyncIterator<T> | Promise<AsyncIterator<T>>
   isActive(): boolean
@@ -22,7 +23,7 @@ const defaultSleep = (ms: number): Promise<void> =>
 export async function pumpSubscription<T>(options: SubscriptionPumpOptions<T>): Promise<void> {
   let attempt = 0
   let iterator = options.initialIterator
-  let last: T | undefined
+  let last = options.initialValue
 
   while (options.isActive()) {
     try {

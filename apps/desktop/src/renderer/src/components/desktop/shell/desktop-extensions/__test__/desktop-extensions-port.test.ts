@@ -1,0 +1,208 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import type { DesktopExtensionsAPI } from "@shared/desktop-extension-types"
+import { bindFramePort, type FrameInputs } from "../port"
+
+const ready = { type: "vykor.desktop.ready", version: 1 }
+let tick: (() => void) | undefined
+let frame: HTMLIFrameElement
+let send: ReturnType<typeof vi.fn>
+let port: {
+  postMessage: ReturnType<typeof vi.fn>
+  close: ReturnType<typeof vi.fn>
+  onmessage?: (event: MessageEvent) => void
+}
+let inputs: FrameInputs
+let handshake: ReturnType<typeof vi.fn>
+let request: ReturnType<typeof vi.fn>
+let session: ReturnType<typeof bindFramePort>
+
+function announce(source: Window | null, origin = "null") {
+  window.dispatchEvent(new MessageEvent("message", { data: ready, source, origin }))
+}
+const flush = async () => {
+  await Promise.resolve()
+  await Promise.resolve()
+}
+
+beforeEach(() => {
+  frame = document.body.appendChild(document.createElement("iframe"))
+  send = vi.fn()
+  frame.contentWindow!.postMessage = send
+  port = { postMessage: vi.fn(), close: vi.fn() }
+  vi.stubGlobal(
+    "MessageChannel",
+    class {
+      port1 = port
+      port2 = {}
+    }
+  )
+  vi.stubGlobal("requestAnimationFrame", (callback: () => void) => {
+    tick = callback
+    return 1
+  })
+  tick = undefined
+  inputs = {
+    connected: true,
+    collapsed: false,
+    open: vi.fn(),
+    close: vi.fn(),
+    context: { theme: "dark", reducedMotion: false, page: "start" },
+    surface: { width: 64, height: 64, pixelRatio: 1, visible: true },
+  }
+  handshake = vi.fn().mockResolvedValue("ready")
+  request = vi.fn().mockImplementation(async ({ context }) => context)
+  session = bindFramePort(
+    frame,
+    "binding",
+    { handshake, request } as unknown as DesktopExtensionsAPI,
+    () => inputs,
+    vi.fn()
+  )
+})
+afterEach(() => {
+  session.dispose()
+  frame.remove()
+  vi.unstubAllGlobals()
+})
+
+it("hands one port to its actual sandboxed frame after Main claims the served binding", async () => {
+  announce(window)
+  announce(frame.contentWindow, "https://example.invalid")
+  expect(handshake).not.toHaveBeenCalled()
+  announce(frame.contentWindow)
+  announce(frame.contentWindow)
+  expect(send).not.toHaveBeenCalled()
+  await flush()
+  expect(handshake).toHaveBeenCalledExactlyOnceWith({ bindingId: "binding" })
+  expect(send).toHaveBeenCalledOnce()
+})
+
+it("drops a late handshake and closes its listener when the owning frame leaves", async () => {
+  announce(frame.contentWindow)
+  session.dispose()
+  await flush()
+  expect(send).not.toHaveBeenCalled()
+})
+
+it("remembers a ready frame while the catalog is offline and connects it on resume", async () => {
+  inputs.connected = false
+  session.update()
+  announce(frame.contentWindow)
+  await flush()
+  expect(handshake).not.toHaveBeenCalled()
+  inputs.connected = true
+  session.update()
+  await flush()
+  expect(handshake).toHaveBeenCalledExactlyOnceWith({ bindingId: "binding" })
+  expect(send).toHaveBeenCalledOnce()
+})
+
+it("resumes a completed Main handshake without claiming the binding a second time", async () => {
+  let finish!: (result: "ready") => void
+  handshake.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  announce(frame.contentWindow)
+  inputs.connected = false
+  session.update()
+  finish("ready")
+  await flush()
+  expect(send).not.toHaveBeenCalled()
+  inputs.connected = true
+  session.update()
+  await flush()
+  expect(handshake).toHaveBeenCalledOnce()
+  expect(send).toHaveBeenCalledOnce()
+})
+
+it("keeps the ready signal if Main reports an outage before the refreshed window snapshot arrives", async () => {
+  handshake.mockResolvedValueOnce("offline")
+  announce(frame.contentWindow)
+  await flush()
+  expect(send).not.toHaveBeenCalled()
+  inputs.connected = false
+  session.update()
+  inputs.connected = true
+  session.update()
+  await flush()
+  expect(handshake).toHaveBeenCalledTimes(2)
+  expect(send).toHaveBeenCalledOnce()
+})
+
+it("retries the handshake if the host disconnects and reconnects before the failure arrives", async () => {
+  let reject!: (error: Error) => void
+  handshake.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail }))
+  announce(frame.contentWindow)
+  inputs.connected = false
+  session.update()
+  inputs.connected = true
+  session.update()
+  reject(new Error("connection closed"))
+  await flush()
+  expect(handshake).toHaveBeenCalledTimes(2)
+  expect(send).toHaveBeenCalledOnce()
+})
+
+it("stops collapsed subscriptions, rechecks on resume, and discards results after disconnect", async () => {
+  announce(frame.contentWindow)
+  await flush()
+  port.onmessage!({ data: { id: "1", version: 1, method: "context.subscribe" } } as MessageEvent)
+  await flush()
+  expect(port.postMessage).toHaveBeenCalledWith({ version: 1, id: "1", result: inputs.context })
+  inputs.collapsed = true
+  inputs.context = { ...inputs.context, page: "settings" }
+  tick!()
+  expect(request).toHaveBeenCalledTimes(1)
+  inputs.collapsed = false
+  session.update()
+  tick!()
+  expect(request).toHaveBeenCalledTimes(2)
+  inputs.connected = false
+  await flush()
+  expect(port.postMessage).toHaveBeenCalledTimes(1)
+})
+
+it("cancels a pending view action on teardown and refuses a non-JSON payload", async () => {
+  announce(frame.contentWindow)
+  await flush()
+  port.onmessage!({
+    data: { id: "x", version: 1, method: "state.write", params: { value: new Map() } },
+  } as MessageEvent)
+  expect(request).not.toHaveBeenCalled()
+  request.mockResolvedValue({ key: { id: "timer", pluginId: "test", sourceKey: "source" } })
+  port.onmessage!({
+    data: { id: "2", version: 1, method: "view.open", params: { id: "timer" } },
+  } as MessageEvent)
+  session.dispose()
+  await flush()
+  expect(inputs.open).not.toHaveBeenCalled()
+})
+
+it("does not deliver an older result after a disconnect and reconnect to the same source", async () => {
+  announce(frame.contentWindow)
+  await flush()
+  port.onmessage!({ data: { id: "pending", version: 1, method: "state.read" } } as MessageEvent)
+  inputs.connected = false
+  session.update()
+  inputs.connected = true
+  session.update()
+  await flush()
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(port.postMessage).not.toHaveBeenCalled()
+})
+
+it("ends a pending draft confirmation without exposing the previous session's result", async () => {
+  announce(frame.contentWindow)
+  await flush()
+  inputs.scope = "first"
+  session.update()
+  let complete!: (result: unknown) => void
+  request.mockImplementation(() => new Promise(resolve => { complete = resolve }))
+  inputs.handleAction = vi.fn()
+  port.onmessage!({ data: { id: "draft", version: 1, method: "composer.insert", params: { text: "draft" } } } as MessageEvent)
+  inputs.scope = "second"
+  session.update()
+  complete({ actionId: "old", sessionId: "first" })
+  await flush()
+  expect(inputs.handleAction).not.toHaveBeenCalled()
+  expect(port.postMessage.mock.calls).toEqual([[{ version: 1, id: "draft", error: "草稿请求已取消" }]])
+})

@@ -19,6 +19,7 @@ import { Route as MainScheduledRouteImport } from './routes/_main.scheduled'
 import { Route as SettingsIndexRouteImport } from './routes/settings.index'
 import { Route as SettingsSectionRouteImport } from './routes/settings.$section'
 import { Route as MainConversationSessionIdRouteImport } from './routes/_main.conversation.$sessionId'
+import { Route as MainWorkbenchContributionKeyRouteImport } from './routes/_main.workbench.$contributionKey'
 
 const MainRoute = MainRouteImport.update({
   id: '/_main',
@@ -70,6 +71,12 @@ const MainConversationSessionIdRoute =
     path: '/conversation/$sessionId',
     getParentRoute: () => MainRoute,
   } as any)
+const MainWorkbenchContributionKeyRoute =
+  MainWorkbenchContributionKeyRouteImport.update({
+    id: '/workbench/$contributionKey',
+    path: '/workbench/$contributionKey',
+    getParentRoute: () => MainRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof MainIndexRoute
@@ -81,6 +88,7 @@ export interface FileRoutesByFullPath {
   '/settings/$section': typeof SettingsSectionRoute
   '/settings/': typeof SettingsIndexRoute
   '/conversation/$sessionId': typeof MainConversationSessionIdRoute
+  '/workbench/$contributionKey': typeof MainWorkbenchContributionKeyRoute
 }
 export interface FileRoutesByTo {
   '/pet': typeof PetRoute
@@ -91,6 +99,7 @@ export interface FileRoutesByTo {
   '/': typeof MainIndexRoute
   '/settings': typeof SettingsIndexRoute
   '/conversation/$sessionId': typeof MainConversationSessionIdRoute
+  '/workbench/$contributionKey': typeof MainWorkbenchContributionKeyRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -104,6 +113,7 @@ export interface FileRoutesById {
   '/_main/': typeof MainIndexRoute
   '/settings/': typeof SettingsIndexRoute
   '/_main/conversation/$sessionId': typeof MainConversationSessionIdRoute
+  '/_main/workbench/$contributionKey': typeof MainWorkbenchContributionKeyRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -117,6 +127,7 @@ export interface FileRouteTypes {
     | '/settings/$section'
     | '/settings/'
     | '/conversation/$sessionId'
+    | '/workbench/$contributionKey'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/pet'
@@ -127,6 +138,7 @@ export interface FileRouteTypes {
     | '/'
     | '/settings'
     | '/conversation/$sessionId'
+    | '/workbench/$contributionKey'
   id:
     | '__root__'
     | '/_main'
@@ -139,6 +151,7 @@ export interface FileRouteTypes {
     | '/_main/'
     | '/settings/'
     | '/_main/conversation/$sessionId'
+    | '/_main/workbench/$contributionKey'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -219,6 +232,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MainConversationSessionIdRouteImport
       parentRoute: typeof MainRoute
     }
+    '/_main/workbench/$contributionKey': {
+      id: '/_main/workbench/$contributionKey'
+      path: '/workbench/$contributionKey'
+      fullPath: '/workbench/$contributionKey'
+      preLoaderRoute: typeof MainWorkbenchContributionKeyRouteImport
+      parentRoute: typeof MainRoute
+    }
   }
 }
 
@@ -228,6 +248,7 @@ interface MainRouteChildren {
   MainScheduledRoute: typeof MainScheduledRoute
   MainIndexRoute: typeof MainIndexRoute
   MainConversationSessionIdRoute: typeof MainConversationSessionIdRoute
+  MainWorkbenchContributionKeyRoute: typeof MainWorkbenchContributionKeyRoute
 }
 
 const MainRouteChildren: MainRouteChildren = {
@@ -236,6 +257,7 @@ const MainRouteChildren: MainRouteChildren = {
   MainScheduledRoute: MainScheduledRoute,
   MainIndexRoute: MainIndexRoute,
   MainConversationSessionIdRoute: MainConversationSessionIdRoute,
+  MainWorkbenchContributionKeyRoute: MainWorkbenchContributionKeyRoute,
 }
 
 const MainRouteWithChildren = MainRoute._addFileChildren(MainRouteChildren)

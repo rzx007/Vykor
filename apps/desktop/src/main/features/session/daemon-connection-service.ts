@@ -76,6 +76,12 @@ export class DaemonConnectionService {
     return this.getOrConnectClient()
   }
 
+  connectedStorePath(client: VykorClient): string {
+    if (this.restarting || this.connection?.client !== client || !this.connection.endpoint.storePath)
+      throw new Error("桌面扩展的数据来源已变化。")
+    return this.connection.endpoint.storePath
+  }
+
   async getTransport(client?: VykorClient): Promise<HttpTransport> {
     const agent = client ?? await this.getClient()
     if (this.restarting) throw new Error("后台服务正在重启或切换数据，请稍候。")

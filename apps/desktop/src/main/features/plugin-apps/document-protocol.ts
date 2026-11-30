@@ -1,14 +1,37 @@
 import { protocol, webContents, type Session } from "electron"
+import { DesktopExtensionEvents } from "../../../shared/desktop-extension-types"
 import { PluginAppDocumentStore, PLUGIN_APP_SCHEME } from "./document-store"
+import { DesktopExtensionDocumentStore } from "../desktop-extensions/documents"
+import { DESKTOP_EXTENSION_SCHEME, WindowDocumentBudget } from "./isolated-documents"
 import { registerIsolatedDocumentPolicy } from "./document-security"
+
+const budget = new WindowDocumentBudget()
 export const desktopPluginAppDocuments = new PluginAppDocumentStore((mountId, ownerId) => {
   const owner = webContents.fromId(ownerId)
   if (owner && !owner.isDestroyed()) owner.send("plugin-apps:revoked", { mountId })
-})
+}, budget)
+export const desktopExtensionDocuments = new DesktopExtensionDocumentStore(
+  budget,
+  (bindingId, ownerId) => {
+    const owner = webContents.fromId(ownerId)
+    if (owner && !owner.isDestroyed()) owner.send(DesktopExtensionEvents.revoked, { bindingId })
+  }
+)
+
 export function registerPluginAppScheme(): void {
-  protocol.registerSchemesAsPrivileged([{ scheme: PLUGIN_APP_SCHEME, privileges: { standard: true, secure: true } }])
+  protocol.registerSchemesAsPrivileged(
+    [PLUGIN_APP_SCHEME, DESKTOP_EXTENSION_SCHEME].map((scheme) => ({
+      scheme,
+      privileges: { standard: true, secure: true },
+    }))
+  )
 }
-export function installPluginAppDocumentProtocol(store: PluginAppDocumentStore, session: Session): void {
-  session.protocol.handle(PLUGIN_APP_SCHEME, request => store.respond(request))
-  registerIsolatedDocumentPolicy(session, PLUGIN_APP_SCHEME, store)
+export function installPluginAppDocumentProtocol(
+  store: PluginAppDocumentStore,
+  session: Session
+): void {
+  for (const documents of [store, desktopExtensionDocuments]) {
+    session.protocol.handle(documents.scheme, (request) => documents.respond(request))
+    registerIsolatedDocumentPolicy(session, documents.scheme, documents)
+  }
 }

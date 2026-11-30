@@ -36,3 +36,5 @@
 bootstrap 的项目列表也隐藏旧版在系统文档目录下分配的 `Vykor/YYYY-MM-DD/xN`。这条兼容规则只用于项目列表显示，历史目录即使没有迁移映射或关联会话也能识别。
 
 `__test__/managed-data-root.test.ts` 在隔离用户根中贯通聊天、渠道 cwd、定时任务和真实 Git worktree 分配，检查五个目录都归属该根、真实外部项目 cwd 未改变、bootstrap 隐藏和文件允许根未扩大。
+
+主窗口扩展通过 `primaryExtensionSession` 读取当前主会话的已确认同步状态。它沿用已有初始快照和增量更新，辅助会话不参与。断线或切换聊天后，旧读取令牌立即失效。

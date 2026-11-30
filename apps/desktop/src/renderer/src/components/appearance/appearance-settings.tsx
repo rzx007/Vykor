@@ -64,6 +64,7 @@ import {
   UI_FONT_SIZE_RANGE,
   normalizeHexColor,
   type AppearancePalette,
+  type AppearancePreferences,
   type AccentPresetId,
   type AppearanceTheme,
   type CodeFontId,
@@ -72,6 +73,7 @@ import {
 } from "./appearance-preferences"
 import { useAppearance } from "./appearance-provider"
 import { ThemePreviewCard } from "./theme-preview-card"
+import { DesktopExtensionSettings } from "./desktop-extension-settings"
 import { windowMaterialDescription } from "./window-material-copy"
 
 const THEME_OPTIONS: readonly AppearanceTheme[] = ["system", "light", "dark"]
@@ -116,6 +118,9 @@ function defaultPaletteColor(theme: (typeof COLOR_MODES)[number], key: keyof App
 export function AppearanceSettings(): React.JSX.Element {
   const {
     preferences,
+    effectivePreferences = preferences,
+    extensionTheme,
+    patchPreferences,
     resolvedTheme,
     windowMaterial,
     fontAvailability,
@@ -128,14 +133,15 @@ export function AppearanceSettings(): React.JSX.Element {
   const accentChanged = selectedAccent !== defaultAccent
   const resetAccent = () => setPreference("accent", defaultPreferences.accent)
   const palette = preferences.colors[resolvedTheme]
-  const requestedForeground = palette.foreground ?? defaultPaletteColor(resolvedTheme, "foreground")
-  const colors = resolveAppearanceColors(preferences.accent, resolvedTheme, palette)
+  const effectivePalette = effectivePreferences.colors[resolvedTheme]
+  const requestedForeground = effectivePalette.foreground ?? defaultPaletteColor(resolvedTheme, "foreground")
+  const colors = resolveAppearanceColors(preferences.accent, resolvedTheme, effectivePalette)
   const paletteColorChanged = (theme: (typeof COLOR_MODES)[number], key: keyof AppearancePalette) => {
     const defaultColor = defaultPaletteColor(theme, key)
-    return (preferences.colors[theme][key] ?? defaultColor) !== defaultColor
+    return extensionTheme ? preferences.colors[theme][key] !== null : (preferences.colors[theme][key] ?? defaultColor) !== defaultColor
   }
   const setPaletteColor = (key: keyof AppearancePalette, value: `#${string}` | null): boolean => {
-    const savedValue = value === defaultPaletteColor(resolvedTheme, key)
+    const savedValue = !extensionTheme && value === defaultPaletteColor(resolvedTheme, key)
       ? defaultPreferences.colors[resolvedTheme][key]
       : value
     return setPreference("colors", {
@@ -151,9 +157,21 @@ export function AppearanceSettings(): React.JSX.Element {
   const windowMaterialChanged =
     windowMaterial !== null && windowMaterial.preference !== DEFAULT_WINDOW_MATERIAL_PREFERENCE
   const preferenceChanged = (key: (typeof SCALAR_PREFERENCES)[number]) =>
-    (preferences[key] ?? defaultPreferences[key]) !== defaultPreferences[key]
+    (preferences[key] ?? defaultPreferences[key]) !== defaultPreferences[key] ||
+    ((key === "uiFont" || key === "codeFont") && !!preferences.fontOverrides?.[key])
+  function setFont<K extends "uiFont" | "codeFont">(key: K, value: AppearancePreferences[K]) {
+    if (!extensionTheme && !preferences.fontOverrides?.[key]) return setPreference(key, value)
+    return patchPreferences({ [key]: value, fontOverrides: { ...preferences.fontOverrides, [key]: true } })
+  }
   const resetPreference = (key: (typeof SCALAR_PREFERENCES)[number]) =>
-    preferenceChanged(key) ? () => setPreference(key, defaultPreferences[key]) : undefined
+    preferenceChanged(key) ? () => {
+      if ((key === "uiFont" || key === "codeFont") && preferences.fontOverrides?.[key]) {
+        const fontOverrides = { ...preferences.fontOverrides }
+        delete fontOverrides[key]
+        return patchPreferences({ [key]: defaultPreferences[key], fontOverrides })
+      }
+      return setPreference(key, defaultPreferences[key])
+    } : undefined
   const resetPaletteColor = (key: keyof AppearancePalette) =>
     paletteColorChanged(resolvedTheme, key)
       ? () => setPaletteColor(key, defaultPreferences.colors[resolvedTheme][key])
@@ -220,6 +238,8 @@ export function AppearanceSettings(): React.JSX.Element {
           </Field>
         </FieldGroup>
       </AppearanceSection>
+
+      <DesktopExtensionSettings />
 
       {windowMaterial && !isLinux ? (
         <AppearanceSection title="窗口">
@@ -371,7 +391,7 @@ export function AppearanceSettings(): React.JSX.Element {
             label="自定义背景色"
             title="背景色"
             description="工作区直接使用此色，侧栏、浮层和边框随之调整。"
-            initialColor={palette.background ?? defaultPaletteColor(resolvedTheme, "background")}
+            initialColor={effectivePalette.background ?? defaultPaletteColor(resolvedTheme, "background")}
             onChange={(value) => setPaletteColor("background", value)}
             onReset={resetPaletteColor("background")}
           />
@@ -399,20 +419,20 @@ export function AppearanceSettings(): React.JSX.Element {
           <FontSelect
             label="界面字体"
             description="用于导航、设置、对话和其他界面文字。"
-            value={preferences.uiFont}
+            value={effectivePreferences.uiFont}
             options={UI_FONT_OPTIONS}
             availability={fontAvailability}
-            onChange={(value) => setPreference("uiFont", value)}
+            onChange={(value) => setFont("uiFont", value)}
             onReset={resetPreference("uiFont")}
           />
           <Separator />
           <FontSelect
             label="代码字体"
             description="用于代码块、差异视图和文件源码预览。"
-            value={preferences.codeFont}
+            value={effectivePreferences.codeFont}
             options={CODE_FONT_OPTIONS}
             availability={fontAvailability}
-            onChange={(value) => setPreference("codeFont", value)}
+            onChange={(value) => setFont("codeFont", value)}
             onReset={resetPreference("codeFont")}
           />
           <Separator />

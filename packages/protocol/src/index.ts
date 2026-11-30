@@ -26,6 +26,7 @@ export * from "./knowledge/notes.js";
 export * from "./knowledge/memory.js";
 export * from "./attachments/office.js";
 export * from "./extensions/plugin-apps.js";
+export * from "./extensions/desktop-contributions.js";
 export * from "./extensions/plugin-marketplace.js";
 
 export type { JsonValue } from "./serialization/json.js";

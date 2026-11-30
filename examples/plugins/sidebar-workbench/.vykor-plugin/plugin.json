@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "example.sidebar-workbench",
+  "name": "sidebar-workbench",
+  "displayName": "创作工作台",
+  "version": "1.0.0",
+  "license": "MIT",
+  "components": { "desktop": "./ui/desktop.json" }
+}

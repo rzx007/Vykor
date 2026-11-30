@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "slots": {
+    "conversation.view": [
+      { "id": "records", "title": "会话记录", "html": "./ui/records.html",
+        "capabilities": ["session.readSummary", "session.readContent", "navigation.revealMessage", "composer.insert"] }
+    ],
+    "tools.panel": [
+      { "id": "inspector", "title": "记录面板", "html": "./ui/records.html",
+        "capabilities": ["session.readSummary", "session.readContent", "navigation.revealMessage", "composer.insert"] }
+    ],
+    "conversation.header.actions": [
+      { "id": "header-records", "title": "打开会话记录", "icon": "list", "targetId": "records" }
+    ],
+    "composer.actions": [
+      { "id": "composer-panel", "title": "打开记录面板", "icon": "panel-right", "targetId": "inspector" }
+    ],
+    "shell.floating": [
+      { "id": "following", "title": "当前会话摘要", "html": "./ui/records.html",
+        "followSession": true, "capabilities": ["session.readSummary"] }
+    ],
+    "settings.extension": [
+      { "id": "preferences", "title": "记录显示偏好", "html": "./ui/records.html" }
+    ]
+  },
+  "settings": [
+    { "id": "showRole", "title": "显示发言者", "type": "boolean", "default": true },
+    { "id": "quotePrefix", "title": "草稿引用前缀", "type": "text", "default": "摘录：" },
+    { "id": "pageSize", "title": "每页记录数", "type": "number", "default": 50 },
+    { "id": "density", "title": "行间距", "type": "enum", "options": ["标准", "紧凑"], "default": "标准" }
+  ]
+}

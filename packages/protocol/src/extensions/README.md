@@ -6,6 +6,7 @@
 
 | 文件 | 主要导出 |
 | --- | --- |
+| [desktop-contributions.ts](./desktop-contributions.ts) | 桌面贡献目录、安装范围、包摘要和精确资源读取的传输类型。 |
 | [mcp-oauth.ts](./mcp-oauth.ts) | `MCP_OAUTH_FEATURE`、`MCP_OAUTH_LOGIN_UPDATED_EVENT`、`MCP_OAUTH_LOGIN_COMPLETED_EVENT` |
 | [plugin-apps.ts](./plugin-apps.ts) | `PluginAppToolRequest`、`PluginAppAvailability`、`PluginAppResponse` |
 | [plugin-marketplace.ts](./plugin-marketplace.ts) | `MarketplaceCatalogRequest`、`MarketplaceSourcesResponse`、`MarketplaceAddSourceRequest` |

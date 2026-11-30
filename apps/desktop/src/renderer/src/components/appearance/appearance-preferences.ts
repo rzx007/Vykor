@@ -21,6 +21,7 @@ export type AppearancePreferences = {
   colors: Record<"light" | "dark", AppearancePalette>
   uiFont: UiFontId
   codeFont: CodeFontId
+  fontOverrides?: Partial<Record<"uiFont" | "codeFont", true>>
   uiFontSize: number
   codeFontSize: number
   reducedMotion: ReducedMotionPreference
@@ -153,6 +154,12 @@ export function parseAppearancePreferences(raw: string | null): AppearancePrefer
     },
     uiFont: isSetMember(UI_FONTS, value.uiFont) ? value.uiFont : defaults.uiFont,
     codeFont: isSetMember(CODE_FONTS, value.codeFont) ? value.codeFont : defaults.codeFont,
+    ...(isRecord(value.fontOverrides) && (value.fontOverrides.uiFont === true || value.fontOverrides.codeFont === true) ? {
+      fontOverrides: {
+        ...(value.fontOverrides.uiFont === true ? { uiFont: true as const } : {}),
+        ...(value.fontOverrides.codeFont === true ? { codeFont: true as const } : {}),
+      },
+    } : {}),
     uiFontSize: normalizeIntegerPreference(
       value.uiFontSize,
       defaults.uiFontSize,

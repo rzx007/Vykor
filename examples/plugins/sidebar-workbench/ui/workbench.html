@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>创作工作台</title>
+<style>
+  :root { color-scheme: light dark; font: 15px/1.6 system-ui, sans-serif; }
+  body { margin: 0; }
+  main { max-width: 48rem; margin: 0 auto; padding: clamp(1rem, 4vw, 3rem); }
+  nav { display: flex; gap: 1.5rem; border-bottom: 1px solid GrayText; margin-bottom: 1.5rem; }
+  button, textarea, input { font: inherit; color: inherit; }
+  [role=tab] { padding: .4rem 0; border: 0; border-bottom: 2px solid transparent; background: transparent; cursor: pointer; }
+  [aria-selected=true] { border-bottom-color: currentColor; font-weight: 650; }
+  textarea { display: block; box-sizing: border-box; width: 100%; min-height: 13rem; padding: .75rem; margin: .5rem 0; line-height: 1.8; resize: vertical; }
+  .compact textarea { line-height: 1.3; }
+  footer { display: flex; gap: 1rem; align-items: center; margin-top: 1.5rem; }
+  #status { min-height: 1.6em; }
+</style>
+<main>
+  <nav role="tablist" aria-label="工作台页签">
+    <button id="compose" role="tab" aria-selected="true" aria-controls="editor">便笺</button>
+    <button id="settings" role="tab" tabindex="-1" aria-selected="false" aria-controls="options">显示设置</button>
+  </nav>
+  <section id="editor" role="tabpanel" aria-labelledby="compose">
+    <label for="note">工作台便笺</label>
+    <textarea id="note" placeholder="写下一个想法" disabled></textarea>
+  </section>
+  <section id="options" role="tabpanel" aria-labelledby="settings" hidden>
+    <label><input id="compact" type="checkbox" disabled> 使用紧凑行距</label>
+  </section>
+  <footer>
+    <button id="save" disabled>保存</button>
+    <button id="close" disabled>关闭此页</button>
+    <span id="status" role="status"></span>
+  </footer>
+</main>
+<script>"use strict";(()=>{function D(){return window===window.parent?Promise.reject(new Error("Desktop contribution requires a host frame")):new Promise((i,s)=>{let o=n=>{n.source!==window.parent||n.data?.type!=="vykor.desktop.connect"||n.data?.version!==1||n.ports.length!==1||(clearTimeout(r),window.removeEventListener("message",o),i(n.ports[0]))},r=setTimeout(()=>{window.removeEventListener("message",o),window.parent.postMessage({type:"vykor.desktop.error",version:1},"*"),s(new Error("Desktop host did not connect"))},15e3);window.addEventListener("message",o),window.parent.postMessage({type:"vykor.desktop.ready",version:1},"*")})}async function y(){let i=await D(),s=0,o=!1,r=new Map,n={context:new Set,surface:new Set,session:new Set};function t(e,c={}){if(o)return Promise.reject(new Error("Desktop host connection closed"));let a=String(++s);return new Promise((g,b)=>{let h=e==="composer.insert"?void 0:setTimeout(()=>m(null,"Desktop host request timed out"),3e4),m=(f,k)=>{clearTimeout(h),r.delete(a),k!==void 0?b(new Error(k)):g(f)};r.set(a,{finish:m});try{i.postMessage({version:1,id:a,method:e,params:c})}catch(f){m(null,String(f))}})}i.onmessage=({data:e})=>{if(e?.version===1)if(e.event==="context")for(let c of n.context)c(e.value);else if(e.event==="surface")for(let c of n.surface)c(e.value);else if(e.event==="session")for(let c of n.session)c(e.value);else r.get(e.id)?.finish(e.result,e.error)};function d(e,c){return{read:()=>t(e+".read"),subscribe:async a=>{c.add(a);try{a(await t(e+".subscribe"))}catch(g){throw c.delete(a),g}return()=>{c.delete(a),c.size||t(e+".subscribe",{active:!1}).catch(()=>{})}}}}function u(){o=!0,i.close(),n.context.clear(),n.surface.clear(),n.session.clear();for(let e of r.values())e.finish(null,"Desktop host connection closed");window.removeEventListener("pagehide",u)}return window.addEventListener("pagehide",u,{once:!0}),{host:{describe:()=>t("host.describe")},context:d("context",n.context),surface:d("surface",n.surface),session:{readSummary:()=>t("session.readSummary"),readMessages:(e={})=>t("session.readMessages",e),readTool:e=>t("session.readTool",e),subscribe:d("session",n.session).subscribe},navigation:{revealMessage:async e=>{await t("navigation.revealMessage",e)}},composer:{insert:async e=>{await t("composer.insert",e)}},settings:{read:()=>t("settings.read"),write:async e=>{await t("settings.write",e)}},view:{open:async e=>{await t("view.open",{id:e})},close:async()=>{await t("view.close")}},state:{read:()=>t("state.read"),write:async e=>{await t("state.write",{value:e})}},disconnect:u}}var p=document.querySelector("#compose"),w=document.querySelector("#settings"),v=[p,w];for(let i of v)i.onclick=()=>{for(let s of v){let o=s===i;s.setAttribute("aria-selected",String(o)),s.tabIndex=o?0:-1,document.getElementById(s.getAttribute("aria-controls")).hidden=!o}},i.onkeydown=s=>{let o=i===p?w:p,r=s.key==="Home"?p:s.key==="End"?w:s.key==="ArrowLeft"||s.key==="ArrowRight"?o:void 0;r&&(s.preventDefault(),r.focus(),r.click())};var l=document.querySelector("#status");async function S(){let i=await y(),s=document.querySelector("#note"),o=document.querySelector("#compact"),r=document.querySelector("#save"),n=document.querySelector("#close"),t=await i.state.read();t&&typeof t=="object"&&!Array.isArray(t)&&(s.value=typeof t.note=="string"?t.note:"",o.checked=t.compact===!0);let d=()=>document.body.classList.toggle("compact",o.checked);d(),s.oninput=()=>{l.textContent="尚未保存"},o.onchange=()=>{d(),l.textContent="尚未保存"},s.disabled=o.disabled=r.disabled=n.disabled=!1,r.onclick=async()=>{r.disabled=!0;let u={note:s.value,compact:o.checked};try{await i.state.write(u),l.textContent=s.value===u.note&&o.checked===u.compact?"已保存":"尚未保存"}catch{l.textContent="保存失败，请重试。"}finally{r.disabled=!1}},n.onclick=()=>{i.view.close().catch(()=>{l.textContent="未能关闭工作台。"})}}S().catch(()=>{l.textContent="工作台尚未连接到桌面。"});})();
+</script>
+</html>

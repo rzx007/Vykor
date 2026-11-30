@@ -26,6 +26,7 @@ import { useCodePreviewDrafts } from "@renderer/components/desktop/tools/editor/
 import { TreeFileIcon } from "@renderer/components/desktop/tools/files/tree-file-icon"
 
 type UtilityPanelTabStripProps = {
+  extensions?: ExtensionToolOption[]
   scopeId: string
   tabs: UtilityTab[]
   browserTabs: BrowserToolTab[]
@@ -42,6 +43,7 @@ type UtilityPanelTabStripProps = {
 }
 
 export function UtilityPanelTabStrip({
+  extensions = [],
   scopeId,
   tabs,
   browserTabs,
@@ -146,6 +148,8 @@ export function UtilityPanelTabStrip({
       {menuPosition &&
         createPortal(
           <AddTabMenu
+            extensions={extensions}
+            dismiss={() => setMenuPosition(null)}
             activeTab={activeTab}
             availableTools={availableTools}
             position={menuPosition}
@@ -158,15 +162,18 @@ export function UtilityPanelTabStrip({
 }
 
 export function EmptyUtilityPanelState({
+  extensions = [],
   availableTools,
   onAdd,
 }: {
+  extensions?: ExtensionToolOption[]
   availableTools: UtilityTool[]
   onAdd: (tool: UtilityTool) => void
 }): React.JSX.Element {
   return (
     <div className="flex h-full min-h-0 items-center justify-center px-8">
       <ItemGroup className="w-full max-w-130 gap-0!">
+        <ExtensionOptions options={extensions} />
         {availableTools.map((tool) => {
           const Icon = utilityToolMeta[tool].icon
           return (
@@ -298,11 +305,15 @@ function UtilityTabButton({
 }
 
 function AddTabMenu({
+  extensions,
+  dismiss,
   activeTab,
   availableTools,
   position,
   onAdd,
 }: {
+  extensions: ExtensionToolOption[]
+  dismiss: () => void
   activeTab?: UtilityTab
   availableTools: UtilityTool[]
   position: { left: number; top: number }
@@ -335,6 +346,16 @@ function AddTabMenu({
           </Button>
         )
       })}
+      <ExtensionOptions options={extensions} dismiss={dismiss} />
     </div>
   )
+}
+
+type ExtensionToolOption = { id: string; title: string; open: () => void }
+function ExtensionOptions({ options, dismiss }: { options: ExtensionToolOption[]; dismiss?: () => void }) {
+  const Icon = utilityToolMeta["desktop-extension"].icon
+  return options.map(option => (
+    <Button key={option.id} variant="ghost" className="h-10 w-full justify-start gap-2 px-2.5 font-normal"
+      onClick={() => { dismiss?.(); option.open() }}><Icon />{option.title}</Button>
+  ))
 }

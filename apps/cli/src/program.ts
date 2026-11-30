@@ -25,7 +25,10 @@ program
     "Vykor - Open Source AI Agent Framework. Interactive default: TUI/daemon (requires Bun). One-shot: pass a prompt or use -p/--print.",
   )
   .version(VERSION)
-  .addHelpText("after", "\nHost option: vykor --data-root <absolute-path> [command/options]. --data-root must be first.")
+  .addHelpText(
+    "after",
+    "\nHost option: vykor --data-root <absolute-path> [command/options]. --data-root must be first.",
+  )
   .argument(
     "[prompt]",
     "Initial prompt to send (print mode; omit for interactive TUI)",
@@ -37,9 +40,29 @@ program
   )
   .option("-n, --name <name>", "Name the session")
   .option("--provider <provider>", "API provider")
-  .addOption(new Option("--permission-mode <mode>", "Approval mode (ask | auto_review | full_access); legacy values are accepted").choices(["ask", "auto_review", "full_access", "default", "full_auto", "plan"]))
-  .addOption(new Option("--work-mode <mode>", "Work mode (execute | plan)").choices(["execute", "plan"]))
-  .option("--plan", "Start in plan mode while keeping the selected approval mode")
+  .addOption(
+    new Option(
+      "--permission-mode <mode>",
+      "Approval mode (ask | auto_review | full_access); legacy values are accepted",
+    ).choices([
+      "ask",
+      "auto_review",
+      "full_access",
+      "default",
+      "full_auto",
+      "plan",
+    ]),
+  )
+  .addOption(
+    new Option("--work-mode <mode>", "Work mode (execute | plan)").choices([
+      "execute",
+      "plan",
+    ]),
+  )
+  .option(
+    "--plan",
+    "Start in plan mode while keeping the selected approval mode",
+  )
   .option("--coordinator", "Start new daemon sessions in coordinator mode")
   .option("--max-turns <n>", "Maximum agentic turns", parseInt)
   .option("-s, --system-prompt <prompt>", "Override system prompt")
@@ -69,7 +92,10 @@ program
     "Output format (text | json | stream-json)",
   )
   .option("--append-system-prompt <prompt>", "Append to default system prompt")
-  .option("--no-plugins", "Skip all installed Native Plugin contributions for this session")
+  .option(
+    "--no-plugins",
+    "Skip all installed Native Plugin contributions for this session",
+  )
   .option("--dry-run", "预览解析后的运行时配置，不调用模型")
   .option("--session-id <id>", "预分配的 daemon session ID（内部用）")
   .action(mainAction);
@@ -115,16 +141,35 @@ program
         const entry = process.argv[1];
         if (!entry) throw new Error("Cannot locate CLI entrypoint.");
         const controller = createCliDaemonAutoStartController(entry);
-        await withDaemonControlLock(() => coerced ? controller.enable() : controller.disable());
+        await withDaemonControlLock(() =>
+          coerced ? controller.enable() : controller.disable(),
+        );
       } else {
-        await updateSettings((current) => {
-          const patch = buildSettingsPatch(
-            current as unknown as Record<string, unknown>,
-            key,
-            coerced,
+        const pluginSwitch =
+          key === "plugins.enabled" || key === "plugins.uiEnabled";
+        const host = pluginSwitch
+          ? await import("@vykor/server/daemon-host")
+          : undefined;
+        const registry = host?.readDaemonRegistry();
+        if (registry && host?.daemonPidAlive(registry.pid)) {
+          const [{ HttpTransport }, { SystemResource }] = await Promise.all([
+            import("@rzx/client"),
+            import("@vykor/daemon-admin/configuration"),
+          ]);
+          const system = new SystemResource(
+            new HttpTransport({ baseUrl: registry.url, token: registry.token }),
           );
-          return { ...current, ...patch } as typeof current;
-        });
+          await system.patchSettings({ path: key, value: coerced });
+        } else {
+          await updateSettings((current) => {
+            const patch = buildSettingsPatch(
+              current as unknown as Record<string, unknown>,
+              key,
+              coerced,
+            );
+            return { ...current, ...patch } as typeof current;
+          });
+        }
       }
       console.log(`Updated ${key}`);
     } else {

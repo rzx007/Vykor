@@ -3,7 +3,9 @@ import { join, relative, resolve, sep } from "node:path";
 import { resolveNativePluginPath } from "../installation/paths.js";
 
 export class PluginFileReadError extends Error {
-  constructor(readonly reason: "invalid" | "too_large") { super(`Plugin file ${reason}`); }
+  constructor(readonly reason: "invalid" | "too_large") {
+    super(`Plugin file ${reason}`);
+  }
 }
 
 /** Read a bounded ordinary file without accepting in-root symlinks or junctions. */
@@ -11,6 +13,7 @@ export async function readPluginFileBytes(
   root: string,
   declaredPath: string,
   limit: number,
+  format: "utf8" | "binary" = "utf8",
 ): Promise<{ path: string; bytes: Buffer }> {
   const realRoot = await realpath(root);
   const path = await resolveNativePluginPath(realRoot, declaredPath);
@@ -34,9 +37,8 @@ export async function readPluginFileBytes(
     ) {
       throw new PluginFileReadError("invalid");
     }
-    if (before.size > limit)
-      throw new PluginFileReadError("too_large");
-    const buffer = Buffer.alloc(limit + 1);
+    if (before.size > limit) throw new PluginFileReadError("too_large");
+    const buffer = Buffer.alloc(Math.min(before.size + 1, limit + 1));
     let size = 0;
     while (size < buffer.length) {
       const { bytesRead } = await file.read(
@@ -64,7 +66,8 @@ export async function readPluginFileBytes(
       throw new PluginFileReadError("invalid");
     }
     const bytes = buffer.subarray(0, size);
-    new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    if (format === "utf8")
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     return { path, bytes };
   } finally {
     await file.close();

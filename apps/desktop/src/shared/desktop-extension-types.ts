@@ -1,0 +1,86 @@
+import type { DesktopContributionCatalog, DesktopContributionEntry } from "@vykor/protocol"
+
+export interface DesktopExtensionKey { sourceKey: string; pluginId: string; id: string }
+export type DesktopExtensionEntry = DesktopContributionEntry & { sourceKey: string }
+export const desktopExtensionKey = (key: DesktopExtensionKey): string =>
+  JSON.stringify([key.sourceKey, key.pluginId, key.id])
+
+export function sameExtensionDocument(entry: DesktopExtensionEntry, current: DesktopExtensionEntry): boolean {
+  return (
+    current.packageDigest === entry.packageDigest &&
+    current.version === entry.version &&
+    current.scope === entry.scope &&
+    current.placement === entry.placement &&
+    current.html?.sha256 === entry.html?.sha256 &&
+    current.image?.sha256 === entry.image?.sha256 &&
+    current.cover?.sha256 === entry.cover?.sha256
+  )
+}
+
+export interface DesktopExtensionRect { x: number; y: number; width: number; height: number }
+export type DesktopStartVisual = "builtin" | "hidden" | { localId: string } | DesktopExtensionKey
+export interface DesktopExtensionPreferences {
+  pluginSettings?: Record<string, Record<string, string | number | boolean>>
+  startVisual: DesktopStartVisual
+  theme: DesktopExtensionKey | null
+  brand: DesktopExtensionKey | null
+  floating: Record<string, { rect?: DesktopExtensionRect; restore?: boolean; open?: boolean }>
+}
+export interface DesktopExtensionSnapshot {
+  reloadRequiredBindings: string[]
+  sourceKey: string
+  connectionGeneration: number
+  revision: number
+  online: boolean
+  entries: DesktopExtensionEntry[]
+  settingsByPlugin: DesktopContributionCatalog["settingsByPlugin"]
+  prefs: DesktopExtensionPreferences
+  localAssets: { id: string; title: string }[]
+}
+export type DesktopExtensionPreferenceChange =
+  | { kind: "setting"; pluginId: string; id: string; value: string | number | boolean }
+  | { kind: "startVisual"; value: DesktopStartVisual }
+  | { kind: "theme" | "brand"; value: DesktopExtensionKey | null }
+  | { kind: "floating"; key: DesktopExtensionKey; rect?: DesktopExtensionRect; restore?: boolean; open?: boolean }
+export interface DesktopExtensionContext { theme: "light" | "dark"; reducedMotion: boolean; page: string }
+export interface DesktopExtensionSurface { width: number; height: number; pixelRatio: number; visible: boolean; seed?: string }
+export interface DesktopExtensionRequest {
+  bindingId: string
+  request: { version: 1; id: string; method: string; params?: unknown }
+  context: DesktopExtensionContext
+  surface: DesktopExtensionSurface
+}
+export interface DesktopExtensionsAPI {
+  snapshot(): Promise<DesktopExtensionSnapshot>
+  savePreference(input: { sourceKey: string; change: DesktopExtensionPreferenceChange }): Promise<DesktopExtensionSnapshot>
+  importStartVisual(input: { sourceKey: string }): Promise<DesktopExtensionSnapshot>
+  image(input: { key: DesktopExtensionKey; kind: "image" | "cover" }): Promise<string | null>
+  localImage(input: { sourceKey: string; id: string; kind: "image" | "cover" }): Promise<string | null>
+  setSessionRoute(input: { sessionId: string | null }): Promise<void>
+  setFrameVisible(input: { bindingId: string; visible: boolean }): Promise<void>
+  actionTarget(input: { key: DesktopExtensionKey; sessionId: string }): Promise<DesktopExtensionKey>
+  confirmSessionAction(input: { bindingId: string; actionId: string }): Promise<{ sessionId: string; messageId?: string; text?: string }>
+  discardSessionAction(input: { bindingId: string; actionId: string }): Promise<void>
+  onSessionChanged(listener: (input: { bindingId: string }) => void): () => void
+  mount(input: { key: DesktopExtensionKey; expectedPackageDigest: string; sessionId?: string; expectedConnectionGeneration?: number }): Promise<{ bindingId: string; url: string }>
+  handshake(input: { bindingId: string }): Promise<"ready" | "offline">
+  request(input: DesktopExtensionRequest): Promise<unknown>
+  release(input: { bindingId: string }): Promise<void>
+  onChanged(listener: (snapshot: DesktopExtensionSnapshot) => void): () => void
+  onRevoked(listener: (input: { bindingId: string }) => void): () => void
+}
+export const DesktopExtensionChannels = {
+  setSessionRoute: "desktop-extensions:session-route", setFrameVisible: "desktop-extensions:frame-visible",
+  actionTarget: "desktop-extensions:action-target", confirmSessionAction: "desktop-extensions:confirm-session-action",
+  discardSessionAction: "desktop-extensions:discard-session-action",
+  snapshot: "desktop-extensions:snapshot", savePreference: "desktop-extensions:save-preference",
+  importStartVisual: "desktop-extensions:import-start-visual", image: "desktop-extensions:image",
+  localImage: "desktop-extensions:local-image", mount: "desktop-extensions:mount", handshake: "desktop-extensions:handshake",
+  request: "desktop-extensions:request", release: "desktop-extensions:release",
+} as const
+export const DesktopExtensionEvents = { sessionChanged: "desktop-extensions:session-changed", changed: "desktop-extensions:changed", revoked: "desktop-extensions:revoked" } as const
+export type DesktopExtensionIpcMap = {
+  [K in keyof typeof DesktopExtensionChannels as (typeof DesktopExtensionChannels)[K]]: {
+    args: Parameters<DesktopExtensionsAPI[K]>; result: Awaited<ReturnType<DesktopExtensionsAPI[K]>>
+  }
+}

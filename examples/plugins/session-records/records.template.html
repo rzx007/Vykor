@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>会话记录</title>
+<style>
+  :root { color-scheme: light dark; font: 14px/1.6 system-ui, sans-serif }
+  body { margin: 0; padding: 16px; overflow-wrap: anywhere }
+  h1 { font-size: 1.2rem; margin: 0 0 .6rem }
+  p { margin: .3rem 0; white-space: pre-wrap }
+  #preferences, .actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap }
+  input, button, select { color: inherit; font: inherit }
+  button { cursor: pointer }
+  ol { padding: 0; list-style: none }
+  li { border-top: 1px solid GrayText; padding: .7rem 0 }
+  body.compact li { padding: .25rem 0 }
+  small { opacity: .8 }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere }
+  [hidden] { display: none !important }
+</style>
+<main>
+  <h1 id="heading">会话记录</h1>
+  <p id="summary" aria-live="polite"></p>
+  <section id="records" hidden>
+    <label>筛选已加载的记录 <input id="filter" type="search"></label>
+    <ol id="messages"></ol>
+    <button id="more" hidden>加载下一页</button>
+  </section>
+  <section id="preferences" hidden>
+    <label>行间距 <select id="density"><option>标准</option><option>紧凑</option></select></label>
+    <button id="save-density" type="button">保存行间距</button>
+  </section>
+  <p id="status" role="status"></p>
+</main>
+<!-- OFFLINE_SCRIPT -->
+</html>

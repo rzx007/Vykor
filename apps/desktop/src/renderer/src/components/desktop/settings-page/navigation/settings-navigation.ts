@@ -10,6 +10,7 @@ import {
   Link2,
   MousePointer2,
   Palette,
+  Puzzle,
   Settings2,
   ShieldCheck,
   Sparkles,
@@ -40,6 +41,7 @@ export const agentSettingsNavigation: SettingsNavigationItem[] = [
 
 export const integrationSettingsNavigation: SettingsNavigationItem[] = [
   { label: "连接", slug: "connections", icon: Link2 },
+  { label: "扩展设置", slug: "extensions", icon: Puzzle },
 ]
 
 export const codingSettingsNavigation: SettingsNavigationItem[] = [

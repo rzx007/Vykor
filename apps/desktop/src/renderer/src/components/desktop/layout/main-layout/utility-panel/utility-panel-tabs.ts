@@ -26,6 +26,7 @@ export type UtilityTool =
   | "agents"
   | "workflows"
   | "plugin-app"
+  | "desktop-extension"
   | "image"
   | "attachment"
 
@@ -60,6 +61,7 @@ export const utilityToolMeta: Record<
   agents: { icon: Bot, label: "子智能体" },
   workflows: { icon: GitBranch, label: "编排" },
   "plugin-app": { icon: PanelsTopLeft, label: "应用" },
+  "desktop-extension": { icon: PanelsTopLeft, label: "扩展视图" },
   image: { icon: FileImage, label: "图片" },
   attachment: { icon: FileText, label: "文档附件" },
 }

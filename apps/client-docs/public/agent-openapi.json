@@ -2,10 +2,10 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Vykor Agent HTTP API",
-    "version": "7",
-    "description": "协议 7 的公开 Agent 操作。路径从 daemon 的 HTTP 地址开始。先访问 /capabilities，再按实例返回的功能版本决定是否使用可选能力。"
+    "version": "8",
+    "description": "协议 8 的公开 Agent 操作。路径从 daemon 的 HTTP 地址开始。先访问 /capabilities，再按实例返回的功能版本决定是否使用可选能力。"
   },
-  "x-vykor-protocol-version": 7,
+  "x-vykor-protocol-version": 8,
   "security": [{"bearerAuth":[]}],
   "tags": [
     {"name":"protocol","description":"协议与健康"},
@@ -2248,7 +2248,7 @@
       "bearerAuth": {"type":"http","scheme":"bearer","description":"daemon 配置 token 时，使用该实例的 Bearer token。健康和能力探测不发送 token。"}
     },
     "parameters": {
-      "ProtocolVersion": {"name":"x-vykor-protocol-version","in":"header","required":true,"schema":{"type":"string","const":"7"}},
+      "ProtocolVersion": {"name":"x-vykor-protocol-version","in":"header","required":true,"schema":{"type":"string","const":"8"}},
       "Cursor": {"name":"cursor","in":"query","schema":{"type":"integer","minimum":0},"description":"读取此序号之后的数据。"},
       "AfterSeq": {"name":"afterSeq","in":"query","schema":{"type":"integer","minimum":0},"description":"cursor 的兼容别名。"},
       "Limit": {"name":"limit","in":"query","schema":{"type":"integer","minimum":1}},
@@ -2304,7 +2304,7 @@
           "serverVersion": {"type":"string"},
           "protocol": {
             "type": "object",
-            "properties": {"version":{"type":"integer","minimum":1,"description":"当前契约读取版本 7。客户端必须在业务请求前确认版本一致。"}},
+            "properties": {"version":{"type":"integer","minimum":1,"description":"当前契约读取版本 8。客户端必须在业务请求前确认版本一致。"}},
             "required": ["version"]
           },
           "features": {

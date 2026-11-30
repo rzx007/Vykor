@@ -802,7 +802,7 @@ html[data-theme="paper"] .am-md table { font-family: var(--font-sans); }
 <tr>
 <td>旧 Native UI</td>
 <td>旧的页面清单和私有交互机制</td>
-<td>已退役，新包改用 components.apps</td>
+<td>已退役，工具交互页使用 components.apps，桌面视图使用 components.desktop</td>
 </tr>
 </tbody></table></div>
 </div>
@@ -866,7 +866,7 @@ Native Tool 接入 MCP Apps 时，无需另起 MCP 服务。</p>
 <p>下面是包声明示意，需同时提供所引用的文件。</p>
 </div>
 <figure class="am-codeblock"><figcaption class="am-code-head"><span class="am-code-title">原生插件清单 · 示意</span><span class="am-code-lang">json</span><button class="am-code-copy" type="button" data-am="copy-code" data-done="已复制 ✓">复制</button></figcaption><pre class="am-code"><code data-lang="json"><span class="am-ln">{</span><span class="am-ln">  &quot;schemaVersion&quot;: 1,</span><span class="am-ln">  &quot;id&quot;: &quot;demo.text-helper&quot;,</span><span class="am-ln">  &quot;name&quot;: &quot;text-helper&quot;,</span><span class="am-ln">  &quot;version&quot;: &quot;1.0.0&quot;,</span><span class="am-ln">  &quot;components&quot;: {</span><span class="am-ln">    &quot;skills&quot;: [&quot;./skills/check/SKILL.md&quot;],</span><span class="am-ln">    &quot;tools&quot;: [{</span><span class="am-ln">      &quot;entry&quot;: &quot;./tools/index.mjs&quot;,</span><span class="am-ln">      &quot;runtime&quot;: &quot;node&quot;,</span><span class="am-ln">      &quot;permissions&quot;: []</span><span class="am-ln">    }],</span><span class="am-ln">    &quot;apps&quot;: [&quot;./ui/apps.json&quot;]</span><span class="am-ln">  },</span><span class="am-ln">  &quot;runtime&quot;: { &quot;engine&quot;: &quot;node&quot;, &quot;isolation&quot;: &quot;process&quot; }</span><span class="am-ln">}</span></code></pre></figure>
-<div class="am-md"><p>清单描述包内容，不保存用户批准、启用状态或进程状态。新包声明旧 components.ui 时，正常校验会拒绝。</p>
+<div class="am-md"><p>清单描述包内容，不保存用户批准、启用状态或进程状态。导入插件和加载已安装插件时，根清单中声明旧 components.ui 都会导致整包校验失败。可以在插件管理中手动卸载旧包。</p>
 </div></div>
 </section>
 <section class="am-panel" id="panel-C">
@@ -1178,7 +1178,7 @@ source: 当前工作区源码 · 2026-10-23
 | Native Tool | 在 Node 子进程内执行插件工具 | 一种工具实现方式，保留 |
 | MCP Server | 通过 MCP 协议提供工具和资源 | 另一种能力接入方式，保留 |
 | MCP Apps | 让页面通过标准协议使用宿主能力 | 统一的插件页面机制 |
-| 旧 Native UI | 旧的页面清单和私有交互机制 | 已退役，新包改用 components.apps |
+| 旧 Native UI | 旧的页面清单和私有交互机制 | 已退役，工具交互页使用 components.apps，桌面视图使用 components.desktop |
 
 ```callout info 核心关系
 插件可以只提供技能或工具，也可以附带应用页面。
@@ -1248,7 +1248,7 @@ plugin/
 }
 ```
 
-清单描述包内容，不保存用户批准、启用状态或进程状态。新包声明旧 components.ui 时，正常校验会拒绝。
+清单描述包内容，不保存用户批准、启用状态或进程状态。导入插件和加载已安装插件时，根清单中声明旧 components.ui 都会导致整包校验失败。可以在插件管理中手动卸载旧包。
 
 ## C 安装以后，能力怎样进入一次任务
 

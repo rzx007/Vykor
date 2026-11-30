@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>创作工作台</title>
+<style>
+  :root { color-scheme: light dark; font: 15px/1.6 system-ui, sans-serif; }
+  body { margin: 0; }
+  main { max-width: 48rem; margin: 0 auto; padding: clamp(1rem, 4vw, 3rem); }
+  nav { display: flex; gap: 1.5rem; border-bottom: 1px solid GrayText; margin-bottom: 1.5rem; }
+  button, textarea, input { font: inherit; color: inherit; }
+  [role=tab] { padding: .4rem 0; border: 0; border-bottom: 2px solid transparent; background: transparent; cursor: pointer; }
+  [aria-selected=true] { border-bottom-color: currentColor; font-weight: 650; }
+  textarea { display: block; box-sizing: border-box; width: 100%; min-height: 13rem; padding: .75rem; margin: .5rem 0; line-height: 1.8; resize: vertical; }
+  .compact textarea { line-height: 1.3; }
+  footer { display: flex; gap: 1rem; align-items: center; margin-top: 1.5rem; }
+  #status { min-height: 1.6em; }
+</style>
+<main>
+  <nav role="tablist" aria-label="工作台页签">
+    <button id="compose" role="tab" aria-selected="true" aria-controls="editor">便笺</button>
+    <button id="settings" role="tab" tabindex="-1" aria-selected="false" aria-controls="options">显示设置</button>
+  </nav>
+  <section id="editor" role="tabpanel" aria-labelledby="compose">
+    <label for="note">工作台便笺</label>
+    <textarea id="note" placeholder="写下一个想法" disabled></textarea>
+  </section>
+  <section id="options" role="tabpanel" aria-labelledby="settings" hidden>
+    <label><input id="compact" type="checkbox" disabled> 使用紧凑行距</label>
+  </section>
+  <footer>
+    <button id="save" disabled>保存</button>
+    <button id="close" disabled>关闭此页</button>
+    <span id="status" role="status"></span>
+  </footer>
+</main>
+<!-- OFFLINE_SCRIPT -->
+</html>

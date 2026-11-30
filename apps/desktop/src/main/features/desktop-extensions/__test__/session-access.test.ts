@@ -1,0 +1,484 @@
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import type { SessionMessagePartRecord, VykorClientState } from "@rzx/client"
+import type { DesktopContributionCatalog, DesktopContributionEntry } from "@vykor/protocol"
+import { DesktopExtensionService } from "../service"
+import { ExtensionPreferences } from "../preferences"
+import { DesktopExtensionDocumentStore } from "../documents"
+import { WindowDocumentBudget } from "../../plugin-apps/isolated-documents"
+import { hashAsset } from "../start-visual-assets"
+import {
+  readExtensionMessages,
+  readExtensionSummary,
+  readExtensionTool,
+  sessionToolPart,
+} from "../session-access"
+
+const message = (seq: number, role: "user" | "assistant" | "system" = "user") => ({
+  id: "m" + seq,
+  seq,
+  role,
+  sessionId: "chat",
+  createdAt: 1,
+  updatedAt: 1,
+  metadata: { secret: "private" },
+})
+const part = (
+  seq: number,
+  type: SessionMessagePartRecord["type"],
+  text: string,
+  id = "p" + seq
+) => ({
+  id,
+  messageId: "m" + seq,
+  sessionId: "chat",
+  seq,
+  type,
+  text,
+  status: "completed" as const,
+  metadata: {},
+})
+function chat() {
+  const messages = Array.from({ length: 112 }, (_, i) => message(i + 1))
+  const partsByMessageId = Object.fromEntries(
+    messages.map((m) => [m.id, [part(m.seq, "text", "正文 " + m.seq)]])
+  )
+  messages.unshift(message(0, "system"))
+  partsByMessageId.m1.push(part(1, "reasoning", "hidden"), part(1, "attachment", "file"))
+  partsByMessageId.m2.push({ ...part(2, "tool", "", "tool") })
+  partsByMessageId.m3[0]!.text = "x".repeat(30000)
+  return {
+    sessionId: "chat",
+    token: {},
+    client: {},
+    state: {
+      lastSeq: 555,
+      buckets: {
+        chat: {
+          inputs: [],
+          session: {
+            id: "chat",
+            title: "标题",
+            status: "idle",
+            metadata: { private: "key" },
+            createdAt: 1,
+            updatedAt: 2,
+          },
+          messages,
+          partsByMessageId,
+        },
+      },
+    } as unknown as VykorClientState,
+  }
+}
+describe("desktop extension primary session projections", () => {
+  it("paginates sorted user-visible content without metadata or reasoning and bounds text", () => {
+    const current = chat(),
+      first = readExtensionMessages(current, {}, "a")
+    expect(first.messages).toHaveLength(50)
+    expect(first.messages[0]).toMatchObject({ id: "m1", text: "正文 1", tools: [] })
+    expect(first.messages[2]?.truncated).toBe(true)
+    expect(JSON.stringify(first)).not.toMatch(/hidden|private|metadata|reasoning/)
+    expect(readExtensionSummary(current)).toEqual({
+      title: "标题",
+      status: "idle",
+      messageCount: 112,
+      createdAt: 1,
+      updatedAt: 2,
+      cursor: 555,
+    })
+    const second = readExtensionMessages(current, { cursor: first.nextCursor, limit: 100 }, "a")
+    expect(second.messages[0]?.seq).toBe(51)
+    expect(second.nextCursor).toBeNull()
+    expect(() => readExtensionMessages(current, { cursor: first.nextCursor }, "b")).toThrow()
+  })
+  it("skips hidden transcript inputs and strips appended browser data from visible user text", () => {
+    const current = chat(),
+      bucket = current.state.buckets.chat!
+    bucket.messages[1]!.inputId = "external"
+    bucket.inputs.push({
+      id: "external",
+      sessionId: "chat",
+      seq: 1,
+      delivery: "queue",
+      items: [],
+      content: "internal",
+      attachments: [],
+      createdAt: 1,
+      metadata: { approvalInstructionSource: "external" },
+    })
+    bucket.messages[2]!.metadata.transcriptVisibility = "hidden"
+    bucket.partsByMessageId.m3![0]!.text =
+      '只读正文\n\n<browser_annotations>\n{"url":"private","annotations":[]}\n</browser_annotations>'
+    const page = readExtensionMessages(current, { limit: 1 }, "scope")
+    expect(page.messages[0]).toMatchObject({ id: "m3", text: "只读正文" })
+    expect(readExtensionSummary(current).messageCount).toBe(110)
+  })
+  it("checks membership of exact tool records and removes private payloads", () => {
+    const current = chat(),
+      record = sessionToolPart(current, "m2", "tool")
+    expect(() => sessionToolPart(current, "m1", "tool")).toThrow()
+    expect(() => sessionToolPart(current, "m2", "p2")).toThrow()
+    expect(() => readExtensionTool(record, { ...record, sessionId: "other" })).toThrow()
+    expect(() =>
+      readExtensionTool(record, { ...record, metadata: { transcriptVisibility: "hidden" } })
+    ).toThrow()
+    const detail = readExtensionTool(record, {
+      ...record,
+      input: { query: "test" },
+      output: {
+        content: [
+          { type: "text", text: "done" },
+          { type: "image", data: "private" },
+        ],
+        _meta: "private",
+        appData: "private",
+      },
+    })
+    expect(JSON.stringify(detail)).toContain("done")
+    expect(JSON.stringify(detail)).not.toContain("private")
+  })
+})
+
+const cleanups: (() => void)[] = []
+afterEach(() => {
+  for (const fn of cleanups.splice(0)) fn()
+  vi.useRealTimers()
+})
+function host() {
+  const dir = mkdtempSync(join(tmpdir(), "desktop-session-"))
+  const prefs = new ExtensionPreferences(dir),
+    docs = new DesktopExtensionDocumentStore(new WindowDocumentBudget())
+  const html = Buffer.from("<!doctype html><p>记录</p>")
+  const caps = [
+    "render",
+    "session.readSummary",
+    "session.readContent",
+    "navigation.revealMessage",
+    "composer.insert",
+  ].map((cap) => "desktop:" + cap)
+  const resource = {
+    resourceId: "record:html",
+    mimeType: "text/html" as const,
+    sha256: hashAsset(html),
+  }
+  const base: DesktopContributionEntry = {
+    id: "record",
+    pluginId: "example",
+    title: "Read",
+    scope: "user",
+    version: "1",
+    packageDigest: "0".repeat(64),
+    placement: "conversation.view",
+    html: resource,
+    requiredCapabilities: caps,
+    approvedCapabilities: caps,
+  }
+  const state = {
+    primary: chat(),
+    revision: 1,
+    settingsByPlugin: {
+      example: [
+        { id: "filter", type: "enum", title: "Filter", default: "all", options: ["all", "user"] },
+      ],
+    } satisfies DesktopContributionCatalog["settingsByPlugin"],
+    entries: [
+      base,
+      { ...base, id: "panel", placement: "tools.panel" },
+      { ...base, id: "follow", placement: "shell.floating", followSession: true },
+      { ...base, id: "cfg", placement: "settings.extension" },
+      { ...base, id: "open", placement: "composer.actions", targetId: "panel" },
+    ] as DesktopContributionEntry[],
+  }
+  let onUpdate: ((owner: number) => void) | undefined,
+    nextFrame = 1
+  const observe = vi.fn((listener: (owner: number) => void) => {
+    onUpdate = listener
+    return () => {
+      onUpdate = undefined
+    }
+  })
+  const changed = vi.fn()
+  const detail = vi.fn(async (_session: string, _message: string, _part: string, _signal: AbortSignal) =>
+    sessionToolPart(state.primary, "m2", "tool"))
+  const catalog = vi.fn(async () => ({
+    contributions: state.entries,
+    settingsByPlugin: state.settingsByPlugin,
+    diagnostics: [],
+    revision: state.revision,
+  }))
+  const bytes = vi.fn(async () => ({ ...resource, bytes: html }))
+  const service = new DesktopExtensionService({
+    preferences: prefs,
+    defaultStorePath: dir,
+    documents: docs,
+    ownerEpoch: (id) => (id === 5 ? 0 : undefined),
+    primarySession: () => state.primary,
+    onSessionUpdate: observe,
+    sessionChanged: changed,
+    changed: () => {},
+    chooseFile: async () => null,
+    getConnection: async () => ({
+      client: state.primary.client,
+      storePath: dir,
+      getMessagePart: detail,
+      resources: {
+        desktopCatalog: catalog,
+        desktopResource: bytes,
+      },
+    }),
+  })
+  cleanups.push(() => {
+    service.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const key = (id: string) => ({ id, sourceKey: prefs.sourceKey(dir), pluginId: "example" })
+  service.setSessionRoute(5, { sessionId: "chat" })
+  async function open(id: string, sessionId = state.primary.sessionId) {
+    const frame = await service.mount(5, {
+      key: key(id),
+      expectedPackageDigest: base.packageDigest,
+      sessionId,
+    })
+    expect(
+      docs.authorizeRequest({
+        url: frame.url,
+        method: "GET",
+        resourceType: "subFrame",
+        ownerId: 5,
+        frameTreeNodeId: ++nextFrame,
+        parentFrameTreeNodeId: 1,
+        mainFrameTreeNodeId: 1,
+      })
+    ).toBe(true)
+    docs.respond(new Request(frame.url))
+    await service.handshake(5, frame)
+    service.setFrameVisible(5, { bindingId: frame.bindingId, visible: true })
+    return frame.bindingId
+  }
+  const request = (bindingId: string, method: string, params?: unknown) =>
+    service.request(5, {
+      bindingId,
+      request: { version: 1, id: "1", method, params },
+      surface: { visible: true, width: 1, height: 1, pixelRatio: 1 },
+      context: { theme: "dark", reducedMotion: false, page: "conversation" },
+    })
+  return {
+    state,
+    service,
+    key,
+    open,
+    request,
+    detail,
+    catalog,
+    bytes,
+    changed,
+    observe,
+    emit: () => onUpdate?.(5),
+    listening: () => !!onUpdate,
+  }
+}
+it("pins primary-session views and isolates per-session state and page cursors", async () => {
+  const h = host(),
+    original = h.state.primary,
+    first = await h.open("record")
+  const follow = await h.open("follow")
+  const page = (await h.request(first, "session.readMessages", { limit: 1 })) as {
+    nextCursor: string
+  }
+  await h.request(first, "state.write", { value: "A" })
+  await expect(
+    h.request(first, "session.readSummary", { sessionId: "elsewhere" })
+  ).rejects.toThrow()
+  await expect(
+    h.service.mount(5, {
+      key: h.key("panel"),
+      expectedPackageDigest: "0".repeat(64),
+      sessionId: "elsewhere",
+    })
+  ).rejects.toThrow()
+  h.service.setSessionRoute(5, { sessionId: null })
+  await expect(h.request(first, "session.readSummary")).rejects.toThrow()
+  await expect(h.request(follow, "session.readSummary")).resolves.toBeNull()
+  const secondState = chat()
+  h.state.primary = {
+    ...secondState,
+    client: original.client,
+    sessionId: "B",
+    state: JSON.parse(JSON.stringify(secondState.state).replaceAll('"chat"', '"B"')),
+  }
+  h.service.setSessionRoute(5, { sessionId: "B" })
+  const other = await h.open("record")
+  await expect(h.request(other, "state.read")).resolves.toBeNull()
+  await expect(
+    h.request(other, "session.readMessages", { cursor: page.nextCursor })
+  ).rejects.toThrow()
+  h.state.primary = { ...original, token: {} }
+  h.service.setSessionRoute(5, { sessionId: "chat" })
+  await expect(h.request(first, "state.read")).resolves.toBe("A")
+  await expect(
+    h.request(first, "session.readMessages", { cursor: page.nextCursor })
+  ).rejects.toThrow()
+})
+it("reads the catalog once for a message page and again after fetching tool details", async () => {
+  const h = host()
+  const view = await h.open("record")
+  h.catalog.mockClear()
+  await expect(h.request(view, "session.readMessages")).resolves.toHaveProperty("messages")
+  expect(h.catalog).toHaveBeenCalledTimes(1)
+  h.catalog.mockClear()
+  await expect(h.request(view, "session.readTool", { messageId: "m2", partId: "tool" }))
+    .resolves.toMatchObject({ messageId: "m2", partId: "tool" })
+  expect(h.catalog).toHaveBeenCalledTimes(2)
+  expect(h.detail).toHaveBeenCalledTimes(1)
+})
+it("fences pending tool responses across a same-name connection replacement and a partial grant revocation", async () => {
+  const h = host(),
+    view = await h.open("record")
+  await expect(
+    h.request(view, "session.readTool", { messageId: "m1", partId: "tool" })
+  ).rejects.toThrow()
+  expect(h.detail).not.toHaveBeenCalled()
+  for (const change of ["reconnect", "revoke"]) {
+    let release!: (part: SessionMessagePartRecord) => void, started!: () => void
+    const ready = new Promise<void>((r) => {
+      started = r
+    })
+    h.detail.mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          release = r
+          started()
+        })
+    )
+    const waiting = h.request(view, "session.readTool", { messageId: "m2", partId: "tool" })
+    await ready
+    if (change === "reconnect") h.state.primary = { ...h.state.primary, client: {}, token: {} }
+    else {
+      h.state.revision++
+      h.state.entries = h.state.entries.map((row) => ({
+        ...row,
+        approvedCapabilities: row.approvedCapabilities.filter(
+          (c) => c !== "desktop:session.readContent"
+        ),
+      }))
+    }
+    release(sessionToolPart(h.state.primary, "m2", "tool"))
+    await expect(waiting).rejects.toThrow()
+    await h.service.snapshot(5)
+  }
+  await expect(h.request(view, "session.readSummary")).resolves.toMatchObject({ title: "标题" })
+  await expect(h.request(view, "session.readMessages")).rejects.toThrow()
+  await expect(h.request(view, "navigation.revealMessage", { messageId: "m1" })).rejects.toThrow()
+})
+it("coalesces both subscribed views over one primary listener and removes it on close", async () => {
+  vi.useFakeTimers()
+  const h = host(),
+    a = await h.open("record"),
+    b = await h.open("panel")
+  await h.request(a, "session.subscribe")
+  await h.request(b, "session.subscribe")
+  expect(h.observe).toHaveBeenCalledTimes(1)
+  h.state.primary.state.lastSeq++
+  h.emit()
+  h.emit()
+  h.emit()
+  await vi.advanceTimersByTimeAsync(199)
+  expect(h.changed).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(h.changed.mock.calls).toEqual([
+    [5, a],
+    [5, b],
+  ])
+  h.service.setFrameVisible(5, { bindingId: a, visible: false })
+  h.state.primary.state.lastSeq++
+  h.emit()
+  h.service.release(5, { bindingId: b })
+  await vi.advanceTimersByTimeAsync(200)
+  expect(h.changed).toHaveBeenCalledTimes(2)
+  expect(h.listening()).toBe(false)
+})
+it("consumes action tickets once, rejects changed session or grants, and validates plugin-wide settings", async () => {
+  const h = host(),
+    a = await h.open("record"),
+    b = await h.open("cfg")
+  await expect(
+    h.service.actionTarget(5, { key: h.key("open"), sessionId: "chat" })
+  ).resolves.toEqual(h.key("panel"))
+  await expect(
+    h.service.actionTarget(5, { key: h.key("open"), sessionId: "other" })
+  ).rejects.toThrow()
+  const ask = async (method: string, params: unknown) =>
+    (await h.request(a, method, params)) as { actionId: string }
+  const nav = await ask("navigation.revealMessage", { messageId: "m2" })
+  const ticket = { bindingId: a, actionId: nav.actionId }
+  await expect(h.service.confirmSessionAction(5, ticket)).resolves.toEqual({
+    sessionId: "chat",
+    messageId: "m2",
+  })
+  await expect(h.service.confirmSessionAction(5, ticket)).rejects.toThrow()
+  const insert = await ask("composer.insert", { text: "new draft" })
+  h.service.setFrameVisible(5, { bindingId: a, visible: false })
+  await expect(
+    h.service.confirmSessionAction(5, { bindingId: a, actionId: insert.actionId })
+  ).rejects.toThrow()
+  h.service.setFrameVisible(5, { bindingId: a, visible: true })
+  const revoked = await ask("composer.insert", { text: "other" })
+  h.state.revision++
+  await expect(
+    h.service.confirmSessionAction(5, { bindingId: a, actionId: revoked.actionId })
+  ).rejects.toThrow()
+  await expect(h.request(b, "session.readSummary")).rejects.toThrow()
+  await expect(h.request(a, "settings.write", { id: "filter", value: "user" })).rejects.toThrow()
+  await h.request(b, "settings.write", { id: "filter", value: "user" })
+  await expect(h.request(a, "settings.read")).resolves.toEqual({ filter: "user" })
+  await expect(h.request(b, "settings.write", { id: "filter", value: "invalid" })).rejects.toThrow()
+  await expect(h.request(a, "settings.read")).resolves.toEqual({ filter: "user" })
+  h.state.settingsByPlugin = {
+    example: [{ id: "language", type: "enum", title: "Language", default: "en", options: ["en", "zh"] }],
+  }
+  await expect(h.request(a, "settings.read")).resolves.toEqual({ language: "en" })
+  await expect(h.request(b, "settings.write", { id: "filter", value: "all" })).rejects.toThrow()
+  h.state.entries = []
+  const revokedSnapshot = await h.service.snapshot(5)
+  expect(revokedSnapshot.settingsByPlugin).toEqual({})
+  expect(revokedSnapshot.prefs.pluginSettings).toEqual({})
+  await expect(h.service.savePreference(5, {
+    sourceKey: h.key("cfg").sourceKey, change: { kind: "setting", pluginId: "example", id: "language", value: "zh" },
+  })).rejects.toThrow()
+  await expect(h.request(b, "settings.write", { id: "language", value: "zh" })).rejects.toThrow()
+})
+
+it("rejects an opening view when the route goes away and returns during the document read", async () => {
+  const h = host()
+  let resume!: () => void, started!: () => void
+  const ready = new Promise<void>(resolve => { started = resolve })
+  const delayed = new Promise<void>(resolve => { resume = resolve })
+  const original = h.bytes.getMockImplementation()!
+  h.bytes.mockImplementationOnce(async () => { started(); await delayed; return original() })
+  const pending = h.open("record")
+  await ready
+  h.service.setSessionRoute(5, {sessionId:null})
+  h.service.setSessionRoute(5, {sessionId:"chat"})
+  resume()
+  await expect(pending).rejects.toThrow()
+  await expect(h.open("record")).resolves.toBeTypeOf("string")
+})
+it("cancels an actual pending detail on route exit and denies its later response", async () => {
+  const h = host(), id = await h.open("record")
+  let resume!: () => void, started!: (signal:AbortSignal) => void
+  const ready = new Promise<AbortSignal>(resolve => { started = resolve })
+  const delayed = new Promise<void>(resolve => { resume = resolve })
+  h.detail.mockImplementationOnce(async (_session,_message,_part,signal) => {
+    started(signal); await delayed; return sessionToolPart(h.state.primary, "m2", "tool")
+  })
+  const pending = h.request(id, "session.readTool", {messageId:"m2",partId:"tool"})
+  const signal = await ready
+  expect(signal.aborted).toBe(false)
+  h.service.setSessionRoute(5,{sessionId:null})
+  expect(signal.aborted).toBe(true)
+  resume()
+  await expect(pending).rejects.toThrow()
+})

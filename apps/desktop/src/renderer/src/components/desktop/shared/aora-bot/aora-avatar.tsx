@@ -6,10 +6,12 @@ export function AoraAvatar({
   name,
   size,
   className,
+  staticOnly = false,
 }: {
   name: string
   size: number
   className?: string
+  staticOnly?: boolean
 }): React.JSX.Element {
   const containerRef = useRef<HTMLSpanElement>(null)
 
@@ -20,14 +22,14 @@ export function AoraAvatar({
     let destroy: (() => void) | undefined
 
     void import("./aora-runtime").then(({ mountAoraAvatar }) => {
-      if (!disposed) destroy = mountAoraAvatar(container, name, size)
+      if (!disposed) destroy = mountAoraAvatar(container, name, size, staticOnly)
     })
 
     return () => {
       disposed = true
       destroy?.()
     }
-  }, [name, size])
+  }, [name, size, staticOnly])
 
   return (
     <span

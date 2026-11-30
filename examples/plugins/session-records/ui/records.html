@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>会话记录</title>
+<style>
+  :root { color-scheme: light dark; font: 14px/1.6 system-ui, sans-serif }
+  body { margin: 0; padding: 16px; overflow-wrap: anywhere }
+  h1 { font-size: 1.2rem; margin: 0 0 .6rem }
+  p { margin: .3rem 0; white-space: pre-wrap }
+  #preferences, .actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap }
+  input, button, select { color: inherit; font: inherit }
+  button { cursor: pointer }
+  ol { padding: 0; list-style: none }
+  li { border-top: 1px solid GrayText; padding: .7rem 0 }
+  body.compact li { padding: .25rem 0 }
+  small { opacity: .8 }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere }
+  [hidden] { display: none !important }
+</style>
+<main>
+  <h1 id="heading">会话记录</h1>
+  <p id="summary" aria-live="polite"></p>
+  <section id="records" hidden>
+    <label>筛选已加载的记录 <input id="filter" type="search"></label>
+    <ol id="messages"></ol>
+    <button id="more" hidden>加载下一页</button>
+  </section>
+  <section id="preferences" hidden>
+    <label>行间距 <select id="density"><option>标准</option><option>紧凑</option></select></label>
+    <button id="save-density" type="button">保存行间距</button>
+  </section>
+  <p id="status" role="status"></p>
+</main>
+<script>"use strict";(()=>{function I(){return window===window.parent?Promise.reject(new Error("Desktop contribution requires a host frame")):new Promise((o,w)=>{let u=n=>{n.source!==window.parent||n.data?.type!=="vykor.desktop.connect"||n.data?.version!==1||n.ports.length!==1||(clearTimeout(m),window.removeEventListener("message",u),o(n.ports[0]))},m=setTimeout(()=>{window.removeEventListener("message",u),window.parent.postMessage({type:"vykor.desktop.error",version:1},"*"),w(new Error("Desktop host did not connect"))},15e3);window.addEventListener("message",u),window.parent.postMessage({type:"vykor.desktop.ready",version:1},"*")})}async function E(){let o=await I(),w=0,u=!1,m=new Map,n={context:new Set,surface:new Set,session:new Set};function t(e,r={}){if(u)return Promise.reject(new Error("Desktop host connection closed"));let a=String(++w);return new Promise((d,h)=>{let y=e==="composer.insert"?void 0:setTimeout(()=>x(null,"Desktop host request timed out"),3e4),x=(g,p)=>{clearTimeout(y),m.delete(a),p!==void 0?h(new Error(p)):d(g)};m.set(a,{finish:x});try{o.postMessage({version:1,id:a,method:e,params:r})}catch(g){x(null,String(g))}})}o.onmessage=({data:e})=>{if(e?.version===1)if(e.event==="context")for(let r of n.context)r(e.value);else if(e.event==="surface")for(let r of n.surface)r(e.value);else if(e.event==="session")for(let r of n.session)r(e.value);else m.get(e.id)?.finish(e.result,e.error)};function f(e,r){return{read:()=>t(e+".read"),subscribe:async a=>{r.add(a);try{a(await t(e+".subscribe"))}catch(d){throw r.delete(a),d}return()=>{r.delete(a),r.size||t(e+".subscribe",{active:!1}).catch(()=>{})}}}}function c(){u=!0,o.close(),n.context.clear(),n.surface.clear(),n.session.clear();for(let e of m.values())e.finish(null,"Desktop host connection closed");window.removeEventListener("pagehide",c)}return window.addEventListener("pagehide",c,{once:!0}),{host:{describe:()=>t("host.describe")},context:f("context",n.context),surface:f("surface",n.surface),session:{readSummary:()=>t("session.readSummary"),readMessages:(e={})=>t("session.readMessages",e),readTool:e=>t("session.readTool",e),subscribe:f("session",n.session).subscribe},navigation:{revealMessage:async e=>{await t("navigation.revealMessage",e)}},composer:{insert:async e=>{await t("composer.insert",e)}},settings:{read:()=>t("settings.read"),write:async e=>{await t("settings.write",e)}},view:{open:async e=>{await t("view.open",{id:e})},close:async()=>{await t("view.close")}},state:{read:()=>t("state.read"),write:async e=>{await t("state.write",{value:e})}},disconnect:c}}async function P(){let o=await E(),{placement:w,capabilities:u}=await o.host.describe(),m=new Set(Array.isArray(u)?u:[]),n=s=>m.has("desktop:"+s),t=s=>document.querySelector("#"+s),f=t("summary"),c=t("status"),e=t("messages"),r=t("filter"),a=t("more"),d=await o.settings.read();if(document.body.classList.toggle("compact",d.density==="紧凑"),w==="settings.extension"){t("heading").textContent="记录显示偏好";let s=t("density");s.value=String(d.density),t("preferences").hidden=!1,t("save-density").onclick=async()=>{try{await o.settings.write({id:"density",value:s.value}),c.textContent="行间距已保存"}catch{c.textContent="保存失败，请重新打开设置后再试。"}};return}let h=w==="shell.floating",y=!h&&n("session.readContent"),x=Math.max(1,Math.min(100,Math.floor(Number(d.pageSize)||50)));t("heading").textContent=h?"当前会话摘要":"会话记录",t("records").hidden=!y,!h&&!y&&(c.textContent="未批准读取会话正文。"),n("session.readSummary")||(f.textContent="未批准读取会话摘要。");let g=[],p=null,v=0,k=await o.state.read();k&&typeof k=="object"&&!Array.isArray(k)&&typeof k.filter=="string"&&(r.value=k.filter);function M(s,i){let l=document.createElement("button");return l.textContent=s,l.onclick=async()=>{l.disabled=!0;try{await i()}catch{c.textContent="操作未完成。请检查当前会话和已批准的权限。"}finally{l.disabled=!1}},l}function D(){e.replaceChildren();for(let s of g.filter(i=>i.text.includes(r.value))){let i=document.createElement("li");i.dataset.message=s.id;let l=document.createElement("p");l.textContent=s.text+(s.truncated?"…":"");let b=document.createElement("div");if(b.className="actions",d.showRole){let S=document.createElement("small");S.textContent=s.role==="user"?"用户":"助手",i.append(S)}i.append(l,b),n("navigation.revealMessage")&&b.append(M("定位原消息",async()=>{await o.navigation.revealMessage({messageId:s.id})})),s.text&&n("composer.insert")&&b.append(M("引用到草稿",async()=>{await o.composer.insert({text:String(d.quotePrefix)+s.text}),c.textContent="已追加到草稿"}));for(let S of s.tools){let T=document.createElement("pre");b.append(M("查看工具 "+S.name,async()=>{let L=await o.session.readTool({messageId:s.id,partId:S.partId});T.textContent=JSON.stringify(L,null,2)})),i.append(T)}e.append(i)}a.hidden=!p}async function C(){let s=++v;g=[],p=null,n("session.readSummary")&&(f.textContent=""),D();try{let[i,l]=await Promise.all([n("session.readSummary")?o.session.readSummary():null,y?o.session.readMessages({limit:x}):null]);if(s!==v)return;n("session.readSummary")&&(f.textContent=i?i.title+" · "+i.messageCount+" 条消息":"当前没有打开的会话"),l&&(g=l.messages,p=l.nextCursor,c.textContent="",D())}catch{s===v&&(c.textContent="当前会话暂不可读。")}}if(a.onclick=async()=>{if(!p||a.disabled)return;let s=v;a.disabled=!0;try{let i=await o.session.readMessages({cursor:p,limit:x});if(s!==v)return;g.push(...i.messages),p=i.nextCursor,D()}catch{s===v&&(c.textContent="记录已变化，请刷新后再试。")}finally{a.disabled=!1}},r.oninput=()=>{D(),o.state.write({filter:r.value}).catch(()=>{c.textContent="未能保存筛选条件。"})},await C(),n("session.readSummary")||y){let s=!0;await o.session.subscribe(()=>{if(s){s=!1;return}C()})}}P().catch(()=>{document.querySelector("#status").textContent="当前视图尚未连接到会话。"});})();
+</script>
+</html>
