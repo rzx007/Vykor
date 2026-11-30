@@ -7,12 +7,14 @@ afterEach(() => vi.useRealTimers())
 function makeClient() {
   const session = (id: string) => ({
     id,
-    ...(id === "child-A" || id === "fork-A" ? { parentId: "A" } : id === "child-B" ? { parentId: "B" } : {}),
+    ...(id === "child-A" || id === "fork-A" || id === "side-A" ? { parentId: "A" } : id === "child-B" ? { parentId: "B" } : {}),
+    ...(id === "side-A" || id === "child-A" ? { storage: "memory" } : {}),
     cwd: "D:/repo",
     title: id,
     model: "m",
     status: "idle" as const,
     metadata: { desktop: { workspaceMode: "outside_project" },
+      ...(id === "side-A" ? { fork: { sourceSessionId: "A" } } : {}),
       ...(id === "child-A" || id === "fork-A" ? { childId: "task-A" } : id === "child-B" ? { childId: "task-B" } : {}) },
     createdAt: 1,
     updatedAt: 1,
@@ -52,6 +54,31 @@ function makeClient() {
 function makeWebContents(id = 77) {
   return { id, once: vi.fn(), isDestroyed: () => false, send: vi.fn() }
 }
+
+it("gives image reads only to the live root and its verified side chat", async () => {
+  vi.useFakeTimers()
+  const service = new SessionSubscriptionService()
+  const client = makeClient()
+  const owner = makeWebContents()
+  try {
+    await service.openSession(client as never, owner as never, "A")
+    expect(service.getImageSessionToken(77, "A")).toBeDefined()
+    await service.openAuxSession(client as never, owner as never, { subscriptionId: "side-chat:impostor", sessionId: "child-A" })
+    expect(service.getImageSessionToken(77, "child-A")).toBeUndefined()
+    await service.openAuxSession(client as never, owner as never, { subscriptionId: "side-chat:one:check", sessionId: "side-A" })
+    expect(service.getImageSessionToken(77, "side-A")).toBeUndefined()
+    await service.openAuxSession(client as never, owner as never, { subscriptionId: "side-chat:one", sessionId: "side-A" })
+    const token = service.getImageSessionToken(77, "side-A")
+    expect(token).toBeDefined()
+    expect(service.getImageSessionToken(78, "side-A")).toBeUndefined()
+    await service.openSession(client as never, owner as never, "A")
+    expect(service.getImageSessionToken(77, "side-A")).toBe(token)
+    await service.openSession(client as never, owner as never, "B")
+    expect(service.getImageSessionToken(77, "side-A")).toBeUndefined()
+  } finally {
+    service.clearAll()
+  }
+})
 
 describe("session subscription owner lifecycle", () => {
   it.each(["fork", "task-kind", "task-owner", "task-child", "child-id"])("rejects Agents details ownership when actual worker evidence is %s", async mismatch => {
@@ -136,6 +163,7 @@ describe("session subscription owner lifecycle", () => {
       await service.openSession(client as never, owner as never, "A");
       expect(service.getOwnerSessionToken(77, "child-A")).toBeUndefined();
       expect(invalidated).toEqual(["child-A"]);
+      expect(owner.send).toHaveBeenCalledWith("session:image-access-revoked", "child-A");
     } finally { service.clearAll(); }
   });
   it("每个 webContents 只注册一次 destroyed 回收钩子", async () => {

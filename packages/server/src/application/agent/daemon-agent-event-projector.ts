@@ -1,5 +1,4 @@
 import type { ToolAppOriginProjector } from "./tool-app-origin-projector.js";
-import type { PluginAppToolOrigin } from "@vykor/plugin-contracts/runtime";
 import type { VykorAgent } from "@vykor/agent-runtime";
 import { isAgentExecutionLimitError } from "@vykor/agent-contracts";
 import type { AgentChildResult, AgentChildSpawnInput, AgentEvent, StreamEvent } from "@vykor/agent-contracts";
@@ -197,6 +196,19 @@ export class DaemonAgentEventProjector {
       case "output.generation.started":
         this.projectGenerationStarted(event);
         return;
+      case "output.image.started":
+      case "output.image.completed": {
+        const { sessionId, runId, inputId, childId } = event.context;
+        const state = runId ? this.transcripts.get(runId) : undefined;
+        const run = runId ? this.context.store.runs.getRun(runId) : undefined;
+        if (childId || !state || !run || state.sessionId !== sessionId || state.inputId !== inputId ||
+            run.sessionId !== sessionId || run.inputId !== inputId || run.status !== "running" ||
+            run.metadata.interruption !== undefined) return;
+        this.projectStream(event, event.type === "output.image.started"
+          ? { type: "image_generation_started", ...event.data }
+          : { type: "image_generation_completed", ...event.data });
+        return;
+      }
       case "model.retry.scheduled":
         this.projectModelRetry(event);
         return;
@@ -205,14 +217,19 @@ export class DaemonAgentEventProjector {
         return;
       case "tool.started":
         this.context.toolAppOrigins?.started(event);
-        this.projectStream(event, { type: "tool_use_start", toolUse: event.data.toolUse });
+        this.projectStream(event, { type: "tool_use_start", toolUse: event.data.toolUse }, {
+          hostImageGeneration: this.context.toolAppOrigins?.isHostImageGeneration(event) === true,
+        });
         return;
       case "tool.completed":
         this.projectStream(event, {
           type: "tool_use_end",
           toolUseId: event.data.toolUseId,
           result: event.data.result,
-        }, await this.context.toolAppOrigins?.completed(event));
+        }, {
+          toolAppOrigin: await this.context.toolAppOrigins?.completed(event),
+          hostImageGeneration: this.context.toolAppOrigins?.isHostImageGeneration(event) === true,
+        });
         return;
       case "usage.updated":
         this.projectUsage(event);
@@ -571,7 +588,7 @@ export class DaemonAgentEventProjector {
     }
   }
 
-  private projectStream(event: AgentEvent, stream: StreamEvent, toolAppOrigin?: PluginAppToolOrigin): void {
+  private projectStream(event: AgentEvent, stream: StreamEvent, trusted?: Parameters<SessionTranscriptProjection["projectStreamEvent"]>[2]): void {
     const runId = required(event.context.runId, "runId", event.type);
     const state = this.transcripts.get(runId);
     if (!state) throw new Error(`Transcript projection not started for run: ${runId}`);
@@ -586,7 +603,9 @@ export class DaemonAgentEventProjector {
     const before = direct ? undefined : this.context.events.checkpoint();
     let applied: ReturnType<SessionTranscriptProjection["projectStreamEvent"]>;
     const project = () => {
-      const result = toolAppOrigin ? this.context.transcriptProjection.projectStreamEvent(state, stream, {toolAppOrigin}) : this.context.transcriptProjection.projectStreamEvent(state, stream);
+      const result = trusted
+        ? this.context.transcriptProjection.projectStreamEvent(state, stream, trusted)
+        : this.context.transcriptProjection.projectStreamEvent(state, stream);
       if (stream.type === "tool_use_start") {
         this.clearToolGeneration(runId, (entry) => entry.toolUseId !== stream.toolUse.id);
       }
@@ -767,12 +786,16 @@ export class DaemonAgentEventProjector {
   ): void {
     const sessionId = event.context.sessionId;
     const runId = required(event.context.runId, "runId", event.type);
+    const state = this.transcripts.get(runId);
+    let settledGeneration = false;
     this.projectAtomicEvent(() => {
       const run = this.context.store.runs.getRun(runId);
       if (!run || (run.status !== "pending" && run.status !== "running")) return;
       this.clearToolGeneration(runId, entry => entry.generationId !== event.data.generationId || entry.attempt !== event.data.attempt);
-      const state = this.transcripts.get(runId);
-      if (state?.generationId === event.data.generationId && state.generationAttempt === event.data.attempt) state.generationSettled = true;
+      if (state?.generationId === event.data.generationId && state.generationAttempt === event.data.attempt && !state.generationSettled) {
+        this.context.transcriptProjection.settleRunningImages(state, event.data.status === "interrupted" ? "interrupted" : "failed");
+        settledGeneration = true;
+      }
       const alreadyApplied = this.context.store.conversations
         .listEvents({ sessionId })
         .some((candidate) =>
@@ -823,6 +846,7 @@ export class DaemonAgentEventProjector {
         });
       }
     });
+    if (state && settledGeneration) state.generationSettled = true;
   }
 
   private async finishRun(

@@ -142,6 +142,13 @@ interface DesktopSessionPartBase {
 
 export interface DesktopStandardSessionPart extends DesktopSessionPartBase {
   type: "text" | "reasoning" | "tool" | "tool_result" | "error" | "log"
+  mediaType?: string
+  sizeBytes?: number
+}
+
+export interface DesktopGeneratedImageSessionPart extends DesktopStandardSessionPart {
+  type: "text"
+  metadata: Record<string, unknown> & { generatedImage: true }
 }
 
 export interface DesktopAttachmentSessionPart extends DesktopSessionPartBase {

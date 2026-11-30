@@ -23,7 +23,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 
-async function harness(displayName = "screen.png", bytes = png, generated = false) {
+async function harness(displayName = "screen.png", bytes = png, generated: boolean | "unverified" = false) {
   const root = await mkdtemp(join(tmpdir(), "vk-attachment-image-"));
   roots.push(root);
   const databasePath = join(root, "store.db");
@@ -43,12 +43,15 @@ async function harness(displayName = "screen.png", bytes = png, generated = fals
       sessionId: "owner", messageId: message.id, type: "tool", status: "completed",
       toolName: "ImageGeneration", toolUseId: "generated-call", isError: false,
       input: { prompt: "generate" }, output: { content: [{ type: "text", text: "Generated image" }] },
+      metadata: { hostImageGeneration: true },
     });
     store.conversations.upsertMessagePart({
       sessionId: "owner", messageId: message.id, type: "attachment", status: "completed",
       assetId: asset.id, intent: "tool_resource", displayName: asset.displayName,
       mediaType: asset.mediaType, sizeBytes: asset.sizeBytes,
-      metadata: { source: "image_generation", toolUseId: "generated-call" },
+      metadata: { source: "image_generation", toolUseId: "generated-call",
+        ...(generated === true ? { hostImageGeneration: true } : {}),
+      },
     });
   } else {
     store.conversationTransactions.admitPrompt({
@@ -92,7 +95,7 @@ describe("authorized attachment image reads", () => {
   });
 
   it("does not borrow a successful generation call from a different message", async () => {
-    const { reader, asset, store } = await harness("generated.png", png, true);
+    const { reader, asset, store } = await harness("generated.png", png, "unverified");
     const parts = store.conversations.listMessageParts("owner");
     const tool = parts.find(part => part.type === "tool")!;
     const attachment = parts.find(part => part.type === "attachment")!;
@@ -104,17 +107,8 @@ describe("authorized attachment image reads", () => {
       .rejects.toThrow("attachment_resource_access_denied");
   });
 
-  it.each([
-    { toolName: "PluginTool", status: "completed" as const, isError: false },
-    { toolName: "ImageGeneration", status: "failed" as const, isError: true },
-    { toolName: "ImageGeneration", status: "completed" as const, isError: false, metadata: { modelGeneration: { generationId: "uncommitted-tool", attempt: 1, committed: false } } },
-    { toolName: "ImageGeneration", status: "completed" as const, isError: false, toolUseId: "unrelated-call" },
-  ])("does not trust generated-image metadata without a successful matching ImageGeneration call: %j", async override => {
-    const { reader, asset, store } = await harness("generated.png", png, true);
-    const tool = store.conversations.listMessageParts("owner").find(part => part.type === "tool")!;
-    store.conversations.upsertMessagePart({
-      id: tool.id, sessionId: tool.sessionId, messageId: tool.messageId, type: "tool", ...override,
-    });
+  it("does not treat a matching tool call as proof of the attachment's origin", async () => {
+    const { reader, asset } = await harness("generated.png", png, "unverified");
     await expect(reader.readImage({ authorizationSessionId: "owner", assetId: asset.id }))
       .rejects.toThrow("attachment_resource_access_denied");
   });

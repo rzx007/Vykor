@@ -101,6 +101,8 @@ export interface AgentExecutionContext {
   readonly modelAttempts?: ModelAttemptGate;
   readonly profile?: AgentExecutionProfile;
   readonly scope: AgentRunScope;
+  /** Host opt-in for interactive, persistent root conversation runs. */
+  readonly allowsNativeImageGeneration?: true;
   readonly tools?: ReadonlyMap<string, RunToolBinding>;
   /** Optional host proof, consulted only after the ordinary checker returns ask. */
   readonly confirmTool?: (input: { toolUse: ToolUseBlock; binding: RunToolBinding; scope: AgentRunScope }) => Promise<boolean>;
@@ -115,7 +117,7 @@ export interface AgentExecutionContext {
   observe?(event: AgentEventInput): void;
   getAppliedInputState?(): AppliedInputStateSnapshot;
   markInputsApplied?(inputIds: readonly string[]): Promise<void>;
-  takeSteeredInputs(options?: { closeIfEmpty?: boolean }): Promise<AgentChildInput[]>;
+  takeSteeredInputs(options?: { closeIfEmpty?: boolean }): Promise<import("./children.js").AgentSteerInput[]>;
   closeSteering(): void;
   /** Track the actual invocation, even when its timeout/abort race has returned. */
   observeInvocation(settled: Promise<void>): void;

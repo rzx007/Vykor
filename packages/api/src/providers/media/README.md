@@ -1,11 +1,13 @@
 # 模型图片内容
 
 从本地图片生成满足模型输入大小限制的内容，并处理历史工具结果中已经丢失的图片。
+这里也校验 Codex 原生生图返回的 PNG。
 
 ## 主要文件
 
 - [vision-image-preparer.ts](vision-image-preparer.ts)：读取图片、校验大小、旋转缩放、编码与缓存。
 - [native-image-payload.ts](native-image-payload.ts)：为消息准备图片内容，生成 data URL，替换缺失历史图片。
+- [generated-png.ts](generated-png.ts) 校验生成图片的 Base64、静态 PNG 结构、校验和、大小和尺寸。会话服务读取详情时复用同一校验。
 
 ## 调用与状态
 

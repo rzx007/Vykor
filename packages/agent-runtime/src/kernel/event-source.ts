@@ -85,6 +85,9 @@ export class AgentEventBus implements AgentEventSource {
           throw new AgentEventDeliveryError(error, event);
         }
       }
+      // The host saves these bytes through its reliable sink and publishes the
+      // resulting message part instead. General observers do not get raw images.
+      if (event.type === "output.image.completed") return;
       for (const listener of [...this.listeners]) {
         try {
           void Promise.resolve(listener(event)).catch(() => {});

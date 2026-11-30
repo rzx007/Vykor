@@ -1,7 +1,7 @@
 import { createToolExecutionContext } from "./tools/tool-execution-context";
 import { projectInstructionProgress, projectInstructionState, protectedProjectInstructionBlocks } from "./tools/project-instructions";
 import { createTurnRequest, composeTurnPrompt, appendSystemGuidance } from "./turn-context";
-import { runModelAttempt } from "./model/model-attempt-runner";
+import { runModelAttempt, type ModelAttemptResult } from "./model/model-attempt-runner";
 import { isModelAttemptControlFailure } from "./model/model-attempt-control";
 import { randomUUID } from "node:crypto";
 import { isAgentExecutionLimitError } from "@vykor/agent-contracts";
@@ -13,6 +13,7 @@ import type {
   ContentBlock,
   MemoryImageSource,
   ModelAttemptFinishedEvent,
+  StreamMessageParams,
 } from "@vykor/agent-contracts";
 import type { StreamEvent } from "@vykor/agent-contracts";
 import type { QueryEngine as IQueryEngine, QueryEngineOptions, MemoryRetriever, QueryRequestConfiguration } from "../types/runtime";
@@ -370,6 +371,18 @@ export class QueryEngine implements IQueryEngine {
     let childFinalizing = false;
     let outputContinuations = 0;
     let unverifiedOutput = "";
+    let nativeImageStartedForInput: boolean = false;
+    let nativeImageOfferedForInput: boolean = false;
+    let nativeImageAllowedForInput: boolean = options.execution?.allowsNativeImageGeneration === true;
+    const consumeFollowUps = async (closeIfEmpty = false) => {
+      const followUp = await this.consumeFollowUps(options, closeIfEmpty);
+      if (followUp.accepted) {
+        nativeImageStartedForInput = false;
+        nativeImageOfferedForInput = false;
+        nativeImageAllowedForInput = followUp.allowsNativeImageGeneration === true;
+      }
+      return followUp;
+    };
     const resetOutputContinuation = () => {
       outputContinuations = 0;
       unverifiedOutput = "";
@@ -417,7 +430,7 @@ export class QueryEngine implements IQueryEngine {
         this.messages.push(...reports.map(input => ({ type: "user" as const, content: input.content })));
         if (completionCheckCommand && reports.length) resetOutputContinuation();
         if (wait && childResults.hasPending()) {
-          const followUp = await this.consumeFollowUps(options);
+          const followUp = await consumeFollowUps();
           if (followUp.accepted) {
             if (completionCheckCommand) resetOutputContinuation();
             followingInput = true;
@@ -449,9 +462,26 @@ export class QueryEngine implements IQueryEngine {
       }
       const forcedFinalTurn = forceFinalResponse || childFinalizing;
       const deferText = Boolean(completionCheckCommand || childResults?.hasPending());
+      const continuingOutput = outputContinuations > 0 && !forcedFinalTurn;
+      const hostImageTool = runToolRegistry.inspect("ImageGeneration")?.source.kind === "agent"
+        ? runToolRegistry.get("ImageGeneration")
+        : undefined;
+      const checkNativeImagePermission = async (): Promise<boolean> => {
+        if (!hostImageTool || this.options.canUseNetwork?.() === false) return false;
+        const decision = await this.permissionChecker.checkTool(hostImageTool.name, {}, hostImageTool.inputSchema).catch(() => undefined);
+        return decision?.action === "allow" && this.options.canUseNetwork?.() !== false;
+      };
+      const canOfferNativeImage: boolean = hostImageTool !== undefined && requestConfiguration.client.supportsNativeImageGeneration === true
+        && options.execution?.allowsNativeImageGeneration === true && nativeImageAllowedForInput
+        && !nativeImageStartedForInput && !forcedFinalTurn && !continuingOutput && !completionCheckCommand
+        && endRunDefinitions.size === 0 && !trajectoryControl.hiddenTools.includes(hostImageTool.name)
+        && await checkNativeImagePermission();
+      const hiddenTools: readonly string[] = hostImageTool && (canOfferNativeImage || nativeImageOfferedForInput)
+        ? [...trajectoryControl.hiddenTools, hostImageTool.name]
+        : trajectoryControl.hiddenTools;
       const requestToolRegistry =
         toolDiscovery?.requestRegistry(
-          trajectoryControl.hiddenTools,
+          hiddenTools,
           forcedFinalTurn,
         ) ??
         toolRegistryForNames(
@@ -461,7 +491,7 @@ export class QueryEngine implements IQueryEngine {
             : runToolRegistry
                 .getAll()
                 .filter(
-                  (tool) => !trajectoryControl.hiddenTools.includes(tool.name),
+                  (tool) => !hiddenTools.includes(tool.name),
                 )
                 .map((tool) => tool.name),
         );
@@ -509,7 +539,6 @@ export class QueryEngine implements IQueryEngine {
       const trajectorySystem = trajectoryControl.guidance
         ? appendSystemGuidance(recoverySystem, trajectoryControl.guidance)
         : recoverySystem;
-      const continuingOutput = outputContinuations > 0 && !forcedFinalTurn;
       const system = continuingOutput
         ? appendSystemGuidance(trajectorySystem, OUTPUT_CONTINUATION_PROMPT)
         : trajectorySystem;
@@ -588,15 +617,20 @@ export class QueryEngine implements IQueryEngine {
       let inputBoundary = this.contextInputMeasurement.capture(request, requestConfiguration, requestHistory());
       let imagePrepared = false;
       let imageInAttempt = false;
-      const prepareRequest = toolImage ? () => {
-        if (imagePrepared || !toolImage.image.isCurrent()) return request;
-        imagePrepared = true;
-        const withImage = buildRequest(true);
-        inputBoundary = this.contextInputMeasurement.capture(withImage, requestConfiguration, requestHistory());
-        imageInAttempt = withImage.messages.some(message => message.type === "tool_result"
-          && message.toolUseId === toolImage.toolUseId
-          && message.content.some(block => block.type === "image" && block.source === toolImage.image.source));
-        return imageInAttempt ? { ...withImage, isEphemeralImageCurrent: toolImage.image.isCurrent } : withImage;
+      const prepareRequest: (() => Promise<StreamMessageParams>) | undefined = toolImage || canOfferNativeImage ? async () => {
+        const allowImageGeneration = canOfferNativeImage && await checkNativeImagePermission();
+        nativeImageOfferedForInput ||= allowImageGeneration;
+        let prepared = request;
+        if (toolImage && !imagePrepared && toolImage.image.isCurrent()) {
+          imagePrepared = true;
+          prepared = buildRequest(true);
+          inputBoundary = this.contextInputMeasurement.capture(prepared, requestConfiguration, requestHistory());
+          imageInAttempt = prepared.messages.some(message => message.type === "tool_result"
+            && message.toolUseId === toolImage.toolUseId
+            && message.content.some(block => block.type === "image" && block.source === toolImage.image.source));
+          if (imageInAttempt) prepared = { ...prepared, isEphemeralImageCurrent: toolImage.image.isCurrent };
+        }
+        return allowImageGeneration ? { ...prepared, allowImageGeneration: true as const } : prepared;
       } : undefined;
 
       // 网络重试冻结请求；接口明确报超长时，仅允许压缩后重建请求一次。
@@ -605,7 +639,7 @@ export class QueryEngine implements IQueryEngine {
         imageInAttempt = false;
         yield { type: "generation_started", generationId, attempt };
 
-        const modelAttempt = yield* runModelAttempt({
+        const modelAttempt: ModelAttemptResult = yield* runModelAttempt({
           deferText,
           client: requestConfiguration.client,
           request,
@@ -625,6 +659,7 @@ export class QueryEngine implements IQueryEngine {
         const attemptUsage = modelAttempt.usage;
         const attemptFailed = modelAttempt.failure;
         const clientInvoked = modelAttempt.clientInvoked;
+        nativeImageStartedForInput ||= modelAttempt.nativeImageStarted;
         stopReason = modelAttempt.stopReason;
         if (attemptFailed) {
           this.settleModelAttempt(attemptUsage, clientInvoked);
@@ -637,6 +672,8 @@ export class QueryEngine implements IQueryEngine {
           );
 
           if (options.signal?.aborted) throw options.signal.reason;
+          // The provider may already have fulfilled or charged for the image.
+          if (modelAttempt.nativeImageStarted) throw attemptFailed;
           if (!contextRecoveryAttempted && attemptFailed.info.kind === "invalid_request"
             && isPromptTooLongError(attemptFailed)) {
             contextRecoveryAttempted = true;
@@ -722,7 +759,7 @@ export class QueryEngine implements IQueryEngine {
           if (!canContinue && (reports.length || childResults!.hasPending())) {
             throw new MaxTurnsExceeded(maxTurnsLimit());
           }
-          const followUp = canContinue ? await this.consumeFollowUps(options) : undefined;
+          const followUp = canContinue ? await consumeFollowUps() : undefined;
           if (reports.length || followUp?.accepted) {
             if (completionCheckCommand) resetOutputContinuation();
             turnCount++;
@@ -739,7 +776,7 @@ export class QueryEngine implements IQueryEngine {
           }
           await refreshTurnLimit();
           if (turnCount + 1 < maxTurnsLimit()) {
-            const followUp = await this.consumeFollowUps(options);
+            const followUp = await consumeFollowUps();
             if (followUp.accepted) {
               resetOutputContinuation();
               turnCount++;
@@ -902,7 +939,7 @@ export class QueryEngine implements IQueryEngine {
             }
             repairTurnLimit = turnCount + 1 + COMPLETION_REPAIR_TURNS;
           }
-          const followUp = canContinue ? await this.consumeFollowUps(options, !failure) : undefined;
+          const followUp = canContinue ? await consumeFollowUps(!failure) : undefined;
           if (failure || followUp?.accepted) {
             resetOutputContinuation();
             turnCount++;
@@ -971,7 +1008,7 @@ export class QueryEngine implements IQueryEngine {
           );
         }
         preparedNextRequestConfiguration = this.preserveAcceptedFollowUp(
-          (await this.consumeFollowUps(options)).requestConfiguration,
+          (await consumeFollowUps()).requestConfiguration,
           turnCount,
         );
         continue;
@@ -1004,7 +1041,7 @@ export class QueryEngine implements IQueryEngine {
         && !forcedFinalTurn && outputContinuations < 2;
       // Automatic continuation must leave steering open for input arriving in
       // the next segment. A real follow-up always wins at this boundary.
-      const followUp = await this.consumeFollowUps(options, !canContinueOutput);
+      const followUp = await consumeFollowUps(!canContinueOutput);
       if (followUp.accepted) {
         yield { type: "complete", stopReason };
         resetOutputContinuation();
@@ -1049,6 +1086,7 @@ export class QueryEngine implements IQueryEngine {
   ): Promise<{
     accepted: boolean;
     requestConfiguration?: QueryRequestConfiguration;
+    allowsNativeImageGeneration?: true;
   }> {
     const followUps = await (options.execution?.takeSteeredInputs({
       closeIfEmpty,
@@ -1068,7 +1106,11 @@ export class QueryEngine implements IQueryEngine {
     await this.appendAppliedUserInputs(
       preparedFollowUps, followUps.flatMap(input => input.id ? [input.id] : []), options.execution,
     );
-    return { accepted: true, requestConfiguration };
+    return {
+      accepted: true,
+      requestConfiguration,
+      ...(followUps.every(input => input.allowsNativeImageGeneration === true) ? { allowsNativeImageGeneration: true } : {}),
+    };
   }
 
   private async appendAppliedUserInputs(
@@ -1374,7 +1416,7 @@ export class QueryEngine implements IQueryEngine {
     discoveryBlockedCalls: ReadonlySet<string>;
   }> {
     const discoveryBlockedCalls = new Set<string>();
-    const catalogNames = new Set(toolDiscovery?.catalog.map((row) => row.name));
+    const catalogNames = toolDiscovery?.getEligibleNames() ?? new Set<string>();
     const projectInstructions = projectInstructionState(this.messages, async path =>
       (await this.permissionChecker.checkTool("Read", { file_path: path })).action === "allow");
     const outcome = await executeCheckedTools({

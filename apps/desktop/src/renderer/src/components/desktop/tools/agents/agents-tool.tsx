@@ -47,6 +47,7 @@ const emptyTasks: DesktopSessionTask[] = []
 
 export function AgentsTool({
   active,
+  retainedImageSessionId,
   openRequest,
   onOpenFile,
   canOpenReview,
@@ -54,6 +55,7 @@ export function AgentsTool({
   onOpenTerminal,
 }: {
   active: boolean
+  retainedImageSessionId?: string
   openRequest?: { id: number; taskId?: string } | null
   onOpenFile: (path: string, line?: number) => void
   canOpenReview: boolean
@@ -61,11 +63,12 @@ export function AgentsTool({
   onOpenTerminal: (terminalId: string) => void
 }): React.JSX.Element {
   const tasks = useDesktopSessionStore((state) =>
-    active ? (state.sessionView?.tasks ?? emptyTasks) : emptyTasks
+    active || retainedImageSessionId ? (state.sessionView?.tasks ?? emptyTasks) : emptyTasks
   )
   const groups = useMemo(() => groupAgentTasks(tasks), [tasks])
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const selectedTask = tasks.find((task) => task.id === selectedTaskId)
+  const retainDetails = Boolean(retainedImageSessionId && selectedTask?.childSessionId === retainedImageSessionId)
   const handledOpenRequestRef = useRef<number | null>(null)
 
   const openTask = useCallback((task: DesktopSessionTask): void => {
@@ -93,7 +96,7 @@ export function AgentsTool({
       aria-label="子智能体"
       className={cn("size-full min-h-0 bg-conversation", active ? "flex flex-col" : "hidden")}
     >
-      {active ? (
+      {active || retainDetails ? (
         selectedTaskId ? (
           <AgentDetails
             key={selectedTask?.childSessionId ?? selectedTaskId}
@@ -235,6 +238,7 @@ function AgentDetails({
   onOpenTerminal: (terminalId: string) => void
 }): React.JSX.Element {
   const childSessionId = task?.childSessionId
+  const rootSessionId = task?.sessionId
   const [view, setView] = useState<DesktopSessionView | null>(null)
   const viewRef = useRef<DesktopSessionView | null>(null)
   const [loading, setLoading] = useState(Boolean(childSessionId))
@@ -381,6 +385,12 @@ function AgentDetails({
             <MessageScrollerViewport>
               <MessageScrollerContent className="min-h-full gap-6 px-5 py-5">
                 <ConversationTranscript
+                  imageIsCurrent={() => {
+                    const state = useDesktopSessionStore.getState()
+                    return state.activeSessionId === rootSessionId &&
+                      !!state.sessionView?.tasks.some((task) => task.id === taskId &&
+                        task.sessionId === rootSessionId && task.childSessionId === childSessionId)
+                  }}
                   tasks={view.tasks}
                   messages={view.messages}
                   parts={view.parts}

@@ -26,7 +26,8 @@ const run: DesktopSessionRun = {
 function render(
   runs: DesktopSessionRun[],
   running = false,
-  assistantParts?: DesktopSessionPart[]
+  assistantParts?: DesktopSessionPart[],
+  pendingPermissionCount = 0
 ): string {
   const messages = [
     { id: "user", role: "user" as const, seq: 1 },
@@ -65,6 +66,7 @@ function render(
             : parts,
           runs,
           running,
+          pendingPermissionCount,
           canEditLastUserMessage: false,
           onEditLastUserMessage: () => undefined,
           onCopyAssistantMessage: () => undefined,
@@ -195,6 +197,29 @@ it("shows the streaming reply status only in TaskDuration", () => {
   expect(html).toContain('aria-label="正在生成回复"')
   expect(html).toContain("新的回复")
   expect(html).not.toContain("正在生成回复...")
+})
+
+it.each(["native", "legacy"])("leaves current %s image wait to its card while preserving permission and completion status", (source) => {
+  const image: DesktopSessionPart = {
+    id: "image", messageId: "assistant", sessionId: "chat", seq: 1,
+    type: source === "native" ? "text" : "tool",
+    ...(source === "legacy" ? { toolName: "ImageGeneration", toolUseId: "call" } : {}),
+    status: "running", createdAt: 48_000, updatedAt: 48_000,
+    metadata: source === "native" ? { generatedImage: true } : { hostImageGeneration: true, toolProgress: { phase: "running" } },
+  }
+  const live: DesktopSessionRun = { ...run, status: "running", finishedAt: undefined }
+  const imageWait = render([live], true, [image])
+  expect(imageWait).toContain("仍在生成图片")
+  expect(imageWait).toContain("已等待 52 秒")
+  expect(imageWait).not.toContain("data-task-duration")
+  expect(render([live], true, [image], 1)).toContain('aria-label="等待你确认"')
+
+  const anotherTool: DesktopSessionPart = {
+    ...image, id: "shell", seq: 2, type: "tool", toolName: "Shell", toolUseId: "shell",
+    metadata: { toolProgress: { phase: "running" } },
+  }
+  expect(render([live], true, [image, anotherTool])).toContain("data-task-duration")
+  expect(render([run], false, [{ ...image, status: "failed" }])).toContain("用时")
 })
 
 it("shows one wall-clock duration across multiple runs of the same input", () => {

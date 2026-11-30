@@ -138,49 +138,49 @@
     },
     {
       "path": "apps/desktop/src/renderer/src/components/desktop/conversation-page/message/blocks/assistant-message.tsx",
-      "line": 53,
+      "line": 50,
       "text": "import { PluginUiHistoryCard } from \"../tool-details/plugin-ui-history-card\"",
       "reason": "Read-only historical transcript/card rendering; no iframe, open action or new App source."
     },
     {
       "path": "apps/desktop/src/renderer/src/components/desktop/conversation-page/message/blocks/assistant-message.tsx",
-      "line": 180,
+      "line": 177,
       "text": "        if (unit.type === \"plugin-ui\") {",
       "reason": "Read-only historical transcript/card rendering; no iframe, open action or new App source."
     },
     {
       "path": "apps/desktop/src/renderer/src/components/desktop/conversation-page/message/blocks/assistant-message.tsx",
-      "line": 182,
+      "line": 179,
       "text": "            <PluginUiHistoryCard",
       "reason": "Read-only historical transcript/card rendering; no iframe, open action or new App source."
     },
     {
       "path": "apps/desktop/src/renderer/src/components/desktop/conversation-page/message/models/message-render-model.ts",
-      "line": 9,
+      "line": 11,
       "text": "import { readPluginUiInstance, type PluginUiInstanceRecord } from \"@vykor/protocol\"",
       "reason": "Read-only historical transcript/card rendering; no iframe, open action or new App source."
     },
     {
       "path": "apps/desktop/src/renderer/src/components/desktop/conversation-page/message/models/message-render-model.ts",
-      "line": 25,
+      "line": 27,
       "text": "      type: \"plugin-ui\"",
       "reason": "Read-only historical transcript/card rendering; no iframe, open action or new App source."
     },
     {
       "path": "apps/desktop/src/renderer/src/components/desktop/conversation-page/message/models/message-render-model.ts",
-      "line": 28,
+      "line": 30,
       "text": "      instance: PluginUiInstanceRecord",
       "reason": "Read-only historical transcript/card rendering; no iframe, open action or new App source."
     },
     {
       "path": "apps/desktop/src/renderer/src/components/desktop/conversation-page/message/models/message-render-model.ts",
-      "line": 129,
+      "line": 124,
       "text": "      const source = readPluginUiInstance(part.metadata) ?? readPluginUiInstance(result?.metadata)",
       "reason": "Read-only historical transcript/card rendering; no iframe, open action or new App source."
     },
     {
       "path": "apps/desktop/src/renderer/src/components/desktop/conversation-page/message/models/message-render-model.ts",
-      "line": 137,
+      "line": 132,
       "text": "        units.push({ id: part.id, type: \"plugin-ui\", call: part, result, instance: source })",
       "reason": "Read-only historical transcript/card rendering; no iframe, open action or new App source."
     },
@@ -2971,7 +2971,7 @@
     {
       "path": "packages/domain-contracts/src/inputs/metadata.ts",
       "line": 20,
-      "text": "    for (const name of [\"pluginUi\", \"uiAction\", \"pluginUiSubmission\", \"pluginAppAction\", \"pluginAppSubmission\", \"pluginAppSource\", \"sessionObservationGrant\", \"sessionLookupAllowed\", \"appliedInputState\", \"steerTargetRunId\", \"promotion\"]) {",
+      "text": "    for (const name of [\"pluginUi\", \"uiAction\", \"pluginUiSubmission\", \"pluginAppAction\", \"pluginAppSubmission\", \"pluginAppSource\", \"sessionObservationGrant\", \"sessionLookupAllowed\", \"nativeImageChat\", \"appliedInputState\", \"steerTargetRunId\", \"promotion\"]) {",
       "reason": "Regression fixture or assertion for read-only history, retired admission, metadata rejection or removal."
     },
     {
@@ -3504,7 +3504,7 @@
     },
     {
       "path": "packages/server/src/application/daemon-application.ts",
-      "line": 1161,
+      "line": 1163,
       "text": "        recoverPluginUiActions: () => { retirePluginUiActions(store); this.pluginApps.actions.recover(); },",
       "reason": "Assembles history service and startup settlement, no old activity service."
     },
@@ -3636,13 +3636,13 @@
     },
     {
       "path": "packages/server/src/application/session/interactions/session-interaction-service.ts",
-      "line": 504,
+      "line": 505,
       "text": "      if (Object.hasOwn(sourceRun.metadata, \"uiAction\") || Object.hasOwn(sourceRun.metadata, \"pluginAppAction\")) {",
       "reason": "Explicit generic-resume refusal for historical actions; no replay."
     },
     {
       "path": "packages/server/src/application/session/interactions/session-interaction-service.ts",
-      "line": 508,
+      "line": 509,
       "text": "          \"plugin_ui_action_not_resumable\",",
       "reason": "Explicit generic-resume refusal for historical actions; no replay."
     },
@@ -3822,13 +3822,13 @@
     },
     {
       "path": "packages/server/src/application/session/transcript/transcript-projection.ts",
-      "line": 8,
+      "line": 10,
       "text": "import { readPluginUiInstance } from \"@vykor/domain-contracts/plugin-apps/history\";",
       "reason": "P13 reviewed ownership migration: original historical record parsing, reserved metadata defense, or wire error adapter only; no new execution API."
     },
     {
       "path": "packages/server/src/application/session/transcript/transcript-projection.ts",
-      "line": 263,
+      "line": 317,
       "text": "        const existing = previous && readPluginUiInstance(previous.metadata);",
       "reason": "Preserves already persisted historical source Part during transcript projection."
     },
@@ -4158,13 +4158,13 @@
     },
     {
       "path": "packages/services/src/conversations/conversation-transactions.ts",
-      "line": 465,
+      "line": 466,
       "text": "          const { pluginUi: _pluginUi, uiAction: _uiAction, pluginUiSubmission: _pluginUiSubmission, pluginAppAction: _pluginAppAction, pluginAppSubmission: _pluginAppSubmission, pluginAppSource: _pluginAppSource, ...importedMetadata } = partInput.metadata ?? {};",
       "reason": "Rejects/strips forged host metadata or recognizes non-model historical presentation."
     },
     {
       "path": "packages/services/src/conversations/conversation-tree-operations.ts",
-      "line": 96,
+      "line": 101,
       "text": "      const { pluginUi: _pluginUi, uiAction: _uiAction, pluginUiSubmission: _pluginUiSubmission, pluginAppAction: _pluginAppAction, pluginAppSubmission: _pluginAppSubmission, pluginAppSource: _pluginAppSource, ...copiedMetadata } = part.metadata;",
       "reason": "Rejects/strips forged host metadata or recognizes non-model historical presentation."
     },

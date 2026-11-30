@@ -21,6 +21,7 @@ import {
   replaceMissingToolResultImages,
   withoutRevokedMemoryImages,
 } from "./media/native-image-payload.js";
+import { decodeGeneratedPng } from "./media/generated-png.js";
 
 const DEFAULT_CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 const JWT_AUTH_CLAIM = "https://api.openai.com/auth";
@@ -52,6 +53,7 @@ export function buildCodexHeaders(token: string, sessionId?: string): Record<str
 }
 
 export class CodexSubscriptionClient implements StreamingMessageClient {
+  readonly supportsNativeImageGeneration = true;
   private readonly url: string;
 
   constructor(private config: ProviderConfig) {
@@ -71,6 +73,8 @@ export class CodexSubscriptionClient implements StreamingMessageClient {
 
   private async *streamOnce(params: StreamMessageParams): AsyncIterable<StreamEvent> {
     const input = await convertMessagesToCodex(params.messages, params.abortSignal);
+    const tools = params.tools?.map(convertToolToCodex) ?? [];
+    if (params.allowImageGeneration === true) tools.push({ type: "image_generation" });
     const body: Record<string, unknown> = {
       model: params.model,
       store: false,
@@ -82,9 +86,7 @@ export class CodexSubscriptionClient implements StreamingMessageClient {
       tool_choice: "auto",
       parallel_tool_calls: true,
     };
-    if (params.tools?.length) {
-      body.tools = params.tools.map(convertToolToCodex);
-    }
+    if (tools.length) body.tools = tools;
 
     const lifecycle = createRequestLifecycle({
       external: params.abortSignal,
@@ -136,18 +138,33 @@ export class CodexSubscriptionClient implements StreamingMessageClient {
       const outputPhases = new Map<string, "commentary" | "final_answer">();
       const toolProgress = new Map<string, { toolUseId?: string; toolName?: string; receivedChars: number; filePath?: string | null }>();
       const pathSummaries = new Map<string, ReturnType<typeof createToolPathSummary>>();
+      const generatedImages = new Map<string, Buffer | undefined>();
       let stopReason = "end_turn";
       let completed = false;
+      let imageTerminalSeen = false;
       let incompleteReason: string | undefined;
 
       lifecycle.markStreamStarted();
       try {
-        for await (const event of iterSseEvents(response.body, async () => {
+        for await (const event of iterSseEvents(response.body, lifecycle.signal, async () => {
           lifecycle.touch();
           await params.onStreamActivity?.();
         })) {
+          lifecycle.signal.throwIfAborted();
           const eventType = event.type;
           const responsePayload = event.response;
+          if (params.allowImageGeneration === true) {
+            for (const image of hostedImageItems(event)) {
+              if (!generatedImages.has(image.id)) {
+                generatedImages.set(image.id, undefined);
+                yield { type: "image_generation_started", imageId: image.id };
+              }
+              if (image.result !== undefined && !generatedImages.get(image.id)) {
+                const bytes = decodeGeneratedPng(image.result);
+                if (bytes) generatedImages.set(image.id, bytes);
+              }
+            }
+          }
           if (isRecord(responsePayload)) {
             const usage = usageFromResponse(responsePayload,
               eventType === "response.completed" || eventType === "response.incomplete" || eventType === "response.failed");
@@ -220,32 +237,56 @@ export class CodexSubscriptionClient implements StreamingMessageClient {
               ...parseToolInput(item.arguments),
             });
           } else if (eventType === "response.completed") {
-            completed = true;
-            stopReason = toolCalls.length > 0 ? "tool_use" : "stop";
+            if (!generatedImages.size || isRecord(responsePayload)) {
+              completed = true;
+              stopReason = toolCalls.length > 0 ? "tool_use" : "stop";
+              if (generatedImages.size) {
+                imageTerminalSeen = true;
+                incompleteReason = undefined;
+                break;
+              }
+            }
           } else if (eventType === "response.incomplete") {
             incompleteReason = readIncompleteReason(event);
+            if (incompleteReason !== undefined && generatedImages.size) {
+              completed = false;
+              imageTerminalSeen = true;
+              break;
+            }
           } else if (eventType === "response.failed") {
             throw this.streamFailure(event, "Codex response failed", response.headers);
           } else if (eventType === "error") {
             throw this.streamFailure(event, "Codex error", response.headers);
           }
         }
-      } catch (error) {
-        throw this.failModelRequest(error, "stream", lifecycle, params.abortSignal);
-      }
-
-      if (!completed) {
-        if (incompleteReason !== undefined && isLengthLimitedIncomplete(incompleteReason)) {
-          stopReason = toolCalls.length > 0 ? "tool_use" : "max_tokens";
-        } else if (incompleteReason !== undefined) {
-          throw protocolFailure(`Codex 响应未完成：${incompleteReason}`);
-        } else {
-          throw streamIncompleteFailure(
-            "Codex 流在收到 response.completed 前结束",
-          );
+        if (generatedImages.size && !imageTerminalSeen) {
+          throw streamIncompleteFailure("Codex 生图流在收到可核实的响应终态前结束");
         }
+        if (!completed) {
+          if (incompleteReason !== undefined && isLengthLimitedIncomplete(incompleteReason)) {
+            stopReason = toolCalls.length > 0 ? "tool_use" : "max_tokens";
+          } else if (incompleteReason !== undefined) {
+            throw protocolFailure(`Codex 响应未完成：${incompleteReason}`);
+          } else {
+            throw streamIncompleteFailure("Codex 流在收到 response.completed 前结束");
+          }
+        }
+        lifecycle.signal.throwIfAborted();
+      } catch (error) {
+        const failure = this.failModelRequest(error, "stream", lifecycle, params.abortSignal);
+        if (!params.abortSignal?.aborted && generatedImages.size && failure instanceof ModelRequestFailure) {
+          // The image may already have been generated and charged upstream.
+          throw new ModelRequestFailure("Codex 生图开始后未收到可交付的响应", {
+            kind: failure.info.kind, phase: "stream", retryable: false,
+          });
+        }
+        throw failure;
       }
 
+      for (const [imageId, data] of generatedImages) {
+        lifecycle.signal.throwIfAborted();
+        if (data) yield { type: "image_generation_completed", imageId, data };
+      }
       for (const toolUse of toolCalls) {
         if (toolUse.inputError) toolUse.inputError.stopReason = incompleteReason ?? stopReason;
         yield {
@@ -285,6 +326,27 @@ export class CodexSubscriptionClient implements StreamingMessageClient {
       request_id: event.request_id ?? error.request_id ?? response?.request_id,
     }, "stream");
   }
+}
+
+function hostedImageItems(event: Record<string, unknown>): Array<{ id: string; result?: unknown }> {
+  const { type } = event;
+  if (type === "response.image_generation_call.in_progress"
+    || type === "response.image_generation_call.generating"
+    || type === "response.image_generation_call.completed"
+    || type === "response.image_generation_call.partial_image") {
+    return typeof event.item_id === "string" && event.item_id ? [{ id: event.item_id }] : [];
+  }
+  const terminal = type === "response.completed" || type === "response.incomplete";
+  const items = type === "response.output_item.added" || type === "response.output_item.done"
+    ? [event.item]
+    : terminal && isRecord(event.response) && Array.isArray(event.response.output) ? event.response.output : [];
+  return items.flatMap(item => {
+    if (!isRecord(item) || item.type !== "image_generation_call" || typeof item.id !== "string" || !item.id) return [];
+    const png = (item.media_type === undefined || item.media_type === "image/png")
+      && (item.output_format === undefined || item.output_format === "png");
+    const result = type === "response.output_item.done" || terminal ? item.result : undefined;
+    return [{ id: item.id, result: png ? result : undefined }];
+  });
 }
 
 function extractAccountId(token: string): string {
@@ -393,41 +455,59 @@ function convertToolToCodex(tool: ToolDefinition): Record<string, unknown> {
 
 async function* iterSseEvents(
   body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
   onRead?: () => void | Promise<void>,
 ): AsyncIterable<Record<string, unknown>> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let reachedEnd = false;
+  let cancelled = false;
+  const cancel = () => {
+    if (cancelled || reachedEnd) return;
+    cancelled = true;
+    void reader.cancel().catch(() => undefined);
+  };
 
   try {
+    signal.throwIfAborted();
+    signal.addEventListener("abort", cancel, { once: true });
     while (true) {
       const { value, done } = await reader.read();
-      if (done) break;
+      signal.throwIfAborted();
+      if (done) {
+        reachedEnd = true;
+        break;
+      }
       await onRead?.();
+      const searchStart = Math.max(0, buffer.length - 3);
       buffer += decoder.decode(value, { stream: true });
-      yield* drainSseBuffer(buffer, (next) => {
+      yield* drainSseBuffer(buffer, searchStart, (next) => {
         buffer = next;
       });
     }
     buffer += decoder.decode();
-    yield* drainSseBuffer(`${buffer}\n\n`, (next) => {
+    yield* drainSseBuffer(`${buffer}\n\n`, Math.max(0, buffer.length - 3), (next) => {
       buffer = next;
     });
   } finally {
+    signal.removeEventListener("abort", cancel);
+    cancel();
     reader.releaseLock();
   }
 }
 
 function* drainSseBuffer(
   buffer: string,
+  searchStart: number,
   setBuffer: (value: string) => void,
 ): Iterable<Record<string, unknown>> {
+  const delimiter = /\r?\n\r?\n/g;
+  delimiter.lastIndex = searchStart;
   let cursor = 0;
-  while (true) {
-    const next = buffer.indexOf("\n\n", cursor);
-    if (next === -1) break;
-    const frame = buffer.slice(cursor, next);
-    cursor = next + 2;
+  for (let next = delimiter.exec(buffer); next; next = delimiter.exec(buffer)) {
+    const frame = buffer.slice(cursor, next.index);
+    cursor = delimiter.lastIndex;
     const data = frame
       .split(/\r?\n/)
       .filter((line) => line.startsWith("data:"))
@@ -452,7 +532,7 @@ function readIncompleteReason(event: Record<string, unknown>): string | undefine
     : isRecord(event.incomplete_details)
       ? event.incomplete_details
       : undefined;
-  return isRecord(details) && typeof details.reason === "string" ? details.reason : undefined;
+  return isRecord(details) && typeof details.reason === "string" ? details.reason.trim() || undefined : undefined;
 }
 
 function isLengthLimitedIncomplete(reason: string): boolean {

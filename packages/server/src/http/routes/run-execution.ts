@@ -34,6 +34,7 @@ async function submitPrompt(
   admit: (input: AdmitPromptInput) => Promise<AdmitPromptResult>,
   body: Record<string, unknown>,
   traceId: string | undefined,
+  interactiveChat = false,
 ): Promise<Response> {
   let input;
   try {
@@ -44,6 +45,7 @@ async function submitPrompt(
     input = {
       ...parsed,
       ...(parsed.delivery !== "steer" ? { allowSessionLookup: true as const } : {}),
+      ...(interactiveChat ? { interactiveChat: true as const } : {}),
       ...(observationTargetSessionId === undefined ? {} : { observationTargetSessionId }),
       traceId,
     };
@@ -78,7 +80,7 @@ export function createRunExecutionRoutes(
       if (!sessionId) return errorResponse(400, "sessionId is required");
       try {
         const body = await readJson(c);
-        return submitPrompt(input => context.application.admitPrompt(sessionId, input), body, context.traces.get(c.req.raw));
+        return submitPrompt(input => context.application.admitPrompt(sessionId, input), body, context.traces.get(c.req.raw), true);
       } catch (error) {
         return protocolValidationErrorResponse(error);
       }
@@ -118,6 +120,7 @@ export function createRunExecutionRoutes(
           attachments,
           ...(outputSchema !== undefined ? { outputSchema } : {}),
           ...(isRecord(body.metadata) ? { metadata: body.metadata } : {}),
+          interactiveChat: true,
           traceId: context.traces.get(c.req.raw),
         });
         return jsonResponse(admitted, 202);

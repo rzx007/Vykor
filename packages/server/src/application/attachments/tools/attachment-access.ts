@@ -1,4 +1,4 @@
-import type { SessionInputAttachmentRecord } from "@vykor/domain-contracts/attachments";
+import type { AttachmentAssetRecord, SessionInputAttachmentRecord } from "@vykor/domain-contracts/attachments";
 import { createHash } from "node:crypto";
 import { isCommittedModelPart, type SessionMessagePartRecord, type SessionRecord } from "@vykor/domain-contracts/sessions";
 import { officeFormat, OFFICE_MEDIA_TYPES } from "@vykor/domain-contracts/attachments";
@@ -18,32 +18,43 @@ export interface AttachmentSessionReferenceQueries {
     sessionId: string,
   ): SessionInputAttachmentRecord[];
   listMessageParts?(sessionId: string): SessionMessagePartRecord[];
+  getAttachment?(assetId: string): Pick<AttachmentAssetRecord, "chatSources"> | undefined;
 }
 
 type AttachmentReference = Pick<SessionInputAttachmentRecord, "assetId" | "displayName" | "mediaType" | "sizeBytes">;
 
 export interface GeneratedImageReference extends AttachmentReference {
   toolUseId: string;
+  seq: number;
+  messageId: string;
 }
 
-/** Only a successful generation in this message can establish a generated attachment reference. */
+/** Read only attachment references issued by the host's successful generation projection. */
 export function generatedImageReferences(parts: readonly SessionMessagePartRecord[], sessionId: string): GeneratedImageReference[] {
   const references: GeneratedImageReference[] = [];
   for (const part of parts) {
     if (part.sessionId !== sessionId || part.type !== "attachment" || !part.assetId ||
-        part.status !== "completed" || part.metadata.source !== "image_generation" || !isCommittedModelPart(part) ||
+        part.status !== "completed" || part.metadata.source !== "image_generation" ||
+        part.metadata.hostImageGeneration !== true || !isCommittedModelPart(part) ||
         typeof part.displayName !== "string" || !part.displayName ||
-        typeof part.mediaType !== "string" || !part.mediaType ||
-        typeof part.sizeBytes !== "number" || !Number.isSafeInteger(part.sizeBytes) || part.sizeBytes < 0) continue;
-    // Free plugin result metadata may claim generatedImages; the matching host tool call grants access.
-    if (typeof part.metadata.toolUseId !== "string" || !parts.some(tool =>
-      tool.sessionId === sessionId && tool.messageId === part.messageId && tool.type === "tool" &&
-      tool.toolName === "ImageGeneration" && tool.toolUseId === part.metadata.toolUseId &&
-      tool.status === "completed" && !tool.isError && isCommittedModelPart(tool),
-    )) continue;
-    references.push({ assetId: part.assetId, displayName: part.displayName, mediaType: part.mediaType, sizeBytes: part.sizeBytes, toolUseId: part.metadata.toolUseId });
+        typeof part.mediaType !== "string" || !part.mediaType.startsWith("image/") ||
+        typeof part.sizeBytes !== "number" || !Number.isSafeInteger(part.sizeBytes) || part.sizeBytes < 0 ||
+        typeof part.metadata.toolUseId !== "string" || !part.metadata.toolUseId) continue;
+    references.push({
+      assetId: part.assetId, displayName: part.displayName, mediaType: part.mediaType, sizeBytes: part.sizeBytes,
+      toolUseId: part.metadata.toolUseId, seq: part.seq, messageId: part.messageId,
+    });
   }
   return references;
+}
+
+/** A copied message can display a temporary original without borrowing its chat's model access. */
+export function allowsGeneratedImageModelAccess(
+  asset: Pick<AttachmentAssetRecord, "chatSources"> | undefined,
+  sessionId: string,
+): boolean {
+  const original = asset?.chatSources?.[0];
+  return original?.storage !== "memory" || original.sessionId === sessionId;
 }
 
 export interface AttachmentAuthorizationSessionResolver {
@@ -123,6 +134,10 @@ export function createAttachmentAuthorizationSessionResolver(options: {
     resolve(executionSessionId) {
       const session = options.store.getSession(executionSessionId);
       if (!session) return undefined;
+      const fork = session.metadata?.fork;
+      if (fork && typeof fork === "object" && "sourceSessionId" in fork && fork.sourceSessionId === session.parentId) {
+        return session.id;
+      }
       return session.parentId
         ? options.liveChildren.resolveRootSessionId(executionSessionId)
         : session.id;
@@ -295,7 +310,7 @@ function validateReference(
     if (reference) return reference;
     const generated = generatedImageReferences(store.listMessageParts?.(sessionId) ?? [], sessionId)
       .find(candidate => candidate.assetId === assetId);
-    if (generated) return generated;
+    if (generated && allowsGeneratedImageModelAccess(store.getAttachment?.(assetId), sessionId)) return generated;
   } catch {
     // Deliberately collapse missing sessions and storage details into one access error.
   }

@@ -580,5 +580,6 @@ export type DesktopAPI = {
     onDaemonRestarted: (listener: () => void) => () => void
     onUpdated: (listener: (value: DesktopSessionUpdate) => void) => () => void
     onAuxUpdated: (listener: (value: DesktopAuxSessionUpdate) => void) => () => void
+    onImageAccessRevoked: (listener: (sessionId: string) => void) => () => void
   }
 }

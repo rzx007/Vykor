@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type RefObject } from "react"
+import { lazy, Suspense, useRef, type RefObject } from "react"
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react"
 import { Button } from "@renderer/components/ui/button"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
@@ -9,13 +9,12 @@ import {
 import {
   ImagePreviewUnavailableError,
   imageSourceKey,
-  readImageSource,
   type ImageGallery,
   type ImageSource,
 } from "./image-source"
 import { imageFeedbackText } from "./image-annotations"
-import type { DesktopAttachmentPreview } from "@shared/attachment-types"
 import { toast } from "@renderer/lib/toast"
+import { useImagePreview } from "./use-chat-image-preview"
 
 const ImageViewer = lazy(() =>
   import("./image-viewer").then((module) => ({ default: module.ImageViewer }))
@@ -48,46 +47,12 @@ export function ImageViewerPanel({
     surfaceRef.current?.focus({ preventScroll: true })
     onNavigate?.(direction)
   }
-  const [loaded, setLoaded] = useState<{
-    source: ImageSource
-    scopeId: string
-    request: number
-    preview?: DesktopAttachmentPreview
-    error?: string
-    retryable?: boolean
-  } | null>(null)
-  const version = useRef(0)
   const support = useDesktopSessionStore(
     (state) => state.attachmentSupport?.interactionEnabled ?? false
   )
-  const readImage = useCallback(() => {
-    const request = ++version.current
-    void readImageSource(source)
-      .then((preview) => {
-        if (request === version.current) setLoaded({ source, scopeId, request, preview })
-      })
-      .catch((error) => {
-        if (request === version.current)
-          setLoaded({
-            source,
-            scopeId,
-            request,
-            error:
-              error instanceof ImagePreviewUnavailableError
-                ? error.message
-                : "无法读取图片，请重新读取。",
-            retryable: !(error instanceof ImagePreviewUnavailableError),
-          })
-      })
-  }, [source, scopeId])
-  useEffect(() => {
-    readImage()
-    return () => {
-      version.current += 1
-    }
-  }, [readImage])
-  const currentLoad = loaded?.source === source && loaded.scopeId === scopeId ? loaded : null
-  const preview = currentLoad?.preview
+  const { preview, error, isCurrent, retry } = useImagePreview(source, { scopeId })
+  const unavailable = error instanceof ImagePreviewUnavailableError
+  const readError = unavailable ? error.message : error ? "无法读取图片，请重新读取。" : undefined
   return (
     <div
       ref={surfaceRef}
@@ -150,21 +115,17 @@ export function ImageViewerPanel({
         {!preview ? (
           <div className="grid h-full place-items-center px-4 text-sm text-muted-foreground">
             <div className="flex max-w-sm flex-col items-center gap-3 text-center">
-              <p role={currentLoad?.error ? "alert" : "status"} aria-busy={!currentLoad?.error}>
-                {currentLoad?.error ?? "正在读取图片…"}
+              <p role={readError ? "alert" : "status"} aria-busy={!readError}>
+                {readError ?? "正在读取图片…"}
               </p>
-              {currentLoad?.error && currentLoad.retryable ? (
+              {readError && !unavailable ? (
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
                   shape="pill"
                   aria-label="重新读取图片"
-                  onClick={() => {
-                    if (currentLoad.request !== version.current) return
-                    setLoaded(null)
-                    readImage()
-                  }}
+                  onClick={retry}
                 >
                   <RefreshCw data-icon="inline-start" strokeWidth={1.75} />
                   重新读取
@@ -191,14 +152,19 @@ export function ImageViewerPanel({
               name={source.name}
               onOpenOriginal={
                 source.kind === "attachment"
-                  ? () => window.desktop.attachments.open({ assetId: source.assetId })
+                  ? async () => {
+                      if (isCurrent?.())
+                        return window.desktop.attachments.open({ assetId: source.assetId })
+                    }
                   : undefined
               }
               onFeedback={
-                !source.readOnly && support && (!gallery || !!gallery.composerScope)
+                source.kind !== "generated" &&
+                !source.readOnly &&
+                support &&
+                (!gallery || !!gallery.composerScope)
                   ? async (marked, regions, width, height) => {
-                      const request = currentLoad.request
-                      if (request !== version.current) return
+                      if (!isCurrent?.()) return
                       const state = useDesktopSessionStore.getState()
                       const sessionId = state.activeSessionId
                       const ownsSession = sessionId
@@ -217,7 +183,7 @@ export function ImageViewerPanel({
                         gallery?.composerScope ||
                         (sessionId ? sessionComposerScope(sessionId) : NEW_CONVERSATION_SCOPE)
                       const bytes = await marked.arrayBuffer()
-                      if (request !== version.current) return
+                      if (!isCurrent?.()) return
                       const current = useDesktopSessionStore.getState()
                       if (
                         current.activeSessionId !== sessionId ||

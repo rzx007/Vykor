@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { getDataDir } from "@vykor/host-config";
 
-import { isCommittedModelPart } from "@vykor/domain-contracts/sessions";
+import { isCommittedModelPart, withoutGeneratedImageOutput } from "@vykor/domain-contracts/sessions";
 import { readPluginUiAction } from "@vykor/domain-contracts/plugin-apps/history";
 import type { SessionInputRecord, SessionMessagePartRecord, SessionMessageRecord, SessionRecord, SessionRunRecord } from "@vykor/domain-contracts/sessions";
 import { publicToolResult } from "@vykor/agent-contracts";
@@ -180,7 +180,7 @@ function buildJson(input: BuildSessionExportInput): string {
 }
 
 function publicExportInput(input: BuildSessionExportInput): BuildSessionExportInput {
-  return { ...input, parts: input.parts.map(part => ({ ...part,
+  return { ...input, parts: input.parts.map(withoutGeneratedImageOutput).map(part => ({ ...part,
     ...(part.output !== undefined ? { output: publicToolResult(part.output) } : {}),
     metadata: publicToolResult(part.metadata) as Record<string, unknown>,
   })) };

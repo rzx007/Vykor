@@ -32,6 +32,8 @@ export interface AdmitPromptInput {
   observationTargetSessionId?: string;
   /** Set only by the ordinary queued HTTP prompt route. */
   allowSessionLookup?: true;
+  /** Supplied by the ordinary chat request or edit route after transport parsing. */
+  interactiveChat?: true;
   outputSchema?: Record<string, unknown>;
   items: SessionUserInputItem[];
   content?: string;
@@ -148,6 +150,7 @@ export interface RunAdmissionRuntimeQueue {
       delivery: "steer";
       traceId?: string;
       metadata?: Record<string, unknown>;
+      allowsNativeImageGeneration?: true;
     },
     options?: { expectedActiveRunId?: string },
   ):
@@ -496,7 +499,9 @@ export class RunAdmissionService {
           attachments: input.attachments,
           metadata,
         },
-        run: { metadata: { ...outputSchemaMetadata(input.runMetadata, input.outputSchema), traceId } },
+        run: { metadata: { ...outputSchemaMetadata(input.runMetadata, input.outputSchema), traceId,
+          ...(input.interactiveChat ? { nativeImageChat: true } : {}),
+        } },
       },
       createRun: this.options.runtimeQueue.hasRuntime,
     });

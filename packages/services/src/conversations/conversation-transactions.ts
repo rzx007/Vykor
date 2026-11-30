@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { withoutGeneratedImageOutput } from "@vykor/domain-contracts/sessions";
 import { isDeepStrictEqual } from "node:util";
 
 import { type AdmitPromptInput, type AdmitPromptWithRunInput, type ReplaceTranscriptInput } from "./commands.js";
@@ -503,7 +504,7 @@ export class ConversationTransactions {
       this.conversations.appendEventInMemory({
         type: "session.transcript.replaced",
         sessionId: input.sessionId,
-        payload: { messages: clone(messages), parts: clone(parts) },
+        payload: { messages: clone(messages), parts: clone(parts.map(withoutGeneratedImageOutput)) },
       });
       this.testHooks?.afterTranscriptReplacement?.();
       this.saveChanges?.();
@@ -615,7 +616,7 @@ export class ConversationTransactions {
       this.conversations.appendEventInMemory({
         type: "session.transcript.replaced",
         sessionId: input.sessionId,
-        payload: { messages: transcript.messages, parts: transcript.parts },
+        payload: { messages: transcript.messages, parts: transcript.parts.map(withoutGeneratedImageOutput) },
       });
       const admitted = input.createRun
         ? this.admitPromptWithRun(input.admission)

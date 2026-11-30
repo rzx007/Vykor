@@ -19,6 +19,7 @@ function fixture(options: {
   minToolCount?: number;
   largeSchema?: boolean;
   retryAt?: number;
+  nativeImages?: boolean;
   starSource?: "builtin" | "plugin";
   engineOptions?: Partial<QueryEngineOptions>;
 } = {}) {
@@ -40,6 +41,7 @@ function fixture(options: {
   registry.register(define("Read"), { kind: "builtin" });
   registry.register(define("Deferred"), { kind: "plugin", id: "office" });
   registry.register(define("mcp__server__edit"), { kind: "mcp", id: "server" });
+  if (options.nativeImages) registry.register(define("ImageGeneration"), { kind: "agent" });
   if (options.starSource) registry.register(define("*"), options.starSource === "plugin"
     ? { kind: "plugin", id: "office" } : { kind: "builtin" });
   registry.register({ ...define("McpToolCall"), async execute(input, context) {
@@ -47,7 +49,7 @@ function fixture(options: {
   } }, { kind: "builtin" });
   if (options.search !== "missing") registry.register(options.search === "replaced" ? { ...search, execute: define("Other").execute } : search, { kind: "builtin" });
   let logicalRequest = 0;
-  const engine = new QueryEngine({ async *streamMessage(params) {
+  const engine = new QueryEngine({ supportsNativeImageGeneration: options.nativeImages ? true : undefined, async *streamMessage(params) {
     if (params.system === "You are a conversation summarizer.") {
       compactRequests.push(params);
       yield { type: "text_delta", delta: "<summary>Scripted history summary</summary>" } as const;
@@ -77,6 +79,25 @@ function fixture(options: {
 }
 
 describe("Run-local tool discovery", () => {
+  it("uses the same tool scope for native Codex, search and guessed dispatch", async () => {
+    const f = fixture({ nativeImages: true, batches: [[
+      call("Search", { query: "ImageGeneration" }), call("ImageGeneration"),
+    ]] });
+    const results = await f.run({
+      scope: { signal: new AbortController().signal },
+      allowsNativeImageGeneration: true,
+      emit: async () => {},
+      closeSteering() {},
+      takeSteeredInputs: async () => [],
+    } as unknown as AgentExecutionContext);
+    expect(f.requests[0]?.allowImageGeneration).toBe(true);
+    expect(f.requests[0]?.tools?.map(tool => tool.name)).not.toContain("ImageGeneration");
+    expect(results[0]?.content).toEqual([{ type: "text", text: "[]" }]);
+    expect(results[1]).toMatchObject({ isError: true, executionState: "not_started" });
+    expect(results[1]?.recoveryHint).not.toContain("Use Search");
+    expect(f.invoked).toEqual([]);
+  });
+
   it("loads a literal star without exposing or invoking other deferred tools, including via MCP", async () => {
     const f = fixture({ starSource: "plugin", batches: [
       [call("Search", { query: "*" })], [call("*"), call("Deferred"), call("McpToolCall")],

@@ -48,6 +48,7 @@ export interface FrameworkAgentRunOptions {
   profile?: AgentExecutionContext["profile"];
   contribution?: import("@vykor/agent-contracts").AgentRunContribution;
   tools?: ReadonlyMap<string, import("@vykor/agent-contracts").RunToolBinding>;
+  allowsNativeImageGeneration?: true;
   eventBus: AgentEventBus;
   effects: AgentEffects;
   children: AgentChildManager;
@@ -79,7 +80,7 @@ interface PendingSteer {
   receipt: ReturnType<typeof deferred<AgentInputReceipt>>;
 }
 
-/** 把 StreamEvent 里与文本/思考相关的事件映射成 AgentEvent；其余事件交给调用方。 */
+/** 把模型输出映射成 AgentEvent，其余事件交给调用方。 */
 export function streamEventToAgentEvent(
   event: StreamEvent,
 ): AgentEventInput | undefined {
@@ -104,6 +105,14 @@ export function streamEventToAgentEvent(
       type: "output.reasoning.delta",
       data: { delta: event.delta, source: event.source },
     };
+  }
+  if (event.type === "image_generation_started") {
+    const { type: _, ...data } = event;
+    return { type: "output.image.started", data };
+  }
+  if (event.type === "image_generation_completed") {
+    const { type: _, ...data } = event;
+    return { type: "output.image.completed", data };
   }
   if (event.type === "generation_started") {
     return {
@@ -276,6 +285,9 @@ export class FrameworkAgentRun implements AgentRunHandle {
       return {
         scope,
         ...capabilities,
+        allowsNativeImageGeneration: this.options.identity?.childId || this.options.identity?.parentRunId || this.delivery
+          ? undefined
+          : this.options.allowsNativeImageGeneration,
         bindToolDispatch: this.options.bindToolDispatch ?? run.bindToolDispatch,
         limits: this.options.limits ?? run.limits,
         profile:

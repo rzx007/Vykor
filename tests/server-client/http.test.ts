@@ -11,6 +11,7 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ModelCatalogService } from "@vykor/api";
+import { CodexSubscriptionClient } from "../../packages/api/src/providers/codex.js";
 import { VykorClient, CURRENT_PROTOCOL_VERSION, waitForRun } from "@rzx/client";
 
 import {
@@ -1443,6 +1444,133 @@ describe("VykorHttpServer", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("runs native Codex images through chat, authorized detail, compaction and a bounded fork", async () => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+    const claims = Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fixture" } })).toString("base64url");
+    const model = new CodexSubscriptionClient({ apiKey: `e30.${claims}.sig` });
+    const requests: Array<{ tools?: Array<{ name?: string; type: string }> }> = [];
+    const post = new TextEncoder();
+    const finish = deferred();
+    const failure = deferred();
+    let requestCount = 0;
+    const realFetch = globalThis.fetch;
+    const createAgent: CreateDaemonAgent = async ({ options }) => {
+      const agent = await createDefaultNodeAgent({ ...options, approvalMode: "full_access", permissionMode: "full_access",
+        settings: { ...options.settings!, model: "m", apiFormat: "openai", maxTurns: 5, permission: { mode: "full_access" },
+          sandbox: { enabled: false }, plugins: { enabled: false }, memory: { enabled: false } },
+        client: model });
+      return { agent, host: agent.host };
+    };
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) !== "https://chatgpt.com/backend-api/codex/responses") return realFetch(input, init);
+      const body = JSON.parse(String(init?.body)) as (typeof requests)[number];
+      requests.push(body);
+      const index = ++requestCount;
+      const item = { id: "img_same_provider_id", type: "image_generation_call", status: "generating" };
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          const send = (...events: object[]) => controller.enqueue(post.encode(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("")));
+          if (!body.tools?.some(tool => tool.type === "image_generation")) {
+            send({ type: "response.completed", response: {} });
+            controller.close();
+            return;
+          }
+          send({ type: "response.output_item.added", item }, { type: "response.output_item.added", item });
+          void (index === 1 ? finish.promise : Promise.resolve()).then(() => {
+            if (index !== 3) send({ type: "response.output_item.done", item: { ...item, result: png } });
+            if (index === 2) void failure.promise.then(() => controller.error(new TypeError("model disconnected")));
+            else send({ type: "response.completed", response: {} });
+          });
+        },
+      }));
+    });
+    try {
+      await withServer(async ({ baseUrl, token, server, storePath }) => {
+        const client = new VykorClient({ baseUrl, token, fetch });
+        await client.sessions.create({ id: "native-images", cwd: process.cwd(), model: "m" });
+        const first = await client.sessions.admitPrompt("native-images", { items: [{ type: "text", text: "Create an image" }] });
+        const nativeParts = (id = "native-images") => client.sessions.listMessageParts(id).then(parts =>
+          parts.filter(part => part.metadata.generatedImage === true));
+        await vi.waitFor(() => expect(requests[0]?.tools, JSON.stringify(server.store.runs.getRun(first.run!.id))).toContainEqual({ type: "image_generation" }), { timeout: 5000 });
+        await vi.waitFor(async () => expect(await nativeParts()).toMatchObject([{ status: "running" }]), { timeout: 5000 });
+        const [running] = await nativeParts();
+        const detailPath = `/sessions/native-images/messages/${running!.messageId}/parts/${running!.id}`;
+        expect((await client.sessions.getMessagePart("native-images", running!.messageId, running!.id)).output).toBeUndefined();
+        finish.resolve();
+        const completed = await waitForRun(client, { sessionId: "native-images", runId: first.run!.id, signal: AbortSignal.timeout(10_000) });
+        expect(completed.run.status).toBe("completed");
+        expect(requests[0]?.tools).toContainEqual({ type: "image_generation" });
+        expect(requests[0]?.tools?.some(tool => tool.name === "ImageGeneration")).toBe(false);
+        expect(await nativeParts()).toMatchObject([{ id: running!.id, status: "completed", mediaType: "image/png", sizeBytes: Buffer.from(png, "base64").length }]);
+        const detail = await fetch(baseUrl + detailPath, { headers: auth(token) });
+        expect(detail.headers.get("cache-control")).toBe("private, no-store");
+        expect((await detail.json()).part.output).toBe(png);
+        expect((await fetch(baseUrl + detailPath)).status).toBe(401);
+        expect(JSON.stringify(await client.sessions.getState("native-images"))).not.toContain(png);
+        expect(JSON.stringify(server.store.conversations.listEvents({ sessionId: "native-images" }))).not.toContain(png);
+        expect(server.store.attachments.listAttachments()).toHaveLength(0);
+
+        const interrupted = await client.sessions.admitPrompt("native-images", { items: [{ type: "text", text: "Create another" }] });
+        await vi.waitFor(async () => expect(await nativeParts()).toHaveLength(2));
+        failure.resolve();
+        const stopped = await waitForRun(client, { sessionId: "native-images", runId: interrupted.run!.id, signal: AbortSignal.timeout(10_000) });
+        expect(stopped.run.status).toBe("failed");
+        expect(requestCount).toBe(2);
+        const [success, failed] = await nativeParts();
+        expect(failed).toMatchObject({ status: "failed" });
+        expect((await client.sessions.getMessagePart("native-images", failed!.messageId, failed!.id)).output).toBeUndefined();
+
+        const missing = await client.sessions.admitPrompt("native-images", { items: [{ type: "text", text: "Try once more" }] });
+        const settled = await waitForRun(client, { sessionId: "native-images", runId: missing.run!.id, signal: AbortSignal.timeout(10_000) });
+        expect(settled.run.status).toBe("completed");
+        expect(requestCount).toBe(3);
+        const afterMissing = await nativeParts();
+        expect(afterMissing).toHaveLength(3);
+        const missingPart = afterMissing[2]!;
+        expect(missingPart.status).toBe("failed");
+        expect((await client.sessions.getMessagePart("native-images", missingPart.messageId, missingPart.id)).output).toBeUndefined();
+
+        const fork = await client.sessions.fork("native-images", { afterMessageId: success!.messageId });
+        await expect(client.sessions.getMessagePart(fork.id, success!.messageId, success!.id)).rejects.toMatchObject({ status: 404 });
+        const [copied] = await nativeParts(fork.id);
+        expect(await nativeParts(fork.id)).toHaveLength(1);
+        expect((await client.sessions.getMessagePart(fork.id, copied!.messageId, copied!.id)).output).toBe(png);
+        const compacted = await vi.waitFor(async () => {
+          const response = await fetch(`${baseUrl}/sessions/${fork.id}/compact`, { method: "POST", headers: auth(token) });
+          const body = await response.text();
+          expect(response.status, body).not.toBe(409);
+          return { status: response.status, body };
+        }, { timeout: 5000 });
+        expect(compacted.status, compacted.body).toBe(200);
+        expect(compacted.body).not.toContain(png);
+        const [archived] = await nativeParts(fork.id);
+        expect((await client.sessions.getMessagePart(fork.id, archived!.messageId, archived!.id)).output).toBe(png);
+
+        await client.sessions.create({ id: "temporary-native", cwd: process.cwd(), model: "m", storage: "memory" });
+        const temporary = await client.sessions.admitPrompt("temporary-native", { items: [{ type: "text", text: "Try in temporary chat" }] });
+        await waitForRun(client, { sessionId: "temporary-native", runId: temporary.run!.id, signal: AbortSignal.timeout(10_000) });
+        expect(requests.at(-1)?.tools?.some(tool => tool.type === "image_generation")).toBeFalsy();
+        expect(await nativeParts("temporary-native")).toHaveLength(0);
+        const fakeGrant = await fetch(`${baseUrl}/sessions/temporary-native/prompts`, {
+          method: "POST", headers: { ...auth(token), "content-type": "application/json" },
+          body: JSON.stringify({ items: [{ type: "text", text: "Try a fake grant" }], runMetadata: { nativeImageChat: true } }),
+        });
+        expect(fakeGrant.status).toBe(400);
+
+        await server.close();
+        const reopened = new VykorHttpServer({ token, storePath, createAgent, logger: () => {} });
+        try {
+          const listen = await reopened.listen();
+          const restored = new VykorClient({ baseUrl: listen.url, token, fetch });
+          expect((await restored.sessions.getMessagePart(fork.id, archived!.messageId, archived!.id)).output).toBe(png);
+          expect(JSON.stringify(await restored.sessions.getState(fork.id))).not.toContain(png);
+        } finally { await reopened.close(); }
+      }, { createAgent });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 30_000);
 
   it("projects framework-owned child execution into durable child sessions", async () => {
     let root: DefaultNodeAgent | undefined;

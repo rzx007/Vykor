@@ -92,6 +92,7 @@ export class SessionSubscriptionService {
     { sessionId: string; promise: Promise<DesktopSessionView> }
   >()
   private readonly liveDeliveries = new WeakMap<SessionSubscription, LiveDeliveryState>()
+  private readonly sessionOwners = new WeakMap<SessionSubscription, WebContents>()
   private readonly invalidationListeners = new Set<(ownerId: number, change?: { nextSessionId?: string; daemonReset?: true }) => void>()
   private readonly sessionInvalidationListeners = new Set<
     (ownerId: number, sessionId: string) => void
@@ -102,6 +103,7 @@ export class SessionSubscriptionService {
     SessionSubscription,
     { rootToken: object; childId: string }
   >()
+  private readonly sideChatImageRoots = new WeakMap<SessionSubscription, object>()
   private readonly agentTasks = new WeakMap<object, ReadonlyMap<string, string>>()
   private readonly primaryOwners = new Set<number>()
   private readonly ownerDestroyWatchers = new WeakSet<WebContents>()
@@ -186,6 +188,17 @@ export class SessionSubscriptionService {
       : undefined
   }
 
+  getImageSessionToken(ownerId: number, sessionId: string): object | undefined {
+    const direct = this.getOwnerSessionToken(ownerId, sessionId)
+    if (direct) return direct
+    const root = this.subscriptions.get(ownerId, primarySubscriptionSlot)
+    const rootToken = root && this.getOwnerSessionToken(ownerId, root.sessionId)
+    if (!rootToken) return undefined
+    return this.subscriptions.find(ownerId, (subscription) =>
+      subscription.sessionId === sessionId && this.sideChatImageRoots.get(subscription) === rootToken
+    )
+  }
+
   private observeAgentTasks(
     ownerId: number,
     subscription: SessionSubscription,
@@ -211,8 +224,20 @@ export class SessionSubscriptionService {
       worker?.rootToken === rootToken &&
       this.agentTasks.get(rootToken)?.get(worker.childId) === child.sessionId
     this.agentTasks.set(rootToken, tasks)
-    if (previouslyAuthorized && tasks.get(worker!.childId) !== child!.sessionId)
+    if (previouslyAuthorized && tasks.get(worker!.childId) !== child!.sessionId) {
+      this.revokeImageAccess(child!)
       this.invalidateAuxSession(ownerId, auxiliarySubscriptionSlot("agents:details"))
+    }
+  }
+
+  private revokeImageAccess(subscription: SessionSubscription): void {
+    const owner = this.sessionOwners.get(subscription)
+    if (!owner || owner.isDestroyed()) return
+    try {
+      owner.send(IpcEvents.sessionImageAccessRevoked, subscription.sessionId)
+    } catch {
+      // A window that is closing must not stop the host from retiring its subscription.
+    }
   }
 
   onSessionInvalidated(listener: (ownerId: number, sessionId: string) => void): () => void {
@@ -247,6 +272,10 @@ export class SessionSubscriptionService {
     const child = this.subscriptions.get(webContentsId, auxiliarySubscriptionSlot("agents:details"))
     if (child && sessionIds.includes(child.sessionId))
       this.invalidateAuxSession(webContentsId, auxiliarySubscriptionSlot("agents:details"))
+    for (const deletedId of sessionIds) {
+      const subscription = this.subscriptions.find(webContentsId, (entry) => entry.sessionId === deletedId)
+      if (subscription) this.revokeImageAccess(subscription)
+    }
     this.subscriptions.deleteMatchingSessions(webContentsId, new Set(sessionIds))
     if (rootDeleted) for (const listener of this.invalidationListeners) listener(webContentsId)
   }
@@ -453,6 +482,7 @@ export class SessionSubscriptionService {
     const controller = new AbortController()
     const subscriptionId = `primary:${this.nextPrimarySubscriptionId++}`
     const subscription = { controller, sessionId }
+    this.sessionOwners.set(subscription, webContents)
     const previous = this.subscriptions.get(webContents.id, primarySubscriptionSlot)
     // A snapshot resync for the same root keeps already-open auxiliary views;
     // selecting another root or closing the root always starts a new identity.
@@ -510,6 +540,7 @@ export class SessionSubscriptionService {
     const root = this.subscriptions.get(webContents.id, primarySubscriptionSlot)
     const controller = new AbortController()
     const subscription = { controller, sessionId }
+    this.sessionOwners.set(subscription, webContents)
     const { snapshot, iterator } = await reserveSubscriptionSnapshot(
       this.subscriptions,
       webContents.id,
@@ -528,6 +559,7 @@ export class SessionSubscriptionService {
     // direct worker. An arbitrary auxiliary chat/parentId grants no UI bridge.
     const source = snapshot.state.buckets[sessionId]?.session
     const childId = source?.metadata.childId
+    const fork = source?.metadata.fork
     const rootToken = root && this.primaryTokens.get(root)
     if (
       subscriptionId === "agents:details" &&
@@ -539,6 +571,16 @@ export class SessionSubscriptionService {
       this.subscriptions.isCurrent(webContents.id, primarySubscriptionSlot, root)
     ) {
       this.agentsDetailRoots.set(subscription, { rootToken, childId })
+    }
+    if (
+      /^side-chat:[^:]+$/.test(subscriptionId) &&
+      root && rootToken && childId === undefined &&
+      source?.parentId === root.sessionId && source.storage === "memory" &&
+      fork && typeof fork === "object" && "sourceSessionId" in fork &&
+      fork.sourceSessionId === root.sessionId &&
+      this.subscriptions.isCurrent(webContents.id, primarySubscriptionSlot, root)
+    ) {
+      this.sideChatImageRoots.set(subscription, rootToken)
     }
     setTimeout(() => {
       void this.pumpSession(
@@ -681,6 +723,7 @@ export class SessionSubscriptionService {
             if (slot === primarySubscriptionSlot)
               for (const listener of this.invalidationListeners) listener(webContents.id)
             else this.invalidateAuxSession(webContents.id, slot)
+            this.revokeImageAccess(subscription)
             this.subscriptions.delete(webContents.id, slot)
             coalescer.dispose()
             return

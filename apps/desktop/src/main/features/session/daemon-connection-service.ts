@@ -453,6 +453,7 @@ export class DaemonConnectionService {
   }
 
   private invalidateClient(): void {
+    const wasConnected = this.daemonStatus.phase === "ready"
     this.connectionAbort?.abort()
     this.connectionAbort = undefined
     this.stopBrowserBridge?.()
@@ -460,6 +461,7 @@ export class DaemonConnectionService {
     this.closeComputerBridge()
     this.connection = undefined
     this.clientPromise = null
+    if (wasConnected) this.setDaemonStatus("idle", "后台连接已关闭")
     for (const listener of this.invalidationListeners) listener()
   }
 

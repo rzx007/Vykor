@@ -3,7 +3,7 @@ import type { SessionMessagePartRecord } from "@vykor/domain-contracts/sessions"
 
 /** Only ordinary, non-superseded text may become a public reply. */
 export function isPublicTextPart(part: SessionMessagePartRecord): boolean {
-  return part.type === "text" && !isSupersededModelPart(part);
+  return part.type === "text" && part.metadata.generatedImage !== true && !isSupersededModelPart(part);
 }
 
 /**
@@ -11,7 +11,7 @@ export function isPublicTextPart(part: SessionMessagePartRecord): boolean {
  * use this so an interrupted generation's partial text never becomes durable.
  */
 export function isCommittedPublicTextPart(part: SessionMessagePartRecord): boolean {
-  return part.type === "text" && isCommittedModelPart(part);
+  return part.type === "text" && part.metadata.generatedImage !== true && isCommittedModelPart(part);
 }
 
 export function publicTextFromParts(

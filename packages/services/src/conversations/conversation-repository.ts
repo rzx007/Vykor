@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { AppendEventInput, CreateMessageInput, ListEventsOptions, ListMessagePartsOptions, ListMessagesOptions, UpsertMessagePartInput } from "./commands.js";
+import { withoutGeneratedImageOutput } from "@vykor/domain-contracts/sessions";
 import type { SessionEventRecord, SessionInputRecord, SessionMessagePartRecord, SessionMessageRecord } from "@vykor/domain-contracts/sessions";
 import { matchesSessionEventScope } from "@vykor/domain-contracts/sessions";
 import type { SessionInputAttachmentRecord } from "@vykor/domain-contracts/attachments";
@@ -245,7 +246,7 @@ export class ConversationRepository {
     this.appendEventInMemory({
       type: "session.message.part.updated",
       sessionId: input.sessionId,
-      payload: { part: clone(row) },
+      payload: { part: clone(withoutGeneratedImageOutput(row)) },
     });
     return clone(row);
   }

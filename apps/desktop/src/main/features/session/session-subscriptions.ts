@@ -17,6 +17,13 @@ export class SessionSubscriptionRegistry {
     return this.owners.get(ownerId)?.get(slot)
   }
 
+  find(ownerId: number, matches: (subscription: SessionSubscription) => boolean): SessionSubscription | undefined {
+    for (const subscription of this.owners.get(ownerId)?.values() ?? []) {
+      if (!subscription.controller.signal.aborted && matches(subscription)) return subscription
+    }
+    return undefined
+  }
+
   isCurrent(ownerId: number, slot: string, subscription: SessionSubscription): boolean {
     return this.get(ownerId, slot) === subscription
   }

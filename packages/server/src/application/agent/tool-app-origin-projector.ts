@@ -1,6 +1,8 @@
 import type { AgentEvent } from "@vykor/agent-contracts";
 import type { AgentRunCapabilitySnapshot } from "@vykor/agent-runtime";
 import type { PluginAppToolOrigin } from "@vykor/plugin-contracts/runtime";
+import type { ToolDefinition } from "@vykor/agent-contracts";
+import { toolDefinitionIdentity } from "@vykor/core";
 
 interface CapturedRun {
   snapshot: AgentRunCapabilitySnapshot;
@@ -11,6 +13,11 @@ interface CapturedRun {
 /** Product metadata comes from the actual authorized Run, never a free event field. */
 export class ToolAppOriginProjector {
   private readonly runs = new Map<string, CapturedRun>();
+  private readonly imageGenerationIdentity: symbol | undefined;
+
+  constructor(imageGenerationTool?: ToolDefinition) {
+    this.imageGenerationIdentity = imageGenerationTool && toolDefinitionIdentity(imageGenerationTool);
+  }
 
   capture(snapshot: AgentRunCapabilitySnapshot): () => void {
     const runId = snapshot.scope.runId;
@@ -33,6 +40,16 @@ export class ToolAppOriginProjector {
       : undefined;
     if (captured?.snapshot.scope.sessionId === event.context.sessionId)
       captured.calls.set(event.data.toolUse.id, event.data.toolUse.name);
+  }
+
+  isHostImageGeneration(event: Extract<AgentEvent, { type: "tool.started" | "tool.completed" }>): boolean {
+    if (!this.imageGenerationIdentity || !event.context.runId) return false;
+    const captured = this.runs.get(event.context.runId);
+    if (!captured || captured.snapshot.scope.sessionId !== event.context.sessionId) return false;
+    const id = event.type === "tool.started" ? event.data.toolUse.id : event.data.toolUseId;
+    if (captured.calls.get(id) !== "ImageGeneration") return false;
+    const binding = captured.snapshot.capabilityView.tools.get("ImageGeneration");
+    return binding?.source?.kind === "agent" && binding.definitionIdentity === this.imageGenerationIdentity;
   }
 
   async completed(

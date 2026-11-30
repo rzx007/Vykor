@@ -58,6 +58,7 @@ import {
   settleUnreviewedAutoReview,
 } from "./run-auto-review.js";
 import type { SessionWorkspaceChanges } from "./session-workspace-changes.js";
+import { isRecord } from "../../support.js";
 
 const ATTACHMENT_LEASE_TTL_MS = 2 * 60 * 1_000;
 const ATTACHMENT_LEASE_RENEW_INTERVAL_MS = 30 * 1_000;
@@ -84,6 +85,7 @@ export interface SessionRunExecutorContext {
   createSessionObservationTool?(input: ExecuteSessionRunInput, grant: SessionObservationGrant): ToolDefinition;
   createSessionDiscoveryTool?(input: ExecuteSessionRunInput & { cwd: string }): SessionDiscoveryTool | undefined;
   createComputerTool?(input: ExecuteSessionRunInput): AgentRunToolContribution | undefined;
+  isChannelSession?(sessionId: string): boolean;
   checkGoalExecution?(goalId: string, objectiveVersion: number): void;
   checkGoalRunExecution?(
     goalId: string,
@@ -547,8 +549,19 @@ export class SessionRunExecutor {
 
       // 把 store 里已有的 inputId/runId/traceId 传进去，投影层才能把流式事件对上这条 durable run。
       // 不要让 agent 自己再生成一套 id，否则 SSE 里的 run 和 HTTP 回的 run 会对不上。
+      const fork = session.metadata.fork;
+      const allowsNativeImageGeneration = storedRun.metadata.nativeImageChat === true &&
+        session.storage !== "memory" &&
+        (session.parentId === undefined || (isRecord(fork) && fork.sourceSessionId === session.parentId)) &&
+        session.metadata.childId === undefined && session.metadata.origin !== "child_session" &&
+        session.metadata.source !== "channel" && session.metadata.externalConversation === undefined &&
+        !this.context.isChannelSession?.(sessionId) &&
+        session.metadata.scheduledTask === undefined &&
+        admitted.metadata.transcriptVisibility !== "hidden" && admitted.metadata.approvalInstructionSource !== "external" &&
+        !outputSchema && !goalBinding;
       const run = agent.submitMessage(submittedContent, {
         ...(outputSchema ? { outputContract: { schema: outputSchema } } : {}),
+        ...(allowsNativeImageGeneration ? { allowsNativeImageGeneration: true } : {}),
         ...(preparedCapabilities
           ? { preparation: host!.plugins.prepareRun(preparedCapabilities) }
           : {}),

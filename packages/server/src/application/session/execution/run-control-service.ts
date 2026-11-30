@@ -384,6 +384,7 @@ export class RunControlService {
         inputItems: input.items,
         delivery: "steer",
         traceId: normalizeTraceId(input.metadata?.traceId),
+        ...(currentQueuedRun.metadata.nativeImageChat === true ? { allowsNativeImageGeneration: true } : {}),
         metadata: {
           ...(input.metadata ?? {}),
           promotion: {

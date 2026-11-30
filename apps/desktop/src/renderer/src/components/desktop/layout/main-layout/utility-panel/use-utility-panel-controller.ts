@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import type { GroupImperativeHandle, Layout, PanelImperativeHandle } from "react-resizable-panels"
 
 import { beginPanelToggleTransition } from "../panel-toggle-transition"
+import { holdChatImagePreview } from "@renderer/components/desktop/image-viewer/use-chat-image-preview"
 import type { DesktopGitDiffScope, DesktopGitReviewRequest } from "@shared/git-types"
 import type { UtilityToolRequest } from "./utility-panel-tabs"
 import type {
@@ -139,6 +140,13 @@ export function useUtilityPanelController({
   const [imageRequest, setImageRequest] = useState<(ImageOpenRequest & { scopeId: string }) | null>(
     null
   )
+  useEffect(() => {
+    if (!imageRequest || imageRequest.scopeId !== scopeId) {
+      imageRequest?.releasePreview?.()
+      return
+    }
+    return imageRequest.releasePreview
+  }, [imageRequest, scopeId])
 
   const toggleTransitionCancelRef = useRef<(() => void) | null>(null)
   const deferredLayoutRef = useRef<{ scopeId: string; layout: Layout } | null>(null)
@@ -376,6 +384,7 @@ export function useUtilityPanelController({
         scopeId: activeScopeIdRef.current,
         source,
         gallery,
+        releasePreview: holdChatImagePreview(source),
       })
     },
     [restore]

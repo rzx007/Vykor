@@ -21,6 +21,15 @@ export interface ReasoningDeltaEvent {
   source: ReasoningSource;
 }
 
+interface ImageGenerationIdentity extends Partial<GenerationIdentity> {
+  imageId: string;
+}
+
+export type ImageGenerationEvent = ImageGenerationIdentity & (
+  | { type: "image_generation_started" }
+  | { type: "image_generation_completed"; data: Uint8Array }
+);
+
 export interface ToolUseStartEvent {
   type: "tool_use_start";
   toolUse: ToolUseBlock;
@@ -85,6 +94,7 @@ export type ModelRetryEvent = ModelRetryState & { type: "model_retry" };
 export type StreamEvent =
   | TextDeltaEvent
   | ReasoningDeltaEvent
+  | ImageGenerationEvent
   | ToolUseStartEvent
   | ToolGenerationProgressEvent
   | ToolUseEndEvent
@@ -170,6 +180,8 @@ export type AgentEventInput =
         source: ReasoningSource;
       };
     }
+  | { type: "output.image.started"; data: ImageGenerationIdentity }
+  | { type: "output.image.completed"; data: ImageGenerationIdentity & { data: Uint8Array } }
   | { type: "output.turn.completed"; data: { stopReason: string } }
   | {
       type: "tool.started";

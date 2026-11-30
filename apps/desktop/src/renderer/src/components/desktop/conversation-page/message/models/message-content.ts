@@ -16,7 +16,7 @@ export function agentJobId(text: string): string | undefined {
 
 export function messageTextContent(parts: DesktopSessionPart[]): string {
   return parts
-    .filter((part) => part.type === "text")
+    .filter((part) => part.type === "text" && part.metadata.generatedImage !== true)
     .map((part) => part.text ?? "")
     .join("")
 }

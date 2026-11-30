@@ -1,12 +1,11 @@
-import { Download, ExternalLink, FileText } from "lucide-react"
+import { FileText } from "lucide-react"
 import { getFileIcon } from "@renderer/components/desktop/tools/files/file-icons"
-import { createElement, useContext, useEffect, useState } from "react"
+import { createElement, useContext, useState } from "react"
 import { documentFormat } from "@shared/document-preview"
 import { MainLayoutContext } from "@renderer/components/desktop/layout/main-layout/main-layout-context"
 
 import {
   Attachment,
-  AttachmentAction,
   AttachmentActions,
   AttachmentContent,
   AttachmentDescription,
@@ -18,12 +17,15 @@ import type {
   DesktopAttachmentSessionPart,
   DesktopTransformationSessionPart,
 } from "@shared/session-types"
-import {
-  AttachmentImagePreview,
-  attachmentImageActionClassName,
-} from "../../composer/attachment-image-preview"
+import { AttachmentImagePreview } from "../../composer/attachment-image-preview"
+import { AttachmentFileActions } from "./attachment-file-actions"
 import { attachmentRoutingMessage } from "./attachment-routing-message"
-import { useImageViewer } from "@renderer/components/desktop/image-viewer/image-viewer-provider"
+import { makeChatAttachmentImageSource } from "@renderer/components/desktop/image-viewer/image-source"
+import {
+  useConversationImageAccess,
+  useImageViewer,
+} from "@renderer/components/desktop/image-viewer/image-viewer-provider"
+import { useImagePreview } from "@renderer/components/desktop/image-viewer/use-chat-image-preview"
 
 const safePreviewMediaTypes = new Set([
   "image/png",
@@ -45,15 +47,28 @@ export function MessageAttachment({
   fill?: boolean
 }): React.JSX.Element {
   const viewer = useImageViewer()
+  const access = useConversationImageAccess()
   const layout = useContext(MainLayoutContext)
-  const open = () => {
-    if (documentFormat(part.displayName) && layout?.openFile)
-      layout.openFile(
-        `attachment://${encodeURIComponent(part.assetId)}/${encodeURIComponent(part.displayName)}`
-      )
-    else void window.desktop.attachments.open({ assetId: part.assetId })
-  }
-  const previewUrl = useMessageAttachmentPreview(part)
+  const source = makeChatAttachmentImageSource(
+    part.sessionId,
+    part.assetId,
+    part.displayName,
+    readOnly,
+    access
+  )
+  const isCurrent = () => !access || access.isCurrent(source)
+  const openFile = layout?.openFile
+  const openDocument =
+    openFile && documentFormat(part.displayName)
+      ? () =>
+          openFile(
+            `attachment://${encodeURIComponent(part.assetId)}/${encodeURIComponent(part.displayName)}`
+          )
+      : undefined
+  const { url: previewUrl } = useImagePreview(
+    safePreviewMediaTypes.has(part.mediaType) ? source : undefined,
+    { thumbnail: true }
+  )
   const [failedPreviewUrl, setFailedPreviewUrl] = useState<string | null>(null)
   const visiblePreviewUrl = previewUrl && previewUrl !== failedPreviewUrl ? previewUrl : null
 
@@ -66,39 +81,14 @@ export function MessageAttachment({
         fill={fill}
         onOpen={
           viewer
-            ? () =>
-                viewer.openImage({
-                  kind: "attachment",
-                  assetId: part.assetId,
-                  name: part.displayName,
-                  readOnly,
-                })
+            ? () => {
+                if (isCurrent()) viewer.openImage(source)
+              }
             : undefined
         }
-        actionsClassName="pointer-events-none opacity-0 transition-opacity duration-150 group-hover/attachment:pointer-events-auto group-hover/attachment:opacity-100 group-focus-within/attachment:pointer-events-auto group-focus-within/attachment:opacity-100"
+        actionsOnHover
         onError={() => setFailedPreviewUrl(visiblePreviewUrl)}
-        actions={
-          !readOnly ? (
-            <>
-              <AttachmentAction
-                aria-label={`打开 ${part.displayName}`}
-                title="打开"
-                className={attachmentImageActionClassName}
-                onClick={() => void window.desktop.attachments.open({ assetId: part.assetId })}
-              >
-                <ExternalLink />
-              </AttachmentAction>
-              <AttachmentAction
-                aria-label={`另存为 ${part.displayName}`}
-                title="另存为"
-                className={attachmentImageActionClassName}
-                onClick={() => void window.desktop.attachments.saveAs({ assetId: part.assetId })}
-              >
-                <Download />
-              </AttachmentAction>
-            </>
-          ) : null
-        }
+        actions={!readOnly ? <AttachmentFileActions source={source} preview /> : undefined}
       />
     )
   }
@@ -127,8 +117,13 @@ export function MessageAttachment({
       </AttachmentMedia>
       <AttachmentContent>
         <AttachmentTitle title={part.displayName}>
-          {documentFormat(part.displayName) && layout?.openFile ? (
-            <button className="text-left hover:underline" onClick={open}>
+          {openDocument ? (
+            <button
+              className="text-left hover:underline"
+              onClick={() => {
+                if (isCurrent()) openDocument()
+              }}
+            >
               {part.displayName}
             </button>
           ) : (
@@ -141,16 +136,7 @@ export function MessageAttachment({
       </AttachmentContent>
       {!readOnly ? (
         <AttachmentActions>
-          <AttachmentAction aria-label={`打开 ${part.displayName}`} title="打开" onClick={open}>
-            <ExternalLink />
-          </AttachmentAction>
-          <AttachmentAction
-            aria-label={`另存为 ${part.displayName}`}
-            title="另存为"
-            onClick={() => void window.desktop.attachments.saveAs({ assetId: part.assetId })}
-          >
-            <Download />
-          </AttachmentAction>
+          <AttachmentFileActions source={source} onOpen={openDocument} />
         </AttachmentActions>
       ) : null}
     </Attachment>
@@ -181,37 +167,6 @@ export function MessageTransformation({
       </AttachmentContent>
     </Attachment>
   )
-}
-
-function useMessageAttachmentPreview(part: DesktopAttachmentSessionPart): string | null {
-  const [preview, setPreview] = useState<{ assetId: string; url: string } | null>(null)
-  const previewable = safePreviewMediaTypes.has(part.mediaType)
-
-  useEffect(() => {
-    if (!previewable) return
-    let disposed = false
-    let objectUrl: string | null = null
-    void window.desktop.attachments
-      .readPreview({ assetId: part.assetId })
-      .then((result) => {
-        if (disposed) return
-        if (!safePreviewMediaTypes.has(result.mediaType)) {
-          setPreview(null)
-          return
-        }
-        objectUrl = URL.createObjectURL(new Blob([result.bytes], { type: result.mediaType }))
-        setPreview({ assetId: part.assetId, url: objectUrl })
-      })
-      .catch(() => {
-        if (!disposed) setPreview(null)
-      })
-    return () => {
-      disposed = true
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
-    }
-  }, [part.assetId, previewable])
-
-  return previewable && preview?.assetId === part.assetId ? preview.url : null
 }
 
 function fileKind(mediaType: string): string {

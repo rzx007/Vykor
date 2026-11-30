@@ -1,15 +1,134 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { crc32 } from "node:zlib";
 import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildCodexHeaders, CodexSubscriptionClient, resolveCodexUrl } from "../codex";
+import type { StreamEvent } from "@vykor/agent-contracts";
 
 function jwt(payload: Record<string, unknown>): string {
   const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
   const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
   return `${header}.${body}.sig`;
 }
+
+describe("Codex native image generation", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+  const badChecksum = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jFPsAAAAASUVORK5CYII=";
+  const still = Buffer.from(png, "base64");
+  const badHeader = Buffer.from(still);
+  badHeader[26] = 1; // PNG defines a single compression method, 0.
+  badHeader.writeUInt32BE(crc32(badHeader.subarray(12, 29)), 29);
+  const animationControl = Buffer.alloc(20);
+  animationControl.writeUInt32BE(8);
+  animationControl.write("acTL", 4, "ascii");
+  animationControl.writeUInt32BE(2, 8);
+  animationControl.writeUInt32BE(crc32(animationControl.subarray(4, 16)), 16);
+  const animated = Buffer.concat([still.subarray(0, 33), animationControl, still.subarray(33)]);
+  const image = { id: "img_1", type: "image_generation_call", status: "generating" };
+  const started = { type: "response.output_item.added", item: image };
+  const done = (result: string) => ({ type: "response.output_item.done", item: { ...image, result } });
+  const complete = { type: "response.completed", response: {} };
+  const collect = async (client: CodexSubscriptionClient, events: StreamEvent[] = [], signal?: AbortSignal) => {
+    for await (const event of client.streamMessage({
+      model: "test",
+      messages: [],
+      allowImageGeneration: true,
+      abortSignal: signal,
+      tools: [{ name: "Read", description: "read", inputSchema: {}, execute: async () => ({ content: [] }) }],
+    })) events.push(event);
+    return events;
+  };
+
+  function fixture(newline = "\n") {
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const encoder = new TextEncoder();
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    const body = new ReadableStream<Uint8Array>({
+      start: controller => { stream = controller; },
+      cancel,
+    });
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(body));
+    vi.stubGlobal("fetch", fetch);
+    return {
+      client: new CodexSubscriptionClient({ apiKey: jwt({ "https://api.openai.com/auth": { chatgpt_account_id: "fixture" } }) }),
+      fetch, body, cancel,
+      send: (...frames: object[]) => stream.enqueue(encoder.encode(frames.map(frame => `data: ${JSON.stringify(frame)}${newline}${newline}`).join(""))),
+      close: () => stream.close(),
+      disconnect: () => stream.error(new TypeError("network disconnected")),
+    };
+  }
+
+  it.each([
+    { name: "complete PNG", frames: [done(png), complete], ok: true, stop: "stop" },
+    { name: "missing final image", frames: [complete], ok: false, stop: "stop" },
+    { name: "truncated PNG", frames: [done(png.slice(0, -16)), complete], ok: false, stop: "stop" },
+    { name: "bad PNG checksum", frames: [done(badChecksum), complete], ok: false, stop: "stop" },
+    { name: "invalid PNG header with correct checksum", frames: [done(badHeader.toString("base64")), complete], ok: false, stop: "stop" },
+    { name: "animated PNG", frames: [done(animated.toString("base64")), complete], ok: false, stop: "stop" },
+    { name: "non-PNG MIME", frames: [{
+      type: "response.output_item.done", item: { ...image, result: png, media_type: "image/jpeg" },
+    }, complete], ok: false, stop: "stop" },
+    { name: "oversized Base64", frames: [done("A".repeat(Math.ceil(10 * 1024 * 1024 / 3) * 4 + 4)), complete], ok: false, stop: "stop" },
+    { name: "complete PNG at output limit", frames: [{
+      type: "response.incomplete",
+      response: { incomplete_details: { reason: "max_output_tokens" }, output: [{ ...image, result: png }] },
+    }], ok: true, stop: "max_tokens" },
+  ])("settles $name while the HTTP body stays open", async ({ frames, ok, stop }) => {
+    const f = fixture();
+    f.send(started, started,
+      { type: "response.image_generation_call.generating", item_id: image.id },
+      { type: "response.image_generation_call.completed", item_id: image.id, result: png },
+      ...frames);
+    const events = await collect(f.client);
+    expect(events).toEqual([
+      { type: "image_generation_started", imageId: image.id },
+      ...(ok ? [{ type: "image_generation_completed", imageId: image.id, data: still }] : []),
+      { type: "complete", stopReason: stop },
+    ]);
+    expect(JSON.parse(String(f.fetch.mock.calls[0]?.[1]?.body))).toMatchObject({
+      tool_choice: "auto",
+      tools: [expect.objectContaining({ type: "function", name: "Read" }), { type: "image_generation" }],
+    });
+    expect(f.cancel).toHaveBeenCalledTimes(1);
+    expect(f.body.locked).toBe(false);
+  }, 1_000);
+
+  it("recognizes CRLF terminals before the connection closes", async () => {
+    const f = fixture("\r\n");
+    f.send(started, done(png), complete);
+    expect(await collect(f.client)).toContainEqual({
+      type: "image_generation_completed", imageId: image.id, data: still,
+    });
+    expect(f.body.locked).toBe(false);
+  }, 1_000);
+
+  it.each(["content filter", "missing terminal", "bare terminal", "bare terminal before image", "disconnect", "cancel"] as const)(
+    "never delivers staged bytes after %s", async mode => {
+      const f = fixture();
+      const events: StreamEvent[] = [];
+      const abort = new AbortController();
+      const result = collect(f.client, events, abort.signal).catch((error: unknown) => error);
+      if (mode === "bare terminal before image") f.send({ type: "response.completed" });
+      f.send(started, done(png));
+      await vi.waitFor(() => expect(events).toContainEqual({ type: "image_generation_started", imageId: image.id }));
+      if (mode === "content filter") f.send({ type: "response.incomplete", response: { incomplete_details: { reason: "content_filter" } } });
+      if (mode === "missing terminal" || mode === "bare terminal before image") f.close();
+      if (mode === "bare terminal") {
+        f.send({ type: "response.completed" });
+        f.close();
+      }
+      if (mode === "disconnect") f.disconnect();
+      if (mode === "cancel") abort.abort(new Error("cancelled"));
+      expect(await result).toMatchObject(mode === "cancel" ? { message: "cancelled" }
+        : { info: { retryable: false } });
+      expect(events).toEqual([{ type: "image_generation_started", imageId: image.id }]);
+      expect(f.body.locked).toBe(false);
+    },
+  );
+});
 
 describe("resolveCodexUrl", () => {
   it("defaults to chatgpt codex responses", () => {

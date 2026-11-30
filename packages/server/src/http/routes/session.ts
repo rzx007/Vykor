@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { sessionCreateInput, sessionForkInput, sessionUpdateInput, sessionClearWorktreeInput } from "../mappers/session.js";
 import { publicPart, summarizePart } from "../mappers/part-wire-view.js";
+import { readGeneratedImage } from "../../application/session/transcript/native-generated-image.js";
 import { parseCreateSessionRequest, parseForkSessionRequest, parseUpdateSessionRequest, parseClearSessionWorktreeBindingRequest } from "@vykor/protocol";
 
 import {
@@ -192,8 +193,18 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
     })
     .get("/:sessionId/messages/:messageId/parts/:partId", (c) => {
       try {
-        const part = context.queries.getMessagePart(c.req.param("sessionId"), c.req.param("messageId"), c.req.param("partId"));
-        return part ? jsonResponse({ part: publicPart(part) }) : errorResponse(404, "Message part unavailable");
+        const { sessionId, messageId, partId } = c.req.param();
+        const part = context.queries.getMessagePart(sessionId, messageId, partId);
+        if (part?.sessionId !== sessionId || part.messageId !== messageId || part.id !== partId) {
+          return errorResponse(404, "Message part unavailable");
+        }
+        const detail = publicPart(part);
+        const image = readGeneratedImage(part);
+        const response = jsonResponse({ part: image ? { ...detail, output: image } : detail });
+        if (part.type === "text" && part.metadata.generatedImage === true) {
+          response.headers.set("cache-control", "private, no-store");
+        }
+        return response;
       } catch {
         return errorResponse(404, "Message part unavailable");
       }

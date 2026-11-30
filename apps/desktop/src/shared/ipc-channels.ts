@@ -495,6 +495,7 @@ export const IpcEvents = {
   sessionUpdated: "session:updated",
   activityUpdated: "activity:updated",
   sessionAuxUpdated: "session:aux-updated",
+  sessionImageAccessRevoked: "session:image-access-revoked",
   sessionDaemonStatusChanged: "session:daemon-status-changed",
   sessionDataDirectoryChanged: "session:data-directory-changed",
   sessionDaemonRestarted: "session:daemon-restarted",

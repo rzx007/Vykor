@@ -45,7 +45,7 @@ export function MessageBlock({
     const modelSwitch = readModelSwitchPresentation(message.metadata)
     if (modelSwitch) return <ModelSwitchDivider presentation={modelSwitch} />
     const compaction = readContextCompactionPresentation(message.metadata)
-    if (compaction) return <ContextCompactionDivider presentation={compaction} />
+    if (compaction) return <ContextCompactionDivider presentation={compaction} parts={parts} />
     const content = parts.map((part) => part.text ?? "").join("")
     return <p className="text-xs whitespace-pre-wrap text-ui-muted">{content}</p>
   }

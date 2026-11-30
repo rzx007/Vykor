@@ -746,5 +746,10 @@ export const desktopAPI = {
       ipcRenderer.on(IpcEvents.sessionAuxUpdated, wrapped)
       return () => ipcRenderer.removeListener(IpcEvents.sessionAuxUpdated, wrapped)
     },
+    onImageAccessRevoked: (listener) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, sessionId: string): void => listener(sessionId)
+      ipcRenderer.on(IpcEvents.sessionImageAccessRevoked, wrapped)
+      return () => ipcRenderer.removeListener(IpcEvents.sessionImageAccessRevoked, wrapped)
+    },
   },
 } satisfies DesktopAPI

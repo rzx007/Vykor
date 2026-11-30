@@ -84,6 +84,24 @@ describe("conversation image snapshots", () => {
     expect(gallery.sources[0]?.readOnly).toBe(true)
     expect(collectConversationImageGallery([], [image("orphan", "child", 1)])).toBeUndefined()
   })
+
+  it("includes native images in message and part order with ordinary attachments", () => {
+    const attachment = image("ordinary", "first", 1)
+    const native = {
+      ...image("native", "first", 2),
+      type: "text" as const,
+      sizeBytes: 68,
+      metadata: { generatedImage: true, modelGeneration: { generationId: "generation", attempt: 1, committed: true } },
+    }
+    const gallery = collectConversationImageGallery(
+      [message("first", 1), message("second", 2)],
+      [native, attachment, { ...native, status: "failed", id: "broken" }, image("legacy", "second", 1)]
+    )!
+    expect(gallery.sources.map((source) => source.kind)).toEqual(["attachment", "generated", "attachment"])
+    expect(gallery.sources[1]).toMatchObject({
+      sessionId: "side-real", messageId: "first", partId: native.id, readOnly: true,
+    })
+  })
 })
 
 describe("draft image snapshots", () => {

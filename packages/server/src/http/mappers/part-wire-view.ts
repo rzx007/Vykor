@@ -1,5 +1,6 @@
 import type { SessionEventRecord, SessionMessagePartRecord } from "@vykor/protocol";
 import { publicToolResult } from "@vykor/agent-contracts";
+import { withoutGeneratedImageOutput } from "@vykor/domain-contracts/sessions";
 
 const fullBodyByteLimit = 4096;
 const previewChars = 512;
@@ -19,6 +20,7 @@ function workflowNotificationRunId(text: string): string | undefined {
 
 /** Public transcript reads exclude page-private data; raw bodies stay in durable storage. */
 export function publicPart(part: SessionMessagePartRecord): SessionMessagePartRecord {
+  part = withoutGeneratedImageOutput(part);
   return { ...part, ...(part.output !== undefined ? { output: publicToolResult(part.output) } : {}), metadata: publicToolResult(part.metadata) as Record<string, unknown> };
 }
 

@@ -1,5 +1,6 @@
 import { hostedContextUsageAgent } from "../../context-usage/assemble-session-context-usage.js";
 import type { SessionMessagePartRecord, SessionMessageRecord } from "@vykor/domain-contracts/sessions";
+import { withoutGeneratedImageOutput } from "@vykor/domain-contracts/sessions";
 import type { SessionStore } from "@vykor/services";
 import type { AgentRememberResult } from "@vykor/agent-runtime";
 import {
@@ -22,6 +23,7 @@ import {
   type DaemonOperationLease,
 } from "../../control/daemon-operation-gate.js";
 import { preserveCompactedAttachments } from "../../attachments/resources/compact-generated-attachments.js";
+import { allowsGeneratedImageModelAccess } from "../../attachments/tools/attachment-access.js";
 import { estimateCostUsd } from "../../../shared/usage.js";
 import { ApplicationError } from "../../../shared/application-error.js";
 import type { ContextUsageCache } from "../../context-usage/context-usage-cache.js";
@@ -40,7 +42,7 @@ export interface SessionMaintenanceServiceContext {
     SessionStore,
     "conversations" | "conversationTransactions" | "sessions"
   > &
-    Partial<Pick<SessionStore, "runs">>;
+    Partial<Pick<SessionStore, "attachments" | "runs">>;
   runControl: Pick<RunControlService, "hasActiveRunsForCwd" | "hasWork">;
   agentPool: AgentPool;
   liveChildren: Pick<LiveChildAgentDirectory, "has">;
@@ -165,7 +167,12 @@ export class SessionMaintenanceService {
       let replaced: ReturnType<SessionStore["conversationTransactions"]["replaceTranscript"]>;
       let messageCount: number;
       try {
-        const preserved = preserveCompactedAttachments({ sessionId, history: compacted.history, parts: sourceParts });
+        const preserved = preserveCompactedAttachments({
+          sessionId, history: compacted.history, parts: sourceParts,
+          canReferenceGeneratedImage: (assetId) => allowsGeneratedImageModelAccess(
+            this.context.data.attachments?.getAttachment(assetId), sessionId,
+          ),
+        });
         // Reference ownership and the new transcript move together; there is no unreferenced interval.
         replaced = this.context.data.conversationTransactions.replaceTranscript({ sessionId, messages: preserved.messages });
         agent.loadHistory(preserved.history);
@@ -192,7 +199,7 @@ export class SessionMaintenanceService {
       return {
         messageCount,
         messages: replaced.messages,
-        parts: replaced.parts,
+        parts: replaced.parts.map(withoutGeneratedImageOutput),
       };
     } finally {
       lease.release();
@@ -264,7 +271,7 @@ export class SessionMaintenanceService {
         turns: rewound.turns,
         removed: rewound.removed,
         messages: replaced.messages,
-        parts: replaced.parts,
+        parts: replaced.parts.map(withoutGeneratedImageOutput),
       };
     } finally {
       lease.release();

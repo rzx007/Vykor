@@ -1,0 +1,23 @@
+diff --git a/dist/index.es.js b/dist/index.es.js
+index f4e4c83be6326573b73d6d637e190abec74cfa40..a76575fe7215b56ffc1f66061506fa17c7cf9d87 100644
+--- a/dist/index.es.js
++++ b/dist/index.es.js
+@@ -1308,7 +1308,8 @@ function Qe(e, t, a) {
+ }
+ const Te = /* @__PURE__ */ new Map();
+ function Ut(e) {
+-  let t = Te.get(e);
++  const transient = e.startsWith("blob:");
++  let t = transient ? undefined : Te.get(e);
+   return t || (t = new Promise((a, n) => {
+     const o = new Image(), i = () => a(o);
+     o.onerror = (l) => {
+@@ -1316,7 +1317,7 @@ function Ut(e) {
+     }, typeof o.decode == "function" ? (o.src = e, o.decode().then(i, () => {
+       o.complete && o.naturalWidth > 0 ? i() : o.onload = i;
+     })) : (o.onload = i, o.src = e);
+-  }), Te.set(e, t), t);
++  }), !transient && Te.set(e, t), t);
+ }
+ function he(e, t, a, n, o) {
+   let i = t === "a" ? e.coverA : e.coverB;

@@ -1,10 +1,11 @@
+import { isSupersededModelPart } from "@rzx/client"
 import type {
   DesktopSessionPart,
   DesktopSessionMessage,
   DesktopSessionRun,
 } from "@shared/session-types"
 
-import { summarizeToolCall, isToolActivityActive } from "../message/models/message-render-model"
+import { isGeneratedImagePart, isToolActivityActive, summarizeToolCall } from "../message/models/message-render-model"
 
 export type ScrollerAgentStatusKind =
   "permission" | "tool" | "agent" | "processing" | "generating" | "reasoning"
@@ -61,6 +62,10 @@ export function resolveScrollerAgentStatus({
   }
 
   if (agentTaskRunning) return { kind: "agent", title: "子智能体运行中" }
+  if (currentParts.some((part) => isGeneratedImagePart(part) && !isSupersededModelPart(part) &&
+    (part.status === "pending" || part.status === "running"))) {
+    return { kind: "processing", title: "正在生成图片" }
+  }
   const writing = currentParts
     .filter(
       (part) => (part.type === "text" || part.type === "reasoning") && part.status === "running"

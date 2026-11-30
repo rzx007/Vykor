@@ -68,6 +68,9 @@ patchedDependencies:
   '@annotorious/annotorious@3.9.3':
     hash: 6afcadaad88f1a79750e1c3d1ff3cbeac16a5516e2f45970199389af92a8707d
     path: patches/@annotorious__annotorious@3.9.3.patch
+  img-fx@0.5.1:
+    hash: 91956eaacf27d82b0d1758e7035d60d055498d91316e909945217c62d7530f96
+    path: patches/img-fx@0.5.1.patch
   mdast-util-to-hast@13.2.1:
     hash: b9c55e7e843ad5998eb5629c59e64c613f8f4de4c554e5f61a7f90631f92b914
     path: patches/mdast-util-to-hast@13.2.1.patch
@@ -553,6 +556,9 @@ importers:
       eslint-plugin-react-refresh:
         specifier: ^0.4.24
         version: 0.4.26(eslint@9.39.5(jiti@2.7.0))
+      img-fx:
+        specifier: ^0.5.1
+        version: 0.5.1(patch_hash=91956eaacf27d82b0d1758e7035d60d055498d91316e909945217c62d7530f96)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(three@0.184.0)
       jsdom:
         specifier: ^30.0.1
         version: 30.0.1(@noble/hashes@2.3.0)
@@ -607,6 +613,9 @@ importers:
       thinking-orbs:
         specifier: ^0.3.2
         version: 0.3.2(react@19.2.7)
+      three:
+        specifier: ^0.184.0
+        version: 0.184.0
       tinykeys:
         specifier: ^4.0.0
         version: 4.0.0
@@ -7644,6 +7653,13 @@ packages:
   ignore@7.0.6:
     resolution: {integrity: sha512-BAg6QkE8W+TuQLrrw0Ugr7HegXduRuuj8/ti2kSOc+jz1dmx8/WNcjr6XGnq5YpDWxFwwaavqD0+jIUOKelTsw==}
     engines: {node: '>= 4'}
+
+  img-fx@0.5.1:
+    resolution: {integrity: sha512-CXIFGoGgK5F80d8I+VXZ96dmfkWqb4EGpecAIVXVXhuUVqCe1571Xhf5oGZ4qmTce0UoTfNMKLQDOgSAbIbH0w==}
+    peerDependencies:
+      react: '>=18.0.0'
+      react-dom: '>=18.0.0'
+      three: '>=0.149.0'
 
   immediate@3.0.6:
     resolution: {integrity: sha512-XXOFtyqDjNDAQxVfYxuF7g9Il/IbWmmlQg2MYKOH8ExIT1qg6xc4zyS3HaEEATgs1btfzxq15ciUiY7gjSXRGQ==}
@@ -18066,6 +18082,12 @@ snapshots:
   ignore@5.3.2: {}
 
   ignore@7.0.6: {}
+
+  img-fx@0.5.1(patch_hash=91956eaacf27d82b0d1758e7035d60d055498d91316e909945217c62d7530f96)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(three@0.184.0):
+    dependencies:
+      react: 19.2.7
+      react-dom: 19.2.7(react@19.2.7)
+      three: 0.184.0
 
   immediate@3.0.6: {}
 

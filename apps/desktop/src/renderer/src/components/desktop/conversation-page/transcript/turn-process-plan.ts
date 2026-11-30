@@ -80,7 +80,9 @@ export function splitTurnProcess(
     })
   )
     return null
-  if (plan.some((item) => item.kind === "divider" && item.phase === "started")) return null
+  if (plan.some((item) => item.kind === "divider" && (
+    item.phase === "started" || buildAssistantContent(item.parts).some((unit) => unit.type === "image_generation")
+  ))) return null
 
   const process: TurnBlockPlanItem[] = [],
     answer: TurnBlockPlanItem[] = []

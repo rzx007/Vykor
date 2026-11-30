@@ -520,17 +520,17 @@ describe("tool parameter and result display", () => {
     expect(container.textContent).toContain("运行中")
   })
   it("uses the retained ImageGeneration ratio for its placeholder and generated gallery", () => {
-    const summary = summarizePart(part("ImageGeneration", { prompt: "p".repeat(5000), ratio: "16:9" }, { status: "running" }) as any) as DesktopSessionPart
+    const summary = summarizePart(part("ImageGeneration", { prompt: "p".repeat(5000), ratio: "16:9" }, { status: "running", metadata: { hostImageGeneration: true } }) as any) as DesktopSessionPart
     render([summary], true)
     expect(container.querySelector('[data-image-ratio="16:9"]')).not.toBeNull()
-    const attachment: DesktopSessionPart = { id: "image", sessionId: "s1", messageId: "m1", seq: 2, type: "attachment", status: "completed", assetId: "image-asset", intent: "tool_resource", displayName: "image.png", mediaType: "image/png", sizeBytes: 1, metadata: { source: "image_generation", toolUseId: summary.toolUseId }, createdAt: 1, updatedAt: 2 }
-    expect(buildAssistantContent([{ ...summary, status: "completed" }, attachment]).find(unit => unit.type === "generated_attachments")).toMatchObject({ ratio: "16:9" })
+    const attachment: DesktopSessionPart = { id: "image", sessionId: "s1", messageId: "m1", seq: 2, type: "attachment", status: "completed", assetId: "image-asset", intent: "tool_resource", displayName: "image.png", mediaType: "image/png", sizeBytes: 1, metadata: { source: "image_generation", toolUseId: summary.toolUseId, hostImageGeneration: true }, createdAt: 1, updatedAt: 2 }
+    expect(buildAssistantContent([{ ...summary, status: "completed" }, attachment]).find(unit => unit.type === "image_generation")).toMatchObject({ ratio: "16:9", parts: [attachment] })
   })
   it.each(["plugin", "image"] as const)("states unavailable %s detail without disguising the remaining preview", async kind => {
     const getMessagePart = vi.fn().mockRejectedValue(new Error("404 unavailable"))
     vi.stubGlobal("desktop", { sessions: { getMessagePart } })
     const preview = kind === "plugin" ? { ...pluginSource, output: "REMAINING_PREVIEW", bodyView: { input: "unavailable", output: "preview" } } as DesktopSessionPart
-      : part("ImageGeneration", {}, { status: "failed", output: "REMAINING_PREVIEW", bodyView: { input: "full", output: "preview" } })
+      : part("ImageGeneration", {}, { status: "failed", metadata: { hostImageGeneration: true }, output: "REMAINING_PREVIEW", bodyView: { input: "full", output: "preview" } })
     render([preview])
     const details = container.querySelector("details")!
     await act(async () => { details.open = true; details.dispatchEvent(new Event("toggle")); })
@@ -579,7 +579,7 @@ describe("tool parameter and result display", () => {
     expect(getMessagePart).toHaveBeenCalledWith({ sessionId: "session", messageId: "message", partId: "part" })
   })
   it("marks previewed image failure output and reads it only when its existing details open", async () => {
-    const full = part("ImageGeneration", { ratio: "16:9" }, { status: "failed", output: "IMAGE_COMPLETE_ERROR" })
+    const full = part("ImageGeneration", { ratio: "16:9" }, { status: "failed", metadata: { hostImageGeneration: true }, output: "IMAGE_COMPLETE_ERROR" })
     const getMessagePart = vi.fn().mockResolvedValue(full)
     vi.stubGlobal("desktop", { sessions: { getMessagePart } })
     render([{ ...full, output: "IMAGE_PREVIEW", bodyView: { input: "full", output: "preview" } }])

@@ -5,6 +5,32 @@ import { AgentEventBus } from "../../../kernel/event-source.js";
 
 
 describe("streamEventToAgentEvent", () => {
+  it("delivers native image bytes only to the durable host sink", async () => {
+    const identity = { imageId: "image_1", generationId: "generation_1", attempt: 1 };
+    const bytes = Uint8Array.of(1, 2, 3);
+    const seen: AgentEventInput[] = [];
+    const durable: AgentEventInput[] = [];
+    const bus = new AgentEventBus(event => { durable.push(event); });
+    bus.subscribe(event => { seen.push(event); });
+    const run = new FrameworkAgentRun({
+      agentId: "a", ids: { inputId: "i", runId: "r", traceId: "t" }, content: "work", delivery: "queue",
+      eventBus: bus,
+      session: { id: "s", getHistory: () => [], submitMessage: async function* (): AsyncIterable<StreamEvent> {
+        yield { type: "image_generation_started", ...identity };
+        yield { type: "image_generation_completed", ...identity, data: bytes };
+        yield { type: "complete", stopReason: "end_turn" };
+      } },
+      runtime: { queryEngine: { getTotalUsage: () => ({ inputTokens: 0, outputTokens: 0 }) } },
+      effects: {}, children: { cwd: "/repo", createController: () => ({}) }, onSettled: () => {},
+    });
+    await run.result;
+    expect(durable.find(event => event.type === "output.image.completed")).toMatchObject({
+      data: { ...identity, data: bytes },
+    });
+    expect(seen.find(event => event.type === "output.image.started")).toMatchObject({ data: identity });
+    expect(seen.some(event => event.type === "output.image.completed")).toBe(false);
+  });
+
   it("forwards complete tool feedback through the SDK event bus", async () => {
     const result = {
       content: [{ type: "text" as const, text: "[tool-result kind=policy execution=not_started]" }, { type: "text" as const, text: "body".repeat(10000) }],

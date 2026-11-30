@@ -61,6 +61,8 @@ export async function admitPromptWork(
   computer?: ComputerPromptAuthorization,
 ): Promise<AdmitPromptResult | { completion: Promise<AdmitPromptResult> }> {
   const targetRunId = input.expectedActiveRunId;
+  const allowsNativeImageChat = input.interactiveChat === true && !computer && !input.pluginAppContexts?.length &&
+    input.metadata?.transcriptVisibility !== "hidden" && input.metadata?.approvalInstructionSource !== "external";
   if (targetRunId !== undefined && (input.attachments?.length || input.pluginAppContexts?.length)) {
     throw new SessionApplicationError(409, "Attachments and app context require a queued Run");
   }
@@ -88,6 +90,7 @@ export async function admitPromptWork(
     traceId,
   };
   const runMetadata: Record<string, unknown> = { ...outputSchemaMetadata(input.runMetadata, input.outputSchema), traceId };
+  if (allowsNativeImageChat) runMetadata.nativeImageChat = true;
   const existingInput = input.id
     ? options.conversationTransactions.getInput(input.id)
     : undefined;
@@ -222,6 +225,7 @@ export async function admitPromptWork(
       delivery: "steer",
       traceId,
       metadata: admitted.metadata,
+      ...(allowsNativeImageChat ? { allowsNativeImageGeneration: true } : {}),
     }, targetRunId === undefined ? undefined : { expectedActiveRunId: targetRunId });
     if (steered.merged && steered.activeRunId) {
       options.events.publishSince(before);

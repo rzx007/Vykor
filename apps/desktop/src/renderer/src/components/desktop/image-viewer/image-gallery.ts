@@ -1,15 +1,24 @@
 import type { DesktopAttachmentDraft } from "@shared/attachment-types"
 import type { DesktopSessionMessage, DesktopSessionPart } from "@shared/session-types"
-import type { ImageGallery, ImageSource } from "./image-source"
+import {
+  imageSourceKey,
+  makeChatAttachmentImageSource,
+  makeGeneratedImageSource,
+  type ConversationImageAccess,
+  type ImageGallery,
+  type ImageSource,
+} from "./image-source"
+import { isSupersededModelPart } from "@rzx/client"
 
 /** Called on open: the loaded transcript data includes images outside the virtual DOM. */
 export function collectConversationImageGallery(
   messages: readonly DesktopSessionMessage[],
   parts: readonly DesktopSessionPart[],
   composerScope?: string,
-  canFeedback?: () => boolean
+  canFeedback?: () => boolean,
+  access?: ConversationImageAccess
 ): ImageGallery | undefined {
-  const sessionId = messages[0]?.sessionId
+  const sessionId = access?.sessionId ?? messages[0]?.sessionId
   if (!sessionId) return undefined
   const messageOrder = new Map(
     messages
@@ -18,30 +27,35 @@ export function collectConversationImageGallery(
   )
   const seen = new Set<string>()
   const sources: ImageSource[] = []
-  const images = parts
+  const orderedParts = parts
     .filter(
       (part) =>
-        part.type === "attachment" &&
         part.status === "completed" &&
         part.sessionId === sessionId &&
         messageOrder.has(part.messageId) &&
-        part.mediaType.startsWith("image/") &&
-        Boolean(part.assetId)
+        !isSupersededModelPart(part)
     )
     .sort(
       (left, right) =>
         messageOrder.get(left.messageId)! - messageOrder.get(right.messageId)! ||
         left.seq - right.seq
     )
-  for (const part of images) {
-    if (part.type !== "attachment" || seen.has(part.assetId)) continue
-    seen.add(part.assetId)
-    sources.push({
-      kind: "attachment",
-      assetId: part.assetId,
-      name: part.displayName,
-      readOnly: !composerScope,
-    })
+  for (const part of orderedParts) {
+    const source =
+      part.type === "attachment" && part.assetId && part.mediaType.startsWith("image/")
+        ? makeChatAttachmentImageSource(
+            sessionId,
+            part.assetId,
+            part.displayName,
+            !composerScope,
+            access
+          )
+        : makeGeneratedImageSource(part, access)
+    if (!source || access?.isCurrent(source) === false) continue
+    const key = imageSourceKey(source)
+    if (seen.has(key)) continue
+    seen.add(key)
+    sources.push(source)
   }
   return { id: `conversation:${sessionId}`, sources, composerScope, canFeedback }
 }

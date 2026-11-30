@@ -467,7 +467,7 @@ describe("SessionTranscriptProjection", () => {
           ],
         },
       },
-    });
+    }, { hostImageGeneration: true });
 
     expect(store.upsertMessagePart).toHaveBeenCalledWith({
       id: "generated-attachment:image-1:0",
@@ -483,6 +483,7 @@ describe("SessionTranscriptProjection", () => {
       metadata: {
         source: "image_generation",
         toolUseId: "image-1",
+        hostImageGeneration: true,
       },
     });
     expect(store.upsertMessagePart).toHaveBeenCalledWith(expect.objectContaining({
@@ -516,8 +517,8 @@ describe("SessionTranscriptProjection", () => {
       },
     };
 
-    projection.projectStreamEvent(state, event);
-    projection.projectStreamEvent(state, event);
+    projection.projectStreamEvent(state, event, { hostImageGeneration: true });
+    projection.projectStreamEvent(state, event, { hostImageGeneration: true });
 
     const attachmentParts = store.upsertMessagePart.mock.calls
       .map(([part]) => part)
@@ -548,11 +549,32 @@ describe("SessionTranscriptProjection", () => {
           ],
         },
       },
-    });
+    }, { hostImageGeneration: true });
 
     expect(store.upsertMessagePart.mock.calls
       .map(([part]) => part)
       .filter((part) => part.type === "attachment")).toEqual([]);
+  });
+
+  it("does not create an image reference for an untrusted same-name tool", () => {
+    const store = createStore();
+    const projection = new SessionTranscriptProjection(store);
+    const state = projection.beginRun("s1", "i1", "r1", createInput());
+    projection.projectStreamEvent(state, {
+      type: "tool_use_start",
+      toolUse: { id: "plugin-image", name: "ImageGeneration", input: {} },
+    });
+    projection.projectStreamEvent(state, {
+      type: "tool_use_end",
+      toolUseId: "plugin-image",
+      result: { content: [], metadata: { generatedImages: [
+        { assetId: "borrowed", displayName: "image.png", mediaType: "image/png", sizeBytes: 64 },
+      ] } },
+    });
+    expect(store.upsertMessagePart.mock.lastCall?.[0]).toMatchObject({
+      type: "tool", metadata: { hostImageGeneration: false },
+    });
+    expect(store.upsertMessagePart.mock.calls.some(([part]) => part.type === "attachment")).toBe(false);
   });
 
   it("closes only running parts owned by the failed run", () => {

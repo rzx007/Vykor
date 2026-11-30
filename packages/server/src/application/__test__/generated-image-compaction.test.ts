@@ -159,6 +159,26 @@ function textOf(messages: Message[]): string {
 }
 
 describe("manual compaction of generated image references", () => {
+  it.each(["memory", "sqlite"] as const)("applies the %s source chat's model access when a fork keeps a generated image record", async storage => {
+    const fixture = await createFixture();
+    try {
+      const source = fixture.app.commands.createSession({ cwd: fixture.directory, model: settings.model, storage });
+      const owner = await fixture.generate(source.id);
+      const ownerPart = fixture.store.conversations.listMessageParts(source.id).find(part => part.assetId === owner.assetId)!;
+      expect(ownerPart.metadata).toMatchObject({ hostImageGeneration: true, source: "image_generation", toolUseId: owner.callId });
+      const unrelated = fixture.app.commands.createSession({ cwd: fixture.directory, model: settings.model });
+      const excluded = fixture.app.commands.forkSession(source.id, { beforeMessageId: ownerPart.messageId });
+      const included = fixture.app.commands.forkSession(source.id, { afterMessageId: ownerPart.messageId });
+      expect((await fixture.readImage(source.id, owner.uri)).isError).not.toBe(true);
+      expect((await fixture.readImage(unrelated.id, owner.uri)).isError).toBe(true);
+      expect((await fixture.readImage(excluded.id, owner.uri)).isError).toBe(true);
+      expect(fixture.store.conversations.listMessageParts(included.id).some(part => part.assetId === owner.assetId)).toBe(true);
+      expect(fixture.store.attachments.getAttachment(owner.assetId)?.chatSources?.[0])
+        .toMatchObject({ storage, sessionId: source.id });
+      expect(Boolean((await fixture.readImage(included.id, owner.uri)).isError)).toBe(storage === "memory");
+    } finally { await fixture.close(); }
+  }, 60_000);
+
   it.each([false, true])("keeps generated originals readable and editable across compact/reopen (summarized=%s)", async summarized => {
     const fixture = await createFixture();
     try {

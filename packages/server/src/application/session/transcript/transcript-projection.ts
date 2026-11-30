@@ -1,4 +1,6 @@
 import type { PluginAppToolOrigin } from "@vykor/plugin-contracts/runtime";
+import { createHash } from "node:crypto";
+import { isValidGeneratedPng } from "@vykor/api";
 import type { ReasoningSource, StreamEvent } from "@vykor/agent-contracts";
 import { externalToolMetadata, toolFeedbackFields } from "@vykor/core";
 import type { AssistantMessagePhase } from "@vykor/agent-contracts";
@@ -23,7 +25,8 @@ type GenerationPartInfo = {
   generationId: string;
   attempt: number;
   messageId: string;
-  type: "text" | "reasoning" | "tool";
+  type: "text" | "reasoning" | "tool" | "generated-image";
+  settled?: true;
 };
 
 export type ActiveTranscriptProjectionState = {
@@ -161,12 +164,62 @@ export class SessionTranscriptProjection {
     return Boolean(state.activeTextPartId);
   }
 
+  private projectGeneratedImage(
+    state: ActiveTranscriptProjectionState,
+    event: Extract<StreamEvent, { type: "image_generation_started" | "image_generation_completed" }>,
+  ): void {
+    const { generationId, generationAttempt } = state;
+    if (!generationId || generationAttempt === undefined || state.generationSettled ||
+        event.generationId !== generationId || event.attempt !== generationAttempt ||
+        !event.imageId || event.imageId.length > 512) return;
+    const partId = `generated-image:${createHash("sha256")
+      .update(JSON.stringify([state.runId, generationId, generationAttempt, event.imageId]))
+      .digest("hex")}`;
+    let image = state.generationParts.get(partId);
+    if (!image) {
+      this.completeOpenReasoningPart(state, "completed");
+      this.completeOpenTextPart(state, "completed", "commentary");
+      image = {
+        generationId, attempt: generationAttempt, messageId: this.ensureAssistantMessage(state, true),
+        type: "generated-image",
+      };
+      state.generationParts.set(partId, image);
+      this.store.conversations.upsertMessagePart({
+        id: partId, sessionId: state.sessionId, messageId: image.messageId, type: "text", status: "running",
+        metadata: { generatedImage: true, ...this.generationMetadata(state) },
+      });
+    }
+    if (image.settled || event.type === "image_generation_started") return;
+    // The runtime emits outcomes only after validating the complete upstream response.
+    const bytes = isValidGeneratedPng(event.data) ? Buffer.from(event.data) : undefined;
+    this.store.conversations.upsertMessagePart({
+      id: partId, sessionId: state.sessionId, messageId: image.messageId, type: "text",
+      status: bytes ? "completed" : "failed",
+      ...(bytes ? { mediaType: "image/png", sizeBytes: bytes.byteLength, output: bytes.toString("base64") } : {}),
+      metadata: { modelGeneration: { generationId, attempt: generationAttempt, committed: Boolean(bytes) } },
+    });
+    state.generationParts.set(partId, { ...image, settled: true });
+  }
+
+  settleRunningImages(state: ActiveTranscriptProjectionState, status: "failed" | "interrupted"): void {
+    for (const [partId, image] of state.generationParts) {
+      if (image.type !== "generated-image" || image.settled) continue;
+      this.store.conversations.upsertMessagePart({
+        id: partId, sessionId: state.sessionId, messageId: image.messageId, type: "text", status,
+      });
+    }
+  }
+
   projectStreamEvent(
     state: ActiveTranscriptProjectionState,
     event: StreamEvent,
-    trusted?: { toolAppOrigin?: PluginAppToolOrigin },
+    trusted?: { toolAppOrigin?: PluginAppToolOrigin; hostImageGeneration?: boolean },
   ): AppliedTranscriptStreamEvent {
     switch (event.type) {
+      case "image_generation_started":
+      case "image_generation_completed":
+        this.projectGeneratedImage(state, event);
+        return {};
       case "reasoning_delta": {
         this.completeOpenTextPart(state, "completed", "commentary");
         if (state.activeReasoningPartId && state.activeReasoningSource !== event.source) {
@@ -242,6 +295,7 @@ export class SessionTranscriptProjection {
           input: event.toolUse.input,
           metadata: {
             toolCallId: event.toolUse.id,
+            ...(event.toolUse.name === "ImageGeneration" ? { hostImageGeneration: trusted?.hostImageGeneration === true } : {}),
             outcome: "pending",
             toolProgress: { phase: "preparing", executionState: "not_started" },
             ...this.generationMetadata(state),
@@ -296,6 +350,8 @@ export class SessionTranscriptProjection {
             : {}),
           metadata: {
             ...externalToolMetadata(event.result.metadata),
+            ...(active?.toolName === "ImageGeneration" || previous?.toolName === "ImageGeneration"
+              ? { hostImageGeneration: trusted?.hostImageGeneration === true } : {}),
             ...(active && trusted?.toolAppOrigin && trusted?.toolAppOrigin.toolName === active.toolName
               && !event.result.isError && event.result.executionState === "completed" ? {
                 pluginAppSource: { ...trusted?.toolAppOrigin, sessionId: state.sessionId, runId: state.runId, sourcePartId: active.partId, toolUseId: event.toolUseId },
@@ -309,7 +365,7 @@ export class SessionTranscriptProjection {
             ...(event.result.resultRef ? { resultRef: { ...event.result.resultRef }, toolResultReferenceVersion: 1 } : {}),
           },
         });
-        if (!event.result.isError) {
+        if (!event.result.isError && trusted?.hostImageGeneration === true) {
           for (const [index, image] of generatedImageAssets(
             event.result.metadata?.generatedImages,
           ).entries()) {
@@ -327,6 +383,7 @@ export class SessionTranscriptProjection {
               metadata: {
                 source: "image_generation",
                 toolUseId: event.toolUseId,
+                hostImageGeneration: true,
               },
             });
           }
@@ -463,7 +520,7 @@ export class SessionTranscriptProjection {
     }
     state.generationAttempt = attempt;
     state.generationSettled = false;
-    state.generationParts = new Map();
+    state.generationParts.clear();
     delete state.activeTextPartId;
     delete state.activeTextPhase;
     delete state.activeReasoningPartId;
@@ -501,6 +558,7 @@ export class SessionTranscriptProjection {
 
   private commitGenerationParts(state: ActiveTranscriptProjectionState): void {
     for (const [partId, info] of state.generationParts) {
+      if (info.type === "generated-image") continue;
       this.store.conversations.upsertMessagePart({
         id: partId,
         sessionId: state.sessionId,
@@ -523,8 +581,9 @@ export class SessionTranscriptProjection {
         id: partId,
         sessionId: state.sessionId,
         messageId: info.messageId,
-        type: info.type,
+        type: info.type === "generated-image" ? "text" : info.type,
         status: "interrupted",
+        ...(info.type === "generated-image" ? { output: null } : {}),
         metadata: {
           modelGeneration: {
             generationId: info.generationId,
@@ -536,7 +595,6 @@ export class SessionTranscriptProjection {
         },
       });
     }
-    state.generationParts.clear();
   }
 
   private takeReasoningDelta(

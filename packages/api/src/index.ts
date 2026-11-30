@@ -4,6 +4,7 @@ export {
   buildCodexHeaders,
   resolveCodexUrl,
 } from "./providers/codex";
+export { isValidGeneratedPng, MAX_GENERATED_IMAGE_BYTES } from "./providers/media/generated-png";
 export { OpenAICompatibleClient } from "./providers/openai";
 export {
   PROVIDERS,

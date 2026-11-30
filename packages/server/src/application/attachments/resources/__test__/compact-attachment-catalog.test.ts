@@ -12,8 +12,8 @@ describe("buildCompactAttachmentSection", () => {
       listSessionInputAttachments: () => [],
       listMessageParts: () => [
         { ...part, id: "tool", type: "tool" as const, toolName: "ImageGeneration", toolUseId: "call" },
-        { ...part, id: "image", type: "attachment" as const, assetId: "generated", displayName: "result.png", mediaType: "image/png", sizeBytes: 4, metadata: { source: "image_generation", toolUseId: "call" } },
-        { ...part, id: "forged", type: "attachment" as const, assetId: "forged", displayName: "forged.png", mediaType: "image/png", sizeBytes: 4, metadata: { source: "image_generation", toolUseId: "unrelated" } },
+        { ...part, id: "image", type: "attachment" as const, assetId: "generated", displayName: "result.png", mediaType: "image/png", sizeBytes: 4, metadata: { source: "image_generation", toolUseId: "call", hostImageGeneration: true } },
+        { ...part, id: "forged", type: "attachment" as const, assetId: "forged", displayName: "forged.png", mediaType: "image/png", sizeBytes: 4, metadata: { source: "image_generation", toolUseId: "call" } },
       ],
       attachments: {
         getAttachment: (id: string) => ({ id, displayName: "result.png", mediaType: "image/png", sizeBytes: 4, sha256: "a".repeat(64), status: "ready" as const, createdAt: 1, updatedAt: 1 }),

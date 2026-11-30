@@ -60,6 +60,7 @@ export interface VykorAgentSubmitOptions {
   signal?: AbortSignal;
   hardMaxTurns?: number;
   inputItems?: readonly unknown[];
+  allowsNativeImageGeneration?: true;
   delivery?: "queue" | "steer";
   metadata?: Record<string, unknown>;
   ids?: {
@@ -196,6 +197,7 @@ export class KernelAgent implements VykorAgent {
       bindToolDispatch: this.options.bindToolDispatch ?? options.childRunParent?.bindToolDispatch,
       outputContract: options.outputContract ?? this.options.outputContract,
       tools: options.tools,
+      allowsNativeImageGeneration: options.allowsNativeImageGeneration,
       contribution: options.contribution,
       eventBus: this.options.eventBus,
       effects: this.options.effects,

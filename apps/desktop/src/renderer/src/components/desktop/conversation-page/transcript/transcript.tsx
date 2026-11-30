@@ -24,7 +24,7 @@ import { selectRunNotices } from "./run-notices"
 import { pluginPreparationLabel } from "./plugin-preparation-label"
 import { TaskDuration } from "../message/activity/task-duration"
 import { taskTiming } from "../message/activity/task-timing"
-import { conversationActivity, type ActivityStep } from "../message/models/message-render-model"
+import { conversationActivity, isGeneratedImagePart, type ActivityStep } from "../message/models/message-render-model"
 import {
   isToolGenerationPresentation,
   withToolGenerationPresentation,
@@ -44,7 +44,7 @@ import { MessageBlock } from "../message/blocks/message-block"
 import { RunErrorNotice, type RunErrorAction } from "../message/notices/run-error-notice"
 import { ContentEntrance } from "../message/blocks/content-entrance"
 import { usePluginAppResults } from "../../shell/plugin-apps/use-plugin-app-results"
-import { ImageGalleryProvider } from "@renderer/components/desktop/image-viewer/image-viewer-provider"
+import { ImageGalleryProvider, useConversationImageScope } from "@renderer/components/desktop/image-viewer/image-viewer-provider"
 import { collectConversationImageGallery } from "@renderer/components/desktop/image-viewer/image-gallery"
 
 const emptyInputs: DesktopSessionInput[] = []
@@ -54,6 +54,7 @@ interface ConversationTranscriptProps {
   messages: DesktopSessionMessage[]
   imageComposerScope?: string
   imageCanFeedback?: () => boolean
+  imageIsCurrent?: () => boolean
   inputs?: DesktopSessionInput[]
   parts: DesktopSessionPart[]
   runs: DesktopSessionRun[]
@@ -77,6 +78,7 @@ export const ConversationTranscript = memo(function ConversationTranscript({
   messages,
   imageComposerScope,
   imageCanFeedback,
+  imageIsCurrent,
   inputs = emptyInputs,
   parts,
   runs,
@@ -228,12 +230,14 @@ export const ConversationTranscript = memo(function ConversationTranscript({
   // 外层滚动容器随聊天或加载状态重新挂载，这份初始记录只属于当前聊天。
   const [initialPartIds] = useState(() => new Set(parts.map((part) => part.id)))
 
+  const imageAccess = useConversationImageScope(messages[0]?.sessionId, parts, imageIsCurrent ?? imageCanFeedback)
   return (
     <ImageGalleryProvider
       getGallery={() =>
-        collectConversationImageGallery(messages, parts, imageComposerScope, imageCanFeedback)
+        collectConversationImageGallery(messages, parts, imageComposerScope, imageCanFeedback, imageAccess)
       }
       readOnly={!imageComposerScope}
+      access={imageAccess}
     >
       <VirtualTranscript
         rows={rows}
@@ -275,6 +279,7 @@ export const ConversationTranscript = memo(function ConversationTranscript({
                       kind: "context_compaction",
                       phase: entry.system.compactionPhase,
                     }}
+                    parts={entry.system.parts}
                   />
                 ) : (
                   <MessageBlock
@@ -301,6 +306,7 @@ export const ConversationTranscript = memo(function ConversationTranscript({
               canEditUserMessage={canEditLastUserMessage && userMessageIsAnchor}
               running={running}
               showRunning={entry === runningTurn}
+              showRunningStatus={!runningActivity.renderedInImageCard}
               runningLabel={data.finished ? undefined : runningActivity.label}
               runningState={data.finished ? undefined : runningActivity.orb}
               initialPartIds={initialPartIds}
@@ -410,7 +416,7 @@ function nextAssistantIsTextOnly(items: TurnBlockPlanItem[], index: number): boo
       !item.streaming &&
       item.parts.some((part) => part.type === "text" && Boolean(part.text?.trim())) &&
       item.parts.every((part) => part.status !== "running" && part.status !== "pending") &&
-      !item.parts.some((part) => part.type === "tool" || part.type === "tool_result")
+      !item.parts.some((part) => part.type === "tool" || part.type === "tool_result" || isGeneratedImagePart(part))
     )
   }
   return false
@@ -435,6 +441,7 @@ type TranscriptTurnProps = Pick<
   canEditUserMessage: boolean
   running: boolean
   showRunning: boolean
+  showRunningStatus: boolean
   runningLabel?: string
   runningState?: OrbState
   initialPartIds: ReadonlySet<string>
@@ -449,6 +456,7 @@ const TranscriptTurn = memo(function TranscriptTurn({
   canEditUserMessage,
   running,
   showRunning,
+  showRunningStatus,
   runningLabel,
   runningState,
   initialPartIds,
@@ -539,6 +547,7 @@ const TranscriptTurn = memo(function TranscriptTurn({
               <MessageScrollerItem key={item.key} messageId={item.messageId}>
                 <ContextCompactionDivider
                   presentation={{ kind: "context_compaction", phase: item.phase }}
+                  parts={item.parts}
                 />
               </MessageScrollerItem>
             ) : (
@@ -571,7 +580,7 @@ const TranscriptTurn = memo(function TranscriptTurn({
                   onOpenReview={onOpenReview}
                   onOpenTerminal={onOpenTerminal}
                 />
-                {item.key === lastAssistantKey && !folded && !finished && showRunning ? (
+                {item.key === lastAssistantKey && !folded && !finished && showRunning && showRunningStatus ? (
                   <TaskDuration timing={timing} label={runningLabel} state={runningState} />
                 ) : null}
                 {item.showActions && !item.parts.some(isToolGenerationPresentation) ? (
@@ -757,6 +766,7 @@ function findSingleTextAppend(
 function isTextAppend(previous: DesktopSessionPart, next: DesktopSessionPart): boolean {
   if (
     (next.type !== "text" && next.type !== "reasoning") ||
+    isGeneratedImagePart(next) ||
     previous.type !== next.type ||
     previous.id !== next.id ||
     previous.sessionId !== next.sessionId ||

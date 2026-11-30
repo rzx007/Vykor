@@ -4,6 +4,8 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { ImageViewer } from "../image-viewer"
 import type { ImageGallery, ImageSource } from "../image-source"
+import { makeGeneratedImageSource } from "../image-source"
+import type { DesktopGeneratedImageSessionPart } from "@shared/session-types"
 import { resetDesktopSessionStore } from "@renderer/stores/desktop-session/store-test-fixtures"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 
@@ -162,4 +164,57 @@ it("uses the gallery's composer scope and rejects a retired caller before adding
   finish(new ArrayBuffer(2))
   await expect(pending).rejects.toThrow("聊天已变化")
   expect(window.desktop.attachments.uploadClipboardImage).toHaveBeenCalledTimes(2)
+})
+
+it("cannot display a late native image after its grant was revoked", async () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+  const part: DesktopGeneratedImageSessionPart = {
+    id: "picture", sessionId: "child", messageId: "message", seq: 1, type: "text",
+    status: "completed", metadata: { generatedImage: true, modelGeneration: { generationId: "generation", attempt: 1, committed: true } }, mediaType: "image/png",
+    sizeBytes: atob(png).length, createdAt: 1, updatedAt: 1,
+  }
+  const listeners = new Set<() => void>()
+  let current = true
+  const source = makeGeneratedImageSource(part, {
+    id: "old-connection", sessionId: "child", isCurrent: () => current,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+  })!
+  let finish!: (value: DesktopGeneratedImageSessionPart) => void
+  const getMessagePart = vi.fn(() => new Promise<DesktopGeneratedImageSessionPart>((resolve) => { finish = resolve }))
+  Object.assign(window.desktop, { sessions: { getMessagePart } })
+  await act(async () => root.render(<ImageViewerPanel source={source} scopeId="session:one" />))
+  expect(getMessagePart).toHaveBeenCalledOnce()
+  await act(async () => {
+    current = false
+    for (const listener of listeners) listener()
+    finish({ ...part, output: png })
+  })
+  expect(host.querySelector("textarea")).toBeNull()
+  expect(host.textContent).toContain("图片来源已失效")
+  expect(readPreview).not.toHaveBeenCalled()
+})
+
+it("retries a native image read and rejects a detail from a different message", async () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+  const part: DesktopGeneratedImageSessionPart = {
+    id: "picture", sessionId: "one", messageId: "message", seq: 1, type: "text",
+    status: "completed", metadata: { generatedImage: true, modelGeneration: { generationId: "generation", attempt: 1, committed: true } }, mediaType: "image/png",
+    sizeBytes: atob(png).length, createdAt: 1, updatedAt: 1,
+  }
+  const getMessagePart = vi.fn()
+    .mockResolvedValueOnce({ ...part, messageId: "other", output: png })
+    .mockResolvedValue({ ...part, output: png })
+  Object.assign(window.desktop, { sessions: { getMessagePart } })
+  const source = makeGeneratedImageSource(part)!
+  await act(async () => root.render(<ImageViewerPanel source={source} scopeId="session:one" />))
+  expect(host.querySelector("textarea")).toBeNull()
+  const retry = host.querySelector<HTMLButtonElement>('[aria-label="重新读取图片"]')!
+  await act(async () => retry.click())
+  expect(getMessagePart).toHaveBeenCalledTimes(2)
+  expect(editor.props?.bytes.byteLength).toBe(part.sizeBytes)
+  expect(editor.props?.onOpenOriginal).toBeUndefined()
+  expect(editor.props?.onFeedback).toBeUndefined()
 })

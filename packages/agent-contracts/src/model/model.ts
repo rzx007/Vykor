@@ -53,6 +53,8 @@ export interface StreamMessageParams {
   messages: readonly Message[];
   system?: string;
   tools?: readonly ToolDefinition[];
+  /** Explicit permission for the provider to generate images during this request. */
+  allowImageGeneration?: true;
   maxTokens?: number;
   temperature?: number;
   reasoningEffort?: string;
@@ -68,6 +70,7 @@ export interface StreamMessageParams {
 }
 
 export interface StreamingMessageClient {
+  readonly supportsNativeImageGeneration?: true;
   prepareUserContent?(
     content: string | ContentBlock[],
     options?: { signal?: AbortSignal },

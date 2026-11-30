@@ -1,15 +1,31 @@
 import { AlertCircle, Ban, ChevronRight, ChevronUp, ImageIcon, Sparkles } from "lucide-react"
 import { useEffect, useState } from "react"
 
+import {
+  makeChatAttachmentImageSource,
+  makeGeneratedImageSource,
+  type ImageSource,
+} from "@renderer/components/desktop/image-viewer/image-source"
+import {
+  useConversationImageAccess,
+  useImageViewer,
+} from "@renderer/components/desktop/image-viewer/image-viewer-provider"
+import { useImagePreview } from "@renderer/components/desktop/image-viewer/use-chat-image-preview"
 import { cn } from "@renderer/lib/utils"
-import type { DesktopAttachmentSessionPart, DesktopSessionPart } from "@shared/session-types"
+import type {
+  DesktopAttachmentSessionPart,
+  DesktopGeneratedImageSessionPart,
+  DesktopSessionPart,
+} from "@shared/session-types"
 
-import { MessageAttachment } from "./message-attachment"
+import { AttachmentImagePreview } from "../../composer/attachment-image-preview"
+import { AttachmentFileActions } from "./attachment-file-actions"
+import { GeneratedImageFrame } from "./generated-image-frame"
 import { useToolDetails } from "../tool-details/use-tool-details"
 
 import {
   formatValue,
-  normalizeImageGenerationRatio,
+  type AssistantContentUnit,
   type ImageGenerationRatio,
 } from "../models/message-render-model"
 
@@ -42,17 +58,62 @@ const galleryClassNames = {
   quad: "grid-cols-2",
 } as const
 
-export function ImageGenerationMessage({
+export function GeneratedImageMessage({
+  unit,
+  streaming = false,
+  animate = false,
+}: {
+  unit: Extract<AssistantContentUnit, { type: "image_generation" }>
+  streaming?: boolean
+  animate?: boolean
+}): React.JSX.Element {
+  if (unit.source === "model") return <NativeGeneratedImage part={unit.part} animate={animate} />
+  if (!unit.call || (unit.parts.length > 0 && unit.call.status === "completed")) {
+    return <GeneratedImageGallery parts={unit.parts} ratio={unit.ratio} animate={animate} />
+  }
+  return <ToolImageGenerationStatus call={unit.call} ratio={unit.ratio} streaming={streaming} />
+}
+
+function NativeGeneratedImage({
+  part,
+  animate,
+}: {
+  part: DesktopGeneratedImageSessionPart
+  animate: boolean
+}): React.JSX.Element {
+  const access = useConversationImageAccess()
+  if (part.status === "pending" || part.status === "running") {
+    return <ImageGenerationWaitingCard createdAt={part.createdAt} ratio="1:1" />
+  }
+  if (part.status === "interrupted") {
+    return (
+      <ImageGenerationStatusCard
+        icon={<Ban className="size-4 text-ui-muted/80" />}
+        title="图片生成已取消"
+      />
+    )
+  }
+  if (part.status === "failed") {
+    return (
+      <ImageGenerationStatusCard
+        icon={<AlertCircle className="size-4 text-amber-600/80 dark:text-amber-400/80" />}
+        title="这次没有生成出图片"
+        tone="error"
+      />
+    )
+  }
+  return <GeneratedImagePreview source={makeGeneratedImageSource(part, access)} animate={animate} />
+}
+
+function ToolImageGenerationStatus({
   call,
-  hasAttachments,
+  ratio,
   streaming,
 }: {
   call: DesktopSessionPart
-  hasAttachments: boolean
+  ratio: ImageGenerationRatio
   streaming: boolean
-}): React.JSX.Element | null {
-  const running = call.status === "pending" || call.status === "running"
-  const [currentTime, setCurrentTime] = useState(() => Date.now())
+}): React.JSX.Element {
   const [detailsOpen, setDetailsOpen] = useState(false)
   const details = useToolDetails(
     call,
@@ -60,13 +121,6 @@ export function ImageGenerationMessage({
     detailsOpen && call.status === "failed" && call.bodyView?.output === "preview"
   )
 
-  useEffect(() => {
-    if (!running) return
-    const timer = window.setInterval(() => setCurrentTime(Date.now()), 1_000)
-    return () => window.clearInterval(timer)
-  }, [running])
-
-  if (call.status === "completed" && hasAttachments) return null
   const interrupted = call.status === "interrupted" || call.metadata.failureKind === "interrupted"
   if (interrupted) {
     return (
@@ -107,8 +161,22 @@ export function ImageGenerationMessage({
     )
   }
 
-  const elapsedSeconds = Math.max(0, Math.floor((currentTime - call.createdAt) / 1_000))
-  const ratio = normalizeImageGenerationRatio(call.input?.ratio)
+  return <ImageGenerationWaitingCard createdAt={call.createdAt} ratio={ratio} />
+}
+
+function ImageGenerationWaitingCard({
+  createdAt,
+  ratio,
+}: {
+  createdAt: number
+  ratio: ImageGenerationRatio
+}) {
+  const [currentTime, setCurrentTime] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setCurrentTime(Date.now()), 1_000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const elapsedSeconds = Math.max(0, Math.floor((currentTime - createdAt) / 1_000))
   const longRunning = elapsedSeconds > 45
   const showElapsed = elapsedSeconds >= 10
 
@@ -125,7 +193,7 @@ export function ImageGenerationMessage({
             className="font-medium text-foreground/80"
             aria-hidden="true"
           >
-            正在生成图片
+            {longRunning ? "仍在生成图片" : "正在生成图片"}
           </span>
           <span
             data-image-generation-announcement
@@ -138,7 +206,7 @@ export function ImageGenerationMessage({
         </div>
         {showElapsed ? (
           <p data-image-generation-elapsed className="text-ui-caption mt-1 pl-4 tabular-nums">
-            已等待 {elapsedSeconds} 秒{longRunning ? " · 生成时间可能较长" : null}
+            已等待 {elapsedSeconds} 秒
           </p>
         ) : null}
       </header>
@@ -162,13 +230,16 @@ export function ImageGenerationMessage({
   )
 }
 
-export function GeneratedImageGallery({
+function GeneratedImageGallery({
   parts,
   ratio,
+  animate = false,
 }: {
   parts: DesktopAttachmentSessionPart[]
   ratio: ImageGenerationRatio
+  animate?: boolean
 }): React.JSX.Element {
+  const access = useConversationImageAccess()
   const [expanded, setExpanded] = useState(false)
   const visible = expanded ? parts : parts.slice(0, 4)
   const hiddenCount = parts.length - visible.length
@@ -192,13 +263,24 @@ export function GeneratedImageGallery({
           <div
             key={part.id}
             data-generated-image
+            aria-label={part.displayName}
             className={cn(
               "relative min-h-0 min-w-0 overflow-hidden rounded-lg",
               expanded && "aspect-square",
               layout === "triple" && index === 0 && "row-span-2"
             )}
           >
-            <MessageAttachment part={part} fill />
+            <GeneratedImagePreview
+              source={makeChatAttachmentImageSource(
+                part.sessionId,
+                part.assetId,
+                part.displayName,
+                false,
+                access
+              )}
+              animate={animate && index < 4}
+              fill
+            />
             {hiddenCount > 0 && index === visible.length - 1 ? (
               <button
                 type="button"
@@ -223,6 +305,66 @@ export function GeneratedImageGallery({
         </button>
       ) : null}
     </section>
+  )
+}
+
+function GeneratedImagePreview({
+  source,
+  animate,
+  fill = false,
+}: {
+  source?: Extract<ImageSource, { kind: "attachment" | "generated" }>
+  animate: boolean
+  fill?: boolean
+}): React.JSX.Element {
+  const viewer = useImageViewer()
+  const { url, error } = useImagePreview(source, { thumbnail: true })
+  const [failedUrl, setFailedUrl] = useState<string>()
+  if (!source || error || (url && url === failedUrl)) {
+    return (
+      <ImageGenerationStatusCard
+        icon={<AlertCircle className="size-4 text-amber-600/80 dark:text-amber-400/80" />}
+        title="无法显示生成的图片"
+        tone="warning"
+      />
+    )
+  }
+  if (!url) {
+    return (
+      <ImageGenerationStatusCard
+        icon={<ImageIcon className="size-4 text-ui-muted/80" />}
+        title="正在读取图片"
+      />
+    )
+  }
+
+  const displayName = source.kind === "generated" ? "生成的图片" : source.name
+  const isCurrent = () => !source.access || source.access.isCurrent(source)
+  return (
+    <div className={fill ? "size-full min-h-0 min-w-0" : "w-fit max-w-full"}>
+      <GeneratedImageFrame src={url} animate={animate}>
+        <AttachmentImagePreview
+          src={url}
+          displayName={displayName}
+          fill={fill}
+          fit={fill ? "contain" : "natural"}
+          onOpen={
+            viewer
+              ? () => {
+                  if (isCurrent()) viewer.openImage(source)
+                }
+              : undefined
+          }
+          onError={() => setFailedUrl(url)}
+          actions={
+            source.kind === "attachment" && !source.readOnly ? (
+              <AttachmentFileActions source={source} preview />
+            ) : undefined
+          }
+          actionsOnHover
+        />
+      </GeneratedImageFrame>
+    </div>
   )
 }
 

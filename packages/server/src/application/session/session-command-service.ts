@@ -167,6 +167,7 @@ function mergeSessionMetadata(
     runtimeRevision: _revision,
     appliedRequestModel: _appliedModel,
     runtimeDefaultFields: _defaultFields,
+    fork: _fork,
     ...safePatch
   } = patch;
   const next = { ...(existing ?? {}), ...safePatch };
@@ -218,12 +219,13 @@ export class SessionCommandService {
       throw new SessionApplicationError(400, "Unknown runtime config field: replyStyle");
     }
     const before = this.options.events.checkpoint();
-    const runtime = readRuntimeMetadata(input.metadata ?? {});
+    const { fork: _fork, ...metadata } = input.metadata ?? {};
+    const runtime = readRuntimeMetadata(metadata);
     const model = typeof runtime.model === "string" ? runtime.model : input.model;
     const session = this.options.sessions.createSession({
       ...input,
       model,
-      metadata: patchSessionRuntimeMetadata(input.metadata ?? {}, { model }),
+      metadata: patchSessionRuntimeMetadata(metadata, { model }),
     });
     this.options.runtimeControl.warmSession?.(session);
     this.options.events.publishSince(before);

@@ -515,7 +515,7 @@ describe("visibleTranscriptParts", () => {
             toolUseId: "image-1",
             toolName: "ImageGeneration",
             input: { prompt: "draw", ratio: "1:1" },
-            metadata: {},
+            metadata: { hostImageGeneration: true },
             createdAt: 2,
             updatedAt: 2,
           },
@@ -531,7 +531,7 @@ describe("visibleTranscriptParts", () => {
             displayName: "generated-image-1.png",
             mediaType: "image/png",
             sizeBytes: 128,
-            metadata: { source: "image_generation", toolUseId: "image-1" },
+            metadata: { source: "image_generation", toolUseId: "image-1", hostImageGeneration: true },
             createdAt: 2,
             updatedAt: 2,
           },
@@ -547,8 +547,35 @@ describe("visibleTranscriptParts", () => {
     expect(html).toContain('aria-label="生成的附件"')
     expect(html).toContain("data-generated-image-gallery")
     expect(html).toContain("generated-image-1.png")
-    expect(html).toContain('aria-label="打开 generated-image-1.png"')
-    expect(html).toContain('aria-label="另存为 generated-image-1.png"')
+    expect(html).toContain("正在读取图片")
+  })
+
+  it("renders committed native and legacy images beside the system compaction divider", () => {
+    const message: DesktopSessionMessage = {
+      id: "compaction", sessionId: "session-1", seq: 3, role: "system",
+      metadata: { presentation: { kind: "context_compaction", phase: "completed" } },
+      createdAt: 3, updatedAt: 3,
+    }
+    const base = { sessionId: message.sessionId, messageId: message.id, createdAt: 3, updatedAt: 3 }
+    const html = renderToStaticMarkup(createElement(MessageBlock, {
+      message, streaming: false, canOpenReview: false,
+      onOpenFile: () => undefined, onOpenReview: () => undefined, onOpenTerminal: () => undefined,
+      parts: [
+        { ...base, id: "native", type: "text", status: "completed", seq: 1,
+          metadata: { generatedImage: true, modelGeneration: { generationId: "generation", attempt: 1, committed: true } },
+          mediaType: "image/png", sizeBytes: 69 },
+        { ...base, id: "old", type: "attachment", status: "completed", seq: 2,
+          metadata: { source: "image_generation", toolUseId: "verified-old-call", hostImageGeneration: true },
+          intent: "tool_resource", assetId: "archived-asset", mediaType: "image/png",
+          sizeBytes: 123, displayName: "archived.png" },
+        { ...base, id: "discarded", type: "text", status: "interrupted", seq: 3,
+          metadata: { generatedImage: true } },
+      ],
+    }))
+    expect(html.indexOf("已压缩上下文")).toBeLessThan(html.indexOf("正在读取图片"))
+    expect(html.match(/正在读取图片/g)).toHaveLength(2)
+    expect(html).toContain("archived.png")
+    expect(html).not.toContain("图片生成已取消")
   })
 
   it("removes internal transformation parts from the visible transcript", () => {

@@ -391,18 +391,26 @@ export class DesktopSessionService {
   }
 
   async getMessagePart(
-    input: import("../../../shared/session-types").GetDesktopMessagePartInput
+    input: import("../../../shared/session-types").GetDesktopMessagePartInput,
+    owner?: WebContents
   ): Promise<import("../../../shared/session-types").DesktopSessionPart> {
-    const client = await this.agentClient()
     for (const value of [input.sessionId, input.messageId, input.partId]) {
       if (typeof value !== "string" || !value.trim())
         throw new Error("会话、消息和内容 ID 不能为空。")
     }
-    return (await client.sessions.getMessagePart(
+    const scope = owner && this.subscriptions.getImageSessionToken(owner.id, input.sessionId)
+    const client = await this.agentClient()
+    const part = await client.sessions.getMessagePart(
       input.sessionId,
       input.messageId,
       input.partId
-    )) as import("../../../shared/session-types").DesktopSessionPart
+    )
+    if (part.type === "text" && part.metadata.generatedImage === true && (
+      !scope || !owner || owner.isDestroyed() ||
+      this.subscriptions.getImageSessionToken(owner.id, input.sessionId) !== scope ||
+      part.sessionId !== input.sessionId || part.messageId !== input.messageId || part.id !== input.partId
+    )) throw new Error("图片所属会话已失效。")
+    return part as import("../../../shared/session-types").DesktopSessionPart
   }
 
   async readToolImagePreview(

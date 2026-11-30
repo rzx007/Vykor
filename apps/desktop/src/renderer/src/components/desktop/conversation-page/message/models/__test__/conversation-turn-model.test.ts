@@ -176,6 +176,7 @@ describe("conversation turn model", () => {
     if (blocks[0]?.kind !== "divider") throw new Error("Expected a divider block")
     expect(blocks[0].phase).toBe("completed")
     expect(blocks[0].message.seq).toBe(2)
+    expect(blocks[0].parts).toEqual(parts.filter((part) => part.messageId === messages[2].id))
     if (blocks[1]?.kind !== "assistant") throw new Error("Expected an assistant block")
     expect(blocks[1].messages.map((item) => item.seq)).toEqual([4, 5])
   })

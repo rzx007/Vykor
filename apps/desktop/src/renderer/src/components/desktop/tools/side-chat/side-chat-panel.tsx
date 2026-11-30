@@ -257,6 +257,7 @@ function forkTarget(sourceId: string): Promise<DesktopSessionRecord> {
 export function SideChatPanel({
   sourceId,
   active,
+  retainedImageSessionId,
   focusRequest,
   onOpenFile,
   canOpenReview,
@@ -265,6 +266,7 @@ export function SideChatPanel({
 }: {
   sourceId: string
   active: boolean
+  retainedImageSessionId?: string
   focusRequest?: number
   onOpenFile: (path: string, line?: number) => void
   canOpenReview: boolean
@@ -272,6 +274,7 @@ export function SideChatPanel({
   onOpenTerminal: (terminalId: string) => void
 }): React.JSX.Element {
   const [targetId, setTargetId] = useState(() => sideChatTargets.get(sourceId) ?? null)
+  const observeTarget = active || (!!targetId && retainedImageSessionId === targetId)
   const [view, setView] = useState<DesktopSessionView | null>(null)
   const verifiedTargetId =
     targetId &&
@@ -290,7 +293,6 @@ export function SideChatPanel({
     workMode?: DesktopWorkMode
     effort?: string
   }>({})
-  const [subscriptionId] = useState(() => `side-chat:${crypto.randomUUID()}`)
   const acceptedView = useRef<DesktopSessionView | null>(null)
   const submitPending = useRef(false)
   const mounted = useRef(true)
@@ -423,7 +425,8 @@ export function SideChatPanel({
     }
   }, [sourceId])
   useEffect(() => {
-    if (!targetId || !active) return
+    if (!targetId || !observeTarget) return
+    const subscriptionId = `side-chat:${crypto.randomUUID()}`
     let disposed = false
     let checking = false
     // A separate snapshot check leaves the existing live subscription intact on network errors.
@@ -526,7 +529,14 @@ export function SideChatPanel({
       )
     })
     void window.desktop.sessions.openAux({ subscriptionId, sessionId: targetId }).then(
-      (next) => accept(next, true),
+      (next) => {
+        if (disposed) {
+          // Main may have reserved the slot after the first close reached it.
+          void window.desktop.sessions.closeAux({ subscriptionId }).catch(() => {})
+        } else {
+          accept(next, true)
+        }
+      },
       (cause) => {
         if (!disposed) {
           if (recoverMissingTarget(cause)) return
@@ -539,6 +549,7 @@ export function SideChatPanel({
     )
     return () => {
       disposed = true
+      acceptedView.current = null
       unsubscribe()
       acknowledger.dispose()
       void window.desktop.sessions.closeAux({ subscriptionId }).catch(() => {})
@@ -547,7 +558,7 @@ export function SideChatPanel({
           .closeAux({ subscriptionId: checkSubscriptionId })
           .catch(() => {})
     }
-  }, [active, sourceId, subscriptionId, targetId])
+  }, [observeTarget, sourceId, targetId])
 
   const catalog = useComposerCatalog(cwd ?? null)
   useEffect(() => {
@@ -710,6 +721,13 @@ export function SideChatPanel({
                 <ConversationTranscript
                   imageComposerScope={scope}
                   imageCanFeedback={() => canUseSideChatImageScope(sourceId, scope)}
+                  imageIsCurrent={() => Boolean(
+                    observeTarget && verifiedTargetId &&
+                    acceptedView.current?.session.id === verifiedTargetId &&
+                    acceptedView.current.syncStatus === "connected" &&
+                    boundTargets.get(sourceId) === verifiedTargetId &&
+                    isCurrentTarget(verifiedTargetId)
+                  )}
                   inputs={view?.inputs ?? []}
                   tasks={view?.tasks}
                   messages={transcript.messages}

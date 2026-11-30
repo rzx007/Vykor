@@ -12,8 +12,12 @@
 
 - [attachment-document-panel.tsx](attachment-document-panel.tsx)：按附件 ID 获取文档内容并复用沙箱文档预览组件。
 - [message-attachment.tsx](message-attachment.tsx)
-- [image-generation-message.tsx](image-generation-message.tsx)
+- [attachment-file-actions.tsx](attachment-file-actions.tsx) 提供普通附件和生成图附件共用的打开与另存为操作，点击时再次核对来源。
+- [image-generation-message.tsx](image-generation-message.tsx) 接收助手消息和压缩记录里的生图片段。Codex 原生结果和已有工具结果共用生成状态、等待计时与原图预览。工具详情和多图布局沿用原有入口。
+- [generated-image-frame.tsx](generated-image-frame.tsx) 保留原图，在本轮结果首次出现时加载像素过渡。历史消息直接显示图片。过渡无法运行或超过四秒时继续显示原图。
 - [read-image-preview.tsx](read-image-preview.tsx)
+
+缩略图把图片来源交给右侧查看器共用预览读取。打开图片时只传会话与消息片段标识或已有附件 ID，临时预览由查看器的读取模块管理。
 
 ## 维护约定
 

@@ -8,6 +8,8 @@ import type { DesktopAttachmentSessionPart, DesktopSessionMessage } from "@share
 import { attachmentRoutingMessage } from "../attachment-routing-message"
 import { MessageBlock } from "../../blocks/message-block"
 import { MessageAttachment } from "../message-attachment"
+import { ImageGalleryProvider, useConversationImageScope } from "@renderer/components/desktop/image-viewer/image-viewer-provider"
+import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 
 describe("MessageAttachment", () => {
   let container: HTMLDivElement
@@ -97,7 +99,7 @@ describe("MessageAttachment", () => {
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:3:1")
     expect(readPreview).toHaveBeenCalledWith({ assetId: "asset-b" })
 
-    act(() => root.unmount())
+    await act(async () => root.unmount())
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:3:2")
     root = createRoot(container)
   })
@@ -189,6 +191,35 @@ describe("MessageAttachment", () => {
 
     expect(container.querySelector("img")).toBeNull()
     expect(container.querySelector("svg")).not.toBeNull()
+  })
+
+  it("keeps document attachment actions available inside a scoped conversation", async () => {
+    const part = imagePart("notes", "application/pdf", "notes.pdf")
+    const before = useDesktopSessionStore.getState()
+    useDesktopSessionStore.setState({
+      activeSessionId: part.sessionId,
+      daemonStatus: { phase: "ready", message: "connected", updatedAt: 1 },
+    })
+    function TranscriptAttachment() {
+      const access = useConversationImageScope(part.sessionId, [part])
+      return createElement(ImageGalleryProvider, {
+        access,
+        getGallery: () => undefined,
+        children: createElement(MessageAttachment, { part }),
+      })
+    }
+    try {
+      await act(async () => root.render(createElement(TranscriptAttachment)))
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[aria-label="打开 notes.pdf"]')!.click()
+        container.querySelector<HTMLButtonElement>('[aria-label="另存为 notes.pdf"]')!.click()
+      })
+      expect(open).toHaveBeenCalledExactlyOnceWith({ assetId: part.assetId })
+      expect(saveAs).toHaveBeenCalledExactlyOnceWith({ assetId: part.assetId })
+      expect(readPreview).not.toHaveBeenCalled()
+    } finally {
+      await act(async () => useDesktopSessionStore.setState(before))
+    }
   })
 
   it("keeps original cards read-only while editing a pure-attachment message", async () => {

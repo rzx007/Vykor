@@ -1316,6 +1316,29 @@ describe("DaemonAgentEventProjector", () => {
     });
   });
 
+  it("can settle an unfinished image after its first settlement transaction rolls back", async () => {
+    const { store, projector } = goalProjector();
+    const { input, run } = store.conversationTransactions.admitPromptWithRun({
+      prompt: { sessionId: "parent", items: [{ type: "text", text: "Draw an image" }] },
+    });
+    const context = { sessionId: "parent", inputId: input.id, runId: run.id };
+    const attempt = { generationId: "image-attempt", attempt: 1 };
+    await projector.apply(event("run.started", {}, context));
+    await projector.apply(event("output.generation.started", attempt, context));
+    await projector.apply(event("output.image.started", { ...attempt, imageId: "img_1" }, context));
+    const parts = () => store.conversations.listMessageParts("parent").filter(part => part.metadata.generatedImage);
+    const finish = event("model.attempt.finished", { ...attempt, status: "completed", usageStatus: "unknown" }, context);
+    const transaction = store.transaction.bind(store);
+    vi.spyOn(store, "transaction").mockImplementationOnce(work => transaction(() => {
+      work();
+      throw new Error("commit failed");
+    }));
+    await expect(projector.apply(finish)).rejects.toThrow("commit failed");
+    expect(parts()).toMatchObject([{ status: "running" }]);
+    await projector.apply(finish);
+    expect(parts()).toMatchObject([{ status: "failed", metadata: { modelGeneration: { committed: false } } }]);
+  });
+
   it("accumulates known usage once across partial and complete attempts", async () => {
     const run: any = { id: "r1", sessionId: "s1", status: "running", metadata: { purpose: "keep" } };
     const attempt: any = { id: "ra1", status: "running", inputTokens: 0, outputTokens: 0 };

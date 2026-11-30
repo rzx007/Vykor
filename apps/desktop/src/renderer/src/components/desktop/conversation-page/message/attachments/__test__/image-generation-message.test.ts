@@ -5,9 +5,27 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { DesktopAttachmentSessionPart, DesktopSessionPart } from "@shared/session-types"
-import { GeneratedImageGallery, ImageGenerationMessage } from "../image-generation-message"
+import { buildAssistantContent } from "../../models/message-render-model"
+import { GeneratedImageMessage } from "../image-generation-message"
 
-describe("ImageGenerationMessage", () => {
+const animation = vi.hoisted(() => ({
+  reducedMotion: false,
+  render: vi.fn(),
+  cycle: undefined as undefined | ((state: { phase: string; src: string }) => void),
+}))
+vi.mock("motion/react", async (load) => ({
+  ...await load<typeof import("motion/react")>(),
+  useReducedMotion: () => animation.reducedMotion,
+}))
+vi.mock("img-fx", () => ({
+  ImageGeneration: ({ images, onCycle }: { images: string[]; onCycle: typeof animation.cycle }) => {
+    animation.render(images)
+    animation.cycle = onCycle
+    return createElement("div", { "data-effect-canvas": "" })
+  },
+}))
+
+describe("GeneratedImageMessage", () => {
   let container: HTMLDivElement
   let root: Root
 
@@ -17,6 +35,9 @@ describe("ImageGenerationMessage", () => {
     ).IS_REACT_ACT_ENVIRONMENT = true
     vi.useFakeTimers()
     vi.setSystemTime(0)
+    animation.reducedMotion = false
+    animation.render.mockClear()
+    animation.cycle = undefined
     container = document.createElement("div")
     document.body.append(container)
     root = createRoot(container)
@@ -49,18 +70,59 @@ describe("ImageGenerationMessage", () => {
     container.remove()
     vi.useRealTimers()
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
     delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean })
       .IS_REACT_ACT_ENVIRONMENT
   })
 
+  it("starts the pixel layer only after the original arrives and only reveals the current URL", async () => {
+    vi.stubGlobal("WebGL2RenderingContext", class {})
+    vi.stubGlobal("ResizeObserver", class {})
+    await act(async () => root.render(toolImage(imageCall({ status: "running" }), { streaming: true })))
+    expect(animation.render).not.toHaveBeenCalled()
+
+    await act(async () => root.render(toolImage(imageCall({ status: "completed" }), {
+      parts: imageAttachments(1), animate: true,
+    })))
+    await act(async () => { await vi.dynamicImportSettled() })
+    const image = container.querySelector("img")
+    const overlay = container.querySelector("[data-effect-canvas]")?.parentElement
+    expect(image?.getAttribute("src")).toBe("blob:3")
+    expect(image?.classList.contains("object-contain")).toBe(true)
+    expect(animation.render).toHaveBeenCalledWith(["blob:3"])
+    expect(overlay?.classList).toContain("opacity-0")
+    act(() => animation.cycle?.({ phase: "reveal", src: "blob:previous" }))
+    expect(overlay?.classList).toContain("opacity-0")
+    act(() => animation.cycle?.({ phase: "reveal", src: "blob:3" }))
+    expect(overlay?.classList).not.toContain("opacity-0")
+    act(() => animation.cycle?.({ phase: "visible", src: "blob:3" }))
+    expect(container.querySelector("[data-effect-canvas]")).toBeNull()
+    expect(container.querySelector("img")).toBe(image)
+  })
+
+  it.each(["history", "no WebGL", "reduced motion", "effect timeout"])(
+    "keeps the original visible for %s", async (mode) => {
+      if (mode !== "no WebGL") vi.stubGlobal("WebGL2RenderingContext", class {})
+      vi.stubGlobal("ResizeObserver", class {})
+      animation.reducedMotion = mode === "reduced motion"
+      await act(async () => root.render(toolImage(imageCall({ status: "completed" }), {
+        parts: imageAttachments(1), animate: mode !== "history",
+      })))
+      await act(async () => { await vi.dynamicImportSettled() })
+      expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:3")
+      if (mode === "effect timeout") {
+        expect(animation.render).toHaveBeenCalled()
+        act(() => vi.advanceTimersByTime(4_000))
+      } else expect(animation.render).not.toHaveBeenCalled()
+      expect(container.querySelector("[data-effect-canvas]")).toBeNull()
+      expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:3")
+    }
+  )
+
   it("shows a ratio-aware placeholder and honest elapsed-time stages", () => {
     act(() =>
       root.render(
-        createElement(ImageGenerationMessage, {
-          call: imageCall({ status: "running", ratio: "16:9", createdAt: 0 }),
-          hasAttachments: false,
-          streaming: true,
-        })
+        toolImage(imageCall({ status: "running", ratio: "16:9", createdAt: 0 }), { streaming: true })
       )
     )
 
@@ -74,9 +136,8 @@ describe("ImageGenerationMessage", () => {
 
     act(() => vi.advanceTimersByTime(32_000))
     expect(container.textContent).toContain("已等待 52 秒")
-    expect(container.textContent).toContain("生成时间可能较长")
     expect(container.querySelector("[data-image-generation-title]")?.textContent).toBe(
-      "正在生成图片"
+      "仍在生成图片"
     )
     expect(container.querySelector("[data-image-generation-announcement]")?.textContent).toBe(
       "图片生成耗时较长"
@@ -89,11 +150,7 @@ describe("ImageGenerationMessage", () => {
   it("uses a compact fixed panel and represents ratio with one small canvas", () => {
     act(() =>
       root.render(
-        createElement(ImageGenerationMessage, {
-          call: imageCall({ status: "running", ratio: "9:16", createdAt: 0 }),
-          hasAttachments: false,
-          streaming: true,
-        })
+        toolImage(imageCall({ status: "running", ratio: "9:16", createdAt: 0 }), { streaming: true })
       )
     )
 
@@ -113,11 +170,7 @@ describe("ImageGenerationMessage", () => {
   it("renders a calm inline failure with collapsed expandable details", () => {
     act(() =>
       root.render(
-        createElement(ImageGenerationMessage, {
-          call: imageCall({ status: "failed", output: "provider unavailable" }),
-          hasAttachments: false,
-          streaming: false,
-        })
+        toolImage(imageCall({ status: "failed", output: "provider unavailable" }))
       )
     )
     expect(container.textContent).toContain("这次没有生成出图片")
@@ -138,11 +191,7 @@ describe("ImageGenerationMessage", () => {
 
     act(() =>
       root.render(
-        createElement(ImageGenerationMessage, {
-          call: imageCall({ status: "interrupted" }),
-          hasAttachments: false,
-          streaming: false,
-        })
+        toolImage(imageCall({ status: "interrupted" }))
       )
     )
     expect(container.textContent).toContain("图片生成已取消")
@@ -150,13 +199,9 @@ describe("ImageGenerationMessage", () => {
 
     act(() =>
       root.render(
-        createElement(ImageGenerationMessage, {
-          call: {
-            ...imageCall({ status: "failed", output: "request aborted" }),
-            metadata: { failureKind: "interrupted" },
-          },
-          hasAttachments: false,
-          streaming: false,
+        toolImage({
+          ...imageCall({ status: "failed", output: "request aborted" }),
+          metadata: { hostImageGeneration: true, failureKind: "interrupted" },
         })
       )
     )
@@ -167,11 +212,7 @@ describe("ImageGenerationMessage", () => {
   it("does not expose an empty details control when failure output is missing", () => {
     act(() =>
       root.render(
-        createElement(ImageGenerationMessage, {
-          call: imageCall({ status: "failed" }),
-          hasAttachments: false,
-          streaming: false,
-        })
+        toolImage(imageCall({ status: "failed" }))
       )
     )
 
@@ -206,11 +247,7 @@ describe("ImageGenerationMessage", () => {
 
     act(() =>
       root.render(
-        createElement(ImageGenerationMessage, {
-          call: imageCall({ status: "interrupted" }),
-          hasAttachments: false,
-          streaming: false,
-        })
+        toolImage(imageCall({ status: "interrupted" }))
       )
     )
     expect(container.textContent).toContain("图片生成已取消")
@@ -218,11 +255,7 @@ describe("ImageGenerationMessage", () => {
 
     act(() =>
       root.render(
-        createElement(ImageGenerationMessage, {
-          call: imageCall({ status: "completed" }),
-          hasAttachments: false,
-          streaming: true,
-        })
+        toolImage(imageCall({ status: "completed" }), { streaming: true })
       )
     )
     expect(container.textContent).toContain("正在整理生成结果")
@@ -230,52 +263,28 @@ describe("ImageGenerationMessage", () => {
 
     act(() =>
       root.render(
-        createElement(ImageGenerationMessage, {
-          call: imageCall({ status: "completed" }),
-          hasAttachments: false,
-          streaming: false,
-        })
+        toolImage(imageCall({ status: "completed" }))
       )
     )
     expect(container.textContent).toContain("图片已生成，但附件暂未显示")
     expectInlineStatus("text-amber")
   })
 
-  it("disappears for ready attachments and distinguishes transient finalization from missing data", () => {
+  it("replaces the transitional status with acquired images and their original attachment actions", async () => {
     const completed = imageCall({ status: "completed" })
-
-    act(() =>
-      root.render(
-        createElement(ImageGenerationMessage, {
-          call: completed,
-          hasAttachments: true,
-          streaming: true,
-        })
-      )
-    )
-    expect(container.innerHTML).toBe("")
-
-    act(() =>
-      root.render(
-        createElement(ImageGenerationMessage, {
-          call: completed,
-          hasAttachments: false,
-          streaming: true,
-        })
-      )
-    )
+    act(() => root.render(toolImage(completed, { streaming: true })))
     expect(container.textContent).toContain("正在整理生成结果")
 
-    act(() =>
-      root.render(
-        createElement(ImageGenerationMessage, {
-          call: completed,
-          hasAttachments: false,
-          streaming: false,
-        })
-      )
-    )
-    expect(container.textContent).toContain("图片已生成，但附件暂未显示")
+    await act(async () => root.render(toolImage(completed, { parts: imageAttachments(1), streaming: true })))
+    expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:3")
+    expect(container.textContent).not.toContain("正在整理生成结果")
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="打开 image-1.png"]')!.click()
+      container.querySelector<HTMLButtonElement>('button[aria-label="另存为 image-1.png"]')!.click()
+    })
+    expect(window.desktop.attachments.open).toHaveBeenCalledExactlyOnceWith({ assetId: "asset-1" })
+    expect(window.desktop.attachments.saveAs).toHaveBeenCalledExactlyOnceWith({ assetId: "asset-1" })
   })
 
   it.each([
@@ -286,10 +295,7 @@ describe("ImageGenerationMessage", () => {
   ] as const)("uses the %i-image responsive layout", async (count, layout) => {
     await act(async () =>
       root.render(
-        createElement(GeneratedImageGallery, {
-          parts: imageAttachments(count),
-          ratio: "4:3",
-        })
+        toolImage(imageCall({ status: "completed", ratio: "4:3" }), { parts: imageAttachments(count) })
       )
     )
 
@@ -297,15 +303,14 @@ describe("ImageGenerationMessage", () => {
     expect(gallery?.getAttribute("data-image-count")).toBe(String(count))
     expect(gallery?.getAttribute("data-layout")).toBe(layout)
     expect(container.querySelectorAll("[data-generated-image]")).toHaveLength(count)
+    expect(container.querySelector('button[aria-label="打开 image-1.png"]')).not.toBeNull()
+    expect(container.querySelector('button[aria-label="另存为 image-1.png"]')).not.toBeNull()
   })
 
   it("keeps the final single-image size independent from the compact placeholder", async () => {
     await act(async () =>
       root.render(
-        createElement(GeneratedImageGallery, {
-          parts: imageAttachments(1),
-          ratio: "9:16",
-        })
+        toolImage(imageCall({ status: "completed", ratio: "9:16" }), { parts: imageAttachments(1) })
       )
     )
 
@@ -318,10 +323,7 @@ describe("ImageGenerationMessage", () => {
   it("caps the initial gallery at four images and expands and collapses the remainder", async () => {
     await act(async () =>
       root.render(
-        createElement(GeneratedImageGallery, {
-          parts: imageAttachments(6),
-          ratio: "1:1",
-        })
+        toolImage(imageCall({ status: "completed" }), { parts: imageAttachments(6) })
       )
     )
 
@@ -351,6 +353,14 @@ describe("ImageGenerationMessage", () => {
   })
 })
 
+function toolImage(call: DesktopSessionPart, {
+  parts = [], streaming, animate,
+}: { parts?: DesktopAttachmentSessionPart[]; streaming?: boolean; animate?: boolean } = {}) {
+  const unit = buildAssistantContent([call, ...parts])[0]
+  if (unit?.type !== "image_generation") throw new Error("Expected a generated image card")
+  return createElement(GeneratedImageMessage, { unit, streaming, animate })
+}
+
 function imageCall(options: {
   status: DesktopSessionPart["status"]
   ratio?: string
@@ -368,7 +378,7 @@ function imageCall(options: {
     toolName: "ImageGeneration",
     input: { prompt: "draw a fox", ratio: options.ratio },
     ...(options.output === undefined ? {} : { output: options.output }),
-    metadata: {},
+    metadata: { hostImageGeneration: true },
     createdAt: options.createdAt ?? 0,
     updatedAt: options.createdAt ?? 0,
   }
@@ -387,7 +397,7 @@ function imageAttachments(count: number): DesktopAttachmentSessionPart[] {
     displayName: `image-${index + 1}.png`,
     mediaType: "image/png",
     sizeBytes: 128,
-    metadata: { source: "image_generation", toolUseId: "image-tool-1" },
+    metadata: { source: "image_generation", toolUseId: "image-tool-1", hostImageGeneration: true },
     createdAt: 1,
     updatedAt: 1,
   }))

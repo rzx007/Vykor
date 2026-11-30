@@ -70,6 +70,7 @@ import { useImageLeaveGuard, type ImageLeaveGuard } from "./use-image-leave-guar
 import { useUtilityPanelClose } from "./use-utility-panel-close"
 import { ImageViewerPanel } from "@renderer/components/desktop/image-viewer/image-viewer-panel"
 import {
+  imageSourceAccess,
   imageSourceKey,
   type ImageOpenRequest,
 } from "@renderer/components/desktop/image-viewer/image-source"
@@ -155,6 +156,11 @@ export function UtilityPanel({
   const imageNavigationGuardRef = useRef<
     ((keyboard?: boolean) => boolean | Promise<boolean>) | null
   >(null)
+  const latestImageRequest = useRef(imageOpenRequest)
+  useLayoutEffect(() => {
+    latestImageRequest.current = imageOpenRequest
+    return () => { latestImageRequest.current = null }
+  }, [imageOpenRequest])
 
   const leaveImage = useImageLeaveGuard(imageNavigationGuardRef, scopeId, activeTabId, open)
   useLayoutEffect(() => {
@@ -168,10 +174,11 @@ export function UtilityPanel({
   useEffect(() => {
     if (!imageOpenRequest || handledImageRequestId === imageOpenRequest.id) return
     const timer = window.setTimeout(() => {
-      // Consume blocked requests; retries require another explicit open action.
-      setHandledImageRequestId(imageOpenRequest.id)
       leaveImage(() => {
+        if (latestImageRequest.current !== imageOpenRequest) return
+        setHandledImageRequestId(imageOpenRequest.id)
         const source = imageOpenRequest.source
+        if (imageSourceAccess(source)?.isCurrent(source) === false) return
         const gallery = imageOpenRequest.gallery?.sources.some(
           (item) => imageSourceKey(item) === imageSourceKey(source)
         )
@@ -191,6 +198,9 @@ export function UtilityPanel({
             : [...current, imageTab]
         )
         setActiveTabId(id)
+      }, () => {
+        // Consume blocked requests; retries require another explicit open action.
+        if (latestImageRequest.current === imageOpenRequest) setHandledImageRequestId(imageOpenRequest.id)
       })
     }, 0)
     return () => window.clearTimeout(timer)
@@ -202,6 +212,11 @@ export function UtilityPanel({
     setHandledImageRequestId,
     leaveImage,
   ])
+  useEffect(() => {
+    if (imageOpenRequest && handledImageRequestId === imageOpenRequest.id) {
+      imageOpenRequest.releasePreview?.()
+    }
+  }, [imageOpenRequest, handledImageRequestId, activeTabId])
   const terminalCommandSequenceRef = useRef(0)
   const handledReviewRequestRef = useRef<number | null>(null)
   const [persistedFileTabs, setPersistedFileTabs] = useState<PersistedFileTabsByScope>(
@@ -277,6 +292,9 @@ export function UtilityPanel({
       : null
   // Background results may add a tab; a panel request selects the frame to show.
   const activeTab = visibleTabs.find((tab) => tab.id === activeTabId) ?? storedVisibleTabs[0]
+  const retainedImageSessionId = open && activeTab?.imageSource
+    ? imageSourceAccess(activeTab.imageSource)?.sessionId
+    : undefined
   const appPanelRequest = pluginApps?.panelRequest
   useEffect(() => {
     if (
@@ -972,6 +990,7 @@ export function UtilityPanel({
               key={`side-chat:${activeSessionId}`}
               sourceId={activeSessionId}
               active={open && activeTab?.tool === "side-chat"}
+              retainedImageSessionId={retainedImageSessionId}
               focusRequest={toolOpenRequest?.tool === "side-chat" ? toolOpenRequest.id : undefined}
               onOpenFile={onOpenFile}
               canOpenReview={activeWorkspaceIsGit === true}
@@ -984,6 +1003,7 @@ export function UtilityPanel({
               key={`agents:${activeSessionId ?? "no-session"}`}
               openRequest={toolOpenRequest?.tool === "agents" ? toolOpenRequest : null}
               active={open && activeTab?.tool === "agents"}
+              retainedImageSessionId={retainedImageSessionId}
               onOpenFile={onOpenFile}
               canOpenReview={activeWorkspaceIsGit === true}
               onOpenReview={onOpenReview}

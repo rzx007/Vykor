@@ -36,10 +36,7 @@ import {
 import { AssistantMarkdown } from "../markdown/assistant-markdown"
 import { truncateReasoning } from "../models/reasoning-text"
 import { MessageAttachment } from "../attachments/message-attachment"
-import {
-  GeneratedImageGallery,
-  ImageGenerationMessage,
-} from "../attachments/image-generation-message"
+import { GeneratedImageMessage } from "../attachments/image-generation-message"
 import { ContentEntrance } from "./content-entrance"
 import { AgentActivityMessage } from "../activity/agent-activity-message"
 import { toolOutputText } from "../models/message-content"
@@ -238,10 +235,10 @@ export const AssistantMessage = memo(function AssistantMessage({
         }
         if (unit.type === "image_generation") {
           return (
-            <ImageGenerationMessage
+            <GeneratedImageMessage
               key={unit.id}
-              call={unit.call}
-              hasAttachments={unit.hasAttachments}
+              unit={unit}
+              animate={Boolean(initialPartIds && !initialPartIds.has(unit.id))}
               streaming={streaming}
             />
           )
@@ -260,9 +257,6 @@ export const AssistantMessage = memo(function AssistantMessage({
               ))}
             </AttachmentGroup>
           )
-        }
-        if (unit.type === "generated_attachments") {
-          return <GeneratedImageGallery key={unit.id} parts={unit.parts} ratio={unit.ratio} />
         }
         return (
           <div

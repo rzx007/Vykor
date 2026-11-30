@@ -3,7 +3,7 @@ import type { AttachmentAssetRecord, AttachmentRepresentationRecord, SessionInpu
 import { officeFormat, OFFICE_MEDIA_TYPES } from "@vykor/domain-contracts/attachments";
 import { attachmentResourceUri } from "../tools/attachment-uri.js";
 import type { SessionMessagePartRecord } from "@vykor/domain-contracts/sessions";
-import { generatedImageReferences } from "../tools/attachment-access.js";
+import { allowsGeneratedImageModelAccess, generatedImageReferences } from "../tools/attachment-access.js";
 
 type CatalogReference = Pick<SessionInputAttachmentRecord,
   "assetId" | "displayName" | "mediaType" | "sizeBytes" | "intent"
@@ -44,6 +44,7 @@ export function buildCompactAttachmentSection(
     ...uploaded,
     ...generatedImageReferences(store.listMessageParts?.(sessionId) ?? [], sessionId)
       .filter(reference => !uploaded.some(item => item.assetId === reference.assetId))
+      .filter(reference => allowsGeneratedImageModelAccess(store.attachments.getAttachment(reference.assetId), sessionId))
       .map(reference => ({ ...reference, intent: "tool_resource" as const })),
   ];
   if (references.length === 0) return undefined;

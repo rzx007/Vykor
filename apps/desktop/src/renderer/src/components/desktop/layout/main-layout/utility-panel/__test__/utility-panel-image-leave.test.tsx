@@ -13,6 +13,10 @@ import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import { resetDesktopSessionStore } from "@renderer/stores/desktop-session/store-test-fixtures"
 import { imageAnnotationKey } from "@renderer/components/desktop/image-viewer/image-annotations"
 import { imageSourceKey } from "@renderer/components/desktop/image-viewer/image-source"
+import { ImageGalleryProvider, ImageViewerProvider, useConversationImageScope } from "@renderer/components/desktop/image-viewer/image-viewer-provider"
+import { collectConversationImageGallery } from "@renderer/components/desktop/image-viewer/image-gallery"
+import { GeneratedImageMessage } from "@renderer/components/desktop/conversation-page/message/attachments/image-generation-message"
+import type { DesktopAttachmentSessionPart, DesktopGeneratedImageSessionPart, DesktopSessionMessage } from "@shared/session-types"
 import {
   writeUtilityPanelRuntimeState,
   writeUtilityPanelViewStates,
@@ -249,6 +253,104 @@ function edit(value: string) {
   )
   textarea.dispatchEvent(new Event("input", { bubbles: true }))
 }
+
+it("hands off the actual generated card to the panel and browses unmounted attachments without uploading", async () => {
+  const sessionId = `image-gallery-${++sequence}`
+  const scopeId = `session:${sessionId}`
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+  const message: DesktopSessionMessage = {
+    id: "m1", sessionId, seq: 1, role: "assistant", metadata: {}, createdAt: 1, updatedAt: 1,
+  }
+  const native: DesktopGeneratedImageSessionPart = {
+    id: "native", sessionId, messageId: message.id, seq: 2, type: "text", status: "completed",
+    metadata: { generatedImage: true, modelGeneration: { generationId: "generation", attempt: 1, committed: true } }, mediaType: "image/png", sizeBytes: atob(png).length,
+    createdAt: 1, updatedAt: 1,
+  }
+  const attachment: DesktopAttachmentSessionPart = {
+    id: "ordinary", assetId: "ordinary-asset", sessionId, messageId: message.id, seq: 1,
+    type: "attachment", status: "completed", displayName: "ordinary.png", mediaType: "image/png",
+    sizeBytes: 4, intent: "vision", metadata: {}, createdAt: 1, updatedAt: 1,
+  }
+  const legacy: DesktopAttachmentSessionPart = {
+    ...attachment, id: "legacy", assetId: "legacy-asset", seq: 3, displayName: "legacy.png",
+    metadata: { source: "image_generation", toolUseId: "tool-use", hostImageGeneration: true },
+  }
+  const revokeObjectURL = vi.spyOn(URL, "revokeObjectURL")
+  const getMessagePart = vi.fn(async () => ({ ...native, output: png }))
+  const readPreview = vi.fn(async () => ({ bytes: new Uint8Array([1, 2, 3, 4]).buffer, mediaType: "image/png" }))
+  const upload = vi.fn()
+  let revokeAccess: ((sessionId: string) => void) | undefined
+  Object.assign(window, { desktop: {
+    ...window.desktop, sessions: {
+      getMessagePart,
+      onImageAccessRevoked: (listener: (sessionId: string) => void) => {
+        revokeAccess = listener
+        return () => { revokeAccess = undefined }
+      },
+    },
+    attachments: { readPreview, uploadClipboardImage: upload, uploadPromptAttachment: upload },
+  } })
+  useDesktopSessionStore.setState({
+    activeSessionId: sessionId,
+    daemonStatus: { phase: "ready", message: "connected", updatedAt: 1 },
+  })
+
+  function Chat({ showCard }: { showCard: boolean }) {
+    const parts = [{ ...attachment }, { ...native }, { ...legacy }]
+    const access = useConversationImageScope(sessionId, parts)
+    const controller = useUtilityPanelController({
+      activeSessionId: sessionId, selectedProjectId: null, sessionIds: [sessionId],
+      defaultLayout: { conversation: 60, utility: 40 },
+      collapsedLayout: { conversation: 100, utility: 0 },
+      conversationPanelRef: { current: null }, utilityPanelRef: { current: null },
+      workspaceGroupRef: { current: null }, groupElementRef: { current: null },
+      onCollapseSidebar: () => {},
+    })
+    return (
+      <ImageViewerProvider onOpenImage={controller.openImage} scopeId={scopeId}>
+        <ImageGalleryProvider access={access} getGallery={() =>
+          collectConversationImageGallery([message], parts, scopeId, undefined, access)
+        }>
+          {showCard ? <GeneratedImageMessage unit={{ id: native.id, type: "image_generation", source: "model", part: parts[1] as typeof native }} /> : null}
+        </ImageGalleryProvider>
+        <UtilityPanel
+          scopeId={scopeId} open={controller.open} maximized={false} onToggleMaximized={() => {}}
+          onClose={controller.collapse} fileOpenRequest={null} reviewOpenRequest={null}
+          terminalOpenRequest={null} toolOpenRequest={null} imageOpenRequest={controller.imageOpenRequest}
+          onOpenFile={() => {}} onOpenReview={() => {}} onOpenTerminal={() => {}}
+        />
+      </ImageViewerProvider>
+    )
+  }
+  await act(async () => root.render(<Chat showCard />))
+  expect(getMessagePart).toHaveBeenCalledExactlyOnceWith({ sessionId, messageId: message.id, partId: native.id })
+  await act(async () => root.render(<Chat showCard />))
+  expect(getMessagePart).toHaveBeenCalledTimes(1)
+  const button = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+  await act(async () => {
+    button("查看图片 生成的图片").click()
+    root.render(<Chat showCard={false} />)
+  })
+  await act(async () => { await delay(10) })
+  expect(host.textContent).toContain("2 / 3")
+  expect(host.querySelector('[aria-label="图片查看与批注"]')).not.toBeNull()
+  expect(getMessagePart).toHaveBeenCalledTimes(1)
+  expect(revokeObjectURL).not.toHaveBeenCalled()
+  await act(async () => button("上一张图片").click())
+  expect(readPreview).toHaveBeenLastCalledWith({ assetId: "ordinary-asset" })
+  await act(async () => button("下一张图片").click())
+  expect(host.textContent).toContain("2 / 3")
+  await act(async () => button("下一张图片").click())
+  expect(readPreview).toHaveBeenLastCalledWith({ assetId: "legacy-asset" })
+  expect(host.textContent).toContain("3 / 3")
+  expect(upload).not.toHaveBeenCalled()
+  await act(async () => revokeAccess?.("unrelated"))
+  expect(host.querySelector('[aria-label="图片查看与批注"]')).not.toBeNull()
+  await act(async () => revokeAccess?.(sessionId))
+  expect(host.querySelector('[aria-label="图片查看与批注"]')).toBeNull()
+  expect(host.textContent).toContain("图片来源已失效")
+})
+
 async function click(label: string) {
   await act(async () =>
     [...host.querySelectorAll("button")].find((button) => button.textContent === label)!.click()

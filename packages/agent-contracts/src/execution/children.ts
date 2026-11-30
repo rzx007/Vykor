@@ -194,6 +194,8 @@ export interface AgentPostRunChildParent {
 }
 
 export interface AgentSteerInput extends AgentChildInput {
+  /** The host verified this input came from ordinary interactive chat. */
+  allowsNativeImageGeneration?: true;
   /** A promoted queue item can be cancelled before the Run takes it. */
   signal?: AbortSignal;
 }

@@ -204,6 +204,7 @@ export class SessionInteractionService {
           ...(capability.pluginId
             ? { runMetadata: { pluginId: capability.pluginId } }
             : {}),
+          ...(input.interactiveChat ? { interactiveChat: true } : {}),
         },
       );
     });

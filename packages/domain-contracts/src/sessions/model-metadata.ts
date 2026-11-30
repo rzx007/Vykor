@@ -164,6 +164,13 @@ export function isSupersededModelPart(part: SessionMessagePartRecord): boolean {
   return readModelGenerationMetadata(part.metadata)?.superseded === true;
 }
 
+/** Keep original image bytes out of transcript events and ordinary record views. */
+export function withoutGeneratedImageOutput(part: SessionMessagePartRecord): SessionMessagePartRecord {
+  if (part.type !== "text" || part.metadata.generatedImage !== true || part.output === undefined) return part;
+  const { output: _imageData, ...summary } = part;
+  return summary;
+}
+
 /**
  * 可作为模型历史的已确认 part。旧格式（无 modelGeneration）保持原语义返回
  * true；新格式必须 committed=true 且未被替代。

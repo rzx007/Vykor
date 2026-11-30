@@ -238,9 +238,43 @@ describe("message render model", () => {
     expect(buildAssistantContent([imageTool])).toEqual([{
       id: "image-tool-1",
       type: "image_generation",
+      source: "tool",
       call: imageTool,
-      hasAttachments: false,
+      parts: [],
+      ratio: "16:9",
     }])
+  })
+
+  it("projects a native image as one card through its status changes", () => {
+    const part: DesktopSessionPart = {
+      id: "native-image", sessionId: "session-1", messageId: "message-1", seq: 2,
+      type: "text", status: "running", createdAt: 1, updatedAt: 1,
+      metadata: { generatedImage: true },
+    }
+    expect(buildAssistantContent([part])).toEqual([
+      { id: "native-image", type: "image_generation", source: "model", part },
+    ])
+    const completed = { ...part, status: "completed" as const, text: "[图片]" }
+    expect(buildAssistantContent([completed])).toEqual([
+      { id: "native-image", type: "image_generation", source: "model", part: completed },
+    ])
+  })
+
+  it.each([{}, { hostImageGeneration: false }])("keeps a same-named call without host provenance in the normal tool flow (%j)", (metadata) => {
+    const call = { ...imageToolPart({ status: "running" }), metadata }
+    expect(buildAssistantContent([call])).toMatchObject([{ type: "tool", call }])
+  })
+
+  it("keeps an unverified image attachment outside the host tool's result gallery", () => {
+    const call = imageToolPart({ status: "completed" })
+    const attachment = {
+      ...attachmentPart("unverified-image", "asset-unverified", "image/png"),
+      metadata: { source: "image_generation", toolUseId: call.toolUseId },
+    }
+    expect(buildAssistantContent([call, attachment])).toMatchObject([
+      { type: "image_generation", call, parts: [] },
+      { type: "attachments", parts: [attachment] },
+    ])
   })
 
   it("links generated attachments to their image tool without changing regular attachments", () => {
@@ -249,6 +283,7 @@ describe("message render model", () => {
       ...attachmentPart("generated-1", "att-generated", "image/png"),
       metadata: {
         source: "image_generation",
+        hostImageGeneration: true,
         toolUseId: "image-tool-1",
       },
     }
@@ -258,14 +293,9 @@ describe("message render model", () => {
       {
         id: "image-tool-1",
         type: "image_generation",
+        source: "tool",
         call: imageTool,
-        hasAttachments: true,
-      },
-      {
-        id: "generated-1",
-        type: "generated_attachments",
         parts: [generated],
-        toolUseId: "image-tool-1",
         ratio: "3:2",
       },
       {
@@ -279,11 +309,11 @@ describe("message render model", () => {
   it("keeps generated attachments from separate tool calls in separate groups", () => {
     const first = {
       ...attachmentPart("generated-1", "att-1", "image/png"),
-      metadata: { source: "image_generation", toolUseId: "image-tool-1" },
+      metadata: { source: "image_generation", toolUseId: "image-tool-1", hostImageGeneration: true },
     }
     const second = {
       ...attachmentPart("generated-2", "att-2", "image/png"),
-      metadata: { source: "image_generation", toolUseId: "image-tool-2" },
+      metadata: { source: "image_generation", toolUseId: "image-tool-2", hostImageGeneration: true },
     }
 
     expect(buildAssistantContent([
@@ -293,18 +323,30 @@ describe("message render model", () => {
       second,
     ])).toEqual(expect.arrayContaining([
       expect.objectContaining({
-        type: "generated_attachments",
-        toolUseId: "image-tool-1",
+        type: "image_generation",
+        id: "image-tool-1",
         ratio: "1:1",
         parts: [first],
       }),
       expect.objectContaining({
-        type: "generated_attachments",
-        toolUseId: "image-tool-2",
+        type: "image_generation",
+        id: "image-tool-2",
         ratio: "9:16",
         parts: [second],
       }),
     ]))
+  })
+
+  it("keeps a verified archived image separate from a tool using the same ID in another message", () => {
+    const call = imageToolPart({ status: "completed", ratio: "16:9" })
+    const archived = {
+      ...attachmentPart("archived", "asset-archived", "image/png"),
+      messageId: "archive", metadata: { source: "image_generation", toolUseId: call.toolUseId, hostImageGeneration: true },
+    }
+    expect(buildAssistantContent([call, archived])).toMatchObject([
+      { id: call.id, type: "image_generation", parts: [], ratio: "16:9" },
+      { id: archived.id, type: "image_generation", parts: [archived], ratio: "1:1" },
+    ])
   })
 
   it("recognizes project files but rejects web links", () => {
@@ -444,7 +486,7 @@ function imageToolPart(options: {
     toolUseId: id,
     toolName: "ImageGeneration",
     input: { prompt: "draw a fox", ratio: options.ratio },
-    metadata: {},
+    metadata: { hostImageGeneration: true },
     createdAt: 1,
     updatedAt: 1,
   }

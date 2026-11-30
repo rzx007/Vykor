@@ -119,9 +119,10 @@ export const sessionIpcContribution: IpcContribution = {
       },
       {
         channel: IpcChannels.sessionMessagePartGet,
-        handler: (_event, input) =>
+        handler: (event, input) =>
           desktopSessionService.getMessagePart(
-            input as import("../../../shared/session-types").GetDesktopMessagePartInput
+            input as import("../../../shared/session-types").GetDesktopMessagePartInput,
+            event.sender
           ),
       },
       {

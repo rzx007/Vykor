@@ -249,7 +249,7 @@ function resolveCompactionDividers(
     if (merged && next) {
       resolved.set(current.message.id, {
         message: current.message,
-        parts: partsByMessage.get(current.message.id) ?? [],
+        parts: partsByMessage.get(next.message.id) ?? [],
         phase: next.presentation.phase,
         mergedIds: [next.message.id],
       })

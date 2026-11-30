@@ -48,6 +48,7 @@ export interface SessionInteractionServiceContext {
 }
 
 export interface EditLatestPromptInput {
+  interactiveChat?: true;
   outputSchema?: Record<string, unknown>;
   id: string;
   items: SessionUserInputItem[];

@@ -490,7 +490,6 @@ export class DaemonApplication implements DurableAgentApplication {
         acquireEnvironment: acquireSessionEnvironment,
       });
       // JobWait / JobList 走这里：终端、后台 shell、子 Agent、workflow 合成一张本会话任务表。
-      const toolAppOrigins = new ToolAppOriginProjector();
       this.jobs = new DaemonJobService(taskStore, sessionId => {
         const rootSessionId = this.liveChildren.resolveRootSessionId(sessionId) ?? sessionId;
         const warm = this.agentPool.peekHost(rootSessionId)?.resolveSessionHost(sessionId);
@@ -516,6 +515,7 @@ export class DaemonApplication implements DurableAgentApplication {
       const attachmentReferences = {
         listSessionInputAttachments: (id: string) => store.conversations.listSessionInputAttachments(id),
         listMessageParts: (id: string) => store.conversations.listMessageParts(id),
+        getAttachment: (assetId: string) => store.attachments.getAttachment(assetId),
       };
       const attachmentReader = createAttachmentTextReader({
         store: attachmentReferences,
@@ -544,6 +544,7 @@ export class DaemonApplication implements DurableAgentApplication {
         authorizationSessions: attachmentAuthorizationSessions,
         attachmentImages,
       });
+      const toolAppOrigins = new ToolAppOriginProjector(imageGenerationTool);
 
       // 每个会话第一次用时，在这里造活 Agent，并接上投影。
       const modelAttempts = new GoalModelAttemptService({ store, events: this.eventPublisher,
@@ -873,6 +874,7 @@ export class DaemonApplication implements DurableAgentApplication {
 
       const runExecution = assembleSessionRunExecutor({
         store, attachmentService: this.attachments, goals: store.goals,
+        isChannelSession: (sessionId) => store.channels.hasConversationSession(sessionId),
         ...(computerRuns ? { createComputerTool: input => computerRuns.contribution(input) } : {}),
         createSessionObservationTool: (input, grant) => createSessionObservationTool({
           store, events: this.events, assertApplicationOwner,

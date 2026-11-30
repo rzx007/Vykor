@@ -27,7 +27,7 @@ export interface ModelAttemptOptions {
   deferText?: boolean;
   client: StreamingMessageClient;
   request: StreamMessageParams;
-  prepareRequest?(): StreamMessageParams;
+  prepareRequest?(): StreamMessageParams | Promise<StreamMessageParams>;
   generationId: string;
   attempt: number;
   purpose: ModelAttemptStarted["purpose"];
@@ -53,6 +53,7 @@ export interface ModelAttemptResult {
   usage?: UsageSnapshot;
   failure?: ModelRequestFailure;
   clientInvoked: boolean;
+  nativeImageStarted: boolean;
   progress: import("@vykor/agent-contracts").ToolGenerationProgressEvent[];
 }
 
@@ -119,6 +120,7 @@ export async function* runModelAttempt(
   let hasPrivateImage = false;
   let requestExitedNormally = false;
   let nextStreamActivityAt = 0;
+  const nativeImages = new Map<string, Uint8Array | undefined>();
   const settleGate = async (status: "completed" | "failed" | "interrupted") => {
     if (!admitted || gateSettled) return;
     gateSettled = true;
@@ -150,7 +152,8 @@ export async function* runModelAttempt(
     });
     registered = true;
     attemptSignal.signal.throwIfAborted();
-    const request = options.prepareRequest?.() ?? options.request;
+    const request = options.prepareRequest ? await options.prepareRequest() : options.request;
+    attemptSignal.signal.throwIfAborted();
     hasPrivateImage = request.isEphemeralImageCurrent !== undefined;
     clientInvoked = true;
     const stream = options.client.streamMessage({
@@ -204,6 +207,15 @@ export async function* runModelAttempt(
           yield progress;
         } else {
           pendingProgress.set(event.toolKey, progress);
+        }
+      } else if (event.type === "image_generation_started") {
+        if (request.allowImageGeneration === true && !nativeImages.has(event.imageId)) {
+          nativeImages.set(event.imageId, undefined);
+          yield { ...event, generationId, attempt };
+        }
+      } else if (event.type === "image_generation_completed") {
+        if (nativeImages.has(event.imageId) && nativeImages.get(event.imageId) === undefined) {
+          nativeImages.set(event.imageId, event.data);
         }
       } else if (event.type === "tool_use_start") {
         attemptToolUses.push(event.toolUse);
@@ -273,6 +285,15 @@ export async function* runModelAttempt(
     }
   }
 
+  // The provider has returned an accepted response terminal and the attempt
+  // has settled. No staged bytes escape an unsuccessful or cancelled attempt.
+  if (!attemptFailed && completionSeen) {
+    for (const [imageId, data] of nativeImages) {
+      options.signal?.throwIfAborted();
+      if (data) yield { type: "image_generation_completed", imageId, generationId, attempt, data };
+    }
+  }
+
   return {
     text: assistantText,
     reasoning: assistantReasoning,
@@ -284,6 +305,7 @@ export async function* runModelAttempt(
     usage: attemptUsage,
     failure: attemptFailed,
     clientInvoked,
+    nativeImageStarted: nativeImages.size > 0,
     progress: [...pendingProgress.values()],
   };
 }

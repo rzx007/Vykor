@@ -9,8 +9,8 @@ import { preserveCompactedAttachments } from "../compact-generated-attachments.j
 const sessionId = "session";
 const resource = "attachment://generated/screen.png";
 const parts: SessionMessagePartRecord[] = [
-  { id: "generation", sessionId, messageId: "original", seq: 1, type: "tool", status: "completed", toolName: "ImageGeneration", toolUseId: "generated-call", input: { prompt: "PRIVATE_PROMPT" }, output: { content: [{ type: "text", text: "PRIVATE_PROVIDER_OUTPUT" }] }, isError: false, metadata: {}, createdAt: 1, updatedAt: 1 },
-  { id: "image", sessionId, messageId: "original", seq: 2, type: "attachment", status: "completed", assetId: "generated", intent: "tool_resource", displayName: "screen.png", mediaType: "image/png", sizeBytes: 42, metadata: { source: "image_generation", toolUseId: "generated-call" }, createdAt: 1, updatedAt: 1 },
+  { id: "generation", sessionId, messageId: "original", seq: 1, type: "tool", status: "completed", toolName: "ImageGeneration", toolUseId: "generated-call", input: { prompt: "PRIVATE_PROMPT" }, output: { content: [{ type: "text", text: "PRIVATE_PROVIDER_OUTPUT" }] }, isError: false, metadata: { hostImageGeneration: true }, createdAt: 1, updatedAt: 1 },
+  { id: "image", sessionId, messageId: "original", seq: 2, type: "attachment", status: "completed", assetId: "generated", intent: "tool_resource", displayName: "screen.png", mediaType: "image/png", sizeBytes: 42, metadata: { source: "image_generation", toolUseId: "generated-call", hostImageGeneration: true }, createdAt: 1, updatedAt: 1 },
 ];
 function summaryHistory(): Message[] {
   return [
@@ -34,10 +34,12 @@ describe("generated attachments through manual compaction", () => {
     const boundaryIndex = result.messages.findIndex(message => message.parts.some(part => part.metadata?.compactRole === "boundary"));
     expect(carrierIndex).toBeGreaterThanOrEqual(0);
     expect(carrierIndex).toBeLessThan(boundaryIndex);
-    expect(result.messages[carrierIndex]!.parts).toEqual(expect.arrayContaining([
-      expect.objectContaining({ type: "tool", toolName: "ImageGeneration", toolUseId: "generated-call", status: "completed", isError: false }),
-      expect.objectContaining({ type: "attachment", assetId: "generated", metadata: { source: "image_generation", toolUseId: "generated-call" } }),
-    ]));
+    const archived = result.messages[carrierIndex]!.parts;
+    expect(archived.some(part => part.type === "tool")).toBe(false);
+    expect(archived).toContainEqual(expect.objectContaining({
+      type: "attachment", assetId: "generated",
+      metadata: { source: "image_generation", toolUseId: expect.any(String), hostImageGeneration: true },
+    }));
     expect(JSON.stringify(result.history)).toContain(resource);
     expect(result.history.some(message => message.type === "assistant" && message.toolUses?.length)).toBe(false);
     expect(original).toEqual(summaryHistory());
@@ -51,6 +53,9 @@ describe("generated attachments through manual compaction", () => {
     const result = preserveCompactedAttachments({ sessionId, history, parts });
     const generation = result.messages.find(message => message.parts.some(part => part.toolUseId === "generated-call"));
     expect(generation?.parts).toContainEqual(expect.objectContaining({ type: "attachment", assetId: "generated" }));
+    expect(generation?.parts).toContainEqual(expect.objectContaining({
+      type: "tool", metadata: expect.objectContaining({ hostImageGeneration: true }),
+    }));
     const completion = result.messages.at(-1)!;
     expect(completion.metadata?.presentation).toEqual({ kind: "context_compaction", phase: "completed" });
     expect(completion.parts.some(part => part.type === "attachment" || part.type === "tool")).toBe(false);
@@ -61,7 +66,7 @@ describe("generated attachments through manual compaction", () => {
     const second = preserveCompactedAttachments({ sessionId, history: first.history, parts: persistedParts(first.messages) });
     expect(second.history).toEqual(first.history);
     expect(second.messages.flatMap(message => message.parts).filter(part => part.type === "attachment")).toHaveLength(1);
-    expect(second.messages.flatMap(message => message.parts).filter(part => part.type === "tool")).toHaveLength(1);
+    expect(second.messages.flatMap(message => message.parts).some(part => part.type === "tool")).toBe(false);
   });
 
   it("archives ambiguous reused call IDs instead of attaching an image to the wrong retained message", () => {
@@ -78,6 +83,9 @@ describe("generated attachments through manual compaction", () => {
     expect(retained.parts.some(part => part.type === "attachment")).toBe(false);
     const carrier = result.messages.find(message => message.role === "system" && message.parts.some(part => part.type === "attachment"))!;
     expect(carrier.parts.filter(part => part.type === "attachment")).toHaveLength(2);
+    expect(carrier.parts.some(part => part.type === "tool")).toBe(false);
+    const archiveGroups = carrier.parts.filter(part => part.type === "attachment").map(part => part.metadata?.toolUseId);
+    expect(new Set(archiveGroups).size).toBe(2);
   });
 
   it("cleans an older resource footer when real full compaction retains the old boundary in recent history", async () => {
@@ -100,9 +108,21 @@ describe("generated attachments through manual compaction", () => {
   });
 
   it("does not carry forged image-generation metadata into a new ownership proof", () => {
-    const forged = parts.map(part => part.type === "tool" ? { ...part, toolName: "PluginTool" } : part);
+    const forged = parts.map(part => part.type === "attachment"
+      ? { ...part, metadata: { source: "image_generation", toolUseId: "generated-call" } }
+      : part);
     const result = preserveCompactedAttachments({ sessionId, history: summaryHistory(), parts: forged });
     expect(result.messages.flatMap(message => message.parts).some(part => part.type === "attachment")).toBe(false);
+    expect(JSON.stringify(result.history)).not.toContain(resource);
+  });
+
+  it("retains an authorized display record without promising model access to a temporary original", () => {
+    const result = preserveCompactedAttachments({
+      sessionId, history: summaryHistory(), parts, canReferenceGeneratedImage: () => false,
+    });
+    expect(result.messages.flatMap(message => message.parts)).toContainEqual(expect.objectContaining({
+      type: "attachment", assetId: "generated",
+    }));
     expect(JSON.stringify(result.history)).not.toContain(resource);
   });
 
@@ -144,7 +164,7 @@ describe("generated attachments through manual compaction", () => {
     expect(historyText).not.toContain("attachment://image-2/");
     expect(historyText).toContain("attachment://image-3/");
     expect(result.messages.flatMap(message => message.parts).filter(part => part.type === "attachment")).toHaveLength(23);
-    expect(result.messages.flatMap(message => message.parts).filter(part => part.type === "tool")).toHaveLength(1);
+    expect(result.messages.flatMap(message => message.parts).some(part => part.type === "tool")).toBe(false);
   });
 
   it("stops the footer at a complete URI line before exceeding 12000 characters", () => {

@@ -1,5 +1,6 @@
 import type { CreateSessionInput } from "../sessions/commands.js";
 import type { SessionInputRecord, SessionRecord } from "@vykor/domain-contracts/sessions";
+import { readModelGenerationMetadata } from "@vykor/domain-contracts/sessions";
 import { withoutHostPluginMetadata } from "@vykor/domain-contracts/inputs";
 import type { StorageContext } from "../database/storage-context.js";
 import { assertSynchronousCommit } from "../database/persistence/chat-persistence.js";
@@ -93,6 +94,10 @@ export function forkSessionWithHistory(input: {
     for (const part of sourceParts) {
       const messageId = messageIdMap.get(part.messageId);
       if (!messageId) continue;
+      if (part.type === "text" && part.metadata.generatedImage === true) {
+        const generation = readModelGenerationMetadata(part.metadata);
+        if (part.status !== "completed" || generation?.committed !== true || generation.superseded === true) continue;
+      }
       const { pluginUi: _pluginUi, uiAction: _uiAction, pluginUiSubmission: _pluginUiSubmission, pluginAppAction: _pluginAppAction, pluginAppSubmission: _pluginAppSubmission, pluginAppSource: _pluginAppSource, ...copiedMetadata } = part.metadata;
       const sourceReferenceId = typeof part.metadata.inputAttachmentId === "string"
         ? part.metadata.inputAttachmentId

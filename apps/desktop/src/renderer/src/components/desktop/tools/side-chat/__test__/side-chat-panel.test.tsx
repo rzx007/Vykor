@@ -11,6 +11,11 @@ import { composerDocument } from "@renderer/stores/desktop-session/composer-docu
 import { selectDraftText } from "@renderer/stores/desktop-session/composer-draft-state"
 import { ConversationPane } from "../../../conversation-page"
 import { MainLayoutContext } from "../../../layout/main-layout/main-layout-context"
+import { ImageViewerProvider } from "../../../image-viewer/image-viewer-provider"
+import {
+  businessDataFixture,
+  resetBusinessDataFixture,
+} from "@renderer/lib/__test__/business-data-fixture"
 import type {
   DesktopAuxSessionUpdate,
   DesktopComposerCatalog,
@@ -165,8 +170,8 @@ beforeEach(() => {
   document.body.append(container)
   root = createRoot(container)
 })
-afterEach(() => {
-  act(() => root.unmount())
+afterEach(async () => {
+  await act(async () => root.unmount())
   container.remove()
   window.getSelection()?.removeAllRanges()
   vi.restoreAllMocks()
@@ -256,6 +261,146 @@ async function confirmSideChatClose() {
   await act(async () => [...document.querySelectorAll<HTMLButtonElement>("button")]
     .find((button) => button.textContent === "关闭并销毁")!.click())
 }
+
+it.each(["deleted", "still present"] as const)(
+  "requires a fresh auxiliary snapshot before reopening an image tab when the side chat is %s",
+  async (source) => {
+    const scope = "session:main"
+    sideChatTargets.set("main", "side-main")
+    useDesktopSessionStore.setState({
+      daemonStatus: { phase: "ready", message: "connected", updatedAt: 1 },
+    })
+    writeUtilityPanelRuntimeState(scope, {
+      ...defaultUtilityPanelRuntimeState(),
+      tabs: [
+        { id: "side-chat-tab", tool: "side-chat", title: "侧边聊天" },
+        { id: "agents-tab", tool: "agents", title: "子智能体" },
+      ],
+      activeTabId: "side-chat-tab",
+    })
+    const snapshot = sideView("main", 1)
+    const imageView: DesktopSessionView = {
+      ...snapshot,
+      session: {
+        ...snapshot.session,
+        metadata: { ...snapshot.session.metadata, fork: { sourceSessionId: "main" } },
+      },
+      messages: [
+        {
+          id: "image-message", sessionId: "side-main", seq: 1, role: "assistant",
+          createdAt: 1, updatedAt: 1, metadata: {},
+        },
+      ],
+      parts: [
+        {
+          id: "image-part", sessionId: "side-main", messageId: "image-message", seq: 1,
+          type: "attachment", status: "completed", assetId: "side-image-asset", intent: "tool_resource",
+          displayName: "side-image.png", mediaType: "image/png", sizeBytes: 3,
+          createdAt: 1, updatedAt: 1,
+          metadata: { source: "image_generation", toolUseId: "image-call", hostImageGeneration: true },
+        },
+      ],
+    }
+    const readPreview = vi.fn(async () => ({
+      bytes: new Uint8Array([1, 2, 3]).buffer,
+      mediaType: "image/png",
+    }))
+    const revokeObjectURL = vi.fn()
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL() { return "blob:side-chat-image" }
+      static revokeObjectURL = revokeObjectURL
+    })
+    resetBusinessDataFixture()
+    Object.assign(window.desktop, {
+      attachments: { readPreview },
+      businessData: businessDataFixture,
+    })
+    openAux.mockResolvedValueOnce(imageView)
+    const controllerOptions = {
+      activeSessionId: "main",
+      selectedProjectId: null,
+      sessionIds: ["main"],
+      defaultLayout: { conversation: 50, utility: 50 },
+      collapsedLayout: { conversation: 100, utility: 0 },
+      conversationPanelRef: { current: null },
+      utilityPanelRef: { current: null },
+      workspaceGroupRef: { current: null },
+      groupElementRef: { current: null },
+      onCollapseSidebar() {},
+    }
+    function Workspace() {
+      const controller = useUtilityPanelController(controllerOptions)
+      return (
+        <ImageViewerProvider onOpenImage={controller.openImage} scopeId={scope}>
+          <UtilityPanel
+            scopeId={scope}
+            open
+            maximized={false}
+            onToggleMaximized={controller.toggleMaximized}
+            onClose={controller.collapse}
+            fileOpenRequest={null}
+            reviewOpenRequest={null}
+            terminalOpenRequest={null}
+            toolOpenRequest={null}
+            imageOpenRequest={controller.imageOpenRequest}
+            {...callbacks}
+          />
+        </ImageViewerProvider>
+      )
+    }
+    const viewer = () => Boolean(container.querySelector('[aria-label="图片查看与批注"]'))
+    async function click(selector: string) {
+      const button = container.querySelector<HTMLButtonElement>(selector)
+      expect(button).not.toBeNull()
+      await act(async () => button!.click())
+    }
+    await act(async () => {
+      await import("../../../image-viewer/image-viewer")
+      root.render(<Workspace />)
+    })
+    await vi.waitFor(() =>
+      expect(container.querySelector('[aria-label="查看图片 side-image.png"]')).not.toBeNull()
+    )
+    await click('[aria-label="查看图片 side-image.png"]')
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      await vi.dynamicImportSettled()
+    })
+    await vi.waitFor(() => expect(viewer()).toBe(true))
+    expect(readPreview).toHaveBeenCalledExactlyOnceWith({ assetId: "side-image-asset" })
+
+    await click('.utility-tab-strip button[title="子智能体"]')
+    const subscriptionId = openAux.mock.calls[0]![0].subscriptionId
+    expect(closeAux).toHaveBeenCalledWith({ subscriptionId })
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:side-chat-image")
+    expect(viewer()).toBe(false)
+
+    let resolveSnapshot!: (next: DesktopSessionView) => void
+    let rejectSnapshot!: (error: Error) => void
+    openAux.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      resolveSnapshot = resolve
+      rejectSnapshot = reject
+    }))
+    await click('.utility-tab-strip button[title="side-image.png"]')
+    expect(openAux).toHaveBeenCalledTimes(2)
+    expect(readPreview).toHaveBeenCalledTimes(1)
+    expect(viewer()).toBe(false)
+    await emit(imageView, subscriptionId)
+    expect(readPreview).toHaveBeenCalledTimes(1)
+    expect(viewer()).toBe(false)
+
+    if (source === "deleted") {
+      await act(async () => rejectSnapshot(new Error("Session not found: side-main")))
+      expect(readPreview).toHaveBeenCalledTimes(1)
+      expect(viewer()).toBe(false)
+    } else {
+      await act(async () => resolveSnapshot(imageView))
+      await vi.waitFor(() => expect(viewer()).toBe(true))
+      expect(readPreview).toHaveBeenCalledTimes(2)
+    }
+  }
+)
+
 async function submit() {
   expect(container.querySelector("form"), "ordinary shared composer must be present").not.toBeNull()
   await act(async () =>
@@ -1171,6 +1316,27 @@ it("rejects a late open snapshot after a newer event", async () => {
   expect(container.querySelector("form")).toBeNull()
 })
 
+it("closes an auxiliary open that finishes after observation has restarted", async () => {
+  sideChatTargets.set("main", "side-main")
+  let finishOldOpen!: (view: DesktopSessionView) => void
+  openAux.mockImplementationOnce(() => new Promise((resolve) => { finishOldOpen = resolve }))
+  await mount()
+  const oldSubscriptionId = openAux.mock.calls[0]![0].subscriptionId
+  await mount("main", false)
+  expect(closeAux).toHaveBeenCalledWith({ subscriptionId: oldSubscriptionId })
+  await mount("main", true)
+  expect(openAux.mock.calls.at(-1)![0].subscriptionId).not.toBe(oldSubscriptionId)
+  closeAux.mockClear()
+
+  await act(async () => finishOldOpen({
+    ...sideView("main", 5),
+    session: { ...sideView().session, status: "archived" },
+  }))
+
+  expect(closeAux).toHaveBeenCalledExactlyOnceWith({ subscriptionId: oldSubscriptionId })
+  expect(container.querySelector("form")).not.toBeNull()
+})
+
 it("keeps A and B drafts and routes quoted text to each correct side", async () => {
   draft("main", "A")
   draft("B", "B")
@@ -1671,9 +1837,11 @@ it("an old target check cannot close the new check after the panel is hidden and
   const oldCheckId = openAux.mock.calls.at(-1)![0].subscriptionId
   await mount("main", false)
   await mount("main", true)
+  const reopenedSubscriptionId = openAux.mock.calls.at(-1)![0].subscriptionId
+  expect(reopenedSubscriptionId).not.toBe(subscriptionId)
   let finishNewCheck!: (view: DesktopSessionView) => void
   openAux.mockImplementationOnce(() => new Promise((resolve) => { finishNewCheck = resolve }))
-  await emit({ ...sideView(), syncStatus: "reconnecting" }, subscriptionId)
+  await emit({ ...sideView(), syncStatus: "reconnecting" }, reopenedSubscriptionId)
   const newCheckId = openAux.mock.calls.at(-1)![0].subscriptionId
   closeAux.mockClear()
 

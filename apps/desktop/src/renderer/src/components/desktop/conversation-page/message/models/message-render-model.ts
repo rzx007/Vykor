@@ -1,7 +1,9 @@
 import type { OrbState } from "thinking-orbs"
+import { isSupersededModelPart } from "@rzx/client"
 
 import type {
   DesktopAttachmentSessionPart,
+  DesktopGeneratedImageSessionPart,
   DesktopSessionMessage,
   DesktopSessionPart,
   DesktopSessionRun,
@@ -29,21 +31,19 @@ export type AssistantContentUnit =
     }
   | { id: string; type: "agent"; call: DesktopSessionPart; result?: DesktopSessionPart }
   | { id: string; type: "workflow"; call: DesktopSessionPart; result?: DesktopSessionPart }
-  | {
-      id: string
-      type: "image_generation"
-      call: DesktopSessionPart
-      hasAttachments: boolean
-    }
+  | { id: string; type: "image_generation"; source: "model"; part: DesktopGeneratedImageSessionPart }
+  | ToolGeneratedImageUnit
   | { id: string; type: "attachments"; parts: DesktopAttachmentSessionPart[] }
-  | {
-      id: string
-      type: "generated_attachments"
-      parts: DesktopAttachmentSessionPart[]
-      toolUseId: string
-      ratio: ImageGenerationRatio
-    }
   | { id: string; type: "error"; text: string }
+
+type ToolGeneratedImageUnit = {
+  id: string
+  type: "image_generation"
+  source: "tool"
+  call?: DesktopSessionPart
+  parts: DesktopAttachmentSessionPart[]
+  ratio: ImageGenerationRatio
+}
 
 export type ImageGenerationRatio = "1:1" | "3:4" | "4:3" | "16:9" | "9:16" | "2:3" | "3:2" | "21:9"
 
@@ -61,21 +61,26 @@ const pathKeys = new Set(["path", "file", "filePath", "file_path", "target", "de
 export function buildAssistantContent(parts: DesktopSessionPart[]): AssistantContentUnit[] {
   const units: AssistantContentUnit[] = []
   const results = toolResultsById(parts)
-  const imageTools = new Map(
-    parts
-      .filter((part) => part.type === "tool" && part.toolName === "ImageGeneration")
-      .map((part) => [part.toolUseId ?? part.id, part])
-  )
-  const generatedAttachmentToolIds = new Set(
-    parts.flatMap((part) => {
-      if (part.type !== "attachment") return []
-      const toolUseId = generatedAttachmentToolUseId(part)
-      return toolUseId ? [toolUseId] : []
-    })
-  )
+  const imageTools = new Map<string, ToolGeneratedImageUnit>()
+
+  function imageToolUnit(part: DesktopSessionPart, toolUseId: string): ToolGeneratedImageUnit {
+    const key = JSON.stringify([part.sessionId, part.messageId, toolUseId])
+    const existing = imageTools.get(key)
+    if (existing) return existing
+    const unit: ToolGeneratedImageUnit = {
+      id: part.id, type: "image_generation", source: "tool", parts: [], ratio: "1:1",
+    }
+    imageTools.set(key, unit)
+    units.push(unit)
+    return unit
+  }
 
   for (const part of parts) {
     if (part.type === "tool_result") continue
+    if (isGeneratedImagePart(part)) {
+      units.push({ id: part.id, type: "image_generation", source: "model", part })
+      continue
+    }
     if (part.type === "text" && part.text) {
       const previous = units.at(-1)
       const phase = assistantPhase(part.metadata.phase)
@@ -105,17 +110,7 @@ export function buildAssistantContent(parts: DesktopSessionPart[]): AssistantCon
       const previous = units.at(-1)
       const toolUseId = generatedAttachmentToolUseId(part)
       if (toolUseId) {
-        if (previous?.type === "generated_attachments" && previous.toolUseId === toolUseId) {
-          previous.parts.push(part)
-        } else {
-          units.push({
-            id: part.id,
-            type: "generated_attachments",
-            parts: [part],
-            toolUseId,
-            ratio: normalizeImageGenerationRatio(imageTools.get(toolUseId)?.input?.ratio),
-          })
-        }
+        imageToolUnit(part, toolUseId).parts.push(part)
       } else if (previous?.type === "attachments") previous.parts.push(part)
       else units.push({ id: part.id, type: "attachments", parts: [part] })
       continue
@@ -137,14 +132,11 @@ export function buildAssistantContent(parts: DesktopSessionPart[]): AssistantCon
         units.push({ id: part.id, type: "plugin-ui", call: part, result, instance: source })
         continue
       }
-      if (part.toolName === "ImageGeneration") {
-        const toolUseId = part.toolUseId ?? part.id
-        units.push({
-          id: part.id,
-          type: "image_generation",
-          call: part,
-          hasAttachments: generatedAttachmentToolIds.has(toolUseId),
-        })
+      if (isHostImageGenerationTool(part)) {
+        const unit = imageToolUnit(part, part.toolUseId ?? part.id)
+        unit.id = part.id
+        unit.call = part
+        unit.ratio = normalizeImageGenerationRatio(part.input?.ratio)
         continue
       }
       units.push({
@@ -170,6 +162,15 @@ export function buildAssistantContent(parts: DesktopSessionPart[]): AssistantCon
   return units
 }
 
+export function isGeneratedImagePart(part: DesktopSessionPart): part is DesktopGeneratedImageSessionPart {
+  return part.type === "text" && part.metadata.generatedImage === true
+}
+
+function isHostImageGenerationTool(part: DesktopSessionPart): boolean {
+  return part.type === "tool" && part.toolName === "ImageGeneration" &&
+    part.metadata.hostImageGeneration === true
+}
+
 export function normalizeImageGenerationRatio(value: unknown): ImageGenerationRatio {
   switch (value) {
     case "3:4":
@@ -186,7 +187,8 @@ export function normalizeImageGenerationRatio(value: unknown): ImageGenerationRa
 }
 
 function generatedAttachmentToolUseId(part: DesktopAttachmentSessionPart): string | undefined {
-  if (part.metadata.source !== "image_generation") return undefined
+  if (part.metadata.source !== "image_generation" || part.metadata.hostImageGeneration !== true || part.status !== "completed" ||
+    !part.mediaType.startsWith("image/")) return undefined
   const toolUseId = part.metadata.toolUseId
   return typeof toolUseId === "string" && toolUseId.trim() ? toolUseId : undefined
 }
@@ -297,6 +299,7 @@ export function computerActionOutcome(call: DesktopSessionPart, result?: Desktop
 export interface ActivityStep {
   label: string
   orb: OrbState
+  renderedInImageCard?: boolean
 }
 
 /**
@@ -450,16 +453,29 @@ export function conversationActivity(
   const tools = currentParts
     .filter((part) => part.type === "tool")
     .map((call) => ({ call, result: call.toolUseId ? results.get(call.toolUseId) : undefined }))
+  const otherTools = tools.filter(({ call, result }) => !(
+    isHostImageGenerationTool(call) && !isSupersededModelPart(call) &&
+    !isToolGenerationPresentation(call) && isToolActivityActive(call, result) &&
+    recordValue(call.metadata.toolProgress)?.phase !== "waiting_permission"
+  ))
+  const tool = toolGroupActivity(otherTools)
+  const generatingNativeImage = currentParts.some((part) =>
+    isGeneratedImagePart(part) && !isSupersededModelPart(part) &&
+    (part.status === "running" || part.status === "pending")
+  )
+  if (!tool && (generatingNativeImage || otherTools.length < tools.length)) {
+    return { label: "正在生成图片", orb: "working", renderedInImageCard: true }
+  }
   const writing = currentParts
     .filter(
-      (part) => (part.type === "text" || part.type === "reasoning") && part.status === "running"
+      (part) => (part.type === "text" || part.type === "reasoning") &&
+        !isGeneratedImagePart(part) && part.status === "running"
     )
     .at(-1)
   if (writing && !tools.some(({ call, result }) => isToolActivityActive(call, result)))
     return writing.type === "text"
       ? { label: "正在生成回复", orb: "composing" }
       : { label: "正在思考", orb: "working" }
-  const tool = toolGroupActivity(tools)
   // 工具行可省略执行文案，但会话底部始终保留状态说明。
   if (tool?.label === "准备中") return { label: "正在处理", orb: tool.orb }
   if (tool)
