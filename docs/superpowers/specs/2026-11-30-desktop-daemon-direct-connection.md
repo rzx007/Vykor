@@ -23,77 +23,71 @@
 | 选择 | 能删掉的代码 | 页面接手的工作与取舍 |
 | --- | --- | --- |
 | 维持 Main 代理 | 无。可以单独修正会话文件的读取来源。 | 页面继续消费桌面类型和事件，依赖 Electron 才能聊天。 |
-| 部分直连 | 已迁查询的 preload 方法、IPC handler 和结果转换。 | 页面用 SDK 读取数据，过渡期同时维护直连和 IPC。按功能设开关，适合阶段 1 和 2。 |
+| 部分直连 | 已切换功能可绕开 preload 和主进程代理，验收及回退期结束后再删对应代码。 | 页面接手列表、文件读取和订阅，Desktop 过渡期仍可用旧入口。 |
 | 普通会话全面直连（目标） | 普通会话代理、逐窗口事件转发和投递 ACK。 | Web 和 Desktop 共用查询、订阅、草稿与恢复逻辑。daemon 承担授权和去重，Main 只承担仍需宿主的职责。 |
 
 ## 目标 SDK 与最小用例
 
-公开入口采用 OpenCode 的资源分组和方法命名。会话操作放在 `client.session`，通过一个对象传入业务参数，例如 `client.session.prompt({ sessionID, text })`。普通 HTTP 方法的取消信号等请求选项放在最后一个参数。订阅使用 TypeScript 原生的异步迭代，调用方可用 `AbortSignal` 结束观察。构造客户端沿用 Vykor 的 `new VykorClient({ baseUrl, token })`。[OpenCode 官方 JS client](https://opencode.ai/docs/build/client/)
-
-下面是**迁移后的调用示例**。用户已从侧栏选中会话。连接入口提供短期限权凭据，聊天组件提供提交回调和渲染函数。`session.subscribe` 是 Vykor 建议的会话视图接口，首次给出快照，随后提供合并后的视图。OpenCode 的 `client.event.subscribe()` 只推送实时事件。Vykor 继续复用自己的快照、游标（最后已应用的事件位置）和重连逻辑。[当前 SDK 手册](../../client-sdk.md) · [OpenCode 事件语义](https://opencode.ai/docs/build/client/#stream-events)
+用户从侧栏选中 `sessionID`，视图提供可取消的 `signal`，提交回调收到的 `inputID` 已写入草稿。下面是目标 SDK 的写法。构造函数沿用 Vykor 的现有入口，资源名、对象参数和末尾的 HTTP 请求选项采用 OpenCode 风格。[OpenCode 官方 JS client](https://opencode.ai/docs/build/client/) · [Vykor 当前 SDK](../../client-sdk.md)
 
 ```ts
 import { VykorClient } from "@rzx/client"
 
 const client = new VykorClient({ baseUrl, token })
+const sessions = await client.session.list({ limit: 20 }, { signal })
+const preview = await client.file.readText({ sessionID, path: "README.md" }, { signal })
 
-// 草稿在首次提交前保存 inputID。恢复页面时能据此查回原输入。
-composer.onSubmit(({ inputID, text }) =>
-  client.session.prompt({ sessionID, inputID, text })
-)
-
-// 页面切走时取消 signal。已受理的普通运行继续由 daemon 执行。
+composer.onSubmit(({ inputID, text }) => client.session.prompt({ sessionID, inputID, text }))
 for await (const view of client.session.subscribe({ sessionID, signal })) {
   renderConversation(view.messages)
 }
 ```
 
-这个例子里，用户在网页输入“概括 README”，刷新后仍可接回原会话。侧栏和文件面板的目标写法同样只需要连接和业务参数：
+- **发送。** 脚本可只传 `{ sessionID, text }`，SDK 自动生成输入 ID。聊天界面传入草稿里保存的 ID，以便刷新后继续核对。`prompt` 返回受理回执，排队中的输入可能还没有 Run ID。需要最终结果的脚本在拿到 Run ID 后调用已有的 `waitForRun`。[发送与回执](../../../packages/client/src/resources/session/session-resource.ts) · [等待指定运行](../../../packages/client/src/state/wait-for-run.ts)
+- **观察。** OpenCode 的 `event.subscribe()` 提供实时事件。Vykor 的目标方法 `session.subscribe()` 把现有 `syncEvents` 的结果整理成可显示的会话视图。SDK 已负责快照、游标（最后已应用的事件位置）和断线恢复。切换会话时用 `AbortSignal` 取消旧视图，已受理的运行继续执行。[OpenCode 事件语义](https://opencode.ai/docs/build/client/#stream-events) · [同步流程](../../../packages/client/src/state/sync.ts) · [现有消息选择函数](../../../packages/client/src/state/selectors.ts)
 
-```ts
-const sessions = await client.session.list({ limit: 20 }, { signal })
-const preview = await client.file.readText({ sessionID, path: "README.md" }, { signal })
-```
-
-普通脚本可以只传 `{ sessionID, text }`，由 SDK 生成本次输入 ID。`prompt` 返回 daemon 的受理回执。若回执已有 Run ID，CLI 可调用现有的 `waitForRun` 等待最终状态和消息。若输入仍在排队，先按输入 ID 跟踪，等 daemon 分配运行后再等待。界面直接消费会话视图。普通 HTTP 方法返回有类型的业务结果，遇到 HTTP 错误沿用 SDK 的 `VykorApiError`，无需调用者解析原始响应。[现有回执类型](../../../packages/client/src/types/index.ts) · [等待指定运行](../../../packages/client/src/state/wait-for-run.ts) · [HTTP 传输与错误](../../../packages/client/src/transport/http-transport.ts)
-
-第一批实施时为 `session.list/create/prompt` 等新入口核定类型和示例。现有调用方使用的 `sessions.list/create/admitPrompt`、`files.readText` 和 `syncEvents` 保持兼容。新旧入口共用 HTTP 传输、权限、请求 ID 和状态合并实现。每批从网页和 CLI 的真实调用点验证易用性，再更新公开 SDK 文档与示例。
+新签名随使用它的界面逐批增加。列表和搜索转调现有 `sessions`，文件预览转调 `files`，迁到发送时才接入 `sessions.create/admitPrompt`。现有 CLI、TUI 和 SDK 用户继续使用原方法。两套调用写法共用同一套传输、错误类型和去重判定。
 
 ## 连接、权限与原生能力
 
-OpenCode 在指定提交中只把后台 URL 交给页面。首次连接和重连都会更新 Main 保存的端点。Electron 检查请求来自应用自己的顶层 frame、目标与当前本机后台同源（协议、主机、端口都相同），且没有已有的鉴权头，才补上 Basic 凭据。子页面、没有 frame 的请求以及其他端口都不获得这个凭据。这个钩子限于 Electron 的本机连接，没有为普通网页签发限权身份。[OpenCode 端点与凭据](https://github.com/anomalyco/opencode/blob/797fa27bc5227867fc32273fc0547d7d268a3136/packages/desktop/src/main/service/sidecar-credentials.ts#L21-L38) · [OpenCode 请求筛选](https://github.com/anomalyco/opencode/blob/797fa27bc5227867fc32273fc0547d7d268a3136/packages/desktop/src/main/windows/security.ts#L95-L126)
+OpenCode 在指定提交中只向页面交付本机后台 URL。Electron 对来自可信顶层页面、发往当前后台精确来源且尚无鉴权头的请求补 Basic 凭据。子页面、没有 frame 的请求及其他端口均不获补头。这能在 Desktop 隐藏凭据；独立 Web 仍需要授权，普通与管理操作也需要后台逐项区分。Vykor 统一由 daemon 签发和核验普通凭据。[OpenCode 端点与凭据](https://github.com/anomalyco/opencode/blob/797fa27bc5227867fc32273fc0547d7d268a3136/packages/desktop/src/main/service/sidecar-credentials.ts#L21-L38) · [主进程请求筛选](https://github.com/anomalyco/opencode/blob/797fa27bc5227867fc32273fc0547d7d268a3136/packages/desktop/src/main/windows/security.ts#L95-L126)
 
-- **取得连接。** Desktop 的 Main 继续发现或启动本机 daemon，向核实过的主窗口顶层文档交付地址和普通凭据。独立 Web 首版建议由本机 CLI 提供一次性配对码，页面向 daemon 换取同类凭据。两端之后都用标准 `fetch` 发请求。配对和限权属于待实现能力。现有浏览器示例已能用显式地址和令牌握手、列会话。[现有浏览器示例](../../../apps/client-docs/examples/browser/connect.ts) · [本机与远程连接](../../remote-attach.md)
-- **凭据分权。** 当前健康和能力探测可免鉴权，普通会话及多种管理路由共用实例 Bearer（持有该令牌即可使用相应身份）。仅由 Main 给页面请求补头可以隐藏令牌，但要隔离管理权限，还得在 Main 按方法、路由和对象重复判定，普通浏览器也需要独立授权入口。目标由 daemon 签发可撤销、限时的普通凭据，对每次操作、会话及关联对象核对权限。列表允许看到的范围单独定义，附件、审批和事件流继承所属对象的范围。实例凭据保留在受信进程中。普通凭据由页面保存在内存中，通过鉴权头用于 HTTP 和 SSE；配对码一次兑换后失效。[Vykor HTTP 鉴权](../../../packages/server/src/http/server.ts) · [HTTP 与 SSE 传输](../../remote-attach.md)
-- **页面隔离。** 当前正式页用本地文件加载，CSP（页面允许连接哪些地址）默认只允许自身；daemon 的 CORS（允许哪些网页来源跨域访问）默认空，仅接受列出的 HTTP(S) 来源。实施时为正式主页面确定可精确识别的来源，开发版单独配置，限制实际连接目标并验证带协议版本头的浏览器预检。更换页面来源要恢复旧草稿和发送记录。普通页面只获得聊天权限；管理 IPC 收窄到经 Main 核实的管理入口。发放凭据时核实窗口、实际顶层文档及来源，插件、网页预览、子 frame 和宠物窗口均不获发。保留既有沙箱及预览网络限制。[页面策略](../../../apps/desktop/src/renderer/index.html) · [来源校验](../../../packages/server/src/http/support.ts) · [preload 暴露面](../../../apps/desktop/src/preload/index.ts) · [插件文档隔离](../../../apps/desktop/src/main/features/plugin-apps/document-security.ts)
-- **身份与失效。** daemon 给出可核实的会话库身份，用来判断重连后能否核对原请求。页面另用连接代次和视图代次识别迟到响应。重启换端口或复用原端口均重新握手；切库、撤权和维护期间终止相应请求与已打开的流。窗口销毁或导航时撤销其文档授权，切会话时释放旧视图和绑定到它的原生权限。其他有权观察同一会话的窗口独立工作。
-- **工作区授权。** 创建、恢复和派生会话时，daemon 核对获准的项目和执行目录。页面能选择已授权项目；新增本机根目录需通过可信入口授权。文件 API 再按该会话实际使用的根目录检查相对路径。这样即使普通页面能够创建会话，也不能自行扩大可读目录。
-- **原生扩展。** Electron 向 daemon 登记实际可提供的能力，按用户授权把窗口、会话和目标标签页或设备绑定到本次操作。daemon 核实本轮资格，Main 在审批返回和实际派发前复核目标。宿主断开时收回绑定，界面报告该项操作不可用，已受理的普通聊天仍能在 Web 继续。BobanNomi 的会话库识别、输入核对和按需准备电脑能力可作参考；其完整工作台经宿主消息通道转发请求，Vykor 的普通会话使用页面直连。[现有浏览器桥](../../../apps/desktop/src/main/features/browser/browser-bridge.ts) · [窗口与会话复核](../../../apps/desktop/src/main/features/browser/browser-agent-service.ts)
+- **今天的边界。** 健康和能力探测可匿名。配置实例 Bearer 令牌后，多种管理接口与会话接口接受同一令牌；未配置令牌时，本机普通 HTTP 鉴权会放行。浏览器跨域访问受 CORS（服务端允许的网页来源）限制，默认列表为空，仅接受明确列出的 HTTP(S) 来源。桌面正式页通过本地文件加载，其 CSP（页面安全策略）默认只允许连接自身。[daemon 鉴权](../../../packages/server/src/http/server.ts) · [来源校验](../../../packages/server/src/http/support.ts) · [页面策略](../../../apps/desktop/src/renderer/index.html)
+- **取得普通凭据。** 建议首版由可信 CLI 向 daemon 申领短期凭据，用户在可信 Web 页输入地址和凭据。Desktop 由 Main 向核实过的主窗口顶层文档交付同类凭据。SDK 复用现有 `fetch` 鉴权头发 HTTP 请求和订阅事件。令牌只放内存，过期或刷新后重新授权。一次性配对码可等需要免手工输入时再加。[已有浏览器连接示例](../../../apps/client-docs/examples/browser/connect.ts) · [连接参数约定](../../remote-attach.md)
+- **授权范围。** 首批凭据只读获准项目中的会话。daemon 校验操作、会话及所属的文件、图片、附件和事件，到期或撤权就关闭已有流。阶段 3 才开放普通写入和审批，创建或派生会话也须核对工作目录。全局设置、实例凭据、维护和授予新目录留给可信管理入口。Desktop 按实际窗口、顶层文档及来源核验凭据和管理 IPC 的调用者。插件与网页预览沿用隔离来源和沙箱，子页面及宠物窗口无权取得主页面凭据或调用管理接口。[管理包](../../../packages/daemon-admin/README.md) · [preload](../../../apps/desktop/src/preload/index.ts) · [插件文档隔离](../../../apps/desktop/src/main/features/plugin-apps/document-security.ts)
+- **重连与切换。** daemon 提供跨重启可核实的会话库身份。复用旧端口或换端口都要重新握手；只有确认同一库，才可接回待核对的输入。每个标签页或窗口独立取消旧视图，并丢弃切换前的迟到响应。Desktop 销毁窗口或导航时撤销文档授权，切会话时撤回相应原生绑定。[现有订阅的取消与代次检查](../../../packages/client/src/state/session-sync-controller.ts)
 
 ## 分阶段实施与回退
 
-各阶段从用户真实入口验收。测试可准备工作区、模拟模型、切断连接或丢弃响应；握手、授权、提交和结果核对均走生产代码。每阶段记录覆盖的客户端、daemon 版本及实际验证结果后，再删除对应旧入口。
+各批用真实入口验证，可以模拟模型、切断连接或丢弃回包。Desktop 只在旧通道与协议仍兼容且操作已获授权时切回 IPC。权限被拒时直接显示错误。独立 Web 缺少能力时只停用受影响的功能。
 
-### 阶段 1 · 独立 Web 入口、限权连接与会话列表
+### 阶段 1 · 限权连接与会话列表
 
-- **交付**：提供可由普通浏览器打开的主页面，首选由本机 daemon 同源提供构建产物。开发服务或单独部署的 Web 使用明确列出的来源。解除页面启动和草稿恢复对 `window.desktop` 的强制依赖。拆分 `bootstrap()`，让首屏和局部刷新复用列表查询，让搜索走对应的 SDK 方法。本机目录及旧受管路径分类由能核实它的一端提供。连接阶段区分 daemon 离线、权限不足和协议不兼容。[页面启动](../../../apps/desktop/src/renderer/src/main.tsx) · [草稿恢复](../../../apps/desktop/src/renderer/src/stores/desktop-session/composer-recovery.ts)
-- **通过条件**：普通浏览器、开发版和安装版 Desktop 能连到同一 daemon。侧栏首次加载只取一次列表，保持现有 400 条上限、内存会话过滤、归档、排序和项目隐藏规则。普通凭据请求管理操作被拒，插件和预览无法取得主页面权限。Desktop 在 daemon 离线时仍可从冷启动选择、浏览、预览本机目录。
-- **回退**：按功能关闭 Desktop 直连，恢复原列表、搜索和启动聚合。旧 daemon 缺少限权能力时使用兼容的具名 IPC；独立 Web 显示所需能力和版本，不领取实例凭据。
+**交付**　Web 和 Desktop 共用现有侧栏。首屏只查一次列表，局部刷新复用同一方法，搜索走已有搜索接口。拆开 `bootstrap()` 中的会话、项目和本机信息。Web 只读启动跳过桌面草稿恢复，Desktop 保留离线外壳和旧草稿。独立 Web 使用稳定的可信 HTTP(S) 页面地址，可由固定端口的 daemon 同源提供。若连接自动发现的动态端口，草稿继续归属同一网页来源。安装版应给离线外壳一个可精确校验的应用来源，单独允许该来源访问指定 daemon，保留对 `null` 来源的拒绝。切换来源前迁回旧草稿和待核对记录。[首屏入口](../../../apps/desktop/src/renderer/src/stores/desktop-session/bootstrap-actions.ts) · [本机 daemon 启动](../../../apps/cli/src/ensure-daemon.ts)
 
-### 阶段 2 · 会话文件与实时读取
+**验收**　普通浏览器、开发版和安装版 Desktop 均能用限权凭据列会话。保留 400 条上限、内存会话过滤、活动与归档排序、项目隐藏规则。跨域预检允许 SDK 的鉴权头和协议头，正式主页面只连接指定 daemon。匿名或越权读会话、普通凭据调用管理接口、插件或预览领取凭据均被拒。daemon 离线时 Desktop 从冷启动仍能选目录、浏览和预览本机文件。
 
-- **交付**：先接会话文件树和只读文本预览，再接历史快照与单会话 SSE，两者可独立启用。文件标签按来源、会话和相对路径区分。目录按需展开，显示截断和不支持的类型；本机文件保存、图片及文档预览保留各自入口。每个会话视图独立取消观察，SDK 逐条应用事件，界面可合并高频文本刷新。受理、审批和结束状态及时可见。[会话文件路由](../../../packages/server/src/http/routes/session-files.ts) · [同步流程](../../client-sync-flow.md)
-- **通过条件**：项目根与 worktree 同名文件返回 Agent 看到的内容，覆盖 WSL、拒读、越界链接、超限和切换时迟到的结果。CLI 在原会话发消息，两个网页标签和 Desktop 均能看到；关闭一页、快速切换 A→B、流中断、同库重启后均能取得正确快照。换库时旧游标失效。记录大对话首屏和连续输出时的刷新开销。[真实文件测试](../../../tests/server-client/session-files.test.ts) · [Desktop 原有投递与积压用例](../../../apps/desktop/src/main/features/session/session-subscription-service.coalescing.test.ts)
-- **回退**：先停该视图的直连流，再用原 IPC 重新取快照，避免双重投递。文件读取可经具名 IPC 调用同一 daemon 文件服务，并维持相同授权。离线或缺少文件能力时提示会话文件不可用；拒读时保留原错误。本机浏览由用户显式打开。
+**回退**　Desktop 恢复旧的列表、搜索和启动聚合。Web 在缺少限权能力时提示所需版本。实例令牌留在受信进程内。
 
-### 阶段 3 · 会话创建、消息与运行控制
+### 阶段 2 · 先迁会话文件，再迁实时订阅
 
-- **交付**：普通新建、发送、队列、停止和普通审批走 SDK。项目外目录分配、worktree 创建与绑定交给 daemon，页面提交用户的位置选择。创建会话和首条消息分别有可核对的身份及结果。普通持久会话在派发前保存会话库、会话 ID、输入 ID 和原内容。网页可用 IndexedDB（浏览器本地数据库）保存草稿与待核对记录，临时会话沿用其生命周期。daemon 提供按原 ID 核对持久记录的途径。未出现在界面、有限历史或当前快照里的输入仍可能已受理。相同 ID 携带不同内容时返回冲突。
-- **通过条件**：真实创建或发送成功后丢弃 HTTP 回包，刷新页面或重启 daemon。恢复时先在原库查原创建请求或原输入。已受理就接回原运行；只有同一数据源确认未受理才可用原 ID 和原内容重试。查询失败或已换库则保留“待核对”。创建成功只生成一个会话，两窗口重试同一输入只生成一次运行。HTTP 受理、工具动作派发和 Run 最终状态分别展示。另测插入当前运行时目标已变化、待审批时撤权、发送与目标恢复并发。[当前消息恢复](../../../apps/desktop/src/renderer/src/stores/desktop-session/prompt-submission.ts) · [当前新建与首发](../../../apps/desktop/src/renderer/src/stores/desktop-session/start-session-action.ts) · [daemon 去重判定](../../../packages/server/src/application/session/execution/run-admission-work.ts)
-- **回退**：后续新操作可切回旧发送入口。已经派发或受理结果未知的操作继续按原 ID 核对，禁止在切换传输时自动再发。一个视图关闭只取消它的观察，停止运行须显式指定原会话和目标运行。
+| 可独立交付 | 通过条件 | 回退 |
+| --- | --- | --- |
+| **文件树和文本预览**接已有文件 API，传会话 ID 和相对路径。[文件路由](../../../packages/server/src/http/routes/session-files.ts) | 项目根与 worktree 各放一份同名文件，预览显示 Agent 使用的那份。覆盖 WSL、越界链接、拒读、截断、切会话时迟到的响应。 | 停用会话预览并显示原因，用户仍可显式打开本机浏览。 |
+| **实时订阅**由 SDK 取快照、接事件和恢复，页面可合并连续文本刷新。[现有同步流程](../../client-sync-flow.md) | CLI 在该会话发消息，两个网页标签和 Desktop 都能看到增量与终态。关一页、A→B 快切、断线、同库重启均能恢复正确视图。换库丢弃旧游标。用长回复核对界面能跟上，且保留审批与结束状态。 | Desktop 先取消直连，再从原 IPC 取新快照。Web 保留已授权的文件与列表读取，提示实时视图已离线。 |
 
-### 阶段 4 · 可选原生宿主与旧通道退役
+### 阶段 3 · 创建、发送与运行控制
 
-- **交付**：将权限所依赖的窗口会话绑定从聊天事件转发器拆出。宿主浏览器、电脑、插件上下文各自核对授权，同一输入只通过普通 SDK 提交一次。单独核对辅助会话、全局活动和通知的消费者，再删除已迁普通入口的 preload 方法、IPC handler、主进程转发和视图 ACK。
-- **通过条件**：Web 开始聊天，Desktop 打开同一会话并授予浏览器能力，退出 Desktop 后 Web 继续聊天。切换会话、标签、窗口、导航或断开宿主后，旧引用及待审批操作均不能再派发。已派发但执行结果未知的动作先核对结果。全局活动和辅助视图只收到各自授权范围内的事件，后台维护仍能停止接收新操作。
-- **回退**：原生能力可按项停用。旧通道退役前按视图撤回切换；退役后如需恢复旧客户端，沿用已验证的兼容版本及原请求记录。普通直连会话独立于宿主存续。
+**交付**　普通新建、发送、排队、停止和审批走 SDK。新建前保存会话 ID，复用协议已有的 `create({ id, … })` 和 `sessions.get(id)`。daemon 按同一 ID 分配目录、创建或接回 worktree，并核对项目和原创建参数。首条消息使用独立输入 ID。持久会话在发送前保存库身份、会话 ID、输入 ID 和原内容，保存失败就停在草稿。Desktop 沿用现有记录，Web 复用草稿编解码，按库和请求分别保存。临时会话沿用原生命周期。[创建协议](../../../packages/protocol/src/session/session-requests.ts) · [现有目录分配](../../../apps/desktop/src/main/features/session/session-operations.ts) · [草稿读写](../../../apps/desktop/src/renderer/src/stores/desktop-session/composer-recovery.ts)
+
+**验收**　丢弃受理回包，刷新页面或重启 daemon，按原 ID 查原库。已受理就接回输入及其运行。同库确认从未受理才用原 ID、原内容重试。历史编辑可能删除旧输入，单次查无记录、查询失败或换库都应保留“待核对”。让两个窗口并发重试，确认只创建一个会话、一个 worktree，只受理一次输入，同 ID 不同内容返回冲突。另测插入目标运行已变化、审批时撤权、发送与恢复并发。分别核对输入受理、工具动作派发和执行终态。[发送恢复](../../../apps/desktop/src/renderer/src/stores/desktop-session/prompt-submission.ts) · [daemon 去重](../../../packages/server/src/application/session/execution/run-admission-work.ts) · [历史编辑](../../../packages/services/src/conversations/conversation-transactions.ts)
+
+**回退**　Desktop 仅将后续新操作切回旧入口，结果未知的请求继续按原 ID 核对。关闭视图只取消订阅，停止运行须由用户明确指定目标。
+
+### 阶段 4 · 可选原生能力与旧 IPC 退役
+
+**交付**　复用浏览器、电脑和插件各自的桥接与授权，把它们需要的窗口会话绑定从聊天转发器中拆出。核对辅助视图、全局活动和通知的消费者后，删除普通会话的 preload 方法、IPC 代理、事件投递和 ACK。BobanNomi 可供参考的是按需启用宿主能力，普通聊天继续走同一套公开 SDK。[浏览器桥](../../../apps/desktop/src/main/features/browser/browser-bridge.ts) · [窗口与会话复核](../../../apps/desktop/src/main/features/browser/browser-agent-service.ts) · [原订阅服务](../../../apps/desktop/src/main/features/session/session-subscription-service.ts)
+
+**验收**　Web 发起会话，Desktop 为该会话授权浏览器能力，退出 Desktop 后网页仍能聊天。审批后切换窗口、会话、标签页或断开宿主，Main 在实际派发前复核目标；已派发而结果不明的操作先核对。辅助与全局事件各守授权范围，维护模式阻止新操作。
+
+**回退**　按项停用原生能力。普通 IPC 删除前可切回已有实现，删除后使用已验证的兼容版本，保留原请求记录。
