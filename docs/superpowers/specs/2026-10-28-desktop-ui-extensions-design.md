@@ -35,7 +35,7 @@
 
 ### 实施第一批之前的源码对照
 
-| 需求 | Vykor 当前支持情况 |
+| 需求 | 第一批实施前的支持情况 |
 | --- | --- |
 | 起始页视觉与桌面宠物 | 新对话页使用内置 AoraAvatar。独立宠物已有自己的窗口和偏好文件。起始页导入图片或动画、选择候选项和安装脚本渲染器仍待实现。[起始页](../../../apps/desktop/src/renderer/src/components/desktop/conversation-page/session/new-conversation-start.tsx) · [宠物窗口](../../../apps/desktop/src/main/features/pet/window.ts) · [宠物偏好](../../../apps/desktop/src/main/features/pet/pet-preferences.ts) |
 | 跨页面浮动 UI | 主窗口根部已有 MCP Apps 页面管理器，页面由当前会话的右侧面板显示。通用浮动组件的挂载、拖动缩放和重启恢复仍待实现。[根路由](../../../apps/desktop/src/renderer/src/routes/__root.tsx) · [页面生命周期](../../../apps/desktop/src/renderer/src/components/desktop/shell/plugin-apps/README.md) |
@@ -43,7 +43,7 @@
 | 从侧栏打开独立工作台 | 这是后续的桌面扩展位置。当前插件页面仍通过会话应用入口打开。 |
 | 配色、字体和应用内品牌 | 用户可以在外观设置里修改配色和字体。`components.themes` 能通过清单校验，加载时标为未支持。插件品牌资源也没有接入点。[外观设置](../../../apps/desktop/src/renderer/src/components/appearance/appearance-settings.tsx) · [插件加载器](../../../packages/plugins/src/loading/load-native-plugin.ts) |
 
-根清单仍没有 `components.desktop` 和 `permissions.desktop`。下文的客户端贡献目录、精确资源读取和 Desktop SDK 都是拟新增接口。[清单校验](../../../packages/plugins/src/manifest/schema-v1.ts)
+在上述基线中，根清单尚无 `components.desktop` 和 `permissions.desktop`。前三批随后接入了清单、贡献目录、指定资源读取和有限 SDK，现行接口见第 5、7、12 节。[清单校验](../../../packages/plugins/src/manifest/schema-v1.ts)
 
 ### 与 MCP Apps 现行约定的关系
 
@@ -111,7 +111,7 @@ Desktop 通过 Client 获取资源并核对摘要，不把安装记录中的绝�
 
 ## 5. 包与客户端贡献清单
 
-沿用 `.vykor-plugin/plugin.json`，拟新增 `components.desktop` 指向一份客户端贡献文件。一个插件最多声明一份此文件，减少重复定义与顺序问题。Native 根清单仍采用已有格式，客户端贡献文件独立使用版本 1。
+沿用 `.vykor-plugin/plugin.json`，其中 `components.desktop` 指向一份客户端贡献文件。一个插件最多声明一份此文件。Native 根清单沿用已有格式，客户端贡献文件独立使用版本 1。
 
 纯界面插件无需声明 Node Tool、MCP Server 或 Node 运行引擎。一个包也可以同时携带客户端贡献与现有 Apps，两类声明分别校验。
 
@@ -229,27 +229,28 @@ Desktop 通过 Client 获取资源并核对摘要，不把安装记录中的绝�
 
 ## 7. Desktop SDK：只开放具体用途
 
-SDK 拟通过现有插件包增加浏览器子入口，供作者构建到离线 HTML 中。它不包含 Node 实现、不导出 VykorClient、不保存第二套服务端状态。
+当前入口是 `@vykor/plugins/desktop-sdk` 的 `connectDesktopHost()`，供作者构建到离线 HTML 中。它通过消息端口访问承载此视图的宿主。表中列出已实现的方法。[SDK 导出](../../../packages/plugins/src/desktop-sdk.ts) · [宿主逐项校验](../../../apps/desktop/src/main/features/desktop-extensions/service.ts)
 
 | 接口组 | 提供什么 | 限制 |
 | --- | --- | --- |
 | `host.describe` | 可用位置、方法、参数、SDK 版本和当前批准能力 | 返回说明，不执行操作 |
-| `context.read/subscribe` | 主题、减少动态效果、页面类别、允许的项目与会话上下文 | 不包含凭据、系统提示词和任意本机路径 |
-| `surface.read/subscribe` | 当前区域尺寸、像素比例、可见性、稳定 seed 与必要的指针信息 | 仅提供该视觉位置所需输入，不暴露宿主 DOM 或键盘内容 |
+| `context.read/subscribe` | 主题、减少动态效果偏好和页面类别；适用视图还可获知会话是否活动 | 会话字段只给 `{ active: true }` 或 `null`。页面不会收到项目或会话 ID |
+| `surface.read/subscribe` | 区域尺寸、像素比例、可见性和稳定的随机种子 | 指针交互由页面在自己的区域内处理 |
 | `session.readSummary` | 当前绑定会话的运行状态、计数和摘要 | 需要会话摘要读取能力 |
 | `session.readMessages` | 分页读取用户可见消息 | 需要正文读取能力；默认 50 条，每次最多 100 条 |
 | `session.readTool` | 精确工具记录的获准详情 | 必须属于绑定会话；正文能力覆盖输入和输出 |
 | `session.subscribe` | 通知已绑定内容发生变化，附游标 | 不向每个视图再建立独立的 daemon SSE |
-| `view.open/close` | 打开自己的声明视图，或关闭自身 | 不能自由传宿主路由或其他插件身份 |
+| `view.open/close` | 按同插件的贡献 ID 打开获准的浮窗、工作台或与当前会话匹配的视图；在支持关闭的位置关闭自身 | 目标从当前目录核对，业务 App 另有入口 |
 | `navigation.revealMessage` | 定位绑定会话的一条消息 | 校验记录归属，不能指定任意会话 |
 | `composer.insert` | 将文本交给宿主预览，由用户选择插入草稿 | 不发送 Prompt，不直接覆盖当前草稿 |
-| `state.read/write` | 自己的视图状态与声明设置 | 按插件、视图与作用域隔离，不作为密钥存储 |
+| `state.read/write` | 当前视图的筛选条件、草稿等私有状态 | 按来源、插件版本和视图区分，固定会话视图还按会话区分 |
+| `settings.read/write` | 同一来源下该插件声明的设置字段 | 多个视图共享；只允许 `settings.extension` 位置的页面写入 |
 
-拟在根清单的 `permissions.desktop` 中增加有限能力名，沿用安装预览和批准记录。单个视图只能使用自己声明、且安装已批准的能力子集。显示位置不会扩大数据权限。
+根清单通过 `permissions.desktop` 声明所需能力，安装时预览并批准。单个视图只能使用自身声明且安装已批准的子集。显示位置不会扩大数据权限。
 
 起始页视觉默认只获得区域输入、主题和自身配置，资源型与代码型都不需要会话读取权限。主题资源与无会话数据的小组件也不申请会话读取权限。扩展不能通过此 SDK 调用任意 Tool、Shell、文件 API 或批准权限。
 
-需要业务工具的功能继续通过现有 Apps 或 Agent 执行链路完成。客户端视图可以请求用户打开已声明的业务 App，执行身份仍由该 App 流程确定。若插件工具需要操作原生浏览器或电脑，daemon 根据插件及本次执行的授权选择可用宿主，宿主核对实际目标、执行并回传结果。定位消息和经确认插入草稿由界面宿主完成。[插件执行授权](../../plugin-capability-invocation-design.md) · [浏览器能力接口](../../../packages/server/src/application/browser-tools/browser-host.ts)
+业务操作由用户经现有业务 App 入口，或由本轮已授权的 Agent 工具发起。`view.open` 只解析客户端贡献 ID。插件工具需要原生能力时，由 daemon 核对本次执行及宿主绑定，实际宿主核对目标、执行并回报。定位消息和经确认插入草稿由界面宿主完成。[插件执行授权](../../plugin-capability-invocation-design.md) · [浏览器能力接口](../../../packages/server/src/application/browser-tools/browser-host.ts)
 
 ### 查询、订阅与切换会话
 
@@ -257,7 +258,7 @@ SDK 拟通过现有插件包增加浏览器子入口，供作者构建到离线 
 
 Main 为上下文分配代次。切换会话时结束旧数据订阅，发送新的上下文；旧代次的查询结果不能进入新视图。页面不能仅靠提交一个 session ID 获取其他会话。
 
-主题和上下文变化及时通知。消息和工具变化按短时间窗口合并为失效通知，视图按游标补读；首版合并窗口为 200 毫秒，避免每个 token 都复制完整消息树。
+主题和上下文变化及时通知。消息和工具变化在 200 毫秒内合并为失效通知，附当前同步位置。视图收到通知后重读所需数据。消息分页继续使用 `readMessages` 返回的 `nextCursor`，它只对当前挂载及会话有效。断流时暂停扩展会话读取，等当前授权和新快照确认后重新开始。[会话分页实现](../../../apps/desktop/src/main/features/desktop-extensions/session-access.ts) · [会话记录示例](../../../examples/plugins/session-records/records.ts)
 
 首次读取使用现有 snapshot 和 cursor，后续跟随现有 Client 更新。大量正文按页读取，不把完整历史复制到每个浮窗。读取工具详情也按需发起。
 
@@ -265,13 +266,13 @@ Main 为上下文分配代次。切换会话时结束旧数据订阅，发送新
 
 第三方 HTML 使用 `sandbox="allow-scripts"` 的 iframe，禁止获得宿主同源身份、Electron preload、Node 和任意网络访问。继续使用已核对文档摘要和实际 frame 身份的文档服务。
 
-SDK 与宿主使用独立 MessagePort。宿主核对初始消息来源和一次性绑定后交付通道；不复用现有 AppBridge，不注册另一套全局窗口消息总线。
+SDK 与宿主使用专属 MessagePort（视图与宿主之间的消息通道）。宿主先核对实际子文档、资源摘要和一次性绑定，再交付端口。迁到 Web 时，每个标签和每次挂载分别绑定；子文档导航、替换或销毁后关闭旧端口并使在途请求失效。每次挂载仍需重新核验，与现有 AppBridge 分开。[当前文档绑定](../../../apps/desktop/src/main/features/plugin-apps/isolated-documents.ts)
 
 每条消息只有协议版本、请求标识、方法与有限 JSON 参数。宿主绑定保存窗口、连接、插件版本、贡献 ID、能力和会话上下文；页面传入的身份不具有授权作用。
 
 Main 只接受主窗口 mainFrame 发起的有限 IPC，并以宿主保存的挂载绑定复验请求。实际的会话数据与调用结果再经 Client 和原有服务取得。
 
-SDK 统一处理请求应答、取消、上下文代次和关闭通知。它不实现自动业务重试、自己的运行日志或持久执行状态机。
+SDK 按请求 ID 匹配应答，订阅返回取消函数，文档关闭时结束未完成的请求。宿主负责在文档、会话或权限变化时作废原绑定，并在异步结果返回前复核。页面收到超时或断开通知时不能据此重发业务动作。
 
 隔离 iframe 限制 DOM 和能力访问，但不承诺能消除第三方 JavaScript 对渲染性能的全部影响。页面按需启动，隐藏时停止数据推送。现有 Apps 与新增视图共享每个主窗口 8 个页面的容量；文档继续使用已有 16 MiB 上限。新增视图达到限额时返回明确提示，不关闭用户已有页面。
 
@@ -348,7 +349,7 @@ SDK 统一处理请求应答、取消、上下文代次和关闭通知。它不�
 | 自己的随机种子与用户配置 | 起始页偏好；作者不依赖 Aora 的 name 参数 |
 | 动画帧、定时器、监听器和图形资源 | 渲染器创建，离开或替换时清理 |
 
-指针交互默认只覆盖区域内。确需跟随主页面鼠标时，宿主可以提供相对区域归一化的指针坐标；不开放任意页面事件、键盘内容或宿主元素引用。
+指针交互只覆盖扩展自己的区域。当前 SDK 没有主页面指针字段。
 
 起始页渲染器只在其区域显示时运行。离开起始页、隐藏该区域、切换候选或停用插件时，结束旧实例并释放 iframe、动画帧、定时器与图形资源。它不会因为数据归属为 window 而变成跨页面常驻视图。
 
@@ -403,7 +404,7 @@ SDK 统一处理请求应答、取消、上下文代次和关闭通知。它不�
 
 包安装沿用完整性检查和原子发布。已打开的视图固定原版本。主进程在核实包被替换后，把需要重载的页面标识随目录快照发送给界面。即使随后回退到原版本，旧页仍需用户确认后才能重新加载。窗口显示草稿丢失提示，确认后才换页。同一连接暂时无法读取目录时，工作台保留页面和草稿，并暂停宿主调用。新版同时撤回旧页获准的权限时，立即释放旧页面，已打开的会话标签由用户重新打开。
 
-权限增加沿用现有安装预览。新增权限不能在旧视图中立即获得。插件停用、卸载或权限撤回立即终止对应数据与动作访问。
+权限增加沿用现有安装预览。已挂载的页面只能缩小授权，新增能力须重新挂载。停用、卸载或撤权会终止相应访问。即使随后恢复了相同权限，旧修订发出的异步读取和待确认动作仍然失效。同源暂时读目录失败可保留工作台；更换已验证的连接实例则释放 `main.page`，同库也要从新目录重新打开。[目录与绑定回归](../../../apps/desktop/src/main/features/desktop-extensions/__test__/desktop-extensions.test.ts)
 
 关闭视图和停用贡献不撤销已完成的业务操作。客户端 SDK 首版本身不提供业务副作用重试。
 
