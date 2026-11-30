@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { EventEmitter, on } from "node:events"
 import type { SessionEventRecord, SessionStateSnapshot } from "@rzx/client"
+import { IpcEvents } from "../../../shared/ipc-channels"
 import { SessionSubscriptionService } from "./session-subscription-service"
 
 afterEach(() => vi.useRealTimers())
@@ -52,7 +53,7 @@ describe("active session subscription after deletion", () => {
     expect(service.hasPrimary(77, "gone")).toBe(true)
     service.closeDeletedSessions(77, ["gone"])
     expect(service.hasPrimary(77, "gone")).toBe(false)
-    expect(webContents.send).not.toHaveBeenCalled()
+    expect(webContents.send.mock.calls).toEqual([[IpcEvents.sessionImageAccessRevoked, "gone"]])
     service.clearAll()
   })
 

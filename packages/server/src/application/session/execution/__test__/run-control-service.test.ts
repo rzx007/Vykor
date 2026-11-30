@@ -571,8 +571,8 @@ describe("RunControlService", () => {
       { id: "m1", sessionId: "s1", runId: "r1", role: "assistant", createdAt: 1 } as any,
     ]);
     messageParts.set("s1", [
-      { id: "p1", sessionId: "s1", messageId: "m1", type: "text", text: "Hello world", status: "completed", createdAt: 1, updatedAt: 1 },
-      { id: "p2", sessionId: "s1", messageId: "m1", type: "reasoning", text: "private reasoning", status: "completed", createdAt: 1, updatedAt: 1 },
+      { id: "p1", sessionId: "s1", messageId: "m1", seq: 1, type: "text", text: "Hello world", status: "completed", metadata: {}, createdAt: 1, updatedAt: 1 },
+      { id: "p2", sessionId: "s1", messageId: "m1", seq: 2, type: "reasoning", text: "private reasoning", status: "completed", metadata: {}, createdAt: 1, updatedAt: 1 },
     ]);
 
     const service = new RunControlService(options);

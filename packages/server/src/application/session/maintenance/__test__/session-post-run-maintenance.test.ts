@@ -14,8 +14,8 @@ function createStore(runStatus = "completed") {
     getRun: vi.fn(() => ({ id: "run-1", sessionId: "s1", status: runStatus })),
     listMessages: vi.fn(() => [{ id: "m1", seq: 1, role: "user", createdAt: 1 }]),
     listMessageParts: vi.fn(() => [
-      { id: "p1", seq: 1, type: "text", text: "ssh ops@10.0.0.9" },
-      { id: "p2", seq: 2, type: "reasoning", text: "private reasoning" },
+      { id: "p1", seq: 1, type: "text", text: "ssh ops@10.0.0.9", metadata: {} },
+      { id: "p2", seq: 2, type: "reasoning", text: "private reasoning", metadata: {} },
       {
         id: "p3",
         seq: 3,

@@ -3,6 +3,7 @@ import { EventEmitter, on } from "node:events"
 import type { SessionEventRecord, SessionStateSnapshot } from "@rzx/client"
 
 import { SessionSubscriptionService } from "./session-subscription-service"
+import { IpcEvents } from "../../../shared/ipc-channels"
 import { visibleTranscriptParts } from "../../../renderer/src/components/desktop/conversation-page/transcript/transcript-visibility"
 import type {
   DesktopSessionUpdate,
@@ -743,7 +744,7 @@ describe("SessionSubscriptionService coalescing", () => {
 
     expect(service.hasPrimary(contents.id, "s1")).toBe(false)
     await vi.advanceTimersByTimeAsync(50)
-    expect(sent).toHaveLength(0)
+    expect(sent).toEqual([{ channel: IpcEvents.sessionImageAccessRevoked, payload: "s1" }])
     service.clearAll()
   })
 })

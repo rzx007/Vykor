@@ -795,6 +795,7 @@ describe("run execution routes", () => {
       id: "edit-1",
       items: [{ type: "text", text: "replacement" }],
       sourceMessageId: "message-1",
+      interactiveChat: true,
       attachments: [
         { assetId: "att-b", intent: "auto" },
         { assetId: "att-a", intent: "ocr", displayName: "receipt.png" },
@@ -895,6 +896,7 @@ describe("run execution routes", () => {
       id: "i1",
       delivery: "steer",
       items: [{ type: "text", text: "hello" }],
+      interactiveChat: true,
       attachments: [
         { assetId: "att-b", intent: "auto" },
         { assetId: "att-a", intent: "ocr", displayName: "receipt.png" },

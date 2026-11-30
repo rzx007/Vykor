@@ -4,8 +4,11 @@ import { createRoot } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
 import {
   ImageViewerProvider,
+  useConversationImageAccess,
   useImageViewer,
 } from "@renderer/components/desktop/image-viewer/image-viewer-provider"
+import { makeChatAttachmentImageSource } from "@renderer/components/desktop/image-viewer/image-source"
+import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import { ConversationTranscript } from "../transcript"
 import type { DesktopAttachmentSessionPart, DesktopSessionMessage } from "@shared/session-types"
 
@@ -13,12 +16,15 @@ import type { DesktopAttachmentSessionPart, DesktopSessionMessage } from "@share
 vi.mock("../virtual-transcript", () => ({ VirtualTranscript: () => <ImageProbe /> }))
 function ImageProbe() {
   const viewer = useImageViewer()
+  const access = useConversationImageAccess()
   return (
     <button
       type="button"
-      onClick={() =>
-        viewer?.openImage({ kind: "attachment", assetId: "visible", name: "visible.png" })
-      }
+      onClick={() => {
+        if (access) {
+          viewer?.openImage(makeChatAttachmentImageSource(access.sessionId, "visible", "visible.png", false, access))
+        }
+      }}
     >
       visible image
     </button>
@@ -58,6 +64,11 @@ it.each([undefined, "session:actual-side"])(
     const container = document.createElement("div"),
       root = createRoot(container),
       onOpenImage = vi.fn()
+    const { activeSessionId, daemonStatus } = useDesktopSessionStore.getState()
+    useDesktopSessionStore.setState({
+      activeSessionId: "root-session",
+      daemonStatus: { phase: "ready", url: "http://127.0.0.1:5000", message: "ready", updatedAt: 1 },
+    })
     document.body.append(container)
     try {
       await act(async () =>
@@ -83,6 +94,7 @@ it.each([undefined, "session:actual-side"])(
       expect(onOpenImage).not.toHaveBeenCalled()
       expect(container.querySelectorAll("button")).toHaveLength(1)
       await act(async () => container.querySelector("button")!.click())
+      expect(onOpenImage).toHaveBeenCalledOnce()
       const [source, gallery, panelScope] = onOpenImage.mock.calls[0]!
       expect(gallery?.id).toBe("conversation:actual-side")
       expect(gallery?.composerScope).toBe(imageComposerScope)
@@ -90,12 +102,14 @@ it.each([undefined, "session:actual-side"])(
         "offscreen",
         "visible",
       ])
-      expect(source.assetId).toBe("visible")
+      expect(source).toMatchObject({ assetId: "visible", sessionId: "actual-side" })
+      expect(source.access.isCurrent(source)).toBe(true)
       if (!imageComposerScope) expect(source.readOnly).toBe(true)
       expect(panelScope).toBe("panel:main")
     } finally {
       act(() => root.unmount())
       container.remove()
+      useDesktopSessionStore.setState({ activeSessionId, daemonStatus })
     }
   }
 )
