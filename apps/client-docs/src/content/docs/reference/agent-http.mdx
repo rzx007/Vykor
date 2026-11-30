@@ -9,8 +9,8 @@ description: 公开 Agent 操作的 OpenAPI 3.1 契约，以及直接连接 daem
 
 ## 连接与错误
 
-1. 请求 `GET /capabilities`，比较返回的 `protocol.version`。当前版本是 `8`，`features` 中的值表示功能版本，缺失表示实例未声明。先确认所需能力，例如 `steer >= 2` 支持把补充输入绑定到指定活动 Run，`structuredDelivery >= 1` 支持 `outputSchema`，`sessionFiles >= 1` 表示可读取会话工作区。附件的单请求上传上限在 `attachments.limits`。
-2. `GET /health` 与能力查询无需凭据和协议头。其他操作发送 `x-vykor-protocol-version: 8`。实例配置了 token 时，同时发送 `Authorization: Bearer <token>`。
+1. 请求 `GET /capabilities`，比较返回的 `protocol.version`。当前版本是 `7`，`features` 中的值表示功能版本，缺失表示实例未声明。先确认所需能力，例如 `steer >= 2` 支持把补充输入绑定到指定活动 Run，`structuredDelivery >= 1` 支持 `outputSchema`，`sessionFiles >= 1` 表示可读取会话工作区。附件的单请求上传上限在 `attachments.limits`。
+2. `GET /health` 与能力查询无需凭据和协议头。其他操作发送 `x-vykor-protocol-version: 7`。实例配置了 token 时，同时发送 `Authorization: Bearer <token>`。
 3. 协议版本缺失或不匹配返回 `426`，包括 `expected` 和 `received`。凭据不符返回 `401`。操作错误可能包含 `error`，也可能使用 `code`、`message` 和可选的 `details`，例如请求字段校验。`409` 提示重新读取当前资源，再决定是否重试。
 
 ## 会话与人机交互

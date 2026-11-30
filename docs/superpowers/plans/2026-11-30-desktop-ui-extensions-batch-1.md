@@ -98,5 +98,5 @@ git diff --check
 - **跨页与重启**　在新对话、已有对话、插件和设置之间切换，确认仍是同一个计时器。验证键盘移动、收起和展开，以及插件通过 SDK 写入状态。退出应用并重新启动，只恢复勾选了「重启恢复」且仍打开的浮窗，并读回先前保存的状态。
 - **升级和停用**　在浮窗打开时安装新版，即使 HTML 完全相同，原浮窗也先停止访问宿主。用户确认重载后才挂载新版本，并使用该版本自己的状态。后台停用、重新启用和卸载插件时，静置窗口内的候选及浮窗随之更新。通过设置接口关闭全局插件界面后，浮窗和入口消失，重新开启后可以再次打开。[Electron 验收用例](../../../apps/desktop/tests/plugin-apps-electron/desktop-extensions-check.ts)
 - **审核修订**　补齐桌面扩展目录变更的持久事件登记，修正关闭窗口时的回调清理，以及权限撤回后又被授予时，早先的请求仍可能返回的问题。CLI 切换插件总开关或插件界面开关时，运行中的 daemon 通过同一事件通知窗口。离线仍可保存设置。切换连接、过期回包、并发授权检查和保存失败使用可控制返回顺序的[主进程测试](../../../apps/desktop/src/main/features/desktop-extensions/__test__/desktop-extensions.test.ts)验证。
-- **复跑**　单跑本批桌面验收用 `pnpm --filter @vykor/desktop test:desktop-extensions-electron`。当前桌面客户端与 daemon 使用协议 v8。验收命令先构建匹配的客户端，再用同一个临时用户目录启动两次桌面。原 MCP Apps 验收也已通过。
+- **复跑**　单跑本批桌面验收用 `pnpm --filter @vykor/desktop test:desktop-extensions-electron`。当前桌面客户端与 daemon 使用协议 v7。验收命令先构建匹配的客户端，再用同一个临时用户目录启动两次桌面。原 MCP Apps 验收也已通过。
 - **仓库检查**　桌面三项类型检查、文档检查和架构检查通过。架构检查包括公开客户端接口、模块依赖、旧接口清理以及历史 UI 引用核对。

@@ -32,7 +32,6 @@ export interface SystemRoutesContext {
   restartPreparedHealth?: () => (VykorServerHealth & { ready: false; accepting: false; restartPrepared: true }) | undefined;
   memoryManagementReady?: boolean;
   pluginAppsReady?: boolean;
-  desktopContributionsReady?: boolean;
   sessionFilesReady?: boolean;
   browserBridgeReady?: () => boolean;
   pluginLifecycle?: PluginLifecycle;
@@ -104,7 +103,6 @@ export function createSystemRoutes(context: SystemRoutesContext): Hono {
               attachments: 1,
               pluginCapabilities: 1,
               ...(context.pluginAppsReady ? { pluginApps: 1 } : {}),
-              ...(context.desktopContributionsReady ? { desktopContributions: 1 } : {}),
               ...(context.browserBridgeReady?.() ? { browserBridge: 1 } : {}),
               mcpOAuth: 1,
               executionObservability: 1,

@@ -4,7 +4,7 @@
 
 ## 数据所有权与通信边界
 
-Protocol 只负责 HTTP/SSE 通信格式、公开 DTO、请求解码、序列化、错误和协议版本。相同的规范数据可以被明确再导出；能力宿主、存储命令、配置默认值和执行策略不从 Protocol 暴露。协议 8 增加桌面贡献目录、按安装摘要读取资源的接口，以及安装记录变化事件。
+Protocol 只负责 HTTP/SSE 通信格式、公开 DTO、请求解码、序列化、错误和协议版本。相同的规范数据可以被明确再导出；能力宿主、存储命令、配置默认值和执行策略不从 Protocol 暴露。桌面插件接口提供贡献目录、按安装摘要读取资源的接口，以及安装记录变化事件。
 
 公开 Agent HTTP 操作见 [OpenAPI 3.1 JSON](../apps/client-docs/public/agent-openapi.json) 和 [HTTP 接入说明](../apps/client-docs/src/content/docs/reference/agent-http.mdx)。操作 ID 与公开 SDK 资源方法对应。测试对照 SDK 实际请求和 daemon 已装配路由。
 
@@ -29,7 +29,7 @@ Client 的源码导出名有一项迁移：旧 `PLUGIN_APP_LIMITS` 聚合对象�
 
 ## 当前版本
 
-当前精确协议版本是 `8`。客户端先读取：
+当前精确协议版本是 `7`。客户端先读取：
 
 ```http
 GET /capabilities
@@ -40,7 +40,7 @@ GET /capabilities
 ```json
 {
   "serverVersion": "0.1.0",
-  "protocol": { "version": 8 },
+  "protocol": { "version": 7 },
   "features": {
     "steer": 2,
     "runAttempts": 1,
@@ -73,7 +73,7 @@ Feature 用于同一基本协议下的能力选择。例如客户端使用 Workf
 
 ## 请求解码
 
-启用 `features.desktopContributions = 1` 的 daemon 通过 `GET /plugins/desktop` 返回安装记录版本、可用贡献和诊断。客户端拿目录里的安装范围、包摘要和资源 ID 请求 `GET /plugins/:id/desktop/resources/:resourceId?scope=…&expectedPackageDigest=…`。成功响应包含 `resourceId`、`mimeType`、`sha256` 和原始字节的 Base64 字符串 `bytesBase64`。客户端按目录核对资源摘要。安装记录变化会在 `/events/stream` 发布全局 `plugin.desktop.changed` 事件，载荷只有 `revision`。
+daemon 通过 `GET /plugins/desktop` 返回安装记录版本、可用贡献和诊断。客户端拿目录里的安装范围、包摘要和资源 ID 请求 `GET /plugins/:id/desktop/resources/:resourceId?scope=…&expectedPackageDigest=…`。成功响应包含 `resourceId`、`mimeType`、`sha256` 和原始字节的 Base64 字符串 `bytesBase64`。客户端按目录核对资源摘要。安装记录变化会在 `/events/stream` 发布全局 `plugin.desktop.changed` 事件，载荷只有 `revision`。
 
 运行中补充使用 `features.steer >= 2`。向 `POST /sessions/:id/prompts` 发送 `delivery: "steer"`、稳定的 Input ID 和 `expectedActiveRunId`，只能把输入交给该会话的指定 Run。目标过期返回 409。带附件、插件能力、插件应用上下文、观察授权或结构化输出要求的输入走排队。旧客户端省略目标时仍走原有补充合同。Client SDK 在发送带目标的请求前检查能力版本。
 
