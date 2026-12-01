@@ -73,3 +73,42 @@ it.each([true, false])("checks the authenticated library before recovering a sco
   abort.abort();
   expect((await iter.next()).done).toBe(true);
 });
+
+it("stays reconnecting until the raw snapshot matches the session and observed cursor", async () => {
+  const session = { id: "s1", cwd: "/repo", title: "Saved", model: "fixture", status: "idle",
+    createdAt: 1, updatedAt: 1, metadata: {} };
+  const snapshots = [
+    { cursor: 1, session },
+    { cursor: 10, session: { ...session, id: "different" } },
+    { cursor: 1, session },
+    { cursor: 2, session: { ...session, title: "Verified" } },
+  ];
+  const event = { id: "e2", seq: 2, schemaVersion: 1, type: "session.updated", sessionId: "s1",
+    createdAt: 2, payload: { session: { ...session, title: "Live" } } };
+  const stream = vi.fn(() => new Response(`data: ${JSON.stringify(event)}\n\n`));
+  const client = new VykorClient({
+    baseUrl: "http://daemon.test", token: "vks1_" + "c".repeat(64),
+    fetch: async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/capabilities") return Response.json({ serverVersion: "fixture",
+        protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { scopedSessionReads: 2 } });
+      if (path === "/session-sidebar/library") return Response.json({ id: "same-library" });
+      if (path === "/sessions/s1/state") return Response.json({ ...snapshots.shift(),
+        messages: [], parts: [], inputs: [], runs: [], attempts: [], permissions: [], tasks: [] });
+      expect(path).toBe("/events/stream");
+      return stream();
+    },
+  });
+  const iter = client.session.subscribe({ sessionID: "s1" })[Symbol.asyncIterator]();
+  try {
+    expect((await iter.next()).value).toMatchObject({ cursor: 1, status: "connected" });
+    expect((await iter.next()).value).toMatchObject({ cursor: 2, session: { title: "Live" } });
+    for (let i = 0; i < 3; i++) {
+      expect((await iter.next()).value).toMatchObject({ cursor: 2, status: "reconnecting", session: { title: "Live" } });
+    }
+    expect(stream).toHaveBeenCalledOnce();
+    expect((await iter.next()).value).toMatchObject({ cursor: 2, status: "connected", session: { title: "Verified" } });
+  } finally {
+    await iter.return?.();
+  }
+});

@@ -90,7 +90,7 @@ describe("composer recovery", () => {
     const sendPrompt = vi.fn()
     vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: {
       create: vi.fn(async () => emptySessionView("deleted-first").session),
-      open: vi.fn(() => new Promise(resolve => { resolveOpen = resolve })), sendPrompt,
+      openTemporary: vi.fn(() => new Promise(resolve => { resolveOpen = resolve })), sendPrompt,
     } } })
     useDesktopSessionStore.setState({ activeSessionId: null, sessionView: null, workspaceMode: "outside_project", selectedModel: "model" })
     const request = useDesktopSessionStore.getState().startSession("do not send")
@@ -107,11 +107,11 @@ describe("composer recovery", () => {
     const sessionId = "computer-first"
     const sendPrompt = vi.fn().mockResolvedValue(undefined)
     let resolveOpen!: (view: ReturnType<typeof emptySessionView>) => void
-    const open = vi.fn((id: string) => Promise.resolve(emptySessionView(id, 5)))
+    const openTemporary = vi.fn((id: string) => Promise.resolve(emptySessionView(id, 5)))
       .mockImplementationOnce(() => new Promise(resolve => { resolveOpen = resolve }))
     vi.stubGlobal("window", { desktop: {
       businessData: businessDataFixture,
-      sessions: { create: vi.fn(async () => emptySessionView(sessionId).session), open, sendPrompt },
+      sessions: { create: vi.fn(async () => emptySessionView(sessionId).session), openTemporary, sendPrompt },
     } })
     useDesktopSessionStore.setState({
       activeSessionId: null, sessionView: null, workspaceMode: "outside_project", selectedModel: "model",
@@ -119,7 +119,7 @@ describe("composer recovery", () => {
 
     const store = useDesktopSessionStore.getState
     const starting = store().startSession("打开记事本")
-    await vi.waitFor(() => expect(open).toHaveBeenCalledWith(sessionId))
+    await vi.waitFor(() => expect(openTemporary).toHaveBeenCalledWith(sessionId))
     store().applySessionUpdate(emptySessionView(sessionId, 5))
     if (switched) {
       await store().openSession("other")
@@ -140,7 +140,7 @@ describe("composer recovery", () => {
           sessions: {
             sendPrompt,
             create: vi.fn(async () => emptySessionView("created").session),
-            open: vi.fn(async () => emptySessionView("created")),
+            openTemporary: vi.fn(async () => emptySessionView("created")),
           },
         },
       })
@@ -297,7 +297,7 @@ describe("composer recovery", () => {
   it("reports an explicit status-refresh failure without sending a message", async () => {
     const sendPrompt = vi.fn()
     vi.stubGlobal("window", {
-      desktop: { businessData: businessDataFixture, sessions: { sendPrompt, open: vi.fn().mockRejectedValue(new Error("offline")) } },
+      desktop: { businessData: businessDataFixture, sessions: { sendPrompt, openTemporary: vi.fn().mockRejectedValue(new Error("offline")) } },
     })
     useDesktopSessionStore.setState({ activeSessionId: "s", sessionView: emptySessionView("s") })
     await expect(

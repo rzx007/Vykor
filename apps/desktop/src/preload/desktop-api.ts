@@ -788,7 +788,8 @@ export const desktopAPI = {
       invoke(IpcChannels.projectCreateBranch, input),
     create: (input: IpcInvokeMap[typeof IpcChannels.sessionCreate]["args"][0]) =>
       invoke(IpcChannels.sessionCreate, input),
-    open: (sessionId: string) => invoke(IpcChannels.sessionOpen, sessionId),
+    bindHostSession: (sessionId: string) => invoke(IpcChannels.sessionBindHost, sessionId),
+    openTemporary: (sessionId: string) => invoke(IpcChannels.sessionOpenTemporary, sessionId),
     openAux: (input: IpcInvokeMap[typeof IpcChannels.sessionAuxOpen]["args"][0]) =>
       invoke(IpcChannels.sessionAuxOpen, input),
     closeAux: (input: IpcInvokeMap[typeof IpcChannels.sessionAuxClose]["args"][0]) =>
@@ -800,7 +801,7 @@ export const desktopAPI = {
     ) => invoke(IpcChannels.sessionUpdateResync, request),
     fork: (input: IpcInvokeMap[typeof IpcChannels.sessionFork]["args"][0]) =>
       invoke(IpcChannels.sessionFork, input),
-    close: () => invoke(IpcChannels.sessionClose),
+    unbindHostSession: () => invoke(IpcChannels.sessionUnbindHost),
     sendPrompt: (input: IpcInvokeMap[typeof IpcChannels.sessionSendPrompt]["args"][0]) =>
       invoke(IpcChannels.sessionSendPrompt, input),
     checkPromptAccepted: (

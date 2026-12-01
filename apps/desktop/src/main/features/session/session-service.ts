@@ -638,7 +638,8 @@ export class DesktopSessionService {
                   throw error
                 if (binding.signal.aborted)
                   throw new Error("电脑操作的主聊天已失效，请在连接恢复后重新发送。", { cause: error })
-                // Keep ordinary admission when native preparation explicitly did not submit.
+                if (input.requireComputer === true) throw error
+                // Optional Computer preparation may fall back after a confirmed non-submission.
                 ordinarySignal.throwIfAborted()
                 const client = await this.agentClient()
                 ordinarySignal.throwIfAborted()

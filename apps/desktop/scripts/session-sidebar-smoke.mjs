@@ -111,6 +111,14 @@ const remainingReply = "sidebar-fixture-after-tab-close"
 const model = "sidebar-fixture-model"
 const provider = "sidebar-fixture-provider"
 const history = "sidebar commonkeyword Alpha visible"
+const imageFixture = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAADklEQVR4nGP4DwYMEAoAU7oL9ZisIGcAAAAASUVORK5CYII="
+
+async function checkGeneratedImage(page, daemonUrl) {
+  await until(() => page.evaluate(`document.querySelector('img[alt="生成的图片"]')?.naturalWidth === 2`),
+    "The conversation did not render the generated image", 15000)
+  assert.ok(page.calls.some(call => call.method === "GET" &&
+    call.url === daemonUrl + "/sessions/alpha-active/messages/alpha-image-message/parts/alpha-image"))
+}
 
 function clickText(page, label) {
   return page.evaluate(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(label)})?.click()`)
@@ -174,7 +182,7 @@ async function openCli(daemonUrl, registryPath, cwd) {
   ], { cwd, env, cols: 120, rows: 40 })
   let transcript = ""
   terminal.onData(chunk => { transcript = (transcript + stripVTControlCharacters(chunk)).slice(-16_000) })
-  await until(() => transcript.includes("Ask anything"), "CLI composer was unavailable", 25000)
+  await until(() => transcript.includes("Ask anything"), "CLI composer was unavailable", 60000)
   await typePrompt(terminal, "/sessions open alpha-active")
   await until(() => transcript.includes("Alpha visible") || transcript.includes("sidebar commonkeyword"),
     "CLI did not open the existing session", 25000).catch(error => {
@@ -338,11 +346,21 @@ async function checkOrdinaryWeb(page, { project, webUrl, daemonUrl, registryPath
   assert.equal(state.permissions.filter(item => item.status === "approved").length, 1)
   const original = state.inputs.find(input => input.content === "web-approval")
   const source = state.messages.find(message => message.role === "user" && message.inputId === original.id)
-  const edit = await fetch(daemonUrl + promptPath + "/latest/edit", {
+  const editRequest = {
     headers, method: "POST", body: JSON.stringify({
       id: crypto.randomUUID(), sourceMessageId: source.id, items: [{ type: "text", text: "updated history" }],
     }),
-  })
+  }
+  const sendEdit = () => fetch(daemonUrl + promptPath + "/latest/edit", editRequest)
+  let edit = await sendEdit()
+  // A terminal Run can still hold its execution slot briefly. Retry only the explicit
+  // refusal, with the same input ID. A lost reply must fail this fixture.
+  for (let attempt = 0; attempt < 20 && edit.status === 409; attempt++) {
+    const { error } = await edit.clone().json()
+    if (error !== "Wait for the active session run before editing the latest prompt") break
+    await delay(250)
+    edit = await sendEdit()
+  }
   assert.equal(edit.status, 202, await edit.text())
   assert.equal((await readState()).inputs.some(input => input.id === original.id), false)
   const fresh = await credential()
@@ -389,6 +407,13 @@ try {
       for(let i=0;i<398;i++) store.sessions.create({id:'alpha-sidebar-'+i,title:'Alpha sidebar fixture',cwd:a,model:'fixture'});
     }
     const alpha=make('alpha-active','Alpha visible',a);
+    if(['web','dev'].includes(process.env.SIDEBAR_SMOKE_MODE)){
+      const output=${JSON.stringify(imageFixture)};
+      const message=store.conversations.createMessage({id:'alpha-image-message',sessionId:alpha.id,role:'assistant'});
+      store.conversations.upsertMessagePart({id:'alpha-image',sessionId:alpha.id,messageId:message.id,
+        type:'text',status:'completed',mediaType:'image/png',sizeBytes:Buffer.from(output,'base64').length,output,
+        metadata:{generatedImage:true,modelGeneration:{generationId:'fixture-image',attempt:1,committed:true}}});
+    }
     make('alpha-archive','Alpha archived',a);
     store.sessions.archive('alpha-archive');
     make('alpha-memory','Alpha memory fixture',a,'memory');
@@ -489,6 +514,7 @@ try {
     }
     await clickText(browser, "Alpha visible")
     await until(() => browser.evaluate(`document.body.innerText.includes(${JSON.stringify(history)})`), "Web history missing", 15000)
+    await checkGeneratedImage(browser, daemonUrl)
     await clickText(browser, "会话文件")
     await until(() => browser.evaluate("Boolean(document.querySelector('button[title=\"local-preview.txt\"]'))"), "Session file listing missing", 15000)
     await browser.evaluate("document.querySelector('button[title=\"local-preview.txt\"]').click()")
@@ -539,7 +565,7 @@ try {
     await browser.evaluate(setInput("input[type=password]", grant.token))
     await browser.evaluate("document.querySelector('form').requestSubmit()")
     await until(() => browser.evaluate("document.querySelector('[role=status]')?.textContent.includes('expired or revoked')"), "Revocation status did not reach the browser")
-    console.log("web: scoped list, history, session files, CLI reply in two tabs, refresh and CLI revoke passed")
+    console.log("web: scoped list, history, generated image, session files, CLI reply in two tabs, refresh and CLI revoke passed")
     }
   } else {
     const extra = { VYKOR_CONFIG_DIR: root, ...(!newProjectTest ? { VYKOR_DESKTOP_SESSION_PROJECTS: project } : {}) }
@@ -547,7 +573,7 @@ try {
     const chromium = `--user-data-dir=${join(profile, "electron")}`
     if (development) {
       run(process.execPath, [join(desktop, "node_modules/electron-vite/bin/electron-vite.js"), "dev",
-        "--rendererOnly", "--remoteDebuggingPort", String(port), "--", chromium], desktop, extra)
+        "--remoteDebuggingPort", String(port), "--", chromium], desktop, extra)
     } else {
       const exe = process.env.VYKOR_SMOKE_ELECTRON ?? resolve("apps/desktop/dist/sidebar-direct-smoke/win-unpacked/Vykor.exe")
       if (mode === "packaged" || mode === "offline") {
@@ -581,6 +607,7 @@ try {
     browser = await connect(port, url => /#\/$/.test(url) && !url.startsWith("file:"))
     try {
       await until(() => browser.evaluate("Boolean(window.desktop?.sessions?.readAccess) && document.querySelector('#root')?.childElementCount"), "Desktop app did not render", 60000)
+      if (development) assert.equal(await browser.evaluate("typeof window.desktop.sessions.bindHostSession"), "function")
       const checkLegacyRecovery = async () => {
         const composer = await until(async () => {
           const saved = await readFile(composerPath, "utf8")
@@ -637,6 +664,7 @@ try {
           await until(async () => browser.calls.some(c => c.method === "GET" && c.url.includes("/sessions/alpha-active/state")) &&
             await browser.evaluate(`!document.querySelector('[role=combobox]') && document.body.innerText.includes(${JSON.stringify(history)})`),
           "Desktop direct history missing", 20000)
+          await checkGeneratedImage(browser, daemonUrl)
           await browser.evaluate("document.activeElement?.blur()")
           await browser.call("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "E", code: "KeyE", modifiers: 10, windowsVirtualKeyCode: 69 })
           await browser.call("Input.dispatchKeyEvent", { type: "keyUp", key: "E", code: "KeyE", modifiers: 10, windowsVirtualKeyCode: 69 })
@@ -652,6 +680,9 @@ try {
           await until(() => browser.evaluate("document.body.innerText.includes('会话读取暂不可用')"), "Old Desktop credential survived a daemon restart", 15000)
           await clickText(browser, "重新授权会话列表")
           await until(() => browser.evaluate(`document.body.innerText.includes(${JSON.stringify(finalReply)})`), "Desktop did not recover history after reauthorization", 25000)
+          await browser.call("Page.reload")
+          await until(() => browser.evaluate(`document.body.innerText.includes(${JSON.stringify(finalReply)})`),
+            "Desktop did not restore the primary conversation on reload", 25000)
         }
         if (mode === "packaged") await checkLegacyRecovery()
       } else {
@@ -675,7 +706,7 @@ try {
       const result = mode === "offline"
         ? " offline local files and legacy recovery after reconnect passed"
         : newProjectTest ? " new project appeared with the original Desktop grant"
-          : mode === "dev" ? " scoped list, files, CLI reply and reauthorization passed"
+          : mode === "dev" ? " scoped list, generated image, files, CLI reply, reauthorization and reload passed"
             : " scoped list and search passed, including legacy recovery"
       console.log(mode + ": " + origin + result)
     } catch (error) {

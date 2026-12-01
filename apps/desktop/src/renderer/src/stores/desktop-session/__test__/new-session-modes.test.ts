@@ -22,7 +22,7 @@ it.each([false, true])("passes only chosen modes when starting a project convers
   })
   vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: {
     create,
-    open: vi.fn(async () => view),
+    openTemporary: vi.fn(async () => view),
     sendPrompt: vi.fn(async () => undefined),
     setDefaultPermissionMode: vi.fn(async () => undefined),
   } } })

@@ -46,11 +46,11 @@ describe("conversation navigation", () => {
   it.each(["/", "/conversation/unavailable"])(
     "keeps a failed session open at %s without redirecting repeatedly",
     async (path) => {
-      const open = vi.fn().mockRejectedValue(new Error("会话不可用"))
-      vi.stubGlobal("window", { desktop: { sessions: { open } } })
+      const openTemporary = vi.fn().mockRejectedValue(new Error("会话不可用"))
+      vi.stubGlobal("window", { desktop: { sessions: { openTemporary } } })
       if (path === "/") {
         await useDesktopSessionStore.getState().openSession("unavailable")
-        open.mockClear()
+        openTemporary.mockClear()
       }
       const router = navigationRouter(path)
 
@@ -59,17 +59,17 @@ describe("conversation navigation", () => {
       expect(router.state.matches.map((match) => match.error).filter(Boolean)).toEqual([])
       expect(router.state.matches.every((match) => match.status === "success")).toBe(true)
       expect(router.state.location.pathname).toBe("/conversation/unavailable")
-      expect(open).toHaveBeenCalledTimes(1)
+      expect(openTemporary).toHaveBeenCalledTimes(1)
       expect(selectActiveSessionComposerError(useDesktopSessionStore.getState())).toBe("会话不可用")
     }
   )
 
   it("opens a healthy session and allows retry after a failed open", async () => {
-    const open = vi
+    const openTemporary = vi
       .fn()
       .mockRejectedValueOnce(new Error("暂时无法连接"))
       .mockResolvedValue(emptySessionView("session-1"))
-    vi.stubGlobal("window", { desktop: { sessions: { open } } })
+    vi.stubGlobal("window", { desktop: { sessions: { openTemporary } } })
     const router = navigationRouter("/conversation/session-1")
 
     await router.load()
@@ -79,21 +79,21 @@ describe("conversation navigation", () => {
     expect(router.state.location.pathname).toBe("/conversation/session-1")
     expect(useDesktopSessionStore.getState().sessionView?.session.id).toBe("session-1")
     expect(selectActiveSessionComposerError(useDesktopSessionStore.getState())).toBeNull()
-    expect(open).toHaveBeenCalledTimes(2)
+    expect(openTemporary).toHaveBeenCalledTimes(2)
   })
 
   it("returns to the start page when opening is superseded by a new conversation", async () => {
     let resolveOpen!: (view: ReturnType<typeof emptySessionView>) => void
-    const open = vi.fn(
+    const openTemporary = vi.fn(
       () =>
         new Promise<ReturnType<typeof emptySessionView>>((resolve) => {
           resolveOpen = resolve
         })
     )
-    vi.stubGlobal("window", { desktop: { sessions: { open, close: vi.fn() } } })
+    vi.stubGlobal("window", { desktop: { sessions: { openTemporary, unbindHostSession: vi.fn(async () => {}) } } })
     const router = navigationRouter("/conversation/session-1")
     const loading = router.load()
-    await vi.waitFor(() => expect(open).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(openTemporary).toHaveBeenCalledOnce())
 
     await useDesktopSessionStore.getState().startNewConversation()
     resolveOpen(emptySessionView("session-1"))
@@ -102,6 +102,6 @@ describe("conversation navigation", () => {
     expect(router.state.location.pathname).toBe("/")
     expect(router.state.matches.every((match) => match.status === "success")).toBe(true)
     expect(useDesktopSessionStore.getState().activeSessionId).toBeNull()
-    expect(open).toHaveBeenCalledTimes(1)
+    expect(openTemporary).toHaveBeenCalledTimes(1)
   })
 })

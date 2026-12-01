@@ -195,9 +195,9 @@ describe("desktop session actions", () => {
     previous.session.metadata = { runtime: { model: "model-from-session", provider: "session-provider" } }
     const create = vi.fn(async () => emptySessionView("new-session").session)
     vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: {
-      close: vi.fn(async () => undefined),
+      unbindHostSession: vi.fn(async () => undefined),
       create,
-      open: vi.fn(async (sessionId: string) => emptySessionView(sessionId)),
+      openTemporary: vi.fn(async (sessionId: string) => emptySessionView(sessionId)),
       sendPrompt: vi.fn(async () => undefined),
     } } })
     resetNewConversationState()
@@ -232,7 +232,7 @@ describe("desktop session actions", () => {
       desktop: { businessData: businessDataFixture,
         sessions: {
           create: vi.fn(async () => session),
-          open: vi.fn(async () => emptySessionView(session.id, 1)),
+          openTemporary: vi.fn(async () => emptySessionView(session.id, 1)),
           sendPrompt,
         },
       },
@@ -268,7 +268,7 @@ describe("desktop session actions", () => {
       desktop: { businessData: businessDataFixture,
         sessions: {
           create: vi.fn(async () => session),
-          open: vi.fn(async () => emptySessionView(session.id, 1)),
+          openTemporary: vi.fn(async () => emptySessionView(session.id, 1)),
           sendPrompt,
         },
       },
@@ -296,7 +296,7 @@ describe("desktop session actions", () => {
       desktop: { businessData: businessDataFixture,
         sessions: {
           create: vi.fn(async () => session),
-          open: vi.fn(async () => emptySessionView(session.id, 1)),
+          openTemporary: vi.fn(async () => emptySessionView(session.id, 1)),
           sendPrompt: vi.fn(async () => undefined),
         },
       },
@@ -332,7 +332,7 @@ describe("desktop session actions", () => {
       desktop: { businessData: businessDataFixture,
         sessions: {
           create: vi.fn(async () => session),
-          open: vi.fn(async () => emptySessionView(session.id, 1)),
+          openTemporary: vi.fn(async () => emptySessionView(session.id, 1)),
           sendPrompt,
         },
       },
@@ -397,7 +397,7 @@ describe("desktop session actions", () => {
       desktop: { businessData: businessDataFixture,
         sessions: {
           create: vi.fn(async () => session),
-          open: vi.fn(async () => {
+          openTemporary: vi.fn(async () => {
             throw new Error("open failed")
           }),
           sendPrompt,
@@ -434,7 +434,7 @@ describe("desktop session actions", () => {
       desktop: { businessData: businessDataFixture,
         sessions: {
           create: vi.fn(async () => session),
-          open: vi.fn(async () => emptySessionView(session.id, 1)),
+          openTemporary: vi.fn(async () => emptySessionView(session.id, 1)),
           sendPrompt: vi.fn(async () => {
             throw new Error("send failed")
           }),
@@ -473,12 +473,12 @@ describe("desktop session actions", () => {
           resolveCreate = resolve
         })
     )
-    const open = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1))
+    const openTemporary = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1))
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
           create,
-          open,
+          openTemporary,
           sendPrompt: vi.fn(async () => undefined),
         },
       },
@@ -492,8 +492,8 @@ describe("desktop session actions", () => {
     await starting
 
     expect(useDesktopSessionStore.getState().activeSessionId).toBe("session-b")
-    expect(open).toHaveBeenCalledTimes(1)
-    expect(open).toHaveBeenCalledWith("session-b")
+    expect(openTemporary).toHaveBeenCalledTimes(1)
+    expect(openTemporary).toHaveBeenCalledWith("session-b")
   })
 
   it("keeps the first optimistic prompt until the transcript projects its user content", async () => {
@@ -511,7 +511,7 @@ describe("desktop session actions", () => {
       desktop: { businessData: businessDataFixture,
         sessions: {
           create: vi.fn(async () => session),
-          open: vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1)),
+          openTemporary: vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1)),
           sendPrompt,
         },
       },
@@ -592,10 +592,10 @@ describe("desktop session actions", () => {
           createResolvers.push(resolve)
         })
     )
-    const open = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1))
+    const openTemporary = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1))
     const sendPrompt = vi.fn(async () => undefined)
     vi.stubGlobal("window", {
-      desktop: { businessData: businessDataFixture, sessions: { create, open, sendPrompt, close: vi.fn(async () => undefined) } },
+      desktop: { businessData: businessDataFixture, sessions: { create, openTemporary, sendPrompt, unbindHostSession: vi.fn(async () => undefined) } },
     })
     resetNewConversationState()
 
@@ -621,7 +621,7 @@ describe("desktop session actions", () => {
     expect(useDesktopSessionStore.getState().activeSessionId).toBeNull()
     expect(selectNewConversationSending(useDesktopSessionStore.getState())).toBe(true)
     expect(newOperationId).toBeDefined()
-    expect(open).not.toHaveBeenCalledWith(oldSession.id)
+    expect(openTemporary).not.toHaveBeenCalledWith(oldSession.id)
     expect(sendPrompt).toHaveBeenCalledWith({
       id: expect.any(String),
       sessionId: oldSession.id,
@@ -642,14 +642,14 @@ describe("desktop session actions", () => {
           resolveCreate = resolve
         })
     )
-    const open = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1))
+    const openTemporary = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1))
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
           create,
-          open,
+          openTemporary,
           sendPrompt: vi.fn(async () => undefined),
-          close: vi.fn(async () => undefined),
+          unbindHostSession: vi.fn(async () => undefined),
         },
       },
     })
@@ -682,14 +682,14 @@ describe("desktop session actions", () => {
           resolveCreate = resolve
         })
     )
-    const open = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1))
+    const openTemporary = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1))
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
           create,
-          open,
+          openTemporary,
           sendPrompt: vi.fn(async () => undefined),
-          close: vi.fn(async () => undefined),
+          unbindHostSession: vi.fn(async () => undefined),
         },
       },
     })
@@ -715,22 +715,22 @@ describe("desktop session actions", () => {
       sessionView: null,
     })
     expect(selectNewConversationSending(useDesktopSessionStore.getState())).toBe(false)
-    expect(open).not.toHaveBeenCalledWith(created.id)
+    expect(openTemporary).not.toHaveBeenCalledWith(created.id)
   })
 
   it("does not let an older open snapshot replace a newer SSE view", async () => {
     let resolveOpen!: (view: DesktopSessionView) => void
-    const open = vi.fn(
+    const openTemporary = vi.fn(
       () =>
         new Promise<DesktopSessionView>((resolve) => {
           resolveOpen = resolve
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { open } } })
+    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { openTemporary } } })
     resetNewConversationState()
 
     const opening = useDesktopSessionStore.getState().openSession("session-1")
-    await vi.waitFor(() => expect(open).toHaveBeenCalledWith("session-1"))
+    await vi.waitFor(() => expect(openTemporary).toHaveBeenCalledWith("session-1"))
     useDesktopSessionStore.getState().applySessionUpdate(emptySessionView("session-1", 5))
     resolveOpen(emptySessionView("session-1", 2))
     await opening
@@ -796,8 +796,8 @@ describe("desktop session actions", () => {
         startedAt: 2,
       }
     )
-    const open = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1))
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { open } } })
+    const openTemporary = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1))
+    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { openTemporary } } })
     resetNewConversationState()
     useDesktopSessionStore.setState({
       activeSessionId: "session-old",
@@ -828,19 +828,19 @@ describe("desktop session actions", () => {
 
   it("only lets the latest same-session open request apply its snapshot", async () => {
     const resolvers: Array<(view: DesktopSessionView) => void> = []
-    const open = vi.fn(
+    const openTemporary = vi.fn(
       () =>
         new Promise<DesktopSessionView>((resolve) => {
           resolvers.push(resolve)
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { open } } })
+    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { openTemporary } } })
     resetNewConversationState()
 
     const firstOpening = useDesktopSessionStore.getState().openSession("session-1")
-    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(openTemporary).toHaveBeenCalledTimes(1))
     const secondOpening = useDesktopSessionStore.getState().openSession("session-1")
-    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(openTemporary).toHaveBeenCalledTimes(2))
 
     resolvers[0]!(emptySessionView("session-1", 20))
     await firstOpening
@@ -859,20 +859,20 @@ describe("desktop session actions", () => {
 
   it("does not let the first A open win after A/B/A navigation", async () => {
     const aResolvers: Array<(view: DesktopSessionView) => void> = []
-    const open = vi.fn((sessionId: string) => {
+    const openTemporary = vi.fn((sessionId: string) => {
       if (sessionId === "session-b") return Promise.resolve(emptySessionView(sessionId, 5))
       return new Promise<DesktopSessionView>((resolve) => {
         aResolvers.push(resolve)
       })
     })
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { open } } })
+    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { openTemporary } } })
     resetNewConversationState()
 
     const firstA = useDesktopSessionStore.getState().openSession("session-a")
-    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(openTemporary).toHaveBeenCalledTimes(1))
     await useDesktopSessionStore.getState().openSession("session-b")
     const secondA = useDesktopSessionStore.getState().openSession("session-a")
-    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(3))
+    await vi.waitFor(() => expect(openTemporary).toHaveBeenCalledTimes(3))
 
     aResolvers[0]!(emptySessionView("session-a", 30))
     await firstA
@@ -895,8 +895,8 @@ describe("desktop session actions", () => {
           resolveFork = resolve
         })
     )
-    const open = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1))
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { fork, open } } })
+    const openTemporary = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1))
+    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { fork, openTemporary } } })
     resetNewConversationState()
     useDesktopSessionStore.setState({ sessions: [source], activeSessionId: source.id })
 
@@ -906,8 +906,8 @@ describe("desktop session actions", () => {
     resolveFork(forked)
     await forking
 
-    expect(open).toHaveBeenCalledTimes(1)
-    expect(open).toHaveBeenCalledWith("session-b")
+    expect(openTemporary).toHaveBeenCalledTimes(1)
+    expect(openTemporary).toHaveBeenCalledWith("session-b")
     expect(useDesktopSessionStore.getState().sessions).toContainEqual(forked)
   })
 
@@ -921,8 +921,8 @@ describe("desktop session actions", () => {
           resolveFork = resolve
         })
     )
-    const open = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1))
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { fork, open } } })
+    const openTemporary = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1))
+    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { fork, openTemporary } } })
     resetNewConversationState()
     useDesktopSessionStore.setState({ sessions: [source], activeSessionId: source.id })
 
@@ -933,9 +933,9 @@ describe("desktop session actions", () => {
     resolveFork(forked)
     await forking
 
-    expect(open).toHaveBeenCalledTimes(2)
-    expect(open).toHaveBeenNthCalledWith(1, "session-b")
-    expect(open).toHaveBeenNthCalledWith(2, source.id)
+    expect(openTemporary).toHaveBeenCalledTimes(2)
+    expect(openTemporary).toHaveBeenNthCalledWith(1, "session-b")
+    expect(openTemporary).toHaveBeenNthCalledWith(2, source.id)
     expect(useDesktopSessionStore.getState().activeSessionId).toBe(source.id)
     expect(useDesktopSessionStore.getState().sessions).toContainEqual(forked)
   })
@@ -958,8 +958,8 @@ describe("desktop session actions", () => {
           resolveArchive = resolve
         })
     )
-    const open = vi.fn(async (sessionId: string) => emptySessionView(sessionId))
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { fork, archive, open } } })
+    const openTemporary = vi.fn(async (sessionId: string) => emptySessionView(sessionId))
+    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { fork, archive, openTemporary } } })
     resetNewConversationState()
     useDesktopSessionStore.setState({ sessions: [source], activeSessionId: source.id })
 
@@ -972,7 +972,7 @@ describe("desktop session actions", () => {
     resolveArchive(archived)
     await archiving
 
-    expect(open).not.toHaveBeenCalled()
+    expect(openTemporary).not.toHaveBeenCalled()
     expect(useDesktopSessionStore.getState().activeSessionId).toBeNull()
   })
 
@@ -993,8 +993,8 @@ describe("desktop session actions", () => {
           resolveDelete = resolve
         })
     )
-    const open = vi.fn(async (sessionId: string) => emptySessionView(sessionId))
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { fork, delete: remove, open } } })
+    const openTemporary = vi.fn(async (sessionId: string) => emptySessionView(sessionId))
+    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { fork, delete: remove, openTemporary } } })
     resetNewConversationState()
     useDesktopSessionStore.setState({ sessions: [source], activeSessionId: source.id })
 
@@ -1007,7 +1007,7 @@ describe("desktop session actions", () => {
     resolveDelete([source.id])
     await deleting
 
-    expect(open).not.toHaveBeenCalled()
+    expect(openTemporary).not.toHaveBeenCalled()
     expect(useDesktopSessionStore.getState().activeSessionId).toBeNull()
   })
 
@@ -1015,8 +1015,8 @@ describe("desktop session actions", () => {
     const source = emptySessionView("session-a").session
     const other = emptySessionView("session-b").session
     const remove = vi.fn(async () => [source.id])
-    const open = vi.fn(async (sessionId: string) => emptySessionView(sessionId))
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { delete: remove, open } } })
+    const openTemporary = vi.fn(async (sessionId: string) => emptySessionView(sessionId))
+    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { delete: remove, openTemporary } } })
     resetNewConversationState()
     const goalFor = (sessionId: string) => ({
       id: `g-${sessionId}`,
@@ -1062,8 +1062,8 @@ describe("desktop session actions", () => {
     const archive = vi.fn(async () => {
       throw new Error("archive failed")
     })
-    const open = vi.fn(async (sessionId: string) => emptySessionView(sessionId))
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { fork, archive, open } } })
+    const openTemporary = vi.fn(async (sessionId: string) => emptySessionView(sessionId))
+    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { fork, archive, openTemporary } } })
     resetNewConversationState()
     useDesktopSessionStore.setState({ sessions: [source], activeSessionId: source.id })
 
@@ -1075,7 +1075,7 @@ describe("desktop session actions", () => {
     await forking
     await expect(archiving).rejects.toThrow("archive failed")
 
-    expect(open).not.toHaveBeenCalled()
+    expect(openTemporary).not.toHaveBeenCalled()
     expect(useDesktopSessionStore.getState().activeSessionId).toBe(source.id)
   })
 
@@ -1092,7 +1092,7 @@ describe("desktop session actions", () => {
       desktop: { businessData: businessDataFixture,
         sessions: {
           create,
-          open: vi.fn(async (sessionId: string) => emptySessionView(sessionId)),
+          openTemporary: vi.fn(async (sessionId: string) => emptySessionView(sessionId)),
           sendPrompt: vi.fn(async () => {
             throw new Error("first prompt failed")
           }),
@@ -1340,7 +1340,7 @@ describe("desktop session actions", () => {
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
-          open: vi.fn(async () => view),
+          openTemporary: vi.fn(async () => view),
           inspectProject: vi.fn(
             () =>
               new Promise((resolve) => {
@@ -1408,7 +1408,7 @@ describe("desktop session actions", () => {
                 resolveChoose = resolve
               })
           ),
-          open: vi.fn(async () => view),
+          openTemporary: vi.fn(async () => view),
           inspectProject: vi.fn(async () => projectDetails(projectB, "branch-b")),
         },
       },
@@ -1459,7 +1459,7 @@ describe("desktop session actions", () => {
         sessions: {
           inspectProject,
           create,
-          open: vi.fn(async () => {
+          openTemporary: vi.fn(async () => {
             operationsWhenOpening = {
               ...useDesktopSessionStore.getState().sessionRuntimes[session.id]?.operations,
             }
@@ -1586,8 +1586,8 @@ describe("desktop session actions", () => {
       ...emptySessionView("session-effort-open").session,
       metadata: { runtime: { effort: "high" } },
     }
-    const open = vi.fn(async () => ({ ...emptySessionView("session-effort-open", 1), session }))
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { open } } })
+    const openTemporary = vi.fn(async () => ({ ...emptySessionView("session-effort-open", 1), session }))
+    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { openTemporary } } })
 
     await useDesktopSessionStore.getState().openSession("session-effort-open")
 
@@ -1631,7 +1631,7 @@ describe("desktop session store outside-project mode", () => {
       desktop: { businessData: businessDataFixture,
         sessions: {
           create,
-          open: vi.fn(async () => ({
+          openTemporary: vi.fn(async () => ({
             cursor: 0,
             syncStatus: "connected" as const,
             session,
@@ -1705,7 +1705,7 @@ describe("desktop session store outside-project mode", () => {
       desktop: { businessData: businessDataFixture,
         sessions: {
           create: vi.fn(async () => session),
-          open: vi.fn(async () => ({
+          openTemporary: vi.fn(async () => ({
             cursor: 0,
             syncStatus: "connected" as const,
             session,
@@ -1802,7 +1802,7 @@ describe("desktop session store outside-project mode", () => {
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
-          open: vi.fn(async () => view),
+          openTemporary: vi.fn(async () => view),
         },
       },
     })
@@ -1848,7 +1848,7 @@ describe("desktop session store outside-project mode", () => {
     const viewA = { ...emptySessionView("session-a", 1), session: sessionA }
     const viewB = emptySessionView("session-b", 2)
     let resolveViewA!: (view: DesktopSessionView) => void
-    const open = vi.fn((sessionId: string) =>
+    const openTemporary = vi.fn((sessionId: string) =>
       sessionId === "session-a"
         ? new Promise<DesktopSessionView>((resolve) => {
             resolveViewA = resolve
@@ -1859,7 +1859,7 @@ describe("desktop session store outside-project mode", () => {
       desktop: { businessData: businessDataFixture,
         sessions: {
           create: vi.fn(async () => sessionA),
-          open,
+          openTemporary,
           sendPrompt: vi.fn(async () => undefined),
         },
       },
@@ -1881,7 +1881,7 @@ describe("desktop session store outside-project mode", () => {
     })
 
     const starting = useDesktopSessionStore.getState().startSession("start A")
-    await vi.waitFor(() => expect(open).toHaveBeenCalledWith("session-a"))
+    await vi.waitFor(() => expect(openTemporary).toHaveBeenCalledWith("session-a"))
     await useDesktopSessionStore.getState().openSession("session-b")
     resolveViewA(viewA)
     await starting
@@ -1907,12 +1907,12 @@ describe("desktop session store outside-project mode", () => {
       createdAt: 1,
       updatedAt: 1,
     }
-    const close = vi.fn(async () => undefined)
+    const unbindHostSession = vi.fn(async () => undefined)
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
-          close,
-          open: vi.fn(async () => ({
+          unbindHostSession,
+          openTemporary: vi.fn(async () => ({
             cursor: 0,
             syncStatus: "connected" as const,
             session,
@@ -1955,7 +1955,7 @@ describe("desktop session store outside-project mode", () => {
 
     await useDesktopSessionStore.getState().startNewConversation()
 
-    expect(close).toHaveBeenCalledOnce()
+    expect(unbindHostSession).toHaveBeenCalledOnce()
     expect(useDesktopSessionStore.getState()).toMatchObject({
       workspaceMode: "outside_project",
       selectedProject: null,

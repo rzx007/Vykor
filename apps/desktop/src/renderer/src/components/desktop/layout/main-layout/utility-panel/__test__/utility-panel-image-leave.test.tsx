@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react"
+import { act, useState } from "react"
 import type { ComponentProps } from "react"
 import { createRoot } from "react-dom/client"
 import { setTimeout as delay } from "node:timers/promises"
@@ -10,9 +10,14 @@ import {
   resetBusinessDataFixture,
 } from "@renderer/lib/__test__/business-data-fixture"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
-import { resetDesktopSessionStore } from "@renderer/stores/desktop-session/store-test-fixtures"
+import { emptySessionView, resetDesktopSessionStore, sidebarFixture } from "@renderer/stores/desktop-session/store-test-fixtures"
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
+import { attachDesktopSessionEvents } from "@renderer/stores/desktop-session/store"
 import { imageAnnotationKey } from "@renderer/components/desktop/image-viewer/image-annotations"
-import { imageSourceKey } from "@renderer/components/desktop/image-viewer/image-source"
+import { imageSourceKey, type ImageSource } from "@renderer/components/desktop/image-viewer/image-source"
+import { ImageViewerPanel } from "@renderer/components/desktop/image-viewer/image-viewer-panel"
+import { ConversationTranscript } from "@renderer/components/desktop/conversation-page/transcript/transcript"
+import { ConversationScrollerProvider, ConversationScrollerViewport } from "@renderer/components/desktop/conversation-page/transcript/conversation-scroller"
 import { ImageGalleryProvider, ImageViewerProvider, useConversationImageScope } from "@renderer/components/desktop/image-viewer/image-viewer-provider"
 import { collectConversationImageGallery } from "@renderer/components/desktop/image-viewer/image-gallery"
 import { GeneratedImageMessage } from "@renderer/components/desktop/conversation-page/message/attachments/image-generation-message"
@@ -349,6 +354,71 @@ it("hands off the actual generated card to the panel and browses unmounted attac
   await act(async () => revokeAccess?.(sessionId))
   expect(host.querySelector('[aria-label="图片查看与批注"]')).toBeNull()
   expect(host.textContent).toContain("图片来源已失效")
+})
+
+it("keeps the open Desktop attachment and its thumbnail through an SDK stream reconnect", async () => {
+  const sessionId = "saved-attachment"
+  const snapshot = emptySessionView(sessionId, 2)
+  snapshot.messages = [{ id: "user", sessionId, role: "user", seq: 1, metadata: {}, createdAt: 1, updatedAt: 1 }]
+  snapshot.parts = [{
+    id: "photo", assetId: "saved-asset", sessionId, messageId: "user", seq: 2,
+    type: "attachment", status: "completed", displayName: "photo.png", mediaType: "image/png",
+    sizeBytes: 4, intent: "vision", metadata: {}, createdAt: 1, updatedAt: 1,
+  }]
+  const sessions = sidebarFixture(undefined, () => snapshot)
+  const fixtureFetch = globalThis.fetch
+  let events!: ReadableStreamDefaultController<Uint8Array>
+  vi.stubGlobal("fetch", (input: string, options?: RequestInit) => {
+    if (new URL(input).pathname !== "/events/stream") return fixtureFetch(input, options)
+    return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      events = controller
+      controller.enqueue(new TextEncoder().encode(": connected\n\n"))
+    } }))
+  })
+  const readPreview = vi.fn(async () => ({ bytes: new Uint8Array([1, 2, 3, 4]).buffer, mediaType: "image/png" }))
+  Object.assign(window, { desktop: { ...window.desktop, sessions, attachments: { readPreview } } })
+  useDesktopSessionStore.setState({ daemonStatus: { phase: "ready", message: "connected", updatedAt: 1 } })
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600)
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(800)
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600)
+
+  function Chat() {
+    const view = useDesktopSessionStore(state => state.sessionView)!
+    const access = useDesktopSessionStore(state => state.sessionReadAccess)
+    const [opened, setOpened] = useState<ImageSource>()
+    return <ImageViewerProvider onOpenImage={setOpened}>
+      <ConversationScrollerProvider><ConversationScrollerViewport>
+        <ConversationTranscript ordinaryImageAccess={access ?? null} messages={view.messages} parts={view.parts}
+          runs={view.runs} running={false} canEditLastUserMessage={false} onEditLastUserMessage={() => {}}
+          onCopyAssistantMessage={() => {}} onOpenFile={() => {}} canOpenReview={false}
+          onOpenReview={() => {}} onOpenTerminal={() => {}} />
+      </ConversationScrollerViewport></ConversationScrollerProvider>
+      {opened && <ImageViewerPanel source={opened} scopeId={sessionId} />}
+    </ImageViewerProvider>
+  }
+  sidebarQuery.connect(await sessions.readAccess())
+  const detach = attachDesktopSessionEvents()
+  try {
+    await useDesktopSessionStore.getState().openSession(sessionId)
+    await act(async () => root.render(<Chat />))
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="查看图片 photo.png"]')!.click())
+    const viewer = () => host.querySelector('[aria-label="图片查看与批注"]')
+    expect(viewer()).not.toBeNull()
+    expect(readPreview).toHaveBeenCalledExactlyOnceWith({ assetId: "saved-asset" })
+    await act(async () => events.close())
+    expect(useDesktopSessionStore.getState().sessionView?.syncStatus).toBe("reconnecting")
+    expect(viewer()).not.toBeNull()
+    await act(() => vi.waitFor(() => expect(useDesktopSessionStore.getState().sessionView?.syncStatus).toBe("connected")))
+    expect(viewer()).not.toBeNull()
+    expect(readPreview).toHaveBeenCalledTimes(1)
+    await act(async () => useDesktopSessionStore.setState({ daemonStatus: { phase: "idle", message: "closed", updatedAt: 2 } }))
+    expect(viewer()).toBeNull()
+  } finally {
+    await act(async () => {
+      detach()
+      sidebarQuery.disconnect("cleanup")
+    })
+  }
 })
 
 async function click(label: string) {

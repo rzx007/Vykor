@@ -1,4 +1,5 @@
 import type { CreateDesktopSessionInput, DesktopSessionRecord } from "@shared/session-types"
+import { isComputerPromptSession } from "@shared/computer-types"
 import { formatBrowserAnnotationContext } from "@renderer/components/desktop/tools/browser/browser-annotation-context"
 import { errorMessage } from "./error-state"
 import { formatSessionTitle, resolveProjectForSession, upsertSession } from "./helpers"
@@ -93,11 +94,13 @@ export function createStartSessionAction(
     }
 
     const navigationOwnerGeneration = controls.navigationGeneration()
-    const direct = !!saved || usesDirectSessionRead() && !attachments.length && !browserAnnotationContext &&
+    const ordinary = usesDirectSessionRead()
+    const computerEnabled = !saved && ordinary &&
+      (await window.desktop.computer?.getSettings?.())?.enabled === true
+    const direct = !!saved || ordinary && !attachments.length && !browserAnnotationContext &&
       items.every(item => item.type === "text") && !selectedEffort &&
       !newSessionModes.permissionMode && !newSessionModes.workMode &&
-      (await window.desktop.settings?.getInteractiveUiEnabled?.().catch(() => false)) !== true &&
-      (await window.desktop.computer?.getSettings?.())?.enabled !== true
+      (await window.desktop.settings?.getInteractiveUiEnabled?.().catch(() => false)) !== true && !computerEnabled
     let recovered = saved
     if (direct) {
       await get().restoreComposerRecovery()
@@ -192,6 +195,7 @@ export function createStartSessionAction(
       startedSessionId = session.id
       // 创建第一个提交
       const firstSubmission: PendingPromptSubmission = prepared ? { ...prepared, creation: undefined } : {
+        ...(computerEnabled && isComputerPromptSession(session) ? { requireComputer: true } : {}),
         browserAnnotationContext,
         id: promptSubmissionId,
         sessionId: session.id,
@@ -207,13 +211,14 @@ export function createStartSessionAction(
       pendingSubmission = firstSubmission
       // 判断是否拥有当前页面
       let ownsCurrentPage = false
+      let openedNavigation: number | undefined
       set((state) => {
         const ownsNewConversationRuntime =
           state.newConversationRuntime.operations[promptSubmissionId]?.phase === "pending"
         ownsCurrentPage =
           navigationOwnerGeneration === controls.navigationGeneration() &&
           ownsNewConversationRuntime
-        if (ownsCurrentPage) controls.advancePrimaryNavigation()
+        if (ownsCurrentPage) openedNavigation = controls.advancePrimaryNavigation()
         const bound = ownsNewConversationRuntime
           ? bindOperationToSession(
               state.newConversationRuntime,
@@ -274,7 +279,9 @@ export function createStartSessionAction(
       }
       // Switching pages keeps the runtime; confirmed deletion removes it.
       if (!get().sessionRuntimes[session.id]) return null
-      await get().submitPromptSubmission(firstSubmission, recovered ? "retry" : undefined)
+      const computerAccess = openResult === "applied" && openedNavigation === controls.navigationGeneration()
+        ? get().sessionReadAccess : null
+      await get().submitPromptSubmission(firstSubmission, recovered ? "retry" : undefined, computerAccess ?? null)
       // 设置会话标题
       const title = firstSubmission.content
         ? formatSessionTitle(firstSubmission.content)

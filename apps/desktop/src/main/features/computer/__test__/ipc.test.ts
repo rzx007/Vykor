@@ -17,7 +17,7 @@ const service = vi.hoisted(() => ({
     getOwnerSessionRecord: vi.fn(),
     onOwnerInvalidated: vi.fn((_listener: (ownerId: number) => void) => () => {}),
   },
-  subscriptions: { onOwnerSnapshot: vi.fn(() => () => {}) },
+  subscriptions: { onOwnerSnapshot: vi.fn(() => () => {}), waitForPendingHostBinding: vi.fn(async () => {}) },
 }))
 vi.mock("../../session/session-service", () => ({ desktopSessionService: service }))
 const preferences = vi.hoisted(() => ({ computerEnabled: true, computerAlwaysForeground: false }))
@@ -98,6 +98,16 @@ it("preserves ordinary sends without giving Computer to companion, subframe, or 
   frame.url = "https://example.test/"
   await registration.handler({ sender: contents, senderFrame: frame } as never, input)
   expect(service.sendPrompt).toHaveBeenCalledTimes(3)
+  expect(service.sendComputerPrompt).not.toHaveBeenCalled()
+})
+
+it("does not send through the instance client when a requested Computer binding is unavailable", async () => {
+  const { registration, contents, frame } = fixture()
+  service.bindings.getOwnerSessionRecord.mockReturnValue(undefined)
+  const event = { sender: contents, senderFrame: frame } as never
+  const input = { sessionId: "session", id: "input", items: [], requireComputer: true }
+  await expect(registration.handler(event, input)).rejects.toThrow(/电脑操作暂不可用/)
+  expect(service.sendPrompt).not.toHaveBeenCalled()
   expect(service.sendComputerPrompt).not.toHaveBeenCalled()
 })
 

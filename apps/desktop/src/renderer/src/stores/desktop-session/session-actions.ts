@@ -30,6 +30,7 @@ import {
 } from "./session-view-state"
 import { parseDesktopContextUsageSnapshot } from "@shared/parse-context-usage-snapshot"
 import { usesDirectSessionRead } from "./session-observation"
+import { selectActiveSessionRecord } from "./selectors"
 import type {
   DesktopSessionRuntime,
   DesktopSessionState,
@@ -65,6 +66,11 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
   const openPrimarySession = async (sessionId: string): Promise<OpenSessionResult> => {
     const navigationGeneration = primaryNavigationGeneration
     const projectSelectionGeneration = projectDetailsCoordinator.beginSelection()
+    const state = get()
+    const known = state.sessionView?.session.id === sessionId ? state.sessionView.session :
+      state.sessions.find(session => session.id === sessionId) ??
+      state.archivedSessions.find(session => session.id === sessionId)
+    const direct = usesDirectSessionRead(known)
     const operationId = globalThis.crypto.randomUUID()
     set((state) => {
       const previousActiveSessionId = state.activeSessionId
@@ -78,6 +84,7 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       return {
         activeSessionId: sessionId,
         sessionView: null,
+        sessionReadAccess: undefined,
         sessionReadError: undefined,
         contextUsageSnapshot: null,
         sessionRuntimes: {
@@ -94,74 +101,66 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       }
     })
     try {
-      const view = await window.desktop.sessions.open(sessionId)
-      const direct = usesDirectSessionRead(view.session)
-      if (direct && get().activeSessionId === sessionId) await context.readDirectSession?.()
-      let opened = false
-      set((state) => {
-        const runtime = state.sessionRuntimes[sessionId]
-        const operation = runtime?.operations[operationId]
-        const observed = !operation && state.activeSessionId === sessionId &&
-          state.sessionView?.session.id === sessionId && navigationGeneration === primaryNavigationGeneration
-        if (!runtime || (operation?.phase !== "pending" && !(direct && observed))) {
-          // A session update can settle the open operation before its reply arrives.
-          opened = observed
-          return state
-        }
-        if (state.activeSessionId !== sessionId) {
-          return {
-            sessionRuntimes: {
-              ...state.sessionRuntimes,
-              [sessionId]: removeOperation(runtime, operationId),
-            },
+      let view
+      if (direct) {
+        await context.readDirectSession?.(true)
+        view = get().sessionView
+        if (view?.session.id !== sessionId || navigationGeneration !== primaryNavigationGeneration)
+          return "cancelled"
+        const session = view.session
+        if (projectDetailsCoordinator.ownsSelection(projectSelectionGeneration))
+          set(state => resolveSessionWorkspace(state.projects, session))
+      } else {
+        view = await window.desktop.sessions.openTemporary(sessionId)
+        const snapshot = view
+        if (snapshot.session.id !== sessionId) return "cancelled"
+        let opened = false
+        set((state) => {
+          const runtime = state.sessionRuntimes[sessionId]
+          const current = state.activeSessionId === sessionId && navigationGeneration === primaryNavigationGeneration
+          if (runtime?.operations[operationId]?.phase !== "pending") {
+            // A session update can settle the open operation before its reply arrives.
+            opened = current && state.sessionView?.session.id === sessionId
+            return state
           }
-        }
+          const settled = removeOperation(runtime, operationId)
+          if (!current) return { sessionRuntimes: { ...state.sessionRuntimes, [sessionId]: settled } }
 
-        const acceptedView = direct ? state.sessionView : acceptActiveSessionView(state.activeSessionId, state.sessionView, view)
-        const settled = removeOperation(runtime, operationId)
-        const settledRuntime = !direct ? reconcileRuntimeWithView(settled, view) : settled
-        opened = direct || acceptedView?.session.id === sessionId
-        if (!direct && acceptedView !== view) {
-          return {
-            sessionRuntimes: {
-              ...state.sessionRuntimes,
-              [sessionId]: settledRuntime,
-            },
-          }
-        }
-
-        const session = acceptedView?.session ?? view.session
-        const workspace = resolveSessionWorkspace(state.projects, session)
-        const ownsProjectSelection = projectDetailsCoordinator.ownsSelection(
-          projectSelectionGeneration
-        )
-        return {
-          ...(ownsProjectSelection ? workspace : {}),
-          ...(!direct ? reconcileSubmittedDrafts(state, view) : {}),
-          sessionView: acceptedView,
-          selectedModel: session.model,
-          selectedProvider: sessionProvider(session, state.defaultProvider),
-          selectedPermissionMode: sessionPermissionMode(session, state.defaultPermissionMode),
-          selectedWorkMode: sessionWorkMode(session),
-          selectedEffort: sessionEffort(session),
-          sessions:
-            session.status === "archived"
-              ? state.sessions.filter((item) => item.id !== session.id)
-              : upsertSession(state.sessions, session),
-          archivedSessions:
-            session.status === "archived"
-              ? upsertSession(state.archivedSessions, session)
-              : state.archivedSessions,
-          sessionRuntimes: {
+          const accepted = acceptActiveSessionView(state.activeSessionId, state.sessionView, snapshot)
+          const sessionRuntimes = {
             ...state.sessionRuntimes,
-            [sessionId]: settledRuntime,
-          },
-        }
-      })
-      if (!opened || navigationGeneration !== primaryNavigationGeneration) return "cancelled"
+            [sessionId]: reconcileRuntimeWithView(settled, snapshot),
+          }
+          opened = accepted?.session.id === sessionId
+          if (accepted !== snapshot) return { sessionRuntimes }
+
+          const session = snapshot.session
+          return {
+            ...(projectDetailsCoordinator.ownsSelection(projectSelectionGeneration)
+              ? resolveSessionWorkspace(state.projects, session) : {}),
+            ...reconcileSubmittedDrafts(state, snapshot),
+            sessionView: snapshot,
+            selectedModel: session.model,
+            selectedProvider: sessionProvider(session, state.defaultProvider),
+            selectedPermissionMode: sessionPermissionMode(session, state.defaultPermissionMode),
+            selectedWorkMode: sessionWorkMode(session),
+            selectedEffort: sessionEffort(session),
+            sessions:
+              session.status === "archived"
+                ? state.sessions.filter((item) => item.id !== session.id)
+                : upsertSession(state.sessions, session),
+            archivedSessions:
+              session.status === "archived"
+                ? upsertSession(state.archivedSessions, session)
+                : state.archivedSessions,
+            sessionRuntimes,
+          }
+        })
+        if (!opened) return "cancelled"
+      }
 
       get().markActivitySessionRead(sessionId)
-      if (view.session.storage !== "memory") writePersistedActiveSessionId(sessionId)
+      if (!direct && view.session.storage !== "memory") writePersistedActiveSessionId(sessionId)
       const workspace = resolveSessionWorkspace(get().projects, view.session)
       if (
         workspace.selectedProject &&
@@ -169,30 +168,25 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       ) {
         const projectId = workspace.selectedProject.id
         const projectDetailsGeneration = projectDetailsCoordinator.beginDetails(projectId)
-        try {
-          const details = await window.desktop.sessions.inspectProject(
-            workspace.selectedProject.path
-          )
-          if (
-            get().activeSessionId !== sessionId ||
-            get().selectedProject?.id !== projectId ||
-            !projectDetailsCoordinator.ownsDetails(projectId, projectDetailsGeneration)
-          )
-            return "cancelled"
-          set((state) => ({
-            projects: upsertProject(state.projects, details.project),
-            selectedProject: details.project,
-            selectedProjectGit: details.git ?? Boolean(details.branch || details.branches?.length),
-            selectedProjectGitCheckedAt: Date.now(),
-            branch: details.branch,
-            branches: details.branches ?? [],
-          }))
-        } catch {
-          if (
-            get().activeSessionId === sessionId &&
-            get().selectedProject?.id === projectId &&
-            projectDetailsCoordinator.ownsDetails(projectId, projectDetailsGeneration)
-          ) {
+        const path = workspace.selectedProject.path
+        const isCurrent = () =>
+          primaryNavigationGeneration === navigationGeneration &&
+          get().activeSessionId === sessionId && get().selectedProject?.id === projectId &&
+          projectDetailsCoordinator.ownsDetails(projectId, projectDetailsGeneration)
+        const inspectProject = async () => {
+          try {
+            const details = await window.desktop.sessions.inspectProject(path)
+            if (!isCurrent()) return "cancelled"
+            set((state) => ({
+              projects: upsertProject(state.projects, details.project),
+              selectedProject: details.project,
+              selectedProjectGit: details.git ?? Boolean(details.branch || details.branches?.length),
+              selectedProjectGitCheckedAt: Date.now(),
+              branch: details.branch,
+              branches: details.branches ?? [],
+            }))
+          } catch {
+            if (!isCurrent()) return
             set({
               selectedProjectGit: false,
               selectedProjectGitCheckedAt: Date.now(),
@@ -200,7 +194,10 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
               branches: [],
             })
           }
+          return undefined
         }
+        if (direct) void inspectProject()
+        else if (await inspectProject() === "cancelled") return "cancelled"
       }
       return "applied"
     } catch (error) {
@@ -211,7 +208,7 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
         if (!operation || operation.phase !== "pending") {
           return state
         }
-        if (state.activeSessionId !== sessionId) {
+        if (state.activeSessionId !== sessionId || navigationGeneration !== primaryNavigationGeneration) {
           return {
             sessionRuntimes: {
               ...state.sessionRuntimes,
@@ -262,7 +259,7 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
   return {
     async startNewConversation() {
       advancePrimaryNavigation()
-      await window.desktop.sessions.close()
+      void window.desktop.sessions.unbindHostSession?.().catch(() => undefined)
       clearPersistedActiveSessionId()
       const newConversationRuntime = createEmptySessionRuntime()
       set((state) => {
@@ -422,15 +419,14 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       )
         return
       try {
-        const known = get().sessionView?.session ?? get().sessions.find(session => session.id === sessionId)
+        const known = selectActiveSessionRecord(get()) ?? undefined
         if (usesDirectSessionRead(known)) {
           await context.readDirectSession?.(true)
-          if (get().activeSessionId === sessionId && get().sessionView?.session.id === sessionId)
-            await window.desktop.sessions.open(sessionId)
           return
         }
-        const view = await window.desktop.sessions.open(sessionId)
-        if (get().activeSessionId !== sessionId) return
+        const navigation = primaryNavigationGeneration
+        const view = await window.desktop.sessions.openTemporary(sessionId)
+        if (get().activeSessionId !== sessionId || navigation !== primaryNavigationGeneration) return
         if (!usesDirectSessionRead(view.session)) get().applySessionUpdate(view)
       } catch (error) {
         // A resync is only a recovery read. It must not replace a user-owned open error.
@@ -440,7 +436,7 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
 
     async startConversationFrom(session) {
       advancePrimaryNavigation()
-      await window.desktop.sessions.close()
+      void window.desktop.sessions.unbindHostSession?.().catch(() => undefined)
       clearPersistedActiveSessionId()
       const workspace = resolveSessionWorkspace(get().projects, session)
       const newConversationRuntime = createEmptySessionRuntime()

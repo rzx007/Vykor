@@ -124,7 +124,7 @@ it("includes a first-message package captured before session creation", async ()
   const session = emptySessionView("created").session
   vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: {
     create: async () => session,
-    open: async () => emptySessionView("created"),
+    openTemporary: async () => emptySessionView("created"),
     sendPrompt: async (input: SendDesktopPromptInput) => { received.push(input) },
   } } })
   useDesktopSessionStore.setState({ activeSessionId: null, sessionView: null, workspaceMode: "outside_project", selectedProject: null, selectedModel: "test-model" })

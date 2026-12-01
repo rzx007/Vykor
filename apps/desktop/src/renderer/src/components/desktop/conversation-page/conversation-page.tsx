@@ -36,6 +36,7 @@ import {
   disabledDesktopAttachmentSupport,
 } from "@shared/attachment-types"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { usesDirectSessionRead } from "@renderer/stores/desktop-session/session-observation"
 import {
   NEW_CONVERSATION_SCOPE,
   selectDraftAttachments,
@@ -125,6 +126,7 @@ function ConversationPane({
   const messageViewportRef = useRef<HTMLDivElement>(null)
   const activeSessionId = useDesktopSessionStore((state) => state.activeSessionId)
   const sessionView = useDesktopSessionStore((state) => state.sessionView)
+  const sessionReadAccess = useDesktopSessionStore((state) => state.sessionReadAccess)
   const sessionReadError = useDesktopSessionStore((state) => state.sessionReadError)
   const activeSession = useDesktopSessionStore(selectActiveSessionRecord)
   const conversationActivities = useDesktopSessionStore((state) => state.activity.sessions)
@@ -692,6 +694,7 @@ function ConversationPane({
                       {openingSession && !sessionView ? null : (
                         <ConversationTranscript
                           imageComposerScope={composerScope}
+                          ordinaryImageAccess={usesDirectSessionRead(sessionView?.session) ? sessionReadAccess ?? null : undefined}
                           tasks={sessionView?.tasks}
                           onRunErrorAction={resolveRunError}
                           onOpenAgents={onOpenAgents}

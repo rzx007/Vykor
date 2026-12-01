@@ -16,7 +16,7 @@ import type { DesktopAttachmentSessionPart, DesktopSessionMessage } from "@share
 vi.mock("../virtual-transcript", () => ({ VirtualTranscript: () => <ImageProbe /> }))
 function ImageProbe() {
   const viewer = useImageViewer()
-  const access = useConversationImageAccess()
+  const access = useConversationImageAccess("attachment")
   return (
     <button
       type="button"
@@ -61,6 +61,7 @@ it.each([undefined, "session:actual-side"])(
   "uses the transcript's real session and loaded offscreen images with composer scope %s",
   async (imageComposerScope) => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+    vi.stubGlobal("desktop", { attachments: {} })
     const container = document.createElement("div"),
       root = createRoot(container),
       onOpenImage = vi.fn()

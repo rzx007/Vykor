@@ -65,7 +65,7 @@ describe("desktop session store event lifecycle", () => {
     const listeners = new Set<(update: DesktopSessionUpdate) => void>()
     const acknowledgeUpdate = vi.fn(async () => ({ accepted: true }))
     const getGoal = vi.fn(async () => null)
-    const open = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1))
+    const openTemporary = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 1))
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
@@ -79,7 +79,7 @@ describe("desktop session store event lifecycle", () => {
           acknowledgeUpdate,
           requestUpdateResync: vi.fn(async () => ({ accepted: true })),
           getGoal,
-          open,
+          openTemporary,
         },
       },
     })
@@ -145,7 +145,7 @@ describe("desktop session store event lifecycle", () => {
       expect(useDesktopSessionStore.getState().sessionRuntimes["session-1"]).toBe(
         runtimesBefore["session-1"]
       )
-      expect(open).not.toHaveBeenCalled()
+      expect(openTemporary).not.toHaveBeenCalled()
       expect(acknowledgeUpdate).toHaveBeenCalledWith({
         subscriptionId: "primary:1",
         generation: 1,
@@ -325,9 +325,9 @@ describe("desktop session store event lifecycle", () => {
       return () => sessionSubscribers.delete(listener)
     })
     const onDaemonStatusChanged = vi.fn(() => () => undefined)
-    const open = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 2))
+    const openTemporary = vi.fn(async (sessionId: string) => emptySessionView(sessionId, 2))
     vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: {
-      onUpdated, onDaemonStatusChanged, open,
+      onUpdated, onDaemonStatusChanged, openTemporary,
       acknowledgeUpdate: vi.fn(async () => ({ accepted: true })),
       requestUpdateResync: vi.fn(async () => ({ accepted: true })),
       onDataDirectoryChanged: () => () => undefined, onDaemonRestarted: () => () => undefined,
@@ -338,10 +338,10 @@ describe("desktop session store event lifecycle", () => {
     })
 
     const firstCleanup = attachDesktopSessionEvents()
-    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(openTemporary).toHaveBeenCalledTimes(1))
     firstCleanup()
     const secondCleanup = attachDesktopSessionEvents()
-    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(openTemporary).toHaveBeenCalledTimes(2))
 
     expect(useDesktopSessionStore.getState().sessionView?.cursor).toBe(2)
     secondCleanup()

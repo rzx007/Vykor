@@ -47,7 +47,7 @@ export function MessageAttachment({
   fill?: boolean
 }): React.JSX.Element {
   const viewer = useImageViewer()
-  const access = useConversationImageAccess()
+  const access = useConversationImageAccess("attachment")
   const layout = useContext(MainLayoutContext)
   const source = makeChatAttachmentImageSource(
     part.sessionId,

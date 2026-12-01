@@ -72,10 +72,10 @@
 
 入口是新会话页的 composer，调用 `startSession(content, options)`。
 
-1. **入口 → 创建。** `session-actions.ts` 先在 `newConversationRuntime.operations` 写入 `create-session`，随后调用 `sessions.create`。
-2. **调用返回 → 绑定状态。** main process 返回真实 `sessionId` 后，创建 operation 从 `newConversationRuntime` 原子移动到 `sessionRuntimes[sessionId]`；首条普通消息同时写为 `placement: transcript` 的本地 submission。
-3. **是否接管页面 → 打开 primary。** 只有这次创建仍拥有当前导航代次时，才调用 `sessions.open(sessionId)`，并把返回 snapshot 写到 `activeSessionId/sessionView`；用户期间改去别的会话时，首条消息仍会发送，但不会抢回 primary。
-4. **发送 → 等待 SSE。** 首条消息统一调用 `sendPrompt` 后标成 `accepted`；Skill 引用与正文按顺序放在 `items` 中，由运行时按引用的真实名称和路径加载。首条消息在确认接收前保留迁移后的草稿，与普通发送一致。打开失败会把错误留在新 session 的 `open-session` owner、向 composer 返回失败并保留草稿。IPC 只表示请求已接收，不能伪造 cursor 或 transcript。
+1. **入口 → 创建。** `session-actions.ts` 先在 `newConversationRuntime.operations` 写入 `create-session`。普通创建调用限权 SDK，桌面专用配置使用原有创建入口。
+2. **调用返回 → 绑定状态。** 取得 daemon 确认的 `sessionId` 后，创建 operation 从 `newConversationRuntime` 移到 `sessionRuntimes[sessionId]`。首条消息同时写为 `placement: transcript` 的本地 submission。
+3. **是否接管页面 → 打开会话。** 这次创建仍拥有当前导航时，走与侧栏相同的打开流程。普通会话由 SDK 填入 `sessionView`。用户期间改去别的会话时，首条消息仍会发送，保留用户后来选择的会话。
+4. **发送 → 等待 SSE。** 首条消息复用既有会话的提交记录和核对流程。普通文本走限权 SDK。Skill 等桌面专用输入沿用原入口，正文与引用按顺序放在 `items` 中。打开失败保留草稿，接受回执后由权威快照更新实际消息。
 5. **SSE 返回 → 清理。** `applySessionUpdate` 接受同会话、cursor 不倒退的快照；`reconcileRuntimeWithView` 按 input/run ID 清掉已经确认的 submission 与 operation。
 6. **失败 → 留给所属页面。** 创建尚未返回 session 时，失败写回 `newConversationRuntime`；已拿到 session 后，失败写到对应 `sessionRuntimes[sessionId]`。SSE 已确认首条消息时，迟到的 IPC 失败不改写为失败。
 
@@ -111,8 +111,8 @@
 ### 普通发送
 
 1. **入口 → 分类。** `classifyPromptPlacement` 同时看当前会话的权威 run 和本地未确认 submission。两者都没有进行中工作时，固定为 `transcript`。
-2. **调用 → 状态写入位置。** 在 `sessionRuntimes[activeSessionId]` 写入 submission 与同 ID 的 `send-prompt` operation，再调用 `sessions.sendPrompt`。
-3. **IPC 返回 → 保留覆盖。** 成功后 operation 为 `acknowledged`，submission 为 `accepted`；它们仍保留，直到 SSE 确认 input ID。
+2. **调用 → 状态写入位置。** 在 `sessionRuntimes[activeSessionId]` 写入 submission 与同 ID 的 `send-prompt` operation。普通文本通过当前限权 SDK 提交。附件、应用上下文和 Computer 等桌面能力沿用相应入口，Computer 发送需要 Main 核实原窗口绑定。
+3. **受理回执 → 保留覆盖。** 成功后 operation 为 `acknowledged`，submission 为 `accepted`，直到 SSE 确认 input ID。
 4. **SSE 返回 → 清理。** 快照确认 input 后清理 operation；正文消息可见或对应 run 已结束时，再移除本地 submission。取消的排队任务不会生成正文，也按对应 run 的结束状态清理，避免重新显示“等待处理”。这里只清理本地占位，不重新提交输入。普通发送不会传给 `PendingPromptQueue`。
 5. **失败 → 重试。** 未被 SSE 确认时，把该 submission 标为 `failed` 并保留错误；同内容重试沿用原 ID 和 placement。
 
@@ -124,23 +124,22 @@
 
 ## Primary SSE 所有权与会话切换
 
-renderer 只有一处订阅入口：`store.ts` 的 `attachDesktopSessionEvents`。第一个调用者注册 `sessions.onUpdated`，后续调用只增加计数；最后一个清理函数解除订阅并取消 Git 刷新，因而不会留下重复监听。若曾全部解绑，下一次从 0 变为 1 时调用 `resyncActiveSessionSnapshot` 对仍是 active 的会话补快照；它不会推进导航代次、不会替换在途 `open-session`，同一轮的第二个引用也不会重复打开。
+桌面由 `store.ts` 管理订阅。路由可在界面挂载前打开会话，此时按需启动普通 SDK 观察。`attachDesktopSessionEvents` 复用已有观察并接上仍有消费者的 `sessions.onUpdated`。后续调用只增加计数，最后一次清理取消观察、监听和 Git 刷新。重新接入时，为当前普通会话建立 SDK 观察，为临时会话走原快照入口。
 
 所有权威 durable `SessionView` 状态更新统一收口于唯一的对账入口 `applySessionUpdate`：
 - SDK 的快照和结构变更、临时会话从 IPC 收到的完整快照，都经过该入口对账；
 - 各 feature actions（prompt、attachment、goal、project）只修改其自身的 operation/draft/view 临时交互状态，不直接绕过权威入口伪造持久化 terminal 状态；
-- 打开会话 `openSession` 在验证 generation 与 operation 所有权后，仅将初次权威 snapshot 与项目工作区原子写入，随后由 `applySessionUpdate` 负责后续所有增量对账；
+- 普通打开由 SDK 首次快照结束加载。在当前导航下更新项目工作区，随后独立检查本机项目详情。
 - 系统通知由全局活动订阅触发，不依赖当前打开的 `SessionView`；通知处理不二次分发或重新应用会话事件。
 
 普通聊天的连续文本合并后只更新文本部件和游标。临时会话和辅助窗口继续使用 IPC 投递：Renderer 用 `applySessionPartDeltas` 校验会话、部件与文本偏移，写入本地视图后发送 ACK（消费确认）。Main 每个订阅只保留一条在途更新，未确认期间最多缓存 500 项或 1 MiB 文本增量。结构变化、缓冲超限、应用失败或 5 秒内未确认时，以最新完整快照恢复。
 
 打开会话的流程如下：
 
-1. **入口 → 标记所有者。** 路由或侧边栏调用 `openSession(sessionId)`；它推进导航代次，在该会话 runtime 写 `open-session` operation，并先把该 ID 设为 active。
-2. **调用 → 获取 primary snapshot。** `openPrimarySession` 调用唯一的 `sessions.open(sessionId)`。
-3. **返回 → 只让当前请求写入。** 只有 active ID 仍相同、operation ID 仍是 pending 时，返回 snapshot 才能写入 `sessionView`。重复打开同一会话时，旧 `open-session` operation 先被移除。
-4. **SSE 返回 → 防倒退。** `acceptActiveSessionView` 只接受 active 会话、且 cursor 不小于当前 cursor 的更新；背景会话更新和旧 cursor 直接忽略。
-5. **清理位置。** 成功的打开 operation 被删除；请求失败只在它自己的 runtime 留失败。fork、归档、删除和新建会话都会推进导航代次，迟到的请求不能抢回 primary。
+1. 路由或侧边栏调用 `openSession(sessionId)`。页面登记当前会话和打开操作，取消旧的普通观察。同 ID 重开也重新读取。
+2. 普通会话从 `SidebarConnection.observe` 取快照和事件。桌面同时请求 `bindHostSession`，由 Main 独立核实宿主可操作的会话。临时会话从 `openTemporary` 读取快照。
+3. 普通订阅、手动刷新和换连接均核对当前会话。断线可保留已收到的文字，生成图片的读权随原观察失效。手动刷新得到的快照若落后于当前视图，页面保留历史和错误，终止本次观察并解除宿主绑定。再次刷新取得跟上当前视图的快照后，页面恢复图片读取。
+4. 页面用当前观察、导航和打开操作核对回包归属。归档、删除、新建会话和切换连接后，旧读取和旧绑定均不能接管当前会话。
 
 ## IPC/SSE 对账顺序
 

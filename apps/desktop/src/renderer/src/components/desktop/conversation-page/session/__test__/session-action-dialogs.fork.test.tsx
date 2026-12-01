@@ -62,7 +62,7 @@ it("requires confirmation, keeps failures retryable and blocks repeated confirma
       })
   )
   vi.stubGlobal("desktop", {
-    sessions: { fork, open: vi.fn(async (id: string) => emptySessionView(id)) },
+    sessions: { fork, openTemporary: vi.fn(async (id: string) => emptySessionView(id)) },
   })
   await act(async () => root.render(<Harness />))
   await act(async () => button("消息分叉入口").click())
@@ -112,7 +112,7 @@ it("does not navigate back to a late branch after the user opens another chat", 
       })
   )
   vi.stubGlobal("desktop", {
-    sessions: { fork, open: vi.fn(async (id: string) => emptySessionView(id)) },
+    sessions: { fork, openTemporary: vi.fn(async (id: string) => emptySessionView(id)) },
   })
   await act(async () => root.render(<Harness />))
   await act(async () => button("消息分叉入口").click())
@@ -132,7 +132,7 @@ it("reports an open failure after creation without offering to create the branch
   router.navigate.mockRejectedValueOnce(new Error("route unavailable"))
   const fork = vi.fn(async () => forked)
   vi.stubGlobal("desktop", {
-    sessions: { fork, open: vi.fn(async (id: string) => emptySessionView(id)) },
+    sessions: { fork, openTemporary: vi.fn(async (id: string) => emptySessionView(id)) },
   })
   await act(async () => root.render(<Harness />))
   await act(async () => button("消息分叉入口").click())

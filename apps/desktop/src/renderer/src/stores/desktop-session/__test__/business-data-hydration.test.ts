@@ -51,7 +51,7 @@ it.each(["unknown", "accepted", "completed"])("reconciles saved inputs after ope
   vi.stubGlobal("window", { desktop: {
     businessData: businessDataFixture,
     sessions: { ...sidebarFixture(undefined, () => view),
-      bootstrap: async () => refreshedBootstrap, open: async () => emptySessionView("saved") },
+      bootstrap: async () => refreshedBootstrap, openTemporary: async () => emptySessionView("saved") },
   } })
   const detach = attachDesktopSessionEvents()
   try {
@@ -90,7 +90,7 @@ it("preserves both the old input and a new send that starts while recovery is pe
   const read = businessDataFixture.read.bind(businessDataFixture)
   vi.spyOn(businessDataFixture, "read").mockImplementationOnce(async key => { await gate; return read(key) })
   const submitted: string[] = []
-  const scoped = sidebarFixture()
+  const scoped = sidebarFixture(undefined, id => emptySessionView(id))
   const readFetch = globalThis.fetch
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const path = new URL(url).pathname
@@ -112,24 +112,30 @@ it("preserves both the old input and a new send that starts while recovery is pe
   vi.stubGlobal("window", { desktop: {
     businessData: businessDataFixture,
     sessions: {
-      ...scoped, bootstrap: async () => refreshedBootstrap, open: async () => emptySessionView("saved"),
+      ...scoped, bootstrap: async () => refreshedBootstrap,
     },
   } })
-  await useDesktopSessionStore.getState().initialize()
-  await useDesktopSessionStore.getState().openSession("saved")
-  const sending = useDesktopSessionStore.getState().sendMessage("new input").catch(error => error)
-  await vi.waitFor(() => expect(useDesktopSessionStore.getState().sessionRuntimes.saved.pendingPromptSubmissions).not.toEqual({}))
-  const newer = Object.keys(useDesktopSessionStore.getState().sessionRuntimes.saved.pendingPromptSubmissions)[0]
-  expect(submitted).toEqual([])
-  finish()
-  expect(await sending).toMatchObject({ message: "发送结果待核对。" })
-  await flushRendererBusinessData()
-  const runtime = useDesktopSessionStore.getState().sessionRuntimes.saved
-  expect(Object.keys(runtime.pendingPromptSubmissions).sort()).toEqual(["saved-input", newer].sort())
-  expect(runtime.pendingPromptSubmissions[newer]).toMatchObject({ phase: "failed", libraryID: "fixture-library" })
-  expect(businessDataSnapshot({ kind: "composer" }).submissions.map((input: { id: string }) => input.id).sort())
-    .toEqual(["saved-input", newer].sort())
-  expect(submitted).toEqual([newer])
+  const detach = attachDesktopSessionEvents()
+  try {
+    await useDesktopSessionStore.getState().initialize()
+    await useDesktopSessionStore.getState().openSession("saved")
+    const sending = useDesktopSessionStore.getState().sendMessage("new input").catch(error => error)
+    await vi.waitFor(() => expect(useDesktopSessionStore.getState().sessionRuntimes.saved.pendingPromptSubmissions).not.toEqual({}))
+    const newer = Object.keys(useDesktopSessionStore.getState().sessionRuntimes.saved.pendingPromptSubmissions)[0]
+    expect(submitted).toEqual([])
+    finish()
+    expect(await sending).toMatchObject({ message: "发送结果待核对。" })
+    await flushRendererBusinessData()
+    const runtime = useDesktopSessionStore.getState().sessionRuntimes.saved
+    expect(Object.keys(runtime.pendingPromptSubmissions).sort()).toEqual(["saved-input", newer].sort())
+    expect(runtime.pendingPromptSubmissions[newer]).toMatchObject({ phase: "failed", libraryID: "fixture-library" })
+    expect(businessDataSnapshot({ kind: "composer" }).submissions.map((input: { id: string }) => input.id).sort())
+      .toEqual(["saved-input", newer].sort())
+    expect(submitted).toEqual([newer])
+  } finally {
+    finish()
+    detach()
+  }
 })
 
 it("loads migrated activity before the first live baseline even if the store was created earlier", async () => {
@@ -194,7 +200,7 @@ it.each([false, true])("does not restore a confirmed input again when legacy cla
   })
   vi.stubGlobal("window", { desktop: {
     businessData: businessDataFixture,
-    sessions: { ...sidebarFixture(), bootstrap: async () => refreshedBootstrap, open: async (id: string) => emptySessionView(id) },
+    sessions: { ...sidebarFixture(), bootstrap: async () => refreshedBootstrap, openTemporary: async (id: string) => emptySessionView(id) },
   } })
   await useDesktopSessionStore.getState().initialize()
   await vi.waitFor(() => expect(useDesktopSessionStore.getState().sessionRuntimes.saved?.pendingPromptSubmissions["saved-input"]).toBeDefined())

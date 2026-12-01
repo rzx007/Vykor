@@ -4,7 +4,7 @@ import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixtur
 import { decodeComposerRecovery } from "../composer-recovery"
 import { sidebarQuery } from "../sidebar-query"
 import { emptySessionView, resetDesktopSessionStore, sidebarFixture } from "../store-test-fixtures"
-import { useDesktopSessionStore } from "../store"
+import { attachDesktopSessionEvents, useDesktopSessionStore } from "../store"
 
 const sessionID = "ordinary-11111111-1111-4111-8111-111111111111"
 const inputID = "ordinary-22222222-2222-4222-8222-222222222222"
@@ -15,7 +15,10 @@ const recovery = { version: 1, drafts: {}, submissions: [{
 }] }
 
 beforeEach(() => resetDesktopSessionStore())
+let detach: (() => void) | undefined
 afterEach(() => {
+  detach?.()
+  detach = undefined
   sidebarQuery.disconnect("test finished")
   vi.unstubAllGlobals()
 })
@@ -59,9 +62,10 @@ it.each([
     })
     vi.stubGlobal("window", { desktop: {
       businessData: businessDataFixture,
-      sessions: { ...scoped, open: async () => emptySessionView(sessionID) },
+      sessions: scoped,
     } })
     sidebarQuery.connect(await scoped.readAccess())
+    detach = attachDesktopSessionEvents()
     await businessDataFixture.write({ kind: "composer" }, recovery, null)
     useDesktopSessionStore.setState({
       ...decodeComposerRecovery(recovery), workspaceMode: "outside_project", selectedModel: "test-model",

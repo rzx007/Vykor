@@ -27,7 +27,7 @@ export function createPromptSubmissionSender(
 ): PromptActions["submitPromptSubmission"] {
   const { get, set } = context
   const inFlight = new Map<string, Promise<void>>()
-  return (pending, mode) => {
+  return (pending, mode, computerAccess = get().sessionReadAccess) => {
     const existing = inFlight.get(pending.id)
     if (existing) return existing
     if (pending.phase === "accepted") return Promise.resolve()
@@ -133,6 +133,7 @@ export function createPromptSubmissionSender(
             id: pending.id,
             sessionId: pending.sessionId,
             ...(enableInteractiveUi ? { interactiveUiEnabled: true } : {}),
+            ...(current.requireComputer ? { requireComputer: true } : {}),
             ...(current.delivery === undefined ? {} : { delivery: current.delivery }),
             ...(current.expectedActiveRunId === undefined ? {} : { expectedActiveRunId: current.expectedActiveRunId }),
             items: current.browserAnnotationContext
@@ -146,6 +147,10 @@ export function createPromptSubmissionSender(
               intent,
               displayName,
             })),
+          }
+          if (current.requireComputer && (!computerAccess || computerAccess.signal.aborted ||
+              computerAccess.sessionID !== pending.sessionId || get().sessionReadAccess !== computerAccess)) {
+            throw new Error("电脑操作的会话已切换或断开，请在当前会话核对并重试。")
           }
           await window.desktop.sessions.sendPrompt(request)
         }

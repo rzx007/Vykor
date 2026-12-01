@@ -1,7 +1,8 @@
 import type { DesktopAttachmentPreview } from "@shared/attachment-types"
-import type { DesktopSessionPart } from "@shared/session-types"
+import type { SessionMessagePartRecord } from "@rzx/client"
 import { readModelGenerationMetadata } from "@vykor/protocol"
 import { isSafeImagePreviewLayout, validateSafeImageBytes } from "@shared/safe-image-preview"
+import type { SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
 
 /** 来源决定打开和去重方式。截图等内存图片不需要伪造文件路径或先上传。 */
 type SourceDetails = { name: string; readOnly?: boolean; draftId?: string }
@@ -10,6 +11,11 @@ export type ConversationImageAccess = {
   sessionId: string
   isCurrent: (source: ImageSource) => boolean
   subscribe: (listener: () => void) => () => void
+  generatedRead?: SessionReadAccess | null
+}
+export type ConversationImageScopes = {
+  attachment: ConversationImageAccess
+  generated: ConversationImageAccess
 }
 export type ImageSource = SourceDetails &
   (
@@ -57,7 +63,8 @@ export class ImagePreviewUnavailableError extends Error {
 const maxGeneratedImageBytes = 10 * 1024 * 1024
 
 export function makeGeneratedImageSource(
-  part: DesktopSessionPart,
+  part: Pick<SessionMessagePartRecord, "type" | "status" | "metadata" | "mediaType" |
+    "sizeBytes" | "sessionId" | "messageId" | "id">,
   access?: ConversationImageAccess
 ): Extract<ImageSource, { kind: "generated" }> | undefined {
   const generation = readModelGenerationMetadata(part.metadata)
@@ -120,13 +127,13 @@ export function imagePreviewKey(source: ImageSource): string {
   return JSON.stringify([scope, imageSourceKey(source), size])
 }
 
-export async function readImageSource(source: ImageSource): Promise<DesktopAttachmentPreview> {
+export async function readImageSource(source: ImageSource, signal?: AbortSignal): Promise<DesktopAttachmentPreview> {
   try {
     const preview =
       source.kind === "attachment"
         ? await window.desktop.attachments.readPreview({ assetId: source.assetId })
         : source.kind === "generated"
-          ? await readGeneratedImage(source)
+          ? await readGeneratedImage(source, signal)
           : { bytes: source.bytes, mediaType: source.mediaType }
     if (
       !["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/avif"].includes(
@@ -151,10 +158,24 @@ export async function readImageSource(source: ImageSource): Promise<DesktopAttac
 }
 
 async function readGeneratedImage(
-  source: Extract<ImageSource, { kind: "generated" }>
+  source: Extract<ImageSource, { kind: "generated" }>,
+  signal?: AbortSignal
 ): Promise<DesktopAttachmentPreview> {
   const { sessionId, messageId, partId, sizeBytes } = source
-  const part = await window.desktop.sessions.getMessagePart({ sessionId, messageId, partId })
+  const access = source.access
+  const read = access?.generatedRead
+  if (read === null || (read && read.sessionID !== sessionId) || access?.isCurrent(source) === false)
+    throw new ImagePreviewUnavailableError("revoked")
+  signal?.throwIfAborted()
+  const part = read
+    ? await read.connection.readPart(
+        { sessionID: sessionId, messageID: messageId, partID: partId },
+        signal ? AbortSignal.any([read.signal, signal]) : read.signal
+      )
+    : await window.desktop.sessions.getMessagePart({ sessionId, messageId, partId })
+  signal?.throwIfAborted()
+  read?.signal.throwIfAborted()
+  if (access?.isCurrent(source) === false) throw new ImagePreviewUnavailableError("revoked")
   const verified = makeGeneratedImageSource(part, source.access)
   if (
     !verified ||

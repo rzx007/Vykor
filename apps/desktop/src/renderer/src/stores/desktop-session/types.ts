@@ -24,6 +24,7 @@ import type { StoreApi } from "zustand"
 import type { ComposerDraftState, DesktopComposerDraft } from "./composer-draft-state"
 import type { ComposerDocument } from "./composer-document"
 import type { ProjectDetailsCoordinator } from "./project-details-coordinator"
+import type { SessionReadAccess } from "./session-observation"
 
 export type LoadStatus = "idle" | "loading" | "ready" | "error"
 
@@ -48,6 +49,7 @@ export interface PendingPromptSubmission {
   libraryID?: string
   creation?: import("@rzx/client").OrdinarySessionCreateInput
   interactiveUiEnabled?: true
+  requireComputer?: true
   delivery?: "queue" | "steer"
   expectedActiveRunId?: string
   /** Serialized feedback shown in the composer; retries reuse the same snapshot. */
@@ -233,7 +235,12 @@ export interface GoalActions {
 }
 
 export interface PromptActions {
-  submitPromptSubmission: (submission: PendingPromptSubmission, mode?: "retry") => Promise<void>
+  /** 仅在内存中传递点击时的会话授权。省略时取本次尝试的授权，null 表示原点击没有可用授权。 */
+  submitPromptSubmission: (
+    submission: PendingPromptSubmission,
+    mode?: "retry",
+    computerAccess?: SessionReadAccess | null,
+  ) => Promise<void>
   retryPromptSubmission: (inputId: string, targetSessionId?: string) => Promise<void>
   restoreFollowUp: (inputId: string, target?: SubmitPromptOptions["target"]) => Promise<boolean>
   dismissPromptSubmission: (inputId: string, targetSessionId?: string) => void
@@ -343,6 +350,7 @@ export interface DesktopSessionState
   activeSessionId: string | null
   sessionView: DesktopSessionView | null
   sessionReadError?: string
+  sessionReadAccess?: SessionReadAccess
   activity: import("./activity-state").ActivityState
   selectedScheduledTaskId: string | null
   applyActivityUpdate: (update: import("@shared/activity-types").DesktopActivityUpdate) => void

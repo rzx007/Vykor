@@ -90,8 +90,9 @@ export class WindowSessionBindings {
   }
 
   getImageSessionToken(ownerId: number, sessionId: string): AbortSignal | undefined {
-    const direct = this.getOwnerSessionToken(ownerId, sessionId)
-    if (direct) return direct
+    const primary = this.primarySession(ownerId)
+    if (primary?.sessionId === sessionId)
+      return this.selections.get(ownerId)?.access.scopedSignal ? undefined : primary.signal
     for (const [slot, source] of this.sources.entries(ownerId)) {
       if (source.sessionId !== sessionId) continue
       const token = this.auxiliaryToken(ownerId, slot, source)
@@ -159,16 +160,14 @@ export class WindowSessionBindings {
   }
 
   startAuxiliary(owner: WebContents, slot: string, source: SessionSubscription) {
-    const root = this.primarySession(owner.id)
-    const selection = this.selections.get(owner.id)
     this.watch(owner, source)
     this.sources.set(owner.id, slot, source)
-    if (root && selection)
-      this.auxiliary.set(source, { selection, openedUnder: root.signal, verified: false })
   }
 
-  useAuxiliaryClient(source: SessionSubscription, client: object) {
-    if (this.auxiliary.get(source)?.selection.access.client !== client) this.auxiliary.delete(source)
+  useAuxiliaryClient(ownerId: number, source: SessionSubscription, client: object, root?: WindowPrimarySession) {
+    const selection = this.selections.get(ownerId)
+    if (root && selection?.binding === root && !root.signal.aborted && selection.access.client === client)
+      this.auxiliary.set(source, { selection, openedUnder: root.signal, verified: false })
   }
 
   observe(ownerId: number, slot: string, source: SessionSubscription, state?: VykorClientState) {

@@ -3,9 +3,12 @@ import { act, StrictMode, useRef, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { attachDesktopSessionEvents } from "@renderer/stores/desktop-session/store"
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 import {
   emptySessionView,
   resetDesktopSessionStore,
+  sidebarFixture,
 } from "@renderer/stores/desktop-session/store-test-fixtures"
 import { composerDocument } from "@renderer/stores/desktop-session/composer-document"
 import { selectDraftText } from "@renderer/stores/desktop-session/composer-draft-state"
@@ -135,7 +138,6 @@ beforeEach(() => {
     configurable: true,
     value: {
       sessions: {
-        open: async (sessionId: string) => emptySessionView(sessionId),
         fork,
         openAux,
         closeAux,
@@ -208,17 +210,28 @@ it("loads initial usage and the catalog in one request when opening a saved conv
     computedAt: "2026-11-01T00:00:00.000Z", source: "live_assembly" as const,
   }
   getComposerCatalog.mockResolvedValueOnce({ commands: [], plugins: [], contextUsage })
-  await act(async () => root.render(
-    <MainLayoutContext.Provider value={{ conversationWorkspace: null, startNewConversation() {}, openSideChat() {} }}>
-      <ConversationPane {...callbacks} panelOpen onTogglePanel={vi.fn()} onOpenAgents={vi.fn()} />
-    </MainLayoutContext.Provider>
-  ))
-  await act(async () => useDesktopSessionStore.getState().openSession("main"))
-  await act(() => vi.dynamicImportSettled())
+  const sessions = sidebarFixture(undefined, id => emptySessionView(id))
+  Object.assign(window.desktop.sessions, sessions)
+  sidebarQuery.connect(await sessions.readAccess())
+  const detach = attachDesktopSessionEvents()
+  try {
+    await act(async () => root.render(
+      <MainLayoutContext.Provider value={{ conversationWorkspace: null, startNewConversation() {}, openSideChat() {} }}>
+        <ConversationPane {...callbacks} panelOpen onTogglePanel={vi.fn()} onOpenAgents={vi.fn()} />
+      </MainLayoutContext.Provider>
+    ))
+    await act(async () => useDesktopSessionStore.getState().openSession("main"))
+    await act(() => vi.dynamicImportSettled())
 
-  expect(getComposerCatalog.mock.calls).toEqual([[emptySessionView("main").session.cwd, "main"]])
-  expect(getContextUsage).not.toHaveBeenCalled()
-  expect(useDesktopSessionStore.getState().contextUsageSnapshot).toEqual(contextUsage)
+    expect(getComposerCatalog.mock.calls).toEqual([[emptySessionView("main").session.cwd, "main"]])
+    expect(getContextUsage).not.toHaveBeenCalled()
+    expect(useDesktopSessionStore.getState().contextUsageSnapshot).toEqual(contextUsage)
+  } finally {
+    await act(async () => {
+      detach()
+      sidebarQuery.disconnect("cleanup")
+    })
+  }
 })
 
 it("rejects stale image feedback after the side-chat region unmounts or its target disappears", async () => {

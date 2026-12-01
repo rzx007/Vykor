@@ -60,6 +60,7 @@ function retain(key: string, entry: Entry): () => void {
 
 /** The next view can adopt an already authorized read before the card unmounts. */
 export function holdChatImagePreview(source: ImageSource): (() => void) | undefined {
+  if (imageSourceAccess(source)?.isCurrent(source) === false) return
   const key = imagePreviewKey(source)
   const entry = entries.get(key)
   if (!entry) return
@@ -80,7 +81,7 @@ function acquireChatImagePreview(source: ImageSource): Preview {
     const controller = new AbortController()
     const read = async () => {
       if (!isCurrent()) throw revokedPreview
-      const preview = await readImageSource(source)
+      const preview = await readImageSource(source, controller.signal)
       controller.signal.throwIfAborted()
       if (!isCurrent()) throw revokedPreview
       return preview

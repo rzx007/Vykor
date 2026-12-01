@@ -1,4 +1,5 @@
 import { isManagedWorkspacePath } from "@vykor/host-config/paths"
+import { setTimeout as delay } from "node:timers/promises"
 import type { WebContents } from "electron"
 import {
   syncEvents,
@@ -40,6 +41,9 @@ export interface SessionSubscriptionServiceOptions {
 
 export class SessionSubscriptionService {
   private readonly workflowRevisions = new Map<string, number>()
+  private readonly documentCursors = new WeakMap<AbortSignal, {
+    grant: AbortSignal; client: object; sessionId: string; cursor: number
+  }>()
 
   private toView(
     state: VykorClientState,
@@ -106,6 +110,22 @@ export class SessionSubscriptionService {
       return pending.promise
   }
 
+  async waitForPendingHostBinding(ownerId: number, sessionId: string, caller?: AbortSignal): Promise<void> {
+    const source = this.bindings.source(ownerId, primarySubscriptionSlot)
+    const pending = this.pendingPrimaryOpen(ownerId, sessionId)
+    if (!source || !pending) return
+    const timer = new AbortController()
+    const signal = AbortSignal.any([source.controller.signal, timer.signal, ...(caller ? [caller] : [])])
+    try {
+      // A new selection, even for the same ID, cannot take over this request.
+      const view = await Promise.race([pending, delay(5_000, undefined, { signal, ref: false })])
+      signal.throwIfAborted()
+      if (!view) throw new Error("等待宿主绑定超时。")
+    } finally {
+      timer.abort()
+    }
+  }
+
   async openSession(
     client: SessionSubscriptionClient,
     webContents: WebContents,
@@ -121,12 +141,26 @@ export class SessionSubscriptionService {
     sessionIdInput: string,
     prepare: (signal: AbortSignal) => PrimarySource | Promise<PrimarySource>
   ): Promise<DesktopSessionView> {
-    const sessionId = requireString(sessionIdInput, "会话 ID")
-    const pending = this.pendingPrimaryOpen(webContents.id, sessionId)
-    if (pending) return pending
-
     // Concurrent opens of the same view share its initial snapshot instead of
     // replacing the subscription and aborting a request another caller awaits.
+    const sessionId = requireString(sessionIdInput, "会话 ID")
+    return this.pendingPrimaryOpen(webContents.id, sessionId) ??
+      this.selectPrimary(webContents, sessionId, prepare)
+  }
+
+  async bindPrimary(
+    webContents: WebContents,
+    sessionId: string,
+    prepare: (signal: AbortSignal) => PrimarySource | Promise<PrimarySource>
+  ): Promise<void> {
+    await this.selectPrimary(webContents, requireString(sessionId, "会话 ID"), prepare)
+  }
+
+  private async selectPrimary(
+    webContents: WebContents,
+    sessionId: string,
+    prepare: (signal: AbortSignal) => PrimarySource | Promise<PrimarySource>
+  ): Promise<DesktopSessionView> {
     const source = { sessionId, controller: new AbortController() }
     this.bindings.startPrimary(webContents, source)
     const promise = this.openPrimarySession(webContents, source, prepare)
@@ -151,7 +185,7 @@ export class SessionSubscriptionService {
     try {
       const { client, access } = await prepare(controller.signal)
       this.bindings.usePrimaryAccess(ownerId, source, access)
-      const stream = this.sessionStream(client, source)
+      const stream = this.sessionStream(client, source, this.primaryCursor(webContents, sessionId, access))
       const { snapshot, iterator } = await this.readInitial(stream, ownerId, primarySubscriptionSlot, source)
       controller.signal.throwIfAborted()
       const initialView = this.toView(snapshot.state, sessionId, snapshot.source)
@@ -183,9 +217,16 @@ export class SessionSubscriptionService {
     const subscription = { controller, sessionId }
     this.bindings.startAuxiliary(webContents, slot, subscription)
     const { stream, snapshot, iterator } = await (async () => {
+      const pending = this.pendingPrimaryOpens.get(webContents.id)
+      if (pending && this.bindings.isCurrent(webContents.id, primarySubscriptionSlot, pending.source)) {
+        await this.waitForPendingHostBinding(webContents.id, pending.source.sessionId, controller.signal)
+        pending.source.controller.signal.throwIfAborted()
+        controller.signal.throwIfAborted()
+      }
+      const root = this.bindings.primarySession(webContents.id)
       const client = typeof prepare === "function" ? await prepare() : prepare
       controller.signal.throwIfAborted()
-      this.bindings.useAuxiliaryClient(subscription, client)
+      this.bindings.useAuxiliaryClient(webContents.id, subscription, client, root)
       const stream = this.sessionStream(client, subscription)
       return { stream, ...await this.readInitial(stream, webContents.id, slot, subscription) }
     })().catch(error => {
@@ -212,8 +253,18 @@ export class SessionSubscriptionService {
     return initialView
   }
 
-  private sessionStream(client: SessionSubscriptionClient, source: SessionSubscription) {
-    let cursor = 0
+  private primaryCursor(owner: WebContents, sessionId: string, access: PrimarySessionAccess) {
+    if (!access.scopedSignal) return
+    const document = this.bindings.documentSignal(owner)
+    const previous = this.documentCursors.get(document)
+    if (previous?.grant === access.scopedSignal && previous.client === access.client && previous.sessionId === sessionId)
+      return previous
+    const current = { grant: access.scopedSignal, client: access.client, sessionId, cursor: 0 }
+    this.documentCursors.set(document, current)
+    return current
+  }
+
+  private sessionStream(client: SessionSubscriptionClient, source: SessionSubscription, position = { cursor: 0 }) {
     const verified = {
       events: client.events,
       sessions: {
@@ -221,7 +272,7 @@ export class SessionSubscriptionService {
           const snapshot = await client.sessions.getState(...args)
           // syncEvents keeps its old reducer state when a snapshot moves the cursor backwards.
           // The Main host needs a newly verified snapshot before issuing another binding.
-          if (snapshot.session.id !== source.sessionId || snapshot.cursor < cursor)
+          if (snapshot.session.id !== source.sessionId || !Number.isSafeInteger(snapshot.cursor) || snapshot.cursor < position.cursor)
             throw new Error("后台快照与当前会话不同步。")
           return snapshot
         },
@@ -231,7 +282,7 @@ export class SessionSubscriptionService {
       for await (const update of syncEvents(verified, {
         partView: "summary", sessionId: source.sessionId, signal: source.controller.signal,
       })) {
-        cursor = Math.max(cursor, update.state.lastSeq)
+        position.cursor = Math.max(position.cursor, update.state.lastSeq)
         yield update
       }
     }

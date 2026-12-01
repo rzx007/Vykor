@@ -1,5 +1,6 @@
 import { pluginAppModelContexts } from "@renderer/components/desktop/shell/plugin-apps/plugin-app-model-context"
 import { isOrdinaryPermissionRequest } from "@vykor/protocol"
+import { isComputerPromptSession } from "@shared/computer-types"
 import { formatBrowserAnnotationContext, readBrowserAnnotationContext, stripBrowserAnnotationContext } from "@renderer/components/desktop/tools/browser/browser-annotation-context"
 import { selectSessionInterrupting } from "./selectors"
 import { errorMessage } from "./error-state"
@@ -145,18 +146,22 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
         if ((matching.delivery ?? "queue") !== delivery || matching.expectedActiveRunId !== expectedActiveRunId) {
           throw new Error("这条消息还有一次发送待核对，请先处理发送记录。")
         }
-        if (matching.phase === "failed") await get().retryPromptSubmission(matching.id, sessionId)
-        else await get().submitPromptSubmission(matching)
+        if (matching.phase === "failed" && (get().pendingModeChanges[sessionId] || selectSessionInterrupting(get(), sessionId))) return
+        await get().submitPromptSubmission(matching, matching.phase === "failed" ? "retry" : undefined, current.sessionReadAccess ?? null)
       }
       const matching = findMatching()
       if (matching) return retryMatching(matching)
       const session = view?.session.id === sessionId ? view.session : current.sessions.find(item => item.id === sessionId)
-      const interactiveUiEnabled = session && usesDirectSessionRead(session) && delivery !== "steer" &&
+      const ordinary = usesDirectSessionRead(session)
+      if (ordinary && (!session || (current.activeSessionId === sessionId && view?.session.id !== sessionId)))
+        throw new Error(current.sessionReadError ?? "请先读取当前会话。")
+      const interactiveUiEnabled = ordinary && delivery !== "steer" &&
         (await window.desktop.settings?.getInteractiveUiEnabled?.().catch(() => false)) === true
-      const computerEnabled = session && usesDirectSessionRead(session) && delivery !== "steer" &&
+      const requireComputer = ordinary && session && isComputerPromptSession(session) &&
+        !appContexts.length && delivery !== "steer" && expectedActiveRunId === undefined &&
         (await window.desktop.computer?.getSettings?.())?.enabled === true
-      const direct = session && usesDirectSessionRead(session) && !interactiveUiEnabled &&
-        !computerEnabled && !attachments.length && !appContexts.length && !browserAnnotationContext &&
+      const direct = ordinary && !interactiveUiEnabled &&
+        !requireComputer && !attachments.length && !appContexts.length && !browserAnnotationContext &&
         items.every(item => item.type === "text")
       let libraryID: string | undefined
       if (direct) {
@@ -174,6 +179,7 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
       const submission: PendingPromptSubmission = {
         ...(libraryID ? { libraryID } : {}),
         ...(interactiveUiEnabled ? { interactiveUiEnabled } : {}),
+        ...(requireComputer ? { requireComputer } : {}),
         browserAnnotationContext,
         ...(delivery === "steer" ? { delivery, expectedActiveRunId } : {}),
         id: (libraryID ? "ordinary-" : "") + globalThis.crypto.randomUUID(),
@@ -194,7 +200,7 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
           : classifyPromptPlacement(view, runtime, sessionId),
       }
 
-      return get().submitPromptSubmission(submission)
+      return get().submitPromptSubmission(submission, undefined, current.sessionReadAccess ?? null)
     },
 
     async editLatestMessage(

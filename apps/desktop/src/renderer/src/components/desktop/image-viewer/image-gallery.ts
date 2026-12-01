@@ -4,7 +4,7 @@ import {
   imageSourceKey,
   makeChatAttachmentImageSource,
   makeGeneratedImageSource,
-  type ConversationImageAccess,
+  type ConversationImageScopes,
   type ImageGallery,
   type ImageSource,
 } from "./image-source"
@@ -16,9 +16,9 @@ export function collectConversationImageGallery(
   parts: readonly DesktopSessionPart[],
   composerScope?: string,
   canFeedback?: () => boolean,
-  access?: ConversationImageAccess
+  access?: ConversationImageScopes
 ): ImageGallery | undefined {
-  const sessionId = access?.sessionId ?? messages[0]?.sessionId
+  const sessionId = access?.attachment.sessionId ?? messages[0]?.sessionId
   if (!sessionId) return undefined
   const messageOrder = new Map(
     messages
@@ -48,10 +48,10 @@ export function collectConversationImageGallery(
             part.assetId,
             part.displayName,
             !composerScope,
-            access
+            access?.attachment
           )
-        : makeGeneratedImageSource(part, access)
-    if (!source || access?.isCurrent(source) === false) continue
+        : makeGeneratedImageSource(part, access?.generated)
+    if (!source || source.access?.isCurrent(source) === false) continue
     const key = imageSourceKey(source)
     if (seen.has(key)) continue
     seen.add(key)

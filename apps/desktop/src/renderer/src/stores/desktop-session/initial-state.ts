@@ -82,6 +82,7 @@ export function createInitialState(): Omit<
     branches: [],
     activeSessionId: null,
     sessionView: null,
+    sessionReadAccess: undefined,
     sessionReadError: undefined,
     activity: createActivityState(readActivityPersistence()),
     selectedScheduledTaskId: null,

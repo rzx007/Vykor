@@ -6,7 +6,7 @@ import { markStartupOverlayReady } from "@renderer/startup-overlay"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import { samePath } from "@renderer/stores/desktop-session/helpers"
 import { sidebarQuery, useSidebarConnection, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
-import { observeSession } from "@renderer/stores/desktop-session/session-observation"
+import { observeSession, type SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
 import { desktopSessionRecord, desktopSessionView } from "@shared/session-view"
 import type { DesktopSessionRecord, DesktopSessionView } from "@shared/session-types"
 import { DesktopSearchDialog } from "../search/desktop-search-dialog"
@@ -80,6 +80,7 @@ export default function WebSessionShell(): React.JSX.Element {
 
   function openSession(session: DesktopSessionRecord): void {
     navigationRevision.current++
+    if (selected?.id === session.id) setReadRevision(revision => revision + 1)
     setSelected(session)
   }
   const actions = { onOpen: openSession }
@@ -150,6 +151,7 @@ function WebConversation({ connection, session, writeAccess }: {
   writeAccess?: Awaited<ReturnType<SidebarConnection["writeAccess"]>>
 }): React.JSX.Element {
   const [view, setView] = useState<DesktopSessionView>()
+  const [imageAccess, setImageAccess] = useState<SessionReadAccess>()
   const [libraryID, setLibraryID] = useState<string>()
   const [error, setError] = useState<string>()
   const [filesOpen, setFilesOpen] = useState(false)
@@ -161,9 +163,10 @@ function WebConversation({ connection, session, writeAccess }: {
   useEffect(() => {
     const controller = new AbortController()
     controlSignal.current = controller.signal
-    void observeSession(connection, session.id, update => {
+    void observeSession(connection, session.id, (update, access) => {
       setLibraryID(update.libraryID)
       setView(desktopSessionView(update, desktopSessionRecord(update.session)))
+      setImageAccess(access)
     },
       reason => {
         setView(undefined)
@@ -224,6 +227,7 @@ function WebConversation({ connection, session, writeAccess }: {
         <ConversationScroller>
           <ConversationScrollerViewport className="px-4">
             <ConversationTranscript messages={view.messages} inputs={view.inputs} parts={view.parts}
+              ordinaryImageAccess={imageAccess ?? null}
               runs={view.runs} tasks={view.tasks} running={running} pendingPermissionCount={pending}
               canEditLastUserMessage={false} onEditLastUserMessage={() => {}}
               onCopyAssistantMessage={async content => { await copyConversationText(content) }}

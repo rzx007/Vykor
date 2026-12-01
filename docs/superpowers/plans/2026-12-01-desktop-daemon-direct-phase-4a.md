@@ -2,6 +2,8 @@
 
 基线为 `b56bf0aad`。本批交付可信窗口会话绑定，阶段四的旧入口退役仍有后续工作。
 
+本文记录 4A 当时的入口。普通聊天和宿主绑定如今各自启动，最新调用链见[阶段 4C](2026-12-01-desktop-daemon-direct-phase-4c.md)。
+
 ## 真实入口和状态归属
 
 1. 普通聊天由 [renderer 会话操作](../../../apps/desktop/src/renderer/src/stores/desktop-session/session-actions.ts)通过 `@rzx/client` 读取、发送、订阅和恢复。桌面同时调用 [sessionOpen](../../../apps/desktop/src/main/features/session/ipc.ts)选择该窗口的可信宿主会话。Main 先检查实际发送窗口、顶层文档及来源并登记选择，再申领或复用该文档的限权凭据。

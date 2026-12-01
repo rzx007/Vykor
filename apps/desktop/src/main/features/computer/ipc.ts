@@ -1,6 +1,5 @@
 import type { IpcMainInvokeEvent, WebFrameMain } from "electron"
-import { readRuntimeMetadata } from "@vykor/protocol"
-import type { DesktopComputerControl, DesktopComputerSettings } from "../../../shared/computer-types"
+import { isComputerPromptSession, type DesktopComputerControl, type DesktopComputerSettings } from "../../../shared/computer-types"
 import { IpcChannels } from "../../../shared/ipc-channels"
 import type { AppContext } from "../../core/app-context"
 import type { IpcContribution } from "../../core/ipc/types"
@@ -40,9 +39,7 @@ export function computerPromptOwner(ctx: AppContext, event: IpcMainInvokeEvent, 
   const frame = event.senderFrame
   if (!frame || computerPlatformAvailability() !== "enabled") return
   const session = desktopSessionService.bindings.getOwnerSessionRecord(event.sender.id)
-  if (session?.id !== sessionId || session.parentId !== undefined || session.status === "archived" || session.status === "closing") return
-  const runtime = readRuntimeMetadata(session.metadata)
-  if (runtime.workMode === "plan" || runtime.permissionMode === "plan") return
+  if (session?.id !== sessionId || !isComputerPromptSession(session)) return
   const authorize = () => {
     assertComputerSender(ctx, event, frame)
     if (computerPlatformAvailability() !== "enabled") throw new Error("电脑控制已停用。")

@@ -308,13 +308,14 @@ export const IpcChannels = {
   projectCheckoutBranch: "project:checkout-branch",
   projectCreateBranch: "project:create-branch",
   sessionCreate: "session:create",
-  sessionOpen: "session:open",
+  sessionBindHost: "session:bind-host",
+  sessionOpenTemporary: "session:open-temporary",
   sessionAuxOpen: "session:aux-open",
   sessionAuxClose: "session:aux-close",
   sessionUpdateAck: "session:update-ack",
   sessionUpdateResync: "session:update-resync",
   sessionFork: "session:fork",
-  sessionClose: "session:close",
+  sessionUnbindHost: "session:unbind-host",
   sessionSendPrompt: "session:send-prompt",
   computerAvailability: "computer:availability",
   computerSettingsGet: "computer:settings-get",
@@ -885,7 +886,8 @@ export interface IpcInvokeMap
     args: [input: CreateDesktopSessionInput]
     result: DesktopSessionRecord
   }
-  [IpcChannels.sessionOpen]: { args: [sessionId: string]; result: DesktopSessionView }
+  [IpcChannels.sessionBindHost]: { args: [sessionId: string]; result: void }
+  [IpcChannels.sessionOpenTemporary]: { args: [sessionId: string]; result: DesktopSessionView }
   [IpcChannels.activityOpen]: { args: []; result: DesktopActivityUpdate }
   [IpcChannels.sessionAuxOpen]: {
     args: [input: OpenDesktopAuxSessionInput]
@@ -904,7 +906,7 @@ export interface IpcInvokeMap
     args: [input: ForkDesktopSessionInput]
     result: DesktopSessionRecord
   }
-  [IpcChannels.sessionClose]: { args: []; result: void }
+  [IpcChannels.sessionUnbindHost]: { args: []; result: void }
   [IpcChannels.sessionSendPrompt]: { args: [input: SendDesktopPromptInput]; result: void }
   [IpcChannels.computerAvailability]: { args: []; result: DesktopComputerAvailability }
   [IpcChannels.computerSettingsGet]: { args: []; result: DesktopComputerSettings }

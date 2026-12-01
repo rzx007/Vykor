@@ -342,6 +342,8 @@ it("binds a scoped primary opened through IPC to extension reads without forward
   const pendingSnapshot = Promise.withResolvers<Response>()
   const snapshotRequested = Promise.withResolvers<void>()
   let snapshotCount = 0
+  const lateReads: Array<{ signal: AbortSignal; resolve: (response: Response) => void }> = []
+  let race = false
   let closeStream: (() => void) | undefined
   const recovered = Promise.withResolvers<Response>()
   vi.stubGlobal("fetch", async (input: string, init: RequestInit) => {
@@ -352,6 +354,9 @@ it("binds a scoped primary opened through IPC to extension reads without forward
       serverVersion: "fixture", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { scopedSessionReads: 2 },
     })
     expect(headers.get("authorization")).toBe("Bearer " + token)
+    if (race && /^\/sessions\/(chat|other)\/state$/.test(url.pathname)) return new Promise<Response>(resolve => {
+      lateReads.push({ signal: init.signal!, resolve })
+    })
     if (url.pathname === "/sessions/chat/state") {
       if (++snapshotCount > 1) return recovered.promise
       snapshotRequested.resolve()
@@ -373,10 +378,14 @@ it("binds a scoped primary opened through IPC to extension reads without forward
     paths: {}, windowManager: { getMain: () => ({ webContents: owner }) },
   } as never)
   const event = { sender: owner, senderFrame: mainFrame } as never
-  const openSession = handlers.find(item => item.channel === IpcChannels.sessionOpen)!
+  const openSession = handlers.find(item => item.channel === IpcChannels.sessionBindHost)!
   await expect(openSession.handler({ sender: owner, senderFrame: { ...mainFrame } } as never, "chat")).rejects.toThrow(/可信主窗口/)
   await expect(openSession.handler({ sender: owner, senderFrame: { url: "vykor-preview://local/file" } } as never, "chat")).rejects.toThrow(/可信主窗口/)
   await expect(openSession.handler(event, { sessionId: "chat", runId: "forged", connected: true })).rejects.toThrow(/会话 ID/)
+  const openTemporary = handlers.find(item => item.channel === IpcChannels.sessionOpenTemporary)!
+  await expect(openTemporary.handler(event, "chat")).rejects.toThrow(/临时会话的访问权/)
+  const unbind = handlers.find(item => item.channel === IpcChannels.sessionUnbindHost)!
+  expect(() => unbind.handler({ sender: owner, senderFrame: { ...mainFrame } } as never)).toThrow(/可信主窗口/)
   const readWorkflows = handlers.find(item => item.channel === IpcChannels.workflowRead)!
   const opening = openSession.handler(event, "chat")
   await snapshotRequested.promise
@@ -391,11 +400,12 @@ it("binds a scoped primary opened through IPC to extension reads without forward
       cursor: 555, session, messages: bucket.messages, parts,
       inputs: [], runs: [], attempts: [], permissions: [permission], tasks: [],
     }))
-    await expect(opening).resolves.toMatchObject({ session: { title: "标题" } })
+    await expect(opening).resolves.toBeUndefined()
     await workflow
   }
   expect(listWorkflows).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "chat" }))
   expect(bindings.getOwnerSessionToken(owner.id, session.id)).toBeDefined()
+  expect(bindings.getImageSessionToken(owner.id, session.id)).toBeUndefined()
   expect(bindings.getOwnerPermission(owner.id, permission.id)).toEqual(permission)
   const binding = await h.open("record")
   await expect(h.request(binding, "session.readTool", { messageId: "m2", partId: "tool" }))
@@ -440,6 +450,38 @@ it("binds a scoped primary opened through IPC to extension reads without forward
   await expect(h.request(binding, "session.readSummary")).rejects.toThrow()
   await expect(openSession.handler(event, "outside")).rejects.toMatchObject({ status: 403 })
   expect(bindings.getOwnerSessionToken(owner.id, "outside")).toBeUndefined()
+
+  race = true
+  const openingAgain = (id: string) => Promise.resolve(openSession.handler(event, id))
+    .then(() => "bound", () => "superseded")
+  const openings: Array<Promise<string>> = []
+  let originalWait: Promise<unknown> | undefined
+  for (const id of ["chat", "other", "chat", "chat"]) {
+    openings.push(openingAgain(id))
+    await vi.waitFor(() => expect(lateReads).toHaveLength(openings.length))
+    if (openings.length === 1)
+      originalWait = expect(subscriptions.waitForPendingHostBinding(owner.id, "chat")).rejects.toThrow()
+  }
+  expect(bindings.primarySession(owner.id)).toBeUndefined()
+  expect(lateReads.map(read => read.signal.aborted)).toEqual([true, true, true, false])
+  await originalWait
+  const respond = (index: number, id: string, title: string) => lateReads[index]!.resolve(Response.json({
+    cursor: 600 + index, session: { ...session, id, title }, messages: [], parts: [],
+    inputs: [], runs: [], attempts: [], permissions: [], tasks: [],
+  }))
+  const waiting = subscriptions.waitForPendingHostBinding(owner.id, "chat")
+  respond(3, "chat", "Latest selection")
+  await expect(waiting).resolves.toBeUndefined()
+  expect(await openings[3]).toBe("bound")
+  const selected = bindings.primarySession(owner.id)
+  respond(0, "chat", "First selection")
+  respond(1, "other", "Different selection")
+  respond(2, "chat", "Previous selection")
+  expect(await Promise.all(openings.slice(0, 3))).toEqual(["superseded", "superseded", "superseded"])
+  expect(bindings.primarySession(owner.id)).toBe(selected)
+  expect(bindings.getOwnerSessionRecord(owner.id)?.title).toBe("Latest selection")
+  await unbind.handler(event)
+  expect(selected?.signal.aborted).toBe(true)
 })
 
 it("rejects same-page component execution even when the package has native approval", async () => {

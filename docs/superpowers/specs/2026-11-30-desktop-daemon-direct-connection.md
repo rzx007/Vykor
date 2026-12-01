@@ -1,6 +1,6 @@
 # Vykor 普通会话直连 daemon 的迁移方案
 
-> 普通会话全面直连、支持独立 Web、SDK 采用 OpenCode API 风格的方向已确认。实施范围见[侧栏](../plans/2026-12-01-desktop-daemon-direct-phase-1.md)、[会话读取](../plans/2026-12-01-desktop-daemon-direct-phase-2.md)和[普通会话写入](../plans/2026-12-01-desktop-daemon-direct-phase-3.md)。[阶段 4A](../plans/2026-12-01-desktop-daemon-direct-phase-4a.md)拆分可信窗口绑定，[阶段 4B](../plans/2026-12-01-desktop-daemon-direct-phase-4b.md)迁移获准扩展的目录、资源和修订通知。阶段四仍有订阅与旧入口退役工作。
+> 普通会话全面直连、支持独立 Web、SDK 采用 OpenCode API 风格的方向已确认。实施范围见[侧栏](../plans/2026-12-01-desktop-daemon-direct-phase-1.md)、[会话读取](../plans/2026-12-01-desktop-daemon-direct-phase-2.md)和[普通会话写入](../plans/2026-12-01-desktop-daemon-direct-phase-3.md)。[阶段 4A](../plans/2026-12-01-desktop-daemon-direct-phase-4a.md)拆分可信窗口绑定，[阶段 4B](../plans/2026-12-01-desktop-daemon-direct-phase-4b.md)迁移获准扩展的目录、资源和修订通知，[阶段 4C](../plans/2026-12-01-desktop-daemon-direct-phase-4c.md)把普通聊天加载、恢复和生成图片交给限权 SDK。阶段四仍有订阅与旧入口退役工作。
 
 最终交付是同一套聊天界面在普通浏览器和 Desktop 中运行。只启动 daemon（运行 Agent 并保存会话的后台进程），用户就能新建或继续会话、发送消息、看流式回复、处理普通审批、停止运行并查看会话文件。打开 Electron 后，同一会话可以使用用户授权的嵌入浏览器、电脑控制和本机文件操作。
 
@@ -115,7 +115,7 @@ OpenCode 在指定提交中只向页面交付本机后台 URL。Electron 对来�
 
 ### 阶段 4 · 可选原生能力与旧 IPC 退役
 
-阶段 4A 将窗口绑定和旧投递拆开，4B 将扩展目录、资源和修订迁到普通凭据。Main 仍使用限权主会话订阅为可信宿主提供数据。待扩展会话数据、辅助视图及活跃更新消费者切换，核实窗口隔离和恢复后再退役旧投递与 ACK。[阶段 4A 实施记录](../plans/2026-12-01-desktop-daemon-direct-phase-4a.md) · [阶段 4B 实施记录](../plans/2026-12-01-desktop-daemon-direct-phase-4b.md)
+阶段 4A 将窗口绑定和旧投递拆开，4B 将扩展目录、资源和修订迁到普通凭据。4C 用 `bindHostSession` 与 `unbindHostSession` 替代普通会话的打开和关闭 IPC。页面直接读取聊天和生成图，Main 独立取得限权快照供可信宿主使用。待扩展会话数据、辅助视图及活跃更新消费者切换，核实窗口隔离和恢复后再退役旧投递与 ACK。[阶段 4A 实施记录](../plans/2026-12-01-desktop-daemon-direct-phase-4a.md) · [阶段 4B 实施记录](../plans/2026-12-01-desktop-daemon-direct-phase-4b.md) · [阶段 4C 实施记录](../plans/2026-12-01-desktop-daemon-direct-phase-4c.md)
 
 **交付**　复用 daemon 的浏览器、电脑具名接口与对应宿主实现，把原生操作依赖的窗口会话绑定从聊天转发器中拆出。插件扩展、辅助视图、全局活动和通知均已切换后，才删除普通会话的 preload 方法、IPC 代理、事件投递和 ACK。Desktop 本机选目录、浏览和预览继续支持离线使用。[daemon 浏览器派发](../../../packages/server/src/application/browser-tools/browser-bridge.ts) · [Desktop 窗口与标签复核](../../../apps/desktop/src/main/features/browser/browser-agent-service.ts) · [业务 App 请求与回执](../../../packages/server/src/application/session/plugins/plugin-app-operation-service.ts)
 
@@ -123,4 +123,4 @@ OpenCode 在指定提交中只向页面交付本机后台 URL。Electron 对来�
 
 同一连接暂时读不到目录时，工作台应保留未保存的草稿并暂停宿主调用。连接被替换时，即使仍是同一库，旧工作台也要释放，用户从新目录重新打开。另验升级确认重载、停用或撤回显示权立即释放、维护期间停止新操作。[工作台验收记录](../plans/2026-11-30-desktop-ui-extensions-batch-3.md)
 
-**回退**　按项停用出错的扩展或原生能力，保留普通聊天及原请求记录。普通会话 IPC 删除前可切回已验证的旧实现。原生动作始终经过 daemon 核权和派发，没有有效授权就停止该动作。
+**回退**　按项停用出错的扩展或原生能力，保留普通聊天及原请求记录。传输回退需满足本方案的同权限条件。原生动作始终经过 daemon 核权和派发，没有有效授权就停止该动作。

@@ -24,6 +24,8 @@ import { reconcileRuntimeWithView } from "./session-view-state"
 import { createActivityState } from "./activity-state"
 import { readActivityPersistence } from "./activity-persistence"
 import { sidebarQuery } from "./sidebar-query"
+import { usesDirectSessionRead } from "./session-observation"
+import { selectActiveSessionRecord } from "./selectors"
 
 const emptySidebarScope = { sessions: new Set<string>(), projects: new Set<string>() }
 let storageGeneration = 0
@@ -264,9 +266,12 @@ export function attachDesktopDaemonStatusEvents(context: DesktopStoreContext): (
   })
   const detachRestart = window.desktop.sessions.onDaemonRestarted(() => {
     sidebarQuery.disconnect("后台已重启。")
-    void context.get().refreshBootstrap().then(
-      () => context.get().resyncActiveSessionSnapshot(), () => undefined,
-    )
+    void context.get().refreshBootstrap().then(async () => {
+      const state = context.get()
+      // Ordinary views already observe the replacement SDK connection.
+      if (!usesDirectSessionRead(selectActiveSessionRecord(state) ?? undefined))
+        await state.resyncActiveSessionSnapshot()
+    }, () => undefined)
   })
   return () => {
     detachSidebar()

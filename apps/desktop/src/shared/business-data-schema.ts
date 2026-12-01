@@ -83,6 +83,7 @@ export const composerSubmissionSchema = z.object({
   libraryID: string.min(1).optional(),
   creation: ordinarySessionCreationSchema.optional(),
   interactiveUiEnabled: z.literal(true).optional(),
+  requireComputer: z.literal(true).optional(),
   delivery: z.enum(["queue", "steer"]).optional(),
   expectedActiveRunId: string.min(1).optional(),
   browserAnnotationContext: string.nullable().optional(),

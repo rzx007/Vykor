@@ -133,6 +133,29 @@ it.each(["hidden", "before-submit", "uncertain-submit", "stop"] as const)(
   }
 )
 
+it.each([
+  ["missing bridge", undefined, /当前后台不支持电脑操作/],
+  ["before submission", new ComputerPromptNotSubmittedError("handshake timeout"), /handshake timeout/],
+  ["unknown admission", new Error("admission unknown"), /admission unknown/],
+] as const)("keeps an explicitly requested Computer prompt on its original path (%s)", async (_phase, error, message) => {
+  const { service, connection } = serviceWithConnection()
+  const owner = await bindComputerSession(service)
+  const admitPrompt = vi.fn().mockResolvedValue({})
+  vi.spyOn(service, "agentClient").mockResolvedValue({ sessions: { admitPrompt } } as never)
+  const submit = vi.fn().mockRejectedValue(error)
+  vi.spyOn(connection, "getComputerBridge").mockResolvedValue((error ? { submit } : undefined) as never)
+  try {
+    const result = service.sendComputerPrompt(owner, {
+      id: "requested", sessionId: "session", requireComputer: true,
+      items: [{ type: "text", text: "打开记事本" }], attachments: [],
+    }, () => {}, new AbortController().signal)
+    await expect(result).rejects.toThrow(message)
+    expect(admitPrompt).not.toHaveBeenCalled()
+  } finally {
+    service.subscriptions.clearAll()
+  }
+})
+
 it.each(["switch", "reopen", "navigate", "destroy", "revoke", "replace"] as const)(
   "never revives a Computer submission whose binding changed during preparation (%s)", async change => {
     const { service, connection, invalidate } = serviceWithConnection()

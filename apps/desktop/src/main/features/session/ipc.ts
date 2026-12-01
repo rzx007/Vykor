@@ -239,16 +239,13 @@ export const sessionIpcContribution: IpcContribution = {
         },
       },
       {
-        channel: IpcChannels.sessionOpen,
+        channel: IpcChannels.sessionBindHost,
         handler: async (event, sessionId) => {
-          const origin = mainDocumentOrigin(ctx, event)
-          if (!origin) throw new Error("只有可信主窗口可以绑定主会话。")
+          if (!mainDocumentOrigin(ctx, event)) throw new Error("只有可信主窗口可以绑定主会话。")
           if (typeof sessionId !== "string") throw new Error("会话 ID 必须是文本。")
           const id = sessionId
-          const document = desktopSessionService.bindings.documentSignal(event.sender)
-          if (temporarySessions.get(document)?.has(id))
-            return desktopSessionService.openOwnedTemporarySession(event.sender, id)
-          return desktopSessionService.subscriptions.openPrimary(event.sender, id, async () => {
+          desktopSessionService.bindings.documentSignal(event.sender).throwIfAborted()
+          await desktopSessionService.subscriptions.bindPrimary(event.sender, id, async () => {
             const access = await claimSessionAccess(event, undefined)
             const client = access.scopedClient
             return { client, access: {
@@ -258,6 +255,17 @@ export const sessionIpcContribution: IpcContribution = {
                 client.sessions.getMessagePart(id, messageId, partId, { signal }),
             } }
           })
+        },
+      },
+      {
+        channel: IpcChannels.sessionOpenTemporary,
+        handler: async (event, sessionId) => {
+          if (!mainDocumentOrigin(ctx, event)) throw new Error("只有可信主窗口可以打开临时会话。")
+          const document = desktopSessionService.bindings.documentSignal(event.sender)
+          document.throwIfAborted()
+          if (typeof sessionId !== "string" || !temporarySessions.get(document)?.has(sessionId))
+            throw new Error("当前页面没有此临时会话的访问权。")
+          return desktopSessionService.openOwnedTemporarySession(event.sender, sessionId)
         },
       },
       {
@@ -295,24 +303,37 @@ export const sessionIpcContribution: IpcContribution = {
           desktopSessionService.forkSession(input as ForkDesktopSessionInput),
       },
       {
-        channel: IpcChannels.sessionClose,
-        handler: (event) => desktopSessionService.closeSession(event.sender.id),
+        channel: IpcChannels.sessionUnbindHost,
+        handler: (event) => {
+          if (!mainDocumentOrigin(ctx, event)) throw new Error("只有可信主窗口可以解除主会话绑定。")
+          desktopSessionService.bindings.documentSignal(event.sender).throwIfAborted()
+          desktopSessionService.closeSession(event.sender.id)
+        },
       },
       {
         channel: IpcChannels.sessionSendPrompt,
         handler: (event, input) => {
           const prompt = input as SendDesktopPromptInput
           const submitting = (async () => {
-            if (!prompt.pluginAppContextIds?.length) {
-              const owner = prompt.delivery !== "steer" && prompt.expectedActiveRunId === undefined &&
-                computerPromptOwner(ctx, event, prompt.sessionId)
-              return owner
-                ? desktopSessionService.sendComputerPrompt(event.sender, prompt, owner.authorize, owner.signal, owner.interaction)
-                : desktopSessionService.sendPrompt(prompt)
+            const appContexts = prompt.pluginAppContextIds
+            const unavailable = "当前会话的电脑操作暂不可用，请在宿主绑定核实后重试。"
+            if (prompt.requireComputer === true && mainDocumentOrigin(ctx, event)) {
+              try {
+                await desktopSessionService.subscriptions.waitForPendingHostBinding(event.sender.id, prompt.sessionId)
+              } catch (error) {
+                throw new Error(unavailable, { cause: error })
+              }
             }
+            const owner = !appContexts?.length && prompt.delivery !== "steer" && prompt.expectedActiveRunId === undefined &&
+              computerPromptOwner(ctx, event, prompt.sessionId)
+            if (owner)
+              return desktopSessionService.sendComputerPrompt(event.sender, prompt, owner.authorize, owner.signal, owner.interaction)
+            if (prompt.requireComputer === true)
+              throw new Error(unavailable)
+            if (!appContexts?.length) return desktopSessionService.sendPrompt(prompt)
             const apps = requireDesktopPluginAppService()
             if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !apps.isOwner(event.sender.id)) throw new Error("plugin_app_owner_unavailable")
-            const contexts = await apps.composerContext(event.sender.id, prompt.sessionId, prompt.pluginAppContextIds)
+            const contexts = await apps.composerContext(event.sender.id, prompt.sessionId, appContexts)
             return desktopSessionService.sendPrompt(prompt, contexts)
           })()
           const pending = promptSubmissions.get(prompt.sessionId) ?? new Set<Promise<void>>()

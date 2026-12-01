@@ -9,7 +9,6 @@ import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 // These panels do not participate in connecting, selecting, or observing a session.
 vi.mock("@renderer/components/desktop/search/desktop-search-dialog", () => ({ DesktopSearchDialog: () => null }))
 vi.mock("@renderer/components/desktop/tools/files/session-files", () => ({ SessionFiles: () => null }))
-vi.mock("@renderer/components/desktop/conversation-page/transcript/transcript", () => ({ ConversationTranscript: () => null }))
 
 import WebSessionShell from "../web-session-shell"
 
@@ -18,8 +17,8 @@ const session = {
   createdAt: 1, updatedAt: 1, metadata: {},
 }
 const token = "vks1_" + "a".repeat(64)
-const snapshot = (title: string) => Response.json({
-  cursor: 1, session: { ...session, title },
+const snapshot = (title: string, cursor = 1) => Response.json({
+  cursor, session: { ...session, title },
   messages: [], parts: [], inputs: [], runs: [], attempts: [], permissions: [], tasks: [],
 })
 
@@ -39,6 +38,7 @@ afterEach(async () => {
   await act(() => root.unmount())
   sidebarQuery.disconnect("cleanup")
   container.remove()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -56,11 +56,16 @@ function serve(read: (url: URL, signal: AbortSignal) => Response | Promise<Respo
   })
 }
 
-function stream(signal: AbortSignal): Response {
+function stream(signal: AbortSignal, onOpen?: (close: () => void) => void): Response {
   return new Response(new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(new TextEncoder().encode(": connected\n\n"))
-      signal.addEventListener("abort", () => controller.error(signal.reason), { once: true })
+      const abort = () => controller.error(signal.reason)
+      signal.addEventListener("abort", abort, { once: true })
+      onOpen?.(() => {
+        signal.removeEventListener("abort", abort)
+        controller.close()
+      })
     },
   }), { headers: { "content-type": "text/event-stream" } })
 }
@@ -96,6 +101,98 @@ async function openSaved(): Promise<void> {
 function conversation(): HTMLElement {
   return container.querySelector("main > div > section")!
 }
+
+it.each(["cached", "pending"])("isolates a %s generated image on Web reopen and reconnect without crypto.randomUUID", async first => {
+  vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) })
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+  const message = { id: "m1", role: "assistant", sessionId: session.id, seq: 2,
+    createdAt: 1, updatedAt: 1, metadata: {} }
+  const part = { id: "p1", messageId: message.id, sessionId: session.id, seq: 3, type: "text",
+    status: "completed", createdAt: 1, updatedAt: 1, mediaType: "image/png", sizeBytes: atob(png).length,
+    metadata: { generatedImage: true, modelGeneration: { generationId: "g1", attempt: 1, committed: true } } }
+  vi.stubGlobal("ResizeObserver", class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  })
+  // jsdom has no layout engine. Keep the real virtual transcript in a measured viewport.
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600)
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(800)
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600)
+  const makeUrl = vi.fn(() => `blob:generated-${makeUrl.mock.calls.length}`)
+  const revoke = vi.fn()
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: makeUrl })
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revoke })
+  const requests: AbortSignal[] = []
+  const late = Promise.withResolvers<Response>()
+  const imagePart = () => Response.json({ part: { ...part, output: png } })
+  let closeStream: (() => void) | undefined
+  serve((url, signal) => {
+    if (url.pathname === "/session-sidebar/library") return Response.json({ id: "same-library" })
+    if (url.pathname === "/sessions/saved-session/state") return Response.json({
+      cursor: 3, session, messages: [{ ...message, id: "user", role: "user", seq: 1 }, message],
+      parts: [part], inputs: [], runs: [], attempts: [], permissions: [], tasks: [],
+    })
+    if (url.pathname === "/sessions/saved-session/messages/m1/parts/p1") {
+      requests.push(signal)
+      return requests.length === 1 && first === "pending" ? late.promise : imagePart()
+    }
+    expect(url.pathname).toBe("/events/stream")
+    return stream(signal, close => { closeStream = close })
+  })
+
+  expect(window.desktop).toBeUndefined()
+  await mountAndConnect()
+  await openSaved()
+  const image = () => conversation()?.querySelector('img[alt="生成的图片"]')?.getAttribute("src")
+  expect(requests).toHaveLength(1)
+  const oldUrl = image()
+  expect(oldUrl).toBe(first === "cached" ? "blob:generated-1" : undefined)
+
+  await openSaved()
+  expect(requests[0]?.aborted).toBe(true)
+  await act(async () => { late.resolve(imagePart()) })
+  const reopened = first === "cached" ? "blob:generated-2" : "blob:generated-1"
+  expect(image()).toBe(reopened)
+  expect(requests).toHaveLength(2)
+  if (oldUrl) expect(revoke).toHaveBeenCalledWith(oldUrl)
+
+  await act(() => closeStream!())
+  expect(image()).toBeUndefined()
+  expect(revoke).toHaveBeenCalledWith(reopened)
+  // The next valid snapshot authorizes a fresh read, even though the IDs match.
+  await act(() => new Promise(resolve => setTimeout(resolve, 325)))
+  expect(requests).toHaveLength(3)
+  const recovered = image()
+  expect(recovered).toBe(first === "cached" ? "blob:generated-3" : "blob:generated-2")
+  await act(() => sidebarQuery.disconnect("撤权"))
+  expect(conversation()).toBeNull()
+  expect(revoke).toHaveBeenCalledWith(recovered)
+})
+
+it("requires a current snapshot before opening a stream on a same-session reopen", async () => {
+  let cursor = 5
+  const liveCursors: string[] = []
+  serve((url, signal) => {
+    if (url.pathname === "/session-sidebar/library") return Response.json({ id: "same-library" })
+    if (url.pathname.endsWith("/state")) return snapshot(`Revision ${cursor}`, cursor)
+    expect(url.pathname).toBe("/events/stream")
+    liveCursors.push(url.searchParams.get("cursor")!)
+    return stream(signal)
+  })
+  await mountAndConnect()
+  await openSaved()
+  expect(conversation().querySelector("h2")?.textContent).toBe("Revision 5")
+  cursor = 1
+  await openSaved()
+  expect(conversation().textContent).toMatch(/快照/)
+  expect(conversation().textContent).not.toContain("Revision 1")
+  expect(liveCursors).toEqual(["5"])
+  cursor = 6
+  await openSaved()
+  expect(conversation().querySelector("h2")?.textContent).toBe("Revision 6")
+  expect(liveCursors).toEqual(["5", "6"])
+})
 
 it("refreshes the same selected conversation after its initial library read fails", async () => {
   // Keeping the same connection and session ID must not keep a failed observer forever.

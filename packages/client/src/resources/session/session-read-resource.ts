@@ -171,6 +171,7 @@ export class SessionReadResource {
   async *subscribe({ sessionID, signal }: { sessionID: string; signal?: AbortSignal }): AsyncIterable<SessionSubscriptionView> {
     if (!sessionID.trim()) throw new Error("sessionID is required");
     let libraryID: string | undefined;
+    let cursor = 0;
     const client: SyncEventsClient = {
       sessions: { getState: async (id, options) => {
         const current = await this.library({ signal: options?.signal });
@@ -178,7 +179,11 @@ export class SessionReadResource {
           throw new VykorApiError("会话库已变化，请重新连接。", 409, null);
         }
         libraryID = current;
-        return this.sessions.getState(id, options);
+        const snapshot = await this.sessions.getState(id, options);
+        // A reducer can retain an old view. Only the raw reply can verify recovery.
+        if (snapshot.session.id !== sessionID || !Number.isSafeInteger(snapshot.cursor) || snapshot.cursor < cursor)
+          throw new Error("后台快照与当前会话不同步。");
+        return snapshot;
       } },
       events: this.events,
     };
@@ -186,11 +191,12 @@ export class SessionReadResource {
       const bucket = update.state.buckets[sessionID];
       if (signal?.aborted || libraryID === undefined) return;
       if (!bucket?.session) throw new VykorApiError("会话已删除或不可用，请选择其他会话。", 404, null);
+      cursor = update.state.lastSeq;
       yield {
         libraryID,
         session: bucket.session,
         status: update.source === "reconnecting" ? "reconnecting" : "connected",
-        cursor: update.state.lastSeq,
+        cursor,
         event: update.event,
         // Delay display projections until the observer needs to render this update.
         get messages() { return selectSessionOrderedMessages(bucket); },

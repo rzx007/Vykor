@@ -417,6 +417,7 @@ export type CreateDesktopSessionInput = CreateDesktopSessionBaseInput &
 
 export interface SendDesktopPromptInput {
   interactiveUiEnabled?: true
+  requireComputer?: true
   delivery?: "queue" | "steer"
   expectedActiveRunId?: string
   pluginAppContextIds?: string[]
