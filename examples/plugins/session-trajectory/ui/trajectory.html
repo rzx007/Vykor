@@ -1,0 +1,612 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>会话轨迹</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --background: light-dark(#fff, #1b1d21);
+      --foreground: light-dark(#1a1c1f, #e6e8ec);
+      --muted: light-dark(#5e6570, #a5acb7);
+      --surface: light-dark(#f7f8fa, #212429);
+      --hover: light-dark(#f2f4f7, #272b32);
+      --selected: light-dark(#eaedf2, #303640);
+      --border: light-dark(#e2e5ea, #363b44);
+      --focus: light-dark(#2c61a6, #9cbfff);
+      --radius: 7px;
+      --gutter: clamp(12px, 2.5vw, 24px);
+      --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+      color: var(--foreground);
+      background: var(--background);
+      font: 14px/1.55 Inter, "Noto Sans SC", "Segoe UI", system-ui, sans-serif;
+    }
+
+    :root[data-theme="light"] { color-scheme: light; }
+    :root[data-theme="dark"] { color-scheme: dark; }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    [hidden] { display: none !important; }
+
+    h1, h2, h3, p, pre { margin: 0; }
+    button, input { color: inherit; font: inherit; }
+    button {
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      color: var(--muted);
+      cursor: default;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: -2px;
+    }
+
+    .trace-app {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+    }
+
+    .trace-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px 12px;
+      flex: none;
+      min-height: 56px;
+      padding: 8px var(--gutter);
+    }
+
+    .trace-toolbar h1 {
+      flex: 1 0 auto;
+      font-size: 16px;
+      font-weight: 650;
+      letter-spacing: .01em;
+    }
+
+    .trace-search-label {
+      position: relative;
+      display: flex;
+      align-items: center;
+      flex: 0 1 228px;
+      min-width: 100px;
+    }
+
+    .trace-search-label::before,
+    .trace-search-label::after {
+      position: absolute;
+      left: 12px;
+      pointer-events: none;
+      content: "";
+    }
+
+    .trace-search-label::before {
+      width: 8px;
+      height: 8px;
+      border: 1.4px solid var(--muted);
+      border-radius: 50%;
+      transform: translateY(-1px);
+    }
+
+    .trace-search-label::after {
+      width: 5px;
+      height: 1.4px;
+      border-radius: 1px;
+      background: var(--muted);
+      transform: translate(8px, 4px) rotate(45deg);
+    }
+
+    #trace-search {
+      width: 100%;
+      height: 34px;
+      padding: 0 12px 0 34px;
+      border: 1px solid color-mix(in srgb, var(--border) 83%, var(--muted));
+      border-radius: 99px;
+      background: var(--background);
+      font-size: 13px;
+    }
+
+    #trace-search::placeholder { color: var(--muted); }
+
+    #trace-collapse,
+    .trace-more,
+    .trace-action {
+      min-height: 32px;
+      padding: 4px 12px;
+      border-radius: 99px;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 550;
+    }
+
+    #trace-collapse { white-space: nowrap; }
+
+    #trace-collapse:enabled:hover,
+    #trace-collapse[aria-pressed="true"],
+    .trace-more:hover,
+    .trace-action:hover {
+      color: var(--foreground);
+      background: var(--hover);
+    }
+
+    .trace-overview {
+      flex: none;
+      padding: 10px var(--gutter) 14px;
+      border-block: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    .trace-overview-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 5px;
+    }
+
+    .trace-overview h2 {
+      font-size: 12px;
+      font-weight: 650;
+    }
+
+    #trace-timeline-count {
+      color: var(--muted);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      text-align: end;
+    }
+
+    #trace-timeline {
+      display: grid;
+      overflow-x: auto;
+    }
+    .trace-lane {
+      display: grid;
+      grid-template-columns: 4em minmax(0, 1fr);
+      align-items: center;
+      gap: 6px;
+      min-height: 22px;
+    }
+
+    .trace-lane-label {
+      color: var(--muted);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .trace-lane-track {
+      display: grid;
+      grid-template-columns: repeat(var(--columns, 1), minmax(0, 1fr));
+      grid-auto-rows: 22px;
+      column-gap: clamp(2px, .35vw, 5px);
+      min-width: calc(var(--columns, 1) * 12px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .trace-lane:last-child .trace-lane-track { border-bottom-color: transparent; }
+
+    [data-kind="user"] { --kind: light-dark(#246b68, #90d1cb); }
+    [data-kind="assistant"] { --kind: light-dark(#6553a3, #bdadf4); }
+    [data-kind="tool"] { --kind: light-dark(#865421, #e6b47b); }
+
+    .trace-mark {
+      position: relative;
+      display: block;
+      min-width: 0;
+      padding: 0;
+      border-radius: 4px;
+    }
+
+    .trace-mark::before {
+      position: absolute;
+      inset: 7px 0;
+      border-radius: 3px;
+      background: color-mix(in srgb, var(--kind, var(--focus)) 70%, var(--surface));
+      content: "";
+    }
+
+    .trace-mark:is(:hover, [aria-pressed="true"])::before {
+      background: var(--kind, var(--focus));
+    }
+
+    .trace-mark[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--kind, var(--focus)); }
+
+    [data-state="failed"] { --state: light-dark(#a82c35, #ffa4aa); }
+    [data-state="interrupted"], [data-state="stopped"] { --state: light-dark(#8a4b1e, #efb884); }
+    [data-state="running"], [data-state="pending"] { --state: light-dark(#28568e, #a0c7ff); }
+    .trace-mark[data-state="failed"]::before { background: var(--state); }
+    .trace-mark:is([data-state="running"], [data-state="pending"])::before {
+      border: 1px solid var(--kind, var(--focus));
+      background: transparent;
+    }
+
+    #trace-workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) clamp(240px, 33%, 390px);
+      flex: 1 1 0;
+      min-height: 0;
+      min-width: 0;
+    }
+
+    #trace-ledger {
+      min-width: 0;
+      min-height: 0;
+      overflow: auto;
+      overscroll-behavior: contain;
+      scrollbar-gutter: stable;
+      padding: 6px var(--gutter) 16px;
+    }
+
+    .trace-round { border-bottom: 1px solid var(--border); }
+
+    .trace-round-toggle {
+      display: flex;
+      align-items: center;
+      width: 100%;
+      min-height: 37px;
+      gap: 9px;
+      padding: 4px 8px;
+      border-radius: var(--radius);
+      text-align: start;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .trace-round-toggle::before {
+      flex: none;
+      width: 6px;
+      height: 6px;
+      border: solid var(--muted);
+      border-width: 0 1.5px 1.5px 0;
+      transform: rotate(-45deg);
+      content: "";
+    }
+
+    .trace-round-toggle[aria-expanded="true"]::before { transform: translateY(-1px) rotate(45deg); }
+    .trace-round-toggle:hover, .trace-row:hover { background: var(--hover); }
+
+    .trace-round-count {
+      margin-inline-start: auto;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 400;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .trace-row {
+      position: relative;
+      display: flex;
+      align-items: center;
+      width: 100%;
+      min-width: 0;
+      min-height: 38px;
+      padding: 4px 8px 4px 16px;
+      gap: 8px;
+      border-radius: var(--radius);
+      text-align: start;
+      scroll-margin-block: 6px;
+    }
+
+    .trace-row[aria-pressed="true"] { background: var(--selected); }
+
+    .trace-row[aria-pressed="true"]::before {
+      position: absolute;
+      inset: 8px auto 8px 0;
+      width: 2px;
+      border-radius: 2px;
+      background: var(--kind, var(--focus));
+      content: "";
+    }
+
+    .trace-row-icon {
+      flex: none;
+      min-width: 2.7em;
+      padding: 2px 4px;
+      border-radius: 5px;
+      background: color-mix(in srgb, var(--kind, var(--focus)) 9%, transparent);
+      color: var(--kind, var(--muted));
+      font-size: 12px;
+      font-weight: 600;
+      text-align: center;
+      white-space: nowrap;
+    }
+
+    .trace-row-icon:empty {
+      position: relative;
+      width: 20px;
+      height: 20px;
+      min-width: 20px;
+      padding: 0;
+    }
+
+    .trace-row-icon:empty::before,
+    .trace-row-icon:empty::after {
+      position: absolute;
+      content: "";
+    }
+
+    [data-kind="user"] .trace-row-icon:empty::before {
+      top: 4px;
+      left: 8px;
+      width: 5px;
+      height: 5px;
+      border: 1px solid currentColor;
+      border-radius: 50%;
+    }
+
+    [data-kind="user"] .trace-row-icon:empty::after {
+      top: 10px;
+      left: 5px;
+      width: 11px;
+      height: 5px;
+      border: 1px solid currentColor;
+      border-bottom: 0;
+      border-radius: 6px 6px 1px 1px;
+    }
+
+    [data-kind="assistant"] .trace-row-icon:empty::before {
+      inset: 5px;
+      border: 1px solid currentColor;
+      border-radius: 5px;
+    }
+
+    [data-kind="assistant"] .trace-row-icon:empty::after {
+      width: 4px;
+      height: 4px;
+      left: 6px;
+      bottom: 4px;
+      border-left: 1px solid currentColor;
+      transform: rotate(15deg);
+      background: var(--background);
+    }
+
+    [data-kind="tool"] .trace-row-icon:empty::before {
+      inset: 5px 4px;
+      border: 1px solid currentColor;
+      border-radius: 3px;
+    }
+
+    [data-kind="tool"] .trace-row-icon:empty::after {
+      top: 8px;
+      left: 7px;
+      width: 4px;
+      height: 4px;
+      border: solid currentColor;
+      border-width: 1px 1px 0 0;
+      transform: rotate(45deg);
+    }
+
+    .trace-row-text {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 13px;
+    }
+
+    .trace-row[data-kind="tool"] .trace-row-text {
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .trace-row-meta, .trace-row-status {
+      flex: none;
+      color: var(--muted);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .trace-row-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      color: var(--state, var(--muted));
+    }
+
+    .trace-row-status[data-state]:not([data-state="completed"])::before {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: currentColor;
+      content: "";
+    }
+
+    .trace-empty {
+      max-width: 36ch;
+      margin: 16px 8px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .trace-more { display: block; margin: 8px auto 0; }
+
+    #trace-inspector {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      border-inline-start: 1px solid var(--border);
+      background: var(--background);
+    }
+
+    .trace-detail-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      flex: none;
+      min-height: 60px;
+      padding: 12px 12px 10px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .trace-detail-head > div { min-width: 0; }
+
+    #trace-detail-type {
+      display: block;
+      color: var(--kind, var(--muted));
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    #trace-detail-type:empty { display: none; }
+
+    #trace-detail-title {
+      overflow-wrap: anywhere;
+      font-size: 14px;
+      font-weight: 650;
+    }
+
+    #trace-detail-close {
+      position: relative;
+      flex: none;
+      width: 28px;
+      height: 28px;
+      margin-top: -2px;
+      border-radius: 50%;
+      color: var(--muted);
+    }
+
+    #trace-detail-close::before,
+    #trace-detail-close::after {
+      position: absolute;
+      top: calc(50% - .75px);
+      left: calc(50% - 6px);
+      width: 12px;
+      height: 1.5px;
+      border-radius: 1px;
+      background: currentColor;
+      transform: rotate(45deg);
+      content: "";
+    }
+
+    #trace-detail-close::after { transform: rotate(-45deg); }
+    #trace-detail-close:hover { background: var(--hover); color: var(--foreground); }
+    #trace-workspace:not([data-inspecting="true"]) #trace-detail-close { display: none; }
+
+    #trace-detail-content {
+      min-height: 0;
+      flex: 1;
+      overflow: auto;
+      overscroll-behavior: contain;
+      scrollbar-gutter: stable;
+      padding: 14px 16px 18px;
+      overflow-wrap: anywhere;
+    }
+
+    #trace-detail-content .trace-empty { margin: 0 0 12px; }
+
+    .trace-detail-meta {
+      color: var(--muted);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .trace-detail-section, .trace-detail-actions { margin-top: 14px; }
+    .trace-detail-section:first-child { margin-top: 0; }
+    .trace-detail-section h3 { margin-bottom: 5px; font-size: 13px; font-weight: 650; }
+    .trace-detail-section p { white-space: pre-wrap; }
+    .trace-detail-section pre {
+      padding: 9px 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+      font: 12px/1.65 var(--font-mono);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      tab-size: 2;
+    }
+
+    .trace-detail-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .trace-action { border: 1px solid var(--border); }
+
+    #trace-status {
+      flex: none;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    #trace-status:not(:empty) {
+      padding: 4px var(--gutter);
+      border-top: 1px solid var(--border);
+    }
+
+    @media (max-width: 640px) {
+      #trace-workspace { grid-template-columns: minmax(0, 1fr); }
+      #trace-workspace:not([data-inspecting="true"]) #trace-inspector,
+      #trace-workspace[data-inspecting="true"] #trace-ledger { display: none; }
+      #trace-inspector { border-inline-start: 0; }
+      .trace-detail-head { min-height: 52px; }
+    }
+
+    @media (max-width: 390px) {
+      .trace-toolbar { flex-wrap: wrap; }
+      .trace-search-label { order: 1; flex: 1 0 100%; }
+      .trace-row-meta { display: none; }
+    }
+
+    @media (forced-colors: active) {
+      .trace-mark::before,
+      .trace-row[aria-pressed="true"]::before {
+        border: 1px solid ButtonText;
+      }
+
+      .trace-mark[aria-pressed="true"],
+      .trace-row[aria-pressed="true"] {
+        outline: 1px solid Highlight;
+        outline-offset: -1px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="trace-app">
+    <header class="trace-toolbar">
+      <h1>会话轨迹</h1>
+      <button id="trace-collapse" type="button" aria-pressed="false" disabled>
+        <span id="trace-collapse-label">折叠轮次</span>
+      </button>
+      <label class="trace-search-label">
+        <input id="trace-search" type="search" aria-label="搜索已加载的轨迹" placeholder="搜索记录" autocomplete="off">
+      </label>
+    </header>
+    <section class="trace-overview" aria-labelledby="trace-overview-title">
+      <div class="trace-overview-head">
+        <h2 id="trace-overview-title">事件顺序</h2>
+        <span id="trace-timeline-count"></span>
+      </div>
+      <div id="trace-timeline"></div>
+    </section>
+    <div id="trace-workspace" data-inspecting="false">
+      <section id="trace-ledger" aria-label="轨迹记录" tabindex="0">
+        <p class="trace-empty">正在读取会话记录…</p>
+      </section>
+      <aside id="trace-inspector" aria-labelledby="trace-detail-title">
+        <header class="trace-detail-head">
+          <div>
+            <span id="trace-detail-type"></span>
+            <h2 id="trace-detail-title">记录详情</h2>
+          </div>
+          <button id="trace-detail-close" type="button" aria-label="关闭详情" title="关闭详情"></button>
+        </header>
+        <div id="trace-detail-content">
+          <p class="trace-empty">选择一条记录以查看详情。</p>
+        </div>
+      </aside>
+    </div>
+    <p id="trace-status" role="status"></p>
+  </main>
+  <script>"use strict";(()=>{function de(){return window===window.parent?Promise.reject(new Error("Desktop contribution requires a host frame")):new Promise((l,f)=>{let i=s=>{s.source!==window.parent||s.data?.type!=="vykor.desktop.connect"||s.data?.version!==1||s.ports.length!==1||(clearTimeout(c),window.removeEventListener("message",i),l(s.ports[0]))},c=setTimeout(()=>{window.removeEventListener("message",i),window.parent.postMessage({type:"vykor.desktop.error",version:1},"*"),f(new Error("Desktop host did not connect"))},15e3);window.addEventListener("message",i),window.parent.postMessage({type:"vykor.desktop.ready",version:1},"*")})}async function ce(){let l=await de(),f=0,i=!1,c=new Map,s={context:new Set,surface:new Set,session:new Set};function o(t,k={}){if(i)return Promise.reject(new Error("Desktop host connection closed"));let b=String(++f);return new Promise((v,J)=>{let O=t==="composer.insert"?void 0:setTimeout(()=>I(null,"Desktop host request timed out"),3e4),I=(C,N)=>{clearTimeout(O),c.delete(b),N!==void 0?J(new Error(N)):v(C)};c.set(b,{finish:I});try{l.postMessage({version:1,id:b,method:t,params:k})}catch(C){I(null,String(C))}})}l.onmessage=({data:t})=>{if(t?.version===1)if(t.event==="context")for(let k of s.context)k(t.value);else if(t.event==="surface")for(let k of s.surface)k(t.value);else if(t.event==="session")for(let k of s.session)k(t.value);else c.get(t.id)?.finish(t.result,t.error)};function z(t,k){return{read:()=>o(t+".read"),subscribe:async b=>{k.add(b);try{b(await o(t+".subscribe"))}catch(v){throw k.delete(b),v}return()=>{k.delete(b),k.size||o(t+".subscribe",{active:!1}).catch(()=>{})}}}}function E(){i=!0,l.close(),s.context.clear(),s.surface.clear(),s.session.clear();for(let t of c.values())t.finish(null,"Desktop host connection closed");window.removeEventListener("pagehide",E)}return window.addEventListener("pagehide",E,{once:!0}),{host:{describe:()=>o("host.describe")},context:z("context",s.context),surface:z("surface",s.surface),session:{readSummary:()=>o("session.readSummary"),readMessages:(t={})=>o("session.readMessages",t),readTool:t=>o("session.readTool",t),subscribe:z("session",s.session).subscribe},navigation:{revealMessage:async t=>{await o("navigation.revealMessage",t)}},composer:{insert:async t=>{await o("composer.insert",t)}},settings:{read:()=>o("settings.read"),write:async t=>{await o("settings.write",t)}},view:{open:async t=>{await o("view.open",{id:t})},close:async()=>{await o("view.close")}},state:{read:()=>o("state.read"),write:async t=>{await o("state.write",{value:t})}},disconnect:E}}var ue=60,Z=36,B={user:"用户",assistant:"助手",tool:"工具"},_={pending:"待处理",running:"运行中",completed:"已完成",failed:"失败",interrupted:"已中断"};function pe(l){let f=[],i,c=0;for(let s of l){(!i||s.role==="user")&&(i={key:s.id,title:s.role==="user"?`第 ${++c} 轮`:"会话开头",entries:[]},f.push(i)),(s.role==="user"||s.text||!s.tools.length)&&i.entries.push({key:JSON.stringify([s.id]),message:s,kind:s.role,label:s.text.trim()||`${B[s.role]}消息`});for(let o of s.tools)i.entries.push({key:JSON.stringify([s.id,o.partId]),message:s,kind:"tool",label:o.name||"工具调用",tool:o})}return f}function T(l){return document.getElementById(l)}function a(l,f="",i=""){let c=document.createElement(l);return f&&(c.className=f),i&&(c.textContent=i),c}function P(l,f=""){let i=a("button",l,f);return i.type="button",i}function ee(l,f,i=!0){let c=a("section","trace-detail-section"),s=typeof f=="string"?f:JSON.stringify(f,null,2);return c.append(a("h3","",l),a(i?"pre":"p","",s??"暂无记录")),c}async function ge(){let l=await ce(),{capabilities:f}=await l.host.describe(),i=new Set(Array.isArray(f)?f:[]),c=T("trace-search"),s=T("trace-collapse"),o=T("trace-ledger"),z=T("trace-timeline"),E=T("trace-detail-content"),t=T("trace-detail-close"),k=T("trace-status"),b=[],v=[],J=new Map,O="",I=null,C=1,N=0,j=!1,x,W=!1,G=!1,M=null,K=null,te=0,D,V=!1,se="",ne,R=new Set,H=new Map;function Q(e,u){return e.dataset.traceFocus=u,H.set(u,e),e}function Y(){let e=H.get("more");if(!e)return;let u=x!==void 0&&x.targetPages>C;e.disabled=u,e.textContent=u?"正在加载…":"加载下一页"}function U(){let e=M===null?void 0:J.get(M),u=e?.tool?JSON.stringify([e.key,e.tool.status]):null;if(K!==u){K=u,D=void 0,V=!1;let p=++te;if(e?.tool){let{message:n,tool:w}=e,S=$=>{p===te&&(D=$?.messageId===n.id&&$.partId===w.partId?$:void 0,V=D===void 0,U())};l.session.readTool({messageId:n.id,partId:w.partId}).then(S,()=>S())}}let m=JSON.stringify([e?.key,e?.tool?e.label:e?.message.text,e?.message.truncated,u,V]);if(m===se&&D===ne)return;if(se=m,ne=D,T("trace-workspace").dataset.inspecting=String(!!e),T("trace-detail-type").textContent=e?B[e.kind]:"",T("trace-detail-title").textContent=e?e.tool?e.label:`${B[e.kind]}消息`:"记录详情",!e){E.replaceChildren(a("p","trace-empty","选择一条记录以查看详情。"));return}let d=[],h=a("div","trace-detail-actions");if(e.tool){let p=D?.status??e.tool.status,n=a("span","trace-row-status",_[p]??"状态未知");n.dataset.state=p;let w=a("div","trace-detail-meta");if(w.append(n),d.push(w),D)d.push(ee("参数",D.input),ee("结果",D.output)),D.truncated&&d.push(a("p","trace-empty","部分工具内容已截断。"));else if(d.push(a("p","trace-empty",V?"暂时无法读取工具详情。":"正在读取工具详情…")),V){let S=P("trace-action","重新读取");S.onclick=()=>{K=null,U(),t.focus()},h.append(S)}}else d.push(ee("正文",e.message.text||"暂无正文",!1)),e.message.truncated&&d.push(a("p","trace-empty","部分消息记录已截断。"));if(i.has("desktop:navigation.revealMessage")){let p=P("trace-action","定位原消息");p.onclick=async()=>{let n=N;p.disabled=!0;try{await l.navigation.revealMessage({messageId:e.message.id})}catch{n===N&&M===e.key&&(k.textContent="原消息暂时无法定位。")}finally{p.disabled=!1}},h.append(p)}h.childElementCount&&d.push(h);let y=E.scrollTop,q=document.activeElement===E.querySelector(".trace-action:last-child");E.replaceChildren(...d),E.scrollTop=y,q&&h.lastElementChild?.focus({preventScroll:!0})}function oe(e,u,m){R.delete(u.key),M=e.key,A(),m&&H.get(`row:${e.key}`)?.scrollIntoView({block:"nearest"}),E.scrollTop=0,t.focus({preventScroll:!0})}function A(){let e=document.activeElement?.dataset.traceFocus,u=o.scrollTop,m=new Map;H.clear();let d=c.value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean),h=v.length>0&&v.every(n=>R.has(n.key));s.disabled=!v.length||d.length>0,s.setAttribute("aria-pressed",String(h&&!d.length)),T("trace-collapse-label").textContent=h&&!d.length?"展开轮次":"折叠轮次";let y=[];for(let n of v){let w=n.entries.filter(r=>{let g=`${r.label} ${B[r.kind]} ${_[r.tool?.status??""]??""}`.toLocaleLowerCase();return d.every(X=>g.includes(X))});if(!w.length)continue;let S=a("section","trace-round"),$=d.length>0||!R.has(n.key),L=Q(P("trace-round-toggle",n.title),`round:${n.key}`);L.append(a("span","trace-round-count",`${w.length} 条`)),L.setAttribute("aria-expanded",String($)),L.disabled=d.length>0,L.onclick=()=>{R.delete(n.key)||R.add(n.key),A()},S.append(L);for(let r of w){if(m.set(r.key,n),!$)continue;let g=Q(P("trace-row"),`row:${r.key}`);g.dataset.kind=r.kind;let X=r.tool?_[r.tool.status]??"状态未知":"";g.setAttribute("aria-label",[B[r.kind],r.label.slice(0,160),X].filter(Boolean).join(" · ")),g.setAttribute("aria-pressed",String(r.key===M));let ie=a("span","trace-row-icon");ie.setAttribute("aria-hidden","true");let ae=a("span","trace-row-text",r.label);if(ae.title=r.label.slice(0,512),g.append(ie,ae,a("span","trace-row-meta",B[r.kind])),r.tool){let le=a("span","trace-row-status",X);le.dataset.state=r.tool.status,g.append(le)}g.onclick=()=>oe(r,n,!1),S.append(g)}y.push(S)}if(y.length||y.push(a("p","trace-empty",d.length?"已加载的记录中没有匹配项。":j?G?"当前会话暂无轨迹。":"正在读取会话记录…":"正在等待会话连接…")),I){let n=Q(P("trace-more","加载下一页"),"more");n.onclick=()=>{F(!0)},y.push(n)}o.replaceChildren(...y),o.scrollTop=u,Y();let q=Array.from(m.keys()).slice(-Z),p=[];for(let n of["user","assistant","tool"]){let w=a("div","trace-lane"),S=a("div","trace-lane-track");S.style.setProperty("--columns",String(Math.max(1,q.length))),w.append(a("span","trace-lane-label",{user:"输入",assistant:"助手",tool:"工具"}[n]),S);for(let[$,L]of q.entries()){let r=J.get(L);if(r.kind!==n)continue;let g=Q(P("trace-mark"),`mark:${L}`);g.style.gridColumn=String($+1),g.dataset.kind=n,r.tool&&(g.dataset.state=r.tool.status),g.title=`${B[n]} · ${r.label.slice(0,96)}`,g.setAttribute("aria-label",g.title),g.setAttribute("aria-pressed",String(L===M)),g.onclick=()=>oe(r,m.get(L),!0),S.append(g)}p.push(w)}z.replaceChildren(...p),T("trace-timeline-count").textContent=m.size>Z?`最近 ${Z} / ${m.size} 条`:`${m.size} 条`,e&&H.get(e)?.focus({preventScroll:!0}),U()}async function F(e,u=e?C+1:C){if(!j||x||e&&!I)return;let m={targetPages:u};x=m,W=!1;let d=new Map((e?b:[]).map(y=>[y.id,y])),h=e?I:null;Y();try{for(let p=0;p<(e?1:u);p++){let n=await l.session.readMessages(h?{cursor:h,limit:ue}:{limit:ue});if(x!==m)return;for(let w of n.messages)d.set(w.id,w);if(h=n.nextCursor,!h)break}C=u;let y=Array.from(d.values()).sort((p,n)=>p.seq-n.seq),q=JSON.stringify([h,y]);if(k.textContent="",G=!0,q===O)return;O=q,b=y,I=h,v=pe(b),J=new Map(v.flatMap(p=>p.entries.map(n=>[n.key,n]))),M!==null&&!J.has(M)&&(M=null),A()}catch{if(x===m&&(k.textContent=u>C?"下一页暂时无法读取，请重试。":"会话记录暂时无法读取。",!G)){let y=P("trace-more","重新读取");y.onclick=()=>{F(!1)},o.replaceChildren(y)}}finally{x===m&&(x=void 0,Y(),W&&F(!1))}}c.oninput=A,s.onclick=()=>{if(v.every(e=>R.has(e.key)))R.clear();else for(let e of v)R.add(e.key);A()},t.onclick=()=>{let e=M;M=null,A(),(H.get(`row:${e}`)??H.get(`mark:${e}`)??c).focus()};let re=!1;if(l.context.subscribe(({theme:e,reducedMotion:u,session:m})=>{if(document.documentElement.dataset.theme=e,document.documentElement.dataset.reducedMotion=String(u),re&&j&&m?.active){if(x){let{targetPages:d}=x;x=void 0,F(!1,d)}K&&!D&&(K=null,U())}re=!0}).catch(()=>{}),!i.has("desktop:session.readContent")){o.replaceChildren(a("p","trace-empty","请在插件权限中允许读取会话内容。")),c.disabled=!0;return}await l.session.subscribe(({cursor:e})=>{if(j=e!==null,j){W=!0,F(!1);return}N++,x=void 0,W=!1,G=!1,C=1,M=null,I=null,O="",b=[],v=[],J.clear(),R.clear(),k.textContent="",c.value="",A()})}ge().catch(()=>{T("trace-ledger").replaceChildren(a("p","trace-empty","轨迹视图暂时无法连接。"))});})();
+</script>
+</body>
+</html>

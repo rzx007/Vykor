@@ -21,6 +21,15 @@ description: Use when creating, extending, validating, packaging, or preparing m
 
 只声明用得上的组件。目的地已经明确时直接创建；否则在当前工作目录下选一个新目录。ID、外部服务、数据写入或权限存在关键歧义时才询问。不要覆盖已有目录，也不要修改已经安装的快照。
 
+## 桌面插件的默认界面
+
+用户指定的视觉样式优先。未指定的部分按以下规则设计。
+
+- 跟随宿主的浅色与深色主题，优先复用可用的主题变量和控件。MCP Apps 读取 `hostContext.styles.variables`。离线桌面页面通过 `desktop-sdk` 的 `context` 同步主题和减少动态效果偏好。样式变量缺失时，分别用中性色定义浅色和深色的背景、正文、次要文字和边框，强调色用于主要操作和焦点。
+- 页面保留一个主标题，用字号、字重和留白组织信息。辅助文字至少 `12px`，等宽字体用于代码、路径和结构化数据。列表用行距与轻分隔线区分条目，卡片只用于明确的功能分区。
+- 常用控件高 `32–36px`，紧凑控件至少 `28px`。主要操作用实心按钮，次要操作用轻量文字或图标按钮。输入框保留清晰边界，线条图标保持一致的尺寸和线宽。
+- 保留可见的键盘焦点和足够的文字对比度。图标按钮提供可读标签，错误和加载状态就地显示。动效用于状态变化，并遵循减少动态效果偏好。
+
 ## 先找对源码位置
 
 - 修改官方插件：直接在市场仓库的 [Excalidraw](https://github.com/rzx007/vykor-plugins/tree/main/plugins/excalidraw)、[研究与写作](https://github.com/rzx007/vykor-plugins/tree/main/plugins/knowledge-work)、[办公文档](https://github.com/rzx007/vykor-plugins/tree/main/plugins/office-work)目录修改代码、测试、版本和许可证，并向市场仓库提交 PR。官方构建条目使用 `localPath`。
