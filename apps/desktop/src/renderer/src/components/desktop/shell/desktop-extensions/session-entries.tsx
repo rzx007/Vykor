@@ -1,15 +1,5 @@
-import { useLayoutEffect, useState } from "react"
-import type { DesktopComposerPlacement } from "@vykor/protocol"
-import {
-  BookOpen,
-  FileText,
-  List,
-  MoreHorizontal,
-  PanelRight,
-  PanelsTopLeft,
-  Puzzle,
-  Search,
-} from "lucide-react"
+import { useLayoutEffect } from "react"
+import { MoreHorizontal } from "lucide-react"
 import { Tabs, TabsList, TabsTrigger } from "@renderer/components/motion/tabs"
 import { Button } from "@renderer/components/ui/button"
 import {
@@ -19,12 +9,11 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@renderer/components/ui/dropdown-menu"
-import { desktopExtensionKey, type DesktopExtensionEntry } from "@shared/desktop-extension-types"
+import { desktopExtensionKey } from "@shared/desktop-extension-types"
 import { useConversationScroller } from "../../conversation-page/transcript/conversation-scroll-context"
-import { entryKey, useDesktopExtensions } from "./context"
+import { useDesktopExtensions } from "./context"
+import { SessionActionButton, useSessionEntryActions } from "./session-entry-action"
 import { useSessionViews } from "./session-views"
-import { ComposerComponent } from "./composer-component"
-import { ComposerSlot } from "./composer-slot"
 
 export function TranscriptExtensionTarget({ sessionId }: { sessionId: string }) {
   const scroller = useConversationScroller()
@@ -86,100 +75,15 @@ export function ConversationExtensionTabs() {
   )
 }
 
-const actionIcons = {
-  "book-open": BookOpen,
-  "file-text": FileText,
-  list: List,
-  "panel-right": PanelRight,
-  "panels-top-left": PanelsTopLeft,
-  search: Search,
-}
-export function SessionExtensionButtons({
-  placement,
-}: {
-  placement: "conversation.header.actions" | DesktopComposerPlacement
-}) {
-  const host = useDesktopExtensions(),
-    session = useSessionViews()
-  const [error, setError] = useState("")
-  if (!session?.sessionId || !host?.snapshot?.online || host.catalogError) return null
-  const entries = host.snapshot.entries.filter((entry) =>
-    entry.placement === placement && (!entry.component || session.extensionSessionGeneration !== undefined)
-  )
-  if (!entries.length) return null
-  const open = async (entry: DesktopExtensionEntry) => {
-    try {
-      setError("")
-      const sessionId = session.sessionId!
-      const key = await window.desktop.desktopExtensions.actionTarget({
-        key: entryKey(entry),
-        sessionId,
-      })
-      if (window.location.hash.split("?")[0] !== "#/conversation/" + encodeURIComponent(sessionId))
-        return
-      session.open(key)
-    } catch {
-      setError("当前会话无法打开此扩展")
-    }
-  }
-  const renderButton = (entry: DesktopExtensionEntry) => {
-    const Icon = actionIcons[entry.icon as keyof typeof actionIcons] ?? Puzzle
-    return (
-      <Button
-        key={desktopExtensionKey(entry)}
-        type="button"
-        shape="circle"
-        title={entry.title}
-        aria-label={entry.title}
-        size="icon-sm"
-        variant="ghost"
-        onClick={() => void open(entry)}
-      >
-        <Icon />
-      </Button>
-    )
-  }
-  if (placement !== "conversation.header.actions") {
-    const sessionId = session.sessionId
-    const generation = host.snapshot.connectionGeneration
-    return (
-      <>
-        <ComposerSlot
-          placement={placement}
-          entries={entries.sort((a, b) => a.pluginId.localeCompare(b.pluginId))}
-          renderEntry={(entry) =>
-            entry.component ? (
-              <ComposerComponent
-                key={JSON.stringify([
-                  generation,
-                  session.extensionSessionGeneration,
-                  sessionId,
-                  entry.scope,
-                  entry.version,
-                  entry.packageDigest,
-                  entry.approvedCapabilities,
-                ])}
-                entry={entry}
-                placement={placement}
-                sessionId={sessionId}
-                generation={generation}
-              />
-            ) : (
-              renderButton(entry)
-            )
-          }
-        />
-        {error && (
-          <span role="alert" className="text-xs text-destructive">
-            {error}
-          </span>
-        )}
-      </>
-    )
-  }
+export function SessionHeaderActions() {
+  const actions = useSessionEntryActions("conversation.header.actions")
+  if (!actions?.entries.length) return null
+  const { entries, open, error } = actions
   return (
     <div className="flex shrink-0 items-center gap-1">
-      {entries.slice(0, 2).map(renderButton)}
+      {entries.slice(0, 2).map((entry) => (
+        <SessionActionButton key={desktopExtensionKey(entry)} entry={entry} onOpen={open} />
+      ))}
       {entries.length > 2 && (
         <DropdownMenu>
           <DropdownMenuTrigger
@@ -206,11 +110,7 @@ export function SessionExtensionButtons({
           </DropdownMenuContent>
         </DropdownMenu>
       )}
-      {error && (
-        <span role="alert" className="text-xs text-destructive">
-          {error}
-        </span>
-      )}
+      {error}
     </div>
   )
 }

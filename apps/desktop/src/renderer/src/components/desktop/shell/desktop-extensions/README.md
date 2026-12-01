@@ -10,7 +10,9 @@
 - [floating-layer.tsx](floating-layer.tsx) 保存当前打开的浮窗。插件页面决定背景。鼠标进入浮窗或键盘聚焦时，宿主显示顶部拖动把手和右上角的更多操作菜单；边缘和四角可调整大小。聚焦把手后，方向键移动，Alt + 方向键调整大小。操作结束后由 Main 保存矩形，重启时只恢复已允许恢复且仍打开的浮窗。
 - [image.tsx](image.tsx) 显示 Main 核验过的图片与静态首帧，读取失败时显示调用方提供的备用内容。
 - [session-views.tsx](session-views.tsx) 把当前会话页上报给 Main，按会话保留已打开的标签和面板。页面留在主窗口根部，标签和右栏为它提供显示区域。切走会话会隐藏页面并关闭数据访问。
-- [session-entries.tsx](session-entries.tsx) 从已安装的声明生成会话标签和操作按钮。宿主核对按钮目标后打开视图。
+- [session-entries.tsx](session-entries.tsx) 显示会话标签和页头操作。页头直接显示前两个操作，其余收入菜单。
+- [session-entry-action.tsx](session-entry-action.tsx) 提供当前会话指定位置的条目和打开视图的按钮。页头和输入框共用这条路径，主进程核对目标后，界面确认仍在同一会话再打开。
+- [composer-extensions.tsx](composer-extensions.tsx) 根据输入框位置的声明显示按钮或 React 控件。连接、会话订阅、插件版本或授权变化时，重新绑定对应控件。
 - [composer-slot.tsx](composer-slot.tsx) 布置输入框上方及工具栏左右的条目。工具栏空间不足时原地切换到「更多」弹层，同一个控件只挂载一份。
 - [composer-component.tsx](composer-component.tsx) 加载主进程核验过的组件模块，与桌面共享 React。组件的草稿插入请求交给会话操作入口。会话切换、订阅断线、资源替换或授权撤回时卸载控件。主会话订阅恢复后的快照携带新的代次，界面据此重新挂载控件。
 - [session-actions.tsx](session-actions.tsx) 在宿主中定位原消息或预览待追加文字。确认时重新向 Main 核对授权，并从当前可写输入框的草稿末尾追加。

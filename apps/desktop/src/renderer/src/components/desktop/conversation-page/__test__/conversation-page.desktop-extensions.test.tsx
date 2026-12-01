@@ -18,10 +18,11 @@ import type {
   DesktopExtensionSnapshot,
 } from "@shared/desktop-extension-types"
 import { ExtensionContext } from "../../shell/desktop-extensions/context"
+import { ComposerExtensions } from "../../shell/desktop-extensions/composer-extensions"
 import { PluginPreferences } from "../../plugin-page/plugins/plugin-preferences"
 import {
   ConversationExtensionTabs,
-  SessionExtensionButtons,
+  SessionHeaderActions,
 } from "../../shell/desktop-extensions/session-entries"
 import {
   SessionViewsProvider,
@@ -66,8 +67,8 @@ function Page() {
   return (
     <>
       <ConversationExtensionTabs />
-      <SessionExtensionButtons placement="conversation.header.actions" />
-      <SessionExtensionButtons placement="composer.toolbar.right" />
+      <SessionHeaderActions />
+      <ComposerExtensions placement="composer.toolbar.right" />
       {host?.selected && <SessionViewAnchor id={host.selected} />}
       <textarea id="message-composer" />
       <PluginPreferences pluginId="demo" />
@@ -160,8 +161,8 @@ beforeEach(() => {
     },
   })
 })
-afterEach(() => {
-  act(() => root.unmount())
+afterEach(async () => {
+  await act(async () => root.unmount())
   container.remove()
   resetDesktopSessionStore()
   vi.clearAllMocks()
@@ -262,6 +263,32 @@ it("binds a fresh control after the same chat reconnects, even when snapshots co
   await act(async () => append.click())
   expect(selectDraftDocument(useDesktopSessionStore.getState(), sessionComposerScope("A")).items)
     .toContainEqual({ type: "text", text: "追加" })
+})
+
+it("opens a composer action in its own session and ignores a target returned after switching chats", async () => {
+  const button = { ...action, id: "toolbar", placement: "composer.toolbar.right" } as const
+  snapshot.entries = [record, button]
+  const click = () => container
+    .querySelector<HTMLButtonElement>('[data-composer-extension] button[aria-label="打开会话记录"]')!
+    .click()
+  let resolveTarget!: (entry: DesktopExtensionEntry) => void
+  target.mockReturnValueOnce(new Promise<DesktopExtensionEntry>((resolve) => {
+    resolveTarget = resolve
+  }))
+
+  await render("A")
+  await act(async () => click())
+  await render("B")
+  await act(async () => resolveTarget(record))
+  expect(host?.views).toHaveLength(0)
+
+  await act(async () => click())
+  expect(target).toHaveBeenLastCalledWith({
+    key: { id: "toolbar", pluginId: "demo", sourceKey: "source" },
+    sessionId: "B",
+  })
+  expect(host?.views.map((view) => view.sessionId)).toEqual(["B"])
+  expect(mountComponent).not.toHaveBeenCalled()
 })
 
 it("opens a validated native target, retains each session's frame and replaces private DOM on a reduced grant", async () => {

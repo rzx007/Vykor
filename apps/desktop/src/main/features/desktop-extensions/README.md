@@ -8,7 +8,9 @@
 
 新增窗口 SDK 校验放在本目录。相关回归在 [__test__/](./__test__/README.md)。
 
-`component-modules.ts` 把已核对摘要的 JS 模块提供给持有挂载的主窗口。输入框原生组件须获准 `desktop:nativeComponent`。模块通过作用于该资源地址的 import map 共用桌面 React；主进程把组件回调固定到挂载会话。插入草稿沿用已有的一次性确认，切换会话、停用和替换包都会使原挂载失效。
+`service.ts` 的 `mount` 和 `mountComponent` 分别处理 HTML 页面和 React 组件。两者共用资源读取流程，读取前后都核对安装身份、授权及绑定的会话。核对通过后，`mount` 检查同一窗口与会话是否已打开该页面，再生成供子 frame 加载的地址。`mountComponent` 向 `component-modules.ts` 登记 JS 模块，并记住当前会话令牌。
+
+输入框原生组件须获准 `desktop:nativeComponent`。模块通过仅对该资源地址生效的 import map 共用桌面 React。插入草稿沿用已有的一次性确认，切换会话、停用和替换包都会使原挂载失效。
 
 侧栏打开 `main.page` 时传入目录报告的连接代次。Main 在读取 HTML 前后核对连接和安装身份。包被替换后，Main 把仍打开的旧页面标识列入目录快照。即使包回退到原版，工作台也会显示重载入口，等用户确认后再换页。连接被替换后，旧页释放，用户可从新目录再次打开。工作台只取得窗口上下文，视图状态按来源、插件、页面和状态版本保存。
 

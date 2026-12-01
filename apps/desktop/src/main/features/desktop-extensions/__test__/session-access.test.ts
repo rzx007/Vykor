@@ -295,6 +295,13 @@ it("mounts approved code only in its owner toolbar and checks insertion again on
   h.bytes.mockResolvedValue({ ...component, bytes })
   const { connectionGeneration } = await h.service.snapshot(5)
   const input = { key: h.key(entry.id), expectedPackageDigest: entry.packageDigest, sessionId: "chat", expectedConnectionGeneration: connectionGeneration }
+  await expect(h.service.mount(5, input)).rejects.toThrow()
+  h.bytes.mockImplementationOnce(async () => {
+    h.service.setSessionRoute(5, { sessionId: null })
+    h.service.setSessionRoute(5, { sessionId: "chat" })
+    return { ...component, bytes }
+  })
+  await expect(h.service.mountComponent(5, input)).rejects.toThrow()
   const mounted = await h.service.mountComponent(5, input)
   const request = { url: mounted.url, ownerId: 5, frameTreeNodeId: 1, mainFrameTreeNodeId: 1, method: "GET", resourceType: "script" }
   expect(h.service.components.authorizeRequest(request)).toBe(true)

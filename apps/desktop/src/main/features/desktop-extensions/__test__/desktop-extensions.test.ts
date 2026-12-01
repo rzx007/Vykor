@@ -163,6 +163,13 @@ it("drops delayed workbench bytes when another data source has an identical work
   await expect(f.request(second.bindingId, "view.close")).resolves.toEqual({ key: nextKey })
 })
 
+it("registers a document only once when the same window opens it concurrently", async () => {
+  const f = fixture()
+  const results = await Promise.allSettled([f.mount(), f.mount()])
+  expect(results.map(result => result.status).sort()).toEqual(["fulfilled", "rejected"])
+  f.service.dispose()
+})
+
 it("requires the main window, its actual child document and a single handshake", async () => {
   const f = fixture()
   const owner = { id: 42, mainFrame: {}, isDestroyed: () => false }

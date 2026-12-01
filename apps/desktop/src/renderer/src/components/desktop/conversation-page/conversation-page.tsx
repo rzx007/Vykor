@@ -1,5 +1,6 @@
 import { ConversationFind } from "./transcript/conversation-find"
-import { ConversationExtensionTabs, SessionExtensionButtons, TranscriptExtensionTarget } from "../shell/desktop-extensions/session-entries"
+import { ComposerExtensions } from "../shell/desktop-extensions/composer-extensions"
+import { ConversationExtensionTabs, SessionHeaderActions, TranscriptExtensionTarget } from "../shell/desktop-extensions/session-entries"
 import { SessionViewAnchor, useSessionViews } from "../shell/desktop-extensions/session-views"
 import { submitConversationDraft } from "./session/submit-conversation-draft"
 import { pluginAppModelContexts } from "../shell/plugin-apps/plugin-app-model-context"
@@ -553,7 +554,7 @@ function ConversationPane({
             </div>
 
             <div className="ml-auto flex shrink-0 items-center gap-2">
-              <SessionExtensionButtons placement="conversation.header.actions" />
+              <SessionHeaderActions />
               <OpenWithSplitButton folderPath={sessionView?.session.cwd ?? selectedProject?.path} />
               <SessionSummaryPopover
                 onOpenApps={onOpenApps}
@@ -811,10 +812,10 @@ function ConversationPane({
                     </Select>
                   </div>
                 ) : null}
-                <SessionExtensionButtons placement="composer.above" />
+                <ComposerExtensions placement="composer.above" />
                 <Composer
-                  toolbarLeft={<SessionExtensionButtons placement="composer.toolbar.left" />}
-                  toolbarRight={<SessionExtensionButtons placement="composer.toolbar.right" />}
+                  toolbarLeft={<ComposerExtensions placement="composer.toolbar.left" />}
+                  toolbarRight={<ComposerExtensions placement="composer.toolbar.right" />}
                   composerScope={composerScope}
                   key={composerScope}
                   id="message-composer"

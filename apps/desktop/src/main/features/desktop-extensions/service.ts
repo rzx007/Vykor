@@ -50,6 +50,7 @@ import {
   readExtensionTool,
   requireSessionMessage,
   sessionToolPart,
+  type ExtensionSession,
 } from "./session-access"
 
 export interface ExtensionConnection {
@@ -91,6 +92,16 @@ interface Binding extends SessionBinding {
   epoch: number
   mountedCapabilities: string[]
   handshaken: boolean
+}
+interface MountResource {
+  resource: DesktopContributionResource
+  needsSession: boolean
+  register(source: string, client: object, session?: ExtensionSession): {
+    mountId: string
+    url: string
+    visible: boolean
+    componentSessionToken?: object
+  }
 }
 class CatalogOfflineError extends Error {
   constructor(cause: unknown) {
@@ -415,28 +426,70 @@ export class DesktopExtensionService {
     return data.bytes
   }
   mount(owner: number, input: Input<"mount">) {
-    return this.mountEntry(owner, input, false)
+    return this.mountResource(owner, input, (entry, generation) => {
+      const resource = entry.html
+      if (
+        resource?.mimeType !== "text/html" ||
+        !["start.visual", "shell.floating", "conversation.view", "tools.panel",
+          "settings.extension", "main.page"].includes(entry.placement) ||
+        (entry.placement === "main.page" &&
+          (generation !== input.expectedConnectionGeneration || input.sessionId !== undefined))
+      )
+        return denied()
+      const key = desktopExtensionKey(entry)
+      return {
+        resource,
+        needsSession: sessionPlacement(entry.placement),
+        register: (html, client, session) => {
+          for (const binding of this.bindings.values()) {
+            if (
+              binding.owner === owner &&
+              binding.sessionId === session?.sessionId &&
+              desktopExtensionKey(binding.entry) === key
+            )
+              return denied()
+          }
+          const document = this.deps.documents.register({
+            ownerId: owner, connection: client, html, sha256: resource.sha256,
+          })
+          return { ...document, visible: !acceptsSession(entry) }
+        },
+      }
+    })
   }
   mountComponent(owner: number, input: Input<"mountComponent">) {
-    return this.mountEntry(owner, input, true)
+    return this.mountResource(owner, input, (entry, generation) => {
+      const resource = entry.component
+      if (
+        resource?.mimeType !== "text/javascript" ||
+        !isDesktopComposerPlacement(entry.placement) ||
+        generation !== input.expectedConnectionGeneration
+      )
+        return denied()
+      return {
+        resource,
+        needsSession: true,
+        register: (source, _client, session) => {
+          if (!session) return sessionDenied()
+          const identity = JSON.stringify([desktopExtensionKey(entry), entry.packageDigest, resource.sha256])
+          const module = this.components.register(owner, identity, source)
+          return { ...module, visible: true, componentSessionToken: session.token }
+        },
+      }
+    })
   }
-  private async mountEntry(owner: number, input: Input<"mount">, component: boolean) {
+  private async mountResource(
+    owner: number,
+    input: Input<"mount">,
+    prepare: (entry: DesktopExtensionEntry, generation: number) => MountResource
+  ) {
     const route = this.sessions.routeIdentity(owner),
       initial = this.deps.primarySession?.(owner)
     const epoch = this.ownerEpoch(owner),
       auth = await this.fresh(owner, epoch)
     const entry = this.entry(auth.entries, input.key)
-    if (
-      entry.placement === "main.page" &&
-      (auth.generation !== input.expectedConnectionGeneration || input.sessionId !== undefined)
-    )
-      return denied()
-    if (
-      component &&
-      (auth.generation !== input.expectedConnectionGeneration || !isDesktopComposerPlacement(entry.placement))
-    )
-      return denied()
-    const needsSession = component || sessionPlacement(entry.placement)
+    if (entry.packageDigest !== input.expectedPackageDigest) return denied()
+    const { resource, needsSession, register } = prepare(entry, auth.generation)
     const session = needsSession ? this.sessions.primary(owner, auth.connection.client) : undefined
     if (
       needsSession &&
@@ -446,18 +499,9 @@ export class DesktopExtensionService {
         input.sessionId !== session.sessionId)
     )
       return sessionDenied()
-    const resource = component ? entry.component : entry.html
-    if (
-      !resource ||
-      resource.mimeType !== (component ? "text/javascript" : "text/html") ||
-      (!component && !["start.visual", "shell.floating", "conversation.view", "tools.panel",
-        "settings.extension", "main.page"].includes(entry.placement)) ||
-      entry.packageDigest !== input.expectedPackageDigest
-    )
-      return denied()
     const bytes = await this.resource(auth, entry, resource)
     const source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
-    const current = await this.fresh(owner, epoch)
+    await this.fresh(owner, epoch)
     this.assertAuthority(owner, epoch, auth)
     if (
       session &&
@@ -465,36 +509,24 @@ export class DesktopExtensionService {
         this.sessions.routeIdentity(owner) !== route)
     )
       return sessionDenied()
-    const mountedEntry = this.entry(current.entries, input.key)
-    if (
-      !sameExtensionDocument(entry, mountedEntry) ||
-      (!component &&
-        [...this.bindings.values()].some(
-          (binding) =>
-            binding.owner === owner &&
-            binding.sessionId === session?.sessionId &&
-            desktopExtensionKey(binding.entry) === desktopExtensionKey(entry)
-        ))
-    )
-      return denied()
-    const { mountId, url } = component
-      ? this.components.register(owner, JSON.stringify([desktopExtensionKey(entry), entry.packageDigest, resource.sha256]), source)
-      : this.deps.documents.register({ ownerId: owner, connection: auth.connection.client, html: source, sha256: resource.sha256 })
-    const binding: Binding = {
+    const mountedEntry = this.entry(this.entries, input.key)
+    if (!sameExtensionDocument(entry, mountedEntry)) return denied()
+    // Register and save the binding synchronously while this authority and route are current.
+    const { mountId, url, visible, componentSessionToken } = register(source, auth.connection.client, session)
+    this.bindings.set(mountId, {
       id: mountId,
       owner,
       epoch,
       client: auth.connection.client,
       entry: mountedEntry,
       mountedCapabilities: mountedEntry.approvedCapabilities,
-      visible: component || !acceptsSession(entry),
+      visible,
+      componentSessionToken,
       viewEpoch: 0,
       sessionId: session?.sessionId,
       handshaken: false,
       replaced: false,
-    }
-    if (component) binding.componentSessionToken = session!.token
-    this.bindings.set(mountId, binding)
+    })
     return { bindingId: mountId, url }
   }
   private binding(owner: number, id: string): Binding {
