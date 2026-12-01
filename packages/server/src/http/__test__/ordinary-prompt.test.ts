@@ -125,7 +125,7 @@ it("does not let a scoped approval impersonate Desktop or target another Run", a
     const [request] = server.application.permissions.listRequests({ sessionId: session.id });
     const approval = await call("/session-access", "instance", { projectIds: [project.id], operations: ["permission.reply"] });
     expect(approval.status).toBe(201);
-    const { token } = await approval.json();
+    const { token, id: grantId } = await approval.json();
     const path = `/permissions/${request!.id}/reply`;
     const body = { libraryID: server.store.libraryId, sessionID: session.id, runID: run.id, status: "approved", decision: "once" };
     expect((await call(path, token, { ...body, runID: "other" })).status).toBe(409);
@@ -139,9 +139,39 @@ it("does not let a scoped approval impersonate Desktop or target another Run", a
     expect((await call(`/permissions/${restricted.id}/reply`, token, body)).status).toBe(403);
     privateApproval.abort();
     await configuration;
-    expect((await call(path, token, body)).status).toBe(200);
-    expect((await call(path, token, body)).status).toBe(200);
-    expect((await call(path, token, { ...body, status: "denied" })).status).toBe(409);
+    let reading!: () => void;
+    let complete!: () => void;
+    const entered = new Promise<void>(resolve => { reading = resolve; });
+    const released = new Promise<void>(resolve => { complete = resolve; });
+    const delayed = new Request("http://localhost" + path, {
+      method: "POST", duplex: "half",
+      headers: { [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), authorization: `Bearer ${token}` },
+      body: new ReadableStream({
+        async pull(controller) {
+          reading();
+          await released;
+          controller.enqueue(new TextEncoder().encode(JSON.stringify(body)));
+          controller.close();
+        },
+      }, { highWaterMark: 0 }),
+    } as RequestInit & { duplex: "half" });
+    const waiting = server.app.fetch(delayed);
+    await entered;
+    const revoked = await server.app.request(`/session-access/${grantId}`, {
+      method: "DELETE", headers: {
+        [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), authorization: "Bearer instance",
+      },
+    });
+    complete();
+    expect(revoked.status).toBe(204);
+    expect((await waiting).status).toBe(401);
+    expect(server.application.permissions.getRequest(request!.id)?.status).toBe("pending");
+    const renewed = (await (await call("/session-access", "instance", {
+      projectIds: [project.id], operations: ["permission.reply"],
+    })).json()).token;
+    expect((await call(path, renewed, body)).status).toBe(200);
+    expect((await call(path, renewed, body)).status).toBe(200);
+    expect((await call(path, renewed, { ...body, status: "denied" })).status).toBe(409);
     await held;
   } finally {
     await server.close();

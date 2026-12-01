@@ -39,7 +39,7 @@ node --import ./apps/cli/node_modules/tsx/dist/loader.mjs apps/client-docs/examp
 ## 验证和回退
 
 - `web-write` 在 Chrome 中完成。模型响应和回包丢失由夹具控制。创建、受理、排队、停止、审批和文件写入经过生产入口。
-- `ordinary-prompt.test.ts` 通过真实 HTTP 路由验证并发、重启、同 ID 冲突、项目外授权、审批目标和受管工作区。Windows 可设置 `VYKOR_TEST_WSL_WORKTREES=1` 加跑 WSL 工作树中断恢复。审批权限边界单测准备了运行记录，完整审批派发由浏览器用例验证。
+- `ordinary-prompt.test.ts` 通过真实 HTTP 路由验证并发、重启、同 ID 冲突、项目外授权和审批目标，并覆盖等待工作区设置及读取审批请求体时撤权的情况。Windows 可设置 `VYKOR_TEST_WSL_WORKTREES=1` 加跑 WSL 工作树中断恢复。审批权限边界测试准备了运行记录，完整审批派发由浏览器用例验证。
 - 阶段一、二的 SDK 状态读取、事件隔离、分支和草稿恢复继续使用原回归。原生和插件发送、临时会话、附件和历史编辑保留原有入口，全量宿主迁移留到下一阶段。
 - Desktop 会话、扩展草稿确认及集成回归已运行。集成套件中的九项真实 Windows 电脑控制用例按现有设置跳过，安装包的完整手工验收留待单独执行。
 
