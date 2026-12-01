@@ -25,20 +25,15 @@ it("does not expose retired UI IPC", () => {
   expect(Object.values(IpcChannels).some((channel) => channel.startsWith("plugin-ui:"))).toBe(false)
 })
 
-it("forwards the chosen delivery and exact Run target for a follow-up", async () => {
+it("passes an explicit Computer prompt to its dedicated host channel", async () => {
   const input = {
-    id: "follow-up", sessionId: "side-chat", delivery: "steer" as const, expectedActiveRunId: "run",
-    items: [{ type: "text" as const, text: "clarify" }],
+    id: "computer", sessionId: "chat", requireComputer: true as const,
+    items: [{ type: "text" as const, text: "open the calculator" }],
     attachments: [],
   }
   await desktopAPI.sessions.sendPrompt(input)
   expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.sessionSendPrompt, input)
-})
-
-it("forwards a read-only child activity request to the session bridge", async () => {
-  const input = { sessionId: "parent", jobId: "child", runId: "run" }
-  await desktopAPI.sessions.readAgentActivity(input)
-  expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.sessionAgentActivity, input)
+  expect(IpcChannels.sessionSendPrompt).toBe("computer:submit-prompt")
 })
 
 describe("desktop activity preload bridge", () => {
@@ -76,51 +71,30 @@ describe("desktop activity preload bridge", () => {
     expect(electron.removeListener).toHaveBeenCalledWith(IpcEvents.trayNotificationClicked, wrapped)
   })
   it("opens the global activity stream", async () => {
-    await desktopAPI.activity.open()
-    expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.activityOpen)
+    await desktopAPI.scheduledActivity.open()
+    expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.scheduledActivityOpen)
   })
 
   it("delivers updates and removes the same wrapped listener", () => {
     const listener = vi.fn()
-    const unsubscribe = desktopAPI.activity.onUpdated(listener)
+    const unsubscribe = desktopAPI.scheduledActivity.onUpdated(listener)
     const [, wrapped] = electron.on.mock.lastCall!
-    expect(electron.on).toHaveBeenCalledWith(IpcEvents.activityUpdated, wrapped)
+    expect(electron.on).toHaveBeenCalledWith(IpcEvents.scheduledActivityUpdated, wrapped)
 
     const update = { cursor: 4, delivery: "live", sessions: [], scheduled: [] }
     wrapped({}, update)
     expect(listener).toHaveBeenCalledWith(update)
     unsubscribe()
-    expect(electron.removeListener).toHaveBeenCalledWith(IpcEvents.activityUpdated, wrapped)
+    expect(electron.removeListener).toHaveBeenCalledWith(IpcEvents.scheduledActivityUpdated, wrapped)
   })
 })
 
-describe("desktop session update preload bridge", () => {
-  it("acknowledges updates and requests a resync over fixed channels", async () => {
-    const sessions = Reflect.get(desktopAPI, "sessions") as Record<string, unknown> | undefined
-    const acknowledge = sessions && Reflect.get(sessions, "acknowledgeUpdate")
-    const requestResync = sessions && Reflect.get(sessions, "requestUpdateResync")
-    expect(acknowledge).toBeTypeOf("function")
-    expect(requestResync).toBeTypeOf("function")
-    if (typeof acknowledge !== "function" || typeof requestResync !== "function") return
-
-    const ack = {
-      subscriptionId: "primary",
-      generation: 1,
-      deliveryId: "d1",
-      result: "applied",
-    }
-    const resync = {
-      subscriptionId: "primary",
-      generation: 1,
-      deliveryId: "d1",
-      lastAppliedDeliveryId: "d1",
-    }
-    await acknowledge(ack)
-    await requestResync(resync)
-
-    expect(electron.invoke).toHaveBeenCalledWith("session:update-ack", ack)
-    expect(electron.invoke).toHaveBeenCalledWith("session:update-resync", resync)
-  })
+it("does not expose retired session creation, update ACK or resync", () => {
+  expect(desktopAPI.sessions).not.toHaveProperty("create")
+  expect(desktopAPI.sessions).not.toHaveProperty("acknowledgeUpdate")
+  expect(desktopAPI.sessions).not.toHaveProperty("requestUpdateResync")
+  expect(Object.values(IpcChannels)).not.toContain("session:update-ack")
+  expect(Object.values(IpcChannels)).not.toContain("session:update-resync")
 })
 
 describe("desktop attachment preload bridge", () => {
@@ -320,10 +294,11 @@ describe("desktop MCP preload bridge", () => {
   })
 })
 
-it("checks a prompt identity through the read-only recovery channel", async () => {
+it("checks an explicit Computer prompt identity through its host recovery channel", async () => {
   const input = { sessionId: "s", inputId: "original" }
   await desktopAPI.sessions.checkPromptAccepted(input)
   expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.sessionCheckPromptAccepted, input)
+  expect(IpcChannels.sessionCheckPromptAccepted).toBe("computer:check-prompt-accepted")
 })
 
 it("gives settings the host status and keeps availability a boolean for chat", async () => {

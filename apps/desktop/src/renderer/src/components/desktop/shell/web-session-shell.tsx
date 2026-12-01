@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react"
-import { isOrdinaryPermissionRequest, type SessionWriteOperation } from "@vykor/protocol"
+import { isHostPermissionRun, isOrdinaryPermissionRequest, type SessionWriteOperation } from "@vykor/protocol"
 import { Button } from "@renderer/components/ui/button"
 import { Input } from "@renderer/components/ui/input"
 import { markStartupOverlayReady } from "@renderer/startup-overlay"
-import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { attachScopedSessionActivity, useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { acceptSidebarRow } from "@renderer/stores/desktop-session/activity-state"
 import { samePath } from "@renderer/stores/desktop-session/helpers"
 import { sidebarQuery, useSidebarConnection, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { observeSession, type SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
@@ -24,10 +25,28 @@ import {
   ArchivedSessionList, ProjectGroup, SessionList, SessionRow,
 } from "../layout/main-layout/sidebar/sidebar-session-groups"
 
+function applyWebSidebar(lists: Awaited<ReturnType<SidebarConnection["list"]>>, cursor: number): void {
+  useDesktopSessionStore.setState(({ activity }) => {
+    const current = (row: DesktopSessionRecord) => acceptSidebarRow(activity, row.id, cursor)
+    const sessions = lists.sessions.filter(current)
+    const archivedSessions = lists.archivedSessions.filter(current)
+    return {
+      projects: lists.projects,
+      sessions,
+      archivedSessions,
+      sidebarScope: {
+        sessions: new Set([...sessions, ...archivedSessions].map(session => session.id)),
+        projects: new Set(lists.projects.map(project => project.id)),
+      },
+    }
+  })
+}
+
 export default function WebSessionShell(): React.JSX.Element {
   const projects = useDesktopSessionStore(state => state.projects)
   const sessions = useDesktopSessionStore(state => state.sessions)
   const archived = useDesktopSessionStore(state => state.archivedSessions)
+  const activity = useDesktopSessionStore(state => state.activity.sessions)
   const [baseUrl, setBaseUrl] = useState("http://127.0.0.1:4310")
   const [token, setToken] = useState("")
   const [status, setStatus] = useState("")
@@ -42,14 +61,26 @@ export default function WebSessionShell(): React.JSX.Element {
   const connection = useSidebarConnection()
   useEffect(() => {
     markStartupOverlayReady()
-    return sidebarQuery.subscribe(() => {
+    const detach = sidebarQuery.subscribe(() => {
       if (sidebarQuery.connection) return
-      useDesktopSessionStore.setState({ projects: [], sessions: [], archivedSessions: [] })
+      useDesktopSessionStore.setState({ projects: [], sessions: [], archivedSessions: [], sidebarScope: undefined })
       setSelected(undefined)
       setWriteAccess(undefined)
       setStatus(sidebarQuery.reason)
       setBusy(false)
     })
+    const detachActivity = attachScopedSessionActivity({
+      refreshDirectory(connection) {
+        const cursor = useDesktopSessionStore.getState().activity.cursor
+        void connection.list().then(lists => {
+          if (!connection.signal.aborted) applyWebSidebar(lists, cursor)
+        }).catch(() => undefined)
+      },
+      sessionUnavailable(ids) {
+        setSelected(value => value && ids.has(value.id) ? undefined : value)
+      },
+    })
+    return () => { detachActivity(); detach() }
   }, [])
 
   async function connect(event: FormEvent<HTMLFormElement>): Promise<void> {
@@ -60,9 +91,10 @@ export default function WebSessionShell(): React.JSX.Element {
     try {
       const connection = sidebarQuery.connect({ baseUrl, token })
       try {
+        const cursor = useDesktopSessionStore.getState().activity.cursor
         const [lists, writable] = await Promise.all([connection.list(), connection.writeAccess().catch(() => undefined)])
         if (connection.signal.aborted) return
-        useDesktopSessionStore.setState(lists)
+        applyWebSidebar(lists, cursor)
         setWriteAccess(writable)
         setReadRevision(revision => revision + 1)
         setStatus("已连接")
@@ -82,6 +114,7 @@ export default function WebSessionShell(): React.JSX.Element {
     navigationRevision.current++
     if (selected?.id === session.id) setReadRevision(revision => revision + 1)
     setSelected(session)
+    useDesktopSessionStore.getState().markActivitySessionRead(session.id)
   }
   const actions = { onOpen: openSession }
   const belongs = (session: DesktopSessionRecord, project: (typeof projects)[number]) =>
@@ -106,7 +139,8 @@ export default function WebSessionShell(): React.JSX.Element {
             <summary className="cursor-pointer px-2 py-1 text-sm">活动会话</summary>
             {projects.map(project => <ProjectGroup key={project.id} project={project}
               sessions={sessions.filter(session => belongs(session, project))}
-              activeSessionId={activeSessionId} expanded={expanded[project.id] ?? true} running={false}
+              activeSessionId={activeSessionId} expanded={expanded[project.id] ?? true}
+              running={sessions.some(session => belongs(session, project) && activity[session.id]?.executionState === "running")}
               onToggle={() => setExpanded(previous => ({ ...previous, [project.id]: !(previous[project.id] ?? true) }))}
               actions={actions} />)}
             <SessionList>
@@ -151,41 +185,49 @@ function WebConversation({ connection, session, writeAccess }: {
   writeAccess?: Awaited<ReturnType<SidebarConnection["writeAccess"]>>
 }): React.JSX.Element {
   const [view, setView] = useState<DesktopSessionView>()
-  const [imageAccess, setImageAccess] = useState<SessionReadAccess>()
-  const [libraryID, setLibraryID] = useState<string>()
+  const [readAccess, setReadAccess] = useState<SessionReadAccess>()
   const [error, setError] = useState<string>()
   const [filesOpen, setFilesOpen] = useState(false)
   const [requestedPath, setRequestedPath] = useState<string>()
   const [controlError, setControlError] = useState<string>()
   const [replying, setReplying] = useState<string>()
   const [controlBusy, setControlBusy] = useState(false)
-  const controlSignal = useRef<AbortSignal>(undefined)
+  const activitySeq = useDesktopSessionStore(state => state.activity.sessions[session.id]?.activitySeq)
   useEffect(() => {
     const controller = new AbortController()
-    controlSignal.current = controller.signal
     void observeSession(connection, session.id, (update, access) => {
-      setLibraryID(update.libraryID)
       setView(desktopSessionView(update, desktopSessionRecord(update.session)))
-      setImageAccess(access)
+      setReadAccess(access)
+      if (!access) {
+        setControlBusy(false)
+        setReplying(undefined)
+        setControlError(undefined)
+      }
     },
       reason => {
         setView(undefined)
+        setReadAccess(undefined)
         setError(reason instanceof Error ? reason.message : String(reason))
       }, controller.signal)
     return () => controller.abort()
   }, [connection, session.id])
+  useEffect(() => {
+    if (readAccess && !readAccess.signal.aborted)
+      useDesktopSessionStore.getState().markActivitySessionRead(session.id)
+  }, [activitySeq, readAccess, session.id])
   const selected = view?.session ?? session
   const pending = view?.permissions.filter(request => request.status === "pending").length ?? 0
   const running = view?.runs.some(run => run.status === "running" || run.status === "pending") ?? false
-  const matchingAccess = writeAccess?.libraryID === libraryID ? writeAccess : undefined
+  const libraryID = readAccess && !readAccess.signal.aborted ? readAccess.libraryID : undefined
+  const matchingAccess = libraryID && writeAccess?.libraryID === libraryID ? writeAccess : undefined
   const canSend = selected.status !== "archived" && matchingAccess?.operations.includes("prompt") === true
   const can = (operation: SessionWriteOperation) => !!libraryID && matchingAccess?.operations.includes(operation) === true
   const activeRun = view?.runs.find(run => run.status === "running")
   const ordinaryPermissions = view?.permissions.filter(permission =>
-    permission.status === "pending" && isOrdinaryPermissionRequest(permission) && permission.runId === activeRun?.id) ?? []
+    permission.status === "pending" && !isHostPermissionRun(activeRun) && isOrdinaryPermissionRequest(permission) && permission.runId === activeRun?.id) ?? []
   const queue = queuedPrompts(view ?? null, {})
   async function control(action: (signal: AbortSignal) => Promise<unknown>, permissionId?: string): Promise<void> {
-    const signal = controlSignal.current
+    const signal = readAccess?.signal
     if (!signal || signal.aborted || controlBusy) return
     setControlBusy(true)
     setReplying(permissionId)
@@ -227,7 +269,7 @@ function WebConversation({ connection, session, writeAccess }: {
         <ConversationScroller>
           <ConversationScrollerViewport className="px-4">
             <ConversationTranscript messages={view.messages} inputs={view.inputs} parts={view.parts}
-              ordinaryImageAccess={imageAccess ?? null}
+              ordinaryImageAccess={readAccess ?? null}
               runs={view.runs} tasks={view.tasks} running={running} pendingPermissionCount={pending}
               canEditLastUserMessage={false} onEditLastUserMessage={() => {}}
               onCopyAssistantMessage={async content => { await copyConversationText(content) }}
@@ -266,7 +308,7 @@ function WebConversation({ connection, session, writeAccess }: {
           }, { signal }), requestID)
         }} />}
     </>}
-    {view && libraryID && <WebPromptComposer key={libraryID} libraryID={libraryID} connection={connection}
+    {view && libraryID && readAccess && <WebPromptComposer key={libraryID} libraryID={libraryID} connection={connection} viewSignal={readAccess.signal}
       sessionId={session.id} canSend={canSend} activeRunId={can("prompt.steer") ? activeRun?.id : undefined}
       canRecover={can("prompt.reconcile")} />}
   </section>

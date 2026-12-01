@@ -4,6 +4,8 @@
 
 [session-view.ts](./session-view.ts) 把 SDK 的会话读取结果转成共用的桌面显示类型，供 Main、Web 和 Desktop 使用。
 
+[read-workflows.ts](./read-workflows.ts) 用获准会话的工作流查询结果生成编排面板的数据，细节暂不可读时仍可显示已经核实的运行摘要。
+
 [desktop-extension-types.ts](./desktop-extension-types.ts) 定义桌面扩展的目录快照、选择、布局、窗口上下文及 IPC 类型。
 
 [desktop-extension-methods.ts](./desktop-extension-methods.ts) 列出桌面扩展可以请求的方法和参数。窗口与主进程按同一份清单检查请求，主进程按当前视图的权限返回可用方法。

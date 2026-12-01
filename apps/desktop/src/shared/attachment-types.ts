@@ -160,6 +160,9 @@ export interface CancelDesktopAttachmentUploadInput {
 
 export interface DesktopAttachmentAssetInput {
   assetId: string
+  sessionId?: string
+  agent?: import("@rzx/client").AgentSessionViewTarget
+  sideChatParentId?: string
 }
 
 export interface DesktopAttachmentPreview {

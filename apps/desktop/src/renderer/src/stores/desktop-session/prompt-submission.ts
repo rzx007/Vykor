@@ -4,6 +4,7 @@ import { isTransientComposerSession, saveComposerRecovery } from "./composer-rec
 import { errorMessage } from "./error-state"
 import { submitOrdinaryPrompt } from "./ordinary-prompt"
 import { sidebarQuery } from "./sidebar-query"
+import { usesDirectSessionRead } from "./session-observation"
 import {
   acknowledgeOperation,
   beginOperation,
@@ -24,12 +25,22 @@ export function createPromptSubmissionSender(
   context: DesktopStoreContext & {
     scheduleSelectedProjectGitRefresh: (force: boolean) => void
   }
-): PromptActions["submitPromptSubmission"] {
+): Pick<PromptActions, "submitPromptSubmission" | "waitForPromptSubmissions"> {
   const { get, set } = context
-  const inFlight = new Map<string, Promise<void>>()
-  return (pending, mode, computerAccess = get().sessionReadAccess) => {
+  const inFlight = new Map<string, { sessionId: string; request: Promise<void> }>()
+  return { submitPromptSubmission, waitForPromptSubmissions }
+
+  async function waitForPromptSubmissions(sessionId: string): Promise<void> {
+    for (;;) {
+      const pending = [...inFlight.values()].filter(item => item.sessionId === sessionId).map(item => item.request)
+      if (!pending.length) return
+      await Promise.all(pending)
+    }
+  }
+
+  function submitPromptSubmission(...[pending, mode, computerAccess = get().sessionReadAccess]: Parameters<PromptActions["submitPromptSubmission"]>) {
     const existing = inFlight.get(pending.id)
-    if (existing) return existing
+    if (existing) return existing.request
     if (pending.phase === "accepted") return Promise.resolve()
     set((state) => {
       const runtime = state.sessionRuntimes[pending.sessionId] ?? createEmptySessionRuntime()
@@ -56,22 +67,35 @@ export function createPromptSubmissionSender(
       }
     })
     const request = send()
-    inFlight.set(pending.id, request)
+    inFlight.set(pending.id, { sessionId: pending.sessionId, request })
     void request
       .finally(() => {
-        if (inFlight.get(pending.id) === request) inFlight.delete(pending.id)
+        if (inFlight.get(pending.id)?.request === request) inFlight.delete(pending.id)
       })
       .catch(() => undefined)
     return request
 
     async function send(): Promise<void> {
       try {
-        if (pending.libraryID) {
-          const connection = sidebarQuery.connection
+        if (pending.libraryID && !pending.requireComputer) {
+          const connection = computerAccess?.connection ?? sidebarQuery.connection
           if (!connection) throw new Error("请连接原会话库并核对发送结果。")
           const receipt = await submitOrdinaryPrompt(connection, pending, {
             retry: mode === "retry",
+            signal: computerAccess?.signal,
+            assertCurrent: () => {
+              if (computerAccess?.sessionID !== pending.sessionId || computerAccess.signal.aborted ||
+                  sidebarQuery.connection !== connection)
+                throw new Error("原会话选择已切换或撤权，原发送记录已保留。请核对后重试。")
+            },
+            prepareAppContexts: pending.pluginAppContextIds?.length ? async () => {
+              if (!window.desktop.pluginApps?.preparePromptContexts) throw new Error("插件上下文缺少宿主授权。")
+              return window.desktop.pluginApps.preparePromptContexts({ sessionID: pending.sessionId,
+                libraryID: pending.libraryID!, inputID: pending.id, contextIDs: pending.pluginAppContextIds!,
+              })
+            } : undefined,
             save: async () => {
+              if (isTransientComposerSession(get(), pending.sessionId)) return true
               await get().restoreComposerRecovery()
               const state = get()
               return state.composerRecoveryReady &&
@@ -85,10 +109,28 @@ export function createPromptSubmissionSender(
           }
           return
         }
+        const known = get().sessionView?.session.id === pending.sessionId ? get().sessionView?.session
+          : get().sessions.find(session => session.id === pending.sessionId)
+        if (!pending.requireComputer && usesDirectSessionRead(known))
+          throw new Error("旧发送记录缺少普通会话库身份。请核对历史记录，原草稿已保留。")
+        const assertComputerSelection = () => {
+          if (!computerAccess || computerAccess.signal.aborted ||
+              computerAccess.sessionID !== pending.sessionId || get().sessionReadAccess !== computerAccess)
+            throw new Error("电脑操作的会话已切换或断开，请在当前会话核对并重试。")
+          return computerAccess
+        }
+        const checkComputerLibrary = async () => {
+          if (!pending.requireComputer || !pending.libraryID) return
+          const access = assertComputerSelection()
+          const identity = await access.connection.library({ signal: access.signal })
+          assertComputerSelection()
+          if (identity !== pending.libraryID) throw new Error("电脑操作需要在原会话库核对后重试。")
+        }
         const enableInteractiveUi = pending.delivery !== "steer" && (
           pending.interactiveUiEnabled === true || (mode !== "retry" &&
             (await window.desktop.settings?.getInteractiveUiEnabled?.().catch(() => false)) === true)
         )
+        if (mode === "retry" && pending.requireComputer && pending.libraryID) await checkComputerLibrary()
         const accepted =
           mode === "retry" &&
           (await window.desktop.sessions.checkPromptAccepted({
@@ -148,9 +190,9 @@ export function createPromptSubmissionSender(
               displayName,
             })),
           }
-          if (current.requireComputer && (!computerAccess || computerAccess.signal.aborted ||
-              computerAccess.sessionID !== pending.sessionId || get().sessionReadAccess !== computerAccess)) {
-            throw new Error("电脑操作的会话已切换或断开，请在当前会话核对并重试。")
+          if (current.requireComputer) {
+            assertComputerSelection()
+            await checkComputerLibrary()
           }
           await window.desktop.sessions.sendPrompt(request)
         }

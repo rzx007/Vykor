@@ -7,75 +7,35 @@
  * 3. SessionOperations：会话生命周期、Prompt、Permission、Goal 与项目操作
  */
 import { app, BrowserWindow, dialog, type OpenDialogOptions, type WebContents } from "electron"
-import log from "electron-log/main"
 import { getDataRoot, getWorkspacesDir, getManagedWorkspaceRoots } from "@vykor/host-config/paths"
 
-import { VykorApiError, type HttpTransport, type VykorClient } from "@rzx/client"
-import { ProtocolDataError, type PluginAppConversationRequest } from "@vykor/protocol"
+import type { HttpTransport, VykorClient } from "@rzx/client"
+import { isHostPermissionRun, isOrdinaryPermissionRequest } from "@vykor/protocol"
 import { SystemResource } from "@vykor/daemon-admin/configuration"
-import { KnowledgeResource } from "@vykor/daemon-admin/knowledge"
 import { DevelopmentResource } from "@vykor/daemon-admin/workspace"
 import { ProjectResource } from "./project-resource"
 import type {
   CheckoutDesktopProjectBranchInput,
-  CloseDesktopAuxSessionInput,
-  CompactDesktopSessionInput,
   CreateDesktopProjectBranchInput,
-  CreateDesktopSessionInput,
   DesktopRuntimeBootstrap,
   DesktopSessionHostInfo,
-  DesktopCommandCatalogEntry,
-  DesktopComposerCatalog,
-  DesktopCompactSessionResult,
   DesktopDaemonStatus,
   DesktopProject,
   DesktopProjectDetails,
   DesktopProjectDirectory,
-  DesktopSessionRecord,
-  DesktopSessionView,
-  DesktopAgentActivity,
-  ReadDesktopAgentActivityInput,
-  DesktopSessionUpdateAck,
-  DesktopSessionUpdateAckResult,
-  DesktopSessionResyncRequest,
-  EditLatestDesktopPromptInput,
-  ForkDesktopSessionInput,
   InterruptDesktopSessionInput,
-  PromoteDesktopQueuedPromptInput,
-  CancelDesktopQueuedPromptInput,
-  OpenDesktopAuxSessionInput,
-  PinDesktopSessionInput,
   PinDesktopProjectInput,
   RenameDesktopProjectInput,
-  RenameDesktopSessionInput,
   ReplyDesktopPermissionInput,
   SetDefaultDesktopProjectShellInput,
   SendDesktopPromptInput,
   SetDefaultDesktopModelInput,
   SetDefaultDesktopPermissionModeInput,
-  UpdateDesktopSessionModelInput,
-  UpdateDesktopSessionPermissionModeInput,
-  UpdateDesktopSessionEffortInput,
-  UpdateDesktopSessionPluginSelectionInput,
-  GetDesktopContextUsageInput,
-  GetDesktopSessionGoalInput,
-  CreateDesktopSessionGoalInput,
-  UpdateDesktopSessionGoalInput,
-  DesktopSessionGoalActionInput,
-  SessionGoal,
 } from "../../../shared/session-types"
 import { resolveDesktopAttachmentSupport } from "../../../shared/attachment-types"
 import { IpcEvents } from "../../../shared/ipc-channels"
-import type { DesktopContextUsageSnapshot } from "../../../shared/context-usage-types"
-import { parseDesktopContextUsageSnapshot } from "../../../shared/parse-context-usage-snapshot"
 import { workspaceService } from "../workspace/workspace-service"
 import { readToolImagePreview } from "./read-tool-image-preview"
-import { readDesktopWorkflows } from "./read-workflows"
-import type {
-  DesktopWorkflowInput,
-  DesktopWorkflowCancelInput,
-  DesktopWorkflowSnapshot,
-} from "../../../shared/workflow-types"
 import { resolveDesktopRuntimeSnapshot } from "./runtime-selection"
 import { DaemonConnectionService } from "./daemon-connection-service"
 import { browserAgentService } from "../browser/browser-agent-service"
@@ -83,35 +43,17 @@ import { startBrowserBridge } from "../browser/browser-bridge"
 import type { ComputerInteraction } from "../computer/interaction"
 import { ComputerPromptNotSubmittedError } from "../computer/computer-bridge"
 import type { DesktopComputerControl } from "../../../shared/computer-types"
-import { SessionSubscriptionService, toDesktopSessionRecord } from "./session-subscription-service"
-import { GlobalActivitySubscriptionService } from "../activity/global-activity-subscription-service"
-import type { DesktopActivityUpdate } from "../../../shared/activity-types"
+import { SessionSubscriptionService } from "./session-subscription-service"
+import { ScheduledActivitySubscriptionService } from "../activity/scheduled-activity-subscription-service"
+import type { DesktopScheduledActivityUpdate } from "../../../shared/activity-types"
 import {
   requirePermissionMode,
   requireString,
-  resolveRequiredPath,
   resolveProviderForModel,
   SessionOperations,
-  toDesktopCommandCatalog,
   toDesktopProject,
 } from "./session-operations"
 
-const composerCatalogFailures = {
-  daemon_connection_timeout: { stage: "connect", message: "读取输入框目录时，连接后台超时。" },
-  daemon_connection_failed: { stage: "connect", message: "读取输入框目录时，无法连接后台。" },
-  daemon_request_failed: { stage: "forward", message: "无法读取输入框目录，请稍后重试。" },
-  daemon_response_timeout: { stage: "response", message: "读取输入框目录超时，请稍后重试。" },
-  daemon_invalid_response: { stage: "decode", message: "后台返回的输入框目录格式异常。" },
-} as const
-
-function composerCatalogFailure(
-  code: keyof typeof composerCatalogFailures,
-  status?: number
-): Error {
-  const { stage, message } = composerCatalogFailures[code]
-  log.error(JSON.stringify({ interface: "GET /context/composer-catalog", stage, code, status }))
-  return new Error(message)
-}
 
 export type DesktopSessionConnection = Pick<
   DaemonConnectionService,
@@ -146,96 +88,17 @@ export type DesktopSessionConnection = Pick<
   >
 
 export class DesktopSessionService {
-  async readAgentActivity(
-    owner: WebContents,
-    input: ReadDesktopAgentActivityInput
-  ): Promise<DesktopAgentActivity | null> {
-    const sessionId = requireString(input?.sessionId, "会话 ID")
-    const jobId = requireString(input?.jobId, "任务 ID")
-    const runId = requireString(input?.runId, "运行 ID")
-    const token = this.bindings.getOwnerSessionToken(owner.id, sessionId)
-    if (!token) throw new Error("请先打开所属会话。")
-    const client = await this.agentClient()
-    if (this.bindings.getOwnerSessionToken(owner.id, sessionId) !== token)
-      throw new Error("会话已切换。")
-    const read = await client.jobs.read(
-      { kind: "agent", jobId, runId },
-      { sessionId, maxChars: 1, signal: AbortSignal.timeout(10_000) }
-    )
-    if (this.bindings.getOwnerSessionToken(owner.id, sessionId) !== token)
-      throw new Error("会话已切换。")
-    const job = read.snapshot
-    if (
-      job.id !== jobId ||
-      job.kind !== "agent" ||
-      job.ownerSession !== sessionId ||
-      job.status !== "running" ||
-      job.target.kind !== "agent" ||
-      job.target.jobId !== jobId ||
-      job.target.runId !== runId
-    )
-      return null
-    const activity = asRecord(read.details?.activity)
-    if (activity?.runId !== runId) return null
-    const model = asRecord(activity.model)
-    if (!model || typeof model.startedAt !== "number" || !Number.isFinite(model.startedAt))
-      return { runId }
-    return {
-      runId,
-      model: {
-        startedAt: model.startedAt,
-        ...(typeof model.lastStreamAt === "number" && Number.isFinite(model.lastStreamAt)
-          ? { lastStreamAt: model.lastStreamAt }
-          : {}),
-        ...(typeof model.lastProgressAt === "number" && Number.isFinite(model.lastProgressAt)
-          ? { lastProgressAt: model.lastProgressAt }
-          : {}),
-      },
-    }
-  }
-
-  async readWorkflows(
-    owner: WebContents,
-    input: DesktopWorkflowInput
-  ): Promise<DesktopWorkflowSnapshot> {
-    const sessionId = requireString(input?.sessionId, "会话 ID")
-    await this.subscriptions.pendingPrimaryOpen(owner.id, sessionId)
-    const token = this.bindings.getOwnerSessionToken(owner.id, sessionId)
-    if (!token || this.bindings.getOwnerSessionId(owner.id) !== sessionId)
-      throw new Error("请先打开所属会话。")
-    const client = await this.agentClient()
-    if (this.bindings.getOwnerSessionToken(owner.id, sessionId) !== token)
-      throw new Error("会话已切换。")
-    if (input.jobId !== undefined && !input.jobId.trim()) throw new Error("无效的编排 ID。")
-    const snapshot = await readDesktopWorkflows(client, sessionId, input.jobId)
-    if (this.bindings.getOwnerSessionToken(owner.id, sessionId) !== token)
-      throw new Error("会话已切换。")
-    return snapshot
-  }
-
-  async cancelWorkflow(owner: WebContents, input: DesktopWorkflowCancelInput): Promise<void> {
-    const sessionId = requireString(input?.sessionId, "会话 ID")
-    const target = input?.target
-    if (target?.kind !== "workflow" || !target.jobId?.trim()) throw new Error("编排目标无效。")
-    const token = this.bindings.getOwnerSessionToken(owner.id, sessionId)
-    if (!token || this.bindings.getOwnerSessionId(owner.id) !== sessionId)
-      throw new Error("只能停止当前会话所属的编排。")
-    const client = await this.agentClient()
-    if (this.bindings.getOwnerSessionToken(owner.id, sessionId) !== token)
-      throw new Error("会话已切换。")
-    await client.jobs.cancel(target, { sessionId, reason: "用户在编排面板中停止了执行" })
-  }
   readonly connection: DesktopSessionConnection
   readonly subscriptions = new SessionSubscriptionService()
   readonly bindings = this.subscriptions.bindings
-  readonly activitySubscriptions = new GlobalActivitySubscriptionService(
+  readonly activitySubscriptions = new ScheduledActivitySubscriptionService(
     undefined,
     (ownerId, sessionIds) => this.bindings.closeDeletedSessions(ownerId, sessionIds)
   )
   readonly operations = new SessionOperations()
   private readonly pendingComputerPrompts = new Map<
     string,
-    Set<{ stop: AbortController; view: AbortController }>
+    Set<{ stop: AbortController; view: AbortController; binding: AbortSignal }>
   >()
 
   constructor(connection?: DesktopSessionConnection) {
@@ -265,6 +128,7 @@ export class DesktopSessionService {
       documentsDir,
       managedWorkspaceRoots: getManagedWorkspaceRoots(),
       outsideProjectWorkspaceRoot: getWorkspacesDir(),
+      ...(process.env.VYKOR_DESKTOP_ATTACHMENTS === "0" ? { attachmentsDisabled: true } : {}),
     }
   }
 
@@ -325,134 +189,13 @@ export class DesktopSessionService {
     return await this.operations.inspectProject(client, inputPath)
   }
 
-  async listCommands(cwdInput: string): Promise<DesktopCommandCatalogEntry[]> {
-    return await this.operations.listCommands(await this.agentClient(), cwdInput)
-  }
-
-  async getComposerCatalog(cwdInput: string, sessionId?: string): Promise<DesktopComposerCatalog> {
-    const cwd = resolveRequiredPath(cwdInput)
-    let transport: HttpTransport
-    let timer: ReturnType<typeof setTimeout> | undefined
-    try {
-      const timeout = new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(
-          () => reject(new DOMException("Daemon connection timed out", "TimeoutError")),
-          45_000
-        )
-      })
-      const connection = this.daemonTransport().then(async (current) => {
-        await current.ensureProtocol()
-        return current
-      })
-      transport = await Promise.race([timeout, connection])
-    } catch (error) {
-      throw composerCatalogFailure(
-        error instanceof Error && error.name === "TimeoutError"
-          ? "daemon_connection_timeout"
-          : "daemon_connection_failed"
-      )
-    } finally {
-      clearTimeout(timer)
-    }
-
-    const signal = AbortSignal.timeout(15_000)
-    try {
-      const { commands, plugins, contextUsage } = await new KnowledgeResource(
-        transport
-      ).getComposerCatalog({ cwd, sessionId, signal })
-      return {
-        commands: toDesktopCommandCatalog(commands),
-        plugins,
-        ...(contextUsage !== undefined
-          ? { contextUsage: parseDesktopContextUsageSnapshot(contextUsage) }
-          : {}),
-      }
-    } catch (error) {
-      const status = error instanceof VykorApiError ? error.status : undefined
-      const cause = error instanceof Error ? error.cause : undefined
-      const causeCode =
-        cause && typeof cause === "object" && "code" in cause ? cause.code : undefined
-      if (
-        signal.aborted ||
-        (error instanceof Error && error.name === "TimeoutError") ||
-        causeCode === "UND_ERR_HEADERS_TIMEOUT" ||
-        causeCode === "UND_ERR_BODY_TIMEOUT" ||
-        status === 504
-      ) {
-        const failure = composerCatalogFailure("daemon_response_timeout", status)
-        if (sessionId) return { ...(await this.getComposerCatalog(cwd)), contextUsage: null }
-        throw failure
-      }
-      if (error instanceof SyntaxError || error instanceof ProtocolDataError) {
-        throw composerCatalogFailure("daemon_invalid_response")
-      }
-      throw composerCatalogFailure("daemon_request_failed", status)
-    }
-  }
-
-  async compactSession(input: CompactDesktopSessionInput): Promise<DesktopCompactSessionResult> {
-    const client = await this.agentClient()
-    return await this.operations.compactSession(client, input)
-  }
-
-  async getGoal(input: GetDesktopSessionGoalInput): Promise<SessionGoal | null> {
-    const client = await this.agentClient()
-    return await this.operations.getGoal(client, input)
-  }
-
-  async getMessagePart(
-    input: import("../../../shared/session-types").GetDesktopMessagePartInput,
-    owner?: WebContents
-  ): Promise<import("../../../shared/session-types").DesktopSessionPart> {
-    for (const value of [input.sessionId, input.messageId, input.partId]) {
-      if (typeof value !== "string" || !value.trim())
-        throw new Error("会话、消息和内容 ID 不能为空。")
-    }
-    const scope = owner && this.bindings.getImageSessionToken(owner.id, input.sessionId)
-    const client = await this.agentClient()
-    const part = await client.sessions.getMessagePart(
-      input.sessionId,
-      input.messageId,
-      input.partId
-    )
-    if (
-      part.type === "text" &&
-      part.metadata.generatedImage === true &&
-      (!scope ||
-        !owner ||
-        owner.isDestroyed() ||
-        this.bindings.getImageSessionToken(owner.id, input.sessionId) !== scope ||
-        part.sessionId !== input.sessionId ||
-        part.messageId !== input.messageId ||
-        part.id !== input.partId)
-    )
-      throw new Error("图片所属会话已失效。")
-    return part as import("../../../shared/session-types").DesktopSessionPart
-  }
-
   async readToolImagePreview(
-    input: import("../../../shared/session-types").GetDesktopMessagePartInput
+    part: Parameters<typeof readToolImagePreview>[0]
   ): Promise<import("../../../shared/attachment-types").DesktopAttachmentPreview> {
-    const part = await this.getMessagePart(input)
     const url = this.connection.getDaemonStatus().url
     if (!url || !["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname))
       throw new Error("远程后台的本地图片暂不支持预览")
     return await readToolImagePreview(part)
-  }
-
-  async createGoal(input: CreateDesktopSessionGoalInput): Promise<SessionGoal> {
-    const client = await this.agentClient()
-    return await this.operations.createGoal(client, input)
-  }
-
-  async updateGoal(input: UpdateDesktopSessionGoalInput): Promise<SessionGoal> {
-    const client = await this.agentClient()
-    return await this.operations.updateGoal(client, input)
-  }
-
-  async goalAction(input: DesktopSessionGoalActionInput): Promise<SessionGoal> {
-    const client = await this.agentClient()
-    return await this.operations.goalAction(client, input)
   }
 
   async checkoutProjectBranch(
@@ -467,11 +210,6 @@ export class DesktopSessionService {
   ): Promise<DesktopProjectDetails> {
     const client = await this.projectInspectionClient()
     return await this.operations.createProjectBranch(client, input)
-  }
-
-  async createSession(input: CreateDesktopSessionInput): Promise<DesktopSessionRecord> {
-    const client = await this.agentClient()
-    return await this.operations.createSession(client, input)
   }
 
   async renameProject(input: RenameDesktopProjectInput): Promise<DesktopProject> {
@@ -518,76 +256,13 @@ export class DesktopSessionService {
     return await toDesktopProject(project)
   }
 
-  async openOwnedTemporarySession(webContents: WebContents, sessionId: string): Promise<DesktopSessionView> {
-    return this.subscriptions.openPrimary(webContents, sessionId, async () => {
-      const client = await this.agentClient()
-      return {
-        client: {
-          events: client.events,
-          sessions: { getState: async (id, options) => {
-            const snapshot = await client.sessions.getState(id, options)
-            if (snapshot.session.storage !== "memory" || snapshot.session.parentId)
-              throw new Error("临时会话绑定已失效。")
-            return snapshot
-          } },
-        },
-        access: {
-          client,
-          getMessagePart: (messageId, partId, signal) =>
-            client.sessions.getMessagePart(sessionId, messageId, partId, { signal }),
-        },
-      }
-    })
-  }
-
-  async checkPromptAccepted(input: { sessionId: string; inputId: string }): Promise<boolean> {
-    const sessionId = requireString(input.sessionId, "会话 ID")
-    const inputId = requireString(input.inputId, "输入 ID")
-    const client = await this.agentClient()
-    const snapshot = await client.sessions.getState(sessionId)
-    return snapshot.inputs.some((value) => value.id === inputId)
-  }
-
-  acknowledgeSessionUpdate(
-    ownerId: number,
-    ack: DesktopSessionUpdateAck
-  ): DesktopSessionUpdateAckResult {
-    return this.subscriptions.acknowledgeUpdate(ownerId, ack)
-  }
-
-  requestSessionUpdateResync(
-    ownerId: number,
-    request: DesktopSessionResyncRequest
-  ): DesktopSessionUpdateAckResult {
-    return this.subscriptions.requestUpdateResync(ownerId, request)
-  }
-
-  async openActivity(webContents: WebContents): Promise<DesktopActivityUpdate> {
+  async openScheduledActivity(webContents: WebContents): Promise<DesktopScheduledActivityUpdate> {
     const client = await this.agentClient()
     return this.activitySubscriptions.open(client, webContents)
   }
 
   closeSession(webContentsId: number): void {
     this.bindings.closeOwner(webContentsId)
-  }
-
-  async openAuxSession(
-    webContents: WebContents,
-    input: OpenDesktopAuxSessionInput
-  ): Promise<DesktopSessionView> {
-    return await this.subscriptions.openAuxSession(() => this.agentClient(), webContents, input)
-  }
-
-  closeAuxSession(webContentsId: number, input: CloseDesktopAuxSessionInput): void {
-    this.subscriptions.closeAuxSession(webContentsId, input)
-  }
-
-  async sendPrompt(
-    input: SendDesktopPromptInput,
-    pluginAppContexts?: PluginAppConversationRequest[]
-  ): Promise<void> {
-    const client = await this.agentClient()
-    await this.operations.sendPrompt(client, input, pluginAppContexts)
   }
 
   async sendComputerPrompt(
@@ -604,9 +279,9 @@ export class DesktopSessionService {
       input.pluginAppContextIds?.length
     )
       throw new Error("电脑操作需要从主聊天发起一条新的用户消息。")
-    const submission = { stop: new AbortController(), view: new AbortController() }
     const binding = this.bindings.primarySession(owner.id)
     if (!binding || binding.sessionId !== sessionId) throw new Error("电脑操作的主聊天已失效。")
+    const submission = { stop: new AbortController(), view: new AbortController(), binding: binding.signal }
     const ordinarySignal = AbortSignal.any([ownerSignal, submission.stop.signal])
     const signal = AbortSignal.any([ordinarySignal, submission.view.signal, binding.signal])
     const authorize = () => {
@@ -638,13 +313,7 @@ export class DesktopSessionService {
                   throw error
                 if (binding.signal.aborted)
                   throw new Error("电脑操作的主聊天已失效，请在连接恢复后重新发送。", { cause: error })
-                if (input.requireComputer === true) throw error
-                // Optional Computer preparation may fall back after a confirmed non-submission.
-                ordinarySignal.throwIfAborted()
-                const client = await this.agentClient()
-                ordinarySignal.throwIfAborted()
-                binding.signal.throwIfAborted()
-                return client.sessions.admitPrompt(id, prompt, { signal: ordinarySignal })
+                throw error
               }
             },
           },
@@ -655,26 +324,6 @@ export class DesktopSessionService {
       pending.delete(submission)
       if (!pending.size) this.pendingComputerPrompts.delete(sessionId)
     }
-  }
-
-  async editLatestPrompt(input: EditLatestDesktopPromptInput): Promise<void> {
-    const client = await this.agentClient()
-    await this.operations.editLatestPrompt(client, input)
-  }
-
-  async promoteQueuedPrompt(input: PromoteDesktopQueuedPromptInput): Promise<void> {
-    const client = await this.agentClient()
-    await this.operations.promoteQueuedPrompt(client, input)
-  }
-
-  async cancelQueuedPrompt(input: CancelDesktopQueuedPromptInput): Promise<void> {
-    const client = await this.agentClient()
-    await this.operations.cancelQueuedPrompt(client, input)
-  }
-
-  async forkSession(input: ForkDesktopSessionInput): Promise<DesktopSessionRecord> {
-    const client = await this.agentClient()
-    return await this.operations.forkSession(client, input)
   }
 
   revokeComputerApp(appId: string): void {
@@ -738,6 +387,15 @@ export class DesktopSessionService {
     }
   }
 
+  cancelPendingComputerPrompt(owner: WebContents, sessionIdInput: string): void {
+    const sessionId = requireString(sessionIdInput, "会话 ID")
+    const binding = this.bindings.getOwnerSessionToken(owner.id, sessionId)
+    if (!binding) throw new Error("这次电脑操作已失效。")
+    for (const pending of this.pendingComputerPrompts.get(sessionId) ?? []) {
+      if (pending.binding === binding) pending.stop.abort(new Error("电脑操作已停止。"))
+    }
+  }
+
   async interruptSession(input: InterruptDesktopSessionInput): Promise<void> {
     const sessionId = requireString(input?.sessionId, "会话 ID")
     const runId =
@@ -756,12 +414,29 @@ export class DesktopSessionService {
 
   async replyPermission(
     input: ReplyDesktopPermissionInput,
-    owner?: WebContents,
+    owner: WebContents,
     authorizeComputer?: () => void
   ): Promise<void> {
     const id = requireString(input?.permissionId, "权限请求 ID")
-    const permission = owner && this.bindings.getOwnerPermission(owner.id, id)
-    if (permission?.payload.computerApproval === true) {
+    const binding = this.bindings.primarySession(owner.id)
+    const permission = this.bindings.getOwnerPermission(owner.id, id)
+    if (!binding || !permission || permission.sessionId !== input.sessionId || binding.sessionId !== input.sessionId ||
+        permission.status !== "pending")
+      throw new Error("这项审批已失效。")
+    const assertCurrent = () => {
+      const current = this.bindings.getOwnerPermission(owner.id, id)
+      if (isOrdinaryPermissionRequest(permission) && input.decision !== "session") {
+        const run = permission.runId && binding.state.buckets[binding.sessionId]?.runs[permission.runId]
+        if (!run || run.sessionId !== binding.sessionId || run.status !== "running" || !isHostPermissionRun(run))
+          throw new Error("这项审批已失效。")
+      }
+      if (binding.signal.aborted || this.bindings.primarySession(owner.id) !== binding ||
+          current?.status !== "pending" || current.runId !== permission.runId ||
+          current.toolName !== permission.toolName || current.updatedAt !== permission.updatedAt)
+        throw new Error("这项审批已失效。")
+    }
+    assertCurrent()
+    if (permission.payload.computerApproval === true) {
       if (
         !authorizeComputer ||
         !this.connection.replyComputerApproval ||
@@ -780,7 +455,9 @@ export class DesktopSessionService {
       return
     }
     const client = await this.agentClient()
-    await this.operations.replyPermission(client, input)
+    assertCurrent()
+    if (client !== binding.client) throw new Error("这项审批已失效。")
+    await this.operations.replyPermission(client, input, binding.signal)
   }
 
   async setDefaultModel(input: SetDefaultDesktopModelInput): Promise<DesktopRuntimeBootstrap> {
@@ -822,74 +499,6 @@ export class DesktopSessionService {
       },
     })
     return await this.bootstrap()
-  }
-
-  async updateSessionModel(input: UpdateDesktopSessionModelInput): Promise<DesktopSessionRecord> {
-    const client = await this.agentClient()
-    return await this.operations.updateSessionModel(client, input)
-  }
-
-  async updateSessionPermissionMode(
-    input: UpdateDesktopSessionPermissionModeInput
-  ): Promise<DesktopSessionRecord> {
-    const client = await this.agentClient()
-    return await this.operations.updateSessionPermissionMode(client, input)
-  }
-
-  async updateSessionEffort(input: UpdateDesktopSessionEffortInput): Promise<DesktopSessionRecord> {
-    const client = await this.agentClient()
-    return await this.operations.updateSessionEffort(client, input)
-  }
-
-  async updateSessionPluginSelection(
-    input: UpdateDesktopSessionPluginSelectionInput
-  ): Promise<DesktopSessionRecord> {
-    const client = await this.agentClient()
-    return await this.operations.updateSessionPluginSelection(client, input)
-  }
-
-  async getContextUsage(input: GetDesktopContextUsageInput): Promise<DesktopContextUsageSnapshot> {
-    const client = { system: new KnowledgeResource(await this.daemonTransport()) }
-    return await this.operations.getContextUsage(client, input)
-  }
-
-  async renameSession(input: RenameDesktopSessionInput): Promise<DesktopSessionRecord> {
-    const client = await this.agentClient()
-    return await this.operations.renameSession(client, input)
-  }
-
-  async setSessionPinned(input: PinDesktopSessionInput): Promise<DesktopSessionRecord> {
-    const client = await this.agentClient()
-    return await this.operations.setSessionPinned(client, input)
-  }
-
-  async archiveSession(
-    webContentsId: number,
-    sessionIdInput: string
-  ): Promise<DesktopSessionRecord> {
-    const sessionId = requireString(sessionIdInput, "会话 ID")
-    if (this.subscriptions.hasPrimary(webContentsId, sessionId)) {
-      this.closeSession(webContentsId)
-    }
-    const client = await this.agentClient()
-    const session = toDesktopSessionRecord(await client.sessions.archive(sessionId))
-    const { gitSettingsService } = await import("../settings/git-settings-service")
-    await gitSettingsService
-      .autoCleanup()
-      .catch(() => console.warn("[git] 自动清理未完成，可在 Git 设置中重新检查。"))
-    return session
-  }
-
-  async deleteSession(webContentsId: number, sessionIdInput: string): Promise<string[]> {
-    // Only one developer capture can exist, so stop it before the asynchronous
-    // delete so nothing is readable while the session tree is being removed.
-    browserAgentService.stopDeveloperDiagnostics()
-    const sessionId = requireString(sessionIdInput, "会话 ID")
-    if (this.subscriptions.hasPrimary(webContentsId, sessionId)) {
-      this.closeSession(webContentsId)
-    }
-    const client = await this.agentClient()
-    return await client.sessions.delete(sessionId)
   }
 
   async dispose(): Promise<void> {
@@ -952,12 +561,6 @@ export class DesktopSessionService {
   agentClient(): Promise<VykorClient> {
     return this.connection.getClient()
   }
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined
 }
 
 export const desktopSessionService = new DesktopSessionService()

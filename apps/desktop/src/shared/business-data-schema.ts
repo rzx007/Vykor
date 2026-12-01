@@ -77,6 +77,9 @@ export const ordinarySessionCreationSchema = z.object({
   location: z.enum(["current", "worktree"]),
   model: string.min(1).optional(),
   provider: string.min(1).optional(),
+  effort: string.optional(),
+  permissionMode: z.enum(["ask", "auto_review", "full_access"]).optional(),
+  workMode: z.enum(["plan", "execute"]).optional(),
 })
 
 export const composerSubmissionSchema = z.object({
@@ -112,6 +115,18 @@ export const composerRecoverySchema = z.object({
   version: z.literal(1),
   drafts: z.record(string, composerDraftSchema),
   submissions: z.array(composerSubmissionSchema),
+  pendingForks: z.record(string, z.string().regex(/^fork-[0-9a-f-]{36}$/)).optional(),
+  goalRequests: z.record(string, z.object({
+    mode: z.boolean(),
+    maxAutoTurns: z.number().int().nonnegative(),
+    tokenBudget: string.optional(),
+    editingGoal: z.object({ id: string.min(1), revision: z.number().int().nonnegative() }).optional(),
+    createdSessionId: string.min(1).optional(),
+    creation: ordinarySessionCreationSchema.optional(),
+    request: z.object({
+      id: string.min(1), fingerprint: string, libraryID: string.min(1),
+    }),
+  })).optional(),
 })
 export const noteRecoverySchema = z.object({
   version: z.literal(1),

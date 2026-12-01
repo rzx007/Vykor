@@ -35,7 +35,7 @@ export interface SubmitPromptOptions {
   resumeCreationSessionId?: string
   document?: ComposerDocument
   attachments?: readonly DesktopAttachmentDraft[]
-  target?: { sessionId: string; view: DesktopSessionView | null }
+  target?: { sessionId: string; view: DesktopSessionView | null; access?: SessionReadAccess }
   contextItems?: readonly SessionUserInputItem[]
   draftTextSelectionIds?: string[]
 }
@@ -72,6 +72,7 @@ export interface PendingPromptSubmission {
 
 export interface PendingPromptEdit {
   browserAnnotationContext?: string | null
+  libraryID?: string
   id: string
   sessionId: string
   sourceMessageId: string
@@ -123,6 +124,7 @@ export interface DesktopSessionRuntime {
 
 export interface DesktopRuntimeState {
   appOperations: Record<string, DesktopOperation>
+  pendingForks: Record<string, string>
   projectOperations: Record<string, Record<string, DesktopOperation>>
   newConversationRuntime: DesktopSessionRuntime
   sessionRuntimes: Record<string, DesktopSessionRuntime>
@@ -206,9 +208,10 @@ export interface GoalComposerState {
   maxAutoTurns: number
   tokenBudget?: string
   ordinaryDraft?: DesktopComposerDraft
-  editingGoal?: SessionGoal
+  editingGoal?: Pick<SessionGoal, "id" | "revision">
   createdSessionId?: string
-  request?: { fingerprint: string; id: string; actionInput?: DesktopSessionGoalActionInput }
+  creation?: import("@rzx/client").OrdinarySessionCreateInput
+  request?: { fingerprint: string; id: string; libraryID?: string; actionInput?: DesktopSessionGoalActionInput }
   dismissedGoalId?: string
 }
 
@@ -235,13 +238,14 @@ export interface GoalActions {
 }
 
 export interface PromptActions {
+  waitForPromptSubmissions(sessionId: string): Promise<void>
   /** 仅在内存中传递点击时的会话授权。省略时取本次尝试的授权，null 表示原点击没有可用授权。 */
   submitPromptSubmission: (
     submission: PendingPromptSubmission,
     mode?: "retry",
     computerAccess?: SessionReadAccess | null,
   ) => Promise<void>
-  retryPromptSubmission: (inputId: string, targetSessionId?: string) => Promise<void>
+  retryPromptSubmission: (inputId: string, targetSessionId?: string, access?: import("./session-observation").SessionReadAccess) => Promise<void>
   restoreFollowUp: (inputId: string, target?: SubmitPromptOptions["target"]) => Promise<boolean>
   dismissPromptSubmission: (inputId: string, targetSessionId?: string) => void
   sendMessage: (content: string, options?: SubmitPromptOptions) => Promise<void>
@@ -256,7 +260,8 @@ export interface PromptActions {
     status: "approved" | "denied",
     decision?: "once" | "session",
     answer?: string,
-    sessionId?: string
+    sessionId?: string,
+    target?: { view: DesktopSessionView | null; access?: SessionReadAccess }
   ) => Promise<void>
 }
 
@@ -265,9 +270,10 @@ export interface QueuedPromptActions {
     inputId: string,
     queuedRunId: string,
     expectedActiveRunId: string,
-    targetSessionId?: string
+    targetSessionId?: string,
+    access?: SessionReadAccess
   ) => Promise<void>
-  cancelQueuedPrompt: (inputId: string, queuedRunId: string, targetSessionId?: string) => Promise<void>
+  cancelQueuedPrompt: (inputId: string, queuedRunId: string, targetSessionId?: string, access?: SessionReadAccess) => Promise<void>
 }
 
 export interface BrowserAnnotationDraftActions {

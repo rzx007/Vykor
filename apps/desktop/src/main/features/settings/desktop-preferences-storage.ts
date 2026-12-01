@@ -21,6 +21,7 @@ import {
 export interface DesktopNotificationTarget {
   id: string
   sessionId: string
+  libraryID?: string
   permissionId?: string
   goalId?: string
   objectiveVersion?: number
@@ -169,6 +170,7 @@ function normalizeNotificationTargets(value: unknown): DesktopNotificationTarget
   return value.filter((item): item is DesktopNotificationTarget =>
     item && typeof item === "object" && /^[a-f0-9]{16}$/.test(item.id) &&
     typeof item.sessionId === "string" && item.sessionId.length > 0 &&
+      (item.libraryID === undefined || typeof item.libraryID === "string" && item.libraryID.length > 0) &&
     ["reply", "approval", "question", "goal", "open"].includes(item.kind) &&
     (item.permissionId === undefined || typeof item.permissionId === "string") &&
     (item.kind !== "goal" || (typeof item.goalId === "string" && item.goalId.length > 0 &&

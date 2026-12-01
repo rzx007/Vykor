@@ -12,6 +12,7 @@ export interface DesktopPluginAppsAPI {
   getMessageSubmission(input: { mountId: string; requestId: string }): Promise<PluginAppSubmissionReceipt>
   cancelMessage(input: { mountId: string; requestId: string }): Promise<void>
   updateModelContext(input: { mountId: string; content?: unknown; structuredContent?: unknown }): Promise<PluginAppModelContext>
+  preparePromptContexts(input: { sessionID: string; libraryID: string; inputID: string; contextIDs: string[] }): Promise<string>
 
   catalog(input: { sessionId: string }): Promise<PluginAppCatalogResponse>
   open(input: { sessionId: string; pluginId: string; surfaceId: string }): Promise<PluginAppMount>

@@ -29,9 +29,7 @@ import {
 } from "../shared/ipc-channels"
 import type { DesktopTerminalEvent } from "../shared/terminal-types"
 import type {
-  DesktopAuxSessionUpdate,
   DesktopDaemonStatus,
-  DesktopSessionUpdate,
 } from "../shared/session-types"
 import type { DesktopAPI } from "../shared/desktop-api-contract"
 import {
@@ -42,7 +40,7 @@ import {
 } from "../shared/desktop-extension-types"
 import type { DesktopAttachmentUploadEvent } from "../shared/attachment-types"
 import type { DesktopUpdateState } from "../shared/update-types"
-import type { DesktopActivityUpdate } from "../shared/activity-types"
+import type { DesktopScheduledActivityUpdate } from "../shared/activity-types"
 import {
   parseWindowMaterialArguments,
   type DesktopWindowMaterialPreference,
@@ -92,12 +90,6 @@ export const desktopAPI = {
         ipcRenderer.removeListener("business-data:export-resumed", resumed)
       }
     },
-  },
-  workflows: {
-    read: (input: IpcInvokeMap[typeof IpcChannels.workflowRead]["args"][0]) =>
-      invoke(IpcChannels.workflowRead, input),
-    cancel: (input: IpcInvokeMap[typeof IpcChannels.workflowCancel]["args"][0]) =>
-      invoke(IpcChannels.workflowCancel, input),
   },
   desktopExtensions: {
     snapshot: () => invoke(ext.snapshot),
@@ -164,6 +156,8 @@ export const desktopAPI = {
     updateModelContext: (
       input: IpcInvokeMap[typeof IpcChannels.pluginAppsUpdateModelContext]["args"][0]
     ) => invoke(IpcChannels.pluginAppsUpdateModelContext, input),
+    preparePromptContexts: (input: IpcInvokeMap[typeof IpcChannels.pluginAppsPreparePromptContexts]["args"][0]) =>
+      invoke(IpcChannels.pluginAppsPreparePromptContexts, input),
 
     catalog: (input: IpcInvokeMap[typeof IpcChannels.pluginAppsCatalog]["args"][0]) =>
       invoke(IpcChannels.pluginAppsCatalog, input),
@@ -203,13 +197,13 @@ export const desktopAPI = {
       }
     },
   },
-  activity: {
-    open: () => invoke(IpcChannels.activityOpen),
-    onUpdated: (listener: (update: DesktopActivityUpdate) => void): (() => void) => {
-      const wrapped = (_event: Electron.IpcRendererEvent, update: DesktopActivityUpdate): void =>
+  scheduledActivity: {
+    open: () => invoke(IpcChannels.scheduledActivityOpen),
+    onUpdated: (listener: (update: DesktopScheduledActivityUpdate) => void): (() => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, update: DesktopScheduledActivityUpdate): void =>
         listener(update)
-      ipcRenderer.on(IpcEvents.activityUpdated, wrapped)
-      return () => ipcRenderer.removeListener(IpcEvents.activityUpdated, wrapped)
+      ipcRenderer.on(IpcEvents.scheduledActivityUpdated, wrapped)
+      return () => ipcRenderer.removeListener(IpcEvents.scheduledActivityUpdated, wrapped)
     },
   },
   app: {
@@ -743,9 +737,6 @@ export const desktopAPI = {
     revokeAppGrant: (id: string) => invoke(IpcChannels.computerRevokeAppGrant, id),
   },
   sessions: {
-    readAgentActivity: (input: IpcInvokeMap[typeof IpcChannels.sessionAgentActivity]["args"][0]) =>
-      invoke(IpcChannels.sessionAgentActivity, input),
-    bootstrap: () => invoke(IpcChannels.sessionBootstrap),
     readAccess: (renew?: boolean) => invoke(IpcChannels.sessionReadAccess, renew),
     hostInfo: () => invoke(IpcChannels.sessionHostInfo),
     localProjectAvailability: (paths: string[]) => invoke(IpcChannels.sessionLocalProjectAvailability, paths),
@@ -755,24 +746,9 @@ export const desktopAPI = {
     readLocalProjectDirectory: (path: string) =>
       invoke(IpcChannels.sessionReadLocalProjectDirectory, path),
     inspectProject: (path: string) => invoke(IpcChannels.sessionInspectProject, path),
-    listCommands: (cwd: string) => invoke(IpcChannels.sessionListCommands, cwd),
-    getComposerCatalog: (cwd: string, sessionId?: string) =>
-      invoke(IpcChannels.sessionGetComposerCatalog, cwd, sessionId),
-    compact: (input: IpcInvokeMap[typeof IpcChannels.sessionCompact]["args"][0]) =>
-      invoke(IpcChannels.sessionCompact, input),
-    getGoal: (input: IpcInvokeMap[typeof IpcChannels.sessionGoalGet]["args"][0]) =>
-      invoke(IpcChannels.sessionGoalGet, input),
-    getMessagePart: (input: IpcInvokeMap[typeof IpcChannels.sessionMessagePartGet]["args"][0]) =>
-      invoke(IpcChannels.sessionMessagePartGet, input),
     readToolImagePreview: (
       input: IpcInvokeMap[typeof IpcChannels.sessionToolImagePreview]["args"][0]
     ) => invoke(IpcChannels.sessionToolImagePreview, input),
-    createGoal: (input: IpcInvokeMap[typeof IpcChannels.sessionGoalCreate]["args"][0]) =>
-      invoke(IpcChannels.sessionGoalCreate, input),
-    updateGoal: (input: IpcInvokeMap[typeof IpcChannels.sessionGoalUpdate]["args"][0]) =>
-      invoke(IpcChannels.sessionGoalUpdate, input),
-    goalAction: (input: IpcInvokeMap[typeof IpcChannels.sessionGoalAction]["args"][0]) =>
-      invoke(IpcChannels.sessionGoalAction, input),
     renameProject: (input: IpcInvokeMap[typeof IpcChannels.projectRename]["args"][0]) =>
       invoke(IpcChannels.projectRename, input),
     setProjectPinned: (input: IpcInvokeMap[typeof IpcChannels.projectSetPinned]["args"][0]) =>
@@ -786,63 +762,24 @@ export const desktopAPI = {
       invoke(IpcChannels.projectCheckoutBranch, input),
     createBranch: (input: IpcInvokeMap[typeof IpcChannels.projectCreateBranch]["args"][0]) =>
       invoke(IpcChannels.projectCreateBranch, input),
-    create: (input: IpcInvokeMap[typeof IpcChannels.sessionCreate]["args"][0]) =>
-      invoke(IpcChannels.sessionCreate, input),
     bindHostSession: (sessionId: string) => invoke(IpcChannels.sessionBindHost, sessionId),
-    openTemporary: (sessionId: string) => invoke(IpcChannels.sessionOpenTemporary, sessionId),
-    openAux: (input: IpcInvokeMap[typeof IpcChannels.sessionAuxOpen]["args"][0]) =>
-      invoke(IpcChannels.sessionAuxOpen, input),
-    closeAux: (input: IpcInvokeMap[typeof IpcChannels.sessionAuxClose]["args"][0]) =>
-      invoke(IpcChannels.sessionAuxClose, input),
-    acknowledgeUpdate: (ack: IpcInvokeMap[typeof IpcChannels.sessionUpdateAck]["args"][0]) =>
-      invoke(IpcChannels.sessionUpdateAck, ack),
-    requestUpdateResync: (
-      request: IpcInvokeMap[typeof IpcChannels.sessionUpdateResync]["args"][0]
-    ) => invoke(IpcChannels.sessionUpdateResync, request),
-    fork: (input: IpcInvokeMap[typeof IpcChannels.sessionFork]["args"][0]) =>
-      invoke(IpcChannels.sessionFork, input),
+    bindHostAgent: (input: IpcInvokeMap[typeof IpcChannels.sessionBindHostAgent]["args"][0]) =>
+      invoke(IpcChannels.sessionBindHostAgent, input),
+    unbindHostAgent: (bindingId: string) => invoke(IpcChannels.sessionUnbindHostAgent, bindingId),
     unbindHostSession: () => invoke(IpcChannels.sessionUnbindHost),
     sendPrompt: (input: IpcInvokeMap[typeof IpcChannels.sessionSendPrompt]["args"][0]) =>
       invoke(IpcChannels.sessionSendPrompt, input),
     checkPromptAccepted: (
       input: IpcInvokeMap[typeof IpcChannels.sessionCheckPromptAccepted]["args"][0]
     ) => invoke(IpcChannels.sessionCheckPromptAccepted, input),
-    editLatestPrompt: (
-      input: IpcInvokeMap[typeof IpcChannels.sessionEditLatestPrompt]["args"][0]
-    ) => invoke(IpcChannels.sessionEditLatestPrompt, input),
-    promoteQueuedPrompt: (
-      input: IpcInvokeMap[typeof IpcChannels.sessionPromoteQueuedPrompt]["args"][0]
-    ) => invoke(IpcChannels.sessionPromoteQueuedPrompt, input),
-    cancelQueuedPrompt: (
-      input: IpcInvokeMap[typeof IpcChannels.sessionCancelQueuedPrompt]["args"][0]
-    ) => invoke(IpcChannels.sessionCancelQueuedPrompt, input),
-    interrupt: (input: IpcInvokeMap[typeof IpcChannels.sessionInterrupt]["args"][0]) =>
-      invoke(IpcChannels.sessionInterrupt, input),
-    replyPermission: (input: IpcInvokeMap[typeof IpcChannels.sessionReplyPermission]["args"][0]) =>
-      invoke(IpcChannels.sessionReplyPermission, input),
+    cancelPendingComputerPrompt: (sessionId: string) => invoke(IpcChannels.sessionCancelPendingComputerPrompt, sessionId),
+    replyHostPermission: (input: IpcInvokeMap[typeof IpcChannels.sessionReplyHostPermission]["args"][0]) =>
+      invoke(IpcChannels.sessionReplyHostPermission, input),
     setDefaultModel: (input: IpcInvokeMap[typeof IpcChannels.sessionSetDefaultModel]["args"][0]) =>
       invoke(IpcChannels.sessionSetDefaultModel, input),
     setDefaultPermissionMode: (
       input: IpcInvokeMap[typeof IpcChannels.sessionSetDefaultPermissionMode]["args"][0]
     ) => invoke(IpcChannels.sessionSetDefaultPermissionMode, input),
-    updateModel: (input: IpcInvokeMap[typeof IpcChannels.sessionUpdateModel]["args"][0]) =>
-      invoke(IpcChannels.sessionUpdateModel, input),
-    updatePermissionMode: (
-      input: IpcInvokeMap[typeof IpcChannels.sessionUpdatePermissionMode]["args"][0]
-    ) => invoke(IpcChannels.sessionUpdatePermissionMode, input),
-    updateEffort: (input: IpcInvokeMap[typeof IpcChannels.sessionUpdateEffort]["args"][0]) =>
-      invoke(IpcChannels.sessionUpdateEffort, input),
-    updatePluginSelection: (
-      input: IpcInvokeMap[typeof IpcChannels.sessionUpdatePluginSelection]["args"][0]
-    ) => invoke(IpcChannels.sessionUpdatePluginSelection, input),
-    getContextUsage: (input: IpcInvokeMap[typeof IpcChannels.sessionGetContextUsage]["args"][0]) =>
-      invoke(IpcChannels.sessionGetContextUsage, input),
-    rename: (input: IpcInvokeMap[typeof IpcChannels.sessionRename]["args"][0]) =>
-      invoke(IpcChannels.sessionRename, input),
-    setPinned: (input: IpcInvokeMap[typeof IpcChannels.sessionSetPinned]["args"][0]) =>
-      invoke(IpcChannels.sessionSetPinned, input),
-    archive: (sessionId: string) => invoke(IpcChannels.sessionArchive, sessionId),
-    delete: (sessionId: string) => invoke(IpcChannels.sessionDelete, sessionId),
     onDaemonStatusChanged: (listener: (value: DesktopDaemonStatus) => void): (() => void) => {
       const wrapped = (_event: Electron.IpcRendererEvent, value: DesktopDaemonStatus): void =>
         listener(value)
@@ -858,18 +795,6 @@ export const desktopAPI = {
       const wrapped = () => listener()
       ipcRenderer.on(IpcEvents.sessionDaemonRestarted, wrapped)
       return () => ipcRenderer.removeListener(IpcEvents.sessionDaemonRestarted, wrapped)
-    },
-    onUpdated: (listener: (value: DesktopSessionUpdate) => void): (() => void) => {
-      const wrapped = (_event: Electron.IpcRendererEvent, value: DesktopSessionUpdate): void =>
-        listener(value)
-      ipcRenderer.on(IpcEvents.sessionUpdated, wrapped)
-      return () => ipcRenderer.removeListener(IpcEvents.sessionUpdated, wrapped)
-    },
-    onAuxUpdated: (listener: (value: DesktopAuxSessionUpdate) => void): (() => void) => {
-      const wrapped = (_event: Electron.IpcRendererEvent, value: DesktopAuxSessionUpdate): void =>
-        listener(value)
-      ipcRenderer.on(IpcEvents.sessionAuxUpdated, wrapped)
-      return () => ipcRenderer.removeListener(IpcEvents.sessionAuxUpdated, wrapped)
     },
     onImageAccessRevoked: (listener) => {
       const wrapped = (_event: Electron.IpcRendererEvent, sessionId: string): void =>

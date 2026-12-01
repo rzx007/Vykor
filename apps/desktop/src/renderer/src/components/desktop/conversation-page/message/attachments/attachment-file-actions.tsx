@@ -1,6 +1,6 @@
 import { Download, ExternalLink } from "lucide-react"
 
-import type { ImageSource } from "@renderer/components/desktop/image-viewer/image-source"
+import { attachmentHostInput, type ImageSource } from "@renderer/components/desktop/image-viewer/image-source"
 import { AttachmentAction } from "@renderer/components/ui/attachment"
 
 import { attachmentImageActionClassName } from "../../composer/attachment-image-preview"
@@ -15,7 +15,7 @@ export function AttachmentFileActions({
   onOpen?: () => void
 }): React.JSX.Element | null {
   if (typeof window === "undefined" || !window.desktop?.attachments) return null
-  const { access, assetId, name } = source
+  const { access, name } = source
   const className = preview ? attachmentImageActionClassName : undefined
   return (
     <>
@@ -26,7 +26,7 @@ export function AttachmentFileActions({
         onClick={() => {
           if (access?.isCurrent(source) === false) return
           if (onOpen) onOpen()
-          else void window.desktop.attachments.open({ assetId })
+          else void window.desktop.attachments.open(attachmentHostInput(source))
         }}
       >
         <ExternalLink />
@@ -37,7 +37,7 @@ export function AttachmentFileActions({
         className={className}
         onClick={() => {
           if (access?.isCurrent(source) !== false)
-            void window.desktop.attachments.saveAs({ assetId })
+            void window.desktop.attachments.saveAs(attachmentHostInput(source))
         }}
       >
         <Download />

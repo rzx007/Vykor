@@ -5,8 +5,10 @@ import {
   shell,
   webContents,
   type OpenDialogOptions,
+  type IpcMainInvokeEvent,
   type WebContents,
 } from "electron"
+import { VykorApiError } from "@rzx/client"
 
 import type {
   CancelDesktopAttachmentUploadInput,
@@ -27,9 +29,13 @@ import type {
 import { IpcChannels, IpcEvents } from "../../../shared/ipc-channels"
 import type { AttachmentDocumentPreview } from "../../../shared/document-preview"
 import type { IpcContribution } from "../../core/ipc/types"
+import type { AppContext } from "../../core/app-context"
 import { desktopSessionService } from "../session/session-service"
+import { desktopRendererSessionAccess } from "../session/renderer-session-access"
 import { AttachmentStorageResource } from "./attachment-storage-resource"
 import { createAttachmentService } from "./attachment-service"
+import type { UploadDraft } from "./attachment-upload-service"
+import type { AttachmentReadAccess } from "./attachment-support"
 
 export interface AttachmentIpcService {
   stagePaths(ownerId: number, paths: readonly string[]): Promise<DesktopAttachmentCandidate[]>
@@ -41,23 +47,26 @@ export interface AttachmentIpcService {
       bytes: Uint8Array
       displayName: string
       mediaType: string
-    }
+    },
+    uploadDraft?: UploadDraft
   ): Promise<{ taskId: string }>
   startUpload(
     ownerId: number,
-    input: StartDesktopAttachmentUploadInput
+    input: StartDesktopAttachmentUploadInput,
+    uploadDraft?: UploadDraft
   ): Promise<{ taskId: string }>
   cancelUpload(ownerId: number, taskId: string): Promise<void>
   retryUpload(
     ownerId: number,
-    input: RetryDesktopAttachmentUploadInput
+    input: RetryDesktopAttachmentUploadInput,
+    uploadDraft?: UploadDraft
   ): Promise<{ taskId: string }>
   discardDraft(ownerId: number, draftId: string): Promise<void>
   deleteUnreferenced(assetId: string): Promise<{ deleted: boolean; inUse: boolean }>
-  readPreview(assetId: string): Promise<DesktopAttachmentPreview>
-  readDocumentPreview(assetId: string): Promise<AttachmentDocumentPreview>
-  openAttachment(assetId: string): Promise<void>
-  saveAs(assetId: string): Promise<{ saved: boolean }>
+  readPreview(assetId: string, access?: AttachmentReadAccess): Promise<DesktopAttachmentPreview>
+  readDocumentPreview(assetId: string, access?: AttachmentReadAccess): Promise<AttachmentDocumentPreview>
+  openAttachment(assetId: string, access?: AttachmentReadAccess): Promise<void>
+  saveAs(assetId: string, access?: AttachmentReadAccess): Promise<{ saved: boolean }>
   scanStorage(): Promise<AttachmentStorageReport>
   repairStorage(): Promise<AttachmentStorageRepairResult>
   gcStorage(): Promise<AttachmentStorageGcResult>
@@ -67,6 +76,9 @@ export interface AttachmentIpcService {
 interface AttachmentIpcDependencies {
   getService(): Promise<AttachmentIpcService>
   pickPaths(sender: WebContents, kind: "files" | "images"): Promise<string[]>
+  draftUpload?(ctx: AppContext, event: IpcMainInvokeEvent): Promise<UploadDraft>
+  readAccess?(ctx: AppContext, event: IpcMainInvokeEvent, input: DesktopAttachmentAssetInput): Promise<AttachmentReadAccess>
+  discardAsset?(ctx: AppContext, event: IpcMainInvokeEvent, assetId: string): Promise<{ deleted: boolean; inUse: boolean }>
 }
 
 interface EventTarget {
@@ -100,7 +112,14 @@ export function createAttachmentIpcContribution(
 
   return {
     id: "attachment",
-    register() {
+    register(ctx) {
+      const read = async (event: IpcMainInvokeEvent, value: unknown,
+        method: "readPreview" | "readDocumentPreview" | "openAttachment" | "saveAs") => {
+        const input = value as DesktopAttachmentAssetInput
+        const access = await dependencies.readAccess?.(ctx, event, input)
+        const service = await serviceFor(event.sender)
+        return service[method](input.assetId, ...(access ? [access] : []))
+      }
       return [
         {
           channel: IpcChannels.attachmentPickFiles,
@@ -132,6 +151,7 @@ export function createAttachmentIpcContribution(
         {
           channel: IpcChannels.attachmentUploadMemory,
           handler: async (event, value) => {
+            const draft = await dependencies.draftUpload?.(ctx, event)
             const service = await serviceFor(event.sender)
             const input = value as UploadDesktopAttachmentMemoryInput
             return await service.uploadMemory(event.sender.id, {
@@ -140,16 +160,18 @@ export function createAttachmentIpcContribution(
               bytes: new Uint8Array(input.bytes),
               displayName: input.displayName,
               mediaType: input.mediaType,
-            })
+            }, ...(draft ? [draft] : []))
           },
         },
         {
           channel: IpcChannels.attachmentStartUpload,
           handler: async (event, input) => {
+            const draft = await dependencies.draftUpload?.(ctx, event)
             const service = await serviceFor(event.sender)
             return await service.startUpload(
               event.sender.id,
-              input as StartDesktopAttachmentUploadInput
+              input as StartDesktopAttachmentUploadInput,
+              ...(draft ? [draft] : [])
             )
           },
         },
@@ -164,10 +186,12 @@ export function createAttachmentIpcContribution(
         {
           channel: IpcChannels.attachmentRetryUpload,
           handler: async (event, value) => {
+            const draft = await dependencies.draftUpload?.(ctx, event)
             const service = await serviceFor(event.sender)
             return await service.retryUpload(
               event.sender.id,
-              value as RetryDesktopAttachmentUploadInput
+              value as RetryDesktopAttachmentUploadInput,
+              ...(draft ? [draft] : [])
             )
           },
         },
@@ -184,37 +208,27 @@ export function createAttachmentIpcContribution(
         {
           channel: IpcChannels.attachmentDeleteUnreferenced,
           handler: async (event, value) => {
+            const { assetId } = value as DesktopAttachmentAssetInput
+            if (dependencies.discardAsset) return dependencies.discardAsset(ctx, event, assetId)
             const service = await serviceFor(event.sender)
-            return await service.deleteUnreferenced((value as DesktopAttachmentAssetInput).assetId)
+            return await service.deleteUnreferenced(assetId)
           },
         },
         {
           channel: IpcChannels.attachmentReadPreview,
-          handler: async (event, value) => {
-            const service = await serviceFor(event.sender)
-            return await service.readPreview((value as DesktopAttachmentAssetInput).assetId)
-          },
+          handler: (event, value) => read(event, value, "readPreview"),
         },
         {
           channel: IpcChannels.attachmentReadDocumentPreview,
-          handler: async (event, value) => {
-            const service = await serviceFor(event.sender)
-            return await service.readDocumentPreview((value as DesktopAttachmentAssetInput).assetId)
-          },
+          handler: (event, value) => read(event, value, "readDocumentPreview"),
         },
         {
           channel: IpcChannels.attachmentOpen,
-          handler: async (event, value) => {
-            const service = await serviceFor(event.sender)
-            await service.openAttachment((value as DesktopAttachmentAssetInput).assetId)
-          },
+          handler: (event, value) => read(event, value, "openAttachment"),
         },
         {
           channel: IpcChannels.attachmentSaveAs,
-          handler: async (event, value) => {
-            const service = await serviceFor(event.sender)
-            return await service.saveAs((value as DesktopAttachmentAssetInput).assetId)
-          },
+          handler: (event, value) => read(event, value, "saveAs"),
         },
         {
           channel: IpcChannels.attachmentStorageScan,
@@ -296,4 +310,51 @@ function stringArray(value: unknown): string[] {
 export const attachmentIpcContribution = createAttachmentIpcContribution({
   getService: getDefaultService,
   pickPaths,
+  async draftUpload(ctx, event) {
+    const grant = await desktopRendererSessionAccess(ctx)(event)
+    return (draftID, { signal, ...input }) => grant.scopedClient.attachments.uploadDraft({ draftID, ...input }, {
+      signal: signal ? AbortSignal.any([grant.signal, signal]) : grant.signal,
+    })
+  },
+  async readAccess(ctx, event, { assetId, sessionId, agent, sideChatParentId }) {
+    const owner = event.sender.id
+    const { bindings } = desktopSessionService
+    const primary = bindings.primarySession(owner)
+    const sessionToken = sessionId && bindings.getOwnerSessionToken(owner, sideChatParentId ?? sessionId)
+    if (sessionId && (!primary || !sessionToken ||
+      (sideChatParentId && (agent || primary.sessionId !== sideChatParentId)) ||
+      (agent && primary.sessionId !== agent.parentSessionID))) throw new Error("附件所属会话已失效。")
+    const grant = await desktopRendererSessionAccess(ctx)(event)
+    const signal = AbortSignal.any([grant.signal, ...(primary ? [primary.signal] : []), ...(sessionToken ? [sessionToken] : [])])
+    if (sideChatParentId && sessionId) {
+      const libraryID = await grant.scopedClient.session.library({ signal })
+      const target = await grant.scopedClient.session.temporaryStatus({ sessionID: sessionId, libraryID,
+        parentSessionID: sideChatParentId }, { signal })
+      if (target.status !== "created" || target.session.parentId !== sideChatParentId)
+        throw new Error("附件所属会话已失效。")
+    }
+    const { attachments } = grant.scopedClient
+    let target = { assetID: assetId, sessionID: sessionId ?? primary?.sessionId, agent }
+    let asset
+    try {
+      asset = await attachments.getScoped(target, { signal })
+    } catch (error) {
+      if (!target.sessionID || sessionId || !(error instanceof VykorApiError && error.status === 404)) throw error
+      target = { assetID: assetId, sessionID: undefined, agent: undefined }
+      asset = await attachments.getScoped(target, { signal })
+    }
+    signal.throwIfAborted()
+    return { signal, get: async () => { signal.throwIfAborted(); return asset },
+      download: () => attachments.downloadScoped(target, { signal }) }
+  },
+  async discardAsset(ctx, event, assetID) {
+    const { scopedClient, signal } = await desktopRendererSessionAccess(ctx)(event)
+    try {
+      await scopedClient.attachments.discardDraft({ assetID }, { signal })
+      return { deleted: true, inUse: false }
+    } catch (error) {
+      if (error instanceof VykorApiError && error.status === 409) return { deleted: false, inUse: true }
+      throw error
+    }
+  },
 })

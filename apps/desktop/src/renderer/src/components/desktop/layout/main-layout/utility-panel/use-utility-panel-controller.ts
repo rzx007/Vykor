@@ -7,6 +7,7 @@ import { holdChatImagePreview } from "@renderer/components/desktop/image-viewer/
 import type { DesktopGitDiffScope, DesktopGitReviewRequest } from "@shared/git-types"
 import type { UtilityToolRequest } from "./utility-panel-tabs"
 import type {
+  AttachmentSource,
   ImageGallery,
   ImageOpenRequest,
   ImageSource,
@@ -31,6 +32,7 @@ type ScopedFileRequest = {
   path: string
   line?: number
   localDirectory?: { id: string }
+  attachment?: AttachmentSource
 }
 
 type ScopedTerminalRequest = {
@@ -81,7 +83,7 @@ export type UtilityPanelController = {
   collapse: () => void
   toggle: () => void
   toggleMaximized: () => void
-  openFile: (path: string, line?: number, sessionId?: string) => void
+  openFile: (path: string | AttachmentSource, line?: number, sessionId?: string) => void
   openBrowser: (url: string) => void
   openImage: (source: ImageSource, gallery?: ImageGallery, expectedPanelScopeId?: string) => void
   openReview: (path?: string, scope?: DesktopGitDiffScope, rootPath?: string) => void
@@ -366,11 +368,12 @@ export function useUtilityPanelController({
   }, [defaultLayout, persistActiveView, workspaceGroupRef])
 
   const openFile = useCallback(
-    (path: string, line?: number, sessionId?: string): void => {
+    (file: string | AttachmentSource, line?: number, sessionId?: string): void => {
       const targetScope = sessionId ? utilityPanelScopeId(sessionId, null) : activeScopeIdRef.current
       if (targetScope === activeScopeIdRef.current) restore()
       else pendingOpenScopeRef.current = targetScope
-      setFileRequest({ id: ++toolRequestSequence, scopeId: targetScope, path, line, localDirectory })
+      const target = typeof file === "string" ? { path: file } : { path: file.name, attachment: file }
+      setFileRequest({ id: ++toolRequestSequence, scopeId: targetScope, ...target, line, localDirectory })
     },
     [localDirectory, restore]
   )

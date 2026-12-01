@@ -80,8 +80,8 @@ it("waits for input release on disable and reports if release could not be confi
   const disable = update!(event, { setting: "enabled", value: false })
   const reopened = read(event)
   const prompt = { sessionId: "session", id: "during-disable", items: [] }
-  await registration.handler(event, prompt)
-  expect(service.sendPrompt).toHaveBeenCalledWith(prompt)
+  await expect(registration.handler(event, prompt)).rejects.toThrow(/电脑操作暂不可用/)
+  expect(service.sendPrompt).not.toHaveBeenCalled()
   expect(service.sendComputerPrompt).not.toHaveBeenCalled()
   await expect(update!(event, { setting: "enabled", value: true })).rejects.toThrow(/正在更新/)
   cleanup.resolve(false)
@@ -90,14 +90,14 @@ it("waits for input release on disable and reports if release could not be confi
   await expect(update!(event, { setting: "enabled", value: true })).rejects.toThrow(/重启/)
 })
 
-it("preserves ordinary sends without giving Computer to companion, subframe, or navigated document", async () => {
+it("rejects native submission from the companion, subframe, or navigated document", async () => {
   const { registration, contents, frame } = fixture()
-  const input = { sessionId: "session", id: "input", items: [] }
-  await registration.handler({ sender: {}, senderFrame: frame } as never, input)
-  await registration.handler({ sender: contents, senderFrame: { ...frame } } as never, input)
+  const input = { sessionId: "session", id: "input", items: [], requireComputer: true }
+  await expect(registration.handler({ sender: {}, senderFrame: frame } as never, input)).rejects.toThrow(/电脑操作暂不可用/)
+  await expect(registration.handler({ sender: contents, senderFrame: { ...frame } } as never, input)).rejects.toThrow(/电脑操作暂不可用/)
   frame.url = "https://example.test/"
-  await registration.handler({ sender: contents, senderFrame: frame } as never, input)
-  expect(service.sendPrompt).toHaveBeenCalledTimes(3)
+  await expect(registration.handler({ sender: contents, senderFrame: frame } as never, input)).rejects.toThrow(/电脑操作暂不可用/)
+  expect(service.sendPrompt).not.toHaveBeenCalled()
   expect(service.sendComputerPrompt).not.toHaveBeenCalled()
 })
 
@@ -111,17 +111,17 @@ it("does not send through the instance client when a requested Computer binding 
   expect(service.sendComputerPrompt).not.toHaveBeenCalled()
 })
 
-it.each(["steer", "plan", "hidden", "other"] as const)("keeps %s messages on the ordinary path", async scenario => {
+it.each(["steer", "plan", "hidden", "other"] as const)("cannot open the Computer path for %s", async scenario => {
   const { registration, contents, frame, window } = fixture()
   if (scenario === "plan")
     service.bindings.getOwnerSessionRecord.mockReturnValue({ id: "session", status: "idle", metadata: { runtime: { workMode: "plan" } } })
   if (scenario === "hidden") window.isVisible = () => false
   const input = {
-    sessionId: scenario === "other" ? "other" : "session", id: "input", items: [],
+    sessionId: scenario === "other" ? "other" : "session", id: "input", items: [], requireComputer: true,
     ...(scenario === "steer" ? { delivery: "steer", expectedActiveRunId: "active" } : {}),
   }
-  await registration.handler({ sender: contents, senderFrame: frame } as never, input)
-  expect(service.sendPrompt).toHaveBeenCalledExactlyOnceWith(input)
+  await expect(registration.handler({ sender: contents, senderFrame: frame } as never, input)).rejects.toThrow(/电脑操作暂不可用/)
+  expect(service.sendPrompt).not.toHaveBeenCalled()
   expect(service.sendComputerPrompt).not.toHaveBeenCalled()
 })
 
@@ -143,10 +143,10 @@ it("shares only from the main chat and drops the picture when the user changes c
   expect(service.sendComputerPrompt).not.toHaveBeenCalled()
 })
 
-it("revokes the caller scope when the main document leaves and ignores history or subframe navigation", () => {
+it("revokes the caller scope when the main document leaves and ignores history or subframe navigation", async () => {
   const { registration, contents, frame } = fixture()
-  const input = { sessionId: "session", id: "input", items: [] }
-  registration.handler({ sender: contents, senderFrame: frame } as never, input)
+  const input = { sessionId: "session", id: "input", items: [], requireComputer: true }
+  await registration.handler({ sender: contents, senderFrame: frame } as never, input)
   expect(service.sendComputerPrompt).toHaveBeenCalledExactlyOnceWith(contents, input, expect.any(Function), expect.any(AbortSignal),
     expect.objectContaining({ authorizeApp: expect.any(Function), chooseTarget: expect.any(Function) }))
   const [, , authorize, signal] = service.sendComputerPrompt.mock.calls[0]!
@@ -163,7 +163,7 @@ it("revokes the caller scope when the main document leaves and ignores history o
 it("scopes an app approval to its original chat and rejects the reply after a switch", async () => {
   const { registration, registrations, contents, frame } = fixture()
   const event = { sender: contents, senderFrame: frame } as never
-  registration.handler(event, { sessionId: "session", id: "input", items: [] })
+  await registration.handler(event, { sessionId: "session", id: "input", items: [], requireComputer: true })
   const [, , , , interaction] = service.sendComputerPrompt.mock.calls[0]!
   const authorization = interaction.authorizeApp({ id: "calculator", name: "计算器" }, new AbortController().signal, "session")
   const { prompt } = contents.send.mock.lastCall![1]
@@ -178,7 +178,7 @@ it("scopes an app approval to its original chat and rejects the reply after a sw
 it("only accepts controls for the exact run visible to the owning main chat", async () => {
   const { registration, registrations, contents, frame } = fixture()
   const event = { sender: contents, senderFrame: frame } as never
-  registration.handler(event, { sessionId: "session", id: "input", items: [] })
+  await registration.handler(event, { sessionId: "session", id: "input", items: [], requireComputer: true })
   const [, , , , interaction] = service.sendComputerPrompt.mock.calls[0]!
   interaction.publishActivity("session", { runId: "new", phase: "paused" })
   const get = registrations.find(item => item.channel === IpcChannels.computerActivityGet)!.handler
@@ -195,9 +195,9 @@ it("only accepts controls for the exact run visible to the owning main chat", as
   expect(control(event, resume)).toBe(false)
 })
 
-it("releases Computer input on hiding before the first activity arrives", () => {
+it("releases Computer input on hiding before the first activity arrives", async () => {
   const { registration, contents, frame, window } = fixture()
-  registration.handler({ sender: contents, senderFrame: frame } as never, { sessionId: "session", id: "input", items: [] })
+  await registration.handler({ sender: contents, senderFrame: frame } as never, { sessionId: "session", id: "input", items: [], requireComputer: true })
   const invalidate = service.bindings.onOwnerInvalidated.mock.calls[0]?.[0]
   expect(invalidate).toBeTypeOf("function")
   invalidate!(contents.id)

@@ -18,6 +18,22 @@ import { useToolDetails } from "../../tool-details/use-tool-details"
 import { ImageViewerProvider } from "@renderer/components/desktop/image-viewer/image-viewer-provider"
 
 import { ConversationScrollerProvider } from "../../../transcript/conversation-scroller"
+import { TranscriptAccess } from "../../../transcript/transcript-access"
+import type { SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
+import type { SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
+
+let detailConnection: SidebarConnection | undefined
+let readAccess: SessionReadAccess | undefined
+function stubToolDetails(readPart: SidebarConnection["readPart"]) {
+  detailConnection = { readPart } as SidebarConnection
+  readAccess = undefined
+}
+function scopeFor(sessionID?: string) {
+  if (!sessionID || !detailConnection) return undefined
+  if (readAccess?.sessionID !== sessionID)
+    readAccess = { sessionID, connection: detailConnection, signal: new AbortController().signal }
+  return readAccess
+}
 
 const openReadImage = vi.fn()
 
@@ -36,6 +52,8 @@ afterEach(() => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
   openReadImage.mockClear()
+  detailConnection = undefined
+  readAccess = undefined
   container.remove()
   delete document.documentElement.dataset.reducedMotion
   delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean })
@@ -72,7 +90,7 @@ function render(
 ) {
   act(() =>
     root.render(
-      <ImageViewerProvider onOpenImage={openReadImage}><TooltipProvider><AssistantMessage
+      <TranscriptAccess.Provider value={scopeFor(parts[0]?.sessionId)}><ImageViewerProvider onOpenImage={openReadImage}><TooltipProvider><AssistantMessage
         parts={parts}
         streaming={streaming}
         showToolSummary={showToolSummary}
@@ -80,7 +98,7 @@ function render(
         canOpenReview={false}
         onOpenReview={vi.fn()}
         onOpenTerminal={vi.fn()}
-      /></TooltipProvider></ImageViewerProvider>
+      /></TooltipProvider></ImageViewerProvider></TranscriptAccess.Provider>
     )
   )
 }
@@ -429,6 +447,7 @@ describe("Read image previews", () => {
   it("uses the canonical Read record when a legacy result has a null body", async () => {
     const readToolImagePreview = vi.fn().mockResolvedValue({ bytes: new ArrayBuffer(8), mediaType: "image/png" })
     vi.stubGlobal("desktop", { sessions: { readToolImagePreview } })
+    stubToolDetails(vi.fn())
     vi.stubGlobal("URL", { createObjectURL: vi.fn().mockReturnValue("blob:legacy"), revokeObjectURL: vi.fn() })
     const call = part("Read", { file_path: "legacy.png" }, { output: { content: [{ type: "image", source: { type: "file", path: "legacy.png", mediaType: "image/png" } }] } })
     const result = { ...call, id: "legacy-result", type: "tool_result", seq: 2, output: null } as DesktopSessionPart
@@ -439,6 +458,7 @@ describe("Read image previews", () => {
   it("loads on expansion, keeps two previews open, and opens the existing viewer", async () => {
     const readToolImagePreview = vi.fn().mockResolvedValue({ bytes: new ArrayBuffer(8), mediaType: "image/png" })
     vi.stubGlobal("desktop", { sessions: { readToolImagePreview } })
+    stubToolDetails(vi.fn())
     vi.stubGlobal("URL", { createObjectURL: vi.fn().mockReturnValue("blob:preview"), revokeObjectURL: vi.fn() })
     const first = part("Read", { file_path: "C:\\Temp\\first.png" })
     const second = { ...part("Read", { file_path: "second.png" }), id: "read-2", seq: 2 }
@@ -459,6 +479,7 @@ describe("Read image previews", () => {
   it("shows read failures and can retry", async () => {
     const readToolImagePreview = vi.fn().mockRejectedValueOnce(new Error("图片文件已不存在")).mockResolvedValueOnce({ bytes: new ArrayBuffer(8), mediaType: "image/png" })
     vi.stubGlobal("desktop", { sessions: { readToolImagePreview } })
+    stubToolDetails(vi.fn())
     vi.stubGlobal("URL", { createObjectURL: vi.fn().mockReturnValue("blob:retry"), revokeObjectURL: vi.fn() })
     render([part("Read", { file_path: "missing.png" })])
     await act(async () => click("读取文件"))
@@ -471,6 +492,7 @@ describe("Read image previews", () => {
     const readToolImagePreview = vi.fn().mockReturnValue(new Promise(resolve => { resolvePreview = resolve }))
     const createObjectURL = vi.fn()
     vi.stubGlobal("desktop", { sessions: { readToolImagePreview } })
+    stubToolDetails(vi.fn())
     vi.stubGlobal("URL", { createObjectURL, revokeObjectURL: vi.fn() })
     render([part("Read", { file_path: "late.png" })])
     await act(async () => click("读取文件"))
@@ -486,7 +508,7 @@ describe("tool parameter and result display", () => {
   it("keeps preview semantics when a separate legacy Plugin UI result has null output", async () => {
     const full = { ...pluginSource, output: "CANONICAL_PLUGIN_BODY" }
     const getMessagePart = vi.fn().mockResolvedValue(full)
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     render([{ ...pluginSource, output: "PLUGIN_PREVIEW", bodyView: { input: "unavailable", output: "preview" } }, { ...pluginSource, id: "legacy-result", seq: 2, type: "tool_result", output: null, metadata: {} }])
     expect(container.textContent).toContain("结果预览")
     const details = container.querySelector("details")!
@@ -497,12 +519,12 @@ describe("tool parameter and result display", () => {
   it("reads only canonical bodies while live status and metadata stay owned by the current part", async () => {
     const source = part("Write", {}, { status: "failed", isError: true, metadata: { fact: "CURRENT_FACT" }, bodyView: { input: "preview", output: "unavailable" } })
     const getMessagePart = vi.fn().mockResolvedValue({ ...source, status: "completed", isError: false, metadata: { fact: "OLD_FACT" }, input: { content: "CANONICAL_BODY" }, output: "CANONICAL_OUTPUT" })
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     function Probe() {
       const detail = useToolDetails(source, undefined, true)
       return <p>{detail.call.status} {String(detail.call.isError)} {String(detail.call.metadata.fact)} {String(detail.call.input?.content ?? "")} {String(detail.call.output ?? "")}</p>
     }
-    await act(async () => { root.render(<Probe />) })
+    await act(async () => { root.render(<TranscriptAccess.Provider value={scopeFor(source.sessionId)}><Probe /></TranscriptAccess.Provider>) })
     expect(container.textContent).toContain("failed true CURRENT_FACT")
     expect(container.textContent).toContain("CANONICAL_BODY")
     expect(container.textContent).toContain("CANONICAL_OUTPUT")
@@ -528,7 +550,7 @@ describe("tool parameter and result display", () => {
   })
   it.each(["plugin", "image"] as const)("states unavailable %s detail without disguising the remaining preview", async kind => {
     const getMessagePart = vi.fn().mockRejectedValue(new Error("404 unavailable"))
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     const preview = kind === "plugin" ? { ...pluginSource, output: "REMAINING_PREVIEW", bodyView: { input: "unavailable", output: "preview" } } as DesktopSessionPart
       : part("ImageGeneration", {}, { status: "failed", metadata: { hostImageGeneration: true }, output: "REMAINING_PREVIEW", bodyView: { input: "full", output: "preview" } })
     render([preview])
@@ -543,7 +565,7 @@ describe("tool parameter and result display", () => {
     const full = part("Write", { content: "OLD_SCOPE_BODY" })
     const next = { ...full, sessionId: changed === "session" ? "s2" : full.sessionId, id: changed === "part" ? "part-2" : full.id, input: { content: "NEW_SCOPE_BODY" } }
     const getMessagePart = vi.fn().mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve })).mockResolvedValueOnce(next)
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     const preview = { ...full, input: { file_path: "a.ts" }, bodyView: { input: "preview", output: "unavailable" } } as DesktopSessionPart
     render([preview]); click("写入")
     await act(async () => { render([{ ...next, input: preview.input, bodyView: preview.bodyView }]); })
@@ -556,7 +578,7 @@ describe("tool parameter and result display", () => {
     let resolveOld!: (value: DesktopSessionPart) => void
     const full = part("Write", { content: "UNMOUNTED_BODY" })
     const getMessagePart = vi.fn().mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve })).mockResolvedValueOnce({ ...full, input: { content: "REOPENED_BODY" } })
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     const preview = { ...full, input: { file_path: "a.ts" }, bodyView: { input: "preview", output: "unavailable" } } as DesktopSessionPart
     render([preview]); click("写入")
     render([])
@@ -568,7 +590,7 @@ describe("tool parameter and result display", () => {
   it("marks Plugin UI result text as preview and reads the canonical body only on expansion", async () => {
     const full = { ...pluginSource, output: { content: [{ type: "text", text: "PLUGIN_FULL_BODY" }] } }
     const getMessagePart = vi.fn().mockResolvedValue(full)
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     render([{ ...pluginSource, output: { content: [{ type: "text", text: "PLUGIN_PREVIEW" }] }, bodyView: { input: "unavailable", output: "preview" } }])
     expect(container.textContent).toContain("结果预览")
     expect(getMessagePart).not.toHaveBeenCalled()
@@ -576,12 +598,12 @@ describe("tool parameter and result display", () => {
     expect(details).not.toBeNull()
     await act(async () => { details.open = true; details.dispatchEvent(new Event("toggle")); })
     expect(container.textContent).toContain("PLUGIN_FULL_BODY")
-    expect(getMessagePart).toHaveBeenCalledWith({ sessionId: "session", messageId: "message", partId: "part" })
+    expect(getMessagePart).toHaveBeenCalledWith({ sessionID: "session", messageID: "message", partID: "part" }, expect.any(AbortSignal))
   })
   it("marks previewed image failure output and reads it only when its existing details open", async () => {
     const full = part("ImageGeneration", { ratio: "16:9" }, { status: "failed", metadata: { hostImageGeneration: true }, output: "IMAGE_COMPLETE_ERROR" })
     const getMessagePart = vi.fn().mockResolvedValue(full)
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     render([{ ...full, output: "IMAGE_PREVIEW", bodyView: { input: "full", output: "preview" } }])
     expect(container.textContent).toContain("预览")
     expect(getMessagePart).not.toHaveBeenCalled()
@@ -594,7 +616,7 @@ describe("tool parameter and result display", () => {
     const running = part("Write", { content: "FULL_INPUT" }, { status: "running", output: undefined })
     const finished = { ...running, status, isError: status === "failed", output: { content: [{ type: "text", text: "NEW_TERMINAL_RESULT" }] } }
     const getMessagePart = vi.fn().mockResolvedValueOnce(running).mockResolvedValueOnce(finished)
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     const summary = { ...running, input: { file_path: "a.ts" }, bodyView: { input: "preview", output: "unavailable" } } as DesktopSessionPart
     render([summary])
     await act(async () => { click("写入"); })
@@ -608,7 +630,7 @@ describe("tool parameter and result display", () => {
     const running = part("Write", { content: "STALE_RUNNING" }, { status: "running", output: undefined })
     const completed = { ...running, status: "completed" as const, input: { content: "CURRENT_INPUT" }, output: "CURRENT_RESULT" }
     const getMessagePart = vi.fn().mockReturnValueOnce(new Promise(resolve => { resolveRunning = resolve })).mockResolvedValueOnce(completed)
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     const summary = { ...running, input: { file_path: "a.ts" }, bodyView: { input: "preview", output: "unavailable" } } as DesktopSessionPart
     render([summary]); click("写入")
     await act(async () => { render([{ ...completed, input: summary.input, bodyView: { input: "preview", output: "full" } } as DesktopSessionPart]); })
@@ -623,12 +645,12 @@ describe("tool parameter and result display", () => {
   })
   it("loads full previewed arguments only after expansion and states unavailable detail", async () => {
     const getMessagePart = vi.fn().mockResolvedValue(part("Write", { content: "FULL_WRITE_BODY" }));
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } });
+    stubToolDetails(getMessagePart);
     render([part("Write", { file_path: "sample.ts" }, { bodyView: { input: "preview", output: "unavailable" } } as any)]);
     expect(getMessagePart).not.toHaveBeenCalled();
     await act(async () => { click("写入"); });
     expect(container.textContent).toContain("FULL_WRITE_BODY");
-    expect(getMessagePart).toHaveBeenCalledWith({ sessionId: "s1", messageId: "m1", partId: "tool-1" });
+    expect(getMessagePart).toHaveBeenCalledWith({ sessionID: "s1", messageID: "m1", partID: "tool-1" }, expect.any(AbortSignal));
     getMessagePart.mockRejectedValue(new Error("expired"));
     click("写入");
     await act(async () => { click("写入"); });
@@ -640,7 +662,7 @@ describe("tool parameter and result display", () => {
     let resolveOld!: (value: DesktopSessionPart) => void
     const older = new Promise<DesktopSessionPart>(resolve => { resolveOld = resolve })
     const getMessagePart = vi.fn().mockReturnValueOnce(older).mockResolvedValueOnce(part("Write", { content: "CURRENT_FULL_BODY" }, { updatedAt: 3 }))
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     const summary = part("Write", { file_path: "sample.ts" }, { bodyView: { input: "preview", output: "unavailable" } } as any)
     render([summary])
     click("写入")
@@ -1082,7 +1104,7 @@ describe("tool parameter and result display", () => {
   it("opens a read file at its starting line without loading historical details", () => {
     const onOpenFile = vi.fn()
     const getMessagePart = vi.fn()
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     render([part("Read", { arguments: { file_path: "C:/workspace/source.ts", offset: 12 } }, {
       output: "HISTORICAL_CONTENT", bodyView: { input: "full", output: "preview" },
     })], false, onOpenFile)

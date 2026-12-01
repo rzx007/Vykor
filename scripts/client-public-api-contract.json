@@ -2,7 +2,7 @@
   "$schema": "./client-public-api-contract.schema.json",
   "version": 1,
   "resourceMethods": {
-    "attachments": ["delete", "download", "get", "upload"],
+    "attachments": ["delete", "discardDraft", "download", "downloadScoped", "get", "getScoped", "upload", "uploadDraft"],
     "desktopExtensions": ["catalog", "readResource", "subscribe"],
     "events": ["list", "stream"],
     "file": ["list", "readText"],
@@ -11,7 +11,15 @@
     "permissions": ["list", "listApprovals", "reply", "revokeApproval"],
     "protocol": ["capabilities", "health"],
     "runtime": ["getDefaults", "getSessionMcp", "listAgentPersonas", "listCommands", "listModels", "listSkills"],
-    "session": ["cancelQueuedPrompt", "create", "interrupt", "library", "list", "messagePart", "models", "projects", "promoteQueuedPrompt", "prompt", "reconcileCreation", "reconcilePrompt", "replyPermission", "search", "subscribe", "writeAccess"],
+    "session": [
+      "activity", "agentStatus", "applyGoalAction", "archive", "cancelQueuedPrompt", "cancelWorkflow",
+      "compact", "composerCatalog", "configure", "contextUsage", "create", "createGoal",
+      "createTemporary", "delete", "destroyTemporary", "editLatestPrompt", "fork", "forkSideChat",
+      "goal", "goalRequest", "interrupt", "library", "list", "listWorkflows", "messagePart",
+      "models", "observeAgentStatus", "pin", "projects", "promoteQueuedPrompt", "prompt", "readWorkflow",
+      "reconcileCreation", "reconcilePrompt", "rename", "replyPermission", "search", "subscribe",
+      "temporaryStatus", "updateGoal", "usage", "writeAccess"
+    ],
     "sessions": [
       "admitPrompt", "applyGoalAction", "archive", "cancelQueuedPrompt", "compact", "create", "createGoal",
       "delete", "editLatestPrompt", "export", "fork", "get", "getGoal", "getMessagePart", "getState", "getUsage",
@@ -20,6 +28,10 @@
     ]
   },
   "entries": [
+    { "name": "AgentSessionViewTarget", "kind": "type-export" },
+    { "name": "SessionActivityState", "kind": "type-export" },
+    { "name": "SessionActivitySummary", "kind": "type-export" },
+    { "name": "SessionActivityUpdate", "kind": "type-export" },
     { "name": "desktopExtensions", "kind": "client-resource" },
     { "name": "ApprovedDesktopCatalog", "kind": "type-export" },
     { "name": "ApprovedDesktopResourceRequest", "kind": "type-export" },

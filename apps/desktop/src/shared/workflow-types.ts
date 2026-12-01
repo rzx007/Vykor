@@ -64,16 +64,3 @@ export interface DesktopWorkflowSnapshot {
   hasMore: boolean
   errors: Array<{ jobId: string; message: string }>
 }
-
-export interface DesktopWorkflowInput {
-  sessionId: string
-  jobId?: string
-}
-export interface DesktopWorkflowCancelInput extends DesktopWorkflowInput {
-  target: JobTarget
-}
-
-export interface DesktopWorkflowAPI {
-  read: (input: DesktopWorkflowInput) => Promise<DesktopWorkflowSnapshot>
-  cancel: (input: DesktopWorkflowCancelInput) => Promise<void>
-}

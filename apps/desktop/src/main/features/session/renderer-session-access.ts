@@ -1,4 +1,6 @@
 import type { IpcMainInvokeEvent, WebContents } from "electron"
+import { randomUUID } from "node:crypto"
+import { setTimeout as delay } from "node:timers/promises"
 import { SESSION_WRITE_OPERATIONS } from "@vykor/protocol"
 import { SessionAccessResource } from "@vykor/daemon-admin/workspace"
 import { sessionAccessReauthorizeMessage, type DesktopSessionConnection } from "@shared/session-types"
@@ -17,6 +19,15 @@ interface RendererSessionGrant {
   signal: AbortSignal
 }
 
+async function closeDocument(resource: SessionAccessResource, id: string): Promise<void> {
+  try {
+    await resource.closeDocument(id, AbortSignal.timeout(5_000))
+  } catch {
+    await delay(250, undefined, { ref: false })
+    await resource.closeDocument(id, AbortSignal.timeout(5_000))
+  }
+}
+
 export function rendererSessionAccess(
   ctx: AppContext,
   connection: Pick<DaemonConnectionService, "getClient" | "onInvalidated">,
@@ -24,6 +35,7 @@ export function rendererSessionAccess(
   documentSignal: (owner: WebContents) => AbortSignal
 ) {
   const grants = new Map<WebContents, { release: () => void; result: Promise<RendererSessionGrant> }>()
+  const documents = new WeakMap<AbortSignal, { id: string; resource?: SessionAccessResource }>()
   connection.onInvalidated(() => {
     for (const grant of grants.values()) grant.release()
   })
@@ -34,6 +46,17 @@ export function rendererSessionAccess(
     const owner = event.sender
     const document = documentSignal(owner)
     document.throwIfAborted()
+    let desktopDocument = documents.get(document)
+    if (!desktopDocument) {
+      const entry = { id: randomUUID(), resource: undefined as SessionAccessResource | undefined }
+      documents.set(document, entry)
+      document.addEventListener("abort", () => {
+        if (entry.resource) void closeDocument(entry.resource, entry.id).catch(error =>
+          console.warn("未能确认原桌面文档的临时会话已清理。", error))
+      }, { once: true })
+      desktopDocument = entry
+    }
+    const currentDocument = desktopDocument
     const current = grants.get(owner)
     if (current && renew !== true) {
       if (renew !== false) return current.result
@@ -73,6 +96,7 @@ export function rendererSessionAccess(
       if (!isLoopbackDaemonUrl(transport.baseUrl))
         throw new Error("Desktop 只向已核实的本机 daemon 申领普通凭据。")
       const resource = new SessionAccessResource(transport)
+      currentDocument.resource = resource
       const configured = process.env.VYKOR_DESKTOP_SESSION_PROJECTS
       const projectIds = configured
         ?.split(",")
@@ -81,6 +105,7 @@ export function rendererSessionAccess(
       const grant = await resource.issue(
         {
           origin,
+          desktopDocumentId: currentDocument.id,
           readDesktopExtensions: true,
           operations: [...SESSION_WRITE_OPERATIONS],
           ...(projectIds === undefined ? { allRegisteredProjects: true, includeUnassigned: true, allowManagedOutsideProject: true } : { projectIds }),

@@ -1,3 +1,4 @@
+import { connectSessionCreationFixture } from "../store-test-fixtures"
 import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
 import type { CreateDesktopSessionInput } from "@shared/session-types"
 import { afterEach, expect, it, vi } from "vitest"
@@ -34,6 +35,7 @@ it.each([false, true])("passes only chosen modes when starting a project convers
     await useDesktopSessionStore.getState().selectPermissionMode("ask")
     useDesktopSessionStore.getState().selectWorkMode("execute")
   }
+  connectSessionCreationFixture()
   await useDesktopSessionStore.getState().startSession("first prompt")
 
   expect(create).toHaveBeenCalledWith({

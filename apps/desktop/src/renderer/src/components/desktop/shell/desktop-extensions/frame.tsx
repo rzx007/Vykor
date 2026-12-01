@@ -208,6 +208,7 @@ function MountedFrame({
         catalog: host.snapshot,
         context: host.context,
         scope: sessionId || pinned.followSession ? sessionViews?.sessionId : undefined,
+        sessionSignal: sessionId || pinned.followSession ? sessionViews?.sessionSignal : undefined,
         handleAction: sessionViews?.handleAction,
         open: async (
           key: Parameters<typeof host.open>[0],

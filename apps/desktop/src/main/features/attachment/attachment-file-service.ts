@@ -8,6 +8,7 @@ import {
   DesktopAttachmentServiceError,
   SAFE_PREVIEW_MEDIA_TYPES,
   type AttachmentClient,
+  type AttachmentReadAccess,
   type AttachmentFileSystem,
   safeDisplayName,
   serviceError,
@@ -28,18 +29,19 @@ export class AttachmentFileService {
 
   constructor(private readonly dependencies: AttachmentFileServiceDependencies) {}
 
-  async readPreview(assetId: string): Promise<{ bytes: ArrayBuffer; mediaType: string }> {
-    const client = await this.dependencies.getClient()
-    const asset = await client.attachments.get(assetId)
+  async readPreview(assetId: string, access?: AttachmentReadAccess): Promise<{ bytes: ArrayBuffer; mediaType: string }> {
+    const attachments = access ?? (await this.dependencies.getClient()).attachments
+    const asset = await attachments.get(assetId)
     const mediaType = asset.mediaType ?? asset.declaredMediaType ?? "application/octet-stream"
     if (!SAFE_PREVIEW_MEDIA_TYPES.has(mediaType)) {
       throw serviceError("attachment_preview_unsupported")
     }
     const previewLimit = Math.min(this.dependencies.maxBytesPerFile, 10 * 1024 * 1024)
     if ((asset.sizeBytes ?? 0) > previewLimit) throw serviceError("attachment_preview_too_large")
-    const response = await client.attachments.download(assetId)
+    const response = await attachments.download(assetId)
     const bytes = await readResponseBytes(response, previewLimit)
     const decision = await evaluateInspectedImagePreview(bytes, mediaType as SafeImageMediaType)
+    access?.signal.throwIfAborted()
     if (!decision.ok) {
       throw serviceError(
         decision.error === "image_too_large"
@@ -50,34 +52,37 @@ export class AttachmentFileService {
     return { bytes: exactArrayBuffer(bytes), mediaType }
   }
 
-  async readDocumentPreview(assetId: string): Promise<AttachmentDocumentPreview> {
-    const client = await this.dependencies.getClient()
-    const asset = await client.attachments.get(assetId)
+  async readDocumentPreview(assetId: string, access?: AttachmentReadAccess): Promise<AttachmentDocumentPreview> {
+    const attachments = access ?? (await this.dependencies.getClient()).attachments
+    const asset = await attachments.get(assetId)
     const format = documentFormat(asset.displayName)
     if (!format || asset.status !== "ready") throw serviceError("attachment_preview_unsupported")
     const limit = MAX_DOCUMENT_PREVIEW_BYTES
     if (!asset.sizeBytes || asset.sizeBytes > limit) throw serviceError("attachment_preview_too_large")
-    const response = await client.attachments.download(assetId)
+    const response = await attachments.download(assetId)
     const bytes = await readResponseBytes(response, limit)
     if (bytes.byteLength === 0) throw serviceError("attachment_preview_unsupported")
+    access?.signal.throwIfAborted()
     return { name: asset.displayName, format, bytes: exactArrayBuffer(bytes) }
   }
 
-  async openAttachment(assetId: string): Promise<void> {
+  async openAttachment(assetId: string, access?: AttachmentReadAccess): Promise<void> {
     if (!this.dependencies.temporaryRoot || !this.dependencies.openPath) {
       throw serviceError("attachment_open_unavailable")
     }
-    const client = await this.dependencies.getClient()
-    const asset = await client.attachments.get(assetId)
+    const attachments = access ?? (await this.dependencies.getClient()).attachments
+    const asset = await attachments.get(assetId)
     const directory = await this.dependencies.fileSystem.mkdtemp(
       join(this.dependencies.temporaryRoot, "vykor-attachment-")
     )
     this.managedTemporaryDirectories.add(directory)
     const targetPath = join(directory, safeDisplayName(asset.displayName))
     try {
-      const response = await client.attachments.download(assetId)
+      const response = await attachments.download(assetId)
       const bytes = await readResponseBytes(response, this.dependencies.maxBytesPerFile)
+      access?.signal.throwIfAborted()
       await this.dependencies.fileSystem.writeFile(targetPath, bytes)
+      access?.signal.throwIfAborted()
       const error = await this.dependencies.openPath(targetPath)
       if (error) throw serviceError("attachment_open_failed")
       this.scheduleTemporaryCleanup(directory)
@@ -89,15 +94,16 @@ export class AttachmentFileService {
     }
   }
 
-  async saveAs(assetId: string): Promise<{ saved: boolean }> {
+  async saveAs(assetId: string, access?: AttachmentReadAccess): Promise<{ saved: boolean }> {
     if (!this.dependencies.chooseSavePath) throw serviceError("attachment_save_unavailable")
-    const client = await this.dependencies.getClient()
-    const asset = await client.attachments.get(assetId)
+    const attachments = access ?? (await this.dependencies.getClient()).attachments
+    const asset = await attachments.get(assetId)
     const targetPath = await this.dependencies.chooseSavePath(safeDisplayName(asset.displayName))
     if (!targetPath) return { saved: false }
     try {
-      const response = await client.attachments.download(assetId)
+      const response = await attachments.download(assetId)
       const bytes = await readResponseBytes(response, this.dependencies.maxBytesPerFile)
+      access?.signal.throwIfAborted()
       await this.dependencies.fileSystem.writeFile(targetPath, bytes)
       return { saved: true }
     } catch {

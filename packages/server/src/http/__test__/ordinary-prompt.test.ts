@@ -49,6 +49,41 @@ it("only admits scoped prompts with explicit permission and recovers the same re
     expect((await request(path, reader, body)).status).toBe(403);
     expect((await request(path, writer, { ...body, libraryID: "different-library" })).status).toBe(409);
     expect((await request(path, writer, { ...body, runMetadata: { nativeImageChat: true } })).status).toBe(400);
+    expect((await request(path, writer, { ...body, appContextIDs: [randomUUID()] })).status).toBe(403);
+    const rich = { ...body, id: "ordinary-" + randomUUID(), interactiveUiEnabled: true,
+      items: [{ type: "context", kind: "conversation", id: session.id, displayName: "Current" }, ...body.items] };
+    expect((await request(path, writer, rich)).status).toBe(202);
+    expect(server.store.conversations.getInput(rich.id)).toMatchObject({
+      items: rich.items, metadata: { replyPresentation: "vykor-ui-v1" },
+    });
+    expect((await request(path, writer, { ...rich, id: "ordinary-" + randomUUID(),
+      items: [{ ...rich.items[0], id: "another-session" }, ...body.items] })).status).toBe(403);
+    const draftId = randomUUID();
+    const uploaded = await server.app.request(`/attachments/drafts/${draftId}`, { method: "POST", body: "fixture text", headers: {
+      [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), authorization: `Bearer ${writer}`, origin,
+      "x-vykor-filename": "fixture.txt", "content-type": "text/plain",
+    } });
+    expect(uploaded.status).toBe(201);
+    const asset = await uploaded.json();
+    const withAttachment = { ...body, id: "ordinary-" + randomUUID(), attachments: [{ assetId: asset.id }],
+      attachmentDraftIDs: [draftId] };
+    const otherWriter = await grant(project.id, ["prompt", "prompt.reconcile"]);
+    const draftPath = `/attachments/drafts/assets/${asset.id}/content`;
+    const persistedPath = `/sessions/${session.id}/attachments/${asset.id}/content`;
+    expect(await (await request(draftPath, writer)).text()).toBe("fixture text");
+    expect((await request(draftPath, otherWriter)).status).toBe(404);
+    expect((await request(`/attachments/${asset.id}/content`, writer)).status).toBe(403);
+    expect((await request(persistedPath, writer)).status).toBe(404);
+    expect((await request(path, otherWriter, withAttachment)).status).toBe(403);
+    expect((await request(path, writer, { ...withAttachment, attachmentDraftIDs: [randomUUID()] })).status).toBe(403);
+    expect((await request(path, writer, withAttachment)).status).toBe(202);
+    expect(server.store.conversations.getInput(withAttachment.id)?.attachments).toMatchObject([{ assetId: asset.id }]);
+    expect(await (await request(persistedPath, otherWriter)).text()).toBe("fixture text");
+    const otherSession = server.application.commands.createSession({ cwd, projectId: project.id, model: "test" });
+    const systemMessage = server.store.conversations.createMessage({ sessionId: otherSession.id, role: "system" });
+    server.store.conversations.upsertMessagePart({ id: "hidden-file", sessionId: otherSession.id,
+      type: "attachment", status: "completed", assetId: asset.id, messageId: systemMessage.id });
+    expect((await request(`/sessions/${otherSession.id}/attachments/${asset.id}/content`, otherWriter)).status).toBe(404);
     const responses = await Promise.all([request(path, writer, body), request(path, writer, body)]);
     for (const response of responses) {
       const receipt = await response.json();
@@ -57,7 +92,7 @@ it("only admits scoped prompts with explicit permission and recovers the same re
     }
     expect((await request(path, writer, { ...body, items: [{ type: "text", text: "Edited" }] })).status).toBe(409);
     const state = await (await request(`/sessions/${session.id}/state`, writer)).json();
-    expect(state.inputs.map((input: { id: string }) => input.id)).toEqual([id]);
+    expect(state.inputs.map((input: { id: string }) => input.id)).toEqual([rich.id, withAttachment.id, id]);
     await server.close();
     server = await start();
     const renewed = await grant(project.id, ["prompt", "prompt.reconcile"]);
@@ -90,15 +125,17 @@ it("creates a project session once and reconciles the original request without w
     const { token } = await grant.json();
     const { id: libraryID } = await (await call("/session-sidebar/library", token)).json();
     const id = "ordinary-" + randomUUID();
-    const input = { id, projectId: project.id, location: "current", libraryID };
+    const input = { id, projectId: project.id, location: "current", libraryID, permissionMode: "ask", workMode: "plan" };
     const reconcile = "/sessions/" + id + "/creation/reconcile";
     expect(await (await call(reconcile, token, input)).json()).toEqual({ status: "not_created" });
     expect((await call("/sessions", token, { ...input, cwd: root })).status).toBe(400);
+    expect((await call("/sessions", token, { ...input, permissionMode: "full_access" })).status).toBe(403);
     const results = await Promise.all([call("/sessions", token, input), call("/sessions", token, input)]);
     for (const response of results) {
       const body = await response.json();
       expect(response.status, JSON.stringify(body)).toBe(201);
       expect(body).toMatchObject({ status: "created", session: { id, cwd, model: "project-model" } });
+      expect(server.store.sessions.get(id)?.metadata.runtime).toMatchObject({ approvalMode: "ask", workMode: "plan" });
     }
     expect(await (await call(reconcile, token, input)).json()).toMatchObject({ status: "created", session: { id, cwd } });
     expect((await call("/sessions", token, { ...input, location: "worktree" })).status).toBe(409);
@@ -130,6 +167,18 @@ it("does not let a scoped approval impersonate Desktop or target another Run", a
     const body = { libraryID: server.store.libraryId, sessionID: session.id, runID: run.id, status: "approved", decision: "once" };
     expect((await call(path, token, { ...body, runID: "other" })).status).toBe(409);
     expect((await call(path, token, { ...body, clientId: "desktop-computer" })).status).toBe(400);
+    const hostRun = server.store.runs.createRun({ sessionId: session.id, metadata: { hostPrivate: true } });
+    server.store.runs.updateRun(hostRun.id, { status: "running" });
+    const hostWait = new AbortController();
+    const hostQuestion = server.application.permissions.ask({
+      runId: hostRun.id, sessionId: session.id, toolName: "AskUser", signal: hostWait.signal,
+    });
+    const pendingQuestion = server.application.permissions.listRequests({ sessionId: session.id })
+      .find(item => item.runId === hostRun.id)!;
+    expect((await call(`/permissions/${pendingQuestion.id}/reply`, token, { ...body, runID: hostRun.id, answer: "yes" })).status).toBe(409);
+    expect(server.application.permissions.getRequest(pendingQuestion.id)?.status).toBe("pending");
+    hostWait.abort();
+    await hostQuestion;
     const privateApproval = new AbortController();
     const configuration = server.application.permissions.ask({
       runId: run.id, sessionId: session.id, toolName: "McpConfigure", signal: privateApproval.signal,

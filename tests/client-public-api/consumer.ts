@@ -4,6 +4,7 @@ import { VykorClient, CURRENT_PROTOCOL_VERSION, checkProtocolCompatibility, supp
   applyEvent, createInitialClientState, selectFirstPendingPermission, type ModelProviderInfo, type SkillSnapshot,
   type CreateClientSessionInput, type UploadAttachmentInput, type ReplyPermissionInput,
   type SessionRunRecord, type AdmitClientPromptInput,
+  type SessionActivityUpdate,
   FilesResource, type SessionDirectoryResult, type SessionFileInfo, type SessionTextFileResult,
   type SessionFindFilesResult, type SessionSearchFilesResult, type SessionFileSearchMatch,
   type SessionFileListOptions, type SessionFileReadOptions, type SessionFileFindOptions,
@@ -85,6 +86,46 @@ export async function consumePublicApi(client: VykorClient, signal: AbortSignal)
   await client.sessions.rewind(session.id, { count: 1 }, { signal });
   await client.sessions.archive(session.id, { signal });
   await client.sessions.delete(session.id, { signal });
+}
+
+export async function readOrdinaryActivity(client: VykorClient, signal: AbortSignal): Promise<string[]> {
+  for await (const update of client.session.activity({ signal })) {
+    const baseline: SessionActivityUpdate = update;
+    return baseline.sessions.map(({ session }) => session.id);
+  }
+  return [];
+}
+
+export async function consumeOrdinarySessionOperations(client: VykorClient, sessionID: string, signal: AbortSignal): Promise<void> {
+  const libraryID = await client.session.library({ signal });
+  const target = { sessionID, libraryID };
+  await client.session.models({ sessionID }, { signal });
+  await client.session.composerCatalog({ sessionID }, { signal });
+  await client.session.contextUsage({ sessionID, refresh: true }, { signal });
+  await client.session.usage({ sessionID }, { signal });
+  await client.session.rename({ ...target, title: "Example" }, { signal });
+  await client.session.pin({ ...target, pinned: true }, { signal });
+  await client.session.configure({ ...target, effort: "high", workMode: "plan" }, { signal });
+  const fork = await client.session.fork({ ...target, beforeMessageId: "message" }, { signal });
+  await client.session.editLatestPrompt({ ...target, id: "edit-id", sourceMessageId: "message",
+    items: [{ type: "text", text: "Updated" }] }, { signal });
+  await client.session.compact(target, { signal });
+  const goal = await client.session.createGoal({ ...target, requestId: "goal-id", objective: "Finish" }, { signal });
+  await client.session.goal({ sessionID }, { signal });
+  await client.session.goalRequest({ sessionID, requestID: "goal-id" }, { signal });
+  await client.session.updateGoal({ ...target, goalID: goal.id, requestId: "update-id",
+    expectedRevision: goal.revision, objective: "Finish and verify" }, { signal });
+  await client.session.applyGoalAction({ ...target, goalID: goal.id, requestId: "pause-id",
+    expectedRevision: goal.revision, action: "pause" }, { signal });
+  await client.session.listWorkflows({ sessionID }, { signal });
+  await client.session.readWorkflow({ sessionID, jobID: "workflow-id" }, { signal });
+  await client.session.cancelWorkflow({ ...target, jobID: "workflow-id" }, { signal });
+  await client.session.archive({ ...target, sessionID: fork.id }, { signal });
+  await client.session.delete({ ...target, sessionID: fork.id }, { signal });
+  // @ts-expect-error ordinary configuration cannot override arbitrary metadata
+  await client.session.configure({ ...target, metadata: { arbitrary: true } }, { signal });
+  // @ts-expect-error ordinary workspace settings cannot read arbitrary paths
+  await client.session.composerCatalog({ cwd: "/unrelated" }, { signal });
 }
 
 export function rejectApplicationApi(client: VykorClient): void {

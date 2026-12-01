@@ -112,6 +112,8 @@ export interface ListClientMessagePartsOptions {
 
 /** `GET /events` 查询参数。 */
 export interface ListEventsOptions {
+  agentParentId?: string;
+  agentTaskId?: string;
   partView?: "summary";
   cursor?: number;
   afterSeq?: number;

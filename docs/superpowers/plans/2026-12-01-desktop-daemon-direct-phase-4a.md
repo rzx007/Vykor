@@ -9,7 +9,7 @@
 1. 普通聊天由 [renderer 会话操作](../../../apps/desktop/src/renderer/src/stores/desktop-session/session-actions.ts)通过 `@rzx/client` 读取、发送、订阅和恢复。桌面同时调用 [sessionOpen](../../../apps/desktop/src/main/features/session/ipc.ts)选择该窗口的可信宿主会话。Main 先检查实际发送窗口、顶层文档及来源并登记选择，再申领或复用该文档的限权凭据。
 2. [Main 会话订阅](../../../apps/desktop/src/main/features/session/session-subscription-service.ts)用相同范围的凭据调用 SDK，核对 daemon 返回的会话 ID。订阅把已核实的快照和实时变化交给[绑定模块](../../../apps/desktop/src/main/features/session/window-session-bindings.ts)。快切时早先的快照继续返回也无法改写现在的选择。
 3. 绑定模块持有文档生命周期、当前选择、已核实的记录、原引用和取消信号。重开同一个 ID 也产生新引用。顶层导航开始时冻结旧文档的入口，提交后才开放新文档；窗口销毁、渲染进程退出、撤权和连接替换撤销相关引用。SDK 进入重连时先撤销授权，主聊天可继续显示已收到的数据。恢复快照的会话 ID 必须一致，游标不得落后于断线前已见的更新。
-4. [旧投递](../../../apps/desktop/src/main/features/session/session-update-delivery.ts)保存更新序号、合并窗口、在途更新和 ACK（页面确认收到更新）。同一个辅助视图仍使用原有投递、缓冲和重新同步。运行审批和绑定核对均读取已验证的状态。
+4. 这一阶段的旧投递保存更新序号、合并窗口、在途更新和 ACK（页面确认收到更新）。同一个辅助视图仍使用原有投递、缓冲和重新同步。运行审批和绑定核对均读取已验证的状态。后续退役见[阶段 4D](2026-12-01-desktop-daemon-direct-phase-4d.md)。
 
 Agent 详情必须在指定详情槽打开，daemon 主会话任务要指向该子会话，子会话也要确认父会话和任务 ID。侧聊要能核对为来自当前主会话的内存分支，仅用于图片读取。已经打开的辅助视图在同一文档、同一连接和同一主会话刷新后，可依据仍有效的辅助数据与新主快照取得新引用。关闭或离开后旧引用一直失效。只有实际绑定的 Agent 详情能向旧 Apps 状态观察者交付子会话变化。
 

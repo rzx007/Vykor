@@ -52,6 +52,13 @@ it("requires a fresh snapshot before restoring access after a stale manual refre
     expect(getState().sessionReadAccess?.signal.aborted).toBe(false)
     expect(getState().sessionReadError).toBeUndefined()
 
+    cursor = 1
+    await getState().openSession("s2")
+    expect(getState().sessionReadAccess?.sessionID).toBe("s2")
+    await getState().openSession("s1")
+    expect(getState().sessionReadError).toMatch(/快照/)
+    expect(getState().sessionReadAccess).toBeUndefined()
+
     cursor = 2
     sidebarQuery.connect({ ...credential, token: "vks1_" + "b".repeat(64) })
     await vi.waitFor(() => expect(getState().sessionView).toMatchObject({ cursor: 2, syncStatus: "connected" }))

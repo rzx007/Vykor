@@ -1,7 +1,7 @@
 # 桌面附件
 
-`ipc.ts` 接收界面的附件请求。`attachment-upload-service.ts` 和 `attachment-file-service.ts` 分别上传本机附件和读取后台已有附件，通过公开 SDK 返回上传记录或文件。附件内容和会话关联由后台保存。
+`ipc.ts` 接收可信主窗口的附件请求。`attachment-upload-service.ts` 管理本机路径、上传队列和取消。它使用发起文档的普通凭据上传，daemon 记录同一凭据下的 `draftId` 和资产 ID。页面提交消息时，daemon 核对两者是否匹配。凭据撤回后，原草稿资产停止授权；已提交资产由会话内的可见引用授权。
 
-`readDocumentPreview` 按附件 ID 检查文档格式和大小，通过限定字节数的下载返回文档内容。界面将内容交给独立的文档预览页签。
+`attachment-file-service.ts` 负责图片和文档预览、系统打开与另存。Main 先核实当前文档和会话绑定。Agent 还需有效的主会话及任务绑定，侧聊需 daemon 核对当前文档持有的临时分支。文件读取走公开 SDK 的限权方法，由 daemon 核对可见的输入、消息片段与资产关系。Main 继续校验格式和大小，在切换绑定或凭据失效时放弃旧结果。
 
 设置页检查、修复或清理附件存储时，经 `attachment-storage-resource.ts` 使用已认证的后台连接返回报告。新增附件文件操作或存储维护请求放在本目录，新测试放在 `__test__/`。

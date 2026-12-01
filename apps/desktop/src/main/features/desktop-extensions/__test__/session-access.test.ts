@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { SessionMessagePartRecord, VykorClientState } from "@rzx/client"
 import { CURRENT_PROTOCOL_VERSION, type DesktopContributionCatalog, type DesktopContributionEntry, type DesktopContributionResource } from "@vykor/protocol"
-import { IpcChannels, IpcEvents } from "../../../../shared/ipc-channels"
+import { IpcChannels } from "../../../../shared/ipc-channels"
 import { sessionIpcContribution } from "../../session/ipc"
 import { desktopSessionService } from "../../session/session-service"
 import { DesktopExtensionService } from "../service"
@@ -307,8 +307,7 @@ it("binds a scoped primary opened through IPC to extension reads without forward
     id: 5, mainFrame, isDestroyed: () => false, send: vi.fn(),
   })
   const connections = desktopSessionService.connection
-  const listWorkflows = vi.fn(async () => ({ jobs: [], errors: [] }))
-  const nativeClient = { jobs: { list: listWorkflows } }
+  const nativeClient = {}
   vi.spyOn(connections, "getClient").mockResolvedValue(nativeClient as never)
   const token = "vks1_" + "a".repeat(64)
   const revoke = vi.fn(async () => new Response(null, { status: 204 }))
@@ -382,30 +381,21 @@ it("binds a scoped primary opened through IPC to extension reads without forward
   await expect(openSession.handler({ sender: owner, senderFrame: { ...mainFrame } } as never, "chat")).rejects.toThrow(/可信主窗口/)
   await expect(openSession.handler({ sender: owner, senderFrame: { url: "vykor-preview://local/file" } } as never, "chat")).rejects.toThrow(/可信主窗口/)
   await expect(openSession.handler(event, { sessionId: "chat", runId: "forged", connected: true })).rejects.toThrow(/会话 ID/)
-  const openTemporary = handlers.find(item => item.channel === IpcChannels.sessionOpenTemporary)!
-  await expect(openTemporary.handler(event, "chat")).rejects.toThrow(/临时会话的访问权/)
   const unbind = handlers.find(item => item.channel === IpcChannels.sessionUnbindHost)!
   expect(() => unbind.handler({ sender: owner, senderFrame: { ...mainFrame } } as never)).toThrow(/可信主窗口/)
-  const readWorkflows = handlers.find(item => item.channel === IpcChannels.workflowRead)!
   const opening = openSession.handler(event, "chat")
   await snapshotRequested.promise
-  const workflow = expect(readWorkflows.handler(event, { sessionId: "chat" }))
-    .resolves.toMatchObject({ sessionId: "chat", runs: [] })
   try {
     expect(bindings.getOwnerSessionId(owner.id)).toBeUndefined()
     expect(bindings.getOwnerSessionToken(owner.id, session.id)).toBeUndefined()
-    expect(listWorkflows).not.toHaveBeenCalled()
   } finally {
     pendingSnapshot.resolve(Response.json({
       cursor: 555, session, messages: bucket.messages, parts,
       inputs: [], runs: [], attempts: [], permissions: [permission], tasks: [],
     }))
     await expect(opening).resolves.toBeUndefined()
-    await workflow
   }
-  expect(listWorkflows).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "chat" }))
   expect(bindings.getOwnerSessionToken(owner.id, session.id)).toBeDefined()
-  expect(bindings.getImageSessionToken(owner.id, session.id)).toBeUndefined()
   expect(bindings.getOwnerPermission(owner.id, permission.id)).toEqual(permission)
   const binding = await h.open("record")
   await expect(h.request(binding, "session.readTool", { messageId: "m2", partId: "tool" }))
@@ -413,9 +403,9 @@ it("binds a scoped primary opened through IPC to extension reads without forward
   expect(detail).toHaveBeenCalledOnce()
   await vi.advanceTimersByTimeAsync(100)
   expect(snapshots).toHaveBeenCalledWith(owner.id, expect.objectContaining({
-    session: expect.objectContaining({ title: "实时标题" }),
+    session: { id: session.id, status: session.status },
   }))
-  expect(owner.send.mock.calls.filter(([channel]) => channel === IpcEvents.sessionUpdated)).toEqual([])
+  expect(owner.send.mock.calls.filter(([channel]) => channel === "session:updated")).toEqual([])
 
   const page = await h.request(binding, "session.readMessages", { limit: 1 }) as { nextCursor: string }
   expect(page.nextCursor).toBeTruthy()

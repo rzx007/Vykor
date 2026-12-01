@@ -183,6 +183,7 @@ export async function admitPromptWork(
       },
       run: { metadata: runMetadata },
     };
+    ordinary?.assertCurrent();
     const admitted = ordinary || options.attachmentLimits
       ? options.conversationTransactions.admitPromptWithRun(admission, {
           ...(options.attachmentLimits ? { attachmentLimits: options.attachmentLimits } : {}),

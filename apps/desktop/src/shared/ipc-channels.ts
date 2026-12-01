@@ -37,7 +37,6 @@ import type {
   SetAnnotationModeInput,
 } from "./browser-annotation"
 import type {
-  CreateDesktopSessionInput,
   CheckoutDesktopProjectBranchInput,
   CreateDesktopProjectBranchInput,
   DesktopRuntimeBootstrap,
@@ -46,44 +45,16 @@ import type {
   DesktopDaemonStatus,
   DesktopProjectDetails,
   DesktopProjectDirectory,
-  DesktopCommandCatalogEntry,
-  DesktopComposerCatalog,
-  CompactDesktopSessionInput,
-  DesktopCompactSessionResult,
-  DesktopSessionRecord,
-  DesktopSessionView,
-  DesktopSessionUpdateAck,
-  DesktopSessionUpdateAckResult,
-  DesktopSessionResyncRequest,
-  CloseDesktopAuxSessionInput,
-  EditLatestDesktopPromptInput,
-  ForkDesktopSessionInput,
-  InterruptDesktopSessionInput,
-  PromoteDesktopQueuedPromptInput,
-  CancelDesktopQueuedPromptInput,
-  PinDesktopSessionInput,
+  BindDesktopAgentSessionInput,
   PinDesktopProjectInput,
-  OpenDesktopAuxSessionInput,
-  GetDesktopContextUsageInput,
   RenameDesktopProjectInput,
-  RenameDesktopSessionInput,
   ReplyDesktopPermissionInput,
   SetDefaultDesktopProjectShellInput,
   SendDesktopPromptInput,
   SetDefaultDesktopModelInput,
   SetDefaultDesktopPermissionModeInput,
-  UpdateDesktopSessionModelInput,
-  UpdateDesktopSessionPermissionModeInput,
-  UpdateDesktopSessionEffortInput,
-  UpdateDesktopSessionPluginSelectionInput,
-  GetDesktopSessionGoalInput,
-  CreateDesktopSessionGoalInput,
-  UpdateDesktopSessionGoalInput,
-  DesktopSessionGoalActionInput,
-  SessionGoal,
 } from "./session-types"
-import type { DesktopContextUsageSnapshot } from "./context-usage-types"
-import type { DesktopActivityUpdate } from "./activity-types"
+import type { DesktopScheduledActivityUpdate } from "./activity-types"
 import type { DesktopPluginAppsAPI } from "./plugin-app-types"
 import type {
   WorkspaceListFilesInput,
@@ -219,13 +190,12 @@ import type {
 } from "./window-material-types"
 
 export const IpcChannels = {
-  workflowRead: "workflow:read",
-  workflowCancel: "workflow:cancel",
   pluginAppsPrepareMessage: "plugin-apps:prepareMessage",
   pluginAppsSubmitMessage: "plugin-apps:submitMessage",
   pluginAppsGetMessageSubmission: "plugin-apps:getMessageSubmission",
   pluginAppsCancelMessage: "plugin-apps:cancelMessage",
   pluginAppsUpdateModelContext: "plugin-apps:updateModelContext",
+  pluginAppsPreparePromptContexts: "plugin-apps:preparePromptContexts",
   pluginAppsCatalog: "plugin-apps:catalog",
   pluginAppsOpen: "plugin-apps:open",
   pluginAppsOpenToolResult: "plugin-apps:openToolResult",
@@ -280,8 +250,7 @@ export const IpcChannels = {
   petSetAlwaysOnTop: "pet:set-always-on-top",
   petSetIgnoreMouseEvents: "pet:set-ignore-mouse-events",
 
-  sessionBootstrap: "session:bootstrap",
-  activityOpen: "activity:open",
+  scheduledActivityOpen: "schedule:activity-open",
   sessionReadAccess: "session:read-access",
   sessionHostInfo: "session:host-info",
   sessionLocalProjectAvailability: "session:local-project-availability",
@@ -290,16 +259,7 @@ export const IpcChannels = {
   sessionChooseProject: "session:choose-project",
   sessionReadLocalProjectDirectory: "session:read-local-project-directory",
   sessionInspectProject: "session:inspect-project",
-  sessionListCommands: "session:list-commands",
-  sessionGetComposerCatalog: "session:get-composer-catalog",
-  sessionCompact: "session:compact",
-  sessionGoalGet: "session:goal:get",
-  sessionMessagePartGet: "session:message-part:get",
   sessionToolImagePreview: "session:tool-image:preview",
-  sessionAgentActivity: "session:agent-activity",
-  sessionGoalCreate: "session:goal:create",
-  sessionGoalUpdate: "session:goal:update",
-  sessionGoalAction: "session:goal:action",
   projectRename: "project:rename",
   projectSetPinned: "project:set-pinned",
   projectSetDefaultShell: "project:set-default-shell",
@@ -307,16 +267,11 @@ export const IpcChannels = {
   projectRebind: "project:rebind",
   projectCheckoutBranch: "project:checkout-branch",
   projectCreateBranch: "project:create-branch",
-  sessionCreate: "session:create",
   sessionBindHost: "session:bind-host",
-  sessionOpenTemporary: "session:open-temporary",
-  sessionAuxOpen: "session:aux-open",
-  sessionAuxClose: "session:aux-close",
-  sessionUpdateAck: "session:update-ack",
-  sessionUpdateResync: "session:update-resync",
-  sessionFork: "session:fork",
+  sessionBindHostAgent: "session:bind-host-agent",
+  sessionUnbindHostAgent: "session:unbind-host-agent",
   sessionUnbindHost: "session:unbind-host",
-  sessionSendPrompt: "session:send-prompt",
+  sessionSendPrompt: "computer:submit-prompt",
   computerAvailability: "computer:availability",
   computerSettingsGet: "computer:settings-get",
   computerSettingsUpdate: "computer:settings-update",
@@ -326,23 +281,11 @@ export const IpcChannels = {
   computerControl: "computer:control",
   computerListAppGrants: "computer:list-app-grants",
   computerRevokeAppGrant: "computer:revoke-app-grant",
-  sessionCheckPromptAccepted: "session:check-prompt-accepted",
-  sessionEditLatestPrompt: "session:edit-latest-prompt",
-  sessionPromoteQueuedPrompt: "session:promote-queued-prompt",
-  sessionCancelQueuedPrompt: "session:cancel-queued-prompt",
-  sessionInterrupt: "session:interrupt",
-  sessionReplyPermission: "session:reply-permission",
+  sessionCheckPromptAccepted: "computer:check-prompt-accepted",
+  sessionCancelPendingComputerPrompt: "session:cancel-pending-computer-prompt",
+  sessionReplyHostPermission: "session:reply-host-permission",
   sessionSetDefaultModel: "session:set-default-model",
   sessionSetDefaultPermissionMode: "session:set-default-permission-mode",
-  sessionUpdateModel: "session:update-model",
-  sessionUpdatePermissionMode: "session:update-permission-mode",
-  sessionUpdateEffort: "session:update-effort",
-  sessionUpdatePluginSelection: "session:update-plugin-selection",
-  sessionGetContextUsage: "session:get-context-usage",
-  sessionRename: "session:rename",
-  sessionSetPinned: "session:set-pinned",
-  sessionArchive: "session:archive",
-  sessionDelete: "session:delete",
 
   attachmentPickFiles: "attachment:pick-files",
   attachmentPickImages: "attachment:pick-images",
@@ -495,9 +438,7 @@ export const IpcEvents = {
   windowMaximizedChanged: "window:maximized-changed",
   windowMaterialChanged: "window:material-changed",
   petClicked: "pet:clicked",
-  sessionUpdated: "session:updated",
-  activityUpdated: "activity:updated",
-  sessionAuxUpdated: "session:aux-updated",
+  scheduledActivityUpdated: "schedule:activity-updated",
   sessionImageAccessRevoked: "session:image-access-revoked",
   sessionDaemonStatusChanged: "session:daemon-status-changed",
   sessionDataDirectoryChanged: "session:data-directory-changed",
@@ -541,6 +482,8 @@ export interface PlatformInfo {
 export interface TrayNotificationOptions {
   title: string
   body: string
+  libraryID?: string
+  source?: "scoped-session" | "scheduled"
   silent?: boolean
   showWhenFocused?: boolean
   sessionId?: string
@@ -579,6 +522,7 @@ export interface IpcInvokeMap
   [IpcChannels.pluginAppsGetMessageSubmission]: { args: Parameters<DesktopPluginAppsAPI["getMessageSubmission"]>; result: Awaited<ReturnType<DesktopPluginAppsAPI["getMessageSubmission"]>> }
   [IpcChannels.pluginAppsCancelMessage]: { args: Parameters<DesktopPluginAppsAPI["cancelMessage"]>; result: Awaited<ReturnType<DesktopPluginAppsAPI["cancelMessage"]>> }
   [IpcChannels.pluginAppsUpdateModelContext]: { args: Parameters<DesktopPluginAppsAPI["updateModelContext"]>; result: Awaited<ReturnType<DesktopPluginAppsAPI["updateModelContext"]>> }
+  [IpcChannels.pluginAppsPreparePromptContexts]: { args: Parameters<DesktopPluginAppsAPI["preparePromptContexts"]>; result: string }
   [IpcChannels.pluginAppsCatalog]: { args: Parameters<DesktopPluginAppsAPI["catalog"]>; result: Awaited<ReturnType<DesktopPluginAppsAPI["catalog"]>> }
   [IpcChannels.pluginAppsOpen]: { args: Parameters<DesktopPluginAppsAPI["open"]>; result: Awaited<ReturnType<DesktopPluginAppsAPI["open"]>> }
   [IpcChannels.pluginAppsOpenToolResult]: { args: Parameters<NonNullable<DesktopPluginAppsAPI["openToolResult"]>>; result: Awaited<ReturnType<NonNullable<DesktopPluginAppsAPI["openToolResult"]>>> }
@@ -797,7 +741,6 @@ export interface IpcInvokeMap
   [IpcChannels.connectionsRuntimeStart]: { args: []; result: ChannelRuntimeStatus }
   [IpcChannels.connectionsRuntimeStop]: { args: []; result: ChannelRuntimeStatus }
 
-  [IpcChannels.sessionBootstrap]: { args: []; result: DesktopRuntimeBootstrap }
   [IpcChannels.sessionReadAccess]: { args: [renew?: boolean]; result: DesktopSessionConnection }
   [IpcChannels.sessionHostInfo]: { args: []; result: DesktopSessionHostInfo }
   [IpcChannels.sessionLocalProjectAvailability]: { args: [paths: string[]]; result: boolean[] }
@@ -809,53 +752,9 @@ export interface IpcInvokeMap
     args: [path: string]
     result: DesktopProjectDetails
   }
-  [IpcChannels.sessionListCommands]: {
-    args: [cwd: string]
-    result: DesktopCommandCatalogEntry[]
-  }
-  [IpcChannels.sessionGetComposerCatalog]: {
-    args: [cwd: string, sessionId?: string]
-    result: DesktopComposerCatalog
-  }
-  [IpcChannels.sessionCompact]: {
-    args: [input: CompactDesktopSessionInput]
-    result: DesktopCompactSessionResult
-  }
-  [IpcChannels.sessionGoalGet]: {
-    args: [input: GetDesktopSessionGoalInput]
-    result: SessionGoal | null
-  }
-  [IpcChannels.workflowRead]: {
-    args: [input: import("./workflow-types").DesktopWorkflowInput]
-    result: import("./workflow-types").DesktopWorkflowSnapshot
-  }
-  [IpcChannels.workflowCancel]: {
-    args: [input: import("./workflow-types").DesktopWorkflowCancelInput]
-    result: void
-  }
-  [IpcChannels.sessionMessagePartGet]: {
-    args: [input: import("./session-types").GetDesktopMessagePartInput]
-    result: import("./session-types").DesktopSessionPart
-  }
   [IpcChannels.sessionToolImagePreview]: {
     args: [input: import("./session-types").GetDesktopMessagePartInput]
     result: import("./attachment-types").DesktopAttachmentPreview
-  }
-  [IpcChannels.sessionAgentActivity]: {
-    args: [input: import("./session-types").ReadDesktopAgentActivityInput]
-    result: import("./session-types").DesktopAgentActivity | null
-  }
-  [IpcChannels.sessionGoalCreate]: {
-    args: [input: CreateDesktopSessionGoalInput]
-    result: SessionGoal
-  }
-  [IpcChannels.sessionGoalUpdate]: {
-    args: [input: UpdateDesktopSessionGoalInput]
-    result: SessionGoal
-  }
-  [IpcChannels.sessionGoalAction]: {
-    args: [input: DesktopSessionGoalActionInput]
-    result: SessionGoal
   }
   [IpcChannels.projectRename]: {
     args: [input: RenameDesktopProjectInput]
@@ -882,30 +781,10 @@ export interface IpcInvokeMap
     args: [input: CreateDesktopProjectBranchInput]
     result: DesktopProjectDetails
   }
-  [IpcChannels.sessionCreate]: {
-    args: [input: CreateDesktopSessionInput]
-    result: DesktopSessionRecord
-  }
   [IpcChannels.sessionBindHost]: { args: [sessionId: string]; result: void }
-  [IpcChannels.sessionOpenTemporary]: { args: [sessionId: string]; result: DesktopSessionView }
-  [IpcChannels.activityOpen]: { args: []; result: DesktopActivityUpdate }
-  [IpcChannels.sessionAuxOpen]: {
-    args: [input: OpenDesktopAuxSessionInput]
-    result: DesktopSessionView
-  }
-  [IpcChannels.sessionAuxClose]: { args: [input: CloseDesktopAuxSessionInput]; result: void }
-  [IpcChannels.sessionUpdateAck]: {
-    args: [ack: DesktopSessionUpdateAck]
-    result: DesktopSessionUpdateAckResult
-  }
-  [IpcChannels.sessionUpdateResync]: {
-    args: [request: DesktopSessionResyncRequest]
-    result: DesktopSessionUpdateAckResult
-  }
-  [IpcChannels.sessionFork]: {
-    args: [input: ForkDesktopSessionInput]
-    result: DesktopSessionRecord
-  }
+  [IpcChannels.scheduledActivityOpen]: { args: []; result: DesktopScheduledActivityUpdate }
+  [IpcChannels.sessionBindHostAgent]: { args: [input: BindDesktopAgentSessionInput]; result: void }
+  [IpcChannels.sessionUnbindHostAgent]: { args: [bindingId: string]; result: void }
   [IpcChannels.sessionUnbindHost]: { args: []; result: void }
   [IpcChannels.sessionSendPrompt]: { args: [input: SendDesktopPromptInput]; result: void }
   [IpcChannels.computerAvailability]: { args: []; result: DesktopComputerAvailability }
@@ -918,20 +797,8 @@ export interface IpcInvokeMap
   [IpcChannels.computerListAppGrants]: { args: []; result: DesktopComputerAppGrant[] }
   [IpcChannels.computerRevokeAppGrant]: { args: [id: string]; result: DesktopComputerAppGrant[] }
   [IpcChannels.sessionCheckPromptAccepted]: { args: [input: { sessionId: string; inputId: string }]; result: boolean }
-  [IpcChannels.sessionEditLatestPrompt]: {
-    args: [input: EditLatestDesktopPromptInput]
-    result: void
-  }
-  [IpcChannels.sessionPromoteQueuedPrompt]: {
-    args: [input: PromoteDesktopQueuedPromptInput]
-    result: void
-  }
-  [IpcChannels.sessionCancelQueuedPrompt]: {
-    args: [input: CancelDesktopQueuedPromptInput]
-    result: void
-  }
-  [IpcChannels.sessionInterrupt]: { args: [input: InterruptDesktopSessionInput]; result: void }
-  [IpcChannels.sessionReplyPermission]: {
+  [IpcChannels.sessionCancelPendingComputerPrompt]: { args: [sessionId: string]; result: void }
+  [IpcChannels.sessionReplyHostPermission]: {
     args: [input: ReplyDesktopPermissionInput]
     result: void
   }
@@ -942,42 +809,6 @@ export interface IpcInvokeMap
   [IpcChannels.sessionSetDefaultPermissionMode]: {
     args: [input: SetDefaultDesktopPermissionModeInput]
     result: DesktopRuntimeBootstrap
-  }
-  [IpcChannels.sessionUpdateModel]: {
-    args: [input: UpdateDesktopSessionModelInput]
-    result: DesktopSessionRecord
-  }
-  [IpcChannels.sessionUpdatePermissionMode]: {
-    args: [input: UpdateDesktopSessionPermissionModeInput]
-    result: DesktopSessionRecord
-  }
-  [IpcChannels.sessionUpdateEffort]: {
-    args: [input: UpdateDesktopSessionEffortInput]
-    result: DesktopSessionRecord
-  }
-  [IpcChannels.sessionUpdatePluginSelection]: {
-    args: [input: UpdateDesktopSessionPluginSelectionInput]
-    result: DesktopSessionRecord
-  }
-  [IpcChannels.sessionGetContextUsage]: {
-    args: [input: GetDesktopContextUsageInput]
-    result: DesktopContextUsageSnapshot
-  }
-  [IpcChannels.sessionRename]: {
-    args: [input: RenameDesktopSessionInput]
-    result: DesktopSessionRecord
-  }
-  [IpcChannels.sessionSetPinned]: {
-    args: [input: PinDesktopSessionInput]
-    result: DesktopSessionRecord
-  }
-  [IpcChannels.sessionArchive]: {
-    args: [sessionId: string]
-    result: DesktopSessionRecord
-  }
-  [IpcChannels.sessionDelete]: {
-    args: [sessionId: string]
-    result: string[]
   }
 
   [IpcChannels.attachmentPickFiles]: { args: []; result: DesktopAttachmentCandidate[] }

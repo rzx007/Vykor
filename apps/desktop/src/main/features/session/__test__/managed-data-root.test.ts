@@ -5,35 +5,18 @@ import { createDesktopGitWorktree } from "@vykor/server"
 import { ChannelRuntimeService } from "../../../../../../../packages/server/src/daemon/channel-runtime-service"
 import { ScheduledTaskExecutor } from "../../../../../../../packages/server/src/application/schedule/scheduled-task-executor"
 import { existsSync } from "node:fs"
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { join, relative, win32, posix } from "node:path"
 import { describe, expect, it, vi } from "vitest"
-import { getDataRoot } from "@vykor/host-config/paths"
+import { getDataRoot, isManagedWorkspacePath } from "@vykor/host-config/paths"
 
 vi.mock("electron", () => ({
   app: { getPath: () => join(process.env.VYKOR_CONFIG_DIR!, "old-documents") },
 }))
 import { DesktopSessionService } from "../session-service"
 import { DaemonConnectionService } from "../daemon-connection-service"
-import { SessionOperations } from "../session-operations"
-import { toDesktopSessionRecord } from "../session-subscription-service"
 import { classifyWorkspacePath } from "../../workspace/workspace-path"
 import { workspaceService } from "../../workspace/workspace-service"
-
-function client(create: (input: any) => Promise<any>) {
-  return {
-    runtime: { getDefaults: vi.fn(async () => ({ modelDisabled: false, approvalMode: "ask", workMode: "execute", showReasoning: false })), listModels: async () => [{ models: [{ id: "model", providerName: "local" }] }] },
-    sessions: { create },
-  }
-}
-const record = async (input: any) => ({
-  ...input,
-  id: input.cwd,
-  title: "",
-  status: "idle",
-  createdAt: 1,
-  updatedAt: 1,
-})
 
 async function writeMapFixture() {
   const root = getDataRoot()
@@ -55,52 +38,6 @@ async function writeMapFixture() {
 }
 
 describe("managed workspace data root", () => {
-  it("creates two independent projectless chats and leaves an external project's cwd intact", async () => {
-    const api = client(record)
-    const operations = new SessionOperations()
-    const chats = await Promise.all(
-      [1, 2].map(() =>
-        operations.createSession(api as never, { model: "model", provider: "local" })
-      )
-    )
-    expect(chats[0]!.cwd).not.toBe(chats[1]!.cwd)
-    for (const chat of chats) {
-      expect(relative(getDataRoot(), chat.cwd).replace(/\\/g, "/")).toMatch(
-        /^workspaces\/\d{4}-\d{2}-\d{2}\/x\d+$/
-      )
-      expect(chat.workspaceMode).toBe("outside_project")
-      expect(existsSync(chat.cwd)).toBe(true)
-    }
-    const projectCwd = join(getDataRoot(), "external-project-fixture")
-    const project = await operations.createSession(api as never, {
-      model: "model",
-      provider: "local",
-      projectId: "p",
-      cwd: projectCwd,
-      taskLocation: "current",
-    })
-    expect(project.cwd).toBe(projectCwd)
-    expect(project.workspaceMode).toBe("project")
-  })
-
-  it("removes only this attempt's empty workspace after session creation fails", async () => {
-    const roots: string[] = []
-    for (const content of [false, true]) {
-      await expect(
-        new SessionOperations().createSession(
-          client(async (input) => {
-            roots.push(input.cwd)
-            if (content) await writeFile(join(input.cwd, "keep.txt"), "user output")
-            throw new Error("create failed")
-          }) as never,
-          { model: "model", provider: "local" }
-        )
-      ).rejects.toThrow("create failed")
-      expect(existsSync(roots.at(-1)!)).toBe(content)
-    }
-    expect(await readdir(roots[1]!)).toEqual(["keep.txt"])
-  })
-
   it("classifies canonical and explicitly mapped workspaces without granting the entire old root", async () => {
     const { root, legacy, excluded } = await writeMapFixture()
     for (const cwd of [
@@ -108,9 +45,7 @@ describe("managed workspace data root", () => {
       join(root, "channels", "feishu", "chat"),
       join(legacy, "2026-11-12", "x1"),
     ]) {
-      expect(toDesktopSessionRecord({ cwd, metadata: {} } as any).workspaceMode).toBe(
-        "outside_project"
-      )
+      expect(isManagedWorkspacePath(cwd)).toBe(true)
       const classification = classifyWorkspacePath(
         cwd,
         workspaceService.allowedRootsFor(join(root, "project")),
@@ -134,9 +69,8 @@ describe("managed workspace data root", () => {
       )
     ).toBeNull()
     expect(
-      toDesktopSessionRecord({ cwd: join(root, "Documents", "Vykor", "x1"), metadata: {} } as any)
-        .workspaceMode
-    ).toBe("project")
+      isManagedWorkspacePath(join(root, "Documents", "Vykor", "x1"))
+    ).toBe(false)
   })
 
   it("initializes local project paths without claiming a daemon connection", async () => {
@@ -150,7 +84,7 @@ describe("managed workspace data root", () => {
     expect(getClient).not.toHaveBeenCalled()
   })
 
-  it("keeps five managed execution directories in one root and the real project in place", async () => {
+  it("keeps channel, scheduled and worktree execution directories in one root and the real project in place", async () => {
     const root = getDataRoot()
     const projectPath = await mkdtemp(join(tmpdir(), "vykor-t4-real-project-"))
     const command = promisify(execFile)
@@ -187,13 +121,6 @@ describe("managed workspace data root", () => {
       await writeFile(join(projectPath, "file.txt"), "project stays here")
       await git(["add", "."])
       await git(["commit", "-m", "fixture"])
-      const api = client(record)
-      const operations = new SessionOperations()
-      const chats = await Promise.all(
-        [1, 2].map(() =>
-          operations.createSession(api as never, { model: "model", provider: "local" })
-        )
-      )
       await channels.startEnabled()
       const channelCwd = await channelInput.resolveCwd({
         channel: "feishu",
@@ -202,7 +129,6 @@ describe("managed workspace data root", () => {
         senderId: "sender",
         metadata: {},
       })
-      const channelChat = await api.sessions.create({ cwd: channelCwd })
       let scheduledCwd = ""
       const executor = new ScheduledTaskExecutor({
         settings: { model: "model" } as any,
@@ -244,23 +170,13 @@ describe("managed workspace data root", () => {
           }
         },
       })
-      const paths = [...chats.map((chat) => chat.cwd), channelChat.cwd, scheduledCwd, tree.path]
-      expect(new Set(paths).size).toBe(5)
+      const paths = [channelCwd, scheduledCwd, tree.path]
+      expect(new Set(paths).size).toBe(3)
       expect(paths.map((path) => relative(root, path).replace(/\\/g, "/"))).toEqual([
-        expect.stringMatching(/^workspaces\/\d{4}-\d{2}-\d{2}\/x\d+$/),
-        expect.stringMatching(/^workspaces\/\d{4}-\d{2}-\d{2}\/x\d+$/),
         expect.stringMatching(/^channels\/feishu\//),
         expect.stringMatching(/^workspaces\/\d{4}-\d{2}-\d{2}\/scheduled-acceptance-fixture$/),
         expect.stringMatching(/^worktrees\/[^/]+\/acceptance-fixture$/),
       ])
-      const directProjectChat = await operations.createSession(api as never, {
-        model: "model",
-        provider: "local",
-        projectId: "real-project",
-        cwd: projectPath,
-        taskLocation: "current",
-      })
-      expect(directProjectChat.cwd).toBe(projectPath)
       expect((await git(["status", "--porcelain"])).stdout).toBe("")
       expect(paths.every((path) => existsSync(path))).toBe(true)
     } finally {

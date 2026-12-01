@@ -31,6 +31,7 @@ function createInitialDaemonStatus(): DesktopDaemonStatus {
 export function createInitialRuntimeState(): DesktopRuntimeState {
   return {
     appOperations: {},
+    pendingForks: {},
     projectOperations: {},
     newConversationRuntime: createEmptySessionRuntime(),
     sessionRuntimes: {},

@@ -9,12 +9,13 @@ import { sessionSettingsRoot } from "../../runtime/session-settings-root.js";
 import { sessionSidebarRecord, type SessionAccess } from "../control/session-access.js";
 import { applicationErrorResponse, errorResponse, jsonResponse } from "../support.js";
 
-const allowedFields = new Set(["id", "libraryID", "projectId", "location", "model", "provider"]);
+const allowedFields = new Set(["id", "libraryID", "projectId", "location", "model", "provider", "effort", "permissionMode", "workMode"]);
+const approvalModes = ["ask", "auto_review", "full_access"] as const;
 type CreationPlan = {
   id: string; fingerprint: string; cwd: string; projectPath?: string | null; settingsJson: string;
 };
 type CreationSettings = {
-  model: string; provider?: string; approvalMode?: string; workMode?: string; baseCommit?: string;
+  model: string; provider?: string; approvalMode?: string; workMode?: string; effort?: string; baseCommit?: string;
   environment: Parameters<typeof prepareOrdinaryWorkspace>[0]["environment"];
 };
 class CreationStopped extends Error {
@@ -36,10 +37,15 @@ export function ordinarySessionCreation(options: {
     const [settings, providers] = await Promise.all([options.resolveSettings(cwd), options.modelService?.list()]);
     const model = typeof settings.model === "string" && settings.modelDisabled !== true ? settings.model : undefined;
     const provider = typeof settings.provider === "string" ? settings.provider : undefined;
-    const models = (providers ?? []).flatMap(group => group.models.map(item => ({
-      id: item.id, label: item.label, provider: item.provider,
-    })));
-    return { settings, defaults: { model, provider, models } };
+    const models = (providers ?? []).flatMap(group => group.models.map(item => {
+      const { id, label, provider: providerLabel, providerName, hint, contextWindow, outputLimit, reasoning, reasoningEfforts,
+        vision, inputModalities, inputCapabilities, toolCalling, status } = item;
+      return { id, label, provider: providerName, providerLabel, hint, contextWindow, outputLimit, reasoning, reasoningEfforts,
+        vision, inputModalities, inputCapabilities, toolCalling, status };
+    }));
+    const mode = (settings.permission as { mode?: unknown } | undefined)?.mode;
+    return { settings, providers, defaults: { model, provider, models, approvalMode: normalizeApprovalMode(mode) ?? "ask",
+      workMode: mode === "plan" ? "plan" : "execute" } };
   }
 
   return {
@@ -65,13 +71,16 @@ export function ordinarySessionCreation(options: {
     },
 
     async handle(request: Request, body: Record<string, unknown>, reconcileId?: string): Promise<Response> {
-      const { id, projectId, location = "current", model, provider } = body;
+      const { id, projectId, location = "current", model, provider, effort, permissionMode, workMode } = body;
       if (body.libraryID !== options.libraryId) return errorResponse(409, "Session library has changed");
       if (Object.keys(body).some(field => !allowedFields.has(field)) ||
         typeof id !== "string" || !ORDINARY_PROMPT_ID_PATTERN.test(id) ||
         (reconcileId !== undefined && reconcileId !== id) ||
         (location !== "current" && location !== "worktree") || (!projectId && location === "worktree") ||
-        [projectId, model, provider].some(value => value !== undefined && (typeof value !== "string" || !value.trim() || value.length > 256)))
+        [projectId, model, provider].some(value => value !== undefined && (typeof value !== "string" || !value.trim() || value.length > 256)) ||
+        (effort !== undefined && (typeof effort !== "string" || effort.length > 64 || effort.trim() !== effort)) ||
+        (permissionMode !== undefined && permissionMode !== "ask" && permissionMode !== "auto_review" && permissionMode !== "full_access") ||
+        (workMode !== undefined && !isWorkMode(workMode)))
         return errorResponse(400, "Invalid ordinary session creation parameters");
       const project = typeof projectId === "string" ? access.creationProject(request, projectId) : undefined;
       const assertCurrent = () => {
@@ -83,6 +92,9 @@ export function ordinarySessionCreation(options: {
       };
       const fingerprint = createHash("sha256").update(stringifyCanonicalJson({
         id, projectId: projectId ?? null, location, model: model ?? null, provider: provider ?? null,
+        ...(effort !== undefined ? { effort } : {}),
+        ...(permissionMode !== undefined ? { permissionMode } : {}),
+        ...(workMode !== undefined ? { workMode } : {}),
       })).digest("hex");
       const reconcile = reconcileId !== undefined;
       const perform = async () => {
@@ -106,7 +118,7 @@ export function ordinarySessionCreation(options: {
         if (!plan) {
           if (project) await verifyOrdinaryDirectory(project.path);
           assertCurrent();
-          const { settings, defaults } = await catalog(project?.path ?? options.outsideRoot);
+          const { settings, providers, defaults } = await catalog(project?.path ?? options.outsideRoot);
           const desired = model ?? defaults.model;
           if (!desired || settings.modelDisabled === true) return errorResponse(409, "No enabled model is configured");
           const requestedProvider = provider ?? (desired === defaults.model ? defaults.provider : undefined);
@@ -114,6 +126,16 @@ export function ordinarySessionCreation(options: {
             (!requestedProvider || candidate.provider === requestedProvider));
           if (!selected && (desired !== defaults.model || provider !== undefined && provider !== defaults.provider))
             return errorResponse(400, "Model is unavailable");
+          const selectedProvider = selected?.provider ?? defaults.provider;
+          if (effort && !(providers ?? []).some(group => group.models.some(candidate =>
+            candidate.id === desired && candidate.providerName === selectedProvider && candidate.reasoningEfforts?.includes(effort))))
+            return errorResponse(400, "Effort is unsupported for the selected model");
+          const permission = settings.permission as { mode?: unknown } | undefined;
+          const defaultApprovalMode = normalizeApprovalMode(permission?.mode) ?? "ask";
+          const defaultWorkMode = permission?.mode === "plan" ? "plan" : "execute";
+          if ((permissionMode && approvalModes.indexOf(permissionMode) > approvalModes.indexOf(defaultApprovalMode)) ||
+              (workMode === "execute" && defaultWorkMode === "plan"))
+            return errorResponse(403, "The requested session mode exceeds the workspace policy");
           const agent = settings.agentEnvironment as { kind?: unknown; distribution?: unknown } | undefined;
           const environment = agent?.kind === "wsl"
             ? { kind: "wsl" as const, distribution: typeof agent.distribution === "string" ? agent.distribution : undefined }
@@ -123,13 +145,11 @@ export function ordinarySessionCreation(options: {
           const baseCommit = await inspectOrdinaryWorktreeBase({
             id, cwd, settingsRoot: project?.path, dataRoot: options.dataRoot, location, environment, assertCurrent,
           });
-          const permission = settings.permission as { mode?: unknown } | undefined;
-          const approvalMode = normalizeApprovalMode(permission?.mode) ?? "ask";
-          const workMode = permission?.mode === "plan" ? "plan" : "execute";
           assertCurrent();
           options.reserve({ id, fingerprint, cwd, projectPath: project?.path,
-            settingsJson: JSON.stringify({ model: desired, provider: selected?.provider ?? defaults.provider,
-              approvalMode, workMode, environment, baseCommit }) });
+            settingsJson: JSON.stringify({ model: desired, provider: selectedProvider, effort,
+              approvalMode: permissionMode ?? defaultApprovalMode, workMode: workMode ?? defaultWorkMode,
+              environment, baseCommit }) });
           plan = options.plan(id)!;
         }
         const settings = storedSettings ?? JSON.parse(plan.settingsJson) as CreationSettings;
@@ -144,6 +164,7 @@ export function ordinarySessionCreation(options: {
             ...(!project ? { desktop: { workspaceMode: "outside_project" } } : {}),
             ...(worktree ? { desktop: { settingsRoot: project!.path, worktree } } : {}),
             runtime: { ...(settings.provider ? { provider: settings.provider } : {}),
+              ...(settings.effort !== undefined ? { effort: settings.effort } : {}),
               ...(settings.approvalMode ? { approvalMode: settings.approvalMode } : {}),
               ...(settings.workMode ? { workMode: settings.workMode } : {}) },
           },

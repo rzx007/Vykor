@@ -9,8 +9,9 @@ import {
 } from "@renderer/stores/desktop-session/web-composer-recovery"
 import { PendingPromptQueue } from "../conversation-page/transcript/pending-prompt-queue"
 
-export function WebPromptComposer({ connection, libraryID, sessionId, canSend, canRecover, activeRunId }: {
+export function WebPromptComposer({ connection, viewSignal, libraryID, sessionId, canSend, canRecover, activeRunId }: {
   connection: SidebarConnection
+  viewSignal: AbortSignal
   libraryID: string
   sessionId: string
   canSend: boolean
@@ -46,8 +47,8 @@ export function WebPromptComposer({ connection, libraryID, sessionId, canSend, c
   }, [libraryID, sessionId])
 
   async function send(original?: PendingPromptSubmission, expectedActiveRunId?: string): Promise<void> {
-    if (sending.current || !lifetime.current || original && original.libraryID !== libraryID) return
-    const signal = lifetime.current.signal
+    if (sending.current || !lifetime.current || viewSignal.aborted || original && original.libraryID !== libraryID) return
+    const signal = AbortSignal.any([lifetime.current.signal, viewSignal])
     sending.current = true
     setBusy(true)
     try {

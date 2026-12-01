@@ -35,7 +35,11 @@ interface UploadTask {
   state: "queued" | "running" | "cancelled"
   controller: AbortController
   stream: Readable | null
+  uploadDraft?: UploadDraft
 }
+
+export type UploadDraft = (draftId: string, input: Parameters<AttachmentClient["attachments"]["upload"]>[0]) =>
+  ReturnType<AttachmentClient["attachments"]["upload"]>
 
 export interface StartAttachmentUploadInput {
   draftId: string
@@ -99,7 +103,8 @@ export class AttachmentUploadService {
 
   async startUpload(
     ownerId: number,
-    input: StartAttachmentUploadInput
+    input: StartAttachmentUploadInput,
+    uploadDraft?: UploadDraft
   ): Promise<{ taskId: string }> {
     const source = this.sources.get(input.sourceToken)
     if (!source || source.expiresAt <= this.now()) {
@@ -110,7 +115,7 @@ export class AttachmentUploadService {
 
     this.sources.delete(input.sourceToken)
     const taskId = input.taskId ?? crypto.randomUUID()
-    this.enqueue(ownerId, input.draftId, taskId, source)
+    this.enqueue(ownerId, input.draftId, taskId, source, uploadDraft)
     return { taskId }
   }
 
@@ -133,7 +138,8 @@ export class AttachmentUploadService {
 
   async uploadMemory(
     ownerId: number,
-    input: UploadMemoryAttachmentInput
+    input: UploadMemoryAttachmentInput,
+    uploadDraft?: UploadDraft
   ): Promise<{ taskId: string }> {
     if (!SAFE_MEMORY_MEDIA_TYPES.has(input.mediaType)) {
       throw serviceError("attachment_clipboard_unsupported")
@@ -150,13 +156,14 @@ export class AttachmentUploadService {
       declaredMediaType: input.mediaType,
       sizeBytes: input.bytes.byteLength,
       expiresAt: this.now(),
-    })
+    }, uploadDraft)
     return { taskId }
   }
 
   async retryUpload(
     ownerId: number,
-    input: { draftId: string; taskId: string }
+    input: { draftId: string; taskId: string },
+    uploadDraft?: UploadDraft
   ): Promise<{ taskId: string }> {
     const key = draftKey(ownerId, input.draftId)
     const source = this.failedSources.get(key)
@@ -165,7 +172,7 @@ export class AttachmentUploadService {
     this.enqueue(ownerId, input.draftId, input.taskId, {
       ...source,
       expiresAt: this.now() + this.dependencies.sourceTokenTtlMs,
-    })
+    }, uploadDraft)
     return { taskId: input.taskId }
   }
 
@@ -264,13 +271,14 @@ export class AttachmentUploadService {
           },
         })
       )
-      const client = await this.dependencies.getClient()
-      const asset = await client.attachments.upload({
+      const input = {
         displayName: task.source.displayName,
         mediaType: task.source.declaredMediaType,
         body,
         signal: task.controller.signal,
-      })
+      }
+      const asset = task.uploadDraft ? await task.uploadDraft(task.draftId, input)
+        : await (await this.dependencies.getClient()).attachments.upload(input)
       if (task.state !== "cancelled" && !task.controller.signal.aborted) {
         this.failedSources.delete(draftKey(task.ownerId, task.draftId))
         this.emit(task, {
@@ -308,7 +316,7 @@ export class AttachmentUploadService {
     this.idleWaiters.clear()
   }
 
-  private enqueue(ownerId: number, draftId: string, taskId: string, source: SourceRecord): void {
+  private enqueue(ownerId: number, draftId: string, taskId: string, source: SourceRecord, uploadDraft?: UploadDraft): void {
     const key = taskKey(ownerId, taskId)
     if (this.tasks.has(key)) throw serviceError("attachment_task_exists")
     const task: UploadTask = {
@@ -319,6 +327,7 @@ export class AttachmentUploadService {
       state: "queued",
       controller: new AbortController(),
       stream: null,
+      uploadDraft,
     }
     this.tasks.set(key, task)
     this.queue.push(task)

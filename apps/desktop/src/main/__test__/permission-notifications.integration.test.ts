@@ -1,16 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { BrowserWindow } from "electron"
 import {
+  applyEvent,
   createInitialClientState,
   type SessionEventRecord,
 } from "@rzx/client"
 import type { ScheduledRunRecord } from "@vykor/protocol"
 import { WindowManager } from "../core/services/window-manager"
-import { reduceActivityEvent } from "../features/activity/activity-reducer"
-import {
-  projectScheduledActivity,
-  projectSessionActivity,
-} from "../features/activity/activity-projection"
+import { projectScheduledActivity } from "../features/activity/activity-projection"
+import { projectSessionActivity } from "../features/activity/__test__/activity-fixtures"
 import {
   applyActivityUpdate,
   createActivityState,
@@ -25,12 +23,19 @@ const runtime = vi.hoisted(() => ({
   shown: [] as Electron.NotificationConstructorOptions[],
   activate: undefined as ((details: Electron.ActivationArguments) => void) | undefined,
   nativeNotifications: [] as Array<{ emit(event: string): boolean }>,
+  scopedClient: undefined as import("@rzx/client").VykorClient | undefined,
   preferences: {
     notificationMode: "when_unfocused" as "when_unfocused" | "always" | "never",
     notificationEvents: { completed: true, failed: true, needs_input: true },
     notifiedEventIds: [] as string[],
     notificationTargets: [] as DesktopNotificationTarget[],
   },
+}))
+
+vi.mock("../features/session/renderer-session-access", () => ({
+  desktopRendererSessionAccess: () => async () => ({
+    scopedClient: runtime.scopedClient, signal: new AbortController().signal,
+  }),
 }))
 
 vi.mock("electron", async () => {
@@ -65,6 +70,8 @@ vi.mock("../features/settings/desktop-preferences", () => ({
 }))
 
 beforeEach(() => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux")
+  runtime.scopedClient = undefined
   runtime.focusedWindow = null
   runtime.shown = []
   runtime.nativeNotifications = []
@@ -72,6 +79,8 @@ beforeEach(() => {
   runtime.preferences.notificationEvents = { completed: true, failed: true, needs_input: true }
   runtime.preferences.notifiedEventIds = []
   runtime.preferences.notificationTargets = []
+  const navigationClient = { session: { library: async () => "library-A" } } as never
+  initializeNotificationActions(async () => navigationClient, () => undefined)
 })
 
 type Focus = "external" | "pet" | "hidden" | "minimized" | "main"
@@ -169,11 +178,11 @@ function permissionFlow(
     schemaVersion: 1,
     createdAt: cursor,
   })
-  let clientState = reduceActivityEvent(
+  let clientState = applyEvent(
     createInitialClientState(),
     event("session.created", { session })
   )
-  clientState = reduceActivityEvent(
+  clientState = applyEvent(
     clientState,
     event("session.run.created", {
       run,
@@ -190,7 +199,7 @@ function permissionFlow(
     session.id
   ).state
   function deliver(record: SessionEventRecord, delivery: "live" | "catchup" = "live") {
-    clientState = reduceActivityEvent(clientState, record)
+    clientState = applyEvent(clientState, record)
     const scheduled = record.type.startsWith("scheduled.run.")
     const result = applyActivityUpdate(
       activityState,
@@ -216,6 +225,8 @@ function permissionFlow(
       const payload: TrayNotificationOptions = {
         title: notice.title,
         body: notice.body,
+        libraryID: "library-A",
+        source: runtime.scopedClient ? "scoped-session" : "scheduled",
         sessionId: notice.sessionId,
         ...(notice.permissionId ? { permissionId: notice.permissionId } : {}),
         ...(notice.attentionId ? { attentionId: notice.attentionId } : {}),
@@ -406,13 +417,14 @@ describe.each(["external", "pet", "hidden", "minimized", "main"] as const)(
 describe("notification clicks return to the originating conversation", () => {
   it.each(sessionNotices)(
     "restores a minimized window for $kind after the selected chat changes",
-    ({ kind }) => {
+    async ({ kind }) => {
       const flow = permissionFlow("minimized")
       flow.trigger(kind)
       flow.selectSession("another-session")
 
       expect(runtime.nativeNotifications).toHaveLength(1)
       runtime.nativeNotifications[0]!.emit("click")
+      await vi.waitFor(() => expect(flow.rendererMessages).toHaveLength(1))
 
       expect(flow.mainState).toEqual({ visible: true, minimized: false, focused: true })
       expect(flow.windowActions).toEqual(["restore", "show", "focus", "send"])
@@ -422,12 +434,13 @@ describe("notification clicks return to the originating conversation", () => {
     }
   )
 
-  it("shows a hidden conversation window before asking the renderer to select its chat", () => {
+  it("shows a hidden conversation window before asking the renderer to select its chat", async () => {
     const flow = permissionFlow("hidden")
     flow.ask(undefined, "live", "AskUser")
     flow.selectSession("another-session")
 
     runtime.nativeNotifications[0]!.emit("click")
+    await vi.waitFor(() => expect(flow.rendererMessages).toHaveLength(1))
 
     expect(flow.mainState).toEqual({ visible: true, minimized: false, focused: true })
     expect(flow.windowActions).toEqual(["show", "focus", "send"])
@@ -446,7 +459,7 @@ describe.each(["external", "pet", "hidden", "minimized", "main"] as const)(
       { status: "needs_attention", eventStatus: "needs_input", body: "任务正在等待你处理。" },
     ] as const)(
       "delivers $status with its original chat and respects the window focus",
-      ({ status, eventStatus, body }) => {
+      async ({ status, eventStatus, body }) => {
         const flow = permissionFlow(focus, { scheduled: true })
         flow.scheduled(status)
         flow.scheduled(status)
@@ -463,6 +476,7 @@ describe.each(["external", "pet", "hidden", "minimized", "main"] as const)(
           expect(runtime.shown).toEqual([{ title: "Vykor 定时任务", body, silent: true }])
           expect(JSON.stringify(runtime.shown)).not.toContain("SECRET")
           runtime.nativeNotifications[0]!.emit("click")
+          await vi.waitFor(() => expect(flow.rendererMessages).toHaveLength(1))
           expect(flow.mainState).toEqual({ visible: true, minimized: false, focused: true })
           expect(flow.windowActions).toEqual(
             focus === "minimized" ? ["restore", "show", "focus", "send"] : ["show", "focus", "send"]
@@ -561,32 +575,44 @@ describe("Windows notification activation reaches the original backend request",
   it("routes a native approval button from a real permission activity through the existing IPC", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32")
     const replies: unknown[] = []
-    initializeNotificationActions(async () => ({
-      sessions: { get: async () => ({ id: "session", status: "active" }) },
-      permissions: {
-        list: async () => [{ id: "approval", sessionId: "session", status: "pending", toolName: "Shell", payload: {} }],
-        reply: async (id: string, input: unknown) => { replies.push({ id, input }); return { status: "approved" } },
+    runtime.scopedClient = {
+      sessions: { getState: async () => ({ session: { id: "session", status: "idle" },
+        permissions: [{ id: "approval", sessionId: "session", runId: "run", status: "pending", toolName: "Shell", payload: {} }],
+        runs: [{ id: "run", metadata: {} }] }) },
+      session: {
+        library: async () => "library-A",
+        replyPermission: async ({ requestID, ...input }: Record<string, unknown>) => {
+          replies.push({ id: requestID, input }); return { status: "approved" }
+        },
       },
-    }) as never, () => undefined)
+    } as never
+    initializeNotificationActions(async () => runtime.scopedClient!, () => undefined)
     const flow = permissionFlow("external")
     flow.ask()
     flow.selectSession("another-session")
     await vi.waitFor(() => expect(runtime.shown).toHaveLength(1))
     expect(runtime.shown[0]?.toastXml).toContain('content="允许本次"')
     runtime.activate!({ type: "action", arguments: `type=action&action=0&tag=${runtime.shown[0]!.id}`, actionIndex: 0 })
-    await vi.waitFor(() => expect(replies).toEqual([{ id: "approval", input: { status: "approved", decision: "once", clientId: "desktop" } }]))
+    await vi.waitFor(() => expect(replies).toEqual([{ id: "approval", input: {
+      sessionID: "session", libraryID: "library-A", runID: "run", status: "approved", decision: "once",
+    } }]))
     vi.restoreAllMocks()
   })
 
   it("routes a native reply after chat selection changes without duplicating the prompt", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32")
     const prompts: unknown[] = []
-    initializeNotificationActions(async () => ({
+    runtime.scopedClient = {
       sessions: {
-        get: async () => ({ id: "session", status: "active" }),
-        admitPrompt: async (sessionId: string, input: unknown) => { prompts.push({ sessionId, input }); return {} },
+        getState: async () => ({ session: { id: "session", status: "idle" } }),
       },
-    }) as never, () => undefined)
+      session: {
+        library: async () => "library-A",
+        reconcilePrompt: async () => ({ status: "not_admitted" }),
+        prompt: async ({ sessionID, ...input }: Record<string, unknown>) => { prompts.push({ sessionId: sessionID, input }); return {} },
+      },
+    } as never
+    initializeNotificationActions(async () => runtime.scopedClient!, () => undefined)
     const flow = permissionFlow("external")
     flow.finish("completed")
     flow.selectSession("another-session")

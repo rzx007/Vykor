@@ -65,9 +65,11 @@ import {
   selectSessionPermissionReplies,
 } from "@renderer/stores/desktop-session/selectors"
 import { areDesktopAttachmentsSendable } from "@shared/attachment-types"
-import { applySessionPartDeltas } from "@renderer/stores/desktop-session/session-view-state"
-import { createSessionUpdateDeliveryAcknowledger } from "@renderer/stores/desktop-session/session-update-delivery"
 import { markComposerSessionTransient } from "@renderer/stores/desktop-session/composer-recovery"
+import { observeSession, type SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
+import { sidebarQuery, useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
+import { destroyOwnedTemporary, ordinarySessionWrite } from "@renderer/stores/desktop-session/ordinary-operation"
+import { desktopSessionRecord, desktopSessionView } from "@shared/session-view"
 import type {
   DesktopSessionView,
   DesktopSessionRecord,
@@ -78,6 +80,7 @@ import type {
 
 export const sideChatTargets = new Map<string, string>()
 const pendingForks = new Map<string, Promise<DesktopSessionRecord>>()
+const forkRequests = new Map<string, { sessionID: string; libraryID: string; parentSessionID: string }>()
 const closingSources = new Set<string>()
 // Each renderer keeps the association currently displayed in its own panel.
 const boundTargets = new Map<string, string | null>()
@@ -166,43 +169,31 @@ function moveSideChatDraft(from: string, to: string, merge = false): void {
     }
   })
 }
-function isMissingTarget(cause: unknown, targetId: string): boolean {
-  const message = cause instanceof Error ? cause.message : String(cause)
-  return (
-    message.replace(
-      /^Error invoking remote method 'session:(?:aux-open|delete)': (?:Error|VykorApiError): /,
-      ""
-    ) === `Session not found: ${targetId}`
-  )
+function activeSourceAccess(sourceId: string): SessionReadAccess {
+  const { activeSessionId, sessionReadAccess } = useDesktopSessionStore.getState()
+  if (activeSessionId !== sourceId || sessionReadAccess?.sessionID !== sourceId ||
+      sidebarQuery.connection !== sessionReadAccess.connection || sessionReadAccess.signal.aborted) {
+    throw new Error("请重新打开主聊天并核对侧边聊天。")
+  }
+  return sessionReadAccess
 }
 export async function destroySideChat(sourceId: string): Promise<void> {
+  if (closingSources.has(sourceId)) return
   closingSources.add(sourceId)
   try {
+    const source = sideChatTargets.has(sourceId) || pendingForks.has(sourceId) || forkRequests.has(sourceId)
+      ? activeSourceAccess(sourceId) : undefined
     const pending = await pendingForks.get(sourceId)?.catch(() => undefined)
-    const targetId = sideChatTargets.get(sourceId) ?? pending?.id
+    const targetId = sideChatTargets.get(sourceId) ?? pending?.id ?? forkRequests.get(sourceId)?.sessionID
     const deleted = new Set<string>()
-    if (targetId) {
+    if (targetId && source) {
       if (targetId === sourceId) throw new Error("不能把主聊天作为临时聊天销毁。")
-      const subscriptionId = `side-chat-delete:${crypto.randomUUID()}`
-      try {
-        const { session } = await window.desktop.sessions.openAux({
-          subscriptionId,
-          sessionId: targetId,
-        })
-        if (
-          session.id !== targetId ||
-          session.parentId !== sourceId ||
-          session.storage !== "memory"
-        )
-          throw new Error("侧边聊天的来源不匹配，未销毁会话。")
-        for (const id of await window.desktop.sessions.delete(targetId)) deleted.add(id)
-      } catch (cause) {
-        if (!isMissingTarget(cause, targetId)) throw cause
-      } finally {
-        await window.desktop.sessions.closeAux({ subscriptionId }).catch(() => {})
-      }
+      await destroyOwnedTemporary(targetId, {
+        access: { ...source, sessionID: targetId }, libraryID: forkRequests.get(sourceId)?.libraryID,
+      }, sourceId)
       deleted.add(targetId)
     }
+    forkRequests.delete(sourceId)
     sideChatTargets.delete(sourceId)
     boundTargets.delete(sourceId)
     const store = useDesktopSessionStore.getState()
@@ -237,13 +228,24 @@ export function appendSideChatQuote(sourceId: string, text: string): void {
     },
   })
 }
-function forkTarget(sourceId: string): Promise<DesktopSessionRecord> {
+function forkTarget(sourceId: string, source: SessionReadAccess): Promise<DesktopSessionRecord> {
   const pending = pendingForks.get(sourceId)
   if (pending) return pending
-  const request = window.desktop.sessions
-    .fork({ sessionId: sourceId, storage: "memory", copyHistory: false })
-    .then((session) => {
-      if (session.id === sourceId || session.parentId !== sourceId || session.storage !== "memory")
+  const request = ordinarySessionWrite(sourceId, "create", {
+    access: source, libraryID: forkRequests.get(sourceId)?.libraryID,
+  }, async (connection, input, options) => {
+    let creation = forkRequests.get(sourceId)
+    const retry = creation !== undefined
+    creation ??= { sessionID: `temporary-${crypto.randomUUID()}`, libraryID: input.libraryID, parentSessionID: sourceId }
+    forkRequests.set(sourceId, creation)
+    const known = retry ? await connection.temporaryStatus(creation, options) : undefined
+    if (known && known.status !== "created" && known.status !== "unknown")
+      throw new Error("原侧边聊天已关闭或正在销毁。")
+    return known?.status === "created" ? known : connection.forkSideChat(creation, options)
+  }).then(({ session: record }) => {
+      source.signal.throwIfAborted()
+      const session = desktopSessionRecord(record)
+      if (session.id !== forkRequests.get(sourceId)?.sessionID || session.parentId !== sourceId || session.storage !== "memory")
         throw new Error("侧边聊天的来源不匹配，未发送消息。")
       sideChatTargets.set(sourceId, session.id)
       bindValidatedTarget(sourceId, session.id)
@@ -276,6 +278,10 @@ export function SideChatPanel({
   const [targetId, setTargetId] = useState(() => sideChatTargets.get(sourceId) ?? null)
   const observeTarget = active || (!!targetId && retainedImageSessionId === targetId)
   const [view, setView] = useState<DesktopSessionView | null>(null)
+  const [readAccess, setReadAccess] = useState<SessionReadAccess>()
+  const sourceReadAccess = useDesktopSessionStore(state =>
+    state.activeSessionId === sourceId ? state.sessionReadAccess : undefined)
+  const connection = useSidebarConnection()
   const verifiedTargetId =
     targetId &&
     targetId !== sourceId &&
@@ -294,6 +300,7 @@ export function SideChatPanel({
     effort?: string
   }>({})
   const acceptedView = useRef<DesktopSessionView | null>(null)
+  const panelLifetime = useRef<AbortController>(undefined)
   const submitPending = useRef(false)
   const mounted = useRef(true)
   const sectionRef = useRef<HTMLElement>(null)
@@ -377,7 +384,7 @@ export function SideChatPanel({
   const runtimeError = Object.values(runtime.operations)
     .filter((operation) => operation.phase === "failed" && operation.kind !== "reply-permission")
     .at(-1)?.error
-  const unavailable = Boolean(targetId && (!verifiedTargetId || loadError || draftConflict))
+  const unavailable = Boolean(targetId && (!verifiedTargetId || !readAccess || loadError || draftConflict))
   const transcript = mergeSessionOptimisticTranscript(view, submissions, runtime.queuedPromptActions)
   const status = resolveScrollerAgentStatus({
     running,
@@ -392,8 +399,11 @@ export function SideChatPanel({
 
   useEffect(() => {
     mounted.current = true
+    const lifetime = new AbortController()
+    panelLifetime.current = lifetime
     return () => {
       mounted.current = false
+      lifetime.abort()
     }
   }, [])
   useEffect(() => {
@@ -425,142 +435,52 @@ export function SideChatPanel({
     }
   }, [sourceId])
   useEffect(() => {
-    if (!targetId || !observeTarget) return
-    const subscriptionId = `side-chat:${crypto.randomUUID()}`
-    let disposed = false
-    let checking = false
-    // A separate snapshot check leaves the existing live subscription intact on network errors.
-    const checkSubscriptionId = `${subscriptionId}:check:${crypto.randomUUID()}`
-    const recoverMissingTarget = (cause: unknown): boolean => {
-      if (disposed || !isMissingTarget(cause, targetId)) return false
-      if (sideChatTargets.get(sourceId) === targetId) sideChatTargets.delete(sourceId)
-      moveSideChatDraft(sessionComposerScope(targetId), `linked-chat:${sourceId}`, true)
+    setReadAccess(undefined)
+    setView(null)
+    acceptedView.current = null
+    if (!targetId || !observeTarget || !connection || !sourceReadAccess ||
+        sourceReadAccess.connection !== connection) return
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, sourceReadAccess.signal])
+    void observeSession(connection, targetId, (snapshot, access) => {
+      const next = desktopSessionView(snapshot, desktopSessionRecord(snapshot.session))
+      if (next.session.id !== targetId || targetId === sourceId ||
+          next.session.parentId !== sourceId || next.session.storage !== "memory") {
+        setLoadError("侧边聊天的来源不匹配，未发送消息。")
+        controller.abort()
+        return
+      }
+      if (access) bindValidatedTarget(sourceId, targetId)
+      acceptedView.current = next
+      useDesktopSessionStore.getState().applySessionUpdate(next)
+      setView(next)
+      setReadAccess(access)
+      setLoadError(null)
+    }, cause => {
       boundTargets.set(sourceId, null)
       acceptedView.current = null
       setView(null)
-      setTargetId(null)
-      setLoadError(null)
-      setError(null)
-      return true
-    }
-    const checkTarget = (): void => {
-      if (disposed || checking) return
-      checking = true
-      void window.desktop.sessions
-        .openAux({ subscriptionId: checkSubscriptionId, sessionId: targetId })
-        .then(
-          () => {},
-          (cause) => {
-            recoverMissingTarget(cause)
-          }
-        )
-        .finally(async () => {
-          await window.desktop.sessions
-            .closeAux({ subscriptionId: checkSubscriptionId })
-            .catch(() => {})
-          checking = false
-        })
-    }
-    const accept = (
-      next: DesktopSessionView,
-      snapshot = false,
-      reconcileRuntime = true
-    ): boolean => {
-      if (disposed) return false
-      if (
-        next.session.id === sourceId ||
-        next.session.id !== targetId ||
-        next.session.parentId !== sourceId ||
-        next.session.storage !== "memory"
-      ) {
-        if (snapshot) {
-          boundTargets.set(sourceId, null)
-          acceptedView.current = null
-          setView(null)
-          setLoadError("侧边聊天的来源不匹配，未发送消息。")
-        }
-        return false
-      }
-      if (acceptedView.current && next.cursor < acceptedView.current.cursor) return true
-      bindValidatedTarget(sourceId, targetId)
-      acceptedView.current = next
-      if (reconcileRuntime) useDesktopSessionStore.getState().applySessionUpdate(next)
-      setView(next)
-      setLoadError(null)
-      if (next.syncStatus === "reconnecting") checkTarget()
-      return true
-    }
-    const acknowledger = createSessionUpdateDeliveryAcknowledger(window.desktop.sessions)
-    let currentGeneration = 0
-    const unsubscribe = window.desktop.sessions.onAuxUpdated((update) => {
-      if (update.subscriptionId !== subscriptionId) return
-      const delivery = update.update
-      if (delivery.subscriptionId !== subscriptionId) {
-        acknowledger.acknowledge(
-          { ...delivery, subscriptionId: update.subscriptionId },
-          "resync-required"
-        )
-        return
-      }
-      if (delivery.generation < currentGeneration) return
-      if (delivery.kind === "snapshot") {
-        currentGeneration = delivery.generation
-        acknowledger.acknowledge(delivery, accept(delivery.view) ? "applied" : "resync-required")
-        return
-      }
-      if (delivery.generation > currentGeneration && currentGeneration !== 0) {
-        acknowledger.acknowledge(delivery, "resync-required")
-        return
-      }
-      const current = acceptedView.current
-      if (!current || delivery.sessionId !== targetId || current.session.id !== targetId) {
-        acknowledger.acknowledge(delivery, "resync-required")
-        return
-      }
-      const result = applySessionPartDeltas(current, delivery)
-      if (result.kind === "resync-required") {
-        acknowledger.acknowledge(delivery, "resync-required")
-        return
-      }
-      currentGeneration = delivery.generation
-      acknowledger.acknowledge(
-        delivery,
-        accept(result.view, false, false) ? "applied" : "resync-required"
-      )
-    })
-    void window.desktop.sessions.openAux({ subscriptionId, sessionId: targetId }).then(
-      (next) => {
-        if (disposed) {
-          // Main may have reserved the slot after the first close reached it.
-          void window.desktop.sessions.closeAux({ subscriptionId }).catch(() => {})
-        } else {
-          accept(next, true)
-        }
-      },
-      (cause) => {
-        if (!disposed) {
-          if (recoverMissingTarget(cause)) return
-          boundTargets.set(sourceId, null)
-          acceptedView.current = null
-          setView(null)
-          setLoadError(cause instanceof Error ? cause.message : String(cause))
-        }
-      }
-    )
+      setReadAccess(undefined)
+      setLoadError(cause instanceof Error ? cause.message : String(cause))
+      const creation = forkRequests.get(sourceId)
+      if (!creation || creation.sessionID !== targetId) return
+      void connection.temporaryStatus(creation, { signal }).then(status => {
+        if (signal.aborted || status.status !== "destroyed" || closingSources.has(sourceId)) return
+        if (sideChatTargets.get(sourceId) === targetId) sideChatTargets.delete(sourceId)
+        forkRequests.delete(sourceId)
+        moveSideChatDraft(sessionComposerScope(targetId), `linked-chat:${sourceId}`, true)
+        setTargetId(null)
+        setLoadError(null)
+        setError(null)
+      }).catch(() => undefined)
+    }, signal, undefined, sourceId)
     return () => {
-      disposed = true
+      controller.abort()
       acceptedView.current = null
-      unsubscribe()
-      acknowledger.dispose()
-      void window.desktop.sessions.closeAux({ subscriptionId }).catch(() => {})
-      if (checking)
-        void window.desktop.sessions
-          .closeAux({ subscriptionId: checkSubscriptionId })
-          .catch(() => {})
     }
-  }, [observeTarget, sourceId, targetId])
+  }, [connection, observeTarget, sourceId, sourceReadAccess, targetId])
 
-  const catalog = useComposerCatalog(cwd ?? null)
+  const catalog = useComposerCatalog(cwd ?? null, observeTarget, verifiedTargetId ?? sourceId, readAccess ?? sourceReadAccess)
   useEffect(() => {
     if (!active) return
     const frame = requestAnimationFrame(() =>
@@ -570,7 +490,8 @@ export function SideChatPanel({
   }, [active, focusRequest])
 
   const isCurrentTarget = (id: string): boolean =>
-    sideChatTargets.get(sourceId) === id && !closingSources.has(sourceId)
+    observeTarget && sideChatTargets.get(sourceId) === id && !closingSources.has(sourceId) &&
+    !(readAccess?.signal.aborted ?? sourceReadAccess?.signal.aborted ?? true)
   const submit = async (delivery?: "queue" | "steer"): Promise<void> => {
     if (
       useDesktopSessionStore.getState().composerDraftsByScope[scope]?.attachmentPreparation?.pending
@@ -597,12 +518,20 @@ export function SideChatPanel({
     setError(null)
     const submittedSelections = textSelections
     try {
+      const source = activeSourceAccess(sourceId)
+      const lifetime = panelLifetime.current
+      if (!lifetime || !active) return
+      const signal = AbortSignal.any([source.signal, lifetime.signal])
+      const owned = { ...source, signal }
       let id = targetId
+      let targetAccess = readAccess
       if (!id) {
         setCreating(true)
-        const target = await forkTarget(sourceId)
+        const target = await forkTarget(sourceId, owned)
+        signal.throwIfAborted()
         if (closingSources.has(sourceId)) return
         id = target.id
+        targetAccess = { ...owned, sessionID: id }
         if (mounted.current) {
           setTargetId(id)
           setPreferences({})
@@ -610,24 +539,17 @@ export function SideChatPanel({
         const remaining = useDesktopSessionStore.getState().composerDraftsByScope
         if (remaining[preforkScope])
           throw new Error("两份草稿均已保留。请先在普通分支聊天中处理已有草稿，再发送这份草稿。")
-        const actions = useDesktopSessionStore.getState()
-        const isCurrent = () => isCurrentTarget(target.id)
-        if (preferences.model) {
-          await actions.updateSessionModel(id, preferences.model, isCurrent)
-          if (!isCurrent()) return
+        if (Object.keys(preferences).length) {
+          await ordinarySessionWrite(id, "session.configure", {
+            access: targetAccess, isCurrent: () => isCurrentTarget(target.id),
+            libraryID: forkRequests.get(sourceId)?.libraryID,
+          }, (client, targetInput, options) => client.configure({
+            ...targetInput, model: preferences.model?.id, provider: preferences.model?.providerName,
+            permissionMode: preferences.mode, workMode: preferences.workMode, effort: preferences.effort,
+          }, options))
         }
-        if (preferences.mode) {
-          await actions.updateSessionPermissionMode(id, preferences.mode, isCurrent)
-          if (!isCurrent()) return
-        }
-        if (preferences.workMode !== undefined) {
-          await actions.updateSessionWorkMode(id, preferences.workMode, isCurrent)
-          if (!isCurrent()) return
-        }
-        if (preferences.effort !== undefined)
-          await actions.updateSessionEffort(id, preferences.effort, isCurrent)
       }
-      if (!isCurrentTarget(id)) return
+      if (!isCurrentTarget(id) || !targetAccess || targetAccess.signal.aborted || signal.aborted) return
       const state = useDesktopSessionStore.getState()
       if (state.composerDraftsByScope[preforkScope])
         state.migrateComposerDraft(preforkScope, sessionComposerScope(id))
@@ -636,7 +558,7 @@ export function SideChatPanel({
         ...(delivery === "steer" ? { expectedActiveRunId: activeRun?.id } : {}),
         document: draft,
         attachments,
-        target: { sessionId: id, view: acceptedView.current },
+        target: { sessionId: id, view: acceptedView.current, access: targetAccess },
         draftTextSelectionIds: submittedSelections.map(selection => selection.id),
         contextItems: [
           { type: "context", kind: "conversation", id: sourceId, displayName: "主聊天" },
@@ -703,7 +625,7 @@ export function SideChatPanel({
           isCurrentTarget(verifiedTargetId)
         ) {
           stopChatOnEscape(event, () =>
-            update(actions.interrupt({ sessionId: verifiedTargetId, view }))
+            update(actions.interrupt({ sessionId: verifiedTargetId, view, access: readAccess }))
           )
         }
       }}
@@ -719,6 +641,7 @@ export function SideChatPanel({
             <MessageScrollerContent className="conversation-content-column min-h-full min-w-0 text-content-foreground">
               {view || submissions.length ? (
                 <ConversationTranscript
+                  ordinaryImageAccess={readAccess ?? null}
                   imageComposerScope={scope}
                   imageCanFeedback={() => canUseSideChatImageScope(sourceId, scope)}
                   imageIsCurrent={() => Boolean(
@@ -793,7 +716,7 @@ export function SideChatPanel({
             replies={permissionReplies}
             onReply={(id, status, decision, answer) => {
               if (isCurrentTarget(verifiedTargetId))
-                void actions.replyPermission(id, status, decision, answer, verifiedTargetId)
+                void actions.replyPermission(id, status, decision, answer, verifiedTargetId, { view, access: readAccess })
             }}
           />
         ) : null}
@@ -811,16 +734,16 @@ export function SideChatPanel({
               localSubmissions={followUpFeedback(view, submissions)}
               onPromote={(inputId, queuedRunId) => {
                 if (activeRun && isCurrentTarget(verifiedTargetId)) {
-                  void actions.promoteQueuedPrompt(inputId, queuedRunId, activeRun.id, verifiedTargetId)
+                  void actions.promoteQueuedPrompt(inputId, queuedRunId, activeRun.id, verifiedTargetId, readAccess)
                 }
               }}
               onCancel={(inputId, queuedRunId) => {
                 if (isCurrentTarget(verifiedTargetId)) {
-                  void actions.cancelQueuedPrompt(inputId, queuedRunId, verifiedTargetId)
+                  void actions.cancelQueuedPrompt(inputId, queuedRunId, verifiedTargetId, readAccess)
                 }
               }}
-              onRetryLocal={inputId => void actions.retryPromptSubmission(inputId, verifiedTargetId).catch(() => undefined)}
-              onRestoreLocal={inputId => actions.restoreFollowUp(inputId, { sessionId: verifiedTargetId, view })}
+              onRetryLocal={inputId => void actions.retryPromptSubmission(inputId, verifiedTargetId, readAccess).catch(() => undefined)}
+              onRestoreLocal={inputId => actions.restoreFollowUp(inputId, { sessionId: verifiedTargetId, view, access: readAccess })}
               onDismissLocal={inputId => actions.dismissPromptSubmission(inputId, verifiedTargetId)}
             /> : null}
             <Composer
@@ -923,7 +846,7 @@ export function SideChatPanel({
               }}
               onSubmit={delivery => void submit(delivery)}
               onInterrupt={() =>
-                targetId && update(actions.interrupt({ sessionId: targetId, view }))
+                targetId && update(actions.interrupt({ sessionId: targetId, view, access: readAccess }))
               }
               onSelectModel={(next) => {
                 if (creating || unavailable) return
@@ -965,7 +888,9 @@ export function SideChatPanel({
                 }
                 if (command.id === "compact") {
                   if (!verifiedTargetId || running) throw new Error("当前会话无法压缩。")
-                  await window.desktop.sessions.compact({ sessionId: verifiedTargetId })
+                  await ordinarySessionWrite(verifiedTargetId, "session.compact", {
+                    libraryID: view?.libraryID, access: readAccess, isCurrent: () => isCurrentTarget(verifiedTargetId),
+                  }, (client, target, options) => client.compact(target, options))
                 }
               }}
               attachments={attachments}

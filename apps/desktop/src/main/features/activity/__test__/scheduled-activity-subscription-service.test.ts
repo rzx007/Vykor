@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { createInitialClientState, type SyncEventUpdate } from "@rzx/client"
-import { GlobalActivitySubscriptionService } from "./global-activity-subscription-service"
+import { ScheduledActivitySubscriptionService } from "../scheduled-activity-subscription-service"
 
 function source() {
   const callbacks: Array<{
@@ -29,7 +29,25 @@ function source() {
   }
 }
 
-describe("GlobalActivitySubscriptionService", () => {
+describe("ScheduledActivitySubscriptionService", () => {
+  it("carries the original daemon library on baseline and live scheduled notices", async () => {
+    const stream = source()
+    const service = new ScheduledActivitySubscriptionService(() => stream.iterator)
+    const owner = { id: 52, once: vi.fn(), removeListener: vi.fn(), isDestroyed: () => false, send: vi.fn() }
+    const library = vi.fn(async () => "scheduled-library")
+    const opened = service.open({ session: { library } } as never, owner as never)
+    stream.push({ state: stream.state, source: "snapshot" })
+    expect(await opened).toMatchObject({ libraryID: "scheduled-library" })
+    stream.push({ state: { ...stream.state, lastSeq: 1 }, source: "live", event: {
+      id: "scheduled", seq: 1, type: "scheduled.run.updated", schemaVersion: 1, createdAt: 1,
+      payload: { run: { id: "r", taskId: "t", status: "succeeded", cause: "scheduled", scheduledFor: 1,
+        unread: true, createdAt: 1, updatedAt: 1 } },
+    } })
+    await vi.waitFor(() => expect(owner.send).toHaveBeenCalledWith("schedule:activity-updated",
+      expect.objectContaining({ libraryID: "scheduled-library", delivery: "live" })))
+    service.clearAll()
+  })
+
   it("recovers the same owner when the initial replay fails once", async () => {
     const recovered = source()
     const createIterator = vi
@@ -40,7 +58,7 @@ describe("GlobalActivitySubscriptionService", () => {
         },
       }))
       .mockImplementation(() => recovered.iterator)
-    const service = new GlobalActivitySubscriptionService(createIterator)
+    const service = new ScheduledActivitySubscriptionService(createIterator)
     const webContents = {
       id: 41,
       isDestroyed: () => false,
@@ -68,7 +86,7 @@ describe("GlobalActivitySubscriptionService", () => {
       .fn()
       .mockReturnValueOnce(first.iterator)
       .mockReturnValue(recovered.iterator)
-    const service = new GlobalActivitySubscriptionService(createIterator)
+    const service = new ScheduledActivitySubscriptionService(createIterator)
     const webContents = {
       id: 42,
       isDestroyed: () => false,
@@ -107,13 +125,13 @@ describe("GlobalActivitySubscriptionService", () => {
     recovered.push({ state: { ...recovered.state, lastSeq: 1 }, source: "snapshot" })
     await vi.waitFor(() =>
       expect(webContents.send).toHaveBeenCalledWith(
-        "activity:updated",
+        "schedule:activity-updated",
         expect.objectContaining({ delivery: "catchup", cursor: 1 })
       )
     )
     await vi.waitFor(() =>
       expect(webContents.send).toHaveBeenCalledWith(
-        "activity:updated",
+        "schedule:activity-updated",
         expect.objectContaining({ delivery: "baseline" })
       )
     )
@@ -122,7 +140,7 @@ describe("GlobalActivitySubscriptionService", () => {
   it("opens one stream per owner, waits for baseline, and aborts on destruction", async () => {
     const stream = source()
     const createIterator = vi.fn(() => stream.iterator)
-    const service = new GlobalActivitySubscriptionService(createIterator)
+    const service = new ScheduledActivitySubscriptionService(createIterator)
     const listeners = new Map<string, () => void>()
     const webContents = {
       id: 1,
@@ -136,11 +154,10 @@ describe("GlobalActivitySubscriptionService", () => {
     const client = {} as never
     const opened = service.open(client, webContents as never)
     stream.push({ state: stream.state, source: "snapshot" })
-    expect(await opened).toEqual({ cursor: 0, delivery: "baseline", sessions: [], scheduled: [] })
+    expect(await opened).toEqual({ cursor: 0, delivery: "baseline", scheduled: [] })
     expect(await service.open(client, webContents as never)).toEqual({
       cursor: 0,
       delivery: "baseline",
-      sessions: [],
       scheduled: [],
     })
     expect(createIterator).toHaveBeenCalledTimes(1)
@@ -151,7 +168,7 @@ describe("GlobalActivitySubscriptionService", () => {
 
   it("sends a full scheduled baseline then only the changed run for catchup and live", async () => {
     const stream = source()
-    const service = new GlobalActivitySubscriptionService(() => stream.iterator)
+    const service = new ScheduledActivitySubscriptionService(() => stream.iterator)
     const webContents = {
       id: 2,
       isDestroyed: () => false,
@@ -213,7 +230,6 @@ describe("GlobalActivitySubscriptionService", () => {
     expect(webContents.send.mock.calls[1]![1]).toMatchObject({
       delivery: "live",
       cursor: 3,
-      sessions: [],
       scheduled: [{ run: { id: "run1" } }],
     })
     expect(await service.open({} as never, webContents as never)).toMatchObject({
@@ -227,7 +243,7 @@ describe("GlobalActivitySubscriptionService", () => {
 
   it("removes a deleted task's old runs from live updates and future baselines", async () => {
     const stream = source()
-    const service = new GlobalActivitySubscriptionService(() => stream.iterator)
+    const service = new ScheduledActivitySubscriptionService(() => stream.iterator)
     const webContents = {
       id: 43,
       isDestroyed: () => false,
@@ -276,7 +292,7 @@ describe("GlobalActivitySubscriptionService", () => {
     })
     await vi.waitFor(() =>
       expect(webContents.send).toHaveBeenCalledWith(
-        "activity:updated",
+        "schedule:activity-updated",
         expect.objectContaining({ removedTaskId: "task" })
       )
     )
@@ -284,205 +300,23 @@ describe("GlobalActivitySubscriptionService", () => {
     service.clearAll()
   })
 
-  it("removes a deleted session from every owner's next baseline", async () => {
+  it("revokes native references without publishing ordinary activity over IPC", async () => {
     const stream = source()
-    const closeDeletedSubscriptions = vi.fn()
-    const service = new GlobalActivitySubscriptionService(
-      () => stream.iterator,
-      closeDeletedSubscriptions
-    )
-    const webContents = {
-      id: 44,
-      isDestroyed: () => false,
-      send: vi.fn(),
-      once: vi.fn(),
-      removeListener: vi.fn(),
-    }
+    const revoke = vi.fn()
+    const service = new ScheduledActivitySubscriptionService(() => stream.iterator, revoke)
+    const webContents = { id: 44, isDestroyed: () => false, send: vi.fn(), once: vi.fn(), removeListener: vi.fn() }
     const client = {} as never
-    const session = {
-      id: "gone",
-      cwd: "D:/repo",
-      title: "Gone",
-      model: "m",
-      status: "idle" as const,
-      metadata: { desktop: { workspaceMode: "outside_project" } },
-      createdAt: 1,
-      updatedAt: 1,
-    }
-    const state = createInitialClientState()
-    state.buckets.gone = {
-      session,
-      inputs: [],
-      messages: [],
-      partsByMessageId: {},
-      runs: {},
-      attempts: {},
-      tasks: {},
-      permissions: {},
-    }
     const opened = service.open(client, webContents as never)
+    stream.push({ state: stream.state, source: "snapshot" })
+    expect(await opened).toEqual({ cursor: 0, delivery: "baseline", scheduled: [] })
     stream.push({
-      event: {
-        id: "e1",
-        seq: 1,
-        type: "session.created",
-        schemaVersion: 1,
-        sessionId: "gone",
-        payload: { session },
-        createdAt: 1,
-      },
-      state: { ...state, lastSeq: 1 },
-      source: "replay",
-    })
-    stream.push({ state: { ...state, lastSeq: 1 }, source: "snapshot" })
-    expect((await opened).sessions.map((item) => item.session.id)).toEqual(["gone"])
-    stream.push({
-      event: {
-        id: "e2",
-        seq: 2,
-        type: "session.deleted",
-        schemaVersion: 1,
-        payload: { sessionIds: ["gone"] },
-        createdAt: 2,
-      },
-      state: { ...createInitialClientState(), lastSeq: 2 },
+      event: { id: "delete", seq: 1, type: "session.deleted", schemaVersion: 1,
+        payload: { sessionIds: ["gone"] }, createdAt: 1 },
+      state: { ...stream.state, lastSeq: 1 },
       source: "live",
     })
-    await vi.waitFor(() =>
-      expect(webContents.send).toHaveBeenCalledWith(
-        "activity:updated",
-        expect.objectContaining({ removedSessionIds: ["gone"] })
-      )
-    )
-    expect(closeDeletedSubscriptions).toHaveBeenCalledWith(44, ["gone"])
-    expect((await service.open(client, webContents as never)).sessions).toEqual([])
-    expect((await service.open(client, webContents as never)).removedSessionIds).toEqual(["gone"])
-    service.clearAll()
-  })
-
-  it("normalizes session metadata for Desktop sidebar grouping in the baseline", async () => {
-    const stream = source()
-    const service = new GlobalActivitySubscriptionService(() => stream.iterator)
-    const webContents = {
-      id: 3,
-      isDestroyed: () => false,
-      send: vi.fn(),
-      once: vi.fn(),
-      removeListener: vi.fn(),
-    }
-    const session = {
-      id: "outside",
-      cwd: "D:/other",
-      title: "Outside",
-      model: "test",
-      status: "idle" as const,
-      metadata: { desktop: { workspaceMode: "outside_project" } },
-      createdAt: 1,
-      updatedAt: 1,
-    }
-    const state = createInitialClientState()
-    state.lastSeq = 1
-    state.buckets.outside = {
-      session,
-      inputs: [],
-      messages: [],
-      partsByMessageId: {},
-      runs: {},
-      attempts: {},
-      tasks: {},
-      permissions: {},
-    }
-    const opened = service.open({} as never, webContents as never)
-    stream.push({
-      event: {
-        id: "e1",
-        seq: 1,
-        type: "session.created",
-        schemaVersion: 1,
-        sessionId: "outside",
-        payload: { session },
-        createdAt: 1,
-      },
-      state,
-      source: "replay",
-    })
-    stream.push({ state, source: "snapshot" })
-    expect(await opened).toMatchObject({
-      sessions: [{ session: { id: "outside", workspaceMode: "outside_project" }, activitySeq: 0 }],
-    })
-    service.clearAll()
-  })
-
-  it("keeps the latest terminal activity seq through a later running replay", async () => {
-    const stream = source()
-    const service = new GlobalActivitySubscriptionService(() => stream.iterator)
-    const webContents = {
-      id: 4,
-      isDestroyed: () => false,
-      send: vi.fn(),
-      once: vi.fn(),
-      removeListener: vi.fn(),
-    }
-    const session = {
-      id: "s1",
-      cwd: "D:/other",
-      title: "Session",
-      model: "test",
-      status: "running" as const,
-      metadata: { desktop: { workspaceMode: "outside_project" } },
-      createdAt: 1,
-      updatedAt: 1,
-    }
-    const state = createInitialClientState()
-    state.buckets.s1 = {
-      session,
-      inputs: [],
-      messages: [],
-      partsByMessageId: {},
-      runs: {},
-      attempts: {},
-      tasks: {},
-      permissions: {},
-    }
-    const push = (seq: number, type: string, payload: Record<string, unknown>) => {
-      stream.push({
-        event: {
-          id: `e${seq}`,
-          seq,
-          type,
-          schemaVersion: 1,
-          sessionId: "s1",
-          payload,
-          createdAt: seq,
-        },
-        state: { ...state, lastSeq: seq },
-        source: "replay",
-      })
-    }
-    const opened = service.open({} as never, webContents as never)
-    push(1, "session.created", { session })
-    push(2, "session.run.created", { run: { id: "r1", status: "running" } })
-    state.buckets.s1.runs.r1 = {
-      id: "r1",
-      sessionId: "s1",
-      status: "completed",
-      metadata: {},
-      createdAt: 2,
-      updatedAt: 3,
-    }
-    push(3, "session.run.updated", { run: state.buckets.s1.runs.r1 })
-    state.buckets.s1.runs.r2 = {
-      id: "r2",
-      sessionId: "s1",
-      status: "running",
-      metadata: {},
-      createdAt: 4,
-      updatedAt: 4,
-    }
-    push(4, "session.run.created", { run: state.buckets.s1.runs.r2 })
-    stream.push({ state: { ...state, lastSeq: 4 }, source: "snapshot" })
-    const baseline = await opened
-    expect(baseline.sessions[0]).toMatchObject({ executionState: "running", activitySeq: 3 })
+    await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith(44, ["gone"]))
+    expect(webContents.send).not.toHaveBeenCalled()
     service.clearAll()
   })
 })

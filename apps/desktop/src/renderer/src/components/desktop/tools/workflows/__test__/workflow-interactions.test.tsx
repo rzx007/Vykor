@@ -3,6 +3,9 @@ import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
 import type { DesktopWorkflowRun, DesktopWorkflowTask } from "@shared/workflow-types"
+import * as workflowReads from "@shared/read-workflows"
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
+import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import type { DesktopSessionPart } from "@shared/session-types"
 import type { DesktopSessionTask } from "@shared/session-types"
 import { buildAssistantContent } from "../../../conversation-page/message/models/message-render-model"
@@ -67,6 +70,8 @@ let cleanup: (() => Promise<void>) | undefined
 afterEach(async () => {
   await cleanup?.()
   cleanup = undefined
+  sidebarQuery.disconnect("test")
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -80,15 +85,9 @@ async function mount(content: React.ReactNode, onOpen = vi.fn(), selectedRun = r
       disconnect() {}
     }
   )
-  Object.defineProperty(window, "desktop", {
-    configurable: true,
-    value: {
-      workflows: {
-        read: async () => ({ sessionId: "main", runs: [selectedRun], hasMore: false, errors: [] }),
-        cancel: async () => {},
-      },
-    },
-  })
+  const connection = sidebarQuery.connect({ baseUrl: "http://127.0.0.1:4310", token: "vks1_" + "a".repeat(64) })
+  useDesktopSessionStore.setState({ sessionReadAccess: { sessionID: "main", connection, signal: connection.signal } })
+  vi.spyOn(workflowReads, "readDesktopWorkflows").mockResolvedValue({ sessionId: "main", runs: [selectedRun], hasMore: false, errors: [] })
   const container = document.createElement("div")
   document.body.append(container)
   const root = createRoot(container)

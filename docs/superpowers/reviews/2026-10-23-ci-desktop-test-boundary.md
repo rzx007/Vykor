@@ -4,7 +4,7 @@
 
 ## 失败原因
 
-[4517a512 的 CI](https://github.com/rzx007/Vykor/actions/runs/39896653950) 在 Desktop Build 步骤失败：[订阅合并测试](../../../apps/desktop/src/main/features/session/session-subscription-service.coalescing.test.ts) 直接导入 Core，被 Desktop 依赖边界检查拒绝。后续 main 提交 9f29e24c 的 [CI](https://github.com/rzx007/Vykor/actions/runs/39897185762) 同样失败于此处；后续类型、架构、文档和测试步骤尚未运行。
+[4517a512 的 CI](https://github.com/rzx007/Vykor/actions/runs/39896653950) 在 Desktop Build 步骤失败。当时的主进程订阅合并测试直接导入 Core，被 Desktop 依赖边界检查拒绝。后续 main 提交 9f29e24c 的 [CI](https://github.com/rzx007/Vykor/actions/runs/39897185762) 同样失败于此处。旧订阅测试随 [阶段 4D](../plans/2026-12-01-desktop-daemon-direct-phase-4d.md)的协议退役移除。
 
 这个文件混入了一个从真实模型流解析、Agent 执行、SQLite 投影到桌面展示的完整流程用例。它此前还使用相对路径导入其他包；Core 路径调整为公开入口后，现有门禁暴露了测试归属问题。
 

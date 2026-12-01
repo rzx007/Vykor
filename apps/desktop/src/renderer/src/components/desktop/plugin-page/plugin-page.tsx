@@ -22,6 +22,7 @@ import { ScrollArea } from "@renderer/components/ui/scroll-area"
 import { Switch } from "@renderer/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@renderer/components/motion/tabs"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 import { PluginManager } from "./plugins/plugin-manager"
 import { SkillManager } from "./skills/skill-manager"
 import { McpManager } from "./mcp/mcp-manager"
@@ -64,7 +65,10 @@ function ExtensionManagement({ projectPath }: { projectPath: string }): React.JS
   }
 
   async function trySkill(skill: DesktopSkillInfo): Promise<void> {
-    await prepareSkillConversation(skill, useDesktopSessionStore.getState, window.desktop.sessions.listCommands)
+    const connection = sidebarQuery.connection
+    if (!connection) throw new Error("请重新连接原会话库。")
+    await prepareSkillConversation(skill, useDesktopSessionStore.getState,
+      async projectId => (await connection.composerCatalog({ projectId })).commands)
     await navigate({ to: "/" })
   }
 

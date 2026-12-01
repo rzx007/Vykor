@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { AppendEventInput, CreateMessageInput, ListEventsOptions, ListMessagePartsOptions, ListMessagesOptions, UpsertMessagePartInput } from "./commands.js";
-import { withoutGeneratedImageOutput } from "@vykor/domain-contracts/sessions";
+import { readModelGenerationMetadata, withoutGeneratedImageOutput } from "@vykor/domain-contracts/sessions";
 import type { SessionEventRecord, SessionInputRecord, SessionMessagePartRecord, SessionMessageRecord } from "@vykor/domain-contracts/sessions";
 import { matchesSessionEventScope } from "@vykor/domain-contracts/sessions";
 import type { SessionInputAttachmentRecord } from "@vykor/domain-contracts/attachments";
@@ -292,6 +292,25 @@ export class ConversationRepository {
     return inputReferences + messageReferences;
   }
 
+  hasVisibleSessionAttachment(sessionId: string, assetId: string): boolean {
+    const { inputAttachments, inputs, messages, parts } = this.storage.state;
+    const visible = (metadata: Record<string, unknown>) => metadata.transcriptVisibility !== "hidden" &&
+      metadata.internal !== true && metadata.hidden !== true && metadata.approvalInstructionSource !== "external";
+    if (Object.values(inputAttachments).some(reference => {
+      if (reference.sessionId !== sessionId || reference.assetId !== assetId) return false;
+      const input = inputs[reference.inputId];
+      return input?.sessionId === sessionId && visible(input.metadata);
+    })) return true;
+    return Object.values(parts).some(part => {
+      if (part.type !== "attachment" || part.status !== "completed" || part.sessionId !== sessionId || part.assetId !== assetId ||
+          !visible(part.metadata) || readModelGenerationMetadata(part.metadata)?.superseded) return false;
+      const message = messages[part.messageId];
+      if (message?.sessionId !== sessionId || message.role !== "user" && message.role !== "assistant" || !visible(message.metadata)) return false;
+      const input = message.inputId ? inputs[message.inputId] : undefined;
+      return !input || input.sessionId === sessionId && visible(input.metadata);
+    });
+  }
+
   listInputs(sessionId: string): SessionInputRecord[] {
     assertSession(this.storage.state, sessionId);
     return clone(
@@ -383,5 +402,20 @@ export class ConversationRepository {
 
   latestEventSeq(): number {
     return this.storage.state.nextEventSeq - 1;
+  }
+
+  latestSessionEventCursors(
+    sessionIds: ReadonlySet<string>,
+    matches: (event: SessionEventRecord) => boolean,
+  ): ReadonlyMap<string, number> {
+    const cursors = new Map<string, number>();
+    const events = this.storage.state.events;
+    for (let index = events.length - 1; index >= 0 && cursors.size < sessionIds.size; index--) {
+      const event = events[index]!;
+      const id = event.sessionId;
+      if (id && sessionIds.has(id) && !cursors.has(id) && matches(event))
+        cursors.set(id, event.seq);
+    }
+    return cursors;
   }
 }

@@ -57,7 +57,6 @@ void (async () => {
     const guest = await attached
     await guest.loadFile(join(fixtureRoot, "page.html"))
     guest.focus()
-    await guest.capturePage()
     const run = (command: PageAnnotationCommand): Promise<PageAnnotationSnapshot> =>
       guest.executeJavaScriptInIsolatedWorld(BROWSER_ANNOTATION_WORLD_ID, [
         { code: buildAnnotationScript(command) },
@@ -70,6 +69,18 @@ void (async () => {
         await new Promise((resolve) => setTimeout(resolve, 25))
       }
     }
+    const waitForSurface = (contents: WebContents) => wait(async () => {
+      try {
+        await contents.capturePage()
+        return true
+      } catch (error) {
+        if (error instanceof Error &&
+          ["UnknownVizError", "Current display surface not available for capture"].includes(error.message))
+          return false
+        throw error
+      }
+    })
+    await waitForSurface(guest)
     const point = (selector: string) =>
       guest.executeJavaScript(
         `(() => { const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)} })()`
@@ -201,7 +212,7 @@ void (async () => {
       const view = await ready
       owner.webContents.setZoomFactor(1)
       view.setZoomFactor(1)
-      await view.capturePage()
+      await waitForSurface(view)
       await wait(async () => {
         try {
           return (await browserAgentService.readAnnotations(owner.webContents.id, "qa-browser"))
@@ -216,14 +227,24 @@ void (async () => {
           (await browserAgentService.readAnnotations(owner.webContents.id, "qa-browser")).mode ===
           "pick"
       )
-      const p = await view.executeJavaScript(
-        "(() => {const r=document.querySelector('#target').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()"
-      )
-      view.focus()
-      view.sendInputEvent({ type: "mouseMove", ...p })
-      view.sendInputEvent({ type: "mouseDown", ...p, button: "left", clickCount: 1 })
-      view.sendInputEvent({ type: "mouseUp", ...p, button: "left", clickCount: 1 })
-      await wait(async () => query("textarea"))
+      let lastClick = 0
+      await wait(async () => {
+        if (await query("textarea")) return true
+        if (Date.now() - lastClick < 150) return false
+        const state = await browserAgentService.readAnnotations(owner.webContents.id, "qa-browser")
+        // A newly attached hidden guest can drop input before its widget is ready.
+        if (state.mode !== "pick" || state.selection) return false
+        await waitForSurface(view)
+        const p = await view.executeJavaScript(
+          "(() => {const r=document.querySelector('#target').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()"
+        )
+        lastClick = Date.now()
+        view.focus()
+        view.sendInputEvent({ type: "mouseMove", ...p })
+        view.sendInputEvent({ type: "mouseDown", ...p, button: "left", clickCount: 1 })
+        view.sendInputEvent({ type: "mouseUp", ...p, button: "left", clickCount: 1 })
+        return false
+      })
       owner.webContents.focus()
       await owner.webContents.insertText("请增加按钮周围留白")
       await wait(

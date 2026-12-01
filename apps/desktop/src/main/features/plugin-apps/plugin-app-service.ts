@@ -102,7 +102,8 @@ export class DesktopPluginAppService {
   private readonly messages = new Map<string, MessageOperation>()
   private readonly contexts = new Map<
     string,
-    { mount: AppMountBinding; entry: PluginAppModelContext; request: PluginAppConversationRequest }
+    { mount: AppMountBinding; entry: PluginAppModelContext; request: PluginAppConversationRequest;
+      lifetime: AbortController; confirmRevocations: Set<() => Promise<void>> }
   >()
   private readonly opening = new Map<string, Promise<PluginAppMount>>()
   // One service owns every window. Serialize viewer acquisition with rejected-menu cleanup.
@@ -532,30 +533,34 @@ export class DesktopPluginAppService {
     const content = pluginAppText(input.content, false),
       data = pluginAppContextData(input.structuredContent)
     if (!content.trim() && data === null) throw new Error("plugin_app_invalid_context")
-    await this.refresh(ownerId, { mountId: mount.mountId })
-    this.assertMessage(mount, false)
-    const entry: PluginAppModelContext = {
-      id: randomUUID(),
-      source: { ...mount.response.source },
-      pluginId: mount.response.app.pluginId,
-      text: content,
-      data,
-    }
-    for (const [id, previous] of this.contexts)
-      if (previous.mount === mount) this.contexts.delete(id)
-    this.contexts.set(entry.id, {
-      mount,
-      entry,
-      request: parsePluginAppConversationRequest({
-        source: entry.source,
-        lease: mount.response.lease,
-        requestId: entry.id,
-        expectedRevision: mount.response.app.controlRevision,
-        text: content.trim() ? content : "插件提供的结构化上下文",
+    return this.withLifecycle(mount.response.source.sessionId, async () => {
+      await this.refresh(ownerId, { mountId: mount.mountId })
+      this.assertMessage(mount, false)
+      await this.confirmComposerRevocations(mount)
+      this.assertMessage(mount, false)
+      const entry: PluginAppModelContext = {
+        id: randomUUID(),
+        source: { ...mount.response.source },
+        pluginId: mount.response.app.pluginId,
+        text: content,
         data,
-      }),
+      }
+      this.contexts.set(entry.id, {
+        mount,
+        entry,
+        lifetime: new AbortController(),
+        confirmRevocations: new Set(),
+        request: parsePluginAppConversationRequest({
+          source: entry.source,
+          lease: mount.response.lease,
+          requestId: entry.id,
+          expectedRevision: mount.response.app.controlRevision,
+          text: content.trim() ? content : "插件提供的结构化上下文",
+          data,
+        }),
+      })
+      return structuredClone(entry)
     })
-    return structuredClone(entry)
   }
   /** Main only: references are opaque IDs, never caller supplied text/provenance/leases. */
   async composerContext(
@@ -563,12 +568,17 @@ export class DesktopPluginAppService {
     sessionId: string,
     ids: unknown
   ): Promise<PluginAppConversationRequest[]> {
+    return this.captureComposerContext(ownerId, sessionId, ids).contexts
+  }
+
+  captureComposerContext(ownerId: number, sessionId: string, ids: unknown) {
     if (!Array.isArray(ids) || ids.length > 8 || new Set(ids).size !== ids.length)
       throw new Error("plugin_app_invalid_context")
     const selected = ids.map((id) => {
       const stored = this.contexts.get(text(id))
       if (
         !stored ||
+        stored.lifetime.signal.aborted ||
         stored.mount.ownerId !== ownerId ||
         stored.entry.source.sessionId !== sessionId
       )
@@ -576,7 +586,7 @@ export class DesktopPluginAppService {
       return stored
     })
     // Network/source freshness is checked by daemon admission, where user work is tracked.
-    return selected.map((stored) => {
+    const contexts = selected.map((stored) => {
       this.assertMessage(stored.mount, false)
       const { request, mount, entry } = stored,
         lease = mount.response.lease
@@ -593,6 +603,29 @@ export class DesktopPluginAppService {
         expectedRevision: mount.response.app.controlRevision,
       })
     })
+    const signal = AbortSignal.any(selected.map(stored => stored.lifetime.signal))
+    return { contexts, signal, registerRevocation(confirm: () => Promise<void>) {
+      signal.throwIfAborted()
+      for (const stored of selected) stored.confirmRevocations.add(confirm)
+      return () => { for (const stored of selected) stored.confirmRevocations.delete(confirm) }
+    } }
+  }
+
+  private async confirmComposerRevocations(mount: AppMountBinding): Promise<void> {
+    const contexts = [...this.contexts.values()].filter(context => context.mount === mount)
+    const confirmations = new Set(contexts.flatMap(context => [...context.confirmRevocations]))
+    for (const context of contexts) context.lifetime.abort()
+    try { await Promise.all([...confirmations].map(confirm => confirm())) }
+    catch (cause) { throw new Error("插件上下文撤销结果待核对。", { cause }) }
+    this.revokeComposerContexts(mount)
+  }
+
+  private revokeComposerContexts(mount: AppMountBinding): void {
+    for (const [id, context] of this.contexts) {
+      if (context.mount !== mount) continue
+      context.lifetime.abort()
+      this.contexts.delete(id)
+    }
   }
   async prepareTool(ownerId: number, value: unknown): Promise<PluginAppPreparedTool> {
     const input = object(value),
@@ -874,7 +907,12 @@ export class DesktopPluginAppService {
     const mount = this.mounts.get(text(object(value).mountId))
     if (!mount) return
     if (mount.ownerId !== ownerId) throw new Error("plugin_app_mount_closed")
-    this.retire(mount)
+    await this.withLifecycle(mount.response.source.sessionId, async () => {
+      if (this.mounts.get(mount.mountId) !== mount) return
+      mount.admitted = false
+      await this.confirmComposerRevocations(mount)
+      this.retire(mount)
+    })
   }
   private retire(mount: AppMountBinding): void {
     mount.admitted = false
@@ -895,7 +933,7 @@ export class DesktopPluginAppService {
         message.cancelled = true
         this.messages.delete(id)
       }
-    for (const [id, context] of this.contexts) if (context.mount === mount) this.contexts.delete(id)
+    this.revokeComposerContexts(mount)
     this.dependencies.documents.revoke(mount.mountId)
   }
   releaseOwner(ownerId: number): void {
@@ -921,7 +959,10 @@ export class DesktopPluginAppService {
           .catch(() => {})
     }
   }
-  observeSession(ownerId: number, view: DesktopSessionView): void {
+  observeSession(ownerId: number, view: {
+    session: Pick<DesktopSessionView["session"], "id" | "status">
+    syncStatus: DesktopSessionView["syncStatus"]
+  }): void {
     for (const mount of this.mounts.values())
       if (mount.ownerId === ownerId && mount.response.source.sessionId === view.session.id) {
         if (view.syncStatus !== "connected") mount.online = false

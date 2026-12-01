@@ -9,10 +9,13 @@
 | [attachment-resource.ts](./attachment-resource.ts) | `AttachmentResource` |
 | [event-resource.ts](./event-resource.ts) | `EventResource` |
 | [session-resource.ts](./session-resource.ts) | `createPromptRequestId`、`SessionResource` |
+| [session-read-resource.ts](./session-read-resource.ts) | `SessionReadResource`，公开的 `client.session` 资源 |
 
 ## 入口与处理步骤
 
 `VykorClient` 将本目录的三个资源分别以 `sessions`、`attachments`、`events` 暴露，主要实现见上表。
+
+`client.session` 对普通凭据开放模型、输入目录和用量读取，以及改名、置顶、配置、持久分支、归档、删除、最新消息编辑、压缩、Goal 和工作流。每个方法用对象参数指定真实目标，第二个参数传取消信号。普通写入携带原库身份。可用操作从 `writeAccess()` 查询。
 
 调用方创建和配置 Session、提交与排队 Input、控制 Run、查询 Goal 与历史/结果/用量，或上传和读取附件。资源接口构造 HTTP 请求并返回 daemon 的记录。`events` 提供历史查询和 SSE 订阅，状态模块负责快照与事件合并。Desktop 的附件维护与工作树清理由对应桌面功能负责。 [附件维护](../../../../../apps/desktop/src/main/features/attachment/attachment-storage-resource.ts) · [工作树绑定](../../../../../apps/desktop/src/main/features/settings/worktree-binding-resource.ts)
 
@@ -34,3 +37,9 @@ Session、Input、Run、Message、Goal、附件和事件游标由 daemon 保存�
 
 目标删除事件移除会话后，订阅抛出状态为 404 的 `VykorApiError`，调用方清除旧视图；主动取消仍正常结束。首次读取失败由调用方提供重试入口，已经开始的断线恢复继续沿用同步模块。
 普通会话对象式入口放在 [session-read-resource.ts](./session-read-resource.ts)。它复用传输和会话订阅，提交和创建返回后台回执。队列、停止及审批委托现有资源。页面持有持久请求和草稿。
+
+`client.session.create(input, { signal })` 允许传项目 ID、工作位置、模型、推理强度和会话模式。daemon 由获准项目解析工作目录，并检查显式模式是否超过工作区策略。`client.session.prompt(input, { signal })` 接收结构化 `items`、附件草稿、交互呈现和宿主确认的 App 上下文引用。带这些新增字段的创建、发送和核对需要同名能力版本 2。纯文本发送和默认创建仍可与版本 1 配合。
+
+`client.attachments.uploadDraft({ draftID, displayName, body }, { signal })` 把上传资产绑定到调用凭据下的草稿。发送传入按附件顺序排列的 `attachmentDraftIDs`。`getScoped` 和 `downloadScoped` 读取当前凭据的草稿附件或指定会话里的可见附件。带 Agent 目标时另核对父会话、任务和子会话。`discardDraft` 只清理当前凭据的未引用草稿资产。
+
+`client.session.activity({ signal })` 先报告当前凭据获准的会话摘要，再报告运行、目标、审批和会话目录的变化。连接中断后重新读取基线。每次更新包含已核实的会话库 ID 和游标。调用方切换凭据或关闭窗口时取消原请求，收到新基线后更新侧栏状态。

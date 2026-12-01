@@ -145,7 +145,7 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
     .get("/:sessionId/state", (c) => {
       const sessionId = c.req.param("sessionId");
       if (!sessionId) return errorResponse(400, "sessionId is required");
-      const denied = context.access?.checkTarget(c.req.raw, sessionId);
+      const denied = context.access?.checkViewTarget(c.req.raw, sessionId);
       if (denied) return denied;
       try {
         const snapshot = context.queries.getSessionState(sessionId);
@@ -214,7 +214,7 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
     .get("/:sessionId/messages/:messageId/parts/:partId", (c) => {
       try {
         const { sessionId, messageId, partId } = c.req.param();
-        const denied = context.access?.checkTarget(c.req.raw, sessionId);
+        const denied = context.access?.checkViewTarget(c.req.raw, sessionId);
         if (denied) return denied;
         const part = context.queries.getMessagePart(sessionId, messageId, partId);
         if (part?.sessionId !== sessionId || part.messageId !== messageId || part.id !== partId) {

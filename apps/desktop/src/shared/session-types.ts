@@ -21,15 +21,12 @@ export interface DesktopAgentActivity {
   runId: string
   model?: { startedAt: number; lastStreamAt?: number; lastProgressAt?: number }
 }
-export interface ReadDesktopAgentActivityInput {
-  sessionId: string
-  jobId: string
-  runId: string
-}
 export interface GetDesktopMessagePartInput {
   sessionId: string
   messageId: string
   partId: string
+  agent?: import("@rzx/client").AgentSessionViewTarget
+  sideChatParentId?: string
 }
 export interface CreateDesktopSessionGoalInput extends CreateSessionGoalInput {
   sessionId: string
@@ -263,6 +260,7 @@ export interface DesktopSessionHostInfo {
   documentsDir: string
   managedWorkspaceRoots: string[]
   outsideProjectWorkspaceRoot: string
+  attachmentsDisabled?: boolean
 }
 
 export interface DesktopSessionLists {
@@ -343,64 +341,11 @@ export interface DesktopSessionView {
   permissions: DesktopPermissionRequest[]
 }
 
-export interface DesktopSessionPartDelta {
-  seq: number
-  messageId: string
-  partId: string
-  field: "text" | "reasoning"
-  delta: string
-  baseLength: number
-  createdAt: number
-  partSeq?: number
-}
-
-export type DesktopSessionUpdate =
-  | {
-      kind: "snapshot"
-      subscriptionId: string
-      generation: number
-      deliveryId: string
-      view: DesktopSessionView
-    }
-  | {
-      kind: "part-delta"
-      subscriptionId: string
-      generation: number
-      deliveryId: string
-      sessionId: string
-      deltas: DesktopSessionPartDelta[]
-    }
-
-export interface DesktopSessionUpdateAck {
-  subscriptionId: string
-  generation: number
-  deliveryId: string
-  result: "applied" | "resync-required"
-}
-
-export interface DesktopSessionUpdateAckResult {
-  accepted: boolean
-}
-
-export interface DesktopSessionResyncRequest {
-  subscriptionId: string
-  generation: number
-  deliveryId: string
-  lastAppliedDeliveryId: string | null
-}
-
-export interface OpenDesktopAuxSessionInput {
-  subscriptionId: string
+export interface BindDesktopAgentSessionInput {
+  bindingId: string
   sessionId: string
-}
-
-export interface CloseDesktopAuxSessionInput {
-  subscriptionId: string
-}
-
-export interface DesktopAuxSessionUpdate {
-  subscriptionId: string
-  update: DesktopSessionUpdate
+  parentSessionId: string
+  taskId: string
 }
 
 interface CreateDesktopSessionBaseInput {
@@ -498,6 +443,7 @@ export interface CreateDesktopProjectBranchInput {
 
 export interface ReplyDesktopPermissionInput {
   permissionId: string
+  sessionId: string
   status: "approved" | "denied"
   decision?: "once" | "session"
   answer?: string

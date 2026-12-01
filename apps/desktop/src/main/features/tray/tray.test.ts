@@ -26,6 +26,7 @@ vi.mock("electron", () => ({
   Menu: {},
   nativeImage: {},
   Notification: class {
+    static handleActivation = vi.fn()
     static isSupported = vi.fn(() => true)
     click?: () => void
     shown?: () => void
@@ -58,6 +59,7 @@ vi.mock("./attention-badge", () => ({
 }))
 
 import { sendTrayNotification } from "./tray"
+import { initializeNotificationActions } from "./notification-actions"
 
 describe("sendTrayNotification", () => {
   beforeEach(() => {
@@ -154,7 +156,9 @@ describe("sendTrayNotification", () => {
     expect(show).not.toHaveBeenCalled()
   })
 
-  it("restores the window and opens the notification's chat on click", () => {
+  it("restores the window and opens the notification's chat on click", async () => {
+    const client = { session: { library: async () => "library-A" } } as never
+    initializeNotificationActions(async () => client, () => undefined)
     const win = {
       isFocused: () => false,
       isMinimized: () => true,
@@ -166,10 +170,12 @@ describe("sendTrayNotification", () => {
       webContents: { send: vi.fn() },
     }
     sendTrayNotification(
-      { title: "审核", body: "需要处理", sessionId: "chat-2" },
+      { title: "审核", body: "需要处理", sessionId: "chat-2", libraryID: "library-A" },
       () => win as never
     )
+    await vi.waitFor(() => expect(notifications).toHaveLength(1))
     notifications[0].click?.()
+    await vi.waitFor(() => expect(win.webContents.send).toHaveBeenCalledOnce())
     expect(win.restore).toHaveBeenCalledOnce()
     expect(win.show).toHaveBeenCalledOnce()
     expect(win.focus).toHaveBeenCalledOnce()

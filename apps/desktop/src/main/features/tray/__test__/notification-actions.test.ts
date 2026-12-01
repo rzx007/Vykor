@@ -28,6 +28,7 @@ let approvals: { id: string; input: unknown }[]
 let pending: {
   id: string
   sessionId: string
+  runId: string
   toolName: string
   status: string
   payload: Record<string, unknown>
@@ -45,6 +46,14 @@ let goal: {
 } | null
 let goalCalls: { sessionId: string; goalId: string; input: unknown }[]
 let resume: () => unknown
+let currentLibrary: string
+let lifetime: AbortController
+let scopedClient: import("@rzx/client").VykorClient
+
+function notice(options: import("../../../../shared/ipc-channels").TrayNotificationOptions, body: string,
+  access = { client: scopedClient, signal: lifetime.signal, libraryID: "library-A" }) {
+  return actions.notificationInteractionOptions({ libraryID: "library-A", ...options }, body, access)
+}
 
 beforeEach(async () => {
   vi.resetModules()
@@ -58,7 +67,7 @@ beforeEach(async () => {
   goal = null
   goalCalls = []
   resume = () => ({ ...goal, status: "active", wait: undefined })
-  pending = [{ id: "p1", sessionId: "original", toolName: "Shell", status: "pending", payload: {} }]
+  pending = [{ id: "p1", sessionId: "original", runId: "run-1", toolName: "Shell", status: "pending", payload: {} }]
   admit = async (sessionId, input) => {
     calls.push({ sessionId, input })
     return {}
@@ -68,23 +77,26 @@ beforeEach(async () => {
     return { status: "approved" }
   }
   actions = await import("../notification-actions")
+  currentLibrary = "library-A"
+  lifetime = new AbortController()
+  scopedClient = {
+    sessions: { getState: async () => ({ session: { id: "original", status: "idle" }, permissions: pending,
+      runs: [{ id: "run-1", metadata: {} }] }) },
+    session: {
+      library: async () => currentLibrary,
+      goal: async () => goal,
+      applyGoalAction: async ({ sessionID, goalID, libraryID: _library, ...input }: Record<string, unknown>) => {
+        goalCalls.push({ sessionId: sessionID as string, goalId: goalID as string, input })
+        return resume()
+      },
+      reconcilePrompt: async () => ({ status: "not_admitted" }),
+      prompt: async ({ sessionID, inputID, libraryID: _library, ...input }: Record<string, unknown>) =>
+        admit(sessionID as string, { id: inputID, ...input }),
+      replyPermission: async ({ requestID, ...input }: Record<string, unknown>) => approve(requestID as string, input),
+    },
+  } as unknown as typeof scopedClient
   actions.initializeNotificationActions(
-    async () =>
-      ({
-        sessions: {
-          get: async (id: string) => ({ id, status: "active" }),
-          admitPrompt: (id: string, input: unknown) => admit(id, input),
-          getGoal: async () => goal,
-          applyGoalAction: async (sessionId: string, goalId: string, input: unknown) => {
-            goalCalls.push({ sessionId, goalId, input })
-            return resume()
-          },
-        },
-        permissions: {
-          list: async () => pending,
-          reply: (id: string, input: unknown) => approve(id, input),
-        },
-      }) as never,
+    async () => scopedClient,
     (id) => navigations.push(id)
   )
 })
@@ -102,6 +114,83 @@ function activation(
 }
 
 describe("native notification actions", () => {
+  it("ignores an old library reply when Main changed clients during notification navigation", async () => {
+    const native = (await notice({ title: "Vykor", body: "", sessionId: "original" }, "完成"))!
+    let release!: (library: string) => void
+    const held = new Promise<string>(resolve => { release = resolve })
+    const original = { session: { library: () => held } } as never
+    let current = original
+    const getClient = vi.fn(async () => current)
+    actions.initializeNotificationActions(getClient, id => navigations.push(id))
+    const navigation = actions.handleNotificationActivation(activation(native, "click"))
+    await vi.waitFor(() => expect(getClient).toHaveBeenCalledOnce())
+    current = { session: { library: async () => "library-B" } } as never
+    release("library-A")
+    await navigation
+    expect(navigations).toEqual([])
+  })
+
+  it("retains both original grants when notifications finish validation out of order", async () => {
+    let release!: (library: string) => void
+    const held = new Promise<string>(resolve => { release = resolve })
+    vi.spyOn(scopedClient.session, "library").mockResolvedValueOnce("library-A").mockReturnValueOnce(held)
+      .mockResolvedValue("library-A")
+    const first = notice({ title: "Vykor", body: "", sessionId: "original" }, "完成")!
+    const second = notice({ title: "Vykor", body: "", sessionId: "original" }, "完成")!
+    const ready = await first
+    release("library-A")
+    const later = await second
+    await actions.handleNotificationActivation(activation(ready, "reply", { reply: "第一条" }))
+    await actions.handleNotificationActivation(activation(later, "reply", { reply: "第二条" }))
+    expect(calls).toHaveLength(2)
+  })
+
+  it("keeps an uncertain original reply when the retry text changes", async () => {
+    const native = (await notice({ title: "Vykor", body: "", sessionId: "original" }, "完成"))!
+    admit = async (sessionId, input) => {
+      calls.push({ sessionId, input })
+      throw new Error("reply lost after admission")
+    }
+    await actions.handleNotificationActivation(activation(native, "reply", { reply: "原回复" }))
+    const saved = structuredClone(state.preferences)
+    await actions.handleNotificationActivation(activation(native, "reply", { reply: "编辑后的回复" }))
+    expect(calls).toHaveLength(1)
+    expect(state.preferences).toEqual(saved)
+    expect(state.shown.at(-1)?.body).toContain("先用原文字核对")
+  })
+
+  it.each([{ hostPrivate: true }, { pluginAppAction: true }])("only opens host Run approvals (%j)", async metadata => {
+    vi.spyOn(scopedClient.sessions, "getState").mockResolvedValue({
+      session: { id: "original", status: "idle" }, permissions: pending,
+      runs: [{ id: "run-1", metadata }],
+    } as never)
+    const native = (await notice({ title: "Vykor", body: "", sessionId: "original", permissionId: "p1" }, "审批"))!
+    expect(native.toastXml).not.toContain('content="允许本次"')
+    expect(native.toastXml).not.toContain('id="reply"')
+    await actions.handleNotificationActivation(activation(native, "action", { actionIndex: 0 }))
+    expect(approvals).toEqual([])
+  })
+
+  it("does not borrow Main's client after the original ordinary grant is revoked", async () => {
+    const lifetime = new AbortController()
+    const native = (await notice(
+      { title: "Vykor", body: "", sessionId: "original", libraryID: "library-A" }, "完成",
+      { client: scopedClient, signal: lifetime.signal, libraryID: "library-A" }
+    ))!
+    lifetime.abort()
+    await actions.handleNotificationActivation(activation(native, "reply", { reply: "继续" }))
+    expect(calls).toEqual([])
+  })
+
+  it("does not reply into a replacement library with the same session ID", async () => {
+    const native = (await notice(
+      { title: "Vykor", body: "", sessionId: "original", libraryID: "library-A" }, "完成"
+    ))!
+    currentLibrary = "library-B"
+    await actions.handleNotificationActivation(activation(native, "reply", { reply: "继续" }))
+    expect(calls).toEqual([])
+  })
+
   it("answers the exact goal question through resume instead of admitting an ordinary prompt", async () => {
     goal = {
       id: "goal-1",
@@ -111,7 +200,7 @@ describe("native notification actions", () => {
       status: "waiting_user",
       wait: { kind: "user", questionId: "q1", objectiveVersion: 2 },
     }
-    const native = (await actions.notificationInteractionOptions(
+    const native = (await notice(
       {
         title: "Vykor",
         body: "",
@@ -155,7 +244,7 @@ describe("native notification actions", () => {
         status: "waiting_user",
         wait: { kind: "user", questionId: "q1", objectiveVersion: 2 },
       }
-      const native = (await actions.notificationInteractionOptions(
+      const native = (await notice(
         {
           title: "Vykor",
           body: "",
@@ -186,7 +275,7 @@ describe("native notification actions", () => {
         status: stop === "paused" ? "paused" : "waiting_user",
         wait: { kind: "user", questionId: "new-question", objectiveVersion: 2 },
       }
-      const native = (await actions.notificationInteractionOptions(
+      const native = (await notice(
         {
           title: "Vykor",
           body: "",
@@ -215,7 +304,7 @@ describe("native notification actions", () => {
       wait: { kind: "user", questionId: "q1", objectiveVersion: 2 },
     }
     resume = () => goal
-    const native = (await actions.notificationInteractionOptions(
+    const native = (await notice(
       {
         title: "Vykor",
         body: "",
@@ -226,7 +315,7 @@ describe("native notification actions", () => {
       "需要回答"
     ))!
     await actions.handleNotificationActivation(activation(native, "reply", { reply: "保留回答" }))
-    expect(state.shown.at(-1)?.body).toContain("回复未发送")
+    expect(state.shown.at(-1)?.body).toContain("回复结果尚未确认")
     expect(state.shown.at(-1)?.toastXml).toContain('defaultInput="保留回答"')
     expect(calls).toEqual([])
   })
@@ -240,7 +329,7 @@ describe("native notification actions", () => {
       status: "waiting_user",
       wait: { kind: "user", questionId: "q1", objectiveVersion: 2 },
     }
-    const native = (await actions.notificationInteractionOptions(
+    const native = (await notice(
       {
         title: "Vykor",
         body: "",
@@ -264,7 +353,7 @@ describe("native notification actions", () => {
   })
 
   it("restores the original target after a process restart and ignores unknown targets", async () => {
-    const native = (await actions.notificationInteractionOptions(
+    const native = (await notice(
       { title: "Vykor", body: "", sessionId: "original" },
       "完成"
     ))!
@@ -273,7 +362,7 @@ describe("native notification actions", () => {
     await vi.resetModules()
     actions = await import("../notification-actions")
     actions.initializeNotificationActions(
-      async () => ({}) as never,
+      async () => scopedClient,
       (id) => navigations.push(id)
     )
     state.preferences = preferences
@@ -287,7 +376,7 @@ describe("native notification actions", () => {
   })
 
   it("sends a reply to its original chat once even when both callbacks arrive", async () => {
-    const native = (await actions.notificationInteractionOptions(
+    const native = (await notice(
       { title: "Vykor", body: "", sessionId: "original" },
       "完成"
     ))!
@@ -303,13 +392,12 @@ describe("native notification actions", () => {
       input: {
         items: [{ type: "text", text: "继续处理" }],
         delivery: "queue",
-        metadata: { origin: { component: "notification" } },
       },
     })
   })
 
   it("keeps a failed reply and uses the same input ID when the user retries", async () => {
-    const native = (await actions.notificationInteractionOptions(
+    const native = (await notice(
       { title: "Vykor", body: "", sessionId: "original" },
       "完成"
     ))!
@@ -335,7 +423,7 @@ describe("native notification actions", () => {
   })
 
   it("offers only one-time approval and refusal, bound to the original request", async () => {
-    const native = (await actions.notificationInteractionOptions(
+    const native = (await notice(
       { title: "Vykor", body: "", sessionId: "original", permissionId: "p1" },
       "需要批准"
     ))!
@@ -343,7 +431,7 @@ describe("native notification actions", () => {
     expect(native.toastXml).toContain('content="拒绝"')
     await actions.handleNotificationActivation(activation(native, "action", { actionIndex: 0 }))
     expect(approvals).toEqual([
-      { id: "p1", input: { status: "approved", decision: "once", clientId: "desktop" } },
+      { id: "p1", input: { sessionID: "original", libraryID: "library-A", runID: "run-1", status: "approved", decision: "once" } },
     ])
     expect(calls).toEqual([])
   })
@@ -351,7 +439,7 @@ describe("native notification actions", () => {
   it("opens the original chat for protected Computer approvals without approving from a toast", async () => {
     pending[0]!.toolName = "Computer"
     pending[0]!.payload.computerApproval = true
-    const notification = (await actions.notificationInteractionOptions(
+    const notification = (await notice(
       { title: "Vykor", body: "", sessionId: "original", permissionId: "p1" },
       "需要批准"
     ))!
@@ -364,7 +452,7 @@ describe("native notification actions", () => {
   })
 
   it("refuses through the permission endpoint and ignores a malformed action", async () => {
-    const native = (await actions.notificationInteractionOptions(
+    const native = (await notice(
       { title: "Vykor", body: "", sessionId: "original", permissionId: "p1" },
       "需要批准"
     ))!
@@ -376,21 +464,16 @@ describe("native notification actions", () => {
     }
     await actions.handleNotificationActivation(activation(native, "action", { actionIndex: 1 }))
     expect(approvals).toEqual([
-      { id: "p1", input: { status: "denied", decision: "once", clientId: "desktop" } },
+      { id: "p1", input: { sessionID: "original", libraryID: "library-A", runID: "run-1", status: "denied", decision: "once" } },
     ])
   })
 
   it("retains a reply even if connecting to the background fails", async () => {
-    const native = (await actions.notificationInteractionOptions(
+    const native = (await notice(
       { title: "Vykor", body: "", sessionId: "original" },
       "完成"
     ))!
-    actions.initializeNotificationActions(
-      async () => {
-        throw new Error("offline")
-      },
-      (id) => navigations.push(id)
-    )
+    vi.spyOn(scopedClient.sessions, "getState").mockRejectedValue(new Error("offline"))
     await actions.handleNotificationActivation(
       activation(native, "reply", { reply: "后台恢复后继续" })
     )
@@ -400,7 +483,7 @@ describe("native notification actions", () => {
 
   it("does not approve AskUser, missing, or expired requests and checks the returned status", async () => {
     pending[0]!.toolName = "AskUser"
-    const question = (await actions.notificationInteractionOptions(
+    const question = (await notice(
       { title: "Vykor", body: "", sessionId: "original", permissionId: "p1" },
       "需要回答"
     ))!
@@ -409,7 +492,7 @@ describe("native notification actions", () => {
     expect(approvals).toEqual([])
 
     pending[0]!.toolName = "Shell"
-    const approval = (await actions.notificationInteractionOptions(
+    const approval = (await notice(
       { title: "Vykor", body: "", sessionId: "original", permissionId: "p1" },
       "需要批准"
     ))!

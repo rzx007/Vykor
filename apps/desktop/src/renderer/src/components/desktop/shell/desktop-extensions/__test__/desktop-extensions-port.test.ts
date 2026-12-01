@@ -18,6 +18,7 @@ let request: ReturnType<typeof vi.fn>
 let discardSessionAction: ReturnType<typeof vi.fn>
 let session: ReturnType<typeof bindFramePort>
 let changeCatalog: (snapshot: NonNullable<FrameInputs["catalog"]>) => void
+let sessionChanged: (event: { bindingId: string }) => void
 
 function announce(source: Window | null, origin = "null") {
   window.dispatchEvent(new MessageEvent("message", { data: ready, source, origin }))
@@ -58,7 +59,10 @@ beforeEach(() => {
   session = bindFramePort(
     frame,
     "binding",
-    { handshake, request, discardSessionAction } as unknown as DesktopExtensionsAPI,
+    { handshake, request, discardSessionAction, onSessionChanged(listener: typeof sessionChanged) {
+      sessionChanged = listener
+      return () => {}
+    } } as unknown as DesktopExtensionsAPI,
     () => inputs,
     vi.fn(),
     listener => { changeCatalog = listener; return () => {} }
@@ -87,6 +91,48 @@ it("drops a late handshake and closes its listener when the owning frame leaves"
   session.dispose()
   await flush()
   expect(send).not.toHaveBeenCalled()
+})
+
+it("drops a late session reply as soon as the original SDK read scope is revoked", async () => {
+  const controller = new AbortController()
+  inputs.scope = "first"
+  inputs.sessionSignal = controller.signal
+  session.update()
+  announce(frame.contentWindow)
+  await flush()
+  const reply = Promise.withResolvers<unknown>()
+  request.mockReturnValueOnce(reply.promise)
+  port.onmessage!(new MessageEvent("message", {
+    data: { version: 1, id: "messages", method: "session.readMessages" },
+  }))
+  expect(request).toHaveBeenCalledTimes(1)
+  controller.abort()
+  reply.resolve({ messages: [{ text: "stale content" }] })
+  await flush()
+  expect(port.postMessage).not.toHaveBeenCalled()
+})
+
+it("keeps a visible floating frame from reading Main without a current SDK session", async () => {
+  inputs.sessionSignal = new AbortController().signal
+  inputs.scope = "old"
+  session.update()
+  announce(frame.contentWindow)
+  await flush()
+  port.onmessage!({ data: { id: "subscribe", version: 1, method: "session.subscribe" } } as MessageEvent)
+  await flush()
+  inputs.scope = null
+  inputs.sessionSignal = undefined
+  session.update()
+  request.mockClear().mockResolvedValue({ messages: ["old contents"] })
+  port.postMessage.mockClear()
+  sessionChanged({ bindingId: "binding" })
+  port.onmessage!({ data: { id: "messages", version: 1, method: "session.readMessages" } } as MessageEvent)
+  await flush()
+  expect(request).not.toHaveBeenCalled()
+  expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ id: "messages", version: 1, error: expect.any(String) })
+  port.onmessage!({ data: { id: "theme", version: 1, method: "context.read" } } as MessageEvent)
+  await flush()
+  expect(request).toHaveBeenCalledOnce()
 })
 
 it("remembers a ready frame while the catalog is offline and connects it on resume", async () => {
@@ -195,6 +241,7 @@ it("does not deliver an older result after a disconnect and reconnect to the sam
 })
 
 it("ends a pending draft confirmation without exposing the previous session's result", async () => {
+  inputs.sessionSignal = new AbortController().signal
   announce(frame.contentWindow)
   await flush()
   inputs.scope = "first"
@@ -213,6 +260,7 @@ it("ends a pending draft confirmation without exposing the previous session's re
 })
 
 it("drops a successful Main read and cancels an open draft confirmation on a catalog revision", async () => {
+  inputs.sessionSignal = new AbortController().signal
   inputs.catalog = { online: true, revision: 1, connectionGeneration: 1 }
   session.update()
   announce(frame.contentWindow)

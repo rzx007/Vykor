@@ -1,6 +1,7 @@
 import { selectSessionInterrupting } from "./selectors"
 import { errorMessage } from "./error-state"
-import { sidebarQuery } from "./sidebar-query"
+import { ordinarySessionWrite } from "./ordinary-operation"
+import type { SessionReadAccess } from "./session-observation"
 import {
   acknowledgeOperation,
   beginOperation,
@@ -26,23 +27,13 @@ export function createQueuedPromptActions(
   const { get, set } = context
 
   return {
-    async promoteQueuedPrompt(inputId, queuedRunId, expectedActiveRunId, targetSessionId) {
+    async promoteQueuedPrompt(inputId, queuedRunId, expectedActiveRunId, targetSessionId, access) {
       if (!expectedActiveRunId) return
-      await runAction("promote", inputId, queuedRunId, targetSessionId, async (sessionId, libraryID) => {
-        if (libraryID) {
-          if (!sidebarQuery.connection) throw new Error("请重新连接原会话库。")
-          await sidebarQuery.connection.promoteQueuedPrompt({ sessionID: sessionId, inputID: inputId, queuedRunId, expectedActiveRunId, libraryID })
-        } else await window.desktop.sessions.promoteQueuedPrompt({ sessionId, inputId, queuedRunId, expectedActiveRunId })
-      })
+      await runAction("promote", inputId, queuedRunId, targetSessionId, access, expectedActiveRunId)
     },
 
-    cancelQueuedPrompt(inputId, queuedRunId, targetSessionId) {
-      return runAction("cancel", inputId, queuedRunId, targetSessionId, async (sessionId, libraryID) => {
-        if (libraryID) {
-          if (!sidebarQuery.connection) throw new Error("请重新连接原会话库。")
-          await sidebarQuery.connection.cancelQueuedPrompt({ sessionID: sessionId, inputID: inputId, queuedRunId, libraryID })
-        } else await window.desktop.sessions.cancelQueuedPrompt({ sessionId, inputId, queuedRunId })
-      })
+    cancelQueuedPrompt(inputId, queuedRunId, targetSessionId, access) {
+      return runAction("cancel", inputId, queuedRunId, targetSessionId, access)
     },
   }
 
@@ -51,7 +42,8 @@ export function createQueuedPromptActions(
     inputId: string,
     runId: string,
     targetSessionId: string | undefined,
-    request: (sessionId: string, libraryID?: string) => Promise<void>
+    observed: SessionReadAccess | undefined,
+    expectedActiveRunId?: string,
   ): Promise<void> {
     const state = get()
     const sessionId = targetSessionId ?? state.activeSessionId
@@ -77,7 +69,16 @@ export function createQueuedPromptActions(
       }
     ))
     try {
-      await request(sessionId, state.sessionView?.session.id === sessionId ? state.sessionView.libraryID : undefined)
+      await ordinarySessionWrite(sessionId, kind === "promote" ? "prompt.promote" : "prompt.cancel", {
+        libraryID: state.sessionView?.session.id === sessionId ? state.sessionView.libraryID : undefined,
+        access: observed ?? (state.sessionReadAccess?.sessionID === sessionId ? state.sessionReadAccess : undefined),
+        isCurrent: () => !!targetSessionId || get().activeSessionId === sessionId,
+      }, async (connection, target, options) => {
+        const input = { ...target, inputID: inputId, queuedRunId: runId }
+        if (kind === "promote" && expectedActiveRunId)
+          await connection.promoteQueuedPrompt({ ...input, expectedActiveRunId }, options)
+        else await connection.cancelQueuedPrompt(input, options)
+      })
       settle()
     } catch (error) {
       settle(queuedPromptActionError(kind, error))

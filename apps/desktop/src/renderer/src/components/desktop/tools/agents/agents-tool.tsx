@@ -33,17 +33,15 @@ import {
 import { Spinner } from "@renderer/components/ui/spinner"
 import { cn } from "@renderer/lib/utils"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
-import { applySessionPartDeltas } from "@renderer/stores/desktop-session/session-view-state"
-import { createSessionUpdateDeliveryAcknowledger } from "@renderer/stores/desktop-session/session-update-delivery"
+import { observeSession, type SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
+import { useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
+import { desktopSessionRecord, desktopSessionView } from "@shared/session-view"
 import type { DesktopSessionTask, DesktopSessionView } from "@shared/session-types"
-import {
-  groupAgentTasks,
-  matchesAgentSessionUpdate,
-} from "./agent-task-model"
+import { groupAgentTasks } from "./agent-task-model"
 import { useAgentTaskPresentation } from "./use-agent-task-presentation"
 
-const detailsSubscriptionId = "agents:details"
 const emptyTasks: DesktopSessionTask[] = []
+let nextAgentBindingId = 0
 
 export function AgentsTool({
   active,
@@ -240,80 +238,41 @@ function AgentDetails({
   const childSessionId = task?.childSessionId
   const rootSessionId = task?.sessionId
   const [view, setView] = useState<DesktopSessionView | null>(null)
-  const viewRef = useRef<DesktopSessionView | null>(null)
+  const [readAccess, setReadAccess] = useState<SessionReadAccess>()
+  const root = useDesktopSessionStore(state =>
+    state.activeSessionId === rootSessionId ? state.sessionReadAccess : undefined)
+  const connection = useSidebarConnection()
   const [loading, setLoading] = useState(Boolean(childSessionId))
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!childSessionId) return
-    let disposed = false
-    viewRef.current = null
-    const acknowledger = createSessionUpdateDeliveryAcknowledger(window.desktop.sessions)
-    let currentGeneration = 0
-    const unsubscribe = window.desktop.sessions.onAuxUpdated((update) => {
-      if (disposed || update.subscriptionId !== detailsSubscriptionId) return
-      const delivery = update.update
-      if (!matchesAgentSessionUpdate(detailsSubscriptionId, childSessionId, update)) {
-        acknowledger.acknowledge(
-          { ...delivery, subscriptionId: update.subscriptionId },
-          "resync-required"
-        )
-        return
-      }
-      if (delivery.generation < currentGeneration) return
-      if (delivery.kind === "snapshot") {
-        currentGeneration = delivery.generation
-        viewRef.current = delivery.view
-        setView(delivery.view)
-        acknowledger.acknowledge(delivery, "applied")
-        return
-      }
-      if (delivery.generation > currentGeneration && currentGeneration !== 0) {
-        acknowledger.acknowledge(delivery, "resync-required")
-        return
-      }
-      const current = viewRef.current
-      if (!current) {
-        acknowledger.acknowledge(delivery, "resync-required")
-        return
-      }
-      const result = applySessionPartDeltas(current, delivery)
-      if (result.kind === "resync-required") {
-        acknowledger.acknowledge(delivery, "resync-required")
-        return
-      }
-      currentGeneration = delivery.generation
-      viewRef.current = result.view
-      setView(result.view)
-      acknowledger.acknowledge(delivery, "applied")
-    })
-    void window.desktop.sessions
-      .openAux({
-        subscriptionId: detailsSubscriptionId,
-        sessionId: childSessionId,
-      })
-      .then(
-        (next) => {
-          if (disposed) return
-          viewRef.current = next
-          setView(next)
-          setLoading(false)
-        },
-        (cause) => {
-          if (disposed) return
-          setError(errorMessage(cause))
-          setLoading(false)
-        }
-      )
+    setView(null)
+    setReadAccess(undefined)
+    setLoading(Boolean(childSessionId))
+    setError(null)
+    if (!childSessionId || !rootSessionId || !root || root.connection !== connection) return
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, root.signal])
+    const agent = { parentSessionID: rootSessionId, taskID: taskId }
+    const bindingId = String(++nextAgentBindingId)
+    void window.desktop.sessions.bindHostAgent?.({
+      bindingId, sessionId: childSessionId, parentSessionId: rootSessionId, taskId,
+    }).catch(() => undefined)
+    void observeSession(connection, childSessionId, (snapshot, access) => {
+      setView(desktopSessionView(snapshot, desktopSessionRecord(snapshot.session)))
+      setReadAccess(access)
+      setLoading(false)
+    }, cause => {
+      setView(null)
+      setReadAccess(undefined)
+      setError(errorMessage(cause))
+      setLoading(false)
+    }, signal, agent)
     return () => {
-      disposed = true
-      unsubscribe()
-      acknowledger.dispose()
-      void window.desktop.sessions
-        .closeAux({ subscriptionId: detailsSubscriptionId })
-        .catch(() => {})
+      controller.abort()
+      void window.desktop.sessions.unbindHostAgent?.(bindingId).catch(() => undefined)
     }
-  }, [childSessionId])
+  }, [childSessionId, connection, rootSessionId, root, taskId])
 
   const running = Boolean(
     view?.runs.some((run) => run.status === "pending" || run.status === "running")
@@ -385,6 +344,7 @@ function AgentDetails({
             <MessageScrollerViewport>
               <MessageScrollerContent className="min-h-full gap-6 px-5 py-5">
                 <ConversationTranscript
+                  ordinaryImageAccess={readAccess ?? null}
                   imageIsCurrent={() => {
                     const state = useDesktopSessionStore.getState()
                     return state.activeSessionId === rootSessionId &&

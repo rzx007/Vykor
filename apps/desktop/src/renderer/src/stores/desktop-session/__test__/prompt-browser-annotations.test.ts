@@ -1,3 +1,4 @@
+import { connectSessionCreationFixture } from "../store-test-fixtures"
 import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { BrowserAnnotationRecord } from "@shared/browser-annotation"
@@ -128,6 +129,7 @@ it("includes a first-message package captured before session creation", async ()
     sendPrompt: async (input: SendDesktopPromptInput) => { received.push(input) },
   } } })
   useDesktopSessionStore.setState({ activeSessionId: null, sessionView: null, workspaceMode: "outside_project", selectedProject: null, selectedModel: "test-model" })
+  connectSessionCreationFixture()
   await useDesktopSessionStore.getState().startSession("")
   expect(received).toHaveLength(1)
   expect(textOf(received[0]!)).toContain(annotation.comment)
@@ -145,8 +147,11 @@ it.each(["编辑后的正文", ""])("preserves the original feedback when editin
   draft([unsent])
   const received: EditLatestDesktopPromptInput[] = []
   vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: {
+    openTemporary: async () => view,
     editLatestPrompt: async (input: EditLatestDesktopPromptInput) => { received.push(input) },
   } } })
+  connectSessionCreationFixture()
+  await useDesktopSessionStore.getState().openSession("chat")
   await useDesktopSessionStore.getState().editLatestMessage("source", body)
   expect(received).toHaveLength(1)
   expect(textOf(received[0]!)).toBe(body + snapshot)

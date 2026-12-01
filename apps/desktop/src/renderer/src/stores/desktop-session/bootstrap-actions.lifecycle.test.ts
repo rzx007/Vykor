@@ -14,7 +14,6 @@ function attach() {
     onDataDirectoryChanged: (cb: () => void) => { callbacks.data = cb; return detach },
     onDaemonRestarted: (cb: () => void) => { callbacks.restart = cb; return detach },
     bootstrap: vi.fn(async () => refreshedBootstrap),
-    openTemporary: vi.fn(async (id: string) => emptySessionView(id, 1)),
   } } })
   return { callbacks, detach, close: attachDesktopSessionEvents() }
 }
@@ -34,13 +33,11 @@ describe("backend settings lifecycle", () => {
     resetDesktopSessionStore()
     useDesktopSessionStore.setState({ activeSessionId: "old", sessionView: emptySessionView("old", 1), sessionRuntimes: { old: {} as never } })
     const { callbacks, close } = attach()
-    vi.mocked(window.desktop.sessions.openTemporary).mockClear()
     try {
       callbacks.data!()
       expect(useDesktopSessionStore.getState().activeSessionId).toBeNull()
       expect(useDesktopSessionStore.getState().sessionRuntimes).toEqual({})
       await vi.waitFor(() => expect(useDesktopSessionStore.getState().loadStatus).toBe("ready"))
-      expect(window.desktop.sessions.openTemporary).not.toHaveBeenCalled()
       expect(useDesktopSessionStore.getState().sessionView).toBeNull()
     } finally { close() }
   })

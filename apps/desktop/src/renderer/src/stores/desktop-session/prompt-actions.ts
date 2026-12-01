@@ -1,5 +1,5 @@
 import { pluginAppModelContexts } from "@renderer/components/desktop/shell/plugin-apps/plugin-app-model-context"
-import { isOrdinaryPermissionRequest } from "@vykor/protocol"
+import { isHostPermissionRun, isOrdinaryPermissionRequest } from "@vykor/protocol"
 import { isComputerPromptSession } from "@shared/computer-types"
 import { formatBrowserAnnotationContext, readBrowserAnnotationContext, stripBrowserAnnotationContext } from "@renderer/components/desktop/tools/browser/browser-annotation-context"
 import { selectSessionInterrupting } from "./selectors"
@@ -24,6 +24,8 @@ import type {
 import { composerDocument, sameComposerDocument, selectComposerDocumentText } from "./composer-document"
 import { sidebarQuery } from "./sidebar-query"
 import { usesDirectSessionRead } from "./session-observation"
+import { ordinaryPromptInput } from "./ordinary-prompt"
+import { ordinarySessionWrite } from "./ordinary-operation"
 
 interface PromptActionsContext extends DesktopStoreContext {
   scheduleSelectedProjectGitRefresh: (force: boolean) => void
@@ -33,12 +35,12 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
   const { get, set } = context
   const editsInFlight = new Map<string, Promise<void>>()
   return {
-    submitPromptSubmission: createPromptSubmissionSender(context),
-    async retryPromptSubmission(inputId, targetSessionId) {
+    ...createPromptSubmissionSender(context),
+    async retryPromptSubmission(inputId, targetSessionId, access) {
       const sessionId = targetSessionId ?? get().activeSessionId
       if (!sessionId || get().pendingModeChanges[sessionId] || selectSessionInterrupting(get(), sessionId)) return
       const pending = get().sessionRuntimes[sessionId]?.pendingPromptSubmissions[inputId]
-      if (pending) await get().submitPromptSubmission(pending, "retry")
+      if (pending) await get().submitPromptSubmission(pending, "retry", access)
     },
     async restoreFollowUp(inputId, target) {
       const sessionId = target?.sessionId ?? get().activeSessionId
@@ -49,7 +51,12 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
       if (input) {
         if (classifyFollowUps(view).get(inputId) !== "failed") return false
       } else {
-        if (pending?.error !== FOLLOW_UP_TARGET_UNAVAILABLE ||
+        if (pending?.error !== FOLLOW_UP_TARGET_UNAVAILABLE) return false
+        if (pending.libraryID) {
+          const connection = sidebarQuery.connection
+          if (!connection || (await connection.reconcilePrompt(ordinaryPromptInput(pending))).status !== "not_admitted")
+            return false
+        } else if (usesDirectSessionRead(view.session) ||
             await window.desktop.sessions.checkPromptAccepted({ sessionId, inputId })) return false
         if (get().sessionRuntimes[sessionId]?.pendingPromptSubmissions[inputId]?.phase !== "failed") return false
       }
@@ -142,37 +149,32 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
           sameInputItems(submission.items, items) &&
           sameAttachmentSnapshot(submission.attachments, attachments)
       )
+      const originalAccess = options?.target?.access ?? current.sessionReadAccess
       const retryMatching = async (matching: PendingPromptSubmission) => {
         if ((matching.delivery ?? "queue") !== delivery || matching.expectedActiveRunId !== expectedActiveRunId) {
           throw new Error("这条消息还有一次发送待核对，请先处理发送记录。")
         }
         if (matching.phase === "failed" && (get().pendingModeChanges[sessionId] || selectSessionInterrupting(get(), sessionId))) return
-        await get().submitPromptSubmission(matching, matching.phase === "failed" ? "retry" : undefined, current.sessionReadAccess ?? null)
+        await get().submitPromptSubmission(matching, matching.phase === "failed" ? "retry" : undefined, originalAccess ?? null)
       }
       const matching = findMatching()
       if (matching) return retryMatching(matching)
       const session = view?.session.id === sessionId ? view.session : current.sessions.find(item => item.id === sessionId)
       const ordinary = usesDirectSessionRead(session)
-      if (ordinary && (!session || (current.activeSessionId === sessionId && view?.session.id !== sessionId)))
+      if (ordinary && ((!session && originalAccess?.sessionID !== sessionId) ||
+          (!options?.target && current.activeSessionId === sessionId && view?.session.id !== sessionId)))
         throw new Error(current.sessionReadError ?? "请先读取当前会话。")
       const interactiveUiEnabled = ordinary && delivery !== "steer" &&
         (await window.desktop.settings?.getInteractiveUiEnabled?.().catch(() => false)) === true
       const requireComputer = ordinary && session && isComputerPromptSession(session) &&
         !appContexts.length && delivery !== "steer" && expectedActiveRunId === undefined &&
         (await window.desktop.computer?.getSettings?.())?.enabled === true
-      const direct = ordinary && !interactiveUiEnabled &&
-        !requireComputer && !attachments.length && !appContexts.length && !browserAnnotationContext &&
-        items.every(item => item.type === "text")
-      let libraryID: string | undefined
+      const direct = ordinary && !requireComputer
+      let libraryID = ordinary && view?.session.id === sessionId ? view.libraryID : undefined
       if (direct) {
-        const connection = sidebarQuery.connection
-        const access = await connection?.writeAccess()
-        if (!access?.libraryID || !access.operations.includes("prompt") || !access.operations.includes("prompt.reconcile"))
-          throw new Error("当前 daemon 或会话凭据未开放普通发送，请更新 daemon 或重新授权。")
-        if (sidebarQuery.connection !== connection || view?.libraryID && view.libraryID !== access.libraryID)
-          throw new Error("会话库已变化，请重新打开会话。")
-        if (!options?.target && get().activeSessionId !== sessionId) return
-        libraryID = access.libraryID
+        const connection = originalAccess?.connection ?? sidebarQuery.connection
+        libraryID = view?.libraryID ?? (await connection?.writeAccess())?.libraryID
+        if (!libraryID) throw new Error("请连接普通会话以核对原会话库。")
       }
       const concurrent = findMatching()
       if (concurrent) return retryMatching(concurrent)
@@ -200,7 +202,7 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
           : classifyPromptPlacement(view, runtime, sessionId),
       }
 
-      return get().submitPromptSubmission(submission, undefined, current.sessionReadAccess ?? null)
+      return get().submitPromptSubmission(submission, undefined, originalAccess ?? null)
     },
 
     async editLatestMessage(
@@ -240,6 +242,7 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
           ? runtime.pendingPromptEdit
           : {
               browserAnnotationContext,
+              libraryID: current.sessionView?.libraryID,
               id: globalThis.crypto.randomUUID(),
               sessionId,
               sourceMessageId,
@@ -269,15 +272,14 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
 
       async function submitEdit(sessionId: string): Promise<void> {
         try {
-          await window.desktop.sessions.editLatestPrompt({
-            id: edit.id,
-            sessionId,
-            items: edit.browserAnnotationContext
-              ? [...edit.items, { type: "text", text: edit.browserAnnotationContext }]
-              : edit.items,
-            sourceMessageId,
-            attachments,
-          })
+          await ordinarySessionWrite(sessionId, "prompt.edit", {
+            libraryID: edit.libraryID, access: current.sessionReadAccess,
+            isCurrent: () => get().sessionReadAccess === current.sessionReadAccess && get().activeSessionId === sessionId,
+          }, (connection, target, options) => connection.editLatestPrompt({
+            ...target, id: edit.id,
+            items: edit.browserAnnotationContext ? [...edit.items, { type: "text", text: edit.browserAnnotationContext }] : edit.items,
+            sourceMessageId, attachments,
+          }, options))
           if (!get().sessionRuntimes[sessionId]) return
           replaceRuntime(sessionId, (currentRuntime) =>
             removeOperation(
@@ -307,9 +309,11 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
     },
 
     async interrupt(target) {
-      const sessionId = target?.sessionId ?? get().activeSessionId
+      const state = get()
+      const sessionId = target?.sessionId ?? state.activeSessionId
       if (!sessionId) return
-      const view = target ? target.view : get().sessionView
+      const view = target ? target.view : state.sessionView
+      const access = target?.access ?? (state.sessionReadAccess?.sessionID === sessionId ? state.sessionReadAccess : undefined)
       const expectedRunId =
         view?.session.id === sessionId
           ? (view.runs.find((run) => run.status === "running")?.id ??
@@ -322,7 +326,9 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
           operation.phase === "pending"
       )
       if (alreadyPending) return
-      if (view?.libraryID && !expectedRunId) return
+      const nativePending = Object.values(getSessionRuntime(state, sessionId).pendingPromptSubmissions)
+        .some(input => input.requireComputer && input.phase === "submitting")
+      if (!expectedRunId && !nativePending) return
       const operationId = globalThis.crypto.randomUUID()
       replaceRuntime(sessionId, (runtime) =>
         beginOperation(runtime, {
@@ -334,12 +340,15 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
         })
       )
       try {
-        if (view?.libraryID && expectedRunId) {
-          if (!sidebarQuery.connection) throw new Error("请重新连接原会话库。")
-          const result = await sidebarQuery.connection.interrupt({ sessionID: sessionId, libraryID: view.libraryID, expectedRunId })
+        if (!expectedRunId && nativePending) {
+          access?.signal.throwIfAborted()
+          await window.desktop.sessions.cancelPendingComputerPrompt(sessionId)
+        }
+        if (expectedRunId) {
+          const result = await ordinarySessionWrite(sessionId, "interrupt", {
+            libraryID: view?.libraryID, access, isCurrent: () => !!target || get().activeSessionId === sessionId,
+          }, (connection, input, options) => connection.interrupt({ ...input, expectedRunId }, options))
           if (!result.interrupted) replaceRuntime(sessionId, runtime => removeOperation(runtime, operationId))
-        } else {
-          await window.desktop.sessions.interrupt({ sessionId, ...(expectedRunId ? { expectedRunId } : {}) })
         }
         if (!get().sessionRuntimes[sessionId]) return
         // A targeted stop remains pending until the session stream confirms that run ended.
@@ -357,13 +366,15 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
       }
     },
 
-    async replyPermission(permissionId, status, decision = "once", answer, targetSessionId) {
-      const sessionId = targetSessionId ?? get().activeSessionId
+    async replyPermission(permissionId, status, decision = "once", answer, targetSessionId, target) {
+      const state = get()
+      const sessionId = targetSessionId ?? state.activeSessionId
       if (!sessionId || !permissionId) return
       const operationId = `${sessionId}:${permissionId}`
-      const view = get().sessionView
+      const view = target?.view ?? state.sessionView
+      const access = target?.access ?? (state.sessionReadAccess?.sessionID === sessionId ? state.sessionReadAccess : undefined)
       const permission = view?.session.id === sessionId ? view.permissions.find(item => item.id === permissionId) : undefined
-      if (view?.libraryID && view.session.id === sessionId && !permission) return
+      if (!permission || permission.status !== "pending") return
       if (getSessionRuntime(get(), sessionId).operations[operationId]?.phase === "pending") return
       replaceRuntime(sessionId, (runtime) =>
         beginOperation(runtime, {
@@ -375,15 +386,18 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
         })
       )
       try {
-        if (view?.libraryID && permission?.runId && isOrdinaryPermissionRequest(permission) && decision === "once") {
-          if (!sidebarQuery.connection) throw new Error("请重新连接原会话库。")
-          await sidebarQuery.connection.replyPermission({
-            sessionID: sessionId, requestID: permissionId, runID: permission.runId, libraryID: view.libraryID,
+        const run = view?.runs.find(item => item.id === permission.runId)
+        if (isOrdinaryPermissionRequest(permission) && !isHostPermissionRun(run) && decision === "once") {
+          await ordinarySessionWrite(sessionId, "permission.reply", {
+            libraryID: view?.libraryID, access, isCurrent: () => !!target || get().activeSessionId === sessionId,
+          }, (connection, input, options) => connection.replyPermission({
+            ...input, requestID: permissionId, runID: permission.runId!,
             status, decision, ...(answer !== undefined ? { answer } : {}),
-          })
+          }, options))
         } else {
-          await window.desktop.sessions.replyPermission({
-            permissionId, status, decision, ...(answer !== undefined ? { answer } : {}),
+          access?.signal.throwIfAborted()
+          await window.desktop.sessions.replyHostPermission({
+            sessionId, permissionId, status, decision, ...(answer !== undefined ? { answer } : {}),
           })
         }
         if (!get().sessionRuntimes[sessionId]) return

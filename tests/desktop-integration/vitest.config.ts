@@ -10,6 +10,7 @@ export default mergeConfig(desktopConfig, {
     alias: {
       react: fileURLToPath(new URL("node_modules/react", desktop)),
       "react-dom": fileURLToPath(new URL("node_modules/react-dom", desktop)),
+      electron: fileURLToPath(new URL("node_modules/electron", desktop)),
     },
   },
   test: {

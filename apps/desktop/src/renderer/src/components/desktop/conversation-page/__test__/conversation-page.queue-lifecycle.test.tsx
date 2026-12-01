@@ -5,8 +5,10 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import {
+  connectSessionCreationFixture,
   emptySessionView,
   resetDesktopSessionStore,
+  stubSessionOperationWindow,
 } from "@renderer/stores/desktop-session/store-test-fixtures"
 import { createEmptySessionRuntime } from "@renderer/stores/desktop-session/operation-state"
 import { selectComposerDocumentText } from "@renderer/stores/desktop-session/composer-document"
@@ -73,7 +75,7 @@ afterEach(() => {
 it("keeps the selected approval when the main chat receives a new queue and replies only to its visible card", async () => {
   const view = emptySessionView("chat")
   const request = (id: string): DesktopPermissionRequest => ({
-    id, sessionId: "chat", toolName: "Shell", status: "pending",
+    id, sessionId: "chat", runId: "active", toolName: "Shell", status: "pending",
     payload: { input: { command: `pnpm test ${id}` } }, createdAt: 1, updatedAt: 1,
   })
   const first = request("first")
@@ -82,7 +84,7 @@ it("keeps the selected approval when the main chat receives a new queue and repl
   const third = request("third")
   const fourth = request("fourth")
   const reply = vi.fn().mockResolvedValue(undefined)
-  vi.stubGlobal("desktop", { businessData: businessDataFixture, sessions: { replyPermission: reply } })
+  stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { replyPermission: reply } } })
   useDesktopSessionStore.setState({
     activeSessionId: "chat", sessions: [view.session],
     sessionView: { ...view, permissions: [first, second, third] },
@@ -280,7 +282,7 @@ it("reconciles sending, accepted and queued snapshots into one queue without rem
 it.each(["stop", "remove"] as const)(
   "%s clears a cancelled queue entry before the send reply arrives without resending or losing a new draft",
   async (action) => {
-    const view = emptySessionView(`cancel-${action}`)
+    const view = { ...emptySessionView(`cancel-${action}`), libraryID: "fixture-library" }
     const sessionId = view.session.id
     const active: DesktopSessionRun = {
       id: "active",
@@ -303,19 +305,27 @@ it.each(["stop", "remove"] as const)(
     const sendPrompt = vi.fn(() => sendReply)
     const interrupt = vi.fn(() => cancelReply)
     const cancelQueuedPrompt = vi.fn(() => cancelReply)
-    vi.stubGlobal("desktop", { businessData: businessDataFixture, sessions: { sendPrompt, interrupt, cancelQueuedPrompt } })
+    const sessions = {
+      sendPrompt, interrupt, cancelQueuedPrompt,
+      openTemporary: async () => ({ ...view, runs: [active] }),
+    }
+    vi.stubGlobal("desktop", { businessData: businessDataFixture, sessions })
+    connectSessionCreationFixture()
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions } })
     useDesktopSessionStore.setState({
-      activeSessionId: sessionId,
       sessions: [view.session],
       loadStatus: "idle",
-      sessionView: { ...view, runs: [active] },
       refreshGoal: vi.fn(async () => {}),
       refreshContextUsage: vi.fn(async () => {}),
+      resyncActiveSessionSnapshot: vi.fn(async () => {}),
     })
+    await useDesktopSessionStore.getState().openSession(sessionId)
     let sending!: Promise<void>
     await act(async () => {
       sending = useDesktopSessionStore.getState().sendMessage("已排队正文")
+      void sending.catch(() => undefined)
     })
+    await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1))
     const pending = Object.values(
       useDesktopSessionStore.getState().sessionRuntimes[sessionId]!.pendingPromptSubmissions
     )[0]!

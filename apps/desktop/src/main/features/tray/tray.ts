@@ -8,7 +8,7 @@ import { showMainWindow } from "../main-window/window"
 import { hidePetWindow, showPetWindow } from "../pet/window"
 import { noteUnfocusedAttention } from "./attention-badge"
 import { IpcEvents, type TrayNotificationOptions } from "../../../shared/ipc-channels"
-import { notificationInteractionOptions } from "./notification-actions"
+import { notificationInteractionOptions, notificationLibraryAvailable, type NotificationSessionAccess } from "./notification-actions"
 
 let tray: Tray | null = null
 let normalIcon: Electron.NativeImage | null = null
@@ -73,7 +73,8 @@ export function stopFlashTray(): void {
 export function sendTrayNotification(
   options: TrayNotificationOptions,
   getMainWindow: () => BrowserWindow | null,
-  getFocusedWindow: () => BrowserWindow | null = BrowserWindow.getFocusedWindow
+  getFocusedWindow: () => BrowserWindow | null = BrowserWindow.getFocusedWindow,
+  access?: NotificationSessionAccess
 ): void {
   const preferences = getDesktopPreferences()
   const eventId = options.eventStatus ? options.eventId : undefined
@@ -161,8 +162,9 @@ export function sendTrayNotification(
         const win = getMainWindow()
         if (!win || win.isDestroyed()) return
         showMainWindow(win)
-        if (options.sessionId)
-          win.webContents.send(IpcEvents.trayNotificationClicked, options.sessionId)
+        if (options.sessionId) void notificationLibraryAvailable(options.libraryID).then(available => {
+          if (available && !win.isDestroyed()) win.webContents.send(IpcEvents.trayNotificationClicked, options.sessionId)
+        })
       })
       timer = setTimeout(() => finish("unconfirmed"), notificationAcknowledgementTimeoutMs)
       timer.unref?.()
@@ -172,7 +174,7 @@ export function sendTrayNotification(
     }
   }
   try {
-    const interaction = notificationInteractionOptions(options, body)
+    const interaction = notificationInteractionOptions(options, body, access)
     if (interaction)
       void interaction.then(deliver).catch(() => {
         console.warn("[tray] notification actions unavailable")

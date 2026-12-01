@@ -10,7 +10,7 @@
  * - Last-Event-ID 透传与错误处理
  */
 
-import type { HttpTransport } from "./http-transport.js";
+import { VykorApiError, type HttpTransport } from "./http-transport.js";
 
 export interface SseStreamOptions<T = unknown> {
   headers?: RequestInit["headers"];
@@ -174,6 +174,11 @@ export class SseTransport {
         } catch (error) {
           if (!idleExpired) throw error;
         }
+      } catch (error) {
+        if (!options.reconnect || options.signal?.aborted ||
+            !(error instanceof TypeError || error instanceof VykorApiError && error.status >= 500))
+          throw error;
+        reconnectDelayMs = Math.min(5_000, Math.max(250, reconnectDelayMs * 2));
       } finally {
         connection.abort();
         if (idleTimer) clearTimeout(idleTimer);

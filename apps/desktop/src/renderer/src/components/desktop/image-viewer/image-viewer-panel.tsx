@@ -8,6 +8,7 @@ import {
 } from "@renderer/stores/desktop-session/composer-draft-state"
 import {
   ImagePreviewUnavailableError,
+  attachmentHostInput,
   imageSourceKey,
   type ImageGallery,
   type ImageSource,
@@ -154,7 +155,7 @@ export function ImageViewerPanel({
                 source.kind === "attachment"
                   ? async () => {
                       if (isCurrent?.())
-                        return window.desktop.attachments.open({ assetId: source.assetId })
+                        return window.desktop.attachments.open(attachmentHostInput(source))
                     }
                   : undefined
               }

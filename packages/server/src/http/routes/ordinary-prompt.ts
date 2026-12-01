@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
-import { ORDINARY_PROMPT_ID_PATTERN, parseAdmitPromptRequest, stringifyCanonicalJson } from "@vykor/protocol";
+import { INTERACTIVE_UI_REPLY_FORMAT, isUuid, ORDINARY_PROMPT_ID_PATTERN, parseAdmitPromptRequest, stringifyCanonicalJson } from "@vykor/protocol";
 import type { SessionInteractionService } from "../../application/session/interactions/session-interaction-service.js";
 import type { SessionAccess } from "../control/session-access.js";
+import { validDraftId } from "./attachment.js";
+import type { ordinaryAppContexts } from "./ordinary-app-context.js";
 import { applicationErrorResponse, errorResponse, jsonResponse, protocolValidationErrorResponse, sessionMutationErrorStatus } from "../support.js";
 
-const fields = new Set(["id", "libraryID", "items", "delivery", "expectedActiveRunId", "outputSchema"]);
+const fields = new Set(["id", "libraryID", "items", "delivery", "expectedActiveRunId", "outputSchema", "interactiveUiEnabled",
+  "attachments", "attachmentDraftIDs", "appContextIDs", "appContextCaptureID"]);
 
 class PromptAdmissionStopped extends Error {
   constructor(readonly response: Response) { super(); }
@@ -16,6 +19,8 @@ export function ordinaryPromptRoute(
     libraryId: string;
     receipt(id: string): { sessionId: string; fingerprint: string; runId: string | null } | undefined;
     hasInput(id: string): boolean;
+    ownsAttachmentDraft(request: Request, draftId: string, assetId: string): boolean;
+    appContexts: ReturnType<typeof ordinaryAppContexts>["resolve"];
   },
   interactions: Pick<SessionInteractionService, "admitPrompt">,
 ) {
@@ -33,15 +38,31 @@ export function ordinaryPromptRoute(
     const id = input.id;
     if (!id || !ORDINARY_PROMPT_ID_PATTERN.test(id) || (reconcileId !== undefined && reconcileId !== id))
       return errorResponse(400, "A valid ordinary input ID is required");
-    if (input.items.some(item => item.type !== "text"))
-      return errorResponse(400, "This connection supports ordinary text items");
+    if (body.interactiveUiEnabled !== undefined && (body.interactiveUiEnabled !== true || input.delivery === "steer"))
+      return errorResponse(400, "Interactive presentation requires a queued Run");
+    const attachmentDraftIDs = body.attachmentDraftIDs ?? [];
+    const attachments = input.attachments ?? [];
+    if (!Array.isArray(attachmentDraftIDs) || attachmentDraftIDs.length !== attachments.length ||
+        !attachmentDraftIDs.every(validDraftId) || (input.delivery === "steer" && attachments.length))
+      return errorResponse(400, "Queued attachments require the original upload draft IDs");
+    const appContextIDs = body.appContextIDs ?? [];
+    if (!Array.isArray(appContextIDs) || appContextIDs.length > 8 || !appContextIDs.every(validDraftId) ||
+        new Set(appContextIDs).size !== appContextIDs.length || (input.delivery === "steer" && appContextIDs.length))
+      return errorResponse(400, "Invalid App context references");
+    const captureID = isUuid(body.appContextCaptureID) ? body.appContextCaptureID : undefined;
+    if (body.appContextCaptureID !== undefined && (!captureID || !appContextIDs.length))
+      return errorResponse(400, "Invalid App context capture identity");
     if (input.delivery === "steer" && !input.expectedActiveRunId)
       return errorResponse(400, "Steer delivery requires its active Run ID");
     if (input.delivery === "steer" && reconcileId === undefined && !access.writeOperations(request).includes("prompt.steer"))
       return errorResponse(403, "Session credential does not allow steering");
 
     const fingerprint = createHash("sha256")
-      .update(stringifyCanonicalJson({ ...input, delivery: input.delivery ?? "queue" })).digest("hex");
+      .update(stringifyCanonicalJson({ ...input, delivery: input.delivery ?? "queue",
+        ...(body.interactiveUiEnabled === true ? { interactiveUiEnabled: true } : {}),
+        ...(attachmentDraftIDs.length ? { attachmentDraftIDs } : {}),
+        ...(appContextIDs.length ? { appContextIDs } : {}),
+      })).digest("hex");
     const findReceipt = () => {
       const row = facts.receipt(id);
       if (!row) return;
@@ -56,12 +77,33 @@ export function ordinaryPromptRoute(
     if (reconcileId !== undefined)
       return jsonResponse({ status: facts.hasInput(id) ? "unknown" : "not_admitted" });
 
+    const contexts = appContextIDs.length ? facts.appContexts(request, sessionId, id, captureID, appContextIDs) : undefined;
+    const verifyTargets = () => {
+      const denied = access.checkTarget(request, sessionId);
+      if (denied) return denied;
+      request.signal.throwIfAborted();
+      if (appContextIDs.length && (!contexts || facts.appContexts(request, sessionId, id, captureID, appContextIDs) !== contexts))
+        return errorResponse(403, "App context is outside this prompt or has expired");
+      if (attachments.some((attachment, index) =>
+        !facts.ownsAttachmentDraft(request, attachmentDraftIDs[index]!, attachment.assetId)))
+        return errorResponse(403, "Attachment is outside the current upload draft");
+      for (const item of input.items) {
+        if (item.type !== "context") continue;
+        const denied = access.checkTarget(request, item.id);
+        if (denied) return denied;
+      }
+    };
     try {
+      const denied = verifyTargets();
+      if (denied) return denied;
       await interactions.admitPrompt(sessionId, {
-        ...input, traceId, ordinaryAdmission: {
+        ...input, traceId, interactiveChat: true,
+        ...(contexts ? { pluginAppContexts: contexts } : {}),
+        ...(body.interactiveUiEnabled === true ? { metadata: { replyPresentation: INTERACTIVE_UI_REPLY_FORMAT } } : {}),
+        ordinaryAdmission: {
           fingerprint,
           assertCurrent() {
-            const rejected = access.checkTarget(request, sessionId) ?? findReceipt();
+            const rejected = verifyTargets() ?? findReceipt();
             if (rejected) throw new PromptAdmissionStopped(rejected);
           },
         },

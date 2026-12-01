@@ -27,54 +27,23 @@ import type { DesktopExtensionsAPI } from "./desktop-extension-types"
 import type { DesktopPluginAppsAPI } from "./plugin-app-types"
 import type {
   CheckoutDesktopProjectBranchInput,
-  CreateDesktopSessionInput,
   CreateDesktopProjectBranchInput,
   DesktopRuntimeBootstrap,
   DesktopSessionConnection,
   DesktopSessionHostInfo,
-  DesktopAuxSessionUpdate,
-  DesktopCommandCatalogEntry,
-  DesktopComposerCatalog,
-  CompactDesktopSessionInput,
-  DesktopCompactSessionResult,
   DesktopDaemonStatus,
   DesktopProjectDetails,
   DesktopProjectDirectory,
-  DesktopSessionRecord,
-  DesktopSessionView,
-  DesktopSessionUpdate,
-  DesktopSessionUpdateAck,
-  DesktopSessionUpdateAckResult,
-  DesktopSessionResyncRequest,
-  CloseDesktopAuxSessionInput,
-  EditLatestDesktopPromptInput,
-  ForkDesktopSessionInput,
-  InterruptDesktopSessionInput,
-  PromoteDesktopQueuedPromptInput,
-  CancelDesktopQueuedPromptInput,
-  PinDesktopSessionInput,
+  BindDesktopAgentSessionInput,
   PinDesktopProjectInput,
-  OpenDesktopAuxSessionInput,
   RenameDesktopProjectInput,
-  RenameDesktopSessionInput,
   ReplyDesktopPermissionInput,
   SetDefaultDesktopProjectShellInput,
   SendDesktopPromptInput,
   SetDefaultDesktopModelInput,
   SetDefaultDesktopPermissionModeInput,
-  GetDesktopSessionGoalInput,
-  CreateDesktopSessionGoalInput,
-  UpdateDesktopSessionGoalInput,
-  DesktopSessionGoalActionInput,
-  SessionGoal,
-  UpdateDesktopSessionModelInput,
-  UpdateDesktopSessionPermissionModeInput,
-  UpdateDesktopSessionEffortInput,
-  UpdateDesktopSessionPluginSelectionInput,
-  GetDesktopContextUsageInput,
 } from "./session-types"
-import type { DesktopContextUsageSnapshot } from "./context-usage-types"
-import type { DesktopActivityUpdate } from "./activity-types"
+import type { DesktopScheduledActivityUpdate } from "./activity-types"
 import type {
   WorkspaceListFilesInput,
   WorkspaceListFilesResult,
@@ -213,7 +182,6 @@ import type {
 export type DesktopAPI = {
   dataRootMaintenance?: boolean
   businessData: DesktopBusinessDataApi
-  workflows: import("./workflow-types").DesktopWorkflowAPI
   terminalSettings: TerminalSettingsAPI
   gitSettings: GitSettingsAPI
   maintenance: MaintenanceSettingsAPI
@@ -224,9 +192,9 @@ export type DesktopAPI = {
   providerDefaults: ProviderDefaultsAPI
   desktopExtensions: DesktopExtensionsAPI
   pluginApps: DesktopPluginAppsAPI
-  activity: {
-    open: () => Promise<DesktopActivityUpdate>
-    onUpdated: (listener: (update: DesktopActivityUpdate) => void) => () => void
+  scheduledActivity: {
+    open: () => Promise<DesktopScheduledActivityUpdate>
+    onUpdated: (listener: (update: DesktopScheduledActivityUpdate) => void) => () => void
   }
   app: {
     getInfo: () => Promise<DesktopAppInfo>
@@ -512,8 +480,6 @@ export type DesktopAPI = {
     revokeAppGrant: (id: string) => Promise<DesktopComputerAppGrant[]>
   }
   sessions: {
-    readAgentActivity: (input: import("./session-types").ReadDesktopAgentActivityInput) => Promise<import("./session-types").DesktopAgentActivity | null>
-    bootstrap: () => Promise<DesktopRuntimeBootstrap>
     readAccess: (renew?: boolean) => Promise<DesktopSessionConnection>
     hostInfo: () => Promise<DesktopSessionHostInfo>
     localProjectAvailability: (paths: string[]) => Promise<boolean[]>
@@ -522,19 +488,9 @@ export type DesktopAPI = {
     chooseProject: () => Promise<DesktopProjectDirectory | null>
     readLocalProjectDirectory: (path: string) => Promise<DesktopProjectDirectory>
     inspectProject: (path: string) => Promise<DesktopProjectDetails>
-    listCommands: (cwd: string) => Promise<DesktopCommandCatalogEntry[]>
-    getComposerCatalog: (cwd: string, sessionId?: string) => Promise<DesktopComposerCatalog>
-    compact: (input: CompactDesktopSessionInput) => Promise<DesktopCompactSessionResult>
-    getGoal: (input: GetDesktopSessionGoalInput) => Promise<SessionGoal | null>
-    getMessagePart: (
-      input: import("./session-types").GetDesktopMessagePartInput
-    ) => Promise<import("./session-types").DesktopSessionPart>
     readToolImagePreview: (
       input: import("./session-types").GetDesktopMessagePartInput
     ) => Promise<import("./attachment-types").DesktopAttachmentPreview>
-    createGoal: (input: CreateDesktopSessionGoalInput) => Promise<SessionGoal>
-    updateGoal: (input: UpdateDesktopSessionGoalInput) => Promise<SessionGoal>
-    goalAction: (input: DesktopSessionGoalActionInput) => Promise<SessionGoal>
     renameProject: (input: RenameDesktopProjectInput) => Promise<DesktopProjectDetails["project"]>
     setProjectPinned: (input: PinDesktopProjectInput) => Promise<DesktopProjectDetails["project"]>
     setProjectDefaultShell: (
@@ -544,46 +500,21 @@ export type DesktopAPI = {
     rebindProject: (projectId: string) => Promise<DesktopProjectDetails["project"] | null>
     checkoutBranch: (input: CheckoutDesktopProjectBranchInput) => Promise<DesktopProjectDetails>
     createBranch: (input: CreateDesktopProjectBranchInput) => Promise<DesktopProjectDetails>
-    create: (input: CreateDesktopSessionInput) => Promise<DesktopSessionRecord>
     bindHostSession: (sessionId: string) => Promise<void>
-    openTemporary: (sessionId: string) => Promise<DesktopSessionView>
-    openAux: (input: OpenDesktopAuxSessionInput) => Promise<DesktopSessionView>
-    closeAux: (input: CloseDesktopAuxSessionInput) => Promise<void>
-    acknowledgeUpdate: (ack: DesktopSessionUpdateAck) => Promise<DesktopSessionUpdateAckResult>
-    requestUpdateResync: (
-      request: DesktopSessionResyncRequest
-    ) => Promise<DesktopSessionUpdateAckResult>
-    fork: (input: ForkDesktopSessionInput) => Promise<DesktopSessionRecord>
+    bindHostAgent: (input: BindDesktopAgentSessionInput) => Promise<void>
+    unbindHostAgent: (bindingId: string) => Promise<void>
     unbindHostSession: () => Promise<void>
     sendPrompt: (input: SendDesktopPromptInput) => Promise<void>
     checkPromptAccepted: (input: { sessionId: string; inputId: string }) => Promise<boolean>
-    editLatestPrompt: (input: EditLatestDesktopPromptInput) => Promise<void>
-    promoteQueuedPrompt: (input: PromoteDesktopQueuedPromptInput) => Promise<void>
-    cancelQueuedPrompt: (input: CancelDesktopQueuedPromptInput) => Promise<void>
-    interrupt: (input: InterruptDesktopSessionInput) => Promise<void>
-    replyPermission: (input: ReplyDesktopPermissionInput) => Promise<void>
+    cancelPendingComputerPrompt: (sessionId: string) => Promise<void>
+    replyHostPermission: (input: ReplyDesktopPermissionInput) => Promise<void>
     setDefaultModel: (input: SetDefaultDesktopModelInput) => Promise<DesktopRuntimeBootstrap>
     setDefaultPermissionMode: (
       input: SetDefaultDesktopPermissionModeInput
     ) => Promise<DesktopRuntimeBootstrap>
-    updateModel: (input: UpdateDesktopSessionModelInput) => Promise<DesktopSessionRecord>
-    updatePermissionMode: (
-      input: UpdateDesktopSessionPermissionModeInput
-    ) => Promise<DesktopSessionRecord>
-    updateEffort: (input: UpdateDesktopSessionEffortInput) => Promise<DesktopSessionRecord>
-    updatePluginSelection: (
-      input: UpdateDesktopSessionPluginSelectionInput
-    ) => Promise<DesktopSessionRecord>
-    getContextUsage: (input: GetDesktopContextUsageInput) => Promise<DesktopContextUsageSnapshot>
-    rename: (input: RenameDesktopSessionInput) => Promise<DesktopSessionRecord>
-    setPinned: (input: PinDesktopSessionInput) => Promise<DesktopSessionRecord>
-    archive: (sessionId: string) => Promise<DesktopSessionRecord>
-    delete: (sessionId: string) => Promise<string[]>
     onDaemonStatusChanged: (listener: (value: DesktopDaemonStatus) => void) => () => void
     onDataDirectoryChanged: (listener: () => void) => () => void
     onDaemonRestarted: (listener: () => void) => () => void
-    onUpdated: (listener: (value: DesktopSessionUpdate) => void) => () => void
-    onAuxUpdated: (listener: (value: DesktopAuxSessionUpdate) => void) => () => void
     onImageAccessRevoked: (listener: (sessionId: string) => void) => () => void
   }
 }

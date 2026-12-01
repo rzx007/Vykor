@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { publicPartEvent } from "../mappers/part-wire-view.js";
 
 import type { SessionEventRecord } from "@vykor/protocol";
+import { matchesSessionEventScope } from "@vykor/domain-contracts/sessions";
 
 import type { ApplicationEventService, ApplicationEventStreamOptions } from "../../application/events/application-event-service.js";
 import type { SessionAccess } from "../control/session-access.js";
@@ -39,7 +40,7 @@ export class HttpEventHub {
     return new Hono()
       .get("/", (c) => {
         const sessionId = c.req.query("sessionId");
-        const denied = access?.checkTarget(c.req.raw, sessionId);
+        const denied = access?.checkViewTarget(c.req.raw, sessionId);
         if (denied) return denied;
         return jsonResponse({
           events: this.events.list({
@@ -52,7 +53,7 @@ export class HttpEventHub {
       })
       .get("/stream", (c) => {
         const sessionId = c.req.query("sessionId");
-        const check = () => access?.checkTarget(c.req.raw, sessionId);
+        const check = () => access?.checkViewTarget(c.req.raw, sessionId);
         const includeGlobal = access?.sessionFilter(c.req.raw) === undefined;
         return this.open({
           after: readEventCursor(c), sessionId, includeGlobal,
@@ -67,6 +68,16 @@ export class HttpEventHub {
           };
         });
       });
+  }
+
+  agentStatus(request: Request, access: SessionAccess, sessionId: string,
+    read: () => { sessionID: string; status: string; needsInput: boolean }): Response {
+    const frame = () => `data: ${JSON.stringify(read())}\n\n`;
+    return this.open({
+      liveFilter: event => matchesSessionEventScope(event, sessionId, false) &&
+        (event.type === "session.updated" || event.type === "session.deleted" || event.type.startsWith("permission.")),
+      signal: access.streamSignal(request),
+    }, () => access.checkViewTarget(request, sessionId), () => ({ frame: frame() }), frame);
   }
 
   desktopRevisions(request: Request, access: SessionAccess, readRevision: () => Promise<number>): Response {
@@ -84,11 +95,27 @@ export class HttpEventHub {
     );
   }
 
+  sessionActivity(
+    request: Request,
+    access: SessionAccess,
+    matches: NonNullable<ApplicationEventStreamOptions["liveFilter"]>,
+    baseline: (cursor: number) => unknown,
+    change: (event: SessionEventRecord) => unknown,
+  ): Response {
+    const frame = (data: unknown) => data === undefined ? ": keepalive\n\n" : `data: ${JSON.stringify(data)}\n\n`;
+    return this.open(
+      { liveFilter: matches, signal: access.streamSignal(request) },
+      () => access.checkLifetime(request),
+      event => ({ frame: frame(change(event)) }),
+      cursor => frame(baseline(cursor)),
+    );
+  }
+
   private open(
     options: ApplicationEventStreamOptions,
     check: () => Response | undefined,
     project: (event: SessionEventRecord) => { frame: string; deletion?: boolean },
-    initial: () => string | Promise<string> = () => ": connected\n\n",
+    initial: (cursor: number) => string | Promise<string> = () => ": connected\n\n",
   ): Response {
     const rejected = check();
     if (rejected) return rejected;
@@ -128,7 +155,7 @@ export class HttpEventHub {
         try {
           if (!connected) {
             connected = true;
-            const frame = await initial();
+            const frame = await initial(subscription.snapshotCursor);
             if (!this.clients.has(client)) return;
             if (check()) { abort.abort(); return; }
             controller.enqueue(this.encoder.encode(frame));

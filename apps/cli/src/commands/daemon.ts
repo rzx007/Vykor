@@ -2,6 +2,7 @@ import { dirname } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { statSync } from "node:fs";
 import { Command, Option } from "commander";
+import { SESSION_BUSINESS_OPERATIONS } from "@vykor/protocol";
 
 import { isLoopbackHost, probeDaemonRegistry, verifyDaemonProcess } from "../daemon-lifecycle.js";
 import {
@@ -182,8 +183,9 @@ export function createDaemonCommand(): Command {
     .option("--create", "Allow ordinary session creation and creation reconciliation")
     .option("--outside-project", "Allow managed project-free workspaces")
     .option("--controls", "Allow queue actions, targeted stop and ordinary permission replies")
+    .option("--session-operations", "Allow ordinary session configuration, history, goals and workflow control")
     .option("--desktop-extensions", "Allow approved desktop extension reads and revision notifications")
-    .action(async (options: { project?: string[]; origin?: string; ttlSeconds?: number; prompt?: boolean; create?: boolean; outsideProject?: boolean; controls?: boolean; desktopExtensions?: boolean }) => {
+    .action(async (options: { project?: string[]; origin?: string; ttlSeconds?: number; prompt?: boolean; create?: boolean; outsideProject?: boolean; controls?: boolean; desktopExtensions?: boolean; sessionOperations?: boolean }) => {
       if (!options.project?.length && !options.outsideProject && !options.desktopExtensions)
         throw new Error("Specify --project, --outside-project, or --desktop-extensions");
       if (options.outsideProject && !options.create) throw new Error("--outside-project requires --create");
@@ -195,6 +197,7 @@ export function createDaemonCommand(): Command {
           ...(options.prompt ? ["prompt", "prompt.reconcile"] as const : []),
           ...(options.create ? ["create", "create.reconcile"] as const : []),
           ...(options.controls ? ["prompt.steer", "prompt.promote", "prompt.cancel", "interrupt", "permission.reply"] as const : []),
+          ...(options.sessionOperations ? SESSION_BUSINESS_OPERATIONS : []),
         ],
         ...(options.outsideProject ? { allowManagedOutsideProject: true } : {}),
         ...(options.desktopExtensions ? { readDesktopExtensions: true } : {}),

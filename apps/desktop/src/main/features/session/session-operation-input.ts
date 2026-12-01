@@ -1,6 +1,6 @@
 import { resolve } from "node:path"
-import { normalizeApprovalMode, type VykorClient } from "@rzx/client"
-import type { DesktopModel, DesktopPermissionMode, DesktopWorkMode, SendDesktopPromptInput, SessionUserInputItem } from "@shared/session-types"
+import type { VykorClient } from "@rzx/client"
+import type { DesktopModel, DesktopPermissionMode, SendDesktopPromptInput, SessionUserInputItem } from "@shared/session-types"
 
 export function resolveRequiredPath(value: unknown): string {
   return resolve(requireString(value, "项目路径"))
@@ -11,18 +11,9 @@ export function requireString(value: unknown, label: string): string {
   return value.trim()
 }
 
-export function normalizePermissionMode(value: unknown): DesktopPermissionMode | undefined {
-  return normalizeApprovalMode(value)
-}
-
 export function requirePermissionMode(value: unknown): DesktopPermissionMode {
   if (value !== "ask" && value !== "auto_review" && value !== "full_access")
     throw new Error("批准方式必须是 ask、auto_review 或 full_access。")
-  return value
-}
-
-export function requireWorkMode(value: unknown): DesktopWorkMode {
-  if (value !== "execute" && value !== "plan") throw new Error("工作模式必须是 execute 或 plan。")
   return value
 }
 

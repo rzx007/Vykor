@@ -54,7 +54,10 @@ export function useConversationImageScope(
   const connection = useDesktopSessionStore((state) => daemonImageScope(state.daemonStatus))
   const rootId = useDesktopSessionStore((state) => state.activeSessionId)
   const images = useMemo(() => indexConversationImages(sessionId, parts), [sessionId, parts])
-  const native = useImageScope(sessionId, images, guard, undefined, connection, rootId)
+  // Main owns ordinary attachment reads independently of the SDK event stream.
+  // Auxiliary views additionally need their exact parent/task observation.
+  const auxiliaryRead = ordinary?.agent || ordinary?.sideChatParentId ? ordinary : undefined
+  const native = useImageScope(sessionId, images, guard, undefined, connection, rootId, auxiliaryRead)
   const direct = useImageScope(ordinary === undefined ? undefined : sessionId, images, guard, ordinary)
   return useMemo(() => native && { attachment: native, generated: direct ?? native }, [native, direct])
 }
@@ -65,7 +68,8 @@ function useImageScope(
   guard: (() => boolean) | undefined,
   ordinary: SessionReadAccess | null | undefined,
   connection?: string,
-  rootId?: string | null
+  rootId?: string | null,
+  attachmentRead?: SessionReadAccess | null,
 ): ConversationImageAccess | undefined {
   const scope = useMemo(() => {
     if (!sessionId) return undefined
@@ -83,11 +87,13 @@ function useImageScope(
       id: String(++lastImageScopeId),
       sessionId,
       generatedRead: ordinary,
+      agent: attachmentRead?.agent,
+      sideChatParentId: attachmentRead?.sideChatParentId,
       isCurrent: (source) => {
         if (!state.mounted || !state.images || state.guard?.() === false) return false
         if (ordinary === undefined) {
           const current = useDesktopSessionStore.getState()
-          if (!window.desktop || state.revoked || !connection || current.activeSessionId !== rootId ||
+          if (!window.desktop || state.revoked || attachmentRead === null || attachmentRead?.signal.aborted || !connection || current.activeSessionId !== rootId ||
               daemonImageScope(current.daemonStatus) !== connection) return false
         } else if (source.kind !== "generated" || ordinary?.sessionID !== sessionId || ordinary.signal.aborted) {
           return false
@@ -116,7 +122,8 @@ function useImageScope(
       attach() {
         state.mounted = true
         const unsubscribe = ordinary === undefined ? useDesktopSessionStore.subscribe(notify) : undefined
-        ordinary?.signal.addEventListener("abort", notify)
+        const read = ordinary ?? attachmentRead
+        read?.signal.addEventListener("abort", notify)
         const stopWatchingOwner = ordinary === undefined && window.desktop?.sessions?.onImageAccessRevoked?.((revokedId) => {
           if (revokedId !== sessionId) return
           state.revoked = true
@@ -124,7 +131,7 @@ function useImageScope(
         })
         return () => {
           unsubscribe?.()
-          ordinary?.signal.removeEventListener("abort", notify)
+          read?.signal.removeEventListener("abort", notify)
           if (stopWatchingOwner) stopWatchingOwner()
           state.mounted = false
           state.images = undefined
@@ -139,7 +146,7 @@ function useImageScope(
         notify()
       },
     }
-  }, [sessionId, rootId, connection, ordinary])
+  }, [sessionId, rootId, connection, ordinary, attachmentRead])
   useLayoutEffect(() => scope?.attach(), [scope])
   useLayoutEffect(() => scope?.update(images, guard), [scope, images, guard])
   return scope?.access

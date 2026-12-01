@@ -2,46 +2,42 @@ import type { WebContents } from "electron"
 import {
   syncEvents,
   type SessionEventRecord,
-  type SessionGoal,
   type SyncEventUpdate,
+  type VykorClient,
 } from "@rzx/client"
 import type { ScheduledRunRecord } from "@vykor/protocol"
 import type {
-  DesktopActivityUpdate,
+  DesktopScheduledActivityUpdate,
   DesktopScheduledActivity,
-  DesktopSessionActivity,
 } from "../../../shared/activity-types"
 import { IpcEvents } from "../../../shared/ipc-channels"
-import { projectScheduledActivity, projectSessionActivity } from "./activity-projection"
-import { reduceActivityEvent } from "./activity-reducer"
-import { toDesktopSessionRecord } from "../session/session-subscription-service"
+import { projectScheduledActivity } from "./activity-projection"
 import { pumpSubscription } from "../session/session-subscription-pump"
 
-type ActivityClient = Parameters<typeof syncEvents>[0]
+type ActivityClient = Parameters<typeof syncEvents>[0] & Partial<Pick<VykorClient, "session">>
 type CreateIterator = (
   client: ActivityClient,
   signal: AbortSignal
 ) => AsyncIterator<SyncEventUpdate>
 
 interface Subscription {
+  libraryID?: string
   webContents: WebContents
   onDestroyed: () => void
   controller: AbortController
   generation: number
-  snapshot: DesktopActivityUpdate | null
-  sessions: Map<string, DesktopSessionActivity>
-  goals: Map<string, SessionGoal>
+  snapshot: DesktopScheduledActivityUpdate | null
   scheduled: Map<string, DesktopScheduledActivity>
-  deletedSessionIds: Set<string>
   cursor: number
-  baselineReady: Promise<DesktopActivityUpdate>
+  baselineReady: Promise<DesktopScheduledActivityUpdate>
   rejectBaseline: (error: unknown) => void
 }
 
 const defaultCreateIterator: CreateIterator = (client, signal) =>
-  syncEvents(client, { signal, globalReducer: reduceActivityEvent })[Symbol.asyncIterator]()
+  syncEvents(client, { signal, globalReducer: (state, event) => ({ ...state, lastSeq: event.seq }) })[Symbol.asyncIterator]()
 
-export class GlobalActivitySubscriptionService {
+/** Main only publishes scheduled runs. Deletion events revoke native references. */
+export class ScheduledActivitySubscriptionService {
   private readonly owners = new Map<number, Subscription>()
   private nextGeneration = 0
 
@@ -57,7 +53,7 @@ export class GlobalActivitySubscriptionService {
     return this.owners.has(id)
   }
 
-  open(client: ActivityClient, webContents: WebContents): Promise<DesktopActivityUpdate> {
+  open(client: ActivityClient, webContents: WebContents): Promise<DesktopScheduledActivityUpdate> {
     const existing = this.owners.get(webContents.id)
     if (existing) {
       return existing.snapshot
@@ -66,9 +62,9 @@ export class GlobalActivitySubscriptionService {
     }
 
     const controller = new AbortController()
-    let resolveBaseline!: (value: DesktopActivityUpdate) => void
+    let resolveBaseline!: (value: DesktopScheduledActivityUpdate) => void
     let rejectBaseline!: (error: unknown) => void
-    const baselineReady = new Promise<DesktopActivityUpdate>((resolve, reject) => {
+    const baselineReady = new Promise<DesktopScheduledActivityUpdate>((resolve, reject) => {
       resolveBaseline = resolve
       rejectBaseline = reject
     })
@@ -78,10 +74,7 @@ export class GlobalActivitySubscriptionService {
       controller,
       generation: ++this.nextGeneration,
       snapshot: null,
-      sessions: new Map(),
-      goals: new Map(),
       scheduled: new Map(),
-      deletedSessionIds: new Set(),
       cursor: 0,
       baselineReady,
       rejectBaseline,
@@ -114,7 +107,7 @@ export class GlobalActivitySubscriptionService {
         .filter((owner) => !owner.isDestroyed())
         .map(async (owner) => {
           const baseline = await this.open(client, owner)
-          if (!owner.isDestroyed()) owner.send(IpcEvents.activityUpdated, baseline)
+          if (!owner.isDestroyed()) owner.send(IpcEvents.scheduledActivityUpdated, baseline)
         })
     )
   }
@@ -122,8 +115,15 @@ export class GlobalActivitySubscriptionService {
   private async consume(
     client: ActivityClient,
     subscription: Subscription,
-    resolveBaseline: (value: DesktopActivityUpdate) => void
+    resolveBaseline: (value: DesktopScheduledActivityUpdate) => void
   ): Promise<void> {
+    try {
+      subscription.libraryID = await client.session?.library({ signal: subscription.controller.signal })
+    } catch (error) {
+      subscription.rejectBaseline(error)
+      if (this.owners.get(subscription.webContents.id) === subscription) this.close(subscription.webContents.id)
+      return
+    }
     const isCurrent = (): boolean =>
       !subscription.controller.signal.aborted &&
       !subscription.webContents.isDestroyed() &&
@@ -138,19 +138,18 @@ export class GlobalActivitySubscriptionService {
           const first = subscription.snapshot === null
           subscription.snapshot = update
           if (first) resolveBaseline(update)
-          else subscription.webContents.send(IpcEvents.activityUpdated, update)
+          else subscription.webContents.send(IpcEvents.scheduledActivityUpdated, update)
         } else if (subscription.snapshot) {
-          subscription.webContents.send(IpcEvents.activityUpdated, update)
+          subscription.webContents.send(IpcEvents.scheduledActivityUpdated, update)
         }
       },
       onReconnecting: () => {
         if (!subscription.snapshot) return
-        subscription.webContents.send(IpcEvents.activityUpdated, {
+        subscription.webContents.send(IpcEvents.scheduledActivityUpdated, {
           cursor: subscription.cursor,
           delivery: "reconnecting",
-          sessions: [],
           scheduled: [],
-        } satisfies DesktopActivityUpdate)
+        } satisfies DesktopScheduledActivityUpdate)
       },
     })
   }
@@ -158,17 +157,16 @@ export class GlobalActivitySubscriptionService {
   private project(
     subscription: Subscription,
     update: SyncEventUpdate
-  ): DesktopActivityUpdate | null {
+  ): DesktopScheduledActivityUpdate | null {
     if (update.source === "snapshot") {
       return this.fullBaseline(subscription, update.state.lastSeq)
     }
     if (update.source === "reconnecting") {
-      return { cursor: subscription.cursor, delivery: "reconnecting", sessions: [], scheduled: [] }
+      return { cursor: subscription.cursor, delivery: "reconnecting", scheduled: [] }
     }
     const event = update.event
     if (!event || event.seq <= subscription.cursor) return null
     subscription.cursor = event.seq
-    const sessions: DesktopSessionActivity[] = []
     const scheduled: DesktopScheduledActivity[] = []
     const removedSessionIds =
       event.type === "session.deleted" && Array.isArray(event.payload.sessionIds)
@@ -176,11 +174,6 @@ export class GlobalActivitySubscriptionService {
         : []
     if (removedSessionIds.length > 0) {
       const deleted = new Set(removedSessionIds)
-      for (const id of deleted) {
-        subscription.sessions.delete(id)
-        subscription.goals.delete(id)
-        subscription.deletedSessionIds.add(id)
-      }
       this.onSessionsDeleted?.(subscription.webContents.id, removedSessionIds)
       for (const [runId, item] of subscription.scheduled) {
         if (!item.run.sessionId || !deleted.has(item.run.sessionId)) continue
@@ -198,48 +191,21 @@ export class GlobalActivitySubscriptionService {
         if (item.taskId === removedTaskId) subscription.scheduled.delete(runId)
       }
     }
-    const goal = readSessionGoal(event)
-    if (goal && !subscription.deletedSessionIds.has(goal.sessionId))
-      subscription.goals.set(goal.sessionId, goal)
     const run = readScheduledRun(event)
     if (run) {
       const item = projectScheduledActivity(run, event.seq)
       subscription.scheduled.set(run.id, item)
       scheduled.push(item)
-    } else {
-      const sessionId = event.sessionId ?? goal?.sessionId ?? readSessionId(event)
-      if (sessionId && shouldProjectSession(event.type)) {
-        const previous = subscription.sessions.get(sessionId)
-        const activitySeq = isAttentionEvent(event) ? event.seq : (previous?.activitySeq ?? 0)
-        const currentGoal = subscription.goals.get(sessionId)
-        const item = projectSessionActivity(update.state, sessionId, activitySeq, currentGoal)
-        if (item) {
-          // Any newly visible result owns the event that reveals it. A child's
-          // pending permission can obscure an ordinary run just as it can a goal.
-          if (isSessionAttentionChange(previous, item)) item.activitySeq = event.seq
-          if (event.type === "session.created") subscription.deletedSessionIds.delete(sessionId)
-          item.session = toDesktopSessionRecord(item.session)
-          subscription.sessions.set(sessionId, item)
-          sessions.push(item)
-        }
-      }
     }
     if (!subscription.snapshot) return null
-    if (
-      sessions.length === 0 &&
-      scheduled.length === 0 &&
-      !removedTaskId &&
-      removedSessionIds.length === 0
-    )
-      return null
+    if (scheduled.length === 0 && !removedTaskId) return null
     return {
+      ...(subscription.libraryID ? { libraryID: subscription.libraryID } : {}),
       cursor: event.seq,
       delivery: update.source === "live" ? "live" : "catchup",
-      sessions,
       scheduled,
       eventType: event.type,
       ...(removedTaskId ? { removedTaskId } : {}),
-      ...(removedSessionIds.length > 0 ? { removedSessionIds } : {}),
       ...(typeof event.payload.previousStatus === "string" && {
         previousStatus: event.payload.previousStatus,
       }),
@@ -249,44 +215,14 @@ export class GlobalActivitySubscriptionService {
   private fullBaseline(
     subscription: Subscription,
     cursor = subscription.cursor
-  ): DesktopActivityUpdate {
+  ): DesktopScheduledActivityUpdate {
     return {
+      ...(subscription.libraryID ? { libraryID: subscription.libraryID } : {}),
       cursor,
       delivery: "baseline",
-      sessions: [...subscription.sessions.values()],
       scheduled: [...subscription.scheduled.values()],
-      ...(subscription.deletedSessionIds.size > 0
-        ? { removedSessionIds: [...subscription.deletedSessionIds] }
-        : {}),
     }
   }
-}
-
-function readSessionGoal(event: SessionEventRecord): SessionGoal | undefined {
-  if (event.type !== "session.goal.created" && event.type !== "session.goal.updated")
-    return undefined
-  const goal = event.payload.goal
-  return goal &&
-    typeof goal === "object" &&
-    !Array.isArray(goal) &&
-    "id" in goal &&
-    typeof goal.id === "string" &&
-    "sessionId" in goal &&
-    typeof goal.sessionId === "string"
-    ? (goal as SessionGoal)
-    : undefined
-}
-
-function isSessionAttentionChange(
-  previous: DesktopSessionActivity | undefined,
-  next: DesktopSessionActivity
-): boolean {
-  if (next.executionState === "running" || next.executionState === "idle") return false
-  return (
-    previous?.executionState !== next.executionState ||
-    previous?.permissionId !== next.permissionId ||
-    previous?.attentionId !== next.attentionId
-  )
 }
 
 function readScheduledRun(event: SessionEventRecord): ScheduledRunRecord | undefined {
@@ -296,38 +232,4 @@ function readScheduledRun(event: SessionEventRecord): ScheduledRunRecord | undef
   return run && typeof run === "object" && !Array.isArray(run)
     ? (run as ScheduledRunRecord)
     : undefined
-}
-
-function readSessionId(event: SessionEventRecord): string | undefined {
-  const session = event.payload.session
-  return session && typeof session === "object" && "id" in session && typeof session.id === "string"
-    ? session.id
-    : undefined
-}
-
-function shouldProjectSession(type: string): boolean {
-  return (
-    type === "session.created" ||
-    type === "session.updated" ||
-    type === "session.archived" ||
-    type === "session.goal.created" ||
-    type === "session.goal.updated" ||
-    type.startsWith("session.run.") ||
-    type.startsWith("session.task.") ||
-    type === "session.message.created" ||
-    type.startsWith("permission.")
-  )
-}
-
-function isAttentionEvent(event: SessionEventRecord): boolean {
-  if (event.type === "permission.asked") return true
-  if (event.type === "session.message.created") return true
-  if (event.type !== "session.run.updated") return false
-  const run = event.payload.run
-  return Boolean(
-    run &&
-    typeof run === "object" &&
-    "status" in run &&
-    (run.status === "completed" || run.status === "failed" || run.status === "interrupted")
-  )
 }

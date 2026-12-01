@@ -1,3 +1,4 @@
+import { stubSessionOperationWindow } from "./store-test-fixtures"
 import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -66,6 +67,14 @@ function viewWithActiveRun(sessionId: string, runId: string, cursor = 1): Deskto
   }
 }
 
+function viewWithPermission(sessionId: string, id: string): DesktopSessionView {
+  const view = viewWithActiveRun(sessionId, "run")
+  view.permissions = [{
+    id, sessionId, runId: "run", toolName: "AskUser", payload: {}, status: "pending", createdAt: 1, updatedAt: 1,
+  }]
+  return view
+}
+
 describe("prompt actions session runtime", () => {
   beforeEach(() => {
     resetDesktopSessionStore()
@@ -75,9 +84,23 @@ describe("prompt actions session runtime", () => {
     vi.unstubAllGlobals()
   })
 
+  it.each([{ hostPrivate: true }, { pluginAppAction: "action" }])("replies to an AskUser on a host Run through Desktop (%j)", async metadata => {
+    const replyHostPermission = vi.fn(async () => undefined)
+    const replyPermission = vi.fn()
+    stubSessionOperationWindow({ desktop: { sessions: { replyHostPermission, replyPermission } } })
+    const view = viewWithPermission("main", "question")
+    view.runs[0]!.metadata = metadata
+    useDesktopSessionStore.setState({ activeSessionId: "main", sessionView: view })
+    await useDesktopSessionStore.getState().replyPermission("question", "approved", "once", "yes")
+    expect(replyHostPermission).toHaveBeenCalledExactlyOnceWith({
+      sessionId: "main", permissionId: "question", status: "approved", decision: "once", answer: "yes",
+    })
+    expect(replyPermission).not.toHaveBeenCalled()
+  })
+
   it.each(["full_access", "ask"] as const)("binds a main-chat follow-up in %s mode to its selected Run", async (mode) => {
     const sendPrompt = vi.fn(async (_input: SendDesktopPromptInput) => undefined)
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "main",
       sessionView: viewWithActiveRun("main", "active-run"),
@@ -97,7 +120,7 @@ describe("prompt actions session runtime", () => {
 
   it.each(["accepted", "rejected"])("does not recreate a destroyed runtime when a pending send is later %s", async (result) => {
     let finish!: () => void
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt: () => new Promise<void>((resolve, reject) => {
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt: () => new Promise<void>((resolve, reject) => {
       finish = () => result === "accepted" ? resolve() : reject(new Error("Session deleted"))
     }) } } })
     const view = emptySessionView("temporary")
@@ -129,12 +152,13 @@ describe("prompt actions session runtime", () => {
     const delayed = () => new Promise<void>((resolve, reject) => {
       finish = () => result === "accepted" ? resolve() : reject(new Error("Session deleted"))
     })
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { interrupt: delayed, replyPermission: delayed } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { interrupt: delayed, replyPermission: delayed } } })
     useDesktopSessionStore.setState({ activeSessionId: "main", sessionView: emptySessionView("main") })
     const actions = useDesktopSessionStore.getState()
+    const view = viewWithPermission("temporary", "permission-1")
     const request = operation === "interrupt"
-      ? actions.interrupt({ sessionId: "temporary", view: emptySessionView("temporary") })
-      : actions.replyPermission("permission-1", "approved", "once", undefined, "temporary")
+      ? actions.interrupt({ sessionId: "temporary", view })
+      : actions.replyPermission("permission-1", "approved", "once", undefined, "temporary", { view })
     useDesktopSessionStore.setState({ sessionRuntimes: {} })
     await vi.waitFor(() => expect(finish).toBeTypeOf("function"))
     finish()
@@ -145,7 +169,7 @@ describe("prompt actions session runtime", () => {
 
   it("preserves a failed plugin draft and retries the same structured submission", async () => {
     const received: SendDesktopPromptInput[] = []
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { checkPromptAccepted: vi.fn().mockResolvedValue(false), sendPrompt: async (input: SendDesktopPromptInput) => {
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { checkPromptAccepted: vi.fn().mockResolvedValue(false), sendPrompt: async (input: SendDesktopPromptInput) => {
       received.push(input)
       if (received.length === 1) throw new Error("session_plugin_capability_unavailable")
     } } } })
@@ -179,7 +203,7 @@ describe("prompt actions session runtime", () => {
           resolveSend = resolve
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
       sessionView: null,
@@ -210,7 +234,7 @@ describe("prompt actions session runtime", () => {
 
   it("sends an attachment-only snapshot in ready-card order", async () => {
     const sendPrompt = vi.fn(async () => undefined)
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({ activeSessionId: "session-1" })
     const attachments = [
       readyAttachment("draft-b", "asset-b"),
@@ -239,7 +263,7 @@ describe("prompt actions session runtime", () => {
 
   it("does not send while any attachment is not ready", async () => {
     const sendPrompt = vi.fn(async () => undefined)
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({ activeSessionId: "session-1" })
     const uploading = { ...readyAttachment("draft-a", "asset-a"), status: "uploading" as const }
 
@@ -258,7 +282,7 @@ describe("prompt actions session runtime", () => {
           resolveSend = resolve
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     const submitted = readyAttachment("draft-submitted", "asset-submitted")
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
@@ -293,7 +317,7 @@ describe("prompt actions session runtime", () => {
     const sendPrompt = vi.fn<(input: SendDesktopPromptInput) => Promise<void>>(async () => {
       throw new Error("offline")
     })
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     const attachment = readyAttachment("draft-a", "asset-a")
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
@@ -315,7 +339,7 @@ describe("prompt actions session runtime", () => {
     const sendPrompt = vi.fn<(input: SendDesktopPromptInput) => Promise<void>>(async () => {
       throw new Error("offline")
     })
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({ activeSessionId: "session-1" })
     const first = readyAttachment("draft-a", "asset-a")
     const second = readyAttachment("draft-b", "asset-b")
@@ -332,7 +356,7 @@ describe("prompt actions session runtime", () => {
 
   it("submits a selected skill as an ordered item and keeps attachments", async () => {
     const sendPrompt = vi.fn(async () => undefined)
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({ activeSessionId: "session-1" })
     const document = composerDocument([
       { type: "text", text: "review " },
@@ -355,7 +379,7 @@ describe("prompt actions session runtime", () => {
 
   it("submits a selected skill even when it has no task text", async () => {
     const sendPrompt = vi.fn(async () => undefined)
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({ activeSessionId: "session-1" })
     const document = composerDocument([
       { type: "skill", name: "archify", path: "D:/skills/archify/SKILL.md", displayName: "Archify" },
@@ -378,7 +402,7 @@ describe("prompt actions session runtime", () => {
           else resolveNew = resolve
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-old",
       sessionView: null,
@@ -414,8 +438,8 @@ describe("prompt actions session runtime", () => {
           resolveReply = resolve
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { replyPermission } } })
-    useDesktopSessionStore.setState({ activeSessionId: "session-1" })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { replyPermission } } })
+    useDesktopSessionStore.setState({ activeSessionId: "session-1", sessionView: viewWithPermission("session-1", "permission-1") })
 
     const firstReply = useDesktopSessionStore.getState().replyPermission("permission-1", "approved")
     const secondReply = useDesktopSessionStore.getState().replyPermission("permission-1", "denied")
@@ -441,7 +465,7 @@ describe("prompt actions session runtime", () => {
           rejectSend = reject
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
       sessionView: null,
@@ -476,7 +500,7 @@ describe("prompt actions session runtime", () => {
           rejectPromote = reject
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { promoteQueuedPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { promoteQueuedPrompt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
       sessionView: null,
@@ -518,7 +542,7 @@ describe("prompt actions session runtime", () => {
           rejectInterrupt = reject
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { interrupt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { interrupt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
       sessionView: {
@@ -567,7 +591,7 @@ describe("prompt actions session runtime", () => {
           resolveInterrupt = resolve
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { interrupt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { interrupt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
       sessionView: viewWithActiveRun("session-1", "run-1"),
@@ -587,7 +611,7 @@ describe("prompt actions session runtime", () => {
 
   it("keeps stopping after the RPC succeeds until the targeted run is terminal", async () => {
     const interrupt = vi.fn(async () => undefined)
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { interrupt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { interrupt } } })
     const view = viewWithActiveRun("session-1", "run-1")
     useDesktopSessionStore.setState({ activeSessionId: "session-1", sessionView: view })
 
@@ -623,7 +647,7 @@ describe("prompt actions session runtime", () => {
               resolveNext = resolve
             })
         )
-      vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { interrupt } } })
+      stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { interrupt } } })
       const oldView = viewWithActiveRun("session-1", "run-old")
       useDesktopSessionStore.setState({ activeSessionId: "session-1", sessionView: oldView })
       const previous = useDesktopSessionStore.getState().interrupt()
@@ -661,7 +685,7 @@ describe("prompt actions session runtime", () => {
       .fn()
       .mockRejectedValueOnce(new Error("stop unavailable"))
       .mockResolvedValueOnce(undefined)
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { interrupt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { interrupt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
       sessionView: viewWithActiveRun("session-1", "run-1"),
@@ -680,16 +704,16 @@ describe("prompt actions session runtime", () => {
     expect(Object.values(sessionRuntime("session-1").operations)[0]!.error).toBeUndefined()
   })
 
-  it("finishes a session-wide stop without a target run when the RPC settles", async () => {
+  it("keeps stop local when there is neither a verified Run nor a pending native request", async () => {
     const interrupt = vi.fn(async () => undefined)
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { interrupt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { interrupt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
       sessionView: emptySessionView("session-1"),
     })
 
     await useDesktopSessionStore.getState().interrupt()
-    expect(interrupt).toHaveBeenCalledWith({ sessionId: "session-1" })
+    expect(interrupt).not.toHaveBeenCalled()
     expect(sessionRuntime("session-1").operations).toEqual({})
   })
 })
@@ -757,7 +781,7 @@ describe("prompt actions with an explicit ordinary session target", () => {
   it("sends ordered context, skill, plugin and attachments to B while A keeps running", async () => {
     const received: SendDesktopPromptInput[] = []
     let resolveSend!: () => void
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt: (input: SendDesktopPromptInput) => {
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt: (input: SendDesktopPromptInput) => {
       received.push(input)
       return new Promise<void>((resolve) => { resolveSend = resolve })
     } } } })
@@ -821,7 +845,7 @@ describe("prompt actions with an explicit ordinary session target", () => {
 
   it("uses B's visible run to place its submission in the queue", async () => {
     let resolveSend!: () => void
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt: () =>
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt: () =>
       new Promise<void>((resolve) => { resolveSend = resolve })
     } } })
     useDesktopSessionStore.setState({ activeSessionId: "session-a", sessionView: emptySessionView("session-a") })
@@ -838,7 +862,7 @@ describe("prompt actions with an explicit ordinary session target", () => {
 
   it("reuses B's failed structured input id with the same automatic context", async () => {
     const received: SendDesktopPromptInput[] = []
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { checkPromptAccepted: vi.fn().mockResolvedValue(false), sendPrompt: async (input: SendDesktopPromptInput) => {
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { checkPromptAccepted: vi.fn().mockResolvedValue(false), sendPrompt: async (input: SendDesktopPromptInput) => {
       received.push(input)
       if (received.length === 1) throw new Error("offline")
     } } } })
@@ -861,7 +885,7 @@ describe("prompt actions with an explicit ordinary session target", () => {
 
   it("preserves B's later draft edit when its earlier context-backed send succeeds", async () => {
     let resolveSend!: () => void
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt: () =>
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt: () =>
       new Promise<void>((resolve) => { resolveSend = resolve })
     } } })
     const document = composerDocument([{ type: "text", text: "old B draft" }])
@@ -885,7 +909,7 @@ describe("prompt actions with an explicit ordinary session target", () => {
   it("accepts B's auxiliary input confirmation before a lost response without retry or failure", async () => {
     const received: SendDesktopPromptInput[] = []
     let rejectSend!: (error: Error) => void
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt: (input: SendDesktopPromptInput) => {
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt: (input: SendDesktopPromptInput) => {
       received.push(input)
       return new Promise<void>((_resolve, reject) => { rejectSend = reject })
     } } } })
@@ -949,7 +973,7 @@ describe("prompt actions with an explicit ordinary session target", () => {
   it("stops B's clicked run and ignores a late failure after B confirms it stopped", async () => {
     let rejectInterrupt!: (error: Error) => void
     const interrupt = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectInterrupt = reject }))
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { interrupt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { interrupt } } })
     const primary = emptySessionView("session-a")
     primary.session.status = "running"
     primary.runs = [{ id: "run-a", sessionId: "session-a", status: "running", metadata: {}, createdAt: 1, updatedAt: 1 }]
@@ -974,10 +998,11 @@ describe("prompt actions with an explicit ordinary session target", () => {
   it("approves B's permission once and reconciles its auxiliary approval", async () => {
     let rejectReply!: (error: Error) => void
     const replyPermission = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectReply = reject }))
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { replyPermission } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { replyPermission } } })
     useDesktopSessionStore.setState({ activeSessionId: "session-a" })
-    const request = useDesktopSessionStore.getState().replyPermission("permission-b", "approved", "once", "yes", "session-b")
-    await useDesktopSessionStore.getState().replyPermission("permission-b", "denied", "once", undefined, "session-b")
+    const target = { view: viewWithPermission("session-b", "permission-b") }
+    const request = useDesktopSessionStore.getState().replyPermission("permission-b", "approved", "once", "yes", "session-b", target)
+    await useDesktopSessionStore.getState().replyPermission("permission-b", "denied", "once", undefined, "session-b", target)
     expect(replyPermission).toHaveBeenCalledTimes(1)
     expect(replyPermission).toHaveBeenCalledWith({ permissionId: "permission-b", status: "approved", decision: "once", answer: "yes" })
     expect(sessionRuntime("session-b").operations["session-b:permission-b"]).toMatchObject({ phase: "pending", target: "permission-b" })
@@ -1009,7 +1034,7 @@ describe("desktop session store prompt intent boundaries", () => {
   it("keeps normal composer sends on sendPrompt after an interrupted run", async () => {
     const sendPrompt = vi.fn(async () => undefined)
     const editLatestPrompt = vi.fn(async () => undefined)
-    vi.stubGlobal("window", {
+    stubSessionOperationWindow({
       desktop: { businessData: businessDataFixture, sessions: { sendPrompt, editLatestPrompt } },
     })
     useDesktopSessionStore.setState({
@@ -1065,7 +1090,7 @@ describe("desktop session store prompt intent boundaries", () => {
         else resolveNew = resolve
       })
     })
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-old",
     })
@@ -1094,7 +1119,7 @@ describe("desktop session store prompt intent boundaries", () => {
           resolveSend = resolve
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
     })
@@ -1130,7 +1155,7 @@ describe("desktop session store prompt intent boundaries", () => {
           resolveSend = resolve
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     const runningView = emptySessionView("session-1")
     runningView.session.status = "running"
     runningView.runs = [
@@ -1166,7 +1191,7 @@ describe("desktop session store prompt intent boundaries", () => {
     const sendPrompt = vi.fn(async (input: { id: string; sessionId: string; content: string }) => {
       void input
     })
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
       sessionView: emptySessionView("session-1"),
@@ -1264,7 +1289,7 @@ describe("desktop session store prompt intent boundaries", () => {
         rejectSend = reject
       })
     })
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
       sessionView: emptySessionView("session-1"),
@@ -1305,7 +1330,7 @@ describe("desktop session store prompt intent boundaries", () => {
       .fn()
       .mockRejectedValueOnce(new Error("response lost"))
       .mockResolvedValueOnce(undefined)
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { checkPromptAccepted: vi.fn().mockResolvedValue(false), sendPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { checkPromptAccepted: vi.fn().mockResolvedValue(false), sendPrompt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
     })
@@ -1325,7 +1350,7 @@ describe("desktop session store prompt intent boundaries", () => {
 
   it("waits for the pending mode save before editing and resubmitting", async () => {
     const editLatestPrompt = vi.fn(async () => undefined)
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { editLatestPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { editLatestPrompt } } })
     useDesktopSessionStore.setState({ activeSessionId: "session-1", pendingModeChanges: { "session-1": true } })
 
     await useDesktopSessionStore.getState().editLatestMessage("message-1", "replacement")
@@ -1339,7 +1364,7 @@ describe("desktop session store prompt intent boundaries", () => {
 
   it("includes the selected source message when explicitly editing", async () => {
     const editLatestPrompt = vi.fn(async () => undefined)
-    vi.stubGlobal("window", {
+    stubSessionOperationWindow({
       desktop: { businessData: businessDataFixture, sessions: { editLatestPrompt } },
     })
     useDesktopSessionStore.setState({ activeSessionId: "session-1" })
@@ -1357,7 +1382,7 @@ describe("desktop session store prompt intent boundaries", () => {
 
   it("preserves structured items when editing a task with a selected skill", async () => {
     const editLatestPrompt = vi.fn(async () => undefined)
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { editLatestPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { editLatestPrompt } } })
     const view = emptySessionView("session-1", 1)
     const originalItems = [
       { type: "skill" as const, name: "archify", path: "D:/skills/archify/SKILL.md" },
@@ -1406,7 +1431,7 @@ describe("desktop session store prompt intent boundaries", () => {
 
   it("preserves authoritative ordered attachment refs when editing a pure-attachment message", async () => {
     const editLatestPrompt = vi.fn(async () => undefined)
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { editLatestPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { editLatestPrompt } } })
     const view = emptySessionView("session-1", 1)
     view.messages = [
       {
@@ -1457,7 +1482,7 @@ describe("desktop session store prompt intent boundaries", () => {
       .fn()
       .mockRejectedValueOnce(new Error("response lost"))
       .mockResolvedValueOnce(undefined)
-    vi.stubGlobal("window", {
+    stubSessionOperationWindow({
       desktop: { businessData: businessDataFixture, sessions: { editLatestPrompt } },
     })
     useDesktopSessionStore.setState({
@@ -1489,7 +1514,7 @@ describe("desktop session store prompt intent boundaries", () => {
           resolveSend = resolve
         })
     )
-    vi.stubGlobal("window", {
+    stubSessionOperationWindow({
       desktop: { businessData: businessDataFixture, sessions: { editLatestPrompt, sendPrompt } },
     })
     useDesktopSessionStore.setState({
@@ -1515,7 +1540,7 @@ describe("desktop session store prompt intent boundaries", () => {
 
   it("binds stop to the active run visible at click time", async () => {
     const interrupt = vi.fn(async () => undefined)
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { interrupt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { interrupt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
       sessionView: {
@@ -1544,7 +1569,7 @@ describe("desktop session store prompt intent boundaries", () => {
   it("promotes and cancels the exact durable queued prompt", async () => {
     const promoteQueuedPrompt = vi.fn(async () => undefined)
     const cancelQueuedPrompt = vi.fn(async () => undefined)
-    vi.stubGlobal("window", {
+    stubSessionOperationWindow({
       desktop: { businessData: businessDataFixture, sessions: { promoteQueuedPrompt, cancelQueuedPrompt } },
     })
     useDesktopSessionStore.setState({
@@ -1581,7 +1606,7 @@ describe("desktop session store prompt intent boundaries", () => {
           resolvePromote = resolve
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { promoteQueuedPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { promoteQueuedPrompt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
       sessionView: emptySessionView("session-1"),
@@ -1621,7 +1646,7 @@ describe("desktop session store prompt intent boundaries", () => {
           resolvePromote = resolve
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { promoteQueuedPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { promoteQueuedPrompt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
       sessionView: emptySessionView("session-1"),
@@ -1646,7 +1671,7 @@ describe("desktop session store prompt intent boundaries", () => {
           rejectPromote = reject
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { promoteQueuedPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { promoteQueuedPrompt } } })
     const pendingView = emptySessionView("session-1", 1)
     pendingView.runs = [
       {
@@ -1686,7 +1711,7 @@ describe("desktop session store prompt intent boundaries", () => {
     const promoteQueuedPrompt = vi.fn(async () => {
       throw new Error("Active run changed")
     })
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { promoteQueuedPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { promoteQueuedPrompt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
       sessionView: emptySessionView("session-1"),
@@ -1712,7 +1737,7 @@ describe("desktop session store prompt intent boundaries", () => {
           rejectPromote = reject
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { promoteQueuedPrompt } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { promoteQueuedPrompt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
       sessionView: emptySessionView("session-1"),

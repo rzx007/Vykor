@@ -24,12 +24,14 @@ export class EventResource {
   }
 
   stream(
-    options: EventSyncOptions & { transportReconnect?: boolean } = {},
+    options: EventSyncOptions & { transportReconnect?: boolean; agentParentId?: string; agentTaskId?: string } = {},
   ): AsyncIterable<SessionEventRecord> {
     const query = {
       partView: options.partView,
       cursor: options.cursor,
       sessionId: options.sessionId,
+      agentParentId: options.agentParentId,
+      agentTaskId: options.agentTaskId,
     };
     return this.sse.stream(
       this.transport.resolveUrl("/events/stream", query),

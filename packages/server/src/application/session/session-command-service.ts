@@ -10,10 +10,11 @@ import type { PluginLifecycle, PluginLifecycleScope } from "./plugins/plugin-lif
 
 export type CreateSessionCommand = CreateSessionInput;
 
-export type ForkSessionCommand = ForkSessionInput;
+export type ForkSessionCommand = ForkSessionInput & { id?: string };
 
 export interface UpdateSessionCommand {
   title?: string;
+  pinned?: boolean;
   agent?: string | null;
   metadata?: Record<string, unknown>;
 }
@@ -71,6 +72,7 @@ export interface SessionCommandRuntimeControl {
 }
 
 export interface SessionCommandOperationGate {
+  waitForBarrier?(target: { kind: "session"; sessionId: string; cwd: string }): Promise<void>;
   tryEnterBarrier(
     target: { kind: "session"; sessionId: string; cwd: string },
     predicate: () => boolean,
@@ -80,6 +82,12 @@ export interface SessionCommandOperationGate {
       startedAt: number;
     },
   ): { release(): void } | null | undefined;
+}
+
+class SessionDeletionBusy extends SessionApplicationError {
+  constructor(readonly target: { kind: "session"; sessionId: string; cwd: string }) {
+    super(409, "Session is busy with another operation");
+  }
 }
 
 export interface SessionCommandEvents {
@@ -232,7 +240,7 @@ export class SessionCommandService {
     return session;
   }
 
-  forkSession(sessionId: string, input: ForkSessionCommand = {}): SessionRecord {
+  forkSession(sessionId: string, input: ForkSessionCommand = {}, recordReceipt?: (session: SessionRecord) => void): SessionRecord {
     this.assertReady();
     const source = this.options.sessions.getSession(sessionId);
     if (!source)
@@ -255,6 +263,7 @@ export class SessionCommandService {
       ...(input.afterMessageId ? { afterMessageId: input.afterMessageId } : {}),
     });
     const sessionInput = {
+      ...(input.id ? { id: input.id } : {}),
       parentId: source.id,
       ...(input.storage !== undefined ? { storage: input.storage } : {}),
       ...(source.projectId ? { projectId: source.projectId } : {}),
@@ -266,14 +275,19 @@ export class SessionCommandService {
     };
     let fork: SessionRecord;
     try {
-      fork = input.copyHistory === false
-        ? this.options.sessions.createSession(sessionInput)
-        : this.options.sessions.forkSessionWithHistory({
+      const create = () => {
+        const session = input.copyHistory === false
+          ? this.options.sessions.createSession(sessionInput)
+          : this.options.sessions.forkSessionWithHistory({
             sourceSessionId: source.id,
             ...(input.beforeMessageId ? { beforeMessageId: input.beforeMessageId } : {}),
             ...(input.afterMessageId ? { afterMessageId: input.afterMessageId } : {}),
             session: sessionInput,
           });
+        recordReceipt?.(session);
+        return session;
+      };
+      fork = recordReceipt ? this.options.transactions.transaction(create) : create();
     } catch (error) {
       if (error instanceof Error && error.message === "Fork point not found") {
         throw new SessionApplicationError(404, error.message);
@@ -288,13 +302,14 @@ export class SessionCommandService {
   async updateSession(
     sessionId: string,
     input: UpdateSessionCommand,
+    guard?: () => void,
   ): Promise<SessionRecord> {
     const runtime = input.metadata?.runtime;
     const affectsPlugins = isRecord(runtime) && Object.hasOwn(runtime, "pluginsEnabled");
     const session = affectsPlugins && this.options.sessions.getSession(sessionId);
     if (session && this.options.pluginLifecycle) return this.options.pluginLifecycle.withMutation(
-      { kind: "cwd", cwd: session.cwd, sessionId }, () => this.enqueueUpdateSession(sessionId, input));
-    return this.enqueueUpdateSession(sessionId, input);
+      { kind: "cwd", cwd: session.cwd, sessionId }, () => this.enqueueUpdateSession(sessionId, input, guard));
+    return this.enqueueUpdateSession(sessionId, input, guard);
   }
 
   async clearWorktreeBinding(
@@ -348,11 +363,12 @@ export class SessionCommandService {
   private async enqueueUpdateSession(
     sessionId: string,
     input: UpdateSessionCommand,
+    guard?: () => void,
   ): Promise<SessionRecord> {
     const previous = this.updateQueues.get(sessionId) ?? Promise.resolve();
     const update = previous.then(
-      () => this.updateSessionWork(sessionId, input),
-      () => this.updateSessionWork(sessionId, input),
+      () => this.updateSessionWork(sessionId, input, guard),
+      () => this.updateSessionWork(sessionId, input, guard),
     );
     const settled = update.then(() => undefined, () => undefined);
     this.updateQueues.set(sessionId, settled);
@@ -367,10 +383,14 @@ export class SessionCommandService {
   private async updateSessionWork(
     sessionId: string,
     input: UpdateSessionCommand,
+    guard?: () => void,
   ): Promise<SessionRecord> {
     this.assertReady();
-    const existing = this.options.sessions.getSession(sessionId);
-    if (!existing) throw new SessionApplicationError(404, "Session not found");
+    guard?.();
+    const stored = this.options.sessions.getSession(sessionId);
+    if (!stored) throw new SessionApplicationError(404, "Session not found");
+    const existing = guard && typeof readRuntimeMetadata(stored.metadata).model !== "string"
+      ? { ...stored, metadata: patchSessionRuntimeMetadata(stored.metadata, { model: stored.model }) } : stored;
     if (Object.hasOwn(readRuntimeMetadata(input.metadata ?? {}), "replyStyle")) {
       throw new SessionApplicationError(400, "Unknown runtime config field: replyStyle");
     }
@@ -380,6 +400,13 @@ export class SessionCommandService {
     let mergedMetadata = input.metadata
       ? mergeSessionMetadata(existing.metadata, input.metadata)
       : undefined;
+    if (input.pinned !== undefined) {
+      const current = existing.metadata.desktop;
+      const desktop = isRecord(current) ? { ...current } : {};
+      if (input.pinned) desktop.pinnedAt ??= Date.now();
+      else delete desktop.pinnedAt;
+      mergedMetadata = { ...(mergedMetadata ?? existing.metadata), desktop };
+    }
     if (mergedMetadata) {
       const incomingRuntime = readRuntimeMetadata(input.metadata ?? {});
       if (Object.prototype.hasOwnProperty.call(incomingRuntime, "effort")) {
@@ -501,6 +528,7 @@ export class SessionCommandService {
         && !this.options.runtimeControl.hasActiveWorkForSession(sessionId)
         && !this.options.runtimeControl.hasLiveChild(sessionId);
       const session = this.options.transactions.transaction(() => {
+        guard?.();
         const updated = this.options.sessions.updateSession(sessionId, {
           title: input.title,
           model: nextModel,
@@ -548,11 +576,12 @@ export class SessionCommandService {
     await this.options.runtimeControl.closeAgent(sessionId);
   }
 
-  async archiveSessionTree(sessionId: string): Promise<SessionRecord> {
+  async archiveSessionTree(sessionId: string, guard?: () => void, checkRelations?: () => void): Promise<SessionRecord> {
     this.assertReady();
+    guard?.();
     const existing = this.archivePromises.get(sessionId);
     if (existing) return await existing;
-    const archive = this.archiveSessionTreeWork(sessionId).finally(() => {
+    const archive = this.archiveSessionTreeWork(sessionId, guard, checkRelations).finally(() => {
       if (this.archivePromises.get(sessionId) === archive) {
         this.archivePromises.delete(sessionId);
       }
@@ -561,44 +590,77 @@ export class SessionCommandService {
     return await archive;
   }
 
-  async deleteSessionTree(sessionId: string): Promise<string[]> {
+  deleteSessionTree(sessionId: string, guard?: () => void): Promise<string[]> {
+    return this.deleteTree(sessionId, guard, false);
+  }
+
+  deleteReleasedTemporaryTree(sessionId: string, guard: () => void): Promise<string[]> {
+    return this.deleteTree(sessionId, guard, true);
+  }
+
+  private async deleteTree(sessionId: string, guard: (() => void) | undefined, documentClosed: boolean): Promise<string[]> {
     this.assertReady();
+    guard?.();
     const leases: Array<{ release(): void }> = [];
+    const release = () => { for (const lease of leases.splice(0).reverse()) lease.release(); };
+    const interruptedRuns = new Map<string, string[]>();
+    const stop = async (id: string) => {
+      guard?.();
+      if (interruptedRuns.has(id)) return;
+      const interrupted = this.options.runtimeControl.interruptSession(id);
+      await this.options.runtimeControl.interruptLiveChild(id, "Session deleted");
+      interruptedRuns.set(id, [interrupted.activeRunId, ...interrupted.queuedRunIds].filter((runId): runId is string => !!runId));
+    };
+    if (documentClosed) {
+      // An App tool can hold a shared lease until its Run is interrupted. Stop new
+      // admissions and signal existing work before waiting for an exclusive lease.
+      const checkpoint = this.options.events.checkpoint();
+      const ids = this.visitDeletionTree(sessionId, session => this.options.sessions.beginArchive(session.id));
+      this.options.events.publishSince(checkpoint);
+      for (const id of ids) await stop(id);
+    }
     try {
-      const sessionIds = this.acquireSessionTreeDeletionBarriers(sessionId, leases);
-      const interruptedRuns = new Map<string, string[]>();
-      for (const id of sessionIds) {
-        const interrupted = this.options.runtimeControl.interruptSession(id);
-        await this.options.runtimeControl.interruptLiveChild(id, "Session deleted");
-        interruptedRuns.set(
-          id,
-          [interrupted.activeRunId, ...interrupted.queuedRunIds].filter(
-            (runId): runId is string => !!runId,
-          ),
-        );
+      let sessionIds: string[];
+      for (;;) {
+        guard?.();
+        try {
+          sessionIds = this.visitDeletionTree(sessionId, session => leases.push(this.acquireDeletionBarrier(session)));
+          break;
+        } catch (error) {
+          if (!documentClosed || !(error instanceof SessionDeletionBusy) || !this.options.operationGate.waitForBarrier) throw error;
+          release();
+          await this.options.operationGate.waitForBarrier(error.target);
+        }
       }
+      for (const id of sessionIds) await stop(id);
       for (const id of [...sessionIds].reverse()) {
         await this.options.runtimeControl.waitForRuns(interruptedRuns.get(id) ?? []);
+        guard?.();
         await this.options.runtimeControl.closeAgent(id);
       }
+      guard?.();
       const checkpoint = this.options.events.checkpoint();
       const deleted = this.options.sessions.deleteSessionTree(sessionId);
       for (const id of deleted) this.options.contextUsageCache?.invalidate(id);
       this.options.events.publishSince(checkpoint);
       return deleted;
     } finally {
-      for (const lease of leases.reverse()) lease.release();
+      release();
     }
   }
 
-  private acquireSessionTreeDeletionBarriers(
-    sessionId: string,
-    leases: Array<{ release(): void }>,
-  ): string[] {
+  private visitDeletionTree(sessionId: string, visit: (session: SessionRecord) => void): string[] {
     const current = this.options.sessions.getSession(sessionId);
     if (!current) throw new SessionApplicationError(404, `Session not found: ${sessionId}`);
+    visit(current);
+    const children = this.options.sessions.listChildSessions(sessionId, { includeArchived: true });
+    return [sessionId, ...children.flatMap(child => this.visitDeletionTree(child.id, visit))];
+  }
+
+  private acquireDeletionBarrier(session: SessionRecord): { release(): void } {
+    const target = { kind: "session" as const, sessionId: session.id, cwd: session.cwd };
     const lease = this.options.operationGate.tryEnterBarrier(
-      { kind: "session", sessionId, cwd: current.cwd },
+      target,
       () => true,
       {
         operationId: randomUUID(),
@@ -606,20 +668,11 @@ export class SessionCommandService {
         startedAt: Date.now(),
       },
     );
-    if (!lease) throw new SessionApplicationError(409, "Session is busy with another operation");
-    leases.push(lease);
-    const children = this.options.sessions.listChildSessions(sessionId, {
-      includeArchived: true,
-    });
-    return [
-      sessionId,
-      ...children.flatMap((child) =>
-        this.acquireSessionTreeDeletionBarriers(child.id, leases),
-      ),
-    ];
+    if (!lease) throw new SessionDeletionBusy(target);
+    return lease;
   }
 
-  private async archiveSessionTreeWork(sessionId: string): Promise<SessionRecord> {
+  private async archiveSessionTreeWork(sessionId: string, guard?: () => void, checkRelations?: () => void): Promise<SessionRecord> {
     const beforeClosing = this.options.events.checkpoint();
     const current = this.options.sessions.getSession(sessionId);
     if (!current) throw new SessionApplicationError(404, `Session not found: ${sessionId}`);
@@ -635,6 +688,7 @@ export class SessionCommandService {
     );
     if (!lease) throw new SessionApplicationError(409, "Session is busy with another operation");
     try {
+      guard?.();
       this.options.sessions.beginArchive(sessionId);
       this.options.events.publishSince(beforeClosing);
       const interrupted = this.options.runtimeControl.interruptSession(sessionId);
@@ -645,12 +699,16 @@ export class SessionCommandService {
 
       const children = this.options.sessions.listChildSessions(sessionId);
       await liveInterrupt;
-      for (const child of children) await this.archiveSessionTree(child.id);
+      // Once marked closing, finish the accepted archive. Recheck its relations
+      // before affecting any descendant after an asynchronous stop.
+      checkRelations?.();
+      for (const child of children) await this.archiveSessionTree(child.id, checkRelations, checkRelations);
       const interruptedRunIds = [interrupted.activeRunId, ...interrupted.queuedRunIds].filter(
         (runId): runId is string => !!runId,
       );
       await this.options.runtimeControl.waitForRuns(interruptedRunIds);
       await this.options.runtimeControl.closeAgent(sessionId);
+      checkRelations?.();
       const before = this.options.events.checkpoint();
       const session = this.options.sessions.archiveSession(sessionId);
       this.options.contextUsageCache?.invalidate(sessionId);

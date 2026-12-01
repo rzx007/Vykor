@@ -4,13 +4,13 @@ import type { DesktopActivityUpdate } from "@shared/activity-types"
 import { playNotificationSound } from "@renderer/lib/notification-sound"
 import { normalizeNotificationSounds } from "@shared/settings-types"
 
-import { applyActivityUpdate as reduceActivity, markSessionRead } from "./activity-state"
-import { saveActivityPersistence } from "./activity-persistence"
+import { applyActivityUpdate as reduceActivity, createActivityState, markSessionRead, type ActivityNotification } from "./activity-state"
+import { readActivityPersistence, saveActivityPersistence } from "./activity-persistence"
 import { clearPersistedActiveSessionId } from "./persistence"
 import { saveComposerRecovery } from "./composer-recovery"
 import { toast } from "@renderer/lib/toast"
 import { sidebarQuery, type SidebarConnection } from "./sidebar-query"
-import { observeSession, StaleSessionSnapshotError, usesDirectSessionRead } from "./session-observation"
+import { observeSession, StaleSessionSnapshotError } from "./session-observation"
 import { desktopSessionRecord, desktopSessionView } from "@shared/session-view"
 import { isTopLevelSession, upsertSession } from "./helpers"
 import { createAttachmentActions } from "./attachment-actions"
@@ -32,10 +32,8 @@ import { createSessionActions } from "./session-actions"
 import { selectActiveSessionRecord } from "./selectors"
 import { createGoalActions } from "./goal-actions"
 import { createApplySessionUpdate } from "./session-view-actions"
-import { applySessionPartDeltas } from "./session-view-state"
-import { createSessionUpdateDeliveryAcknowledger } from "./session-update-delivery"
 import type { DesktopSessionState } from "./types"
-import { sessionAccessReauthorizeMessage, type DesktopSessionUpdate } from "@shared/session-types"
+import { sessionAccessReauthorizeMessage } from "@shared/session-types"
 
 const selectedProjectGitRefreshScheduler = createSelectedProjectGitRefreshScheduler(
   (options) => useDesktopSessionStore.getState().refreshSelectedProjectGit(options),
@@ -46,11 +44,11 @@ const goalRefreshScheduler = createGoalRefreshScheduler(
   1_000
 )
 let desktopSessionEventSubscriptionCount = 0
-let detachDesktopSessionUpdates: (() => void) | null = null
 let directObservation: ReturnType<typeof attachDirectSessionObservation> | undefined
 let detachDesktopDaemonStatus: (() => void) | null = null
 let detachDesktopAttachmentUploads: (() => void) | null = null
 let detachDesktopActivity: (() => void) | null = null
+let detachScopedActivity: (() => void) | null = null
 let refreshSidebarTimer: ReturnType<typeof setTimeout> | undefined
 let activitySidebarRevision = -1
 const seenActivitySessions = new Set<string>()
@@ -84,8 +82,9 @@ export const useDesktopSessionStore = create<DesktopSessionState>((set, get) => 
     applyActivityUpdate: (update: DesktopActivityUpdate) => {
       const previous = get().activity
       const removedSessions = new Set(update.removedSessionIds ?? [])
+      const unavailableSessions = new Set([...removedSessions, ...(update.outsideScopeSessionIds ?? [])])
       const activeDeleted =
-        get().activeSessionId !== null && removedSessions.has(get().activeSessionId!)
+        get().activeSessionId !== null && unavailableSessions.has(get().activeSessionId!)
       const viewedSessionId =
         get().sessionView?.session.id === get().activeSessionId ? get().activeSessionId : null
       const {
@@ -94,6 +93,8 @@ export const useDesktopSessionStore = create<DesktopSessionState>((set, get) => 
         sounds,
       } = reduceActivity(previous, update, viewedSessionId)
       if (activity === previous) return
+      const scoped = update.source === "scoped-session"
+      const scope = get().sidebarScope
       const acceptedSessions = update.sessions.flatMap((item) => {
         const session = activity.sessions[item.session.id]?.session
         return session && isTopLevelSession(session) ? [session] : []
@@ -102,9 +103,9 @@ export const useDesktopSessionStore = create<DesktopSessionState>((set, get) => 
         activitySidebarRevision = sidebarQuery.revision()
         seenActivitySessions.clear()
       }
-      const scope = get().sidebarScope
       const refreshesDirectory = update.delivery === "live" ||
-        (update.delivery === "catchup" && update.eventType === "session.created")
+        (update.delivery === "catchup" && update.eventType === "session.created") ||
+        (scoped && update.delivery === "baseline" && previous.initialized)
       if (scope && get().loadStatus === "ready" && sidebarQuery.connection && refreshesDirectory) {
         const unseen = acceptedSessions.filter(session =>
           !scope.sessions.has(session.id) && !seenActivitySessions.has(session.id))
@@ -117,8 +118,15 @@ export const useDesktopSessionStore = create<DesktopSessionState>((set, get) => 
           }, 250)
         }
       }
+      const sidebarSessions = scoped ? acceptedSessions.filter(session => scope?.sessions.has(session.id)) : acceptedSessions
       set((current) => ({
         activity,
+        ...(unavailableSessions.size > 0 && current.sidebarScope ? {
+          sidebarScope: {
+            ...current.sidebarScope,
+            sessions: new Set([...current.sidebarScope.sessions].filter(id => !unavailableSessions.has(id))),
+          },
+        } : {}),
         ...(removedSessions.size
           ? {
               composerDraftsByScope: Object.fromEntries(
@@ -131,7 +139,7 @@ export const useDesktopSessionStore = create<DesktopSessionState>((set, get) => 
               ),
             }
           : {}),
-        sessions: acceptedSessions
+        sessions: sidebarSessions
           .reduce(
             (sessions, session) =>
               session.status === "archived"
@@ -139,34 +147,42 @@ export const useDesktopSessionStore = create<DesktopSessionState>((set, get) => 
                 : upsertSession(sessions, session),
             current.sessions
           )
-          .filter((item) => !removedSessions.has(item.id)),
-        archivedSessions: acceptedSessions
+          .filter((item) => !unavailableSessions.has(item.id)),
+        archivedSessions: sidebarSessions
           .reduce(
             (sessions, session) =>
-              session.status === "archived" ? upsertSession(sessions, session) : sessions,
+              session.status === "archived" ? upsertSession(sessions, session) : sessions.filter(row => row.id !== session.id),
             current.archivedSessions
           )
-          .filter((item) => !removedSessions.has(item.id)),
+          .filter((item) => !unavailableSessions.has(item.id)),
         activeSessionId: activeDeleted ? null : current.activeSessionId,
         sessionView: activeDeleted ? null : current.sessionView,
+        sessionReadAccess: activeDeleted ? undefined : current.sessionReadAccess,
       }))
       if (activeDeleted) clearPersistedActiveSessionId()
       saveActivityPersistence(activity)
-      if (sounds.length || notifications.length) {
-        void window.desktop.settings
+      const settingsApi = typeof window === "undefined" ? undefined : window.desktop?.settings
+      if ((sounds.length || notifications.length) && settingsApi?.snapshot) {
+        const connection = scoped ? sidebarQuery.connection : undefined
+        void settingsApi
           .snapshot()
           .then((settings) => {
+            if (connection?.signal.aborted) return
+            const stillVisible = (item: ActivityNotification) =>
+              !scoped || !item.sessionId || !!get().activity.sessions[item.sessionId]
             const selectedSounds = normalizeNotificationSounds(settings.notificationSounds)
-            for (const { status } of sounds) {
+            for (const { status } of sounds.filter(stillVisible)) {
               if (status === "completed" || status === "needs_input" || status === "failed")
                 void playNotificationSound(selectedSounds[status])
             }
             if (settings.notificationMode === "never") return
             return Promise.all(
-              notifications.map((notification) => {
+              notifications.filter(stillVisible).map((notification) => {
                 return window.desktop.tray.notify({
                   title: notification.title,
                   body: notification.body,
+                  source: scoped ? "scoped-session" : "scheduled",
+                  ...((scoped ? activity.libraryID : update.libraryID) ? { libraryID: scoped ? activity.libraryID : update.libraryID } : {}),
                   silent: true,
                   ...(notification.status === "completed" || notification.status === "failed" || notification.status === "needs_input" ? { eventStatus: notification.status, eventId: notification.eventId } : {}),
                   ...(notification.sessionId ? { sessionId: notification.sessionId } : {}),
@@ -231,7 +247,7 @@ function attachDirectSessionObservation() {
     const sessionId = state.activeSessionId
     const selected = selectActiveSessionRecord(state) ?? undefined
     const connection = sidebarQuery.connection
-    if (!sessionId || !usesDirectSessionRead(selected)) {
+    if (!sessionId) {
       active?.controller.abort()
       active = undefined
       return Promise.resolve()
@@ -332,6 +348,74 @@ function attachDirectSessionObservation() {
   }
 }
 
+export function attachScopedSessionActivity(options: {
+  refreshDirectory?(connection: SidebarConnection): void
+  sessionUnavailable?(ids: ReadonlySet<string>): void
+} = {}): () => void {
+  let controller: AbortController | undefined
+  const reset = (libraryID?: string) => {
+    useDesktopSessionStore.setState(({ activity }) => ({
+      activity: {
+        ...createActivityState(libraryID ? readActivityPersistence(libraryID) : undefined),
+        libraryID,
+        scheduledRuns: activity.scheduledRuns,
+        scheduledCursor: activity.scheduledCursor,
+        scheduledInitialized: activity.scheduledInitialized,
+        lastScheduledNotifiedCursor: activity.lastScheduledNotifiedCursor,
+        deletedTaskSeqById: activity.deletedTaskSeqById,
+        lastDeletedTaskId: activity.lastDeletedTaskId,
+      },
+    }))
+  }
+  const synchronize = () => {
+    controller?.abort()
+    const connection = sidebarQuery.connection
+    if (useDesktopSessionStore.getState().activity.libraryID) reset()
+    if (!connection) return
+    const current = new AbortController()
+    controller = current
+    void (async () => {
+      for await (const update of connection.observeActivity({ signal: current.signal })) {
+        if (current.signal.aborted || connection.signal.aborted) return
+        const { libraryID, sessions, outsideScopeSessionIds, ...change } = update
+        if (useDesktopSessionStore.getState().activity.libraryID !== libraryID) reset(libraryID)
+        const state = useDesktopSessionStore.getState()
+        const ids = new Set(sessions.map(item => item.session.id))
+        const missedSessionIds = change.delivery === "baseline"
+          ? Object.keys(state.activity.sessions).filter(id => !ids.has(id))
+          : []
+        const unavailable = [...missedSessionIds, ...(outsideScopeSessionIds ?? [])]
+        const refreshDirectory = state.activity.initialized &&
+          sessions.some(item => !Object.hasOwn(state.activity.sessions, item.session.id))
+        state.applyActivityUpdate({
+          ...change,
+          source: "scoped-session",
+          outsideScopeSessionIds: unavailable,
+          scheduled: [],
+          sessions: sessions.map(item => {
+            const prior = state.sessions.find(row => row.id === item.session.id) ??
+              state.archivedSessions.find(row => row.id === item.session.id)
+            return {
+              ...item,
+              attentionState: "read",
+              session: desktopSessionRecord(item.session, prior?.workspaceMode === "outside_project"),
+            }
+          }),
+        })
+        const removed = new Set([...unavailable, ...(change.removedSessionIds ?? [])])
+        if (removed.size) options.sessionUnavailable?.(removed)
+        if (refreshDirectory) options.refreshDirectory?.(connection)
+      }
+    })().catch(() => undefined)
+  }
+  const unsubscribe = sidebarQuery.subscribe(synchronize)
+  synchronize()
+  return () => {
+    controller?.abort()
+    unsubscribe()
+  }
+}
+
 export function attachDesktopSessionEvents(): () => void {
   if (desktopSessionEventSubscriptionCount === 0) {
     detachDesktopDaemonStatus = attachDesktopDaemonStatusEvents({
@@ -339,75 +423,21 @@ export function attachDesktopSessionEvents(): () => void {
       get: useDesktopSessionStore.getState,
       projectDetailsCoordinator,
     })
-    const acknowledger = createSessionUpdateDeliveryAcknowledger(window.desktop.sessions)
-    if (typeof window.desktop.sessions.readAccess === "function" && !directObservation) {
+    detachScopedActivity = attachScopedSessionActivity()
+    if (!directObservation) {
       directObservation = attachDirectSessionObservation()
       void directObservation.synchronize()
     }
-    let activeSubscriptionId: string | null = null
-    let activeGeneration = 0
-    const unsubscribe = window.desktop.sessions.onUpdated((update: DesktopSessionUpdate) => {
-      const state = useDesktopSessionStore.getState()
-      if (
-        activeSubscriptionId !== null &&
-        update.subscriptionId !== activeSubscriptionId &&
-        update.generation < activeGeneration
-      ) return
-      if (
-        activeSubscriptionId === update.subscriptionId &&
-        update.generation < activeGeneration
-      ) return
-      if (
-        activeSubscriptionId === update.subscriptionId &&
-        update.generation > activeGeneration &&
-        update.kind !== "snapshot"
-      ) {
-        acknowledger.acknowledge(update, "resync-required")
-        return
-      }
-
-      if (update.kind === "snapshot") {
-        activeSubscriptionId = update.subscriptionId
-        activeGeneration = update.generation
-        useDesktopSessionStore.getState().applySessionUpdate(update.view)
-        goalRefreshScheduler.schedule(update.view.session.id)
-        acknowledger.acknowledge(update, "applied")
-        return
-      }
-
-      if (
-        state.activeSessionId !== update.sessionId ||
-        state.sessionView?.session.id !== update.sessionId
-      ) {
-        acknowledger.acknowledge(update, "resync-required")
-        return
-      }
-      const result = applySessionPartDeltas(state.sessionView, update)
-      if (result.kind === "resync-required") {
-        acknowledger.acknowledge(update, "resync-required")
-        return
-      }
-      activeSubscriptionId = update.subscriptionId
-      activeGeneration = update.generation
-      useDesktopSessionStore.setState({ sessionView: result.view })
-      acknowledger.acknowledge(update, "applied")
-    })
-    detachDesktopSessionUpdates = () => {
-      unsubscribe()
-      acknowledger.dispose()
-      directObservation?.dispose()
-      directObservation = undefined
-    }
-    if (typeof window.desktop.activity?.onUpdated === "function") {
+    if (typeof window.desktop.scheduledActivity?.onUpdated === "function") {
       const generation = ++activityAttachGeneration
-      detachDesktopActivity = window.desktop.activity.onUpdated((update) => {
-        useDesktopSessionStore.getState().applyActivityUpdate(update)
+      detachDesktopActivity = window.desktop.scheduledActivity.onUpdated((update) => {
+        useDesktopSessionStore.getState().applyActivityUpdate({ ...update, source: "scheduled", sessions: [] })
       })
-      void window.desktop.activity
+      void window.desktop.scheduledActivity
         .open()
         .then((baseline) => {
           if (generation === activityAttachGeneration) {
-            useDesktopSessionStore.getState().applyActivityUpdate(baseline)
+            useDesktopSessionStore.getState().applyActivityUpdate({ ...baseline, source: "scheduled", sessions: [] })
           }
         })
         .catch(() => undefined)
@@ -416,12 +446,6 @@ export function attachDesktopSessionEvents(): () => void {
       detachDesktopAttachmentUploads = window.desktop.attachments.onUploadEvent((event) => {
         useDesktopSessionStore.getState().applyAttachmentUploadEvent(event)
       })
-    }
-    const state = useDesktopSessionStore.getState()
-    const { activeSessionId } = state
-    const selected = selectActiveSessionRecord(state) ?? undefined
-    if (activeSessionId && !usesDirectSessionRead(selected) && typeof window.desktop.sessions.openTemporary === "function") {
-      void useDesktopSessionStore.getState().resyncActiveSessionSnapshot()
     }
   }
   desktopSessionEventSubscriptionCount += 1
@@ -433,15 +457,17 @@ export function attachDesktopSessionEvents(): () => void {
     desktopSessionEventSubscriptionCount -= 1
     if (desktopSessionEventSubscriptionCount > 0) return
 
-    detachDesktopSessionUpdates?.()
+    directObservation?.dispose()
+    directObservation = undefined
     detachDesktopDaemonStatus?.()
     detachDesktopAttachmentUploads?.()
     detachDesktopActivity?.()
+    detachScopedActivity?.()
     activityAttachGeneration += 1
-    detachDesktopSessionUpdates = null
     detachDesktopDaemonStatus = null
     detachDesktopAttachmentUploads = null
     detachDesktopActivity = null
+    detachScopedActivity = null
     selectedProjectGitRefreshScheduler.reset()
     goalRefreshScheduler.reset()
   }

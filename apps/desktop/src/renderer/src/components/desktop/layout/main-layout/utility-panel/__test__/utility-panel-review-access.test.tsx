@@ -451,6 +451,29 @@ describe("UtilityPanel review tool access", () => {
     }
   })
 
+  it.each([{ agent: { parentSessionID: "parent", taskID: "agent" } }, { sideChatParentId: "parent" }])(
+    "reads an auxiliary document in its original view and removes it on revocation (%j)", async target => {
+      installProbe(async () => ({ isRepository: false, rootPath: null }))
+      const readDocumentPreview = vi.fn(async () => ({ format: "pdf", bytes: new ArrayBuffer(4), name: "report.pdf" }))
+      Object.assign(window.desktop, { attachments: { readDocumentPreview } })
+      useDesktopSessionStore.setState({ activeSessionId: "parent" })
+      let current = true
+      const listeners = new Set<() => void>()
+      const source = { kind: "attachment" as const, assetId: "report-id", name: "report.pdf", sessionId: "child",
+        access: { ...target, id: "scope", sessionId: "child", isCurrent: () => current,
+          subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) } },
+      }
+      const container = mountPanel("session:parent-" + ("agent" in target ? "agent" : "side-chat"), {
+        fileOpenRequest: { id: 1, path: source.name, attachment: source },
+      })
+      await settle()
+      await settle()
+      expect(readDocumentPreview).toHaveBeenCalledWith({ assetId: "report-id", sessionId: "child", ...target })
+      expect(container.querySelector('iframe[title="report.pdf 文档内容"]')).not.toBeNull()
+      await act(async () => { current = false; for (const notify of listeners) notify() })
+      expect(container.querySelector('iframe[title="report.pdf 文档内容"]')).toBeNull()
+    })
+
   it("previews document attachments when the project directory is unavailable", async () => {
     installProbe(async () => ({ isRepository: false, rootPath: null }))
     const sessionId = "missing-directory-attachment"

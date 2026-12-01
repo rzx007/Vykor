@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { DesktopAttachmentSessionPart, DesktopSessionMessage } from "@shared/session-types"
+import { MainLayoutContext } from "@renderer/components/desktop/layout/main-layout/main-layout-context"
 import { attachmentRoutingMessage } from "../attachment-routing-message"
 import { MessageBlock } from "../../blocks/message-block"
 import { MessageAttachment } from "../message-attachment"
@@ -214,12 +215,28 @@ describe("MessageAttachment", () => {
         container.querySelector<HTMLButtonElement>('[aria-label="打开 notes.pdf"]')!.click()
         container.querySelector<HTMLButtonElement>('[aria-label="另存为 notes.pdf"]')!.click()
       })
-      expect(open).toHaveBeenCalledExactlyOnceWith({ assetId: part.assetId })
-      expect(saveAs).toHaveBeenCalledExactlyOnceWith({ assetId: part.assetId })
+      expect(open).toHaveBeenCalledExactlyOnceWith({ assetId: part.assetId, sessionId: part.sessionId })
+      expect(saveAs).toHaveBeenCalledExactlyOnceWith({ assetId: part.assetId, sessionId: part.sessionId })
       expect(readPreview).not.toHaveBeenCalled()
     } finally {
       await act(async () => useDesktopSessionStore.setState(before))
     }
+  })
+
+  it("opens a historical side-chat PDF with the transcript attachment source", async () => {
+    const part = imagePart("report", "application/pdf", "report.pdf")
+    const openFile = vi.fn()
+    const access = { id: "scope", sessionId: part.sessionId, sideChatParentId: "main",
+      isCurrent: () => true, subscribe: () => () => {} }
+    await act(async () => root.render(createElement(MainLayoutContext.Provider, {
+      value: { openFile, conversationWorkspace: null, openSideChat: vi.fn(), startNewConversation: vi.fn() },
+      children: createElement(ImageGalleryProvider, { access: { attachment: access, generated: access },
+        getGallery: () => undefined, children: createElement(MessageAttachment, { part, readOnly: true }) }),
+    })))
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-slot="attachment-title"] button')!.click())
+    expect(openFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      kind: "attachment", sessionId: part.sessionId, assetId: part.assetId, access,
+    }))
   })
 
   it("keeps original cards read-only while editing a pure-attachment message", async () => {

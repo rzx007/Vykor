@@ -168,7 +168,8 @@ describe("Desktop Activity store", () => {
         },
       })
       const view = emptySessionView("current")
-      useDesktopSessionStore.setState({ activeSessionId: "current", sessionView: view })
+      useDesktopSessionStore.setState({ activeSessionId: "current", sessionView: view,
+        activity: { ...createActivityState(), libraryID: "ordinary-library" } })
       const activity = {
         session: view.session,
         executionState: "running" as const,
@@ -177,12 +178,14 @@ describe("Desktop Activity store", () => {
         updatedAt: 1,
       }
       useDesktopSessionStore.getState().applyActivityUpdate({
+        source: "scoped-session",
         cursor: 1,
         delivery: "baseline",
         sessions: [activity],
         scheduled: [],
       })
       useDesktopSessionStore.getState().applyActivityUpdate({
+        source: "scoped-session",
         cursor: 2,
         delivery: "live",
         sessions: [
@@ -196,6 +199,8 @@ describe("Desktop Activity store", () => {
         expect(notify).toHaveBeenCalledWith({
           title: "Vykor 需要处理",
           body: `${view.session.title} 正在等待处理。`,
+          source: "scoped-session",
+          libraryID: "ordinary-library",
           sessionId: "current",
           permissionId: "p1",
           silent: true,

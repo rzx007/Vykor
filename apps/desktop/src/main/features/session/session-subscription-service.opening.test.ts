@@ -170,7 +170,8 @@ describe("opening a primary session", () => {
       updated.session.title = "Updated title"
       h.reads[1]!.resolve(updated)
 
-      await expect(refresh).resolves.toMatchObject({ session: { title: "Updated title" } })
+      await refresh
+      expect(h.service.bindings.getOwnerSessionRecord(77)?.title).toBe("Updated title")
       expect(h.service.bindings.getOwnerSessionToken(77, "A")).not.toBe(old)
     } finally {
       h.service.clearAll()
@@ -202,8 +203,10 @@ describe("opening a primary session", () => {
     }
   })
 
-  it("drops host binding before reconnecting delivery is acknowledged and replaces it after a fresh snapshot", async () => {
+  it("drops host binding when the status stream reconnects and replaces it after a fresh snapshot", async () => {
     const h = harness()
+    const notify = vi.fn()
+    h.service.onOwnerSnapshot(notify)
     h.client.events.stream.mockImplementationOnce(async function* () {})
     try {
       const open = h.open("A")
@@ -216,8 +219,8 @@ describe("opening a primary session", () => {
       expect(old.signal?.aborted).toBe(true)
       expect(h.service.bindings.getOwnerSessionRecord(77)).toBeUndefined()
       expect(h.service.bindings.getOwnerSessionToken(77, "A")).toBeUndefined()
-      expect(h.owner.send).toHaveBeenCalledWith("session:updated", expect.objectContaining({
-        view: expect.objectContaining({ session: expect.objectContaining({ id: "A" }), syncStatus: "reconnecting" }),
+      expect(notify).toHaveBeenCalledWith(h.owner.id, expect.objectContaining({
+        session: expect.objectContaining({ id: "A" }), syncStatus: "reconnecting",
       }))
       await vi.advanceTimersByTimeAsync(250)
       expect(h.reads).toHaveLength(2)

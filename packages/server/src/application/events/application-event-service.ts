@@ -17,6 +17,8 @@ export interface ApplicationEventStreamOptions {
   includeGlobal?: boolean;
   /** Subscribe at the current cursor and queue only this global event type. */
   liveGlobalType?: SessionEventRecord["type"];
+  /** Live-only internal subscription. The HTTP caller projects these events before sending. */
+  liveFilter?: (event: SessionEventRecord) => boolean;
   signal?: AbortSignal;
 }
 
@@ -33,6 +35,7 @@ interface Subscriber {
   sessionId?: string;
   includeGlobal?: boolean;
   liveGlobalType?: SessionEventRecord["type"];
+  liveFilter?: ApplicationEventStreamOptions["liveFilter"];
   after: number;
   queuedThrough: number;
   queue: SessionEventRecord[];
@@ -90,6 +93,7 @@ export class ApplicationEventService {
       sessionId: options.sessionId,
       includeGlobal: options.includeGlobal,
       liveGlobalType: options.liveGlobalType,
+      liveFilter: options.liveFilter,
       after: options.after ?? 0,
       queuedThrough: options.after ?? 0,
       queue: [],
@@ -108,7 +112,7 @@ export class ApplicationEventService {
       throw error;
     }
     subscriber.queue = subscriber.queue.filter(event => event.seq > snapshotCursor);
-    if (subscriber.liveGlobalType) subscriber.after = snapshotCursor;
+    if (subscriber.liveGlobalType || subscriber.liveFilter) subscriber.after = snapshotCursor;
     subscriber.queuedThrough = Math.max(subscriber.after, snapshotCursor, subscriber.queue.at(-1)?.seq ?? 0);
     const abort = () => this.terminate(subscriber);
     subscriber.cleanup = () => options.signal?.removeEventListener("abort", abort);
@@ -141,7 +145,9 @@ export class ApplicationEventService {
       if (event.seq <= subscriber.queuedThrough) continue;
       if (subscriber.liveGlobalType
         ? event.sessionId !== undefined || event.type !== subscriber.liveGlobalType
-        : !matchesSessionEventScope(event, subscriber.sessionId, subscriber.includeGlobal)) {
+        : subscriber.liveFilter
+          ? !subscriber.liveFilter(event)
+          : !matchesSessionEventScope(event, subscriber.sessionId, subscriber.includeGlobal)) {
         continue;
       }
       if (subscriber.queue.length >= MAX_BUFFERED_EVENTS) {

@@ -5,6 +5,8 @@ import type { PluginAppResponse } from "@vykor/protocol"
 import { clientForPluginApps, type PluginAppClient } from "./plugin-app-client"
 import { DesktopPluginAppService } from "./plugin-app-service"
 import { PluginAppDocumentStore } from "./document-store"
+import { createPluginAppsIpcContribution } from "./ipc"
+import { IpcChannels } from "../../../shared/ipc-channels"
 const source = { sessionId: "session", appId: "app" }
 const initial: PluginAppResponse = { source, app: { id: "app", sessionId: "session", pluginId: "example.test", pluginVersion: "1", pluginDigest: "a".repeat(64),
   definitionDigest: "b".repeat(64), backendId: "native", backendKind: "native-tools", resourceUri: "ui://test/panel", origin: { kind: "surface", surfaceId: "editor" },
@@ -221,6 +223,45 @@ it("does not wait for network preparation when collecting an already captured co
   const entry = await f.service.updateModelContext(42, { mountId, content: [{ type: "text", text: "selection" }] })
   vi.spyOn(f.service, "refresh").mockRejectedValue(new Error("network preparation must happen after admission"))
   expect(await f.service.composerContext(42, "session", [entry.id])).toMatchObject([{ text: "selection", source }])
+})
+it("revokes a prepared composer capture when its selection is replaced or the mount is released", async () => {
+  const f = fixture(), { mountId } = await f.mount()
+  const first = await f.service.updateModelContext(42, { mountId, content: [{ type: "text", text: "first" }] })
+  const capturedFirst = f.service.captureComposerContext(42, "session", [first.id])
+  const second = await f.service.updateModelContext(42, { mountId, content: [{ type: "text", text: "second" }] })
+  expect(capturedFirst.signal.aborted).toBe(true)
+  const capturedSecond = f.service.captureComposerContext(42, "session", [second.id])
+  expect(capturedSecond.signal.aborted).toBe(false)
+  await f.service.release(42, { mountId })
+  expect(capturedSecond.signal.aborted).toBe(true)
+})
+it.each(["release", "replace"] as const)("waits for daemon revocation through the %s IPC and retries a lost acknowledgment", async action => {
+  const f = fixture(), { mountId } = await f.mount()
+  const update = { mountId, content: [{ type: "text", text: "replacement" }] }
+  const entry = await f.service.updateModelContext(42, { mountId, content: [{ type: "text", text: "original" }] })
+  const capture = f.service.captureComposerContext(42, "session", [entry.id])
+  const first = Promise.withResolvers<void>()
+  const second = Promise.withResolvers<void>()
+  const confirm = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+  capture.registerRevocation(confirm)
+  const handlers = createPluginAppsIpcContribution(() => f.service).register({} as never)
+  const channel = action === "release" ? IpcChannels.pluginAppsRelease : IpcChannels.pluginAppsUpdateModelContext
+  const send = handlers.find(item => item.channel === channel)!.handler
+  const mainFrame = {}
+  const event = { sender: Object.assign(f.owner, { mainFrame }), senderFrame: mainFrame } as never
+  const invoke = () => Promise.resolve(send(event, action === "release" ? { mountId } : update))
+  const attempted = expect(invoke()).rejects.toThrow("撤销结果待核对")
+  await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce())
+  expect(capture.signal.aborted).toBe(true)
+  first.reject(new Error("DELETE reply lost"))
+  await attempted
+  const completed = vi.fn()
+  const retry = invoke().then(completed)
+  await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(2))
+  expect(completed).not.toHaveBeenCalled()
+  second.resolve()
+  await retry
+  expect(completed).toHaveBeenCalledOnce()
 })
 it("never delivers a late message receipt to a released frame", async () => {
   const f = fixture(), { mountId } = await f.mount()

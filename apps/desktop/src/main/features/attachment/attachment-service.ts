@@ -13,6 +13,7 @@ import { AttachmentFileService } from "./attachment-file-service"
 import {
   DesktopAttachmentServiceError,
   type AttachmentClient,
+  type AttachmentReadAccess,
   type AttachmentFileSystem,
   type AttachmentStorageClient,
 } from "./attachment-support"
@@ -20,6 +21,7 @@ import {
   AttachmentUploadService,
   type StartAttachmentUploadInput,
   type UploadMemoryAttachmentInput,
+  type UploadDraft,
 } from "./attachment-upload-service"
 
 export type { AttachmentFileSystem }
@@ -89,9 +91,10 @@ export class DesktopAttachmentService {
 
   startUpload(
     ownerId: number,
-    input: StartAttachmentUploadInput
+    input: StartAttachmentUploadInput,
+    uploadDraft?: UploadDraft
   ): Promise<{ taskId: string }> {
-    return this.uploads.startUpload(ownerId, input)
+    return this.uploads.startUpload(ownerId, input, uploadDraft)
   }
 
   cancelUpload(ownerId: number, taskId: string): Promise<void> {
@@ -100,16 +103,18 @@ export class DesktopAttachmentService {
 
   uploadMemory(
     ownerId: number,
-    input: UploadMemoryAttachmentInput
+    input: UploadMemoryAttachmentInput,
+    uploadDraft?: UploadDraft
   ): Promise<{ taskId: string }> {
-    return this.uploads.uploadMemory(ownerId, input)
+    return this.uploads.uploadMemory(ownerId, input, uploadDraft)
   }
 
   retryUpload(
     ownerId: number,
-    input: { draftId: string; taskId: string }
+    input: { draftId: string; taskId: string },
+    uploadDraft?: UploadDraft
   ): Promise<{ taskId: string }> {
-    return this.uploads.retryUpload(ownerId, input)
+    return this.uploads.retryUpload(ownerId, input, uploadDraft)
   }
 
   discardDraft(ownerId: number, draftId: string): Promise<void> {
@@ -124,20 +129,20 @@ export class DesktopAttachmentService {
     return this.uploads.whenIdle()
   }
 
-  readPreview(assetId: string): Promise<{ bytes: ArrayBuffer; mediaType: string }> {
-    return this.files.readPreview(assetId)
+  readPreview(assetId: string, access?: AttachmentReadAccess): Promise<{ bytes: ArrayBuffer; mediaType: string }> {
+    return this.files.readPreview(assetId, access)
   }
 
-  readDocumentPreview(assetId: string) {
-    return this.files.readDocumentPreview(assetId)
+  readDocumentPreview(assetId: string, access?: AttachmentReadAccess) {
+    return this.files.readDocumentPreview(assetId, access)
   }
 
-  openAttachment(assetId: string): Promise<void> {
-    return this.files.openAttachment(assetId)
+  openAttachment(assetId: string, access?: AttachmentReadAccess): Promise<void> {
+    return this.files.openAttachment(assetId, access)
   }
 
-  saveAs(assetId: string): Promise<{ saved: boolean }> {
-    return this.files.saveAs(assetId)
+  saveAs(assetId: string, access?: AttachmentReadAccess): Promise<{ saved: boolean }> {
+    return this.files.saveAs(assetId, access)
   }
 
   cleanupTemporaryFiles(): Promise<void> {

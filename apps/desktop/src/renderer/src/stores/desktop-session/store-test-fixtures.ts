@@ -1,6 +1,6 @@
 import { businessDataFixture, resetBusinessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
 import type { DesktopBootstrapData, DesktopSessionView } from "@shared/session-types"
-import { vi } from "vitest"
+import { onTestFinished, vi } from "vitest"
 import { CURRENT_PROTOCOL_VERSION } from "@rzx/client"
 import { sidebarQuery } from "./sidebar-query"
 
@@ -8,8 +8,9 @@ import { createInitialRuntimeState } from "./initial-state"
 import { createEmptySessionRuntime } from "./operation-state"
 import { createBootstrapActions } from "./bootstrap-actions"
 import { createProjectDetailsCoordinator } from "./project-details-coordinator"
-import { useDesktopSessionStore } from "./store"
+import { attachDesktopSessionEvents, useDesktopSessionStore } from "./store"
 import type { DesktopSessionRuntime } from "./types"
+import type { CreateDesktopSessionInput, DesktopSessionRecord, SendDesktopPromptInput } from "@shared/session-types"
 
 export type TestProject = {
   id: string
@@ -60,7 +61,17 @@ export function sidebarFixture(
     const path = new URL(url).pathname
     switch (path) {
       case "/capabilities": return Response.json({ serverVersion: "fixture",
-        protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { scopedSessionReads: state ? 2 : 1 } })
+        protocol: { version: CURRENT_PROTOCOL_VERSION },
+        features: { scopedSessionReads: state ? 2 : 1, ordinarySessionPrompt: 1, ordinarySessionCreate: 1 } })
+      case "/session-sidebar/write-access":
+        return Response.json({ libraryID: "fixture-library", operations: [], outsideProject: true })
+      case "/session-sidebar/models": {
+        const runtime = data()
+        return Response.json({
+          model: runtime.defaultModel, provider: runtime.defaultProvider, approvalMode: runtime.defaultPermissionMode,
+          models: runtime.models.map(({ provider, providerName, ...model }) => ({ ...model, provider: providerName, providerLabel: provider })),
+        })
+      }
       case "/sessions": return Response.json({ sessions: [...data().sessions, ...data().archivedSessions] })
       case "/session-sidebar/projects": return Response.json({ projects: data().projects })
       case "/session-sidebar/library": return Response.json({ id: "fixture-library" })
@@ -88,9 +99,151 @@ export function sidebarFixture(
   }
 }
 
+/** Route test replies through the scoped connection used by the store. */
+export function stubSessionOperationWindow(windowValue: { desktop: { sessions?: object; [key: string]: unknown }; [key: string]: unknown }): void {
+  const desktop = { businessData: businessDataFixture, ...windowValue.desktop }
+  if (typeof window !== "undefined" && window.document) vi.stubGlobal("desktop", desktop)
+  else vi.stubGlobal("window", { ...windowValue, desktop })
+  type Bridge = Record<string, ((input?: Record<string, unknown>) => unknown) | undefined>
+  const bridge = windowValue.desktop.sessions as Bridge | undefined
+  if (!bridge || !["openTemporary", "fork", "rename", "setPinned", "archive", "delete", "updateModel", "updatePermissionMode",
+    "updateEffort", "updatePluginSelection", "getContextUsage", "interrupt", "replyPermission",
+    "editLatestPrompt", "promoteQueuedPrompt", "cancelQueuedPrompt"].some(name => typeof bridge[name] === "function")) return
+  if (bridge.create) connectSessionCreationFixture()
+  const connection = sidebarQuery.connection ?? sidebarQuery.connect({ baseUrl: "http://127.0.0.1:4310", token: "vks1_" + "a".repeat(64) })
+  Object.defineProperty(connection, "libraryID", { value: "fixture-library", configurable: true })
+  const call = (method: string, input: { sessionID: string; libraryID?: string } & Record<string, unknown>) => {
+    const { sessionID, libraryID: _, ...body } = input
+    return bridge[method]?.({ sessionId: sessionID, ...body })
+  }
+  Object.assign(connection, {
+    ...(bridge.openTemporary ? {
+      observe: async function* (sessionId: string, signal: AbortSignal) {
+        const read = bridge.openTemporary as unknown as (id: string) => Promise<DesktopSessionView>
+        const view = await read(sessionId)
+        signal.throwIfAborted()
+        yield { ...view, status: "connected" as const, libraryID: "fixture-library" }
+        if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }))
+      },
+    } : {}),
+    async configure(input) {
+      const method = input.model !== undefined ? "updateModel" : input.effort !== undefined ? "updateEffort"
+        : input.permissionMode !== undefined || input.workMode !== undefined ? "updatePermissionMode" : "updatePluginSelection"
+      return await call(method, Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)) as typeof input) as DesktopSessionRecord
+    },
+    async fork({ forkID: _, ...input }) { return await call("fork", input) as DesktopSessionRecord },
+    async rename(input) { return await call("rename", input) as DesktopSessionRecord },
+    async pin(input) { return await call("setPinned", input) as DesktopSessionRecord },
+    async archive(input) { return await (bridge.archive as ((id: string) => Promise<DesktopSessionRecord>) | undefined)?.(input.sessionID) as DesktopSessionRecord },
+    async delete(input) { return await (bridge.delete as ((id: string) => Promise<string[]>) | undefined)?.(input.sessionID) as string[] },
+    async contextUsage({ sessionID, projectId: _, ...query }) {
+      const state = useDesktopSessionStore.getState()
+      const cwd = state.sessionView?.session.cwd ?? state.selectedProject?.path ?? state.outsideProjectWorkspaceRoot
+      return { snapshot: await bridge.getContextUsage?.({
+        cwd, ...(sessionID ? { sessionId: sessionID } : {}), ...query,
+      }) }
+    },
+    async interrupt(input) {
+      await call("interrupt", input)
+      return { queuedRunIds: [], interrupted: true }
+    },
+    async replyPermission({ sessionID: _, libraryID: __, runID: ___, requestID, ...input }) {
+      await bridge.replyPermission?.({ permissionId: requestID, ...input })
+      return {} as Awaited<ReturnType<typeof connection.replyPermission>>
+    },
+    async editLatestPrompt(input) {
+      await call("editLatestPrompt", input)
+      return {} as Awaited<ReturnType<typeof connection.editLatestPrompt>>
+    },
+    async promoteQueuedPrompt({ inputID, ...input }) {
+      await call("promoteQueuedPrompt", { ...input, inputId: inputID })
+      return {} as Awaited<ReturnType<typeof connection.promoteQueuedPrompt>>
+    },
+    async cancelQueuedPrompt({ inputID, ...input }) {
+      await call("cancelQueuedPrompt", { ...input, inputId: inputID })
+      return {} as Awaited<ReturnType<typeof connection.cancelQueuedPrompt>>
+    },
+  } satisfies Partial<typeof connection>)
+}
+
+/** Reuse existing controlled session replies while sending through the renderer's scoped SDK. */
+export function connectSessionCreationFixture(): void {
+  if (sidebarQuery.connection) return
+  const desktop = window.desktop.sessions as typeof window.desktop.sessions & {
+    create: (input: CreateDesktopSessionInput) => Promise<DesktopSessionRecord>
+    openTemporary?: (id: string) => Promise<DesktopSessionView>
+    editLatestPrompt?: (input: import("@shared/session-types").EditLatestDesktopPromptInput) => Promise<void>
+  }
+  const credential = { baseUrl: "http://127.0.0.1:4310", token: "vks1_" + "a".repeat(64) }
+  const send = desktop.sendPrompt
+  const snapshot = desktop.openTemporary
+  desktop.readAccess = async () => ({ ...credential, expiresAt: Date.now() + 60_000 })
+  desktop.onDaemonStatusChanged ??= () => () => {}
+  desktop.onDataDirectoryChanged ??= () => () => {}
+  desktop.onDaemonRestarted ??= () => () => {}
+  const applied = new Set<string>()
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const path = new URL(url).pathname
+    if (path === "/capabilities") return Response.json({ serverVersion: "fixture",
+      protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { scopedSessionReads: 2, ordinarySessionPrompt: 2,
+        ordinarySessionCreate: 2, ordinarySessionOperations: 1 } })
+    if (path === "/session-sidebar/library") return Response.json({ id: "fixture-library" })
+    if (path === "/session-sidebar/write-access") return Response.json({ libraryID: "fixture-library", outsideProject: true,
+      operations: ["create", "create.reconcile", "prompt", "prompt.reconcile", "prompt.edit"],
+    })
+    if (path === "/events/stream") return new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(new TextEncoder().encode(": connected\n\n"))
+    } }))
+    const body = init?.body && JSON.parse(String(init.body))
+    const state = /^\/sessions\/([^/]+)\/state$/.exec(path)
+    if (state) {
+      const id = decodeURIComponent(state[1]!)
+      try {
+        const view = await (snapshot?.(id) ?? emptySessionView(id))
+        return Response.json({ ...view, attempts: [] })
+      } catch (error) { return Response.json({ error: (error as Error).message }, { status: 503 }) }
+    }
+    const edit = /^\/sessions\/([^/]+)\/prompts\/latest\/edit$/.exec(path)
+    if (edit) {
+      const { libraryID: _library, ...request } = body
+      await desktop.editLatestPrompt?.({ ...request, sessionId: decodeURIComponent(edit[1]!), attachments: request.attachments ?? [] })
+      return Response.json({}, { status: 202 })
+    }
+    if (path === "/sessions" && init?.method === "POST") {
+      const { id: _id, libraryID: _library, location, ...request } = body
+      if (request.projectId) {
+        request.cwd = useDesktopSessionStore.getState().selectedProject?.path
+        if (location === "worktree") request.taskLocation = location
+      }
+      try { return Response.json({ status: "created", session: await desktop.create(request) }, { status: 201 }) }
+      catch (error) { return Response.json({ error: String(error) }, { status: 409 }) }
+    }
+    const prompt = /^\/sessions\/([^/]+)\/prompts(?:\/([^/]+)\/reconcile)?$/.exec(path)
+    if (prompt) {
+      const sessionId = decodeURIComponent(prompt[1]!)
+      const receipt = { status: "admitted", sessionID: sessionId, inputID: body.id }
+      if (prompt[2]) return Response.json(applied.has(body.id) ? receipt : { status: "not_admitted" })
+      const { libraryID: _library, attachmentDraftIDs: _drafts, ...request } = body
+      try {
+        await send?.({ ...request, sessionId, attachments: request.attachments ?? [] } as SendDesktopPromptInput)
+        applied.add(body.id)
+      } catch (error) { return Response.json({ error: String(error) }, { status: 409 }) }
+      return Response.json(receipt, { status: 202 })
+    }
+    return Response.json({ error: "Unexpected session fixture request" }, { status: 404 })
+  }))
+  sidebarQuery.connect(credential)
+  const detach = attachDesktopSessionEvents()
+  onTestFinished(() => {
+    detach()
+    sidebarQuery.disconnect("fixture finished")
+  })
+}
+
 const initialState = useDesktopSessionStore.getState()
 
 export function resetDesktopSessionStore(): void {
+  useDesktopSessionStore.setState({ activeSessionId: null, sessionView: null, sessionReadAccess: undefined })
   sidebarQuery.disconnect("fixture reset")
   resetBusinessDataFixture()
   if (typeof window !== "undefined" && window.document) Object.defineProperty(window, "desktop", { configurable: true, writable: true, value: { ...window.desktop, businessData: businessDataFixture } })

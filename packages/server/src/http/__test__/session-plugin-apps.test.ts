@@ -1,8 +1,86 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
+import { CURRENT_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "@vykor/protocol";
 import { pluginAppHarness } from "../../../test-helpers/plugin-app-harness.js";
 import { getInstalledPluginStorePath } from "@vykor/host-config";
 import { updateInstalledPluginStore } from "@vykor/plugins";
 const cleanups: Array<() => Promise<void>> = [];
+it("admits a captured App context only for the staged credential and reconciles it without the lease", async () => {
+  const h = await pluginAppHarness("native-tools"); cleanups.push(h.close);
+  const origin = "http://127.0.0.1:44100";
+  const claim = async () => (await (await h.raw("/session-access", { origin, includeUnassigned: true,
+    operations: ["prompt", "prompt.reconcile"],
+  })).json()).token as string;
+  const post = (token: string, path: string, body: object) => h.server().app.request(path, {
+    method: "POST", headers: { origin, authorization: `Bearer ${token}`, [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION) },
+    body: JSON.stringify(body),
+  });
+  const writer = await claim();
+  const otherWriter = await claim();
+  const inputID = "ordinary-" + randomUUID();
+  const contextID = randomUUID();
+  const sessionID = h.session.id;
+  const libraryID = h.store().libraryId;
+  const path = `/sessions/${sessionID}/prompts`;
+  const request = { libraryID, id: inputID, items: [{ type: "text", text: "use this" }], appContextIDs: [contextID] };
+  const captured = { source: h.opened.source, lease: h.opened.lease, expectedRevision: h.opened.app.controlRevision,
+    requestId: contextID, text: "captured text", data: null };
+  expect((await post(writer, path, request)).status).toBe(403);
+  const hostPath = `/sessions/${sessionID}/host-prompt-context`;
+  const revoke = (captureID: string) => h.server().app.request(hostPath, {
+    method: "DELETE", headers: { authorization: "Bearer app-token", [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION) },
+    body: JSON.stringify({ libraryID, inputID, rendererToken: writer, origin, captureID }),
+  });
+  const displaced = randomUUID();
+  const stage = (captureID: string) => h.raw(hostPath, {
+    libraryID, inputID, rendererToken: writer, origin, captureID, contexts: [captured],
+  });
+  expect((await stage(displaced)).status).toBe(204);
+  expect((await revoke(displaced)).status).toBe(204);
+  expect((await post(writer, path, { ...request, appContextCaptureID: displaced })).status).toBe(403);
+  expect((await stage(displaced)).status).toBe(409);
+  const expired = randomUUID();
+  expect((await stage(expired)).status).toBe(204);
+  // Advance the clock without running the cleanup timer.
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 15_001);
+  try {
+    expect((await post(writer, path, { ...request, appContextCaptureID: expired })).status).toBe(403);
+    expect(h.store().conversations.getInput(inputID)).toBeUndefined();
+  } finally { clock.mockRestore(); }
+  const waiting = randomUUID();
+  expect((await stage(waiting)).status).toBe(204);
+  const admission = h.server().application.interactions;
+  const admit = admission.admitPrompt.bind(admission);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  vi.spyOn(admission, "admitPrompt").mockImplementationOnce(async (id, input) => {
+    entered.resolve();
+    await release.promise;
+    return admit(id, input);
+  });
+  const inflight = post(writer, path, { ...request, appContextCaptureID: waiting });
+  await entered.promise;
+  expect((await revoke(waiting)).status).toBe(204);
+  release.resolve();
+  expect((await inflight).status).toBe(403);
+  expect(h.store().conversations.getInput(inputID)).toBeUndefined();
+  const captureID = randomUUID();
+  expect((await h.raw(`/sessions/${sessionID}/host-prompt-context`, {
+    libraryID, inputID, rendererToken: writer, origin, captureID, contexts: [captured],
+  })).status).toBe(204);
+  expect((await post(otherWriter, path, { ...request, appContextCaptureID: captureID })).status).toBe(403);
+  const submitted = await post(writer, path, { ...request, appContextCaptureID: captureID });
+  expect(submitted.status).toBe(202);
+  const receipt = await submitted.json();
+  await h.wait(receipt.runID!);
+  expect(h.store().conversations.getInput(inputID)?.content).toContain("captured text");
+  expect(await (await post(otherWriter, `${path}/${inputID}/reconcile`, request)).json()).toEqual(receipt);
+  expect(h.modelCalls()).toBe(1);
+  const removed = randomUUID();
+  expect((await stage(removed)).status).toBe(204);
+  await h.server().application.commands.deleteSessionTree(sessionID);
+  expect((await revoke(removed)).status).toBe(204);
+}, 30_000);
 it("projects an actual successful Native model result and retrieves appData only through its own app", async () => {
   const h = await pluginAppHarness("native-tools", true); cleanups.push(h.close);
   const submitted = await h.client().sessions.admitPrompt(h.session.id, { items: [{ type: "text", text: "save" },

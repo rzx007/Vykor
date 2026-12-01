@@ -64,8 +64,11 @@ describe("desktop session initialize splash", () => {
   })
 
   it("keeps startup runtime defaults when a replayed new session refreshes the side panel", async () => {
-    let finishRuntime!: (value: typeof refreshedBootstrap) => void
-    stubDesktopSessions({ bootstrap: () => new Promise(resolve => { finishRuntime = resolve }) })
+    const pending = Promise.withResolvers<Response>()
+    stubDesktopSessions({})
+    const original = fetch
+    vi.stubGlobal("fetch", vi.fn((url: string, options?: RequestInit) =>
+      new URL(url).pathname === "/session-sidebar/models" ? pending.promise : original(url, options)))
     const store = useDesktopSessionStore.getState()
     await store.initialize()
     await vi.waitFor(() => expect(useDesktopSessionStore.getState().loadStatus).toBe("ready"))
@@ -86,13 +89,34 @@ describe("desktop session initialize splash", () => {
       const listRequests = vi.mocked(fetch).mock.calls.filter(([url]) => new URL(String(url)).pathname === "/sessions")
       expect(listRequests).toHaveLength(2)
     })
-    finishRuntime(refreshedBootstrap)
+    pending.resolve(Response.json({
+      model: refreshedBootstrap.defaultModel, provider: refreshedBootstrap.defaultProvider,
+      models: refreshedBootstrap.models.map(({ provider, providerName, ...model }) => ({ ...model, provider: providerName, providerLabel: provider })),
+    }))
     await vi.waitFor(() => {
       const state = useDesktopSessionStore.getState()
       expect(state.defaultModel).toBe(refreshedBootstrap.defaultModel)
       expect(state.selectedProvider).toBe(refreshedBootstrap.defaultProvider)
       expect(state.models).toEqual(refreshedBootstrap.models)
     })
+  })
+
+  it("uses the granted project for composer defaults when the grant disallows outside workspaces", async () => {
+    stubDesktopSessions({})
+    const original = fetch
+    const projects = [{ id: "registered", path: "D:/repo", name: "Repo", lastOpenedAt: 1 }]
+    const requests: string[] = []
+    vi.stubGlobal("fetch", vi.fn((url: string, options?: RequestInit) => {
+      const path = new URL(url)
+      if (path.pathname === "/session-sidebar/projects") return Promise.resolve(Response.json({ projects }))
+      if (path.pathname === "/session-sidebar/write-access")
+        return Promise.resolve(Response.json({ libraryID: "fixture-library", operations: [], outsideProject: false }))
+      if (path.pathname === "/session-sidebar/models") requests.push(path.search)
+      return original(url, options)
+    }))
+    await useDesktopSessionStore.getState().initialize()
+    await vi.waitFor(() => expect(useDesktopSessionStore.getState().defaultModel).toBe(refreshedBootstrap.defaultModel))
+    expect(requests).toEqual(["?projectId=registered"])
   })
 
   it("leaves splash readiness to the rendered page when already initialized", async () => {

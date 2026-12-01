@@ -1,3 +1,4 @@
+import { connectSessionCreationFixture } from "../store-test-fixtures"
 import { businessDataSnapshot } from "@renderer/lib/__test__/business-data-fixture"
 import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
 // @vitest-environment jsdom
@@ -93,6 +94,7 @@ describe("composer recovery", () => {
       openTemporary: vi.fn(() => new Promise(resolve => { resolveOpen = resolve })), sendPrompt,
     } } })
     useDesktopSessionStore.setState({ activeSessionId: null, sessionView: null, workspaceMode: "outside_project", selectedModel: "model" })
+    connectSessionCreationFixture()
     const request = useDesktopSessionStore.getState().startSession("do not send")
     await vi.waitFor(() => expect(resolveOpen).toBeTypeOf("function"))
     // A confirmed deletion clears these records before the old snapshot returns.
@@ -118,7 +120,9 @@ describe("composer recovery", () => {
     })
 
     const store = useDesktopSessionStore.getState
+    connectSessionCreationFixture()
     const starting = store().startSession("打开记事本")
+    const outcome = switched ? expect(starting).rejects.toThrow(/原会话选择/) : starting
     await vi.waitFor(() => expect(openTemporary).toHaveBeenCalledWith(sessionId))
     store().applySessionUpdate(emptySessionView(sessionId, 5))
     if (switched) {
@@ -127,8 +131,13 @@ describe("composer recovery", () => {
     }
     resolveOpen(emptySessionView(sessionId, 2))
 
-    await starting
-    expect(sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId }))
+    await outcome
+    if (switched) {
+      expect(sendPrompt).not.toHaveBeenCalled()
+      expect(Object.values(store().sessionRuntimes[sessionId]?.pendingPromptSubmissions ?? {})).toContainEqual(
+        expect.objectContaining({ sessionId, content: "打开记事本", phase: "failed" })
+      )
+    } else expect(sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId }))
     expect(store().sessionView?.cursor).toBe(5)
   })
   it.each(["ordinary", "first"])(
@@ -155,15 +164,15 @@ describe("composer recovery", () => {
       vi.spyOn(businessDataFixture, "write").mockImplementation(async () => {
         throw new DOMException("quota", "QuotaExceededError")
       })
+      if (kind === "first") connectSessionCreationFixture()
       const action =
         kind === "first"
           ? useDesktopSessionStore.getState().startSession("retained")
           : useDesktopSessionStore.getState().sendMessage("retained")
       await expect(action).rejects.toThrow(/保存/)
       expect(sendPrompt).not.toHaveBeenCalled()
-      const actualScope = kind === "first" ? "session:created" : scope
       expect(
-        useDesktopSessionStore.getState().composerDraftsByScope[actualScope]?.document.items
+        useDesktopSessionStore.getState().composerDraftsByScope[scope]?.document.items
       ).toEqual([{ type: "text", text: "retained" }])
     }
   )
@@ -300,6 +309,7 @@ describe("composer recovery", () => {
       desktop: { businessData: businessDataFixture, sessions: { sendPrompt, openTemporary: vi.fn().mockRejectedValue(new Error("offline")) } },
     })
     useDesktopSessionStore.setState({ activeSessionId: "s", sessionView: emptySessionView("s") })
+    connectSessionCreationFixture()
     await expect(
       useDesktopSessionStore.getState().resyncActiveSessionSnapshot({ throwOnError: true })
     ).rejects.toThrow("offline")

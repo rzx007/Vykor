@@ -2,6 +2,8 @@
 
 Vykor 是一套能保存会话和运行记录的 Agent 应用。CLI、终端界面（TUI）、Desktop 和外部聊天渠道通过同一个后台服务（daemon）提交任务、读取状态；`@vykor/agent-runtime` 也可在程序中独立使用。
 
+Desktop 和独立 Web 的普通会话都通过 `@rzx/client` 访问 daemon。daemon 按凭据核对项目、会话和具体操作。Electron 提供本机目录和原生能力，Web 可独立完成普通会话流程。[会话直连与宿主边界](docs/superpowers/specs/2026-11-30-desktop-daemon-direct-connection.md)
+
 第一次了解项目，从[文档目录](docs/README.md)和[架构总览](docs/architecture-overview.md)开始。每个主题的维护入口见[文档维护约定](docs/documentation-policy.md)，历史计划不作为当前功能清单。
 
 ## 安装与使用

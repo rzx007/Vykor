@@ -281,13 +281,21 @@ it("hands off the actual generated card to the panel and browses unmounted attac
     metadata: { source: "image_generation", toolUseId: "tool-use", hostImageGeneration: true },
   }
   const revokeObjectURL = vi.spyOn(URL, "revokeObjectURL")
-  const getMessagePart = vi.fn(async () => ({ ...native, output: png }))
+  const snapshot = emptySessionView(sessionId)
+  snapshot.messages = [message]
+  snapshot.parts = [attachment, native, legacy]
+  const sessions = sidebarFixture(undefined, () => snapshot)
+  const getMessagePart = vi.fn(async () => Response.json({ part: { ...native, output: png } }))
+  const fixtureFetch = globalThis.fetch
+  vi.stubGlobal("fetch", (input: string, options?: RequestInit) =>
+    new URL(input).pathname === `/sessions/${sessionId}/messages/${message.id}/parts/${native.id}`
+      ? getMessagePart() : fixtureFetch(input, options))
   const readPreview = vi.fn(async () => ({ bytes: new Uint8Array([1, 2, 3, 4]).buffer, mediaType: "image/png" }))
   const upload = vi.fn()
   let revokeAccess: ((sessionId: string) => void) | undefined
   Object.assign(window, { desktop: {
     ...window.desktop, sessions: {
-      getMessagePart,
+      ...sessions,
       onImageAccessRevoked: (listener: (sessionId: string) => void) => {
         revokeAccess = listener
         return () => { revokeAccess = undefined }
@@ -299,10 +307,14 @@ it("hands off the actual generated card to the panel and browses unmounted attac
     activeSessionId: sessionId,
     daemonStatus: { phase: "ready", message: "connected", updatedAt: 1 },
   })
+  sidebarQuery.connect(await sessions.readAccess())
+  const detach = attachDesktopSessionEvents()
+  await useDesktopSessionStore.getState().openSession(sessionId)
 
   function Chat({ showCard }: { showCard: boolean }) {
     const parts = [{ ...attachment }, { ...native }, { ...legacy }]
-    const access = useConversationImageScope(sessionId, parts)
+    const read = useDesktopSessionStore(state => state.sessionReadAccess)
+    const access = useConversationImageScope(sessionId, parts, undefined, read ?? null)
     const controller = useUtilityPanelController({
       activeSessionId: sessionId, selectedProjectId: null, sessionIds: [sessionId],
       defaultLayout: { conversation: 60, utility: 40 },
@@ -328,7 +340,7 @@ it("hands off the actual generated card to the panel and browses unmounted attac
     )
   }
   await act(async () => root.render(<Chat showCard />))
-  expect(getMessagePart).toHaveBeenCalledExactlyOnceWith({ sessionId, messageId: message.id, partId: native.id })
+  expect(getMessagePart).toHaveBeenCalledOnce()
   await act(async () => root.render(<Chat showCard />))
   expect(getMessagePart).toHaveBeenCalledTimes(1)
   const button = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
@@ -342,11 +354,11 @@ it("hands off the actual generated card to the panel and browses unmounted attac
   expect(getMessagePart).toHaveBeenCalledTimes(1)
   expect(revokeObjectURL).not.toHaveBeenCalled()
   await act(async () => button("上一张图片").click())
-  expect(readPreview).toHaveBeenLastCalledWith({ assetId: "ordinary-asset" })
+  expect(readPreview).toHaveBeenLastCalledWith({ assetId: "ordinary-asset", sessionId })
   await act(async () => button("下一张图片").click())
   expect(host.textContent).toContain("2 / 3")
   await act(async () => button("下一张图片").click())
-  expect(readPreview).toHaveBeenLastCalledWith({ assetId: "legacy-asset" })
+  expect(readPreview).toHaveBeenLastCalledWith({ assetId: "legacy-asset", sessionId })
   expect(host.textContent).toContain("3 / 3")
   expect(upload).not.toHaveBeenCalled()
   await act(async () => revokeAccess?.("unrelated"))
@@ -354,6 +366,8 @@ it("hands off the actual generated card to the panel and browses unmounted attac
   await act(async () => revokeAccess?.(sessionId))
   expect(host.querySelector('[aria-label="图片查看与批注"]')).toBeNull()
   expect(host.textContent).toContain("图片来源已失效")
+  detach()
+  sidebarQuery.disconnect("cleanup")
 })
 
 it("keeps the open Desktop attachment and its thumbnail through an SDK stream reconnect", async () => {
@@ -404,7 +418,7 @@ it("keeps the open Desktop attachment and its thumbnail through an SDK stream re
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="查看图片 photo.png"]')!.click())
     const viewer = () => host.querySelector('[aria-label="图片查看与批注"]')
     expect(viewer()).not.toBeNull()
-    expect(readPreview).toHaveBeenCalledExactlyOnceWith({ assetId: "saved-asset" })
+    expect(readPreview).toHaveBeenCalledExactlyOnceWith({ assetId: "saved-asset", sessionId })
     await act(async () => events.close())
     expect(useDesktopSessionStore.getState().sessionView?.syncStatus).toBe("reconnecting")
     expect(viewer()).not.toBeNull()

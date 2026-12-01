@@ -2,7 +2,7 @@ import { open } from "node:fs/promises"
 import { isAbsolute } from "node:path"
 import { resolveManagedHistoryPath } from "@vykor/host-config/paths"
 import type { DesktopAttachmentPreview } from "@shared/attachment-types"
-import type { DesktopSessionPart } from "@shared/session-types"
+import type { SessionMessagePartRecord } from "@rzx/client"
 import { safeImageMediaTypeFromName } from "@shared/safe-image-preview"
 import { evaluateInspectedImagePreview } from "../image-preview/inspect-safe-image-layout"
 
@@ -11,7 +11,7 @@ const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" ? value as Record<string, unknown> : {}
 
 /** 路径来自后台保存的工具结果，不接受界面传入文件路径。 */
-export async function readToolImagePreview(part: DesktopSessionPart): Promise<DesktopAttachmentPreview> {
+export async function readToolImagePreview(part: Pick<SessionMessagePartRecord, "toolName" | "status" | "isError" | "output">): Promise<DesktopAttachmentPreview> {
   const output = record(part.output)
   if (part.toolName !== "Read" || part.status !== "completed" || part.isError || output.isError)
     throw new Error("只能预览成功读取的图片")

@@ -46,6 +46,7 @@ export class DaemonOperationGate {
   private readonly shared = new Map<symbol, SharedRecord>();
   private readonly barriers = new Map<symbol, BarrierRecord>();
   private readonly drainWaiters = new Set<() => void>();
+  private readonly barrierWaiters = new Set<() => void>();
 
   get accepting(): boolean {
     return this.phase === "open";
@@ -72,25 +73,35 @@ export class DaemonOperationGate {
     },
   ): DaemonOperationLease | undefined {
     if (this.phase !== "open") return undefined;
-    if ([...this.shared.values()].some((scope) => conflictsWithScope(barrier, scope)))
-      return undefined;
-    if ([...this.barriers.values()].some((active) => barriersConflict(barrier, active)))
-      return undefined;
+    if (this.hasBarrierConflict(barrier)) return undefined;
     if (!isIdle()) return undefined;
     const token = Symbol(`daemon-${barrier.kind}-barrier`);
     this.barriers.set(token, { token, ...barrier, maintenance });
     return this.lease(() => this.barriers.delete(token));
   }
 
+  async waitForBarrier(barrier: DaemonOperationBarrier): Promise<void> {
+    while (this.accepting && this.hasBarrierConflict(barrier))
+      await new Promise<void>(resolve => this.barrierWaiters.add(resolve));
+    if (!this.accepting) throw new DaemonOperationUnavailableError("closing");
+  }
+
+  private hasBarrierConflict(barrier: DaemonOperationBarrier): boolean {
+    return [...this.shared.values()].some(scope => conflictsWithScope(barrier, scope)) ||
+      [...this.barriers.values()].some(active => barriersConflict(barrier, active));
+  }
+
   async beginShutdown(): Promise<void> {
     if (this.phase === "closed") return;
     this.phase = "closing";
+    this.wakeBarrierWaiters();
     if (this.shared.size === 0 && this.barriers.size === 0) return;
     await new Promise<void>((resolve) => this.drainWaiters.add(resolve));
   }
 
   markClosed(): void {
     this.phase = "closed";
+    this.wakeBarrierWaiters();
     this.resolveDrainWaiters();
   }
 
@@ -101,9 +112,15 @@ export class DaemonOperationGate {
         if (!active) return;
         active = false;
         release();
+        this.wakeBarrierWaiters();
         this.resolveDrainWaiters();
       },
     };
+  }
+
+  private wakeBarrierWaiters(): void {
+    for (const resolve of this.barrierWaiters) resolve();
+    this.barrierWaiters.clear();
   }
 
   private resolveDrainWaiters(): void {

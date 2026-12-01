@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { randomUUID } from "node:crypto"
 import { execFileSync } from "node:child_process"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -7,7 +8,6 @@ import { join } from "node:path"
 import { HttpTransport, VykorClient, type SessionStateSnapshot } from "@rzx/client"
 import { startVykorDaemon } from "@vykor/server/daemon-host"
 import { SessionAccessResource } from "@vykor/daemon-admin/workspace"
-import { gitSettingsService } from "../settings/git-settings-service"
 const send = vi.hoisted(() => vi.fn())
 const showOpenDialog = vi.hoisted(() => vi.fn())
 vi.mock("electron", () => ({
@@ -104,7 +104,7 @@ it("shares the Computer bridge document identity across submissions with separat
 })
 
 it.each(["hidden", "before-submit", "uncertain-submit", "stop"] as const)(
-  "preserves the ordinary message only when no Computer request was submitted (%s)", async phase => {
+  "does not submit a regular message when the Computer path fails (%s)", async phase => {
     const { service, connection } = serviceWithConnection()
     const owner = await bindComputerSession(service)
     const plain = vi.fn().mockResolvedValue({})
@@ -122,13 +122,10 @@ it.each(["hidden", "before-submit", "uncertain-submit", "stop"] as const)(
     const result = service.sendComputerPrompt(owner, {
       id: "ordinary", sessionId: "session", items: [{ type: "text", text: "打开记事本" }], attachments: [],
     }, () => { if (phase === "hidden") throw new Error("hidden Desktop") }, new AbortController().signal)
-    if (phase === "uncertain-submit" || phase === "stop") {
-      await expect(result).rejects.toThrow(phase === "stop" ? /已停止/ : /admission unknown/)
-      expect(plain).not.toHaveBeenCalled()
-    } else {
-      await result
-      expect(plain).toHaveBeenCalledExactlyOnceWith("session", expect.objectContaining({ id: "ordinary" }), { signal: expect.any(AbortSignal) })
-    }
+    const message = { hidden: /hidden Desktop/, "before-submit": /handshake timeout/,
+      "uncertain-submit": /admission unknown/, stop: /setup stopped/ }[phase]
+    await expect(result).rejects.toThrow(message)
+    expect(plain).not.toHaveBeenCalled()
     expect(submit).toHaveBeenCalledTimes(phase === "before-submit" || phase === "uncertain-submit" ? 1 : 0)
   }
 )
@@ -200,7 +197,7 @@ it("uses the private reply only for a Computer approval delivered to the current
   const { service, connection } = serviceWithConnection()
   const reply = vi.spyOn(connection, "replyComputerApproval").mockResolvedValue()
   const authorize = vi.fn()
-  const owner = { id: 43 } as never
+  const owner = await bindComputerSession(service)
   vi.spyOn(service.bindings, "getOwnerPermission").mockImplementation((ownerId, permissionId) =>
     ownerId === 43 && permissionId === "protected" ? {
       id: "protected", sessionId: "session", toolName: "Computer", status: "pending",
@@ -208,16 +205,73 @@ it("uses the private reply only for a Computer approval delivered to the current
     } : undefined
   )
   const connect = vi.spyOn(service, "agentClient").mockRejectedValue(new Error("ordinary"))
-  const approval = { permissionId: "protected", status: "approved" } as const
+  const approval = { sessionId: "session", permissionId: "protected", status: "approved" } as const
   await expect(service.replyPermission({ ...approval, decision: "session" }, owner, authorize)).rejects.toThrow(/仅接受本次/)
   await expect(service.replyPermission(approval, owner)).rejects.toThrow(/失效/)
   await service.replyPermission(approval, owner, authorize)
   expect(authorize).toHaveBeenCalledOnce()
   expect(reply).toHaveBeenCalledExactlyOnceWith("session", "protected", "approved")
   expect(connect).not.toHaveBeenCalled()
-  await expect(service.replyPermission({ ...approval, permissionId: "ordinary" }, owner, authorize)).rejects.toThrow(/ordinary/)
+  await expect(service.replyPermission({ ...approval, permissionId: "ordinary" }, owner, authorize)).rejects.toThrow(/失效/)
+  expect(connect).not.toHaveBeenCalled()
   expect(reply).toHaveBeenCalledOnce()
+  service.subscriptions.clearAll()
 })
+
+it("accepts an ordinary tool reply only while the bound host Run is running", async () => {
+  const { service } = serviceWithConnection()
+  const permission = { id: "question", sessionId: "session", runId: "run", toolName: "AskUser", status: "pending",
+    payload: {}, createdAt: 1, updatedAt: 1 } as const
+  const run = { id: "run", sessionId: "session", status: "running", metadata: { hostPrivate: true }, createdAt: 1, updatedAt: 1 } as const
+  const owner = await bindComputerSession(service, undefined, undefined, "session", { runs: [run], permissions: [permission] })
+  const binding = service.bindings.primarySession(owner.id)!
+  vi.spyOn(service, "agentClient").mockResolvedValue(binding.client as VykorClient)
+  const dispatch = vi.spyOn(service.operations, "replyPermission").mockResolvedValue()
+  const input = { sessionId: "session", permissionId: permission.id, status: "approved", decision: "once", answer: "yes" } as const
+  try {
+    await service.replyPermission(input, owner)
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(binding.client, input, binding.signal)
+    await bindComputerSession(service, undefined, owner, "session", { runs: [{ ...run, status: "completed" }], permissions: [permission] })
+    await expect(service.replyPermission(input, owner)).rejects.toThrow(/失效/)
+    expect(dispatch).toHaveBeenCalledOnce()
+  } finally { service.subscriptions.clearAll() }
+})
+
+it.each(["switch-and-reopen", "navigate", "destroy", "revoke", "replace"] as const)(
+  "never sends a long-lived host approval after its verified binding has changed (%s)", async phase => {
+    const { service, invalidate } = serviceWithConnection()
+    const grant = new AbortController()
+    const owner = await bindComputerSession(service, grant.signal)
+    const previous = service.bindings.primarySession(owner.id)!
+    const ready = Promise.withResolvers<VykorClient>()
+    vi.spyOn(service, "agentClient").mockReturnValue(ready.promise)
+    vi.spyOn(service.bindings, "getOwnerPermission").mockReturnValue({
+      id: "permission", sessionId: "session", runId: "run", toolName: "Shell",
+      status: "pending", payload: {}, createdAt: 1, updatedAt: 1,
+    })
+    const dispatch = vi.spyOn(service.operations, "replyPermission").mockResolvedValue()
+    const request = service.replyPermission({
+      sessionId: "session", permissionId: "permission", status: "approved", decision: "session",
+    }, owner)
+    const rejected = expect(request).rejects.toThrow(/失效/)
+    try {
+      if (phase === "switch-and-reopen") {
+        await bindComputerSession(service, undefined, owner, "other")
+        await bindComputerSession(service, undefined, owner)
+      }
+      if (phase === "navigate") owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false } as never)
+      if (phase === "destroy") owner.emit("destroyed")
+      if (phase === "revoke") grant.abort()
+      if (phase === "replace") invalidate()
+      ready.resolve(previous.client as VykorClient)
+      await rejected
+      expect(dispatch).not.toHaveBeenCalled()
+    } finally {
+      ready.resolve(previous.client as VykorClient)
+      service.subscriptions.clearAll()
+    }
+  }
+)
 
 it("chooses, lists and previews a real local directory with no daemon connection", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "vykor-offline-workspace-"))
@@ -314,21 +368,12 @@ it.each(worktreeEnvironments)("reads a real Desktop Git worktree using the %s se
     mocks.push(vi.spyOn(desktopSessionService, "agentClient").mockResolvedValue(client))
     mocks.push(vi.spyOn(desktopSessionService, "daemonTransport").mockResolvedValue(transport))
     const { id: projectId } = await new ProjectResource(transport).inspect(project)
-    const bind = gitSettingsService.bindTaskWorktree.bind(gitSettingsService)
-    let duplicateError: unknown
-    const binding = vi.spyOn(gitSettingsService, "bindTaskWorktree").mockImplementationOnce(async (id, sessionId) => {
-      const assigned = await client.sessions.get(sessionId)
-      await client.sessions.create({
-        projectId, cwd: assigned.cwd, model: "fixture", metadata: assigned.metadata,
-      }).catch((error: unknown) => { duplicateError = error })
-      bind(id, sessionId)
+    const grant = await new SessionAccessResource(transport).issue({ projectIds: [projectId], operations: ["create"] })
+    const scoped = new VykorClient({ baseUrl: options.baseUrl, token: grant.token })
+    const { libraryId: libraryID } = daemon.server.store
+    const { session } = await scoped.session.create({
+      sessionID: "ordinary-" + randomUUID(), libraryID, projectId, location: "worktree",
     })
-    mocks.push(binding)
-
-    const session = await desktopSessionService.createSession({
-      projectId, cwd: project, model: "fixture", taskLocation: "worktree",
-    })
-    expect(duplicateError).toMatchObject({ message: "Session cwd must be within the project directory" })
     expect(session.projectId).toBe(projectId)
     expect(session.cwd).not.toBe(project)
     expect(session.metadata.runtime).toMatchObject({ approvalMode: "ask", workMode: "plan" })
@@ -338,8 +383,6 @@ it.each(worktreeEnvironments)("reads a real Desktop Git worktree using the %s se
       .toContainEqual(expect.objectContaining({ path: "worktree-only.txt" }))
     expect(await workspaceService.readFile({ rootPath: session.cwd, path: "same.txt" }))
       .toMatchObject({ content: "worktree version" })
-    const grant = await new SessionAccessResource(transport).issue({ projectIds: [projectId] })
-    const scoped = new VykorClient({ baseUrl: options.baseUrl, token: grant.token })
     expect((await scoped.file.list({ sessionID: session.id, path: "." })).entries)
       .toContainEqual(expect.objectContaining({ path: "worktree-only.txt" }))
     if (process.platform === "win32" || process.platform === "linux") {
@@ -352,10 +395,10 @@ it.each(worktreeEnvironments)("reads a real Desktop Git worktree using the %s se
 
     await writeFile(join(project, ".vykor", "settings.json"), JSON.stringify({ permission: { mode: "full_access" } }))
     expect((await client.runtime.getDefaults()).approvalMode).toBe("ask")
-    const next = await desktopSessionService.createSession({
-      projectId, cwd: project, model: "fixture", taskLocation: "current",
+    const { session: next } = await scoped.session.create({
+      sessionID: "ordinary-" + randomUUID(), libraryID, projectId, location: "current",
     })
-    expect(next.metadata.runtime).toMatchObject({ approvalMode: "ask", workMode: "execute" })
+    expect(next.metadata.runtime).toMatchObject({ approvalMode: "full_access", workMode: "execute" })
   } finally {
     for (const mock of mocks) mock.mockRestore()
     vi.unstubAllEnvs()
@@ -393,12 +436,13 @@ async function bindComputerSession(
   service: DesktopSessionService,
   scopedSignal?: AbortSignal,
   owner = Object.assign(new EventEmitter(), { id: 43, isDestroyed: () => false, send: vi.fn() }) as unknown as Electron.WebContents,
-  sessionId = "session"
+  sessionId = "session",
+  records: Partial<Pick<SessionStateSnapshot, "runs" | "permissions">> = {},
 ) {
   const snapshot: SessionStateSnapshot = {
     cursor: 1,
     session: { id: sessionId, title: "记事本", cwd: "D:/repo", model: "fixture", status: "idle", createdAt: 1, updatedAt: 1, metadata: {} },
-    inputs: [], messages: [], parts: [], runs: [], attempts: [], permissions: [], tasks: [],
+    inputs: [], messages: [], parts: [], runs: [], attempts: [], permissions: [], tasks: [], ...records,
   }
   const client = {
     sessions: { getState: async () => snapshot },

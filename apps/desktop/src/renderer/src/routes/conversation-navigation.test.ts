@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import { selectActiveSessionComposerError } from "@renderer/stores/desktop-session/selectors"
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 import {
   emptySessionView,
   resetDesktopSessionStore,
+  sidebarFixture,
 } from "@renderer/stores/desktop-session/store-test-fixtures"
 import { routeTree } from "@renderer/routeTree.gen"
 
@@ -36,21 +38,33 @@ function navigationRouter(path: string) {
 }
 
 describe("conversation navigation", () => {
-  beforeEach(() => {
+  const readState = vi.fn<(id: string, signal: AbortSignal) => Promise<Response>>()
+  beforeEach(async () => {
     resetDesktopSessionStore()
+    readState.mockReset()
+    const sessions = sidebarFixture(undefined, emptySessionView)
+    vi.stubGlobal("window", { desktop: { sessions: { ...sessions, unbindHostSession: vi.fn(async () => {}) } } })
+    const otherRequests = globalThis.fetch
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+      const match = /^\/sessions\/([^/]+)\/state$/.exec(new URL(url).pathname)
+      return match ? readState(decodeURIComponent(match[1]!), init.signal!) : otherRequests(url, init)
+    })
+    sidebarQuery.connect(await sessions.readAccess())
     useDesktopSessionStore.setState({ loadStatus: "ready" })
   })
 
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    sidebarQuery.disconnect("test finished")
+    vi.unstubAllGlobals()
+  })
 
   it.each(["/", "/conversation/unavailable"])(
     "keeps a failed session open at %s without redirecting repeatedly",
     async (path) => {
-      const openTemporary = vi.fn().mockRejectedValue(new Error("会话不可用"))
-      vi.stubGlobal("window", { desktop: { sessions: { openTemporary } } })
+      readState.mockImplementation(async () => Response.json({ error: "会话不可用" }, { status: 404 }))
       if (path === "/") {
         await useDesktopSessionStore.getState().openSession("unavailable")
-        openTemporary.mockClear()
+        readState.mockClear()
       }
       const router = navigationRouter(path)
 
@@ -59,17 +73,14 @@ describe("conversation navigation", () => {
       expect(router.state.matches.map((match) => match.error).filter(Boolean)).toEqual([])
       expect(router.state.matches.every((match) => match.status === "success")).toBe(true)
       expect(router.state.location.pathname).toBe("/conversation/unavailable")
-      expect(openTemporary).toHaveBeenCalledTimes(1)
+      expect(readState).toHaveBeenCalledExactlyOnceWith("unavailable", expect.any(AbortSignal))
       expect(selectActiveSessionComposerError(useDesktopSessionStore.getState())).toBe("会话不可用")
     }
   )
 
   it("opens a healthy session and allows retry after a failed open", async () => {
-    const openTemporary = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("暂时无法连接"))
-      .mockResolvedValue(emptySessionView("session-1"))
-    vi.stubGlobal("window", { desktop: { sessions: { openTemporary } } })
+    readState.mockResolvedValueOnce(Response.json({ error: "暂时无法连接" }, { status: 503 }))
+      .mockImplementation(async id => Response.json({ ...emptySessionView(id), attempts: [] }))
     const router = navigationRouter("/conversation/session-1")
 
     await router.load()
@@ -79,29 +90,25 @@ describe("conversation navigation", () => {
     expect(router.state.location.pathname).toBe("/conversation/session-1")
     expect(useDesktopSessionStore.getState().sessionView?.session.id).toBe("session-1")
     expect(selectActiveSessionComposerError(useDesktopSessionStore.getState())).toBeNull()
-    expect(openTemporary).toHaveBeenCalledTimes(2)
+    expect(readState.mock.calls.map(([id]) => id)).toEqual(["session-1", "session-1"])
   })
 
   it("returns to the start page when opening is superseded by a new conversation", async () => {
-    let resolveOpen!: (view: ReturnType<typeof emptySessionView>) => void
-    const openTemporary = vi.fn(
-      () =>
-        new Promise<ReturnType<typeof emptySessionView>>((resolve) => {
-          resolveOpen = resolve
-        })
-    )
-    vi.stubGlobal("window", { desktop: { sessions: { openTemporary, unbindHostSession: vi.fn(async () => {}) } } })
+    const pending = Promise.withResolvers<Response>()
+    readState.mockReturnValue(pending.promise)
     const router = navigationRouter("/conversation/session-1")
     const loading = router.load()
-    await vi.waitFor(() => expect(openTemporary).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(readState).toHaveBeenCalledOnce())
 
     await useDesktopSessionStore.getState().startNewConversation()
-    resolveOpen(emptySessionView("session-1"))
+    expect(readState.mock.calls[0]![1].aborted).toBe(true)
+    pending.resolve(Response.json({ ...emptySessionView("session-1"), attempts: [] }))
     await loading
 
     expect(router.state.location.pathname).toBe("/")
     expect(router.state.matches.every((match) => match.status === "success")).toBe(true)
     expect(useDesktopSessionStore.getState().activeSessionId).toBeNull()
-    expect(openTemporary).toHaveBeenCalledTimes(1)
+    expect(useDesktopSessionStore.getState().sessionView).toBeNull()
+    expect(readState).toHaveBeenCalledTimes(1)
   })
 })

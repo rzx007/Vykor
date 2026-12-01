@@ -35,3 +35,5 @@
 可信签发方可另授 `readDesktopExtensions: true`，让该凭据读取获准扩展目录、指定修订的资源和目录修订流。这个字段独立于会话项目范围。
 
 `isOrdinarySessionReadTarget` 统一识别顶层持久会话和用户创建的持久分支。分支的 `fork.sourceSessionId` 必须与 `parentId` 一致，带子 Agent 标记或临时存储的会话仍不属于普通读取目标。这个函数只识别目标类型，项目授权由 daemon 核对，页面不能据此授予权限。
+
+`session-activity.ts` 定义限权活动的基线和变化。摘要包括侧栏记录、执行状态和必要的运行或审批标识。 `activity-projection.ts` 以最近运行、目标及待处理审批为依据确定摘要状态，不读取正文。

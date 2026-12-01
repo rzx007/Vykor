@@ -1,19 +1,19 @@
 import type { VykorClient } from "@rzx/client"
-import { projectWorkflowRun } from "../../../shared/workflow-projection"
-import type { DesktopWorkflowSnapshot } from "../../../shared/workflow-types"
+import { projectWorkflowRun } from "./workflow-projection"
+import type { DesktopWorkflowSnapshot } from "./workflow-types"
 
 export async function readDesktopWorkflows(
-  client: Pick<VykorClient, "jobs">,
+  jobsApi: Pick<VykorClient["jobs"], "list" | "read">,
   sessionId: string,
   selectedJobId?: string
 ): Promise<DesktopWorkflowSnapshot> {
-  const listed = await client.jobs.list({ sessionId, kinds: ["workflow"], includeFinished: true, limit: 51 })
+  const listed = await jobsApi.list({ sessionId, kinds: ["workflow"], includeFinished: true, limit: 51 })
   const jobs = listed.jobs.filter((job) => job.kind === "workflow" && job.ownerSession === sessionId)
   const errors: DesktopWorkflowSnapshot["errors"] = listed.errors.map(error => ({ jobId: error.kind, message: error.message }))
   const runs = await Promise.all(
     jobs.slice(0, 50).map(async (job) => {
       try {
-        const read = await client.jobs.read(job.target, { sessionId, maxChars: 1 })
+        const read = await jobsApi.read(job.target, { sessionId, maxChars: 1 })
         if (
           read.snapshot.ownerSession !== sessionId ||
           read.snapshot.kind !== "workflow" ||
@@ -32,7 +32,7 @@ export async function readDesktopWorkflows(
   )
   if (selectedJobId && !runs.some((run) => run.jobId === selectedJobId)) {
     try {
-      const read = await client.jobs.read({ kind: "workflow", jobId: selectedJobId }, { sessionId, maxChars: 1 })
+      const read = await jobsApi.read({ kind: "workflow", jobId: selectedJobId }, { sessionId, maxChars: 1 })
       if (
         read.snapshot.ownerSession !== sessionId ||
         read.snapshot.kind !== "workflow" ||

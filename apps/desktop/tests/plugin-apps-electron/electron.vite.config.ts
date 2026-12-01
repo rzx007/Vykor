@@ -3,11 +3,14 @@ import { resolve } from "node:path"
 import { readFileSync } from "node:fs"
 import react from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
+import { browserAnnotationSelectorPlugin } from "../../scripts/browser-annotation-selector-plugin"
 const output = resolve(
   "../../.superpowers/sdd/2026-10-20-mcp-apps-resident-panels/electron-build"
 )
 export default defineConfig({
   main: {
+    plugins: [browserAnnotationSelectorPlugin()],
+    resolve: { alias: { "@shared": resolve("src/shared") } },
     build: {
       outDir: resolve(output, "main"),
       emptyOutDir: true,

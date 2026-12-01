@@ -10,6 +10,8 @@ export interface AttachmentClient {
   >
 }
 
+export type AttachmentReadAccess = Pick<AttachmentClient["attachments"], "get" | "download"> & { signal: AbortSignal }
+
 export type AttachmentStorageClient = Pick<AttachmentStorageResource, "scanStorage" | "repairStorage" | "gcStorage">
 
 export interface AttachmentFileSystem {

@@ -14,7 +14,11 @@
 
 请求数据属于当前调用；会话和运行状态由应用服务维护，路由不直接接管存储。
 
+`ordinary-session-operations.ts` 为普通凭据提供输入目录、上下文用量、改名、置顶、会话配置、持久分支、归档和删除。请求指明会话或已获准的项目，daemon 用保存的会话和项目解析工作目录。写入核对库身份，仅接受各动作定义的字段。归档或删除前读取真实子会话关系，结果只返回调用者有权看到的记录。工作流路由还核对编排和原执行的归属。Goal、最新消息编辑和压缩沿用原领域服务，限权入口在派发前重新检查凭据。
+
 普通凭据明确获准 `readDesktopExtensions` 后可读 `/plugins/desktop` 和指定版本资源。返回前复核凭据及读取期间的安装目录变化。专用 `/plugins/desktop/revisions` 先接入后台事件流，再报告当前修订。此连接只交付 `{ revision }` 和 SSE 心跳，到期或撤销时关闭。
+
+`GET /session-sidebar/activity` 订阅已获准会话的活动摘要。后台先接入实时通知，再查询当前会话、最近运行、目标及待处理审批，返回同一库的基线和此后的变化。删除通知仅包含该连接此前已核实的会话。断线后从当前基线补收状态，撤权时关闭流。
 
 事件流仅在 HTTP 下游请求读取时才取下一条应用事件，字节流不提前排队。空闲读取等待事件或 15 秒心跳，等待中的单条事件请求跨心跳复用，而且只注册一次完成处理；每次读取最多保留一个可清理的心跳计时器和唤醒回调，没有读取需求时不发送心跳。应用订阅超限会立即使响应流报错并清理连接、等待、计时器和取消监听，客户端从最后实际应用的事件恢复。
 
@@ -45,6 +49,7 @@
 | [schedules.ts](./schedules.ts) | `ScheduleRoutesContext`、`createScheduleRoutes` |
 | [service.ts](./service.ts) | `ServiceRoutesContext`、`createServiceRoutes` |
 | [session-goal.ts](./session-goal.ts) | `createSessionGoalRoutes` |
+| [session-activity.ts](./session-activity.ts) | 投影普通侧栏活动并核对会话范围 |
 | [session-files.ts](./session-files.ts) | `SessionFileRouteService`、`createSessionFileRoutes`：会话工作区目录、信息、文本和文件搜索的五个只读 GET 入口 |
 | [session-plugin-apps.ts](./session-plugin-apps.ts) | `createSessionPluginAppsRoutes` |
 | [session-utility.ts](./session-utility.ts) | `SessionUtilityRoutesContext`、`createSessionUtilityRoutes` |

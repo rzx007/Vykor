@@ -75,6 +75,7 @@ import type { ComposerPickerCommand } from "./composer/composer-picker"
 import { toComposerCommands } from "./composer/composer-command-catalog"
 import { toComposerSkills } from "./composer/composer-picker-model"
 import { useComposerCatalog } from "./composer/use-composer-catalog"
+import { ordinarySessionWrite } from "@renderer/stores/desktop-session/ordinary-operation"
 import type { ComposerSkill } from "./composer/rich-prompt-input"
 import { HeaderIconButton } from "./composer/controls"
 import { resolveEffortTiers } from "./composer/effort-picker"
@@ -439,8 +440,10 @@ function ConversationPane({
   const executeComposerCommand = useCallback(
     async (command: ComposerPickerCommand): Promise<void> => {
       if (command.id === "compact") {
-        if (!activeSessionId || running) throw new Error("当前会话无法压缩。")
-        await window.desktop.sessions.compact({ sessionId: activeSessionId })
+        if (!activeSessionId || !sessionReadAccess || running) throw new Error("当前会话无法压缩。")
+        await ordinarySessionWrite(activeSessionId, "session.compact", { access: sessionReadAccess },
+          (connection, target, options) => connection.compact(target, options))
+        if (sessionReadAccess.signal.aborted) return
         await resyncActiveSessionSnapshot()
         void refreshContextUsage({ refresh: true })
         return
@@ -496,6 +499,7 @@ function ConversationPane({
       navigate,
       refreshContextUsage,
       resyncActiveSessionSnapshot,
+      sessionReadAccess,
       running,
       activeSession,
       selectedWorkMode,
@@ -521,7 +525,7 @@ function ConversationPane({
             !archived && !interrupting
           ) {
             stopChatOnEscape(event, () =>
-              void interrupt({ sessionId: activeSessionId, view: sessionView })
+              void interrupt({ sessionId: activeSessionId, view: sessionView, access: sessionReadAccess })
             )
           }
         }}

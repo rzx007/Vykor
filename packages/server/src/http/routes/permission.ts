@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { isOrdinaryPermissionRequest, parseReplyPermissionRequest } from "@vykor/protocol";
+import { isHostPermissionRun, isOrdinaryPermissionRequest, parseReplyPermissionRequest } from "@vykor/protocol";
 
 import type { StorePermissionBroker } from "../../permissions/index.js";
 import type { RequestTraceRegistry } from "../control/index.js";
@@ -92,7 +92,7 @@ export function createPermissionRoutes(context: PermissionRoutesContext): Hono {
           }
           const run = scoped.getRun(body.runID);
           if (!run || run.sessionId !== current.sessionId || run.status !== "running" ||
-              run.metadata.hostPrivate === true || run.metadata.pluginAppAction !== undefined)
+              isHostPermissionRun(run))
             return errorResponse(409, "Permission request is no longer active");
           input = { ...input, decision: "once" as const };
         }

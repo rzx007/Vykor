@@ -79,7 +79,7 @@ export function ScheduledPage({
     startWidthPx: number
   } | null>(null)
   const scheduledActivity = useDesktopSessionStore((state) => state.activity.scheduledRuns)
-  const activityInitialized = useDesktopSessionStore((state) => state.activity.initialized)
+  const activityInitialized = useDesktopSessionStore((state) => state.activity.scheduledInitialized ?? state.activity.initialized)
   const lastDeletedTaskId = useDesktopSessionStore((state) => state.activity.lastDeletedTaskId)
   const runningTaskIds = useMemo(
     () =>

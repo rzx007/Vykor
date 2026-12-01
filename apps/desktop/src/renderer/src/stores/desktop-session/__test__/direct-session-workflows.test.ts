@@ -4,6 +4,7 @@ import { CURRENT_PROTOCOL_VERSION } from "@rzx/client"
 import { sidebarQuery } from "../sidebar-query"
 import { attachDesktopSessionEvents, useDesktopSessionStore } from "../store"
 import { emptySessionView, resetDesktopSessionStore, sidebarFixture } from "../store-test-fixtures"
+import { composerDocument } from "../composer-document"
 
 afterEach(() => {
   resetDesktopSessionStore()
@@ -29,25 +30,52 @@ it("opens through the SDK before the route mounts the Desktop event bridge", asy
   }
 })
 
-it("opens a user fork through the SDK after the existing fork action completes", async () => {
+it("reuses the durable fork ID after a lost receipt and opens the branch through the SDK", async () => {
   resetDesktopSessionStore()
-  const snapshot = emptySessionView("fork")
-  snapshot.session = { ...snapshot.session, parentId: "source", metadata: { fork: { sourceSessionId: "source" } } }
-  snapshot.messages = [{
-    id: "sdk-message", sessionId: "fork", seq: 1, role: "assistant", createdAt: 1, updatedAt: 1, metadata: {},
-  }]
-  const sessions = {
-    ...sidebarFixture(undefined, () => snapshot),
-    fork: vi.fn(async () => snapshot.session),
+  const libraryID = "fixture-library"
+  const forkSnapshot = (sessionId: string) => {
+    const view = emptySessionView(sessionId)
+    view.session = { ...view.session, parentId: "source", metadata: { fork: { sourceSessionId: "source" } } }
+    view.messages = [{
+      id: "sdk-message", sessionId, seq: 1, role: "assistant", createdAt: 1, updatedAt: 1, metadata: {},
+    }]
+    return view
   }
+  const sessions = {
+    ...sidebarFixture(undefined, forkSnapshot),
+    fork: vi.fn(),
+  }
+  const fetchSidebar = globalThis.fetch
+  const fork = vi.fn((forkID: string) => Response.json({ session: forkSnapshot(forkID).session }))
+    .mockReturnValueOnce(Response.json({ error: "response lost" }, { status: 503 }))
+  vi.stubGlobal("fetch", async (input: string, options?: RequestInit) => {
+    const path = new URL(input).pathname
+    if (path === "/capabilities") {
+      const response = await fetchSidebar(input, options)
+      const capabilities = await response.json()
+      return Response.json({ ...capabilities, features: { ...capabilities.features, ordinarySessionPrompt: 1, ordinarySessionOperations: 1 } })
+    }
+    if (path === "/session-sidebar/write-access") return Response.json({ libraryID, operations: ["session.fork"] })
+    if (path === "/sessions/source/fork-persistent") {
+      expect(options?.method).toBe("POST")
+      const body = JSON.parse(String(options?.body))
+      expect(body).toEqual({ libraryID, forkID: expect.stringMatching(/^fork-/) })
+      return fork(body.forkID)
+    }
+    return fetchSidebar(input, options)
+  })
   vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions } })
   sidebarQuery.connect(await sessions.readAccess())
   const detach = attachDesktopSessionEvents()
   try {
+    await expect(useDesktopSessionStore.getState().forkSession("source")).rejects.toThrow(/response lost/)
+    useDesktopSessionStore.setState({ pendingForks: {}, composerRecoveryReady: false })
     await useDesktopSessionStore.getState().forkSession("source")
-    expect(sessions.fork).toHaveBeenCalledWith({ sessionId: "source" })
+    expect(fork).toHaveBeenCalledTimes(2)
+    expect(fork.mock.calls[1]).toEqual(fork.mock.calls[0])
+    expect(sessions.fork).not.toHaveBeenCalled()
     expect(useDesktopSessionStore.getState().sessionView?.messages).toMatchObject([{ id: "sdk-message" }])
-    expect(useDesktopSessionStore.getState().activeSessionId).toBe("fork")
+    expect(useDesktopSessionStore.getState().activeSessionId).toBe(fork.mock.calls[0]?.[0])
   } finally {
     detach()
   }
@@ -236,10 +264,27 @@ it("requires a new user attempt for the first Computer prompt when creation lost
   const created = Promise.withResolvers<ReturnType<typeof emptySessionView>["session"]>()
   const sessions = {
     ...sidebarFixture(undefined, id => emptySessionView(id)),
-    create: vi.fn(() => created.promise),
+    create: vi.fn(async () => { throw new Error("ordinary sessions must use the SDK") }),
     sendPrompt: vi.fn(async () => {}),
     checkPromptAccepted: vi.fn(async () => false),
   }
+  const original = globalThis.fetch
+  let creatingSessionId: string | undefined
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname
+    if (path === "/capabilities") return Response.json({
+      serverVersion: "fixture", protocol: { version: CURRENT_PROTOCOL_VERSION },
+      features: { scopedSessionReads: 2, ordinarySessionPrompt: 2, ordinarySessionCreate: 2 },
+    })
+    if (path === "/session-sidebar/write-access") return Response.json({
+      libraryID: "fixture-library", operations: ["create", "create.reconcile", "prompt", "prompt.reconcile"], outsideProject: true,
+    })
+    if (path === "/sessions" && init.method === "POST") {
+      creatingSessionId = JSON.parse(String(init.body)).id
+      return Response.json({ status: "created", session: await created.promise }, { status: 201 })
+    }
+    return original(url, init)
+  })
   vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions, computer: {
     getSettings: async () => ({ enabled: true }),
   } } })
@@ -249,15 +294,18 @@ it("requires a new user attempt for the first Computer prompt when creation lost
   try {
     setState({ selectedModel: "test-model", workspaceMode: "outside_project" })
     const start = getState().startSession("First Computer request")
-    await vi.waitFor(() => expect(sessions.create).toHaveBeenCalledOnce())
+    const outcome = expect(start).rejects.toThrow(/电脑操作/)
+    await vi.waitFor(() => expect(creatingSessionId).toMatch(/^ordinary-/))
+    const sessionId = creatingSessionId!
     // The created row can already be visible from the sidebar before its creation reply arrives.
-    await getState().openSession("created")
-    created.resolve(emptySessionView("created").session)
-    await expect(start).rejects.toThrow(/电脑操作/)
+    await getState().openSession(sessionId)
+    created.resolve(emptySessionView(sessionId).session)
+    await outcome
+    expect(sessions.create).not.toHaveBeenCalled()
     expect(sessions.sendPrompt).not.toHaveBeenCalled()
-    const [pending] = Object.values(getState().sessionRuntimes.created!.pendingPromptSubmissions)
+    const [pending] = Object.values(getState().sessionRuntimes[sessionId]!.pendingPromptSubmissions)
     expect(pending).toMatchObject({ requireComputer: true, phase: "failed" })
-    await getState().retryPromptSubmission(pending!.id, "created")
+    await getState().retryPromptSubmission(pending!.id, sessionId)
     expect(sessions.sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: pending!.id, requireComputer: true }))
   } finally {
     created.resolve(emptySessionView("created").session)
@@ -318,6 +366,79 @@ it("keeps ordinary read and prompt refusals on the scoped connection", async () 
     expect(writes).toBe(1)
     expect(sessions.sendPrompt).not.toHaveBeenCalled()
   } finally {
+    detach()
+  }
+})
+
+it("creates with composer options and submits rich content on the same scoped SDK", async () => {
+  resetDesktopSessionStore()
+  const sessions = { ...sidebarFixture(undefined, id => emptySessionView(id)), sendPrompt: vi.fn(), create: vi.fn() }
+  const credential = await sessions.readAccess()
+  const original = globalThis.fetch
+  const received: Record<string, unknown>[] = []
+  const createReceipt = Promise.withResolvers<Response>()
+  let sessionId: string | undefined
+  let interactiveUiEnabled = true
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname
+    if (path === "/capabilities") return Response.json({ serverVersion: "fixture", protocol: { version: CURRENT_PROTOCOL_VERSION },
+      features: { scopedSessionReads: 2, ordinarySessionPrompt: 2, ordinarySessionCreate: 2 },
+    })
+    if (path === "/session-sidebar/write-access") return Response.json({ libraryID: "fixture-library", outsideProject: true,
+      operations: ["create", "create.reconcile", "prompt", "prompt.reconcile"],
+    })
+    if (init?.method !== "POST") return original(url, init)
+    expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${credential.token}`)
+    const body = JSON.parse(String(init.body))
+    received.push(body)
+    if (path === "/sessions") {
+      sessionId = body.id
+      return createReceipt.promise
+    }
+    expect(path).toBe(`/sessions/${sessionId}/prompts`)
+    return Response.json({ status: "admitted", sessionID: sessionId, inputID: body.id }, { status: 202 })
+  })
+  vi.stubGlobal("window", { desktop: { sessions, businessData: businessDataFixture,
+    settings: { getInteractiveUiEnabled: async () => interactiveUiEnabled },
+  } })
+  sidebarQuery.connect(credential)
+  const detach = attachDesktopSessionEvents()
+  try {
+    const document = composerDocument([{ type: "capability", kind: "plugin", pluginId: "plugin", displayName: "Plugin" },
+      { type: "text", text: "Inspect this" }])
+    const attachments = [{ draftId: "draft-image", taskId: "upload", assetId: "asset-image", displayName: "image.png", sizeBytes: 45,
+      status: "ready" as const, mediaType: "image/png", declaredMediaType: "image/png", bytesUploaded: 45, progress: null }]
+    useDesktopSessionStore.setState({ selectedModel: "test-model", selectedEffort: "high", workspaceMode: "outside_project",
+      newSessionModes: { permissionMode: "ask", workMode: "plan" },
+      composerDraftsByScope: { "new-conversation": { document, attachments, browserAnnotations: [{
+        id: "annotation", pageUrl: "http://127.0.0.1/", target: "Preview", selector: "#preview", comment: "a Browser comment",
+        locatorKind: "unique-id", tagName: "section", role: "region", name: "Preview",
+      }] } },
+    })
+    const starting = useDesktopSessionStore.getState().startSession("Inspect this", { document, attachments })
+    await vi.waitFor(() => expect(received).toHaveLength(1))
+    expect(sessionId).toBeTypeOf("string")
+    interactiveUiEnabled = false
+    createReceipt.resolve(Response.json({ status: "created", session: emptySessionView(sessionId!).session }, { status: 201 }))
+    expect(await starting).toBe(sessionId)
+    expect(received).toHaveLength(2)
+    expect(received[0]).toMatchObject({ id: sessionId, libraryID: "fixture-library", model: "test-model", effort: "high",
+      permissionMode: "ask", workMode: "plan", location: "current",
+    })
+    expect(received[1]).toMatchObject({ id: expect.stringMatching(/^ordinary-/), libraryID: "fixture-library",
+      interactiveUiEnabled: true, attachmentDraftIDs: ["draft-image"], attachments: [{ assetId: "asset-image" }],
+      items: [{ type: "capability", pluginId: "plugin" }, { type: "text", text: "Inspect this" },
+        { type: "text", text: expect.stringContaining("a Browser comment") }],
+    })
+    expect(received[1]?.id).not.toBe(received[0]?.id)
+    await useDesktopSessionStore.getState().sendMessage("Keep this reply as text")
+    expect(received).toHaveLength(3)
+    expect(received[2]).toMatchObject({ items: [{ type: "text", text: "Keep this reply as text" }] })
+    expect(received[2]).not.toHaveProperty("interactiveUiEnabled")
+    expect(sessions.create).not.toHaveBeenCalled()
+    expect(sessions.sendPrompt).not.toHaveBeenCalled()
+  } finally {
+    createReceipt.resolve(Response.error())
     detach()
   }
 })

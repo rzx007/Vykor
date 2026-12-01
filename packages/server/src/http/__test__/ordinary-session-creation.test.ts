@@ -26,6 +26,59 @@ function requests(server: () => VykorHttpServer) {
   return { call, grant };
 }
 
+it("allocates separate managed directories for concurrent projectless sessions and recovers each original", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vykor-ordinary-projectless-"));
+  const outsideRoot = join(root, "managed-workspaces");
+  const server = new VykorHttpServer({ storePath: join(root, "sessions.db"), token: "instance",
+    outsideProjectWorkspaceRoot: outsideRoot, getSettingsForCwd: async () => ({ model: "test" }) as never, logger: () => {} });
+  await server.listen();
+  const { call, grant } = requests(() => server);
+  try {
+    const token = await grant([]);
+    const inputs = Array.from({ length: 2 }, () => ({ id: "ordinary-" + randomUUID(), libraryID: server.store.libraryId }));
+    const responses = await Promise.all(inputs.map(input => call("/sessions", token, input)));
+    expect(responses.map(response => response.status)).toEqual([201, 201]);
+    for (const input of inputs) {
+      const cwd = join(outsideRoot, input.id);
+      expect(existsSync(cwd)).toBe(true);
+      expect(server.store.sessions.get(input.id)).toMatchObject({ cwd, metadata: { desktop: { workspaceMode: "outside_project" } } });
+      const result = await call(`/sessions/${input.id}/creation/reconcile`, token, input);
+      expect(await result.json()).toMatchObject({ status: "created", session: { id: input.id, cwd } });
+    }
+  } finally {
+    await server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("persists an offered reasoning effort and independent session modes without expanding workspace policy", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vykor-ordinary-modes-"));
+  const server = new VykorHttpServer({ storePath: join(root, "sessions.db"), token: "instance", logger: () => {},
+    getSettingsForCwd: async () => ({ model: "test", provider: "provider", permission: { mode: "auto_review" } }) as never,
+    services: { model: { list: () => [{ name: "provider", displayName: "Provider", models: [{
+      id: "test", label: "Test", provider: "Provider", providerName: "provider", reasoningEfforts: ["high"],
+    }] }] } },
+  });
+  await server.listen();
+  const { call, grant } = requests(() => server);
+  try {
+    const project = await server.application.projects.inspect(root);
+    const token = await grant([project.id]);
+    const input = { id: "ordinary-" + randomUUID(), libraryID: server.store.libraryId, projectId: project.id,
+      model: "test", provider: "provider", effort: "high", permissionMode: "ask", workMode: "plan" };
+    expect((await call("/sessions", token, { ...input, permissionMode: "full_access" })).status).toBe(403);
+    expect((await call("/sessions", token, { ...input, effort: "unsupported" })).status).toBe(400);
+    expect((await call("/sessions", token, input)).status).toBe(201);
+    expect(server.store.sessions.get(input.id)?.metadata.runtime).toMatchObject({
+      provider: "provider", effort: "high", approvalMode: "ask", workMode: "plan",
+    });
+    expect((await call("/sessions", token, { ...input, workMode: "execute" })).status).toBe(409);
+  } finally {
+    await server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("retains the project's plan mode through interrupted creation and loads it into the Agent", async () => {
   const root = mkdtempSync(join(tmpdir(), "vykor-ordinary-plan-"));
   let permissionMode = "plan";

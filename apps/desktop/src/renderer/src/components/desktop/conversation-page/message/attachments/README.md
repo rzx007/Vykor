@@ -10,7 +10,7 @@
 
 ## 主要文件
 
-- [attachment-document-panel.tsx](attachment-document-panel.tsx)：按附件 ID 获取文档内容并复用沙箱文档预览组件。
+- [attachment-document-panel.tsx](attachment-document-panel.tsx)：沿用消息卡片的会话和读取权限获取文档内容。辅助面板保留对应的 Agent 或侧聊观察，权限失效时移除已显示的文档。
 - [message-attachment.tsx](message-attachment.tsx)
 - [attachment-file-actions.tsx](attachment-file-actions.tsx) 提供普通附件和生成图附件共用的打开与另存为操作，点击时再次核对来源。
 - [image-generation-message.tsx](image-generation-message.tsx) 接收助手消息和压缩记录里的生图片段。Codex 原生结果和已有工具结果共用生成状态、等待计时与原图预览。工具详情和多图布局沿用原有入口。

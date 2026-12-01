@@ -32,6 +32,7 @@ export interface RunExecutionRoutesContext {
   ordinaryPrompt?: ReturnType<typeof import("./ordinary-prompt.js").ordinaryPromptRoute>;
   access?: SessionAccess;
   libraryId?: string;
+  allowsEditAttachment?(sessionId: string, messageId: string, requestId: string, assetId: string): boolean;
 }
 
 async function submitPrompt(
@@ -103,12 +104,18 @@ export function createRunExecutionRoutes(
     .post("/:sessionId/prompts/latest/edit", async (c) => {
       const sessionId = c.req.param("sessionId");
       if (!sessionId) return errorResponse(400, "sessionId is required");
+      const scoped = context.access?.isScoped(c.req.raw);
+      const denied = context.access?.checkTarget(c.req.raw, sessionId);
+      if (denied) return denied;
       let body;
       let attachments;
       let items;
       let outputSchema;
       try {
         body = await readJson(c);
+        if (scoped && Object.keys(body).some(key =>
+          !["libraryID", "id", "sourceMessageId", "items", "attachments", "outputSchema"].includes(key)))
+          return errorResponse(400, "Unsupported ordinary history edit fields");
         const parsed = parseAdmitPromptRequest(body);
         if (parsed.expectedActiveRunId !== undefined) {
           throw new ProtocolValidationError("Editing requires a queued Run", "expectedActiveRunId");
@@ -128,6 +135,19 @@ export function createRunExecutionRoutes(
         return errorResponse(400, "metadata must be an object");
 
       try {
+        const { id, sourceMessageId } = body;
+        const guard = context.access?.mutationGuard(c.req.raw, sessionId, context.libraryId!, body.libraryID);
+        const authorize = guard ? () => {
+          guard();
+          for (const item of items) {
+            if (item.type !== "context") continue;
+            const denied = context.access?.checkTarget(c.req.raw, item.id);
+            if (denied) throw new SessionAccessDenied(denied);
+          }
+          if (attachments?.some(item => !context.allowsEditAttachment?.(sessionId, sourceMessageId, id, item.assetId)))
+            throw new SessionAccessDenied(errorResponse(403, "Attachment does not belong to the original message"));
+        } : undefined;
+        authorize?.();
         const admitted = await context.application.editLatestPrompt(sessionId, {
           id: body.id,
           items,
@@ -137,9 +157,11 @@ export function createRunExecutionRoutes(
           ...(isRecord(body.metadata) ? { metadata: body.metadata } : {}),
           interactiveChat: true,
           traceId: context.traces.get(c.req.raw),
+          authorize,
         });
-        return jsonResponse(admitted, 202);
+        return context.access?.checkTarget(c.req.raw, sessionId) ?? jsonResponse(admitted, 202);
       } catch (error) {
+        if (error instanceof SessionAccessDenied) return error.response;
         return applicationErrorResponse(
           error,
           sessionMutationErrorStatus(error),

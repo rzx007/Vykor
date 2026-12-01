@@ -6,7 +6,7 @@ import type {
   DesktopSessionHostInfo,
   DesktopWorkspaceMode,
 } from "@shared/session-types"
-import { normalizeDesktopAttachmentSupport } from "@shared/attachment-types"
+import { normalizeDesktopAttachmentSupport, resolveDesktopAttachmentSupport } from "@shared/attachment-types"
 
 import {
   beginScopedOperation,
@@ -21,7 +21,7 @@ import { createInitialState } from "./initial-state"
 import { clearComposerRecovery, readComposerRecovery, readStoredComposerRecovery } from "./composer-recovery"
 import { reconcileSubmittedDrafts } from "./composer-draft-state"
 import { reconcileRuntimeWithView } from "./session-view-state"
-import { createActivityState } from "./activity-state"
+import { acceptSidebarRow, createActivityState } from "./activity-state"
 import { readActivityPersistence } from "./activity-persistence"
 import { sidebarQuery } from "./sidebar-query"
 import { usesDirectSessionRead } from "./session-observation"
@@ -60,6 +60,8 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
         }
         const merged = {
           composerDraftsByScope: { ...recovered.composerDraftsByScope, ...state.composerDraftsByScope },
+          goalComposersByScope: { ...recovered.goalComposersByScope, ...state.goalComposersByScope },
+          pendingForks: { ...recovered.pendingForks, ...state.pendingForks },
           sessionRuntimes,
         }
         const view = state.sessionView
@@ -97,30 +99,49 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
       const api = window.desktop.sessions
       const host = initialHost ?? await api.hostInfo()
       if (renew) sidebarQuery.disconnect("正在重新申领会话凭据。")
-      const runtime = sidebarOnly ? undefined : api.bootstrap().catch(() => undefined)
-      const runtimeReady = runtime?.then(models => {
-        if (!models || runtimeRevision !== runtimeGeneration || dataRootGeneration !== storageGeneration) return
-        const state = get()
-        const recent = mostRecentSessionSelection({ ...models, sessions: state.sessions })
-        set({
-          models: models.models,
-          attachmentSupport: normalizeDesktopAttachmentSupport(models.attachments),
-          defaultModel: models.defaultModel,
-          defaultProvider: models.defaultProvider ?? null,
-          defaultPermissionMode: models.defaultPermissionMode,
-          ...(!state.activeSessionId ? {
-            selectedModel: recent.model ?? models.defaultModel,
-            selectedProvider: recent.provider ?? models.defaultProvider ?? null,
-            selectedPermissionMode: models.defaultPermissionMode,
-          } : {}),
-        })
-      })
       const credential = await api.readAccess(renew)
       if (revision !== generation) return
       const connection = sidebarQuery.connect(credential)
-      const lists = await connection.list(host)
+      const directoryCursor = get().activity.cursor
+      const listsReady = connection.list(host)
+      const runtimeReady = sidebarOnly ? undefined : listsReady.then(async lists => {
+        const stateAtSelection = get()
+        const selected = stateAtSelection.selectedProject
+        const project = stateAtSelection.workspaceMode === "project" && !stateAtSelection.selectedProject?.localOnly
+          ? lists.projects.find(item => item.id === selected?.id) : undefined
+        const access = await connection.writeAccess()
+        const fallback = project ?? (!access.outsideProject ? lists.projects[0] : undefined)
+        const [catalog, capabilities] = await Promise.all([
+          connection.models(fallback ? { projectId: fallback.id } : {}),
+          connection.capabilities(),
+        ])
+        if (connection.signal.aborted || runtimeRevision !== runtimeGeneration || dataRootGeneration !== storageGeneration) return
+        const models = catalog.models.map(({ provider, providerLabel, ...model }) => ({
+          ...model, provider: providerLabel ?? provider, providerName: provider,
+        }))
+        const defaultModel = catalog.model ?? null
+        const defaultProvider = catalog.provider ?? null
+        const defaultPermissionMode = normalizeApprovalMode(catalog.approvalMode) ?? "ask"
+        const state = get()
+        const recent = mostRecentSessionSelection({ models, sessions: state.sessions })
+        set({
+          models,
+          attachmentSupport: resolveDesktopAttachmentSupport(capabilities, { isPackaged: false, forceDisable: host.attachmentsDisabled === true }),
+          defaultModel,
+          defaultProvider,
+          defaultPermissionMode,
+          ...(!state.activeSessionId ? {
+            selectedModel: recent.model ?? defaultModel,
+            selectedProvider: recent.provider ?? defaultProvider,
+            selectedPermissionMode: state.newSessionModes.permissionMode ?? defaultPermissionMode,
+          } : {}),
+        })
+      }).catch(() => undefined)
+      const received = await listsReady
       if (revision !== generation || connection.signal.aborted) return
       set(state => {
+        const current = (row: { id: string }) => acceptSidebarRow(state.activity, row.id, directoryCursor)
+        const lists = { ...received, sessions: received.sessions.filter(current), archivedSessions: received.archivedSessions.filter(current) }
         const data = {
           connected: true as const,
           ...lists,
@@ -146,6 +167,7 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
           } : {}),
         }
       })
+      const lists = received
       if (lists.projects.length) {
         void (async () => {
           const available = new Map<string, boolean>()
@@ -169,7 +191,7 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
         if (selectedProject && !selectedProject.localOnly)
           void get().selectProject(selectedProject).catch(() => undefined)
         if (!selectedProject?.localOnly && sessionId) {
-          if (lists.sessions.some(session => session.id === sessionId)) {
+          if (get().sessions.some(session => session.id === sessionId)) {
             await get().openSession(sessionId).catch(error => {
               if (revision !== generation || connection.signal.aborted) return
               set(state => ({

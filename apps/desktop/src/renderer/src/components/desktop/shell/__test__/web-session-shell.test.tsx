@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { CURRENT_PROTOCOL_VERSION } from "@rzx/client"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
+import { saveWebDraft } from "@renderer/stores/desktop-session/web-composer-recovery"
 
 // These panels do not participate in connecting, selecting, or observing a session.
 vi.mock("@renderer/components/desktop/search/desktop-search-dialog", () => ({ DesktopSearchDialog: () => null }))
@@ -42,12 +43,13 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-function serve(read: (url: URL, signal: AbortSignal) => Response | Promise<Response>, writable = false): void {
+function serve(read: (url: URL, signal: AbortSignal) => Response | Promise<Response>, writable = false, activity = false): void {
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input))
     if (url.pathname === "/capabilities") return Response.json({
       serverVersion: "fixture", protocol: { version: CURRENT_PROTOCOL_VERSION },
-      features: { scopedSessionReads: 2, ...(writable ? { ordinarySessionPrompt: 1, ordinarySessionCreate: 1 } : {}) },
+      features: { scopedSessionReads: 2, ...(writable ? { ordinarySessionPrompt: 1, ordinarySessionCreate: 1 } : {}),
+        ...(activity ? { scopedSessionActivity: 1 } : {}) },
     })
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + token)
     if (url.pathname === "/sessions" && init?.method !== "POST") return Response.json({ sessions: [session] })
@@ -101,6 +103,40 @@ async function openSaved(): Promise<void> {
 function conversation(): HTMLElement {
   return container.querySelector("main > div > section")!
 }
+
+it("removes the selected conversation when the refreshed activity baseline omits it", async () => {
+  let activityStreams = 0
+  let closeActivity!: () => void
+  let conversationSignal: AbortSignal | undefined
+  serve((url, signal) => {
+    if (url.pathname === "/session-sidebar/library") return Response.json({ id: "same-library" })
+    if (url.pathname.endsWith("/state")) return snapshot(session.title)
+    if (url.pathname === "/events/stream") {
+      conversationSignal = signal
+      return stream(signal)
+    }
+    expect(url.pathname).toBe("/session-sidebar/activity")
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        const cursor = ++activityStreams
+        const data = { libraryID: "same-library", cursor, delivery: "baseline",
+          sessions: cursor === 1 ? [{ session, executionState: "running", activitySeq: 1, updatedAt: 1 }] : [] }
+        controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(data)}\n\n`))
+        signal.addEventListener("abort", () => controller.error(signal.reason), { once: true })
+        closeActivity = () => controller.close()
+      },
+    }), { headers: { "content-type": "text/event-stream" } })
+  }, false, true)
+  await mountAndConnect()
+  await openSaved()
+  expect(conversation().querySelector("h2")?.textContent).toBe(session.title)
+  expect(useDesktopSessionStore.getState().activity.sessions[session.id]?.executionState).toBe("running")
+  await act(() => closeActivity())
+  await act(() => new Promise(resolve => setTimeout(resolve, 325)))
+  expect(conversation()).toBeNull()
+  expect(conversationSignal?.aborted).toBe(true)
+  expect(useDesktopSessionStore.getState().sessions).toEqual([])
+})
 
 it.each(["cached", "pending"])("isolates a %s generated image on Web reopen and reconnect without crypto.randomUUID", async first => {
   vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) })
@@ -192,6 +228,57 @@ it("requires a current snapshot before opening a stream on a same-session reopen
   await openSaved()
   expect(conversation().querySelector("h2")?.textContent).toBe("Revision 6")
   expect(liveCursors).toEqual(["5", "6"])
+})
+
+it("cancels a queued send and a pending control when the session stream reconnects", async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null)
+  const locked = Promise.withResolvers<void>()
+  let delayLock = true
+  Object.defineProperty(navigator, "locks", { configurable: true, value: {
+    request: async (_name: string, action: () => unknown) => { if (delayLock) await locked.promise; return action() },
+  } })
+  saveWebDraft("library", session.id, "原草稿")
+  let closeStream!: () => void
+  serve((url, signal) => {
+    if (url.pathname === "/session-sidebar/library") return Response.json({ id: "library" })
+    if (url.pathname === "/session-sidebar/write-access") return Response.json({
+      libraryID: "library", operations: ["prompt", "prompt.reconcile", "interrupt"],
+    })
+    if (url.pathname.endsWith("/state")) return Response.json({
+      cursor: 1, session, messages: [], parts: [], inputs: [], permissions: [], tasks: [], attempts: [],
+      runs: [{ id: "run", sessionId: session.id, status: "running", createdAt: 1, updatedAt: 1, metadata: {} }],
+    })
+    expect(url.pathname).toBe("/events/stream")
+    return stream(signal, close => { closeStream = close })
+  }, true)
+  try {
+    await mountAndConnect()
+    await openSaved()
+    const client = sidebarQuery.connection!
+    const interrupted = Promise.withResolvers<Awaited<ReturnType<typeof client.interrupt>>>()
+    const stop = vi.spyOn(client, "interrupt").mockReturnValue(interrupted.promise)
+    const prompt = vi.spyOn(client, "prompt").mockImplementation(async input => ({
+      status: "admitted", sessionID: session.id, inputID: input.inputID!, runID: "new-run",
+    }))
+    const button = (label: string) => [...conversation().querySelectorAll("button")].find(item => item.textContent === label)
+    await act(() => { button("发送")!.click(); button("停止当前运行")!.click() })
+    expect(stop).toHaveBeenCalledOnce()
+    const originalControl = stop.mock.calls[0]![1]!.signal!
+    await act(() => closeStream())
+    expect(originalControl.aborted).toBe(true)
+    expect(button("停止当前运行")?.disabled ?? true).toBe(true)
+    expect(button("发送")?.disabled ?? true).toBe(true)
+    await act(() => new Promise(resolve => setTimeout(resolve, 325)))
+    await act(async () => { delayLock = false; locked.resolve(); interrupted.resolve({ interrupted: true, queuedRunIds: [] }) })
+    expect(prompt).not.toHaveBeenCalled()
+    expect(button("停止当前运行")?.disabled).toBe(false)
+    expect(conversation().querySelector("textarea")?.value).toBe("原草稿")
+    await act(async () => {
+      button("发送")!.click()
+      await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce())
+    })
+    expect(conversation().textContent).toContain("消息已受理")
+  } finally { await act(async () => { locked.resolve() }); Reflect.deleteProperty(navigator, "locks") }
 })
 
 it("refreshes the same selected conversation after its initial library read fails", async () => {

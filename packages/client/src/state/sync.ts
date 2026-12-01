@@ -22,7 +22,7 @@ export interface SyncEventsClient {
   };
   events: {
     list(options?: ListEventsOptions & { signal?: AbortSignal }): Promise<SessionEventRecord[]>;
-    stream(options?: EventSyncOptions & { transportReconnect?: boolean }): AsyncIterable<SessionEventRecord>;
+    stream(options?: EventSyncOptions & { transportReconnect?: boolean; agentParentId?: string; agentTaskId?: string }): AsyncIterable<SessionEventRecord>;
   };
 }
 

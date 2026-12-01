@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react"
+import { useContext, useEffect, useState } from "react"
 import type { DesktopSessionPart } from "@shared/session-types"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
-import { sidebarQuery, useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
-import { usesDirectSessionRead } from "@renderer/stores/desktop-session/session-observation"
+import { TranscriptAccess } from "../../transcript/transcript-access"
+import type { SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
 
 function detailIdentity(part?: DesktopSessionPart): string {
   if (!part) return ""
@@ -42,32 +42,33 @@ export function useToolDetails(
   result?: DesktopSessionPart,
   enabled = false
 ) {
-  const primary = useDesktopSessionStore(state => state.activeSessionId === call.sessionId &&
-    usesDirectSessionRead(state.sessionView?.session))
-  const direct = typeof window === "undefined" || !window.desktop || primary
-  const connection = useSidebarConnection()
-  const key = `${direct ? sidebarQuery.revision() : "native"}:${detailIdentity(call)}:${detailIdentity(result)}`
+  const primary = useDesktopSessionStore(state => state.activeSessionId === call.sessionId ? state.sessionReadAccess : undefined)
+  const transcript = useContext(TranscriptAccess)
+  const access = transcript === undefined ? primary : transcript
+  const key = `${detailIdentity(call)}:${detailIdentity(result)}`
   const needsDetail = [call, result].some(
     (part) => part?.bodyView?.input === "preview" || part?.bodyView?.output === "preview"
   )
   const [loaded, setLoaded] = useState<{
     key: string
+    access: SessionReadAccess
     call?: DesktopSessionPart
     result?: DesktopSessionPart
     error?: string
   }>()
   useEffect(() => {
-    if (!enabled || !needsDetail) {
+    if (!enabled || !needsDetail || !access || access.signal.aborted) {
       setLoaded(undefined)
       return
     }
     const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, access.signal])
     const read = async (part: DesktopSessionPart): Promise<DesktopSessionPart> => {
       if (part.bodyView?.input !== "preview" && part.bodyView?.output !== "preview") return part
-      if (direct && !connection) throw new Error(sidebarQuery.reason)
-      const detail = direct
-        ? await connection!.readPart({ sessionID: part.sessionId, messageID: part.messageId, partID: part.id }, controller.signal)
-        : await window.desktop.sessions.getMessagePart({ sessionId: part.sessionId, messageId: part.messageId, partId: part.id })
+      if (part.sessionId !== access.sessionID) throw new Error("内容不属于当前会话")
+      const detail = await access.connection.readPart({
+        sessionID: part.sessionId, messageID: part.messageId, partID: part.id, agent: access.agent,
+      }, signal)
       if (
         detail.sessionId !== part.sessionId ||
         detail.messageId !== part.messageId ||
@@ -79,17 +80,17 @@ export function useToolDetails(
     }
     void Promise.all([read(call), result ? read(result) : Promise.resolve(undefined)]).then(
       ([fullCall, fullResult]) => {
-        if (!controller.signal.aborted) setLoaded({ key, call: fullCall, result: fullResult })
+        if (!signal.aborted) setLoaded({ key, access, call: fullCall, result: fullResult })
       },
       () => {
-        if (!controller.signal.aborted) setLoaded({ key, error: "完整详情不可用；当前仅显示预览。" })
+        if (!signal.aborted) setLoaded({ key, access, error: "完整详情不可用；当前仅显示预览。" })
       }
     )
     return () => controller.abort()
     // Only identity, settlement and bounded availability fields invalidate this read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, enabled, needsDetail, direct, connection])
-  const detail = enabled && loaded?.key === key ? loaded : undefined
+  }, [key, enabled, needsDetail, access])
+  const detail = enabled && !access?.signal.aborted && loaded?.key === key && loaded.access === access ? loaded : undefined
   return {
     call: withBodies(call, detail?.call),
     result: result ? withBodies(result, detail?.result) : undefined,

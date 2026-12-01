@@ -91,6 +91,7 @@ export class SessionInteractionService {
     assertPromptMetadataAllowed(input);
     input = validateOutputSchemaRequest(input);
     return this.context.operationRunner.run(sessionId, async () => {
+      input.authorize?.();
       const session = this.requireSession(sessionId);
       const items = inputItems(input);
       const content = sessionUserInputText(items).trim();
@@ -179,6 +180,7 @@ export class SessionInteractionService {
       const pluginScope = !capability.pluginId
         ? await this.context.pluginCapabilities?.captureScope?.(session) ?? emptyPluginScope()
         : undefined;
+      input.authorize?.();
       return this.context.admission.replaceLatestPrompt(
         sessionId,
         latestUserMessage.id,

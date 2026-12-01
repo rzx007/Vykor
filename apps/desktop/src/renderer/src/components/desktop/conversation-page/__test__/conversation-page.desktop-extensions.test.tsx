@@ -29,6 +29,7 @@ import {
   SessionViewAnchor,
   useSessionViews,
 } from "../../shell/desktop-extensions/session-views"
+import { createConversationScrollState } from "../transcript/conversation-scroll-state"
 
 const record: DesktopExtensionEntry = {
   id: "records",
@@ -60,7 +61,8 @@ const mount = vi.fn(),
   save = vi.fn(),
   target = vi.fn(),
   confirm = vi.fn(),
-  discard = vi.fn()
+  discard = vi.fn(),
+  request = vi.fn()
 const revoked = new Set<(event: { bindingId: string }) => void>()
 function Page() {
   host = useSessionViews()
@@ -79,7 +81,16 @@ const render = async (id: string) => {
   location.hash = "/conversation/" + id
   const session = emptySessionView(id)
   await act(async () => {
-    useDesktopSessionStore.setState({ activeSessionId: id, sessionView: session })
+    const current = useDesktopSessionStore.getState().sessionReadAccess
+    useDesktopSessionStore.setState({
+      activeSessionId: id,
+      sessionView: session,
+      sessionReadAccess: current?.sessionID === id && !current.signal.aborted ? current : {
+        sessionID: id,
+        signal: new AbortController().signal,
+        connection: {} as NonNullable<typeof current>["connection"],
+      },
+    })
     root.render(
       <ExtensionContext.Provider
         value={{
@@ -138,6 +149,7 @@ beforeEach(() => {
   confirm.mockResolvedValue({ sessionId: "A", text: "追加" })
   discard.mockResolvedValue(undefined)
   release.mockResolvedValue(undefined)
+  request.mockResolvedValue({ key: { sourceKey: "source", pluginId: "demo", id: "settings" } })
   vi.stubGlobal("desktop", {
     desktopExtensions: {
       mount,
@@ -152,7 +164,7 @@ beforeEach(() => {
         return () => revoked.delete(callback)
       },
       handshake: async () => "ready",
-      request: async () => ({ key: { sourceKey: "source", pluginId: "demo", id: "settings" } }),
+      request,
       setSessionRoute: async ({ sessionId }: { sessionId: string | null }) => {
         currentRoute = sessionId
       },
@@ -165,6 +177,16 @@ afterEach(async () => {
   resetDesktopSessionStore()
   vi.clearAllMocks()
   vi.unstubAllGlobals()
+})
+
+it("pauses session views while the ordinary SDK renews access to the same chat", async () => {
+  await render("A")
+  expect(host?.sessionId).toBe("A")
+  await act(async () => useDesktopSessionStore.setState({ sessionReadAccess: undefined }))
+  expect(host?.sessionId).toBeNull()
+  expect(useDesktopSessionStore.getState().sessionView?.session.id).toBe("A")
+  await render("A")
+  expect(host?.sessionId).toBe("A")
 })
 
 it("keeps same-page plugin components disabled while preserving isolated composer actions", async () => {
@@ -459,8 +481,8 @@ it("shows no preference section for a plugin when only another plugin has settin
   expect(container.querySelector("section[aria-label='插件偏好']")).toBeNull()
 })
 
-it("closes the custom settings view through its own verified port", async () => {
-  let port!: { onmessage?: (event: MessageEvent) => void }
+function stubFramePort() {
+  let port!: { onmessage?: (event: MessageEvent) => void; postMessage: ReturnType<typeof vi.fn> }
   vi.stubGlobal(
     "MessageChannel",
     class {
@@ -471,16 +493,10 @@ it("closes the custom settings view through its own verified port", async () => 
       }
     }
   )
-  snapshot = {
-    ...snapshot,
-    entries: [{ ...record, id: "settings", title: "阅读偏好", placement: "settings.extension" }],
-  }
-  await render("A")
-  const open = Array.from(container.querySelectorAll("button")).find(
-    (button) => button.getAttribute("aria-label") === "打开 阅读偏好"
-  )!
-  await act(async () => open.click())
-  const frame = container.querySelector("iframe")!
+  return () => port
+}
+
+async function connectFrame(frame: HTMLIFrameElement) {
   frame.getBoundingClientRect = () => new DOMRect(0, 0, 220, 100)
   frame.contentWindow!.postMessage = vi.fn()
   await act(async () => {
@@ -492,8 +508,69 @@ it("closes the custom settings view through its own verified port", async () => 
       })
     )
   })
+}
+
+it("reveals a confirmed original message after switching away from the requesting tab", async () => {
+  const getPort = stubFramePort()
+  request.mockResolvedValueOnce({ actionId: "reveal", sessionId: "A" })
+  confirm.mockResolvedValueOnce({ sessionId: "A", messageId: "m1" })
+  await render("A")
   await act(async () =>
-    port.onmessage!({ data: { version: 1, id: "close", method: "view.close" } } as MessageEvent)
+    container.querySelector<HTMLButtonElement>('[aria-label="打开会话记录"]')!.click()
+  )
+  const frame = container.querySelector("iframe")!
+  await connectFrame(frame)
+  expect(frame.closest("[hidden]")).toBeNull()
+
+  const scroller = createConversationScrollState()
+  const viewport = container.appendChild(document.createElement("div"))
+  viewport.getBoundingClientRect = () => new DOMRect(0, 0, 200, 100)
+  const message = viewport.appendChild(document.createElement("div"))
+  message.dataset.messageId = "m1"
+  message.getBoundingClientRect = () => new DOMRect(0, 400 - viewport.scrollTop, 100, 20)
+  scroller.setViewport(viewport)
+  scroller.registerNavigation({
+    hasMessage: (id) => id === "m1",
+    scrollToMessage: () => {
+      viewport.scrollTop = 400
+    },
+    scrollToEnd: () => {},
+  })
+  host!.registerTranscript("A", scroller)
+
+  await act(async () =>
+    getPort().onmessage!(
+      new MessageEvent("message", {
+        data: {
+          version: 1,
+          id: "reveal",
+          method: "navigation.revealMessage",
+          params: { messageId: "m1" },
+        },
+      })
+    )
+  )
+  expect(confirm).toHaveBeenCalledExactlyOnceWith({ bindingId: "1", actionId: "reveal" })
+  expect(frame.closest("[hidden]")).not.toBeNull()
+  expect(message.getBoundingClientRect().top).toBeLessThan(viewport.getBoundingClientRect().bottom)
+  expect(getPort().postMessage).toHaveBeenCalledWith({ version: 1, id: "reveal", result: true })
+})
+
+it("closes the custom settings view through its own verified port", async () => {
+  const getPort = stubFramePort()
+  snapshot = {
+    ...snapshot,
+    entries: [{ ...record, id: "settings", title: "阅读偏好", placement: "settings.extension" }],
+  }
+  await render("A")
+  const open = Array.from(container.querySelectorAll("button")).find(
+    (button) => button.getAttribute("aria-label") === "打开 阅读偏好"
+  )!
+  await act(async () => open.click())
+  const frame = container.querySelector("iframe")!
+  await connectFrame(frame)
+  await act(async () =>
+    getPort().onmessage!({ data: { version: 1, id: "close", method: "view.close" } } as MessageEvent)
   )
   expect(frame.isConnected).toBe(false)
   expect(open.getAttribute("aria-expanded")).toBe("false")

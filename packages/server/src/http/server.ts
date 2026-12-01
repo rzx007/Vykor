@@ -8,11 +8,14 @@ import type { Settings } from "@vykor/host-config";
 import { getDataRoot, getWorkspacesDir } from "@vykor/host-config/paths";
 import type { ChannelConfigStore } from "@vykor/auth";
 import { SESSION_ACCESS_TOKEN_PATTERN, type AttachmentLimits } from "@vykor/protocol";
-import { isDesktopExtensionReadPath, isHiddenSidebarProject, isSessionReadPath, SessionAccess, sessionWriteOperation } from "./control/session-access.js";
+import { isDesktopExtensionReadPath, isHiddenSidebarProject, isSessionReadPath, SessionAccess, SessionAccessDenied, sessionWriteOperation } from "./control/session-access.js";
+import { createAuxiliarySessionRoutes } from "./routes/auxiliary-sessions.js";
 import { readInstalledPluginStore } from "@vykor/plugins";
 import { getInstalledPluginStorePath } from "@vykor/host-config";
 import { ordinaryPromptRoute } from "./routes/ordinary-prompt.js";
+import { ordinaryAppContexts } from "./routes/ordinary-app-context.js";
 import { ordinarySessionCreation } from "./routes/ordinary-session-creation.js";
+import { createOrdinarySessionOperationsRoutes } from "./routes/ordinary-session-operations.js";
 
 import type { CommandCatalogProvider } from "../commands/commands.js";
 import type { DurableAgentApplication } from "../application/daemon-application.js";
@@ -53,15 +56,17 @@ import {
   CORS_HEADERS,
   CORS_EXPOSE_HEADERS,
   CORS_METHODS,
+  applicationErrorResponse,
   errorResponse,
   jsonResponse,
   normalizeAllowedOrigins,
+  protocolValidationErrorResponse,
   readJson,
   type JsonRecord,
   type VykorServerHealth,
 } from "./support.js";
 import { createAuthRoutes } from "./routes/auth.js";
-import { createAttachmentRoutes } from "./routes/attachment.js";
+import { createAttachmentRoutes, createSessionAttachmentRoutes, ordinaryAttachmentDrafts } from "./routes/attachment.js";
 import { createBackgroundShellRoutes } from "./routes/background-shell.js";
 import { createBrowserHostRoutes } from "./routes/browser-host.js";
 import { createComputerHostRoutes } from "./routes/computer-host.js";
@@ -70,6 +75,7 @@ import { createChannelControlRoutes } from "./routes/channel-control.js";
 import { createScheduleRoutes } from "./routes/schedules.js";
 import { createRetiredNotesRoutes } from "./routes/notes.js";
 import { HttpEventHub } from "./routes/events.js";
+import { scopedSessionActivity } from "./routes/session-activity.js";
 import { createGitRoutes } from "./routes/git.js";
 import { createJobRoutes } from "./routes/job.js";
 import { createMcpRoutes } from "./routes/mcp.js";
@@ -341,6 +347,7 @@ export class VykorHttpServer {
       sessionId => this.application.queries.getSession(sessionId),
       outsideRoot,
       new Set(process.env.VYKOR_DISABLE_ORDINARY_SESSION_BATCHES?.split(",").map(value => value.trim().toUpperCase())),
+      id => this.store.runs.getSessionTask(id),
     );
     const ordinaryCreation = ordinarySessionCreation({
       access, libraryId: this.store.libraryId, commands: this.application.commands, outsideRoot, dataRoot: getDataRoot(),
@@ -349,6 +356,8 @@ export class VykorHttpServer {
       reserve: plan => this.store.sessions.reserveOrdinaryCreation(plan),
       modelService: this.services.model, resolveSettings: resolveRuntimeSettings,
     });
+    const attachmentDrafts = ordinaryAttachmentDrafts(access);
+    const appContexts = ordinaryAppContexts(access, this.store.libraryId);
     this.app.onError((error) =>
       errorResponse(
         500,
@@ -445,6 +454,16 @@ export class VykorHttpServer {
       access.revoke(c.req.param("id"));
       return c.body(null, 204);
     });
+    this.app.delete("/session-access/documents/:id", async c => {
+      if (!this.token || c.req.header("origin")) return errorResponse(403, "Session grants require a trusted native client");
+      try {
+        await access.closeDocument(c.req.param("id"), id => this.store.sessions.listChildren(id, { includeArchived: true }),
+          (id, guard) => this.application.commands.deleteReleasedTemporaryTree(id, guard));
+        return c.body(null, 204);
+      } catch (error) {
+        return error instanceof SessionAccessDenied ? error.response : applicationErrorResponse(error, 409);
+      }
+    });
     this.app.get("/session-sidebar/projects", c =>
       jsonResponse({ projects: access.scopedProjects(c.req.raw).filter(project =>
         !project.archivedAt && !isHiddenSidebarProject(project.path)) }));
@@ -456,6 +475,66 @@ export class VykorHttpServer {
       outsideProject: access.canCreateOutsideProject(c.req.raw),
     }, 200, { "cache-control": "no-store" }) : errorResponse(403, "An ordinary session credential is required"));
     this.app.get("/session-sidebar/models", c => ordinaryCreation.models(c.req.raw, c.req.query("projectId"), c.req.query("sessionId")));
+    this.app.on(["POST", "DELETE"], "/sessions/:sessionId/host-prompt-context", async c => {
+      if (!this.token || c.req.header("origin") || access.isScoped(c.req.raw))
+        return errorResponse(403, "App contexts require a trusted native host");
+      try { return appContexts.record(c.req.raw, c.req.param("sessionId"), await readJson(c)); }
+      catch (error) { return protocolValidationErrorResponse(error); }
+    });
+    this.app.get("/session-sidebar/activity", c =>
+      scopedSessionActivity(c.req.raw, access, this.eventHub, this.application.queries, {
+        libraryId: this.store.libraryId,
+        cursor: () => this.store.conversations.latestEventSeq(),
+        latestCursors: (ids, matches) => this.store.conversations.latestSessionEventCursors(ids, matches),
+        runs: id => id ? this.store.runs.listRuns(id) : this.store.runs.listAllRuns(),
+        permissions: sessionId => this.store.permissions.list({ sessionId, status: "pending" }),
+        goal: id => this.store.goals.getCurrentGoal(id, true),
+      }));
+    const agentStatus = (id: string) => {
+      const session = this.store.sessions.get(id);
+      if (!session) throw new Error("Agent session is no longer available");
+      return { sessionID: id, status: session.status,
+        needsInput: this.store.permissions.list({ sessionId: id, status: "pending" }).length > 0 };
+    };
+    const checkAgent = (request: Request, id: string, parentId?: string, taskId?: string) =>
+      !access.isScoped(request) || !parentId || !taskId
+        ? errorResponse(403, "An Agent view requires a scoped credential and its parent task")
+        : access.checkViewTarget(request, id);
+    this.app.get("/sessions/:sessionId/agent-status", async c => {
+      const id = c.req.param("sessionId");
+      const parent = c.req.query("agentParentId");
+      const task = c.req.query("agentTaskId");
+      const denied = checkAgent(c.req.raw, id, parent, task);
+      if (denied) return denied;
+      const run = c.req.query("runId");
+      if (!run || !parent || !task || this.store.runs.getSessionTask(task)?.runId !== run)
+        return jsonResponse(agentStatus(id));
+      let model: { startedAt: number; lastStreamAt?: number; lastProgressAt?: number } | undefined;
+      try {
+        const { details } = await this.jobs.read({
+          sessionId: parent, target: { kind: "agent", jobId: task, runId: run }, maxChars: 1,
+        });
+        const activity = details?.activity as { runId?: unknown; model?: Record<string, unknown> } | undefined;
+        const timing = activity?.runId === run ? activity?.model : undefined;
+        const startedAt = timing?.startedAt;
+        if (timing && typeof startedAt === "number" && Number.isFinite(startedAt)) {
+          const lastStreamAt = timing.lastStreamAt;
+          const lastProgressAt = timing.lastProgressAt;
+          model = { startedAt,
+            ...(typeof lastStreamAt === "number" && Number.isFinite(lastStreamAt) ? { lastStreamAt } : {}),
+            ...(typeof lastProgressAt === "number" && Number.isFinite(lastProgressAt) ? { lastProgressAt } : {}),
+          };
+        }
+      } catch { /* A finished run may no longer have live timing. */ }
+      return checkAgent(c.req.raw, id, parent, task) ?? jsonResponse({ ...agentStatus(id),
+        ...(model && this.store.runs.getSessionTask(task)?.runId === run ? { model } : {}),
+      });
+    });
+    this.app.get("/sessions/:sessionId/agent-status/stream", c => {
+      const id = c.req.param("sessionId");
+      return checkAgent(c.req.raw, id, c.req.query("agentParentId"), c.req.query("agentTaskId")) ??
+        this.eventHub.agentStatus(c.req.raw, access, id, () => agentStatus(id));
+    });
     this.app.get("/plugins/desktop/revisions", c => {
       if (!access.isScoped(c.req.raw)) return errorResponse(403, "An ordinary extension credential is required");
       if (!this.services.plugin?.desktopCatalog) return errorResponse(501, "Desktop contributions are not configured");
@@ -509,8 +588,10 @@ export class VykorHttpServer {
     }
     this.app.route(
       "/attachments",
-      createAttachmentRoutes(this.application.attachments),
+      createAttachmentRoutes(this.application.attachments, attachmentDrafts),
     );
+    this.app.route("/sessions", createSessionAttachmentRoutes(this.application.attachments, access,
+      (sessionId, assetId) => this.store.conversations.hasVisibleSessionAttachment(sessionId, assetId)));
     this.app.route(
       "/memory",
       createMemoryRoutes({
@@ -584,6 +665,25 @@ export class VykorHttpServer {
       }),
     );
     this.app.route("/jobs", createJobRoutes(this.jobs));
+    this.app.route("/", createOrdinarySessionOperationsRoutes({
+      access, libraryId: this.store.libraryId, commands: this.application.commands,
+      getSession: id => this.store.sessions.get(id),
+      forkReceipt: id => this.store.sessions.getOrdinaryCreation(id)?.fingerprint,
+      recordForkReceipt: (session, fingerprint) => this.store.sessions.reserveOrdinaryCreation({
+        id: session.id, cwd: session.cwd, fingerprint, settingsJson: '{"kind":"persistent-fork"}', completed: true,
+      }),
+      children: id => this.store.sessions.listChildren(id, { includeArchived: true }),
+      contextService: this.services.context, modelService: this.services.model,
+      control: this.application.control, resolveSettings: resolveRuntimeSettings, outsideRoot, jobs: this.jobs,
+      ownsWorkflow: (sessionId, jobId) => {
+        const workflow = this.store.workflows.loadRun(jobId);
+        if (workflow?.ownerSessionId !== sessionId) return false;
+        if (!workflow.ownerInputId && !workflow.ownerRunId) return true;
+        const input = workflow.ownerInputId && this.store.conversations.getInput(workflow.ownerInputId);
+        const run = workflow.ownerRunId && this.store.runs.getRun(workflow.ownerRunId);
+        return !!input && !!run && input.sessionId === sessionId && run.sessionId === sessionId && run.inputId === input.id;
+      },
+    }));
     this.app.route(
       "/permissions",
       createPermissionRoutes({
@@ -602,10 +702,15 @@ export class VykorHttpServer {
     );
     this.app.route("/projects", createProjectRoutes(this.application.projects));
     this.app.route("/sessions", createSessionFileRoutes(this.application.files, access));
+    this.app.route("/sessions", createAuxiliarySessionRoutes({
+      access, libraryId: this.store.libraryId, queries: this.application.queries,
+      commands: this.application.commands, resolveSettings: resolveRuntimeSettings,
+    }));
     this.app.route(
       "/sessions",
       createSessionUtilityRoutes({
         maintenance: this.application.maintenance,
+        access, libraryId: this.store.libraryId,
       }),
     );
     this.app.route(
@@ -619,7 +724,9 @@ export class VykorHttpServer {
         traces: this.requestTraces,
       }),
     );
-    this.app.route("/sessions", createSessionGoalRoutes(this.application.goals));
+    this.app.route("/sessions", createSessionGoalRoutes(this.application.goals, {
+      access, libraryId: this.store.libraryId, ownsAttachmentDraft: attachmentDrafts.owns,
+    }));
     this.app.route("/sessions", createSessionPluginUiHistoryRoutes(this.application.pluginUiHistory));
     if (this.application.pluginApps && this.application.pluginAppConversation) {
       this.app.route("/sessions", createSessionPluginAppsRoutes(this.application.pluginApps, this.application.pluginAppConversation));
@@ -631,10 +738,21 @@ export class VykorHttpServer {
         traces: this.requestTraces,
         access,
         libraryId: this.store.libraryId,
+        allowsEditAttachment: (sessionId, messageId, requestId, assetId) => {
+          const submitted = this.store.conversations.getInput(requestId);
+          const edit = submitted?.metadata.edit as { sourceMessageId?: unknown } | undefined;
+          if (submitted?.sessionId === sessionId && edit?.sourceMessageId === messageId)
+            return submitted.attachments.some(attachment => attachment.assetId === assetId);
+          const source = this.store.conversations.listMessages(sessionId).find(message => message.id === messageId && message.role === "user");
+          const input = source?.inputId ? this.store.conversations.getInput(source.inputId) : undefined;
+          return !!input && input.sessionId === sessionId && input.attachments.some(attachment => attachment.assetId === assetId);
+        },
         ordinaryPrompt: ordinaryPromptRoute(access, {
           libraryId: this.store.libraryId,
           receipt: id => this.store.conversationTransactions.getOrdinaryPromptReceipt(id),
           hasInput: id => this.store.conversations.getInput(id) !== undefined,
+          ownsAttachmentDraft: attachmentDrafts.owns,
+          appContexts: appContexts.resolve,
         }, this.application.interactions),
       }),
     );

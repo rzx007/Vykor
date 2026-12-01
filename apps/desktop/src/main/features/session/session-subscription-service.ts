@@ -1,32 +1,20 @@
-import { isManagedWorkspacePath } from "@vykor/host-config/paths"
 import { setTimeout as delay } from "node:timers/promises"
 import type { WebContents } from "electron"
 import {
   syncEvents,
   VykorApiError,
-  selectSessionInputs, selectSessionOrderedMessages, selectSessionParts,
-  selectSessionPermissions, selectSessionRuns, selectSessionTasks,
-  type VykorClientState,
+  selectSessionRuns,
+  type SessionRunRecord,
   type SessionRecord,
+  type VykorClient,
   type SyncEventUpdate,
 } from "@rzx/client"
 
-import type {
-  CloseDesktopAuxSessionInput,
-  DesktopSessionPart,
-  DesktopSessionRecord,
-  DesktopSessionResyncRequest,
-  DesktopSessionUpdateAck,
-  DesktopSessionUpdateAckResult,
-  DesktopSessionView,
-  OpenDesktopAuxSessionInput,
-} from "../../../shared/session-types"
-import { desktopSessionRecord, desktopSessionView } from "../../../shared/session-view"
+import type { BindDesktopAgentSessionInput } from "../../../shared/session-types"
 import { pumpSubscription } from "./session-subscription-pump"
-import { SessionUpdateDelivery, toDesktopSessionPartDelta } from "./session-update-delivery"
 import { readSubscriptionSnapshot, type SessionSubscription } from "./session-subscriptions"
 import {
-  auxiliarySubscriptionSlot,
+  agentsSlot,
   primarySubscriptionSlot,
   WindowSessionBindings,
   type PrimarySessionAccess,
@@ -34,77 +22,111 @@ import {
 
 type SessionSubscriptionClient = Parameters<typeof syncEvents>[0]
 type PrimarySource = { client: SessionSubscriptionClient; access: PrimarySessionAccess }
-export interface SessionSubscriptionServiceOptions {
-  /** Coalescing window (ms) for session updates pushed to the renderer. */
-  sessionUpdateIntervalMs?: number
+export interface HostSessionStatus {
+  session: Pick<SessionRecord, "id" | "status">
+  runs: { id: string; status: SessionRunRecord["status"] }[]
+  syncStatus: "connected" | "reconnecting"
 }
 
 export class SessionSubscriptionService {
-  private readonly workflowRevisions = new Map<string, number>()
   private readonly documentCursors = new WeakMap<AbortSignal, {
-    grant: AbortSignal; client: object; sessionId: string; cursor: number
+    grant: AbortSignal; client: object; sessions: Map<string, { cursor: number }>
   }>()
+  private readonly pendingPrimaryOpens = new Map<number, {
+    source: SessionSubscription; promise: Promise<HostSessionStatus>
+  }>()
+  private readonly snapshotListeners = new Set<(ownerId: number, status: HostSessionStatus) => void>()
+  private readonly agentBindings = new WeakMap<SessionSubscription, string>()
 
-  private toView(
-    state: VykorClientState,
-    sessionId: string,
-    source: SyncEventUpdate["source"]
-  ): DesktopSessionView {
-    return {
-      ...toDesktopSessionView(state, sessionId, source),
-      workflowRevision: this.workflowRevisions.get(sessionId) ?? 0,
-    }
-  }
-  private readonly delivery: SessionUpdateDelivery
-
-  constructor(
-    options: SessionSubscriptionServiceOptions = {},
-    readonly bindings = new WindowSessionBindings()
-  ) {
-    this.delivery = new SessionUpdateDelivery(bindings, (state, id, source) => this.toView(state, id, source), options.sessionUpdateIntervalMs)
-  }
-
-  private readonly pendingPrimaryOpens = new Map<
-    number,
-    { source: SessionSubscription; promise: Promise<DesktopSessionView> }
-  >()
-  private readonly snapshotListeners = new Set<
-    (ownerId: number, view: DesktopSessionView) => void
-  >()
-  private nextPrimarySubscriptionId = 1
+  constructor(readonly bindings = new WindowSessionBindings()) {}
 
   hasPrimary(webContentsId: number, sessionId: string): boolean {
     const sub = this.bindings.source(webContentsId, primarySubscriptionSlot)
     return sub?.sessionId === sessionId
   }
 
-  onOwnerSnapshot(listener: (ownerId: number, view: DesktopSessionView) => void): () => void {
+  onOwnerSnapshot(listener: (ownerId: number, view: HostSessionStatus) => void): () => void {
     this.snapshotListeners.add(listener)
     return () => {
       this.snapshotListeners.delete(listener)
     }
   }
 
-  closeAuxSession(webContentsId: number, input: CloseDesktopAuxSessionInput): void {
-    const slot = auxiliarySubscriptionSlot(requireString(input.subscriptionId, "辅助订阅 ID"))
-    const source = this.bindings.source(webContentsId, slot)
-    if (source) this.bindings.retireSource(webContentsId, slot, source)
+  closeAgentBinding(ownerId: number, bindingId: string): void {
+    const source = this.bindings.source(ownerId, agentsSlot)
+    if (source && this.agentBindings.get(source) === bindingId)
+      this.bindings.retireSource(ownerId, agentsSlot, source)
   }
 
-  acknowledgeUpdate(ownerId: number, ack: DesktopSessionUpdateAck): DesktopSessionUpdateAckResult {
-    return this.delivery.acknowledgeUpdate(ownerId, ack)
-  }
-
-  requestUpdateResync(ownerId: number, request: DesktopSessionResyncRequest): DesktopSessionUpdateAckResult {
-    return this.delivery.requestUpdateResync(ownerId, request)
+  async bindAgent(
+    webContents: WebContents,
+    input: BindDesktopAgentSessionInput,
+    prepare: () => Promise<{ client: VykorClient; scopedClient: VykorClient; signal: AbortSignal }>
+  ): Promise<void> {
+    const sessionId = requireString(input?.sessionId, "会话 ID")
+    const parentSessionId = requireString(input?.parentSessionId, "父会话 ID")
+    const taskId = requireString(input?.taskId, "任务 ID")
+    const bindingId = requireString(input?.bindingId, "绑定 ID")
+    const owner = webContents.id
+    const primary = this.bindings.source(owner, primarySubscriptionSlot)
+    if (primary?.sessionId !== parentSessionId) throw new Error("原主会话已切换。")
+    const source = { sessionId, controller: new AbortController() }
+    this.bindings.startAuxiliary(webContents, agentsSlot, source)
+    this.agentBindings.set(source, bindingId)
+    const { signal } = source.controller
+    const retire = () => this.bindings.retireSource(owner, agentsSlot, source)
+    const selectionSignal = AbortSignal.any([signal, primary.controller.signal])
+    selectionSignal.addEventListener("abort", retire, { once: true, signal })
+    try {
+      await this.waitForPendingHostBinding(owner, parentSessionId, selectionSignal)
+      selectionSignal.throwIfAborted()
+      const root = this.bindings.primarySession(owner)
+      if (!root || root.sessionId !== parentSessionId) throw new Error("原主会话不可用。")
+      const access = await prepare()
+      if (access.client !== root.client) throw new Error("原主会话连接已切换。")
+      const current = AbortSignal.any([selectionSignal, access.signal, root.signal])
+      current.throwIfAborted()
+      const stream = access.scopedClient.session.observeAgentStatus({
+        sessionID: sessionId,
+        agent: { parentSessionID: parentSessionId, taskID: taskId },
+      }, { signal: current })[Symbol.asyncIterator]()
+      const first = await stream.next()
+      current.throwIfAborted()
+      if (first.done || first.value.sessionID !== sessionId) throw new Error("原子智能体会话不可用。")
+      if (!this.bindings.verifyAgent(owner, source, root, taskId)) throw new Error("子智能体的会话关系已变化。")
+      const publish = (status: SessionRecord["status"], syncStatus: "connected" | "reconnecting") => {
+        this.publish(owner, { session: { id: sessionId, status }, runs: [], syncStatus })
+      }
+      publish(first.value.status, "connected")
+      void (async () => {
+        let latest = first.value.status
+        try {
+          while (!current.aborted) {
+            const next = await stream.next()
+            if (next.done || current.aborted || next.value.sessionID !== sessionId) break
+            latest = next.value.status
+            if (!this.bindings.getOwnerSessionToken(owner, sessionId)) break
+            publish(latest, "connected")
+          }
+        } catch {
+          // The native binding expires as soon as its independently checked status stops.
+        } finally {
+          if (this.bindings.isCurrent(owner, agentsSlot, source)) publish(latest, "reconnecting")
+          retire()
+          await stream.return?.()
+        }
+      })().catch(() => undefined)
+    } catch (error) {
+      retire()
+      throw error
+    }
   }
 
   clearAll(): void {
-    this.workflowRevisions.clear()
     this.bindings.clearAll()
   }
 
-  pendingPrimaryOpen(ownerId: number, sessionId: string): Promise<DesktopSessionView> | undefined {
+  pendingPrimaryOpen(ownerId: number, sessionId: string): Promise<HostSessionStatus> | undefined {
     const pending = this.pendingPrimaryOpens.get(ownerId)
     if (pending?.source.sessionId === sessionId && this.bindings.isCurrent(ownerId, primarySubscriptionSlot, pending.source))
       return pending.promise
@@ -131,7 +153,7 @@ export class SessionSubscriptionService {
     webContents: WebContents,
     sessionIdInput: string,
     access: PrimarySessionAccess = { client }
-  ): Promise<DesktopSessionView> {
+  ): Promise<HostSessionStatus> {
     access.scopedSignal?.throwIfAborted()
     return this.openPrimary(webContents, sessionIdInput, () => ({ client, access }))
   }
@@ -140,7 +162,7 @@ export class SessionSubscriptionService {
     webContents: WebContents,
     sessionIdInput: string,
     prepare: (signal: AbortSignal) => PrimarySource | Promise<PrimarySource>
-  ): Promise<DesktopSessionView> {
+  ): Promise<HostSessionStatus> {
     // Concurrent opens of the same view share its initial snapshot instead of
     // replacing the subscription and aborting a request another caller awaits.
     const sessionId = requireString(sessionIdInput, "会话 ID")
@@ -160,7 +182,7 @@ export class SessionSubscriptionService {
     webContents: WebContents,
     sessionId: string,
     prepare: (signal: AbortSignal) => PrimarySource | Promise<PrimarySource>
-  ): Promise<DesktopSessionView> {
+  ): Promise<HostSessionStatus> {
     const source = { sessionId, controller: new AbortController() }
     this.bindings.startPrimary(webContents, source)
     const promise = this.openPrimarySession(webContents, source, prepare)
@@ -179,7 +201,7 @@ export class SessionSubscriptionService {
     webContents: WebContents,
     source: SessionSubscription,
     prepare: (signal: AbortSignal) => PrimarySource | Promise<PrimarySource>
-  ): Promise<DesktopSessionView> {
+  ): Promise<HostSessionStatus> {
     const { controller, sessionId } = source
     const ownerId = webContents.id
     try {
@@ -188,16 +210,12 @@ export class SessionSubscriptionService {
       const stream = this.sessionStream(client, source, this.primaryCursor(webContents, sessionId, access))
       const { snapshot, iterator } = await this.readInitial(stream, ownerId, primarySubscriptionSlot, source)
       controller.signal.throwIfAborted()
-      const initialView = this.toView(snapshot.state, sessionId, snapshot.source)
       this.observeBinding(ownerId, primarySubscriptionSlot, source, snapshot)
-      const subscriptionId = `primary:${this.nextPrimarySubscriptionId++}`
+      const initialView = this.hostStatus(snapshot, sessionId)
       setTimeout(() => {
-        void this.pumpSession(
-          stream, webContents, primarySubscriptionSlot, sessionId, controller,
-          iterator, subscriptionId, snapshot, access.scopedSignal !== undefined
-        )
+        void this.pumpSession(stream, webContents, source, iterator, snapshot)
       }, 0)
-      for (const listener of this.snapshotListeners) listener(ownerId, initialView)
+      this.publish(ownerId, initialView)
       return initialView
     } catch (error) {
       this.retireFailedSource(ownerId, primarySubscriptionSlot, source, error)
@@ -205,63 +223,20 @@ export class SessionSubscriptionService {
     }
   }
 
-  async openAuxSession(
-    prepare: SessionSubscriptionClient | (() => Promise<SessionSubscriptionClient>),
-    webContents: WebContents,
-    input: OpenDesktopAuxSessionInput
-  ): Promise<DesktopSessionView> {
-    const subscriptionId = requireString(input.subscriptionId, "辅助订阅 ID")
-    const sessionId = requireString(input.sessionId, "会话 ID")
-    const slot = auxiliarySubscriptionSlot(subscriptionId)
-    const controller = new AbortController()
-    const subscription = { controller, sessionId }
-    this.bindings.startAuxiliary(webContents, slot, subscription)
-    const { stream, snapshot, iterator } = await (async () => {
-      const pending = this.pendingPrimaryOpens.get(webContents.id)
-      if (pending && this.bindings.isCurrent(webContents.id, primarySubscriptionSlot, pending.source)) {
-        await this.waitForPendingHostBinding(webContents.id, pending.source.sessionId, controller.signal)
-        pending.source.controller.signal.throwIfAborted()
-        controller.signal.throwIfAborted()
-      }
-      const root = this.bindings.primarySession(webContents.id)
-      const client = typeof prepare === "function" ? await prepare() : prepare
-      controller.signal.throwIfAborted()
-      this.bindings.useAuxiliaryClient(webContents.id, subscription, client, root)
-      const stream = this.sessionStream(client, subscription)
-      return { stream, ...await this.readInitial(stream, webContents.id, slot, subscription) }
-    })().catch(error => {
-      this.retireFailedSource(webContents.id, slot, subscription, error)
-      throw error
-    })
-    controller.signal.throwIfAborted()
-    this.observeBinding(webContents.id, slot, subscription, snapshot)
-    setTimeout(() => {
-      void this.pumpSession(
-        stream,
-        webContents,
-        slot,
-        sessionId,
-        controller,
-        iterator,
-        subscriptionId,
-        snapshot
-      )
-    }, 0)
-    const initialView = this.toView(snapshot.state, sessionId, snapshot.source)
-    if (this.bindings.observesSession(webContents.id, slot, subscription))
-      for (const listener of this.snapshotListeners) listener(webContents.id, initialView)
-    return initialView
-  }
-
   private primaryCursor(owner: WebContents, sessionId: string, access: PrimarySessionAccess) {
     if (!access.scopedSignal) return
     const document = this.bindings.documentSignal(owner)
-    const previous = this.documentCursors.get(document)
-    if (previous?.grant === access.scopedSignal && previous.client === access.client && previous.sessionId === sessionId)
-      return previous
-    const current = { grant: access.scopedSignal, client: access.client, sessionId, cursor: 0 }
-    this.documentCursors.set(document, current)
-    return current
+    let scope = this.documentCursors.get(document)
+    if (scope?.grant !== access.scopedSignal || scope.client !== access.client) {
+      scope = { grant: access.scopedSignal, client: access.client, sessions: new Map() }
+      this.documentCursors.set(document, scope)
+    }
+    let position = scope.sessions.get(sessionId)
+    if (!position) {
+      position = { cursor: 0 }
+      scope.sessions.set(sessionId, position)
+    }
+    return position
   }
 
   private sessionStream(client: SessionSubscriptionClient, source: SessionSubscription, position = { cursor: 0 }) {
@@ -318,108 +293,63 @@ export class SessionSubscriptionService {
     }
   }
 
-  private notifySnapshot(ownerId: number, sessionId: string, update: SyncEventUpdate) {
-    if (!this.snapshotListeners.size) return
-    const view = this.toView(update.state, sessionId, update.source)
-    for (const listener of this.snapshotListeners) listener(ownerId, view)
+  private hostStatus(update: SyncEventUpdate, sessionId: string): HostSessionStatus {
+    const bucket = update.state.buckets[sessionId]
+    const session = bucket?.session
+    if (!session) throw new Error(`会话 ${sessionId} 不存在。`)
+    return {
+      session: { id: session.id, status: session.status },
+      runs: selectSessionRuns(bucket).map(({ id, status }) => ({ id, status })),
+      syncStatus: update.source === "reconnecting" ? "reconnecting" : "connected",
+    }
+  }
+
+  private publish(owner: number, status: HostSessionStatus): void {
+    for (const listener of this.snapshotListeners) listener(owner, status)
   }
 
   private async pumpSession(
     stream: () => AsyncGenerator<SyncEventUpdate>,
     webContents: WebContents,
-    slot: string,
-    sessionId: string,
-    controller: AbortController,
+    source: SessionSubscription,
     iterator: AsyncIterator<SyncEventUpdate>,
-    subscriptionId: string,
-    initialUpdate: SyncEventUpdate,
-    scopedPrimary = false
+    initialUpdate: SyncEventUpdate
   ): Promise<void> {
-    const subscription = this.bindings.source(webContents.id, slot)
-    if (!subscription || subscription.controller !== controller) return
-    const delivery = scopedPrimary ? undefined : this.delivery.attach(webContents, slot, subscription, subscriptionId)
-
-    try {
-      await pumpSubscription<SyncEventUpdate>({
-        initialIterator: iterator,
-        initialValue: initialUpdate,
-        createIterator: stream,
-        isActive: () =>
-          !controller.signal.aborted &&
-          !webContents.isDestroyed() &&
-          this.bindings.isCurrent(webContents.id, slot, subscription),
-        onUpdate: (update) => {
-          if (update.event?.sessionId === sessionId && update.event.type.startsWith("workflow.")) {
-            this.workflowRevisions.set(
-              sessionId,
-              Math.max(this.workflowRevisions.get(sessionId) ?? 0, update.event.seq)
-            )
-          }
-          if (update.state.buckets[sessionId]?.session?.id !== sessionId) {
-            this.bindings.retireSource(webContents.id, slot, subscription, true)
-            return
-          }
-          const observed = this.bindings.observesSession(webContents.id, slot, subscription)
-          this.observeBinding(webContents.id, slot, subscription, update)
-          const delta = toDesktopSessionPartDelta(update, sessionId)
-          if (!delta && (observed || this.bindings.observesSession(webContents.id, slot, subscription)))
-            this.notifySnapshot(webContents.id, sessionId, update)
-          delivery?.update(update, delta)
-        },
-        onReconnecting: (last) => {
-          const observed = this.bindings.observesSession(webContents.id, slot, subscription)
-          const reconnecting: SyncEventUpdate = { state: last.state, source: "reconnecting" }
-          this.observeBinding(webContents.id, slot, subscription, reconnecting)
-          if (observed) this.notifySnapshot(webContents.id, sessionId, reconnecting)
-          delivery?.update(reconnecting)
-        },
-        onError: (error) => {
-          if (error instanceof VykorApiError && [401, 403, 404, 410].includes(error.status)) {
-            this.retireFailedSource(webContents.id, slot, subscription, error)
-            return
-          }
-          if (!controller.signal.aborted && !webContents.isDestroyed()) {
-            console.error(`[session] sync failed for ${sessionId}`, error)
-          }
-        },
-      })
-    } finally {
-      delivery?.dispose()
-    }
+    const owner = webContents.id
+    const { sessionId, controller } = source
+    const slot = primarySubscriptionSlot
+    await pumpSubscription<SyncEventUpdate>({
+      initialIterator: iterator,
+      initialValue: initialUpdate,
+      createIterator: stream,
+      isActive: () => !controller.signal.aborted && !webContents.isDestroyed() &&
+        this.bindings.isCurrent(owner, slot, source),
+      onUpdate: update => {
+        if (update.state.buckets[sessionId]?.session?.id !== sessionId) {
+          this.bindings.retireSource(owner, slot, source, true)
+          return
+        }
+        this.observeBinding(owner, slot, source, update)
+        if (update.event?.type !== "session.message.part.delta")
+          this.publish(owner, this.hostStatus(update, sessionId))
+      },
+      onReconnecting: last => {
+        const update: SyncEventUpdate = { state: last.state, source: "reconnecting" }
+        this.observeBinding(owner, slot, source, update)
+        this.publish(owner, this.hostStatus(update, sessionId))
+      },
+      onError: error => {
+        if (error instanceof VykorApiError && [401, 403, 404, 410].includes(error.status)) {
+          this.retireFailedSource(owner, slot, source, error)
+          return
+        }
+        if (!controller.signal.aborted && !webContents.isDestroyed())
+          console.error(`[session] sync failed for ${sessionId}`, error)
+      },
+    })
   }
 }
-
 function requireString(value: unknown, label: string): string {
   if (typeof value !== "string" || !value.trim()) throw new Error(`${label}不能为空。`)
   return value.trim()
-}
-
-export function toDesktopSessionView(
-  state: VykorClientState,
-  sessionId: string,
-  source: "snapshot" | "replay" | "live" | "reconnecting"
-): DesktopSessionView {
-  const bucket = state.buckets[sessionId]
-  if (!bucket?.session) throw new Error(`会话 ${sessionId} 不存在。`)
-  return desktopSessionView({
-    cursor: state.lastSeq,
-    status: source === "reconnecting" ? "reconnecting" : "connected",
-    inputs: selectSessionInputs(bucket),
-    messages: selectSessionOrderedMessages(bucket),
-    parts: selectSessionParts(bucket),
-    runs: selectSessionRuns(bucket),
-    tasks: selectSessionTasks(bucket),
-    permissions: selectSessionPermissions(bucket),
-  }, toDesktopSessionRecord(bucket.session))
-}
-
-export function toDesktopSessionRecord(session: SessionRecord): DesktopSessionRecord {
-  return desktopSessionRecord(session, isManagedWorkspacePath(session.cwd))
-}
-
-export function readDesktopMetadata(metadata: Record<string, unknown>): Record<string, unknown> {
-  const desktop = metadata["desktop"]
-  return desktop && typeof desktop === "object" && !Array.isArray(desktop)
-    ? { ...(desktop as Record<string, unknown>) }
-    : {}
 }

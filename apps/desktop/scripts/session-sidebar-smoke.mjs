@@ -108,6 +108,7 @@ const setMessage = value => `{const input=document.querySelector('textarea[aria-
 const liveReply = "sidebar-fixture-live-prefix"
 const finalReply = "sidebar-fixture-final"
 const remainingReply = "sidebar-fixture-after-tab-close"
+const desktopReply = "sidebar-fixture-desktop-composer"
 const model = "sidebar-fixture-model"
 const provider = "sidebar-fixture-provider"
 const history = "sidebar commonkeyword Alpha visible"
@@ -155,7 +156,7 @@ async function startFixtureModel(projectPath) {
       }
       return
     }
-    const finalText = ++replyCount === 1 ? finalReply : remainingReply
+    const finalText = ++replyCount === 1 ? finalReply : mode === "dev" ? desktopReply : remainingReply
     const released = new Promise(resolve => { finishReply = () => { finishReply = undefined; resolve() } })
     response.write(frame({ role: "assistant", content: liveReply }))
     await released
@@ -529,6 +530,9 @@ try {
     await until(() => secondBrowser.evaluate("document.body.innerText.includes('Alpha visible')"), "Second sidebar missing", 15000)
     await clickText(secondBrowser, "Alpha visible")
     await until(() => secondBrowser.evaluate(`document.body.innerText.includes(${JSON.stringify(history)})`), "Second tab history missing", 15000)
+    for (const tab of [browser, secondBrowser]) {
+      assert.equal(tab.calls.filter(c => c.method === "GET" && new URL(c.url).pathname === "/session-sidebar/activity").length, 1)
+    }
     await checkLiveReply([browser, secondBrowser], daemonUrl, registryPath, a)
     assert.equal(browser.calls.filter(c => c.method === "GET" && c.url.includes("/events/stream")).every(c =>
       new URL(c.url).searchParams.get("sessionId") && !c.url.includes(grant.token)), true)
@@ -573,7 +577,7 @@ try {
     const chromium = `--user-data-dir=${join(profile, "electron")}`
     if (development) {
       run(process.execPath, [join(desktop, "node_modules/electron-vite/bin/electron-vite.js"), "dev",
-        "--remoteDebuggingPort", String(port), "--", chromium], desktop, extra)
+        "--remoteDebuggingPort", String(port), "--", chromium], desktop, { ...extra, VYKOR_COMPUTER_USE: "0" })
     } else {
       const exe = process.env.VYKOR_SMOKE_ELECTRON ?? resolve("apps/desktop/dist/sidebar-direct-smoke/win-unpacked/Vykor.exe")
       if (mode === "packaged" || mode === "offline") {
@@ -660,6 +664,7 @@ try {
         await until(() => browser.evaluate("[...document.querySelectorAll('[role=option]')].some(o=>o.textContent.includes('sidebar commonkeyword'))"), "Desktop search did not return Alpha", 10000)
         assert.equal(await browser.evaluate("document.body.innerText.includes('Beta hidden')"), false)
         if (mode === "dev") {
+          assert.ok(browser.calls.some(c => c.method === "GET" && new URL(c.url).pathname === "/session-sidebar/activity"))
           await browser.evaluate("[...document.querySelectorAll('[role=option]')].find(option=>option.textContent.includes('Alpha visible')).click()")
           await until(async () => browser.calls.some(c => c.method === "GET" && c.url.includes("/sessions/alpha-active/state")) &&
             await browser.evaluate(`!document.querySelector('[role=combobox]') && document.body.innerText.includes(${JSON.stringify(history)})`),
@@ -680,9 +685,27 @@ try {
           await until(() => browser.evaluate("document.body.innerText.includes('会话读取暂不可用')"), "Old Desktop credential survived a daemon restart", 15000)
           await clickText(browser, "重新授权会话列表")
           await until(() => browser.evaluate(`document.body.innerText.includes(${JSON.stringify(finalReply)})`), "Desktop did not recover history after reauthorization", 25000)
+          await browser.evaluate("window.fixtureBeforeReload = true")
           await browser.call("Page.reload")
-          await until(() => browser.evaluate(`document.body.innerText.includes(${JSON.stringify(finalReply)})`),
+          await until(() => browser.evaluate(`!window.fixtureBeforeReload && document.body.innerText.includes(${JSON.stringify(finalReply)})`),
             "Desktop did not restore the primary conversation on reload", 25000)
+          await until(() => browser.evaluate("Boolean(document.querySelector('#message-composer[contenteditable=true]'))"),
+            "Desktop composer was unavailable", 15000)
+          await browser.evaluate("document.getElementById('message-composer').focus()")
+          await browser.call("Input.insertText", { text: "Send through the ordinary Desktop composer." })
+          const send = "document.getElementById('message-composer')?.closest('form')?.querySelector('button[aria-label=发送]:not(:disabled)')"
+          await until(() => browser.evaluate(`Boolean(${send})`), "Desktop composer did not enable sending", 15000)
+          await browser.evaluate(`(${send}).click()`)
+          try {
+            await until(() => browser.calls.some(call => call.method === "POST" &&
+              call.url === daemonUrl + "/sessions/alpha-active/prompts") && typeof finishReply === "function",
+            "Desktop composer did not send through the scoped SDK", 25000)
+          } catch (error) {
+            console.error("Desktop send state:", await browser.evaluate("document.body.innerText.slice(-1400)"))
+            throw error
+          } finally { finishReply?.() }
+          await until(() => browser.evaluate(`document.body.innerText.includes(${JSON.stringify(desktopReply)})`),
+            "Desktop did not receive its ordinary SDK reply", 25000)
         }
         if (mode === "packaged") await checkLegacyRecovery()
       } else {
@@ -706,7 +729,7 @@ try {
       const result = mode === "offline"
         ? " offline local files and legacy recovery after reconnect passed"
         : newProjectTest ? " new project appeared with the original Desktop grant"
-          : mode === "dev" ? " scoped list, generated image, files, CLI reply, reauthorization and reload passed"
+          : mode === "dev" ? " scoped list, generated image, files, CLI reply, reauthorization, reload and ordinary Desktop send passed"
             : " scoped list and search passed, including legacy recovery"
       console.log(mode + ": " + origin + result)
     } catch (error) {

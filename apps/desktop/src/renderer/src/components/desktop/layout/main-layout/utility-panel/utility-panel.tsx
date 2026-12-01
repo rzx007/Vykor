@@ -75,6 +75,7 @@ import { ImageViewerPanel } from "@renderer/components/desktop/image-viewer/imag
 import {
   imageSourceAccess,
   imageSourceKey,
+  type AttachmentSource,
   type ImageOpenRequest,
 } from "@renderer/components/desktop/image-viewer/image-source"
 
@@ -85,7 +86,7 @@ type UtilityPanelProps = {
   onToggleMaximized: () => void
   onClose: () => void
   beforeCollapseRef?: React.RefObject<ImageLeaveGuard | null>
-  fileOpenRequest: { id: number; path: string; line?: number } | null
+  fileOpenRequest: { id: number; path: string; line?: number; attachment?: AttachmentSource } | null
   reviewOpenRequest: DesktopGitReviewRequest | null
   terminalOpenRequest: { id: number; terminalId: string } | null
   toolOpenRequest: { id: number; tool: UtilityToolRequest; taskId?: string; url?: string } | null
@@ -251,7 +252,12 @@ export function UtilityPanel({
     }
   }, [fileOpenRequest, selectedProjectPath])
   const attachmentRequest = useMemo(
-    () => fileOpenRequest && parseAttachmentDocumentPath(fileOpenRequest.path),
+    (): AttachmentSource | undefined => {
+      if (!fileOpenRequest) return
+      if (fileOpenRequest.attachment) return fileOpenRequest.attachment
+      const path = parseAttachmentDocumentPath(fileOpenRequest.path)
+      return path ? { kind: "attachment", ...path } : undefined
+    },
     [fileOpenRequest]
   )
   const preparedFileOpenRequest = useMemo(
@@ -314,8 +320,9 @@ export function UtilityPanel({
     handledExtensionRequest.current = panelRequest
     leaveImage(() => setActiveTabId("desktop-extension:" + panelRequest.id))
   }, [activeSessionId, leaveImage, panelRequest, setActiveTabId])
-  const retainedImageSessionId = open && activeTab?.imageSource
-    ? imageSourceAccess(activeTab.imageSource)?.sessionId
+  const retainedSource = activeTab?.imageSource ?? activeTab?.attachment
+  const retainedImageSessionId = open && retainedSource
+    ? imageSourceAccess(retainedSource)?.sessionId
     : undefined
   const appPanelRequest = pluginApps?.panelRequest
   useEffect(() => {
@@ -354,12 +361,13 @@ export function UtilityPanel({
     const timer = window.setTimeout(() => {
       setHandledFileRequestId(fileOpenRequest.id)
       if (attachmentRequest) {
-        const id = `attachment:${attachmentRequest.assetId}`
+        if (attachmentRequest.access?.isCurrent(attachmentRequest) === false) return
+        const id = `attachment:${JSON.stringify([attachmentRequest.access?.id, attachmentRequest.assetId])}`
         leaveImage(() => {
           setTabs((current) =>
             current.some((tab) => tab.id === id) ? current : [...current, {
               id, tool: "attachment", title: attachmentRequest.name,
-              attachmentAssetId: attachmentRequest.assetId,
+              attachment: attachmentRequest,
             }]
           )
           setActiveTabId(id)
@@ -956,8 +964,8 @@ export function UtilityPanel({
               onUpdate={(patch) => updateBrowserTab(tab.id, patch)}
             />
           ))}
-          {activeTab?.tool === "attachment" && activeTab.attachmentAssetId && (
-            <AttachmentDocumentPanel key={activeTab.id} assetId={activeTab.attachmentAssetId} />
+          {open && activeTab?.tool === "attachment" && activeTab.attachment && (
+            <AttachmentDocumentPanel key={activeTab.id} source={activeTab.attachment} />
           )}
           {activeTab?.tool === "files" && <div className="flex h-full min-h-0 flex-col">
             {inSession && <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1">

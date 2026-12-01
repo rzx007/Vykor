@@ -60,10 +60,7 @@ export function MessageAttachment({
   const openFile = layout?.openFile
   const openDocument =
     openFile && documentFormat(part.displayName)
-      ? () =>
-          openFile(
-            `attachment://${encodeURIComponent(part.assetId)}/${encodeURIComponent(part.displayName)}`
-          )
+      ? () => openFile(source)
       : undefined
   const { url: previewUrl } = useImagePreview(
     safePreviewMediaTypes.has(part.mediaType) ? source : undefined,

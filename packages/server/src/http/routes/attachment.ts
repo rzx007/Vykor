@@ -3,6 +3,7 @@ import { AttachmentError, decodeAttachmentFilename } from "@vykor/services";
 import { Hono } from "hono";
 
 import type { AttachmentService } from "../../application/attachments/attachment-service.js";
+import type { SessionAccess } from "../control/session-access.js";
 
 import {
   attachmentErrorResponse,
@@ -22,49 +23,107 @@ interface ByteRange {
 
 export function createAttachmentRoutes(
   attachments: AttachmentRouteService,
+  drafts?: ReturnType<typeof ordinaryAttachmentDrafts>,
 ): Hono {
+  async function upload(request: Request, signal?: AbortSignal) {
+    const encodedName = request.headers.get("x-vykor-filename");
+    if (!encodedName) throw new AttachmentError("attachment_invalid_request", "x-vykor-filename is required");
+    const contentLength = parseContentLength(request.headers.get("content-length") ?? undefined);
+    if (contentLength !== undefined && contentLength > attachments.limits.maxBytesPerFile) {
+      throw new AttachmentError("attachment_too_large", `attachment exceeds the ${attachments.limits.maxBytesPerFile} byte limit`);
+    }
+    const declaredMediaType = parseDeclaredMediaType(request.headers.get("content-type") ?? undefined);
+    return attachments.import({ displayName: decodeAttachmentFilename(encodedName), declaredMediaType,
+      content: request.body ?? emptyByteStream(), signal: signal ?? request.signal });
+  }
   return new Hono()
-    .post("/", async (c) => {
+    .post("/drafts/:draftId", async (c) => {
+      const request = c.req.raw;
+      if (!drafts || !drafts.scope(request)) return errorResponse(403, "An ordinary session credential is required");
+      const draftId = c.req.param("draftId");
+      if (!validDraftId(draftId)) return errorResponse(400, "Invalid attachment draft ID");
       try {
-        const encodedName = c.req.header("x-vykor-filename");
-        if (!encodedName) {
-          return errorResponse(400, "x-vykor-filename is required");
-        }
-        const displayName = decodeAttachmentFilename(encodedName);
-        const contentLength = parseContentLength(c.req.header("content-length"));
-        if (
-          contentLength !== undefined &&
-          contentLength > attachments.limits.maxBytesPerFile
-        ) {
-          throw new AttachmentError(
-            "attachment_too_large",
-            `attachment exceeds the ${attachments.limits.maxBytesPerFile} byte limit`,
-          );
-        }
-        const declaredMediaType = parseDeclaredMediaType(
-          c.req.header("content-type"),
-        );
-        const asset = await attachments.import({
-          displayName,
-          ...(declaredMediaType ? { declaredMediaType } : {}),
-          content: c.req.raw.body ?? emptyByteStream(),
-          signal: c.req.raw.signal,
-        });
-        return jsonResponse(asset, 201);
+        const asset = await upload(request, drafts.signal(request));
+        return drafts.remember(request, draftId, asset.id) ?? jsonResponse(asset, 201);
+      } catch (error) {
+        return drafts.denied(request) ?? attachmentErrorResponse(error);
+      }
+    })
+    .post("/", async (c) => {
+      try { return jsonResponse(await upload(c.req.raw), 201); }
+      catch (error) { return attachmentErrorResponse(error); }
+    })
+    .get("/drafts/assets/:id", (c) => {
+      if (!drafts?.ownsAsset(c.req.raw, c.req.param("id"))) return errorResponse(404, "Attachment draft unavailable");
+      return attachmentMetadata(attachments, c.req.param("id"));
+    })
+    .get("/drafts/assets/:id/content", (c) => {
+      const verify = () => drafts?.ownsAsset(c.req.raw, c.req.param("id")) ? undefined : errorResponse(404, "Attachment draft unavailable");
+      return verify() ?? attachmentContent(attachments, c.req.raw, c.req.param("id"), verify, drafts?.signal(c.req.raw));
+    })
+    .post("/drafts/assets/:id/discard", (c) => {
+      const id = c.req.param("id");
+      if (!drafts?.ownsAsset(c.req.raw, id)) return errorResponse(404, "Attachment draft unavailable");
+      try { return jsonResponse(attachments.delete(id)); }
+      catch (error) { return attachmentErrorResponse(error); }
+    })
+    .get("/:id/content", (c) => attachmentContent(attachments, c.req.raw, c.req.param("id")))
+    .get("/:id", (c) => {
+      try {
+        return jsonResponse(attachments.get(c.req.param("id")));
       } catch (error) {
         return attachmentErrorResponse(error);
       }
     })
-    .get("/:id/content", async (c) => {
+    .delete("/:id", (c) => {
       try {
-        const asset = attachments.get(c.req.param("id"));
+        return jsonResponse(attachments.delete(c.req.param("id")));
+      } catch (error) {
+        return attachmentErrorResponse(error);
+      }
+    });
+}
+
+export function createSessionAttachmentRoutes(attachments: AttachmentRouteService, access: SessionAccess,
+  hasVisibleAttachment: (sessionId: string, assetId: string) => boolean): Hono {
+  function verify(request: Request, sessionId: string, assetId: string) {
+    if (!access.isScoped(request)) return errorResponse(403, "An ordinary session credential is required");
+    const denied = access.checkViewTarget(request, sessionId);
+    if (denied) return denied;
+    return hasVisibleAttachment(sessionId, assetId) ? undefined : errorResponse(404, "Session attachment unavailable");
+  }
+  return new Hono()
+    .get("/:sessionId/attachments/:assetId", c => {
+      const { sessionId, assetId } = c.req.param();
+      return verify(c.req.raw, sessionId, assetId) ?? attachmentMetadata(attachments, assetId);
+    })
+    .get("/:sessionId/attachments/:assetId/content", c => {
+      const { sessionId, assetId } = c.req.param();
+      const guard = () => verify(c.req.raw, sessionId, assetId);
+      return guard() ?? attachmentContent(attachments, c.req.raw, assetId, guard, access.streamSignal(c.req.raw));
+    });
+}
+
+function attachmentMetadata(attachments: AttachmentRouteService, id: string): Response {
+  try {
+    const { chatSources: _sources, ...asset } = attachments.get(id);
+    return jsonResponse(asset);
+  } catch (error) {
+    return attachmentErrorResponse(error);
+  }
+}
+
+async function attachmentContent(attachments: AttachmentRouteService, request: Request, id: string,
+  verify?: () => Response | undefined, signal: AbortSignal = request.signal): Promise<Response> {
+      try {
+        const asset = attachments.get(id);
         assertReadyAsset(asset);
         const etag = `"sha256-${asset.sha256}"`;
-        if (c.req.header("if-none-match") === etag) {
+        if (request.headers.get("if-none-match") === etag) {
           return new Response(null, { status: 304, headers: { etag } });
         }
 
-        const requestedRange = c.req.header("range");
+        const requestedRange = request.headers.get("range");
         const range = requestedRange
           ? parseByteRange(requestedRange, asset.sizeBytes)
           : undefined;
@@ -73,6 +132,11 @@ export function createAttachmentRoutes(
         }
 
         const opened = await attachments.openContent(asset.id, range ?? {});
+        const denied = verify?.();
+        if (denied) {
+          await opened.content.cancel().catch(() => {});
+          return denied;
+        }
         const start = range?.start ?? 0;
         const end = range?.end ?? Math.max(0, asset.sizeBytes - 1);
         const length = range ? end - start + 1 : asset.sizeBytes;
@@ -88,28 +152,54 @@ export function createAttachmentRoutes(
         if (range) {
           headers["content-range"] = `bytes ${start}-${end}/${asset.sizeBytes}`;
         }
-        return new Response(opened.content, {
+        // Native stream cancellation stops a slow source too; checking each chunk
+        // also catches a changed session/asset relation without a grant revocation.
+        const content = opened.content.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            const denied = verify?.();
+            if (denied) throw new Error("Attachment access is no longer available");
+            controller.enqueue(chunk);
+          },
+        }), { signal });
+        return new Response(content, {
           status: range ? 206 : 200,
           headers,
         });
       } catch (error) {
         return attachmentErrorResponse(error);
       }
-    })
-    .get("/:id", (c) => {
-      try {
-        return jsonResponse(attachments.get(c.req.param("id")));
-      } catch (error) {
-        return attachmentErrorResponse(error);
-      }
-    })
-    .delete("/:id", (c) => {
-      try {
-        return jsonResponse(attachments.delete(c.req.param("id")));
-      } catch (error) {
-        return attachmentErrorResponse(error);
-      }
-    });
+}
+
+export function ordinaryAttachmentDrafts(access: SessionAccess) {
+  const uploaded = new WeakMap<AbortSignal, Map<string, string>>();
+  return {
+    scope: (request: Request) => access.scopeSignal(request),
+    signal: (request: Request) => access.streamSignal(request),
+    denied: (request: Request) => access.checkLifetime(request),
+    remember(request: Request, draftId: string, assetId: string) {
+      const denied = access.checkLifetime(request);
+      if (denied) return denied;
+      const scope = access.scopeSignal(request);
+      if (!scope) return errorResponse(403, "An ordinary session credential is required");
+      request.signal.throwIfAborted();
+      const drafts = uploaded.get(scope) ?? new Map<string, string>();
+      drafts.set(draftId, assetId);
+      uploaded.set(scope, drafts);
+    },
+    owns(request: Request, draftId: string, assetId: string) {
+      const scope = access.scopeSignal(request);
+      return !!scope && !scope.aborted && uploaded.get(scope)?.get(draftId) === assetId;
+    },
+    ownsAsset(request: Request, assetId: string) {
+      const scope = access.scopeSignal(request);
+      return !!scope && !scope.aborted && !access.checkLifetime(request) &&
+        [...(uploaded.get(scope)?.values() ?? [])].includes(assetId);
+    },
+  };
+}
+
+export function validDraftId(id: unknown): id is string {
+  return typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/u.test(id);
 }
 
 export function contentDisposition(displayName: string): string {

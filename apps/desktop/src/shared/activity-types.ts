@@ -18,7 +18,7 @@ export interface DesktopSessionActivity {
   /** Stable identity for a goal question or another actionable stop without a permission request. */
   attentionId?: string
   /** Scheduler owns terminal notifications for this exact run, even inside an existing chat. */
-  scheduledRunId?: string
+  scheduled?: boolean
   error?: string
 }
 
@@ -32,6 +32,8 @@ export interface DesktopScheduledActivity {
 }
 
 export interface DesktopActivityUpdate {
+  libraryID?: string
+  source?: "scoped-session" | "scheduled"
   cursor: number
   delivery: DesktopActivityDelivery
   sessions: DesktopSessionActivity[]
@@ -40,4 +42,8 @@ export interface DesktopActivityUpdate {
   previousStatus?: string
   removedTaskId?: string
   removedSessionIds?: string[]
+  outsideScopeSessionIds?: string[]
 }
+
+export type DesktopScheduledActivityUpdate = Pick<DesktopActivityUpdate,
+  "libraryID" | "cursor" | "delivery" | "scheduled" | "eventType" | "previousStatus" | "removedTaskId">

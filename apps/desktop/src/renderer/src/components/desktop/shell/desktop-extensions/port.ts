@@ -14,6 +14,7 @@ type CatalogAuthority = Pick<DesktopExtensionSnapshot, "connectionGeneration" | 
 export interface FrameInputs {
   catalog?: CatalogAuthority | null
   scope?: string | null
+  sessionSignal?: AbortSignal
   handleAction?: SessionActionHost["handleAction"]
   context: DesktopExtensionContext
   surface: DesktopExtensionSurface
@@ -57,7 +58,8 @@ export function bindFramePort(
     if (!live || !visible || !subscribed) return
     const epoch = deliveryGeneration,
       sequence = ++eventSequence
-    const { context, surface } = read()
+    const { context, surface, sessionSignal } = read()
+    if (!sessionSignal || sessionSignal.aborted) return
     try {
       const value = await api.request({
         bindingId,
@@ -70,7 +72,8 @@ export function bindFramePort(
         visible &&
         subscribed &&
         epoch === deliveryGeneration &&
-        sequence === eventSequence
+        sequence === eventSequence &&
+        !sessionSignal.aborted && read().sessionSignal === sessionSignal
       )
         send({ event: "session", value })
     } catch {
@@ -188,6 +191,14 @@ export function bindFramePort(
       return
     }
     const inputs = read()
+    const sessionSignal = inputs.sessionSignal
+    const sessionMethod = data.method.startsWith("session.") ||
+      data.method === "navigation.revealMessage" || data.method === "composer.insert"
+    if (sessionMethod && (!sessionSignal || sessionSignal.aborted)) {
+      if (data.method === "session.subscribe" && params.active === false) subscribed = false
+      send({ id, error: "会话读取权限已失效" })
+      return
+    }
     const subscriptionTopic =
       data.method === "context.subscribe"
         ? "context"
@@ -234,7 +245,8 @@ export function bindFramePort(
         : undefined
       const current = read()
       const canDeliver = live && epoch === deliveryGeneration && current.connected &&
-        !current.collapsed && current.surface.visible
+        !current.collapsed && current.surface.visible &&
+        (!sessionMethod || sessionSignal && !sessionSignal.aborted && current.sessionSignal === sessionSignal)
       if (action && (!canDeliver || !current.handleAction)) {
         void api.discardSessionAction({ bindingId, actionId: action.actionId }).catch(() => {})
       }
@@ -249,7 +261,8 @@ export function bindFramePort(
         const after = read()
         const revealedInSameSession =
           data.method === "navigation.revealMessage" && after.scope === action.sessionId
-        if (live && after.connected && catalog === catalogEpoch && (epoch === deliveryGeneration || revealedInSameSession)) {
+        if (live && after.connected && catalog === catalogEpoch && sessionSignal && !sessionSignal.aborted &&
+            after.sessionSignal === sessionSignal && (epoch === deliveryGeneration || revealedInSameSession)) {
           send(success ? { id, result: true } : { id, error: "宿主操作未完成" })
         }
       } else if (data.method === "view.open" || data.method === "view.close") {

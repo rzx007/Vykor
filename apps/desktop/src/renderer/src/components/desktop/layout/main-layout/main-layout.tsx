@@ -1,3 +1,4 @@
+import type { AttachmentSource } from "@renderer/components/desktop/image-viewer/image-source"
 import type { ImageLeaveGuard } from "./utility-panel/use-image-leave-guard"
 import type { ConversationSearchTarget } from "../../conversation-page/transcript/conversation-find-model"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -157,7 +158,7 @@ export function MainLayout(): React.JSX.Element {
   const togglePanel = utilityPanel.toggle
   const openWorkspaceFile = utilityPanel.openFile
   const openMessageFile = useCallback(
-    (path: string, line?: number) => openWorkspaceFile(path, line, activeSessionId ?? undefined),
+    (path: string | AttachmentSource, line?: number) => openWorkspaceFile(path, line, activeSessionId ?? undefined),
     [activeSessionId, openWorkspaceFile]
   )
   const openReview = utilityPanel.openReview

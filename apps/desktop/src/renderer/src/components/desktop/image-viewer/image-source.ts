@@ -12,6 +12,8 @@ export type ConversationImageAccess = {
   isCurrent: (source: ImageSource) => boolean
   subscribe: (listener: () => void) => () => void
   generatedRead?: SessionReadAccess | null
+  agent?: SessionReadAccess["agent"]
+  sideChatParentId?: string
 }
 export type ConversationImageScopes = {
   attachment: ConversationImageAccess
@@ -31,6 +33,8 @@ export type ImageSource = SourceDetails &
     | { kind: "file"; path: string; bytes: ArrayBuffer; mediaType: string }
     | { kind: "memory"; id: string; bytes: ArrayBuffer; mediaType: string }
   )
+
+export type AttachmentSource = Extract<ImageSource, { kind: "attachment" }>
 
 /** Caller-owned browsing snapshot, isolated from other chats and unsent drafts. */
 export type ImageGallery = {
@@ -108,6 +112,14 @@ export function imageSourceAccess(source: ImageSource): ConversationImageAccess 
   return "access" in source ? source.access : undefined
 }
 
+export function attachmentHostInput(source: Extract<ImageSource, { kind: "attachment" }>) {
+  return { assetId: source.assetId,
+    ...(source.sessionId ? { sessionId: source.sessionId } : {}),
+    ...(source.access?.agent ? { agent: source.access.agent } : {}),
+    ...(source.access?.sideChatParentId ? { sideChatParentId: source.access.sideChatParentId } : {}),
+  }
+}
+
 export function imageSourceKey(source: ImageSource): string {
   if (source.kind === "generated") {
     return `image:generated:${JSON.stringify([source.sessionId, source.messageId, source.partId])}`
@@ -131,7 +143,7 @@ export async function readImageSource(source: ImageSource, signal?: AbortSignal)
   try {
     const preview =
       source.kind === "attachment"
-        ? await window.desktop.attachments.readPreview({ assetId: source.assetId })
+        ? await window.desktop.attachments.readPreview(attachmentHostInput(source))
         : source.kind === "generated"
           ? await readGeneratedImage(source, signal)
           : { bytes: source.bytes, mediaType: source.mediaType }
@@ -164,15 +176,13 @@ async function readGeneratedImage(
   const { sessionId, messageId, partId, sizeBytes } = source
   const access = source.access
   const read = access?.generatedRead
-  if (read === null || (read && read.sessionID !== sessionId) || access?.isCurrent(source) === false)
+  if (!read || read.sessionID !== sessionId || access?.isCurrent(source) === false)
     throw new ImagePreviewUnavailableError("revoked")
   signal?.throwIfAborted()
-  const part = read
-    ? await read.connection.readPart(
-        { sessionID: sessionId, messageID: messageId, partID: partId },
+  const part = await read.connection.readPart(
+        { sessionID: sessionId, messageID: messageId, partID: partId, agent: read.agent },
         signal ? AbortSignal.any([read.signal, signal]) : read.signal
       )
-    : await window.desktop.sessions.getMessagePart({ sessionId, messageId, partId })
   signal?.throwIfAborted()
   read?.signal.throwIfAborted()
   if (access?.isCurrent(source) === false) throw new ImagePreviewUnavailableError("revoked")

@@ -70,7 +70,7 @@ function promptConnection() {
 it.each([false, true])("reuses the durable request in another already-open page (simultaneous=%s)", async simultaneous => {
   const { connection, prompt, reconcilePrompt, accepted } = promptConnection()
   saveWebDraft("library", "session", "shared draft")
-  const element = <WebPromptComposer connection={connection} libraryID="library" sessionId="session"
+  const element = <WebPromptComposer connection={connection} viewSignal={connection.signal} libraryID="library" sessionId="session"
     canSend canRecover />
   const first = await mount(element)
   const second = await mount(element)
@@ -89,7 +89,7 @@ it.each([false, true])("reuses the durable request in another already-open page 
 it("keeps distinct drafts as separate requests and does not replace an uncertain payload", async () => {
   const { connection, prompt } = promptConnection()
   saveWebDraft("library", "session", "first draft")
-  const element = <WebPromptComposer connection={connection} libraryID="library" sessionId="session"
+  const element = <WebPromptComposer connection={connection} viewSignal={connection.signal} libraryID="library" sessionId="session"
     canSend canRecover />
   const first = await mount(element)
   await submit(first)
@@ -111,7 +111,7 @@ it("still reconciles an uncertain prompt when another page removes an earlier co
     attachments: [], phase: "submitting", createdAt: 1, placement: "queue",
   })
   accepted.add("target")
-  const container = await mount(<WebPromptComposer connection={connection} libraryID="library" sessionId="session"
+  const container = await mount(<WebPromptComposer connection={connection} viewSignal={connection.signal} libraryID="library" sessionId="session"
     canSend canRecover />)
   const get = Storage.prototype.getItem
   const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key) {
@@ -130,7 +130,7 @@ it("does not submit a stale page's copy after another page has cleared the accep
   const { connection, prompt } = promptConnection()
   prompt.mockImplementation(async input => ({ status: "admitted", inputID: input.inputID }))
   saveWebDraft("library", "session", "shared draft")
-  const element = <WebPromptComposer connection={connection} libraryID="library" sessionId="session"
+  const element = <WebPromptComposer connection={connection} viewSignal={connection.signal} libraryID="library" sessionId="session"
     canSend canRecover />
   const first = await mount(element)
   const second = await mount(element)
@@ -144,7 +144,7 @@ it("does not submit a stale page's copy after another page has cleared the accep
 it("does not allocate a fresh request without native cross-page coordination", async () => {
   const { connection, prompt } = promptConnection()
   saveWebDraft("library", "session", "unsent")
-  const container = await mount(<WebPromptComposer connection={connection} libraryID="library" sessionId="session"
+  const container = await mount(<WebPromptComposer connection={connection} viewSignal={connection.signal} libraryID="library" sessionId="session"
     canSend canRecover />)
   Reflect.deleteProperty(navigator, "locks")
   await submit(container)
@@ -157,7 +157,7 @@ it("does not allocate a fresh request without native cross-page coordination", a
 it("does not dispatch when reserving the durable request fails", async () => {
   const { connection, prompt } = promptConnection()
   saveWebDraft("library", "session", "unsent")
-  const container = await mount(<WebPromptComposer connection={connection} libraryID="library" sessionId="session"
+  const container = await mount(<WebPromptComposer connection={connection} viewSignal={connection.signal} libraryID="library" sessionId="session"
     canSend canRecover />)
   const original = Storage.prototype.setItem
   const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {

@@ -1,8 +1,10 @@
 import { expect, it, vi } from "vitest"
+import { CURRENT_PROTOCOL_VERSION } from "@rzx/client"
 import type { DesktopCommandCatalogEntry, DesktopProject } from "@shared/session-types"
 import type { DesktopSkillInfo } from "@shared/skill-types"
 import { composerDocument } from "@renderer/stores/desktop-session/composer-document"
 import { NEW_CONVERSATION_SCOPE } from "@renderer/stores/desktop-session/composer-draft-state"
+import { SidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 import { prepareSkillConversation } from "../skill-quick-start"
 
 const project: DesktopProject = {
@@ -40,6 +42,22 @@ function trialState() {
   }
 }
 
+function commandCatalog(commands: DesktopCommandCatalogEntry[]) {
+  const requests: URL[] = []
+  const query = new SidebarQuery(async input => {
+    const url = new URL(String(input))
+    if (url.pathname === "/capabilities") return Response.json({
+      serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { ordinarySessionOperations: 1 },
+    })
+    requests.push(url)
+    if (url.pathname !== "/session-sidebar/composer-catalog" || url.searchParams.get("projectId") !== project.id)
+      return Response.json({ error: "项目不可用" }, { status: 403 })
+    return Response.json({ commands, plugins: [] })
+  })
+  const client = query.connect({ baseUrl: "http://127.0.0.1:4310", token: "vks1_" + "a".repeat(64) })
+  return { requests, listCommands: async (projectId?: string) => (await client.composerCatalog({ projectId })).commands }
+}
+
 it("inserts the chosen copy into a new conversation in its project and preserves the draft", async () => {
   const state = trialState()
   const command: DesktopCommandCatalogEntry = {
@@ -48,11 +66,11 @@ it("inserts the chosen copy into a new conversation in its project and preserves
     skillName: "release",
     path: skill.path,
   }
-  const listCommands = vi.fn(async () => [command])
+  const catalog = commandCatalog([command])
 
-  await prepareSkillConversation(skill, () => state, listCommands)
+  await prepareSkillConversation(skill, () => state, catalog.listCommands)
 
-  expect(listCommands).toHaveBeenCalledWith(project.path)
+  expect(catalog.requests.map(url => url.pathname + url.search)).toEqual(["/session-sidebar/composer-catalog?projectId=client"])
   expect(state.selectProject).toHaveBeenCalledWith(project)
   expect(state.startNewConversation).toHaveBeenCalledOnce()
   expect(state.setComposerDraftDocument).toHaveBeenCalledWith(
@@ -76,7 +94,7 @@ it("keeps the current draft when the command catalog exposes a different copy", 
     prepareSkillConversation(
       skill,
       () => state,
-      async () => [alternative]
+      commandCatalog([alternative]).listCommands
     )
   ).rejects.toThrow(/无法调用这份技能/)
   expect(state.selectProject).not.toHaveBeenCalled()

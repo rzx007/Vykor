@@ -1,6 +1,6 @@
 import { expect, it } from "vitest"
 import type { VykorClient, JobSnapshot } from "@rzx/client"
-import { readDesktopWorkflows } from "./read-workflows"
+import { readDesktopWorkflows } from "../read-workflows"
 
 it("retains a workflow with unavailable details instead of dropping its failed read", async () => {
   const job: JobSnapshot = {
@@ -23,7 +23,7 @@ it("retains a workflow with unavailable details instead of dropping its failed r
       },
     },
   } as unknown as Pick<VykorClient, "jobs">
-  const snapshot = await readDesktopWorkflows(client, "main")
+  const snapshot = await readDesktopWorkflows(client.jobs, "main")
   expect(snapshot.runs).toHaveLength(1)
   expect(snapshot.runs[0]).toMatchObject({
     jobId: "w",
@@ -42,5 +42,5 @@ it("does not expose jobs outside the requested session or kind", async () => {
       ], errors: [] }),
     },
   } as unknown as Pick<VykorClient, "jobs">
-  expect((await readDesktopWorkflows(client, "main")).runs).toEqual([])
+  expect((await readDesktopWorkflows(client.jobs, "main")).runs).toEqual([])
 })

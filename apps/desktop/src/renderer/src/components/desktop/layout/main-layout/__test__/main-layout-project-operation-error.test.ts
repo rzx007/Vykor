@@ -106,6 +106,8 @@ vi.mock("@renderer/stores/desktop-session", async () => {
 })
 
 import { MainLayout } from "../main-layout"
+import { sidebarFixture } from "@renderer/stores/desktop-session/store-test-fixtures"
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import { isSessionPinned } from "@renderer/stores/desktop-session/helpers"
 import {
@@ -136,6 +138,8 @@ afterEach(() => {
   }
   useDesktopSessionStore.setState(initialStoreState, true)
   Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT")
+  sidebarQuery.disconnect("test finished")
+  vi.unstubAllGlobals()
   Reflect.deleteProperty(window, "desktop")
 })
 
@@ -537,6 +541,42 @@ describe("desktop slash command actions", () => {
     return { container, view }
   }
 
+  async function mountChatWithWrite(overrides: Partial<DesktopSessionState>) {
+    const sessionId = "slash-chat"
+    const record = session(sessionId, "idle")
+    const sessions = sidebarFixture(undefined, id => sessionView(id, "idle"))
+    const readRequest = globalThis.fetch
+    const credential = await sessions.readAccess()
+    const writes: { path: string; body: Record<string, unknown> }[] = []
+    vi.stubGlobal("fetch", async (url: string, options?: RequestInit) => {
+      const path = new URL(url).pathname
+      if (path === "/capabilities") {
+        const capabilities = await (await readRequest(url, options)).json()
+        return Response.json({ ...capabilities, features: { ...capabilities.features, ordinarySessionOperations: 1 } })
+      }
+      if (path === "/session-sidebar/composer-catalog") return Response.json({ commands: [], plugins: [] })
+      if (options?.method === "POST") {
+        expect(new Headers(options.headers).get("authorization")).toBe(`Bearer ${credential.token}`)
+        const body = JSON.parse(String(options.body))
+        writes.push({ path, body })
+        if (path === `/sessions/${sessionId}/configuration`) return Response.json({
+          session: { ...record, metadata: { runtime: { approvalMode: "ask", workMode: body.workMode } } },
+        })
+        if (path === `/sessions/${sessionId}/pin`) return Response.json({
+          session: { ...record, metadata: { desktop: { pinnedAt: body.pinned ? 2 : 0 } } },
+        })
+      }
+      return readRequest(url, options)
+    })
+    Object.assign(window.desktop, { sessions })
+    sidebarQuery.connect(credential)
+    await initialStoreState.openSession(sessionId)
+    const access = useDesktopSessionStore.getState().sessionReadAccess
+    expect(access?.sessionID).toBe(sessionId)
+    const { container } = await mountChat({ sessionReadAccess: access, ...overrides }, sessions)
+    return { container, writes }
+  }
+
   async function runSlash(container: HTMLDivElement, id: string): Promise<void> {
     const editor = getNearestEditorFromDOMNode(container.querySelector('[role="textbox"]')!)!
     await act(async () => {
@@ -559,41 +599,31 @@ describe("desktop slash command actions", () => {
   }
 
   it("toggles plan mode through the real session setting action", async () => {
-    const { container } = await mountChat(
-      {
-        updateSessionWorkMode: initialStoreState.updateSessionWorkMode,
-        selectedWorkMode: "execute",
-        selectedPermissionMode: "ask",
-      },
-      {
-        updatePermissionMode: async ({ workMode }: { workMode: string }) => ({
-          ...session("slash-chat", "idle"),
-          metadata: { runtime: { approvalMode: "ask", workMode } },
-        }),
-      }
-    )
+    const { container, writes } = await mountChatWithWrite({
+      updateSessionWorkMode: initialStoreState.updateSessionWorkMode,
+      selectedWorkMode: "execute",
+      selectedPermissionMode: "ask",
+    })
     await runSlash(container, "plan")
     expect(useDesktopSessionStore.getState().selectedWorkMode).toBe("plan")
     expect(useDesktopSessionStore.getState().selectedPermissionMode).toBe("ask")
     await runSlash(container, "plan")
     expect(useDesktopSessionStore.getState().selectedWorkMode).toBe("execute")
     expect(useDesktopSessionStore.getState().selectedPermissionMode).toBe("ask")
+    expect(writes).toEqual(["plan", "execute"].map(workMode => ({
+      path: "/sessions/slash-chat/configuration", body: { libraryID: "fixture-library", workMode },
+    })))
   })
 
   it("pins and unpins the current chat without submitting a prompt", async () => {
-    const { container } = await mountChat(
-      { togglePinSession: initialStoreState.togglePinSession },
-      {
-        setPinned: async ({ pinned }: { pinned: boolean }) => ({
-          ...session("slash-chat", "idle"),
-          metadata: { desktop: { pinnedAt: pinned ? 2 : 0 } },
-        }),
-      }
-    )
+    const { container, writes } = await mountChatWithWrite({ togglePinSession: initialStoreState.togglePinSession })
     await runSlash(container, "pin")
     expect(isSessionPinned(useDesktopSessionStore.getState().sessions[0]!)).toBe(true)
     await runSlash(container, "pin")
     expect(isSessionPinned(useDesktopSessionStore.getState().sessions[0]!)).toBe(false)
+    expect(writes).toEqual([true, false].map(pinned => ({
+      path: "/sessions/slash-chat/pin", body: { libraryID: "fixture-library", pinned },
+    })))
   })
 
   it("opens the existing rename dialog with the current title", async () => {

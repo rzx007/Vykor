@@ -3,23 +3,20 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { sidebarQuery, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { emptySessionView } from "@renderer/stores/desktop-session/store-test-fixtures"
 import { AgentsTool } from "../agents-tool"
 import { instance, sourcePart } from "../../../conversation-page/message/tool-details/__test__/plugin-ui-history-fixture"
 import type {
-  DesktopAuxSessionUpdate,
-  DesktopSessionUpdate,
   DesktopSessionTask,
   DesktopSessionView,
 } from "@shared/session-types"
 
 let root: Root
 let container: HTMLDivElement
-const openAux = vi.fn<() => Promise<DesktopSessionView>>()
-const closeAux = vi.fn(async () => undefined)
-const acknowledgeUpdate = vi.fn(async () => ({ accepted: true }))
-const requestUpdateResync = vi.fn(async () => ({ accepted: true }))
-const auxListeners = new Set<(update: DesktopAuxSessionUpdate) => void>()
+const loadAgentView = vi.fn<(input: { sessionID: string; agent: unknown }) => Promise<DesktopSessionView>>()
+const bindHostAgent = vi.fn(async (_input: unknown) => undefined)
+const unbindHostAgent = vi.fn(async (_bindingId: string) => undefined)
 const callbacks = {
   onOpenFile: vi.fn(),
   canOpenReview: false,
@@ -29,29 +26,29 @@ const callbacks = {
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
-  openAux.mockReset()
-  openAux.mockImplementation(() => new Promise<never>(() => {}))
-  closeAux.mockClear()
-  acknowledgeUpdate.mockReset().mockResolvedValue({ accepted: true })
-  requestUpdateResync.mockReset().mockResolvedValue({ accepted: true })
-  auxListeners.clear()
+  loadAgentView.mockReset().mockImplementation(() => new Promise<never>(() => {}))
+  bindHostAgent.mockClear()
+  unbindHostAgent.mockClear()
+  const controller = new AbortController()
+  const fixture = {
+    signal: controller.signal,
+    agentStatus: vi.fn(async () => ({ sessionID: "child-1", status: "idle" as const, needsInput: false })),
+    observe: async function* (sessionID, signal, agent) {
+      const view = await loadAgentView({ sessionID, agent })
+      if (signal.aborted) return
+      yield { ...view, libraryID: "fixture", status: view.syncStatus }
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }))
+    },
+  } satisfies Pick<SidebarConnection, "signal" | "agentStatus" | "observe">
+  const connection = fixture as Partial<SidebarConnection> as SidebarConnection
+  vi.spyOn(sidebarQuery, "connection", "get").mockReturnValue(connection)
   Object.defineProperty(window, "desktop", {
     configurable: true,
     value: {
-      sessions: {
-        onAuxUpdated: (listener: (update: DesktopAuxSessionUpdate) => void) => {
-          auxListeners.add(listener)
-          return () => {
-            auxListeners.delete(listener)
-          }
-        },
-        openAux,
-        closeAux,
-        acknowledgeUpdate,
-        requestUpdateResync,
-      },
+      sessions: { bindHostAgent, unbindHostAgent },
     },
   })
+  useDesktopSessionStore.setState({ sessionReadAccess: { sessionID: "main", connection, signal: controller.signal } })
   useDesktopSessionStore.setState({
     activeSessionId: "main",
     sessionView: {
@@ -91,7 +88,7 @@ it.each(["tool-result", "session-sidebar"] as const)("shows a retired %s child c
     },
   ]
   child.parts = [{ ...sourcePart, sessionId: "child-1", metadata: { pluginUi: childInstance } }]
-  openAux.mockResolvedValue(child)
+  loadAgentView.mockResolvedValue(child)
   await act(async () => root.render(<AgentsTool {...callbacks} active openRequest={{ id: 50, taskId: "task-1" }} />))
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
   expect(container.textContent).toContain("旧插件界面已停用")
@@ -103,6 +100,7 @@ it.each(["tool-result", "session-sidebar"] as const)("shows a retired %s child c
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -139,8 +137,7 @@ it("lists pending and running tasks separately from incomplete and completed wor
   )!
   expect(stopped.textContent).toContain("已停止")
   expect(stopped.textContent).not.toContain("执行出错")
-  expect(openAux).not.toHaveBeenCalled()
-  expect(auxListeners.size).toBe(0)
+  expect(loadAgentView).not.toHaveBeenCalled()
 })
 
 it("keeps incomplete-only work visible and omits empty groups and unverified partial-result entries", async () => {
@@ -178,7 +175,7 @@ it("keeps incomplete-only work visible and omits empty groups and unverified par
   expect(container.querySelector('[aria-label="已完成"]')).toBeNull()
   expect(container.textContent).not.toContain("还没有子智能体")
   expect(container.textContent).not.toContain("查看部分结果")
-  expect(openAux).not.toHaveBeenCalled()
+  expect(loadAgentView).not.toHaveBeenCalled()
 })
 
 it("opens a verified partial report through the existing row button and child-session subscription", async () => {
@@ -235,7 +232,7 @@ it("opens a verified partial report through the existing row button and child-se
       updatedAt: 1,
     },
   ]
-  openAux.mockResolvedValue(child)
+  loadAgentView.mockResolvedValue(child)
   await act(async () => root.render(<AgentsTool {...callbacks} active />))
 
   const row = [
@@ -244,18 +241,16 @@ it("opens a verified partial report through the existing row button and child-se
   expect(row).toBeDefined()
   expect(row!.querySelector("button")).toBeNull()
   expect(row!.textContent).toContain("本次轮次已用完，子任务未完成")
-  expect(openAux).not.toHaveBeenCalled()
+  expect(loadAgentView).not.toHaveBeenCalled()
   await act(async () => row!.click())
-  expect(openAux).toHaveBeenCalledExactlyOnceWith({
-    subscriptionId: "agents:details",
-    sessionId: "child-1",
+  expect(loadAgentView).toHaveBeenCalledExactlyOnceWith({
+    sessionID: "child-1",
+    agent: { parentSessionID: "main", taskID: "task-1" },
   })
-  expect(auxListeners.size).toBe(1)
   expect(container.textContent).toContain(reportText)
   await act(async () =>
     container.querySelector<HTMLButtonElement>('[aria-label="返回子智能体列表"]')!.click()
   )
-  expect(auxListeners.size).toBe(0)
   expect(container.querySelector('[aria-label="未完成"]')?.textContent).toContain("查看部分结果")
 })
 
@@ -267,82 +262,21 @@ it("opens the requested agent's existing detail subscription once and allows ret
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 10))
   })
-  expect(openAux).toHaveBeenCalledWith({ subscriptionId: "agents:details", sessionId: "child-1" })
+  expect(loadAgentView).toHaveBeenCalledWith({ sessionID: "child-1", agent: { parentSessionID: "main", taskID: "task-1" } })
   expect(container.querySelector('[aria-label="返回子智能体列表"]')).not.toBeNull()
   await act(async () => {
     root.render(<AgentsTool {...callbacks} active openRequest={{ ...request }} />)
   })
-  expect(openAux).toHaveBeenCalledTimes(1)
+  expect(loadAgentView).toHaveBeenCalledTimes(1)
   await act(async () => {
     container.querySelector<HTMLButtonElement>('[aria-label="返回子智能体列表"]')!.click()
   })
   expect(container.querySelector('[aria-label="返回子智能体列表"]')).toBeNull()
-  expect(openAux).toHaveBeenCalledTimes(1)
-})
-
-it("applies and acknowledges a child-session part delta", async () => {
-  const initial = emptySessionView("child-1", 1)
-  initial.messages.push({
-    id: "message-1",
-    sessionId: "child-1",
-    seq: 1,
-    role: "assistant",
-    metadata: {},
-    createdAt: 1,
-    updatedAt: 1,
-  })
-  initial.parts.push({
-    id: "part-1",
-    sessionId: "child-1",
-    messageId: "message-1",
-    seq: 1,
-    type: "text",
-    status: "running",
-    text: "hello",
-    metadata: {},
-    createdAt: 1,
-    updatedAt: 1,
-  })
-  openAux.mockResolvedValueOnce(initial)
-  await act(async () => {
-    root.render(<AgentsTool {...callbacks} active openRequest={{ id: 10, taskId: "task-1" }} />)
-    await new Promise((resolve) => setTimeout(resolve, 10))
-  })
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
-  expect(auxListeners.size).toBe(1)
-  const update: DesktopSessionUpdate = {
-    kind: "part-delta",
-    subscriptionId: "agents:details",
-    generation: 1,
-    deliveryId: "child-delivery-1",
-    sessionId: "child-1",
-    deltas: [{
-      seq: 2,
-      messageId: "message-1",
-      partId: "part-1",
-      field: "text",
-      delta: " world",
-      baseLength: 5,
-      createdAt: 2,
-    }],
-  }
-  await act(async () =>
-    auxListeners.forEach((listener) =>
-      listener({ subscriptionId: "agents:details", update })
-    )
-  )
-
-  expect(acknowledgeUpdate).toHaveBeenCalledWith({
-    subscriptionId: "agents:details",
-    generation: 1,
-    deliveryId: "child-delivery-1",
-    result: "applied",
-  })
-  expect(container.textContent).toContain("hello world")
+  expect(loadAgentView).toHaveBeenCalledTimes(1)
 })
 
 it("releases hidden agent details and reopens the selected child when visible again", async () => {
-  openAux.mockResolvedValue(emptySessionView("child-1"))
+  loadAgentView.mockResolvedValue(emptySessionView("child-1"))
   const request = { id: 2, taskId: "task-1" }
   await act(async () => {
     root.render(<AgentsTool {...callbacks} active openRequest={request} />)
@@ -357,20 +291,19 @@ it("releases hidden agent details and reopens the selected child when visible ag
   await act(async () => {
     root.render(<AgentsTool {...callbacks} active={false} openRequest={request} />)
   })
-  expect(closeAux).toHaveBeenCalledWith({ subscriptionId: "agents:details" })
-  expect(auxListeners.size).toBe(0)
+  expect(unbindHostAgent).toHaveBeenCalledWith(expect.any(String))
   expect(container.querySelector('[aria-label="返回子智能体列表"]')).toBeNull()
 
   await act(async () => {
     root.render(<AgentsTool {...callbacks} active openRequest={request} />)
   })
-  expect(openAux).toHaveBeenCalledTimes(2)
+  expect(loadAgentView).toHaveBeenCalledTimes(2)
   expect(container.querySelector('[aria-label="返回子智能体列表"]')).not.toBeNull()
 })
 
 it("ignores a detail request that resolves after the panel was hidden", async () => {
   let resolveView!: (view: DesktopSessionView) => void
-  openAux.mockImplementationOnce(
+  loadAgentView.mockImplementationOnce(
     () =>
       new Promise<DesktopSessionView>((resolve) => {
         resolveView = resolve
@@ -391,12 +324,11 @@ it("ignores a detail request that resolves after the panel was hidden", async ()
   })
 
   expect(container.querySelector('[aria-label="返回子智能体列表"]')).toBeNull()
-  expect(auxListeners.size).toBe(0)
   await act(async () => {
     root.render(<AgentsTool {...callbacks} active openRequest={request} />)
   })
   expect(container.textContent).toContain("正在加载消息")
-  expect(openAux).toHaveBeenCalledTimes(2)
+  expect(loadAgentView).toHaveBeenCalledTimes(2)
 })
 
 it("uses the same budget explanation in details and list while keeping raw errors expandable", async () => {
@@ -405,7 +337,7 @@ it("uses the same budget explanation in details and list while keeping raw error
     failureKind: "max_turns", partialResult: { version: 1, childSessionId: "child-1", runId: "run-A", source: "limit_finalization", text: "partial report", truncated: false },
   } } }
   useDesktopSessionStore.setState({ sessionView: { ...current, tasks: [budgetTask] } })
-  openAux.mockResolvedValue(emptySessionView("child-1"))
+  loadAgentView.mockResolvedValue(emptySessionView("child-1"))
   await act(async () => { root.render(<AgentsTool {...callbacks} active openRequest={{ id: 99, taskId: "task-1" }} />) })
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
   expect(container.textContent).toContain("未完成 · 已达轮次上限")
