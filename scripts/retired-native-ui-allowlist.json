@@ -3996,7 +3996,7 @@
     },
     {
       "path": "packages/server/src/http/server.ts",
-      "line": 588,
+      "line": 587,
       "text": "    this.app.route(\"/sessions\", createSessionPluginUiHistoryRoutes(this.application.pluginUiHistory));",
       "reason": "Registers read-only history/410 routes only."
     },

@@ -13,6 +13,7 @@ export interface ExtensionSession {
   sessionId: string
   token: object
   signal?: AbortSignal
+  getMessagePart?(messageId: string, partId: string, signal: AbortSignal): Promise<SessionMessagePartRecord>
   state: VykorClientState
 }
 

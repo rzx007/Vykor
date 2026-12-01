@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto"
-import type { SessionMessagePartRecord } from "@rzx/client"
 import type {
   DesktopContributionCatalog,
   DesktopContributionResource,
@@ -49,12 +48,6 @@ import {
 } from "./session-access"
 
 export interface ExtensionConnection {
-  getMessagePart?(
-    sessionId: string,
-    messageId: string,
-    partId: string,
-    signal: AbortSignal
-  ): Promise<SessionMessagePartRecord>
   client: object
   storePath: string
   resources: {
@@ -669,7 +662,7 @@ export class DesktopExtensionService {
         if (
           !session ||
           !this.granted(binding, "session.readContent") ||
-          !auth.connection.getMessagePart
+          !session.getMessagePart
         )
           return sessionDenied()
         const part = sessionToolPart(session, params.messageId, params.partId)
@@ -677,8 +670,8 @@ export class DesktopExtensionService {
         const signal = session.signal
           ? AbortSignal.any([binding.reads.signal, session.signal])
           : binding.reads.signal
-        const detail = await auth.connection
-          .getMessagePart(session.sessionId, part.messageId, part.id, signal)
+        const detail = await session
+          .getMessagePart(part.messageId, part.id, signal)
           .catch(sessionDenied)
         await this.fresh(owner, binding.epoch)
         const current = checkRequest()

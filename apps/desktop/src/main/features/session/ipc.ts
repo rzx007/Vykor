@@ -43,7 +43,7 @@ export const sessionIpcContribution: IpcContribution = {
   id: "session",
   register(ctx) {
     // Includes local context preparation, before sendPrompt reaches daemon admission.
-    const claimSessionAccess = rendererSessionAccess(ctx, desktopSessionService.connection, () => desktopSessionService.daemonTransport())
+    const claimSessionAccess = rendererSessionAccess(ctx, desktopSessionService.connection, client => desktopSessionService.daemonTransport(client))
     let temporarySessions = new WeakMap<WebContents, Set<string>>()
     desktopSessionService.connection.onInvalidated(() => { temporarySessions = new WeakMap() })
     const promptSubmissions = new Map<string, Set<Promise<void>>>()
@@ -82,14 +82,14 @@ export const sessionIpcContribution: IpcContribution = {
         channel: IpcChannels.sessionReadAccess,
         handler: async (event, renew) => {
           try {
-            return await claimSessionAccess(event, renew)
+            return (await claimSessionAccess(event, renew)).credential
           } catch (error) {
             if (renew !== true || !(error instanceof TypeError ||
               (error instanceof VykorApiError && error.status === 401))) throw error
             // An external daemon restart can leave Main's native connection stale.
             // Discovery verifies the new instance before it can issue a new grant.
             await desktopSessionService.connection.refreshClient()
-            return claimSessionAccess(event, true)
+            return (await claimSessionAccess(event, true)).credential
           }
         },
       },
@@ -244,16 +244,21 @@ export const sessionIpcContribution: IpcContribution = {
           const id = String(sessionId ?? "")
           if (temporarySessions.get(event.sender)?.has(id))
             return desktopSessionService.openOwnedTemporarySession(event.sender, id)
-          const credential = await claimSessionAccess(event, undefined)
+          const access = await claimSessionAccess(event, undefined)
           const client = new VykorClient({
-            ...credential,
+            ...access.credential,
             fetch: (url, init) => {
               const headers = new Headers(init?.headers)
               headers.set("origin", origin)
               return fetch(url, { ...init, headers })
             },
           })
-          return desktopSessionService.openSession(event.sender, id, client)
+          return desktopSessionService.subscriptions.openSession(client, event.sender, id, {
+            client: access.client,
+            scopedSignal: access.signal,
+            getMessagePart: (messageId, partId, signal) =>
+              client.sessions.getMessagePart(id, messageId, partId, { signal }),
+          })
         },
       },
       {

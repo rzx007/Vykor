@@ -5,29 +5,35 @@ import type { AppContext } from "../../core/app-context"
 import { mainDocumentOrigin } from "../../core/ipc/trusted-sender"
 import { isLoopbackDaemonUrl } from "../daemon-autostart/daemon-surface"
 import { setRendererConnection } from "../plugin-apps/document-security"
-import { VykorApiError, type HttpTransport } from "@rzx/client"
+import { VykorApiError, type HttpTransport, type VykorClient } from "@rzx/client"
 import type { DaemonConnectionService } from "./daemon-connection-service"
+
+interface RendererSessionGrant {
+  credential: DesktopSessionConnection
+  client: VykorClient
+  signal: AbortSignal
+}
 
 export function rendererSessionAccess(
   ctx: AppContext,
-  connection: Pick<DaemonConnectionService, "onInvalidated">,
-  getTransport: () => Promise<HttpTransport>
+  connection: Pick<DaemonConnectionService, "getClient" | "onInvalidated">,
+  getTransport: (client: VykorClient) => Promise<HttpTransport>
 ) {
   let document:
-    | { owner: WebContents; release: () => void; result: Promise<DesktopSessionConnection> }
+    | { owner: WebContents; release: () => void; result: Promise<RendererSessionGrant> }
     | undefined
   connection.onInvalidated(() => document?.release())
 
-  return (event: IpcMainInvokeEvent, renew: unknown): Promise<DesktopSessionConnection> => {
+  return (event: IpcMainInvokeEvent, renew: unknown): Promise<RendererSessionGrant> => {
     const origin = mainDocumentOrigin(ctx, event)
     if (!origin) throw new Error("只有可信主窗口的顶层页面可以申领会话凭据。")
     const owner = event.sender
     if (document?.owner === owner && renew !== true) {
       const current = document
       if (renew !== false) return current.result
-      return current.result.then(async credential => {
+      return current.result.then(async grant => {
         try {
-          const transport = await getTransport()
+          const transport = await getTransport(grant.client)
           await transport.requestResponse("/session-access", { signal: AbortSignal.timeout(5_000) })
         } catch (error) {
           if (!(error instanceof VykorApiError) || error.status !== 401) throw error
@@ -36,10 +42,11 @@ export function rendererSessionAccess(
         }
         if (document !== current || mainDocumentOrigin(ctx, event) !== origin)
           throw new DOMException("This operation was aborted", "AbortError")
-        return credential
+        return grant
       })
     }
     document?.release()
+    const lifetime = new AbortController()
     let revoke: (() => void) | undefined
     const navigation = (details: { isMainFrame: boolean; isSameDocument: boolean }): void => {
       if (details.isMainFrame && !details.isSameDocument) release()
@@ -47,6 +54,7 @@ export function rendererSessionAccess(
     const release = (): void => {
       if (document?.release !== release) return
       document = undefined
+      lifetime.abort()
       owner.off("did-start-navigation", navigation)
       owner.off("destroyed", release)
       setRendererConnection(owner, origin)
@@ -55,7 +63,8 @@ export function rendererSessionAccess(
     owner.on("did-start-navigation", navigation)
     owner.once("destroyed", release)
     const result = (async () => {
-      const transport = await getTransport()
+      const client = await connection.getClient()
+      const transport = await getTransport(client)
       if (document?.release !== release)
         throw new DOMException("This operation was aborted", "AbortError")
       if (!isLoopbackDaemonUrl(transport.baseUrl))
@@ -81,7 +90,11 @@ export function rendererSessionAccess(
         throw new Error("主窗口页面已切换，请从当前页面重新连接。")
       }
       setRendererConnection(owner, origin, new URL(transport.baseUrl).origin)
-      return { baseUrl: transport.baseUrl, token: grant.token, expiresAt: grant.expiresAt }
+      return {
+        client,
+        signal: lifetime.signal,
+        credential: { baseUrl: transport.baseUrl, token: grant.token, expiresAt: grant.expiresAt },
+      }
     })().catch((error) => {
       release()
       throw error

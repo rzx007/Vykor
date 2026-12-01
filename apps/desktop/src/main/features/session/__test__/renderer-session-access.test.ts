@@ -12,7 +12,9 @@ function claimFixture(request: () => Promise<unknown>) {
   } as never
   const event = { sender: owner, senderFrame: mainFrame } as never
   const revoke = vi.fn(async () => new Response(null, { status: 204 }))
-  const claim = rendererSessionAccess(ctx, { onInvalidated: vi.fn() } as never, async () => ({
+  const claim = rendererSessionAccess(ctx, {
+    getClient: async () => ({}), onInvalidated: vi.fn(),
+  } as never, async () => ({
     baseUrl: "http://127.0.0.1:4310",
     ensureProtocol: async () => ({ features: { scopedSessionReads: 1 } }),
     request,
@@ -70,7 +72,9 @@ it("keeps a new claim active when the superseded claim finishes first", async ()
   expect(claim(event, undefined)).toBe(newResult)
 
   finishNew({ id: "new-id", token: "new-fixture", expiresAt })
-  await expect(newResult).resolves.toEqual({ baseUrl: "http://127.0.0.1:4310", token: "new-fixture", expiresAt })
+  await expect(newResult).resolves.toMatchObject({
+    credential: { baseUrl: "http://127.0.0.1:4310", token: "new-fixture", expiresAt },
+  })
   expect(revoke).toHaveBeenCalledOnce()
   expect(revoke).toHaveBeenCalledWith("/session-access/old-id", expect.objectContaining({ method: "DELETE" }))
 })

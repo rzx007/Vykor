@@ -2,6 +2,7 @@ import { isManagedWorkspacePath } from "@vykor/host-config/paths"
 import type { WebContents } from "electron"
 import {
   syncEvents,
+  VykorApiError,
   selectSessionInputs, selectSessionOrderedMessages, selectSessionParts,
   selectSessionPermissions, selectSessionRuns, selectSessionTasks,
   type VykorClientState,
@@ -25,6 +26,7 @@ import type {
   OpenDesktopAuxSessionInput,
 } from "../../../shared/session-types"
 import { desktopSessionRecord, desktopSessionView } from "../../../shared/session-view"
+import type { ExtensionSession } from "../desktop-extensions/session-access"
 import { pumpSubscription } from "./session-subscription-pump"
 import { createSessionUpdateCoalescer } from "./session-update-coalescer"
 import {
@@ -37,6 +39,9 @@ import { app } from "electron"
 const primarySubscriptionSlot = "primary"
 const defaultSessionUpdateIntervalMs = 50
 type SessionSubscriptionClient = Parameters<typeof syncEvents>[0]
+type PrimarySessionAccess = Pick<ExtensionSession, "client" | "getMessagePart"> & {
+  scopedSignal?: AbortSignal
+}
 
 export interface SessionSubscriptionServiceOptions {
   /** Coalescing window (ms) for session updates pushed to the renderer. */
@@ -101,14 +106,7 @@ export class SessionSubscriptionService {
   private readonly primaryTokens = new WeakMap<SessionSubscription, object>()
   private readonly extensionSessions = new WeakMap<
     SessionSubscription,
-    {
-      client: object
-      sessionId: string
-      token: object
-      signal: AbortSignal
-      interrupt: AbortController
-      state: VykorClientState
-    }
+    ExtensionSession & { interrupt: AbortController }
   >()
   private readonly extensionListeners = new Set<(owner: number) => void>()
   private readonly primarySnapshots = new WeakMap<SessionSubscription, SessionRecord>()
@@ -137,18 +135,20 @@ export class SessionSubscriptionService {
     return sub?.sessionId === sessionId
   }
 
-  getOwnerSessionId(ownerId: number): string | undefined {
+  private confirmedPrimary(ownerId: number): SessionSubscription | undefined {
     const subscription = this.subscriptions.get(ownerId, primarySubscriptionSlot)
-    return subscription && !subscription.controller.signal.aborted
-      ? subscription.sessionId
+    return subscription && !subscription.controller.signal.aborted && this.primarySnapshots.has(subscription)
+      ? subscription
       : undefined
   }
 
+  getOwnerSessionId(ownerId: number): string | undefined {
+    return this.confirmedPrimary(ownerId)?.sessionId
+  }
+
   primaryExtensionSession(ownerId: number) {
-    const primary = this.subscriptions.get(ownerId, primarySubscriptionSlot)
-    return primary && !primary.controller.signal.aborted
-      ? this.extensionSessions.get(primary)
-      : undefined
+    const primary = this.confirmedPrimary(ownerId)
+    return primary && this.extensionSessions.get(primary)
   }
 
   onPrimaryExtensionUpdate(listener: (owner: number) => void): () => void {
@@ -163,7 +163,7 @@ export class SessionSubscriptionService {
   private trackExtensionSession(
     owner: number,
     subscription: SessionSubscription,
-    client: object,
+    access: PrimarySessionAccess,
     state?: VykorClientState
   ): void {
     if (!this.subscriptions.isCurrent(owner, primarySubscriptionSlot, subscription)) return
@@ -174,7 +174,8 @@ export class SessionSubscriptionService {
         const interrupt = new AbortController()
         const signal = AbortSignal.any([subscription.controller.signal, interrupt.signal])
         this.extensionSessions.set(subscription, {
-          client,
+          client: access.client,
+          getMessagePart: access.getMessagePart,
           sessionId: subscription.sessionId,
           token: {},
           signal,
@@ -233,19 +234,16 @@ export class SessionSubscriptionService {
   }
 
   getOwnerPermission(ownerId: number, permissionId: string): DesktopPermissionRequest | undefined {
-    const primary = this.subscriptions.get(ownerId, primarySubscriptionSlot)
-    if (!primary || primary.controller.signal.aborted) return
-    const permission =
-      this.liveDeliveries.get(primary)?.latestState?.buckets[primary.sessionId]?.permissions[
-        permissionId
-      ]
+    const primary = this.primaryExtensionSession(ownerId)
+    if (!primary) return
+    const permission = primary.state.buckets[primary.sessionId]?.permissions[permissionId]
     if (permission?.sessionId === primary.sessionId) return permission
   }
 
   /** A specific open view, never a caller-provided parent/session relationship. */
   getOwnerSessionToken(ownerId: number, sessionId: string): object | undefined {
-    const root = this.subscriptions.get(ownerId, primarySubscriptionSlot)
-    if (!root || root.controller.signal.aborted) return undefined
+    const root = this.confirmedPrimary(ownerId)
+    if (!root) return undefined
     const rootToken = this.primaryTokens.get(root)
     if (!rootToken) return undefined
     if (root.sessionId === sessionId) return rootToken
@@ -345,7 +343,7 @@ export class SessionSubscriptionService {
   }
 
   closeDeletedSessions(webContentsId: number, sessionIds: readonly string[]): void {
-    const rootDeleted = sessionIds.includes(this.getOwnerSessionId(webContentsId) ?? "")
+    const rootDeleted = sessionIds.includes(this.subscriptions.get(webContentsId, primarySubscriptionSlot)?.sessionId ?? "")
     const child = this.subscriptions.get(webContentsId, auxiliarySubscriptionSlot("agents:details"))
     if (child && sessionIds.includes(child.sessionId))
       this.invalidateAuxSession(webContentsId, auxiliarySubscriptionSlot("agents:details"))
@@ -364,6 +362,12 @@ export class SessionSubscriptionService {
     this.primaryOwners.delete(webContentsId)
     this.subscriptions.clearOwner(webContentsId)
     for (const listener of this.invalidationListeners) listener(webContentsId)
+  }
+
+  private invalidatePrimary(ownerId: number, subscription: SessionSubscription): void {
+    if (!this.subscriptions.deleteIfCurrent(ownerId, primarySubscriptionSlot, subscription)) return
+    this.revokeImageAccess(subscription)
+    for (const listener of this.invalidationListeners) listener(ownerId)
   }
 
   closeAuxSession(webContentsId: number, input: CloseDesktopAuxSessionInput): void {
@@ -526,20 +530,26 @@ export class SessionSubscriptionService {
     webContents.once("destroyed", () => this.closeSession(webContents.id))
   }
 
+  pendingPrimaryOpen(ownerId: number, sessionId: string): Promise<DesktopSessionView> | undefined {
+    const pending = this.pendingPrimaryOpens.get(ownerId)
+    if (pending?.sessionId === sessionId && this.subscriptions.get(ownerId, primarySubscriptionSlot)?.sessionId === sessionId)
+      return pending.promise
+  }
+
   async openSession(
     client: SessionSubscriptionClient,
     webContents: WebContents,
-    sessionIdInput: string
+    sessionIdInput: string,
+    access: PrimarySessionAccess = { client }
   ): Promise<DesktopSessionView> {
+    access.scopedSignal?.throwIfAborted()
     const sessionId = requireString(sessionIdInput, "会话 ID")
-    const pending = this.pendingPrimaryOpens.get(webContents.id)
-    if (pending?.sessionId === sessionId && this.getOwnerSessionId(webContents.id) === sessionId) {
-      return pending.promise
-    }
+    const pending = this.pendingPrimaryOpen(webContents.id, sessionId)
+    if (pending) return pending
 
     // Concurrent opens of the same view share its initial snapshot instead of
     // replacing the subscription and aborting a request another caller awaits.
-    const promise = this.openPrimarySession(client, webContents, sessionId)
+    const promise = this.openPrimarySession(client, webContents, sessionId, access)
     const entry = { sessionId, promise }
     this.pendingPrimaryOpens.set(webContents.id, entry)
     try {
@@ -554,7 +564,8 @@ export class SessionSubscriptionService {
   private async openPrimarySession(
     client: SessionSubscriptionClient,
     webContents: WebContents,
-    sessionId: string
+    sessionId: string,
+    access: PrimarySessionAccess
   ): Promise<DesktopSessionView> {
     // Retire the primary view's UI bindings without closing auxiliary chats.
     for (const listener of this.invalidationListeners)
@@ -563,6 +574,10 @@ export class SessionSubscriptionService {
     const controller = new AbortController()
     const subscriptionId = `primary:${this.nextPrimarySubscriptionId++}`
     const subscription = { controller, sessionId }
+    access.scopedSignal?.throwIfAborted()
+    access.scopedSignal?.addEventListener("abort", () => this.invalidatePrimary(webContents.id, subscription), {
+      once: true, signal: controller.signal,
+    })
     this.sessionOwners.set(subscription, webContents)
     const previous = this.subscriptions.get(webContents.id, primarySubscriptionSlot)
     // A snapshot resync for the same root keeps already-open auxiliary views;
@@ -598,19 +613,20 @@ export class SessionSubscriptionService {
         controller,
         iterator,
         subscriptionId,
-        snapshot
+        snapshot,
+        access
       )
     }, 0)
 
     const initialView = this.toView(snapshot.state, sessionId, snapshot.source)
     const session = snapshot.state.buckets[sessionId]?.session
+    if (session) this.primarySnapshots.set(subscription, session)
     this.trackExtensionSession(
       webContents.id,
       subscription,
-      client,
+      access,
       snapshot.source === "reconnecting" ? undefined : snapshot.state
     )
-    if (session) this.primarySnapshots.set(subscription, session)
     this.observeAgentTasks(webContents.id, subscription, snapshot.state)
     for (const listener of this.snapshotListeners) listener(webContents.id, initialView)
     return initialView
@@ -701,15 +717,13 @@ export class SessionSubscriptionService {
     controller: AbortController,
     iterator: AsyncIterator<SyncEventUpdate>,
     subscriptionId: string,
-    initialUpdate: SyncEventUpdate
+    initialUpdate: SyncEventUpdate,
+    primaryAccess?: PrimarySessionAccess
   ): Promise<void> {
     const subscription = this.subscriptions.get(webContents.id, slot)
     if (!subscription || subscription.controller !== controller) return
     let windowDeltas: DesktopSessionPartDelta[] = []
     let windowBytes = 0
-    let coalescer!: ReturnType<
-      typeof createSessionUpdateCoalescer<VykorClientState, SyncEventUpdate["source"]>
-    >
     const live: LiveDeliveryState = {
       ownerId: webContents.id,
       slot,
@@ -748,10 +762,10 @@ export class SessionSubscriptionService {
       live.snapshotRequired = false
       live.pendingReady = false
       clearDeltaBuffers()
-      coalescer.flushNow(live.latestState, live.reconnecting ? "reconnecting" : "snapshot")
+      coalescer?.flushNow(live.latestState, live.reconnecting ? "reconnecting" : "snapshot")
     }
 
-    coalescer = createSessionUpdateCoalescer<VykorClientState, SyncEventUpdate["source"]>({
+    const coalescer = primaryAccess?.scopedSignal ? undefined : createSessionUpdateCoalescer<VykorClientState, SyncEventUpdate["source"]>({
       delayMs: this.sessionUpdateIntervalMs,
       deliver: (state, source) => {
         live.latestState = state
@@ -816,25 +830,26 @@ export class SessionSubscriptionService {
             )
           }
           if (!update.state.buckets[sessionId]?.session) {
-            if (slot === primarySubscriptionSlot)
-              for (const listener of this.invalidationListeners) listener(webContents.id)
-            else this.invalidateAuxSession(webContents.id, slot)
-            this.revokeImageAccess(subscription)
-            this.subscriptions.delete(webContents.id, slot)
-            coalescer.dispose()
+            if (primaryAccess) this.invalidatePrimary(webContents.id, subscription)
+            else {
+              this.invalidateAuxSession(webContents.id, slot)
+              this.revokeImageAccess(subscription)
+              this.subscriptions.delete(webContents.id, slot)
+            }
+            coalescer?.dispose()
             return
           }
-          if (slot === primarySubscriptionSlot)
+          if (primaryAccess)
             this.trackExtensionSession(
               webContents.id,
               subscription,
-              client,
+              primaryAccess,
               update.source === "reconnecting" ? undefined : update.state
             )
           live.latestState = update.state
           live.reconnecting = update.source === "reconnecting"
           const delta = toDesktopSessionPartDelta(update, sessionId)
-          if (delta && !live.snapshotRequired) {
+          if (coalescer && delta && !live.snapshotRequired) {
             windowDeltas.push(delta)
             windowBytes += deltaByteLength(delta)
             if (
@@ -844,16 +859,17 @@ export class SessionSubscriptionService {
               requireSnapshot()
             }
           } else if (!delta) {
-            requireSnapshot()
-            if (slot === primarySubscriptionSlot)
+            if (coalescer) requireSnapshot()
+            if (primaryAccess)
               this.observeAgentTasks(webContents.id, subscription, update.state)
             if (
-              slot === primarySubscriptionSlot ||
+              primaryAccess ||
               this.getOwnerSessionToken(webContents.id, sessionId)
             )
               for (const listener of this.snapshotListeners)
                 listener(webContents.id, this.toView(update.state, sessionId, update.source))
           }
+          if (!coalescer) return
           if (update.source === "reconnecting") {
             requireSnapshot()
             coalescer.flushNow(update.state, "reconnecting")
@@ -862,27 +878,34 @@ export class SessionSubscriptionService {
           coalescer.queue(update.state, update.source)
         },
         onReconnecting: (last) => {
-          if (slot === primarySubscriptionSlot)
-            this.trackExtensionSession(webContents.id, subscription, client)
+          if (primaryAccess)
+            this.trackExtensionSession(webContents.id, subscription, primaryAccess)
           live.reconnecting = true
           if (
-            slot === primarySubscriptionSlot ||
+            primaryAccess ||
             this.getOwnerSessionToken(webContents.id, sessionId)
           )
             for (const listener of this.snapshotListeners)
               listener(webContents.id, this.toView(last.state, sessionId, "reconnecting"))
           live.latestState = last.state
-          requireSnapshot()
-          coalescer.flushNow(last.state, "reconnecting")
+          if (coalescer) {
+            requireSnapshot()
+            coalescer.flushNow(last.state, "reconnecting")
+          }
         },
         onError: (error) => {
+          if (primaryAccess?.scopedSignal && error instanceof VykorApiError &&
+            (error.status === 401 || error.status === 403)) {
+            this.invalidatePrimary(webContents.id, subscription)
+            return
+          }
           if (!controller.signal.aborted && !webContents.isDestroyed()) {
             console.error(`[session] sync failed for ${sessionId}`, error)
           }
         },
       })
     } finally {
-      coalescer.dispose()
+      coalescer?.dispose()
       live.inFlight = null
       clearDeltaBuffers()
     }

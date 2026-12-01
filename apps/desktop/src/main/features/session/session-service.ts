@@ -198,6 +198,7 @@ export class DesktopSessionService {
     input: DesktopWorkflowInput
   ): Promise<DesktopWorkflowSnapshot> {
     const sessionId = requireString(input?.sessionId, "会话 ID")
+    await this.subscriptions.pendingPrimaryOpen(owner.id, sessionId)
     const token = this.subscriptions.getOwnerSessionToken(owner.id, sessionId)
     if (!token || this.subscriptions.getOwnerSessionId(owner.id) !== sessionId)
       throw new Error("请先打开所属会话。")
@@ -515,11 +516,6 @@ export class DesktopSessionService {
     return await toDesktopProject(project)
   }
 
-  async openSession(webContents: WebContents, sessionIdInput: string, scopedClient?: VykorClient): Promise<DesktopSessionView> {
-    const client = scopedClient ?? await this.agentClient()
-    return await this.subscriptions.openSession(client, webContents, sessionIdInput)
-  }
-
   async openOwnedTemporarySession(webContents: WebContents, sessionId: string): Promise<DesktopSessionView> {
     const client = await this.agentClient()
     return this.subscriptions.openSession({
@@ -530,7 +526,11 @@ export class DesktopSessionService {
           throw new Error("临时会话绑定已失效。")
         return snapshot
       } },
-    }, webContents, sessionId)
+    }, webContents, sessionId, {
+      client,
+      getMessagePart: (messageId, partId, signal) =>
+        client.sessions.getMessagePart(sessionId, messageId, partId, { signal }),
+    })
   }
 
   async checkPromptAccepted(input: { sessionId: string; inputId: string }): Promise<boolean> {

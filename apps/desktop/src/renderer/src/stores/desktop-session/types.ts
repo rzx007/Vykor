@@ -340,7 +340,6 @@ export interface DesktopSessionState
   activeSessionId: string | null
   sessionView: DesktopSessionView | null
   sessionReadError?: string
-  nativeWorkflowRevision?: { sessionId: string; revision: number }
   activity: import("./activity-state").ActivityState
   selectedScheduledTaskId: string | null
   applyActivityUpdate: (update: import("@shared/activity-types").DesktopActivityUpdate) => void

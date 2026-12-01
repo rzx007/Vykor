@@ -5,8 +5,8 @@ import {
   type SessionFileErrorCode,
 } from "@vykor/protocol";
 import type { SessionFileService } from "../../application/files/session-file-service.js";
+import type { SessionAccess } from "../control/session-access.js";
 import { jsonResponse } from "../support.js";
-import { sessionReadDenied } from "../control/session-access.js";
 
 export type SessionFileRouteService = Pick<SessionFileService, "list" | "stat" | "readText" | "find" | "search">;
 
@@ -25,10 +25,10 @@ const errorStatuses: Record<SessionFileErrorCode, number> = {
 /** HTTP validates queries; the application owns workspace selection and authorization. */
 export function createSessionFileRoutes(
   files?: SessionFileRouteService,
-  authorize?: (request: Request, sessionId: string) => 401 | 403 | undefined,
+  access?: SessionAccess,
 ): Hono {
   async function respond(c: Context, work: (service: SessionFileRouteService) => Promise<unknown>): Promise<Response> {
-    const check = () => sessionReadDenied(authorize?.(c.req.raw, c.req.param("sessionId")!));
+    const check = () => access?.checkTarget(c.req.raw, c.req.param("sessionId"));
     const denied = check();
     if (denied) return denied;
     if (!files) return jsonResponse({ code: "file_not_supported", message: "Session file service is not configured" }, 501);

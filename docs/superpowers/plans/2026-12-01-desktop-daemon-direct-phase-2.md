@@ -16,7 +16,7 @@ daemon 鉴权后返回数据库文件身份的摘要。正常重启对应同一�
 
 外部重启会清除先前已批准的桌面页面来源。这种情况下浏览器可能只看到网络错误。重连期间 Main 调用已有鉴权探针核实原实例，收到 401 后让页面停止使用旧凭据。用户点击重新授权时 Main 重新查找本机 daemon，再签发同范围的普通凭据。
 
-Desktop 把 SDK 视图和既有草稿恢复交给同一个会话 store。Main 核实顶层窗口并用同项目范围建立原生绑定。其主会话更新用于扩展、浏览器、电脑和工作流，状态通知以及辅助会话所需的投递确认继续保留。普通聊天正文由页面 SDK 更新。窗口创建的临时会话仍使用对应的 Main 入口。发送、审批、本机文件及宿主能力的原有入口继续使用。插件目录独立接收 Main 的全局变更通知，插件页面继续由宿主按挂载授权筛选字段。
+Desktop 把 SDK 视图和既有草稿恢复交给同一个会话 store。普通聊天正文和工作流刷新信号都来自 SDK。Main 核实顶层窗口，等待限权快照确认后再提供浏览器、电脑、扩展和工作流所用的绑定。Main 用当前原生连接核对扩展绑定，普通会话的详情仍以该窗口的限权凭据读取。辅助会话和窗口创建的临时会话继续使用 Main 的更新与投递确认。发送、审批、本机文件及宿主能力的原有入口继续使用。插件目录独立接收 Main 的全局变更通知，插件页面由宿主按挂载授权筛选字段。
 
 ## 启动与复现
 
@@ -34,6 +34,7 @@ pnpm --filter @vykor/desktop web:build
 pnpm --filter @vykor/desktop exec electron-vite build
 node apps/desktop/scripts/session-sidebar-smoke.mjs web
 node apps/desktop/scripts/session-sidebar-smoke.mjs dev
+node apps/desktop/scripts/test-desktop-extensions-electron.mjs --session-only
 pnpm --filter @rzx/client test
 pnpm --filter @rzx/client check-types
 pnpm --filter @vykor/server check-types
@@ -57,8 +58,16 @@ Remove-Item Env:VYKOR_TEST_WSL
 
 手工安装升级和样式验收未执行，macOS 和 Linux 安装产物未运行。
 
+### 审查修订回归
+
+Desktop 新增从 `sessionOpen` 到扩展读取的接线测试。测试延迟首个限权快照，确认原生绑定在快照返回后才可用，工作流查询会等待正在打开的同一会话，初始电脑审批可以立即识别。普通会话的实时快照到达 Main 的原生观察者，主窗口聊天只接收 SDK 更新。续签会取消旧的工具详情读取。页面回归还验证了工作流事件、断流后的新快照以及文本增量与审批交错。
+
+本轮相关 Desktop 936 项和 Server 109 项测试通过。SDK、Desktop、Server 类型检查及三个仓库检查通过。本机与 Debian WSL 的 Git 工作树测试通过。Web smoke 新增页面完成状态检查，两个标签都显示首条助手回复的终态，关闭一个后，剩余标签显示第二条回复及其终态。Desktop 开发版 smoke 通过文件预览、CLI 回复和 daemon 外部重启后的重新授权。Electron 扩展会话验收通过，覆盖真实插件工具详情、切换会话时的迟到回包、草稿确认和插件撤权。
+
 ## 回退与限制
 
 会话文件读取失败时面板显示原因。Desktop 可显式选择「本机浏览」继续离线操作。要停用 2B 观察，关闭 Web 标签或离开 Desktop 中的会话。凭据或 daemon 版本无法满足限权读取时，页面暂停聊天读取并显示原因。重新授权或升级后从新快照进入，已经受理的执行继续由 daemon 管理。
 
 独立 Web 提供只读聊天、文本文件和消息详情。发送、处理审批、原生终端、附件预览以及完整插件宿主仍由现有支持这些能力的入口提供。文件正文和目录受[现有环境支持范围](../../client-sdk.md#会话工作区文件只读)约束。
+
+普通凭据读取范围为顶层持久会话。Desktop 的持久化派生会话带有 `parentId`，从限权主会话入口直接打开会被拒绝。

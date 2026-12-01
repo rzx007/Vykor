@@ -12,13 +12,6 @@ import {
 } from "@vykor/protocol";
 import { errorResponse } from "../support.js";
 
-export function sessionReadDenied(status: 401 | 403 | undefined): Response | undefined {
-  if (status) return errorResponse(status, status === 401
-    ? "Session credential is invalid, expired or revoked"
-    : "Session is outside the credential scope");
-  return undefined;
-}
-
 type Scope = Omit<SessionAccessGrant, "token"> & { origin?: string; digest: string; revoked: AbortController };
 const sessionReadPaths = new Set([
   "/sessions", "/sessions/search", "/session-sidebar/projects", "/session-sidebar/library", "/events", "/events/stream",
@@ -49,7 +42,10 @@ export class SessionAccess {
   private readonly authorized = new WeakMap<Request, Scope>();
   private readonly origins = new Set<string>();
 
-  constructor(private readonly projects: () => ProjectRecord[]) {}
+  constructor(
+    private readonly projects: () => ProjectRecord[],
+    private readonly getSession: (id: string) => SessionRecord | undefined,
+  ) {}
 
   issue(input: Record<string, unknown>): SessionAccessGrant {
     const { projectIds, allRegisteredProjects, includeUnassigned, ttlSeconds = 900, origin } = input;
@@ -93,10 +89,6 @@ export class SessionAccess {
     this.byId.delete(id);
   }
 
-  isScoped(request: Request): boolean {
-    return this.authorized.has(request);
-  }
-
   streamSignal(request: Request): AbortSignal {
     const scope = this.authorized.get(request);
     return scope ? AbortSignal.any([
@@ -104,11 +96,16 @@ export class SessionAccess {
     ]) : request.signal;
   }
 
-  checkTarget(request: Request, session: SessionRecord | undefined): 401 | 403 | undefined {
+  checkTarget(request: Request, sessionId?: string): Response | undefined {
     const scope = this.authorized.get(request);
     if (!scope) return;
-    if (this.byId.get(scope.id) !== scope || scope.expiresAt <= Date.now()) return 401;
-    if (!session || !this.sessionFilter(request)?.(session)) return 403;
+    if (this.byId.get(scope.id) !== scope || scope.expiresAt <= Date.now()) {
+      return errorResponse(401, "Session credential is invalid, expired or revoked");
+    }
+    const session = sessionId ? this.getSession(sessionId) : undefined;
+    if (!session || !this.sessionFilter(request)?.(session)) {
+      return errorResponse(403, "Session is outside the credential scope");
+    }
   }
 
   allowsOrigin(origin: string, path: string): boolean {

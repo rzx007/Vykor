@@ -330,10 +330,10 @@ export class VykorHttpServer {
     computerToken: string | undefined,
     resolveRuntimeSettings: (cwd?: string) => Promise<Record<string, unknown>>,
   ): void {
-    const access = new SessionAccess(() => this.application.projects.list({ includeArchived: true }));
-    const checkSessionRead = (request: Request, sessionId?: string) => access.isScoped(request)
-      ? access.checkTarget(request, sessionId ? this.application.queries.getSession(sessionId) : undefined)
-      : undefined;
+    const access = new SessionAccess(
+      () => this.application.projects.list({ includeArchived: true }),
+      sessionId => this.application.queries.getSession(sessionId),
+    );
     this.app.onError((error) =>
       errorResponse(
         500,
@@ -566,7 +566,7 @@ export class VykorHttpServer {
       createTerminalRoutes(this.terminals, this.terminalEvents),
     );
     this.app.route("/projects", createProjectRoutes(this.application.projects));
-    this.app.route("/sessions", createSessionFileRoutes(this.application.files, checkSessionRead));
+    this.app.route("/sessions", createSessionFileRoutes(this.application.files, access));
     this.app.route(
       "/sessions",
       createSessionUtilityRoutes({
@@ -577,7 +577,6 @@ export class VykorHttpServer {
       "/sessions",
       createSessionRoutes({
         access,
-        checkSessionRead,
         queries: this.application.queries,
         commands: this.application.commands,
         interactions: this.application.interactions,
@@ -596,10 +595,7 @@ export class VykorHttpServer {
         traces: this.requestTraces,
       }),
     );
-    this.app.route("/events", this.eventHub.createRoutes({
-      checkSessionRead,
-      streamSignal: request => access.streamSignal(request),
-    }));
+    this.app.route("/events", this.eventHub.createRoutes(access));
   }
 
   private authorized(c: Context): boolean {

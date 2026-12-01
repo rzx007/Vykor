@@ -4,12 +4,11 @@
 
 ## 目录边界
 
-这里负责页面启动、会话选择、SDK 会话视图、本地待确认操作和草稿。主页面从 `sidebar-query.ts` 持有的限权连接读取，`session-observation.ts` 合并连续文本刷新，`store.ts` 在切换会话或凭据时取消旧观察。写入和原生能力通过 preload（向页面提供桌面方法的脚本）调用 Main。
+这里负责页面启动、会话选择、SDK 会话视图、本地待确认操作和草稿。主页面从 `sidebar-query.ts` 持有的限权连接读取，`session-observation.ts` 合并连续文本刷新，`store.ts` 在切换会话或凭据时取消旧观察。SDK 返回新快照或工作流事件时，页面刷新工作流面板。本机临时会话继续接收 Main 的更新。写入和原生能力通过 preload（向页面提供桌面方法的脚本）调用 Main。
 
 这里不负责：
 
 - 不实现 daemon 的会话、排队、幂等 ID 或 cursor 语义；
-- 普通聊天正文只由 SDK 更新。Main 的更新仍用于原生绑定、工作流通知和本机临时会话；
 - 不改 Electron main process 的 IPC 协议；
 - 不保存完整消息副本。完整 transcript 只来自当前 `sessionView` 的权威快照。
 
@@ -126,12 +125,12 @@
 renderer 只有一处订阅入口：`store.ts` 的 `attachDesktopSessionEvents`。第一个调用者注册 `sessions.onUpdated`，后续调用只增加计数；最后一个清理函数解除订阅并取消 Git 刷新，因而不会留下重复监听。若曾全部解绑，下一次从 0 变为 1 时调用 `resyncActiveSessionSnapshot` 对仍是 active 的会话补快照；它不会推进导航代次、不会替换在途 `open-session`，同一轮的第二个引用也不会重复打开。
 
 所有权威 durable `SessionView` 状态更新统一收口于唯一的对账入口 `applySessionUpdate`：
-- 所有来自 IPC 的权威快照（`sessions.onUpdated` 与 `resyncActiveSessionSnapshot`）必须经过该入口完成受控写入；
+- SDK 的快照和结构变更、临时会话从 IPC 收到的完整快照，都经过该入口对账；
 - 各 feature actions（prompt、attachment、goal、project）只修改其自身的 operation/draft/view 临时交互状态，不直接绕过权威入口伪造持久化 terminal 状态；
 - 打开会话 `openSession` 在验证 generation 与 operation 所有权后，仅将初次权威 snapshot 与项目工作区原子写入，随后由 `applySessionUpdate` 负责后续所有增量对账；
 - 系统通知由全局活动订阅触发，不依赖当前打开的 `SessionView`；通知处理不二次分发或重新应用会话事件。
 
-高频文本更新走独立的轻量路径：Renderer 用 `applySessionPartDeltas` 校验会话、part 与文本偏移，只替换目标 part 和 cursor，不运行快照的 runtime 对账、项目刷新或 goal 刷新。每条主/辅投递在同步写入本地 view 后发送 ACK（消费确认）；主进程每订阅只保留一条在途更新，并将未确认期间的待发文本增量限制为 500 项或 1 MiB。结构变化、缓冲超限、应用失败或 5 秒内未确认时，以当前最新完整快照恢复。辅助会话在自己的 view ref 中应用同一 reducer，ACK/watchdog 随订阅卸载清理。
+普通聊天的连续文本合并后只更新文本部件和游标。临时会话和辅助窗口继续使用 IPC 投递：Renderer 用 `applySessionPartDeltas` 校验会话、部件与文本偏移，写入本地视图后发送 ACK（消费确认）。Main 每个订阅只保留一条在途更新，未确认期间最多缓存 500 项或 1 MiB 文本增量。结构变化、缓冲超限、应用失败或 5 秒内未确认时，以最新完整快照恢复。
 
 打开会话的流程如下：
 

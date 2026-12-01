@@ -1,9 +1,13 @@
+import { EventEmitter } from "node:events"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { SessionMessagePartRecord, VykorClientState } from "@rzx/client"
-import type { DesktopContributionCatalog, DesktopContributionEntry } from "@vykor/protocol"
+import { CURRENT_PROTOCOL_VERSION, type DesktopContributionCatalog, type DesktopContributionEntry } from "@vykor/protocol"
+import { IpcChannels, IpcEvents } from "../../../../shared/ipc-channels"
+import { sessionIpcContribution } from "../../session/ipc"
+import { desktopSessionService } from "../../session/session-service"
 import { DesktopExtensionService } from "../service"
 import { ExtensionPreferences } from "../preferences"
 import { DesktopExtensionDocumentStore } from "../documents"
@@ -38,6 +42,8 @@ const part = (
   type,
   text,
   status: "completed" as const,
+  createdAt: 1,
+  updatedAt: 1,
   metadata: {},
 })
 function chat() {
@@ -145,9 +151,11 @@ describe("desktop extension primary session projections", () => {
 const cleanups: (() => void)[] = []
 afterEach(() => {
   for (const fn of cleanups.splice(0)) fn()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   vi.useRealTimers()
 })
-function host() {
+function host(connected?: { primarySession: () => ReturnType<typeof desktopSessionService.subscriptions.primaryExtensionSession>; client: object }) {
   const dir = mkdtempSync(join(tmpdir(), "desktop-session-"))
   const prefs = new ExtensionPreferences(dir),
     docs = new DesktopExtensionDocumentStore(new WindowDocumentBudget())
@@ -215,15 +223,17 @@ function host() {
     defaultStorePath: dir,
     documents: docs,
     ownerEpoch: (id) => (id === 5 ? 0 : undefined),
-    primarySession: () => state.primary,
+    primarySession: connected?.primarySession ?? (() => ({
+      ...state.primary,
+      getMessagePart: (messageId, partId, signal) => detail(state.primary.sessionId, messageId, partId, signal),
+    })),
     onSessionUpdate: observe,
     sessionChanged: changed,
     changed: () => {},
     chooseFile: async () => null,
     getConnection: async () => ({
-      client: state.primary.client,
+      client: connected?.client ?? state.primary.client,
       storePath: dir,
-      getMessagePart: detail,
       resources: {
         desktopCatalog: catalog,
         desktopResource: bytes,
@@ -280,6 +290,114 @@ function host() {
     listening: () => !!onUpdate,
   }
 }
+it("binds a scoped primary opened through IPC to extension reads without forwarding chat updates", async () => {
+  vi.useFakeTimers()
+  const mainFrame = { url: "vykor-desktop://app/index.html#/" }
+  const owner = Object.assign(new EventEmitter(), {
+    id: 5, mainFrame, isDestroyed: () => false, send: vi.fn(),
+  })
+  const connections = desktopSessionService.connection
+  const listWorkflows = vi.fn(async () => ({ jobs: [], errors: [] }))
+  const nativeClient = { jobs: { list: listWorkflows } }
+  vi.spyOn(connections, "getClient").mockResolvedValue(nativeClient as never)
+  const token = "vks1_" + "a".repeat(64)
+  const revoke = vi.fn(async () => new Response(null, { status: 204 }))
+  vi.spyOn(desktopSessionService, "daemonTransport").mockResolvedValue({
+    baseUrl: "http://127.0.0.1:4310",
+    ensureProtocol: async () => ({ features: { scopedSessionReads: 2 } }),
+    request: async () => ({ id: "grant", token, expiresAt: Date.now() + 60_000 }),
+    requestResponse: revoke,
+  } as never)
+  const { subscriptions } = desktopSessionService
+  const snapshots = vi.fn()
+  const stopSnapshots = subscriptions.onOwnerSnapshot(snapshots)
+  cleanups.push(() => { owner.emit("destroyed"); stopSnapshots() })
+  const h = host({ client: nativeClient, primarySession: () => subscriptions.primaryExtensionSession(owner.id) })
+  const bucket = h.state.primary.state.buckets.chat!
+  const session = { ...bucket.session!, cwd: "D:/repo", model: "fixture" }
+  const permission = {
+    id: "computer-approval", sessionId: session.id, toolName: "Computer", status: "pending",
+    payload: { computerApproval: true }, createdAt: 1, updatedAt: 1,
+  }
+  const changed = {
+    id: "e556", seq: 556, schemaVersion: 1, type: "session.updated", sessionId: session.id,
+    createdAt: 3, payload: { session: { ...session, title: "实时标题", updatedAt: 3 } },
+  }
+  const part = sessionToolPart(h.state.primary, "m2", "tool")
+  const detail = vi.fn(async (signal: AbortSignal) => {
+    signal.throwIfAborted()
+    return Response.json({ part: { ...part, output: { result: "scoped detail" } } })
+  })
+  const pendingSnapshot = Promise.withResolvers<Response>()
+  const snapshotRequested = Promise.withResolvers<void>()
+  vi.stubGlobal("fetch", async (input: string, init: RequestInit) => {
+    const url = new URL(input)
+    const headers = new Headers(init.headers)
+    expect(headers.get("origin")).toBe("vykor-desktop://app")
+    if (url.pathname === "/capabilities") return Response.json({
+      serverVersion: "fixture", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { scopedSessionReads: 2 },
+    })
+    expect(headers.get("authorization")).toBe("Bearer " + token)
+    if (url.pathname === "/sessions/chat/state") {
+      snapshotRequested.resolve()
+      return pendingSnapshot.promise
+    }
+    if (url.pathname === "/sessions/chat/messages/m2/parts/tool") return detail(init.signal!)
+    expect(url.pathname).toBe("/events/stream")
+    expect(url.searchParams.get("sessionId")).toBe("chat")
+    return new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(changed)}\n\n`))
+      init.signal!.addEventListener("abort", () => controller.close(), { once: true })
+    } }), { headers: { "content-type": "text/event-stream" } })
+  })
+  const handlers = sessionIpcContribution.register({
+    paths: {}, windowManager: { getMain: () => ({ webContents: owner }) },
+  } as never)
+  const event = { sender: owner, senderFrame: mainFrame } as never
+  const openSession = handlers.find(item => item.channel === IpcChannels.sessionOpen)!
+  const readWorkflows = handlers.find(item => item.channel === IpcChannels.workflowRead)!
+  const opening = openSession.handler(event, "chat")
+  await snapshotRequested.promise
+  const workflow = expect(readWorkflows.handler(event, { sessionId: "chat" }))
+    .resolves.toMatchObject({ sessionId: "chat", runs: [] })
+  try {
+    expect(subscriptions.getOwnerSessionId(owner.id)).toBeUndefined()
+    expect(subscriptions.getOwnerSessionToken(owner.id, session.id)).toBeUndefined()
+    expect(listWorkflows).not.toHaveBeenCalled()
+  } finally {
+    pendingSnapshot.resolve(Response.json({
+      cursor: 555, session, messages: bucket.messages, parts: [part],
+      inputs: [], runs: [], attempts: [], permissions: [permission], tasks: [],
+    }))
+    await expect(opening).resolves.toMatchObject({ session: { title: "标题" } })
+    await workflow
+  }
+  expect(listWorkflows).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "chat" }))
+  expect(subscriptions.getOwnerSessionToken(owner.id, session.id)).toBeDefined()
+  expect(subscriptions.getOwnerPermission(owner.id, permission.id)).toEqual(permission)
+  const binding = await h.open("record")
+  await expect(h.request(binding, "session.readTool", { messageId: "m2", partId: "tool" }))
+    .resolves.toMatchObject({ output: { result: "scoped detail" } })
+  expect(detail).toHaveBeenCalledOnce()
+  await vi.advanceTimersByTimeAsync(100)
+  expect(snapshots).toHaveBeenCalledWith(owner.id, expect.objectContaining({
+    session: expect.objectContaining({ title: "实时标题" }),
+  }))
+  expect(owner.send.mock.calls.filter(([channel]) => channel === IpcEvents.sessionUpdated)).toEqual([])
+
+  const started = Promise.withResolvers<AbortSignal>()
+  detail.mockImplementationOnce(signal => {
+    started.resolve(signal)
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }))
+  })
+  const pending = expect(h.request(binding, "session.readTool", { messageId: "m2", partId: "tool" })).rejects.toThrow()
+  const signal = await started.promise
+  const renew = handlers.find(item => item.channel === IpcChannels.sessionReadAccess)!
+  await renew.handler(event, true)
+  expect(signal.aborted).toBe(true)
+  await pending
+  await expect(h.request(binding, "session.readSummary")).rejects.toThrow()
+})
 it("pins primary-session views and isolates per-session state and page cursors", async () => {
   const h = host(),
     original = h.state.primary,

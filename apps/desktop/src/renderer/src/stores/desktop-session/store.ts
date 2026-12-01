@@ -286,7 +286,13 @@ function attachDirectSessionObservation(): () => void {
       if (view.event?.type === "session.message.part.delta" && current?.session.id === sessionId) {
         setState({ sessionView: { ...current, cursor: view.cursor, parts: view.parts as typeof current.parts } })
       } else {
-        latest.applySessionUpdate(desktopSessionView(view, desktopSessionRecord(view.session, selected?.workspaceMode === "outside_project")))
+        const workflowChanged = view.status === "connected" && (!view.event || (
+          view.event.sessionId === sessionId && view.event.type.startsWith("workflow.")
+        ))
+        latest.applySessionUpdate({
+          ...desktopSessionView(view, desktopSessionRecord(view.session, selected?.workspaceMode === "outside_project")),
+          workflowRevision: workflowChanged ? view.cursor : current?.workflowRevision,
+        })
         goalRefreshScheduler.schedule(sessionId)
         if (latest.sessionReadError) setState({ sessionReadError: undefined })
       }
@@ -328,18 +334,6 @@ export function attachDesktopSessionEvents(): () => void {
     let activeGeneration = 0
     const unsubscribe = window.desktop.sessions.onUpdated((update: DesktopSessionUpdate) => {
       const state = useDesktopSessionStore.getState()
-      const known = update.kind === "snapshot" ? update.view.session :
-        state.sessions.find(session => session.id === update.sessionId) ?? state.sessionView?.session
-      if (usesDirectSessionRead(known)) {
-        if (update.kind === "snapshot" && update.view.session.id === state.activeSessionId) {
-          const revision = update.view.workflowRevision ?? 0
-          if (state.nativeWorkflowRevision?.sessionId !== state.activeSessionId || state.nativeWorkflowRevision.revision !== revision) {
-            useDesktopSessionStore.setState({ nativeWorkflowRevision: { sessionId: update.view.session.id, revision } })
-          }
-        }
-        acknowledger.acknowledge(update, "applied")
-        return
-      }
       if (
         activeSubscriptionId !== null &&
         update.subscriptionId !== activeSubscriptionId &&

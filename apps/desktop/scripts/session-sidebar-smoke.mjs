@@ -96,6 +96,7 @@ let restartOfflineDaemon = false
 const setInput = (selector, value) => `{const input=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)});input.dispatchEvent(new Event('input',{bubbles:true}));}`
 const liveReply = "sidebar-fixture-live-prefix"
 const finalReply = "sidebar-fixture-final"
+const remainingReply = "sidebar-fixture-after-tab-close"
 const model = "sidebar-fixture-model"
 const provider = "sidebar-fixture-provider"
 const history = "sidebar commonkeyword Alpha visible"
@@ -105,6 +106,7 @@ function clickText(page, label) {
 }
 
 async function startFixtureModel() {
+  let replyCount = 0
   modelServer = createServer(async (request, response) => {
     for await (const _ of request) { /* Request body is needed only by the model. */ }
     if (request.url !== "/v1/chat/completions") { response.writeHead(404).end(); return }
@@ -113,10 +115,11 @@ async function startFixtureModel() {
       id: "chatcmpl-sidebar-fixture", object: "chat.completion.chunk", created: 0, model,
       choices: [{ index: 0, delta, finish_reason: finish }],
     }) + "\n\n"
+    const finalText = ++replyCount === 1 ? finalReply : remainingReply
     const released = new Promise(resolve => { finishReply = () => { finishReply = undefined; resolve() } })
     response.write(frame({ role: "assistant", content: liveReply }))
     await released
-    response.end(frame({ content: "\n\n" + "line of deterministic reply\n\n".repeat(200) + finalReply }) +
+    response.end(frame({ content: "\n\n" + "line of deterministic reply\n\n".repeat(200) + finalText }) +
       frame({}, "stop") + "data: [DONE]\n\n")
   }).listen(0, "127.0.0.1")
   await once(modelServer, "listening")
@@ -159,6 +162,9 @@ async function checkLiveReply(pages, daemonUrl, registryPath, cwd) {
   const tui = await openCli(daemonUrl, registryPath, cwd)
   const see = async (page, text) => until(() => page.evaluate(`document.body.innerText.includes(${JSON.stringify(text)})`),
     "Conversation did not display " + text, 25000)
+  const seeCompleted = async (page, text) => until(() => page.evaluate(`[...document.querySelectorAll('[data-message-id]')].some(row =>
+    row.innerText.includes(${JSON.stringify(text)}) && row.querySelector('[data-task-duration]')?.textContent.includes('已完成，用时'))`),
+    "Conversation did not display completed state for " + text, 25000)
   await typePrompt(tui, "Generate the fixture reply.")
   try {
     await Promise.all(pages.map(page => see(page, liveReply)))
@@ -167,7 +173,7 @@ async function checkLiveReply(pages, daemonUrl, registryPath, cwd) {
     for (const page of pages) console.error("Observation:", await page.evaluate("document.body.innerText.slice(-1400)"), page.exceptions.slice(-3))
     throw error
   } finally { finishReply?.() }
-  await Promise.all(pages.map(page => see(page, finalReply)))
+  await Promise.all(pages.map(page => seeCompleted(page, finalReply)))
   const { token } = JSON.parse(await readFile(registryPath, "utf8"))
   await until(async () => {
     const result = await fetch(daemonUrl + "/sessions/alpha-active/state", {
@@ -182,8 +188,7 @@ async function checkLiveReply(pages, daemonUrl, registryPath, cwd) {
     await typePrompt(tui, "Generate another fixture reply.")
     await until(() => typeof finishReply === "function", "Remaining observation lost its model reply", 10000)
     finishReply()
-    await until(async () => await pages[0].evaluate(`document.body.innerText.includes("Generate another fixture reply.")`),
-      "Remaining observer missed the second prompt", 15000)
+    await seeCompleted(pages[0], remainingReply)
   }
 }
 

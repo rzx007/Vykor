@@ -1,10 +1,10 @@
 import { Hono } from "hono";
 import { publicPartEvent } from "../mappers/part-wire-view.js";
-import { sessionReadDenied } from "../control/session-access.js";
 
 import type { SessionEventRecord } from "@vykor/protocol";
 
 import type { ApplicationEventService } from "../../application/events/application-event-service.js";
+import type { SessionAccess } from "../control/session-access.js";
 import {
   SSE_HEADERS,
   jsonResponse,
@@ -35,14 +35,11 @@ export class HttpEventHub {
     return this.clients.size;
   }
 
-  createRoutes(access?: {
-    checkSessionRead: (request: Request, sessionId?: string) => 401 | 403 | undefined;
-    streamSignal: (request: Request) => AbortSignal;
-  }): Hono {
+  createRoutes(access?: SessionAccess): Hono {
     return new Hono()
       .get("/", (c) => {
         const sessionId = c.req.query("sessionId");
-        const denied = sessionReadDenied(access?.checkSessionRead(c.req.raw, sessionId));
+        const denied = access?.checkTarget(c.req.raw, sessionId);
         if (denied) return denied;
         return jsonResponse({
           events: this.events.list({
@@ -54,17 +51,15 @@ export class HttpEventHub {
       })
       .get("/stream", (c) => {
         const sessionId = c.req.query("sessionId");
-        const denied = () => access?.checkSessionRead(c.req.raw, sessionId);
-        const rejected = sessionReadDenied(denied());
+        const check = () => access?.checkTarget(c.req.raw, sessionId);
+        const rejected = check();
         if (rejected) return rejected;
         const signal = access?.streamSignal(c.req.raw) ?? c.req.raw.signal;
         const abort = new AbortController();
-        const requestAbort = () => abort.abort();
-        signal.addEventListener("abort", requestAbort, { once: true });
         const subscription = this.events.subscribe({
           after: readEventCursor(c),
           sessionId,
-          signal: abort.signal,
+          signal: AbortSignal.any([signal, abort.signal]),
         });
         let client: HttpEventClient | undefined;
         const iterator = subscription.stream[Symbol.asyncIterator]();
@@ -83,7 +78,6 @@ export class HttpEventHub {
               } finally { this.removeClient(client); }
             };
             client = { controller, abort, cleanup: () => {
-              signal.removeEventListener("abort", requestAbort);
               subscription.signal.removeEventListener("abort", terminate);
               wake?.();
               wake = undefined;
@@ -91,12 +85,11 @@ export class HttpEventHub {
             } };
             this.clients.add(client);
             subscription.signal.addEventListener("abort", terminate, { once: true });
-            if (signal.aborted) abort.abort();
             if (subscription.signal.aborted) terminate();
           },
           pull: async (controller) => {
             if (!client || !this.clients.has(client)) return;
-            if (denied()) { abort.abort(); return; }
+            if (check()) { abort.abort(); return; }
             if (!connected) {
               connected = true;
               controller.enqueue(this.encoder.encode(": connected\n\n"));
@@ -119,7 +112,7 @@ export class HttpEventHub {
                 client!.heartbeat.unref?.();
               });
               if (!this.clients.has(client)) return;
-              if (denied()) { abort.abort(); return; }
+              if (check()) { abort.abort(); return; }
               const outcome = current.outcome;
               if (!outcome) {
                 controller.enqueue(this.encoder.encode(": keepalive\n\n"));

@@ -2,6 +2,7 @@ import { IncompatibleProtocolError, VykorApiError, VykorClient, normalizeDaemonB
 import { useSyncExternalStore } from "react"
 import { SESSION_ACCESS_TOKEN_PATTERN } from "@vykor/protocol"
 import type { DesktopProject, DesktopSessionConnection, DesktopSessionHostInfo, DesktopSessionRecord, DesktopSessionSearchResult } from "@shared/session-types"
+import { desktopSessionRecord } from "@shared/session-view"
 import { isChannelSession, samePath, sortSessions } from "./helpers"
 
 function pathKey(path: string): string {
@@ -10,15 +11,10 @@ function pathKey(path: string): string {
 }
 
 function sidebarSession(session: SessionRecord, host?: DesktopSessionHostInfo): DesktopSessionRecord {
-  const desktop = session.metadata.desktop as { workspaceMode?: string } | undefined
   const cwd = pathKey(session.cwd)
   const managed = host?.managedWorkspaceRoots.some(root =>
     cwd === pathKey(root) || cwd.startsWith(pathKey(root) + "/"))
-  return {
-    ...session,
-    workspaceMode: desktop?.workspaceMode === "outside_project" || managed
-      ? "outside_project" as const : "project" as const,
-  }
+  return desktopSessionRecord(session, managed)
 }
 
 export interface SidebarConnection {

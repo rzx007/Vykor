@@ -39,8 +39,6 @@ export function createDesktopExtensions(ctx: AppContext) {
         client,
         storePath,
         resources,
-        getMessagePart: (sessionId, messageId, partId, signal) =>
-          client.sessions.getMessagePart(sessionId, messageId, partId, { signal }),
       }
     },
     chooseFile: async (owner) => {
