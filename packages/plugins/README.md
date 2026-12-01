@@ -54,7 +54,7 @@ pnpm --filter @vykor/plugins check-types
 
 状态归属：安装文件和安装记录由 installation 管理；加载与激活结果、运行期实例由调用方管理。
 
-新增实现优先放入职责对应的分类；测试放在被测目录的 `__test__/`。迁移时同步公开导出目标、调用方导入、文档和旧引用清单。
+新增实现优先放入职责对应的分类；测试放在被测目录的 `__test__/`。迁移时同步公开导出目标、调用方导入和文档。
 
 ```powershell
 pnpm --filter @vykor/plugins test

@@ -29,11 +29,12 @@ export function normalizeForbiddenScanPath(path) {
   return path.replaceAll("\\", "/");
 }
 
-function collectDirectory(path) {
+function collectDirectory(path, desktopOutput) {
+  if (path === desktopOutput) return [];
   return readdirSync(path, { withFileTypes: true }).flatMap((entry) => {
     const child = join(path, entry.name);
     if (entry.isDirectory()) {
-      return excludedDirectories.has(entry.name) ? [] : collectDirectory(child);
+      return excludedDirectories.has(entry.name) ? [] : collectDirectory(child, desktopOutput);
     }
     return scannedExtension.test(entry.name) ? [child] : [];
   });
@@ -41,10 +42,11 @@ function collectDirectory(path) {
 
 export function collectForbiddenScanFiles(cwd, roots = forbiddenScanRoots) {
   const base = resolve(cwd);
+  const desktopOutput = join(base, "apps", "desktop", "out");
   return roots.flatMap((root) => {
     const path = resolve(base, root);
     if (!existsSync(path)) return [];
-    return scannedExtension.test(path) ? [path] : collectDirectory(path);
+    return scannedExtension.test(path) ? [path] : collectDirectory(path, desktopOutput);
   });
 }
 

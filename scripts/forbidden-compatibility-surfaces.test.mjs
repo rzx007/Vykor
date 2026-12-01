@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import {
@@ -23,14 +23,17 @@ test("the compile-time negative fixture checks every removed method exactly once
   }
 });
 
-test("reports a removed Client method used by production code", () => {
+test("reports a removed Client method in source and ignores Desktop build output", () => {
   const cwd = mkdtempSync(join(tmpdir(), "vykor-forbidden-"));
   try {
-    mkdirSync(join(cwd, "src"));
-    writeFileSync(join(cwd, "src", "demo.ts"), 'await client.getSession("s1");\n');
+    const sourceFiles = ["apps/desktop/src/demo.ts", "apps/desktop/src/__test__/demo.test.ts"];
+    for (const file of [...sourceFiles, "apps/desktop/out/main/demo.js"]) {
+      const target = join(cwd, file);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, 'await client.getSession("s1");\n');
+    }
     const errors = scanForbiddenSurfaces({
       cwd,
-      roots: ["src"],
       surfaces: {
         version: 1,
         clientMethods: ["getSession"],
@@ -44,9 +47,10 @@ test("reports a removed Client method used by production code", () => {
         schemaNames: [],
       },
     });
-    assert.equal(errors.length, 1);
-    assert.equal(errors[0].surface, "client-method/getSession");
-    assert.equal(errors[0].file, "src/demo.ts");
+    assert.deepEqual(
+      errors.map(({ file, surface }) => ({ file, surface })).sort((left, right) => left.file.localeCompare(right.file)),
+      sourceFiles.sort((left, right) => left.localeCompare(right)).map((file) => ({ file, surface: "client-method/getSession" })),
+    );
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

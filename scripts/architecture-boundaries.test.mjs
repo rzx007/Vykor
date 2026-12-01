@@ -499,7 +499,6 @@ test("retired application client cannot return through code, a dependency, confi
     "apps/tool/src/similarly-named.ts": 'import("@vykor/application-client-tools");',
     "apps/tool/README.md": "Historical `@vykor/application-client` details.",
     "apps/tool/dist/index.js": 'require("@vykor/application-client");',
-    "scripts/retired-native-ui-allowlist.json": JSON.stringify({ old: "packages/application-client" }),
   }, (directory, write) => {
     const errors = () => collectArchitecturePolicyErrors(directory, strictPolicy()).errors;
     const messages = errors();

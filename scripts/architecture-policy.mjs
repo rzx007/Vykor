@@ -12,7 +12,6 @@ const workspaceReferenceExtension = /\.(?:[cm]?[jt]s|[jt]sx|jsonc?|ya?ml|sh|ps1|
 const retirementRuleFiles = new Set([
   "scripts/architecture-policy.json",
   "scripts/architecture-boundaries.test.mjs",
-  "scripts/retired-native-ui-allowlist.json",
   "apps/desktop/scripts/verify-workspace-boundaries.mjs",
   "apps/desktop/scripts/__test__/workspace-boundaries.test.mjs",
 ]);

@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { scanForbiddenSurfaces } from "./forbidden-compatibility-surfaces.mjs";
 import { verifyCleanSlate } from "./verify-clean-slate.mjs";
 
 function write(root, path, content) {
@@ -122,10 +121,6 @@ test("reports the verifier as blocked when the primary forbidden scanner is unav
       cliOptions: [], environmentVariables: [], configFields: [], enumValues: [], schemaNames: [],
     };
     write(root, "scripts/forbidden-compatibility-surfaces.json", JSON.stringify(manifest));
-    write(root, "packages/tools/src/meta/__test__/meta.test.ts", "client.oldMethod();\n");
-    write(root, "apps/desktop/out/legacy.ts", "client.oldMethod();\n");
-
-    assert.equal(scanForbiddenSurfaces({ cwd: root, surfaces: manifest }).length, 2);
     const problems = await verifyCleanSlate({ root, forceScannerFailure: true });
     assert.ok(problems.some((item) => item.category === "forbidden" && item.message.includes("BLOCKED")));
   } finally {
