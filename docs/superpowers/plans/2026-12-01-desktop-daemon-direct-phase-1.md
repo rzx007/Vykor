@@ -98,3 +98,11 @@ node apps/desktop/scripts/session-sidebar-smoke.mjs offline
 恢复回归从生产 `initialize`、`openSession`、`sendMessage` 和保存入口验证原输入身份、确认状态及磁盘结果，另测旧数据分类失败后重试。安装构建验收准备旧文件来源和已有 v1 标记的新来源，检查活动游标被带入且当前来源的侧栏偏好得到保留。[恢复回归](../../../apps/desktop/src/renderer/src/stores/desktop-session/__test__/business-data-hydration.test.ts) · [旧来源读取回归](../../../apps/desktop/src/main/features/business-data/__test__/legacy-renderer-storage.test.ts) · [安装构建验收](../../../apps/desktop/scripts/session-sidebar-smoke.mjs)
 
 本次相关 50 个测试文件共 445 项通过，Desktop 三项类型检查、公开 SDK 接口检查、旧 UI 引用检查和文档检查通过。重新构建的 Windows x64 解包产物通过 `packaged` 和 `offline` 两条验收。独立复审发现的分类失败重试问题已补回归并修复，复审后未发现剩余实质问题。
+
+## Desktop 全量复验
+
+本轮在独立 Windows 工作树检出 `275e0a790`，按锁文件安装依赖并执行 `pnpm --filter @vykor/desktop build:deps`，随后运行 `pnpm --filter @vykor/desktop test`。
+
+首轮中，上次失败的路由事件、关闭时保存草稿、窗口来源策略和目录覆盖测试均已通过。余下两项失败来自同一数据根启动测试。Electron 测试替身缺少阶段一的来源注册接口，启动在判断数据库是否已迁移前中断。补齐替身后，测试先验证 `vykor-desktop` 注册，再分别核对正式启动和进入本机维护的条件。[数据根启动回归](../../../apps/desktop/src/main/__test__/data-root-receipt-startup.test.ts)
+
+在 `275e0a790` 应用这项测试修复后复跑完整命令。Vitest 通过 510 个文件、4347 项用例，跳过 2 个文件、3 项用例。迁移产物的 4 项测试、更新打包检查和工作区边界的 6 项测试全部通过，命令退出码为 0。Desktop 主进程类型检查通过。当前阶段一分支的两个启动测试文件也单独复跑通过，共 3 项。
