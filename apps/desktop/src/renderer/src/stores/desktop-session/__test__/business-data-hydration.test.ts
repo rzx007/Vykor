@@ -90,24 +90,43 @@ it("preserves both the old input and a new send that starts while recovery is pe
   const read = businessDataFixture.read.bind(businessDataFixture)
   vi.spyOn(businessDataFixture, "read").mockImplementationOnce(async key => { await gate; return read(key) })
   const submitted: string[] = []
+  const scoped = sidebarFixture()
+  const readFetch = globalThis.fetch
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const path = new URL(url).pathname
+    if (path === "/capabilities") {
+      const base = await (await readFetch(url, init)).json()
+      return Response.json({ ...base, features: { ...base.features, ordinarySessionPrompt: 1 } })
+    }
+    if (path === "/session-sidebar/write-access") return Response.json({
+      libraryID: "fixture-library", operations: ["prompt", "prompt.reconcile"],
+    })
+    if (path === "/sessions/saved/prompts") {
+      const body = JSON.parse(String(init?.body))
+      expect(body.libraryID).toBe("fixture-library")
+      submitted.push(body.id)
+      throw new Error("response lost")
+    }
+    return readFetch(url, init)
+  })
   vi.stubGlobal("window", { desktop: {
     businessData: businessDataFixture,
     sessions: {
-      ...sidebarFixture(), bootstrap: async () => refreshedBootstrap, open: async () => emptySessionView("saved"),
-      sendPrompt: async ({ id }: { id: string }) => { submitted.push(id); throw new Error("response lost") },
+      ...scoped, bootstrap: async () => refreshedBootstrap, open: async () => emptySessionView("saved"),
     },
   } })
   await useDesktopSessionStore.getState().initialize()
   await useDesktopSessionStore.getState().openSession("saved")
-  const sending = expect(useDesktopSessionStore.getState().sendMessage("new input")).rejects.toThrow("response lost")
+  const sending = useDesktopSessionStore.getState().sendMessage("new input").catch(error => error)
+  await vi.waitFor(() => expect(useDesktopSessionStore.getState().sessionRuntimes.saved.pendingPromptSubmissions).not.toEqual({}))
   const newer = Object.keys(useDesktopSessionStore.getState().sessionRuntimes.saved.pendingPromptSubmissions)[0]
-  expect(newer).toBeTruthy()
+  expect(submitted).toEqual([])
   finish()
-  await sending
+  expect(await sending).toMatchObject({ message: "发送结果待核对。" })
   await flushRendererBusinessData()
   const runtime = useDesktopSessionStore.getState().sessionRuntimes.saved
   expect(Object.keys(runtime.pendingPromptSubmissions).sort()).toEqual(["saved-input", newer].sort())
-  expect(runtime.pendingPromptSubmissions[newer]).toMatchObject({ phase: "failed", error: "response lost" })
+  expect(runtime.pendingPromptSubmissions[newer]).toMatchObject({ phase: "failed", libraryID: "fixture-library" })
   expect(businessDataSnapshot({ kind: "composer" }).submissions.map((input: { id: string }) => input.id).sort())
     .toEqual(["saved-input", newer].sort())
   expect(submitted).toEqual([newer])

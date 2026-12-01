@@ -4,7 +4,7 @@ import { SessionViewAnchor, useSessionViews } from "../shell/desktop-extensions/
 import { submitConversationDraft } from "./session/submit-conversation-draft"
 import { pluginAppModelContexts } from "../shell/plugin-apps/plugin-app-model-context"
 import { MoreHorizontal, PanelRight, SquarePen } from "lucide-react"
-import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { useNavigate } from "@tanstack/react-router"
 
 import { OpenWithSplitButton } from "@renderer/components/desktop/open-with"
@@ -19,6 +19,7 @@ import {
   ConversationScrollerViewport as MessageScrollerViewport,
 } from "./transcript/conversation-scroller"
 import { Spinner } from "@renderer/components/ui/spinner"
+import { Button } from "@renderer/components/ui/button"
 import { MessagePluginCatalog } from "./message/blocks/plugin-mention-icon"
 import {
   Select,
@@ -75,7 +76,7 @@ import { useComposerCatalog } from "./composer/use-composer-catalog"
 import type { ComposerSkill } from "./composer/rich-prompt-input"
 import { HeaderIconButton } from "./composer/controls"
 import { resolveEffortTiers } from "./composer/effort-picker"
-import { isSessionPinned } from "@renderer/stores/desktop-session/helpers"
+import { formatSessionTitle, isSessionPinned } from "@renderer/stores/desktop-session/helpers"
 import { NewConversationStart } from "./session/new-conversation-start"
 import { PermissionStack } from "./message/blocks/permission-stack"
 import { requiresPermissionReply } from "./message/blocks/permission-presentation"
@@ -222,6 +223,10 @@ function ConversationPane({
     (state) => state.attachmentSupport ?? disabledDesktopAttachmentSupport
   )
   const hasSession = activeSessionId !== null
+  const sessionRuntimes = useDesktopSessionStore(state => state.sessionRuntimes)
+  const pendingCreations = useMemo(() => Object.values(sessionRuntimes)
+    .flatMap(runtime => Object.values(runtime.pendingPromptSubmissions))
+    .filter(submission => submission.creation && submission.phase !== "accepted"), [sessionRuntimes])
   const composerScope = activeSessionId
     ? sessionComposerScope(activeSessionId)
     : NEW_CONVERSATION_SCOPE
@@ -291,9 +296,7 @@ function ConversationPane({
             })
           }
         } catch (error) {
-          if (goalMode)
-            setComposerValidationError(error instanceof Error ? error.message : String(error))
-          // The store keeps the error and the draft stays available for retry.
+          setComposerValidationError(error instanceof Error ? error.message : String(error))
         }
       }
     )
@@ -605,6 +608,14 @@ function ConversationPane({
             onWorkModeChange={changeWorkMode}
             effort={selectedEffort}
             operationError={composerValidationError ?? newConversationError ?? catalogError}
+            creationRecovery={pendingCreations.map(submission => (
+              <Button key={submission.id} variant="outline" size="sm" disabled={sending}
+                onClick={() => void startSession(submission.content, {
+                  resumeCreationSessionId: submission.sessionId,
+                }).catch(error => setComposerValidationError(error instanceof Error ? error.message : String(error)))}>
+                核对原创建请求 · {formatSessionTitle(submission.content)}
+              </Button>
+            ))}
             goalError={goalComposer.error}
             onDismissGoalError={() => dismissGoalError(composerScope)}
             goalMode={goalMode}

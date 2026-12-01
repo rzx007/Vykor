@@ -5,9 +5,12 @@ import { Hono, type Context } from "hono";
 
 import { SessionStore } from "@vykor/services";
 import type { Settings } from "@vykor/host-config";
+import { getDataRoot, getWorkspacesDir } from "@vykor/host-config/paths";
 import type { ChannelConfigStore } from "@vykor/auth";
 import { SESSION_ACCESS_TOKEN_PATTERN, type AttachmentLimits } from "@vykor/protocol";
-import { isHiddenSidebarProject, isSessionReadPath, SessionAccess } from "./control/session-access.js";
+import { isHiddenSidebarProject, isSessionReadPath, SessionAccess, sessionWriteOperation } from "./control/session-access.js";
+import { ordinaryPromptRoute } from "./routes/ordinary-prompt.js";
+import { ordinarySessionCreation } from "./routes/ordinary-session-creation.js";
 
 import type { CommandCatalogProvider } from "../commands/commands.js";
 import type { DurableAgentApplication } from "../application/daemon-application.js";
@@ -245,7 +248,7 @@ export class VykorHttpServer {
     this.jobs = this.application.jobs;
     this.eventHub = new HttpEventHub(this.application.events);
     this.terminalEvents = new TerminalHttpEventHub(this.terminals);
-    this.mountRoutes(options.registeredDaemonControl, computerToken, async (cwd) => {
+    this.mountRoutes(options.registeredDaemonControl, computerToken, options.outsideProjectWorkspaceRoot ?? getWorkspacesDir(), async (cwd) => {
       if (cwd && options.getSettingsForCwd) return { ...await options.getSettingsForCwd(cwd) };
       return await this.services.settings?.get() ?? { ...(options.getSettings?.() ?? options.settings) };
     });
@@ -328,12 +331,22 @@ export class VykorHttpServer {
   private mountRoutes(
     registeredDaemon: RegisteredDaemonControl | undefined,
     computerToken: string | undefined,
+    outsideRoot: string,
     resolveRuntimeSettings: (cwd?: string) => Promise<Record<string, unknown>>,
   ): void {
     const access = new SessionAccess(
       () => this.application.projects.list({ includeArchived: true }),
       sessionId => this.application.queries.getSession(sessionId),
+      outsideRoot,
+      new Set(process.env.VYKOR_DISABLE_ORDINARY_SESSION_BATCHES?.split(",").map(value => value.trim().toUpperCase())),
     );
+    const ordinaryCreation = ordinarySessionCreation({
+      access, libraryId: this.store.libraryId, commands: this.application.commands, outsideRoot, dataRoot: getDataRoot(),
+      session: id => this.store.sessions.get(id),
+      plan: id => this.store.sessions.getOrdinaryCreation(id),
+      reserve: plan => this.store.sessions.reserveOrdinaryCreation(plan),
+      modelService: this.services.model, resolveSettings: resolveRuntimeSettings,
+    });
     this.app.onError((error) =>
       errorResponse(
         500,
@@ -406,7 +419,8 @@ export class VykorHttpServer {
         c.res.headers.set("cache-control", "no-store");
         return;
       } else {
-        if (!this.authorized(c) || (!this.token && c.req.header("origin") && isSessionReadPath(c.req.path)))
+        if (!this.authorized(c) || (!this.token && c.req.header("origin") &&
+          (isSessionReadPath(c.req.path) || sessionWriteOperation(c.req.path))))
           return errorResponse(401, "Unauthorized");
       }
       await next();
@@ -435,6 +449,11 @@ export class VykorHttpServer {
     this.app.get("/session-sidebar/library", c => this.token
       ? c.json({ id: this.store.libraryId }, 200, { "cache-control": "no-store" })
       : errorResponse(401, "Session library identity requires an authenticated connection"));
+    this.app.get("/session-sidebar/write-access", c => access.isScoped(c.req.raw) ? c.json({
+      libraryID: this.store.libraryId, operations: access.writeOperations(c.req.raw),
+      outsideProject: access.canCreateOutsideProject(c.req.raw),
+    }, 200, { "cache-control": "no-store" }) : errorResponse(403, "An ordinary session credential is required"));
+    this.app.get("/session-sidebar/models", c => ordinaryCreation.models(c.req.raw, c.req.query("projectId"), c.req.query("sessionId")));
 
     this.app.route(
       "/",
@@ -559,6 +578,11 @@ export class VykorHttpServer {
       createPermissionRoutes({
         permissions: this.application.permissions,
         traces: this.requestTraces,
+        scoped: {
+          access, libraryId: this.store.libraryId,
+          getRun: id => this.store.runs.getRun(id),
+          getRequest: id => this.application.permissions.getRequest(id),
+        },
       }),
     );
     this.app.route(
@@ -577,6 +601,7 @@ export class VykorHttpServer {
       "/sessions",
       createSessionRoutes({
         access,
+        ordinaryCreation,
         queries: this.application.queries,
         commands: this.application.commands,
         interactions: this.application.interactions,
@@ -593,6 +618,13 @@ export class VykorHttpServer {
       createRunExecutionRoutes({
         application: this.application.interactions,
         traces: this.requestTraces,
+        access,
+        libraryId: this.store.libraryId,
+        ordinaryPrompt: ordinaryPromptRoute(access, {
+          libraryId: this.store.libraryId,
+          receipt: id => this.store.conversationTransactions.getOrdinaryPromptReceipt(id),
+          hasInput: id => this.store.conversations.getInput(id) !== undefined,
+        }, this.application.interactions),
       }),
     );
     this.app.route("/events", this.eventHub.createRoutes(access));

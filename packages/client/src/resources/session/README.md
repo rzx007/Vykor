@@ -33,3 +33,4 @@ Session、Input、Run、Message、Goal、附件和事件游标由 daemon 保存�
 `client.session.subscribe({ sessionID, signal })` 用已鉴权的库 ID 跟踪同一会话库，委托 [sync.ts](../../state/sync.ts) 取快照，重放缺口、合并实时事件和处理断流。返回视图包含消息、片段、输入、执行和审批状态。展开片段详情时用 `client.session.messagePart`。
 
 目标删除事件移除会话后，订阅抛出状态为 404 的 `VykorApiError`，调用方清除旧视图；主动取消仍正常结束。首次读取失败由调用方提供重试入口，已经开始的断线恢复继续沿用同步模块。
+普通会话对象式入口放在 [session-read-resource.ts](./session-read-resource.ts)。它复用传输和会话订阅，提交和创建返回后台回执。队列、停止及审批委托现有资源。页面持有持久请求和草稿。

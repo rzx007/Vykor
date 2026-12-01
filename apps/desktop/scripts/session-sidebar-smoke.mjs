@@ -14,7 +14,9 @@ const exec = promisify(execFile)
 const repo = process.cwd()
 const desktop = resolve("apps/desktop")
 const mode = process.argv[2] ?? "web"
-assert.ok(["web", "dev", "dev-projects", "packaged", "offline"].includes(mode), "Expected web, dev, dev-projects, packaged or offline")
+assert.ok(["web", "web-write", "dev", "dev-projects", "packaged", "offline"].includes(mode), "Unknown smoke mode")
+const writingWeb = mode === "web-write"
+const web = mode === "web" || writingWeb
 const newProjectTest = mode === "dev-projects"
 const development = mode === "dev" || newProjectTest
 const profile = await mkdtemp(join(tmpdir(), "vykor-sidebar-smoke-"))
@@ -94,6 +96,7 @@ let daemonProcess
 let finishReply
 let restartOfflineDaemon = false
 const setInput = (selector, value) => `{const input=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)});input.dispatchEvent(new Event('input',{bubbles:true}));}`
+const setMessage = value => `{const input=document.querySelector('textarea[aria-label="消息"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,${JSON.stringify(value)});input.dispatchEvent(new Event('input',{bubbles:true}));}`
 const liveReply = "sidebar-fixture-live-prefix"
 const finalReply = "sidebar-fixture-final"
 const remainingReply = "sidebar-fixture-after-tab-close"
@@ -105,16 +108,37 @@ function clickText(page, label) {
   return page.evaluate(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(label)})?.click()`)
 }
 
-async function startFixtureModel() {
+async function startFixtureModel(projectPath) {
   let replyCount = 0
   modelServer = createServer(async (request, response) => {
-    for await (const _ of request) { /* Request body is needed only by the model. */ }
+    let body = ""
+    for await (const chunk of request) if (writingWeb) body += chunk
     if (request.url !== "/v1/chat/completions") { response.writeHead(404).end(); return }
     response.writeHead(200, { "content-type": "text/event-stream" })
     const frame = (delta, finish = null) => "data: " + JSON.stringify({
       id: "chatcmpl-sidebar-fixture", object: "chat.completion.chunk", created: 0, model,
       choices: [{ index: 0, delta, finish_reason: finish }],
     }) + "\n\n"
+    if (writingWeb) {
+      const messages = JSON.parse(body).messages
+      const last = messages.at(-1)
+      const lastUser = JSON.stringify(messages.findLast(message => message.role === "user")?.content)
+      if (last.role === "tool") {
+        response.end(frame({ content: "浏览器审批后的回复" }) + frame({}, "stop") + "data: [DONE]\n\n")
+      } else if (lastUser.includes("web-approval")) {
+        response.end(frame({ tool_calls: [{ index: 0, id: "web-fixture-write", type: "function", function: {
+          name: "Write", arguments: JSON.stringify({ file_path: join(projectPath, "approved.txt"), content: "approved once" }),
+        } }] }) + frame({}, "tool_calls") + "data: [DONE]\n\n")
+      } else if (lastUser.includes("web-hold")) {
+        response.write(frame({ role: "assistant", content: liveReply }))
+        await new Promise(resolve => { finishReply = resolve; response.once("close", resolve) })
+        finishReply = undefined
+        if (!response.destroyed) response.end(frame({}, "stop") + "data: [DONE]\n\n")
+      } else {
+        response.end(frame({ role: "assistant", content: "浏览器发送后的回复" }) + frame({}, "stop") + "data: [DONE]\n\n")
+      }
+      return
+    }
     const finalText = ++replyCount === 1 ? finalReply : remainingReply
     const released = new Promise(resolve => { finishReply = () => { finishReply = undefined; resolve() } })
     response.write(frame({ role: "assistant", content: liveReply }))
@@ -128,7 +152,7 @@ async function startFixtureModel() {
     customProviders: [{ id: provider, displayName: "Sidebar fixture", apiFormat: "openai",
       baseUrl: "http://127.0.0.1:" + modelServer.address().port + "/v1",
       models: [{ id: model, displayName: model }] }],
-    permission: { mode: "default" }, plugins: { enabled: false },
+    permission: { mode: writingWeb ? "ask" : "default" }, plugins: { enabled: false },
     memory: { enabled: false, sessionMemoryEnabled: false, autoExtractEnabled: false, autoDreamEnabled: false },
   }))
   await writeFile(join(root, "credentials.json"), JSON.stringify({ [provider]: { api_key: "isolated-fixture" } }))
@@ -192,6 +216,139 @@ async function checkLiveReply(pages, daemonUrl, registryPath, cwd) {
   }
 }
 
+async function checkOrdinaryWeb(page, { project, webUrl, daemonUrl, registryPath, cwd, startDaemon }) {
+  const issue = async () => JSON.parse((await exec(process.execPath, [...cli, "daemon", "session-access", "issue",
+    "--project", project, "--origin", webUrl, "--prompt", "--create", "--controls"], { env, cwd: repo })).stdout)
+  const see = async text => until(() => page.evaluate(`document.body.innerText.includes(${JSON.stringify(text)})`),
+    "Web did not display " + text, 20000).catch(async error => {
+      console.error("Web write state:", await page.evaluate("document.body.innerText.slice(-1800)"))
+      throw error
+    })
+  const credential = async () => (await issue()).token
+  const connectGrant = async token => {
+    await page.evaluate(setInput("input[type=password]", token))
+    await page.evaluate("document.querySelector('form').requestSubmit()")
+    await see("Alpha visible")
+  }
+  const reload = async () => {
+    await page.call("Page.reload")
+    await until(() => page.evaluate("Boolean(document.querySelector('input[type=password]')) && !document.querySelector('input[type=password]').value"),
+      "Browser credential was not cleared")
+  }
+  const drop = `{
+    const original=window.fetch.bind(window);
+    window.fetch=async (url, options) => {
+      const response=await original(url, options);
+      if (response.ok && options?.method==='POST' && new URL(String(url)).pathname === window.fixtureDropPath) {
+        window.fixtureDropPath=undefined;
+        throw new TypeError('Fixture lost the success response');
+      }
+      return response;
+    };
+  }`
+  await page.evaluate(drop)
+  await connectGrant(await credential())
+  await page.evaluate("document.querySelector('summary').click()")
+  await until(() => page.evaluate("[...document.querySelectorAll('button')].some(b => b.textContent==='创建' && !b.disabled)"),
+    "Project model defaults never appeared", 15000)
+  await page.evaluate("window.fixtureDropPath='/sessions'")
+  await clickText(page, "创建")
+  await see("创建结果待核对")
+  const createdID = await page.evaluate(`JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k => k.startsWith('vykor.web.creation.v1:')))).sessionID`)
+  const previous = daemonProcess
+  previous.kill()
+  if (previous.exitCode === null && previous.signalCode === null) await once(previous, "exit")
+  await startDaemon()
+  await reload()
+  await page.evaluate(drop)
+  await connectGrant(await credential())
+  await page.evaluate("document.querySelector('summary').click()")
+  await clickText(page, "核对原创建请求")
+  await until(() => page.evaluate("Boolean(document.querySelector('textarea[aria-label=消息]'))"), "Created session was not recovered")
+
+  await page.evaluate(`{
+    const save=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(key,value) {
+      if (key.startsWith('vykor.web.composer.v1:') && key.split(':').length===4)
+        throw new DOMException('Fixture full storage','QuotaExceededError');
+      return save.call(this,key,value);
+    };
+    window.fixtureRestoreStorage=()=>{Storage.prototype.setItem=save};
+  }`)
+  const promptPath = "/sessions/" + createdID + "/prompts"
+  const submits = () => page.calls.filter(call => call.method === "POST" && new URL(call.url).pathname === promptPath).length
+  const before = submits()
+  await page.evaluate(setMessage("web-storage-full"))
+  await clickText(page, "发送")
+  await see("无法保存发送记录")
+  assert.equal(submits(), before)
+  await page.evaluate("window.fixtureRestoreStorage()")
+
+  await page.evaluate("window.fixtureDropPath=" + JSON.stringify(promptPath))
+  await page.evaluate(setMessage("web-first"))
+  await clickText(page, "发送")
+  await see("发送结果待核对")
+  await see("浏览器发送后的回复")
+  await reload()
+  await connectGrant(await credential())
+  await clickText(page, "web-first")
+  await see("核对并重试")
+  await page.evaluate(setMessage("edited-draft"))
+  await clickText(page, "核对并重试")
+  await see("消息已受理")
+  assert.equal(await page.evaluate("document.querySelector('textarea[aria-label=消息]').value"), "edited-draft")
+  await page.evaluate(setMessage("web-hold"))
+  await clickText(page, "发送")
+  await see(liveReply)
+  await clickText(page, "Alpha visible")
+  await see(history)
+  await clickText(page, "web-first")
+  await see("停止当前运行")
+  await page.evaluate(setMessage("web-queued"))
+  await clickText(page, "发送")
+  await until(() => page.evaluate("Boolean(document.querySelector('button[aria-label=删除待处理消息]'))"), "Queue entry missing")
+  await page.evaluate("document.querySelector('button[aria-label=删除待处理消息]').click()")
+  await until(() => page.evaluate("!document.querySelector('button[aria-label=删除待处理消息]')"), "Queue cancellation not observed")
+  await clickText(page, "停止当前运行")
+  await until(() => page.evaluate("![...document.querySelectorAll('button')].some(b=>b.textContent==='停止当前运行')"), "Run was not stopped")
+  await page.evaluate(setMessage("web-approval"))
+  await clickText(page, "发送")
+  await see("允许本次")
+  await clickText(page, "允许本次")
+  await see("浏览器审批后的回复")
+  assert.equal(await readFile(join(cwd, "approved.txt"), "utf8"), "approved once")
+  const { token } = JSON.parse(await readFile(registryPath, "utf8"))
+  const headers = { authorization: "Bearer " + token, "x-vykor-protocol-version": "7", "content-type": "application/json" }
+  const readState = () => fetch(daemonUrl + "/sessions/" + createdID + "/state", { headers }).then(response => response.json())
+  const state = await until(async () => {
+    const snapshot = await readState()
+    return snapshot.runs?.every(run => !["pending", "running"].includes(run.status)) && snapshot
+  }, "The final browser Run did not finish", 10000)
+  assert.equal(state.inputs.filter(input => input.content === "web-first").length, 1)
+  assert.equal(state.inputs.some(input => input.content === "edited-draft"), false)
+  assert.equal(state.inputs.some(input => input.content === "web-storage-full"), false)
+  assert.equal(state.permissions.filter(item => item.status === "approved").length, 1)
+  const original = state.inputs.find(input => input.content === "web-approval")
+  const source = state.messages.find(message => message.role === "user" && message.inputId === original.id)
+  const edit = await fetch(daemonUrl + promptPath + "/latest/edit", {
+    headers, method: "POST", body: JSON.stringify({
+      id: crypto.randomUUID(), sourceMessageId: source.id, items: [{ type: "text", text: "updated history" }],
+    }),
+  })
+  assert.equal(edit.status, 202, await edit.text())
+  assert.equal((await readState()).inputs.some(input => input.id === original.id), false)
+  const fresh = await credential()
+  const scopedHeaders = { ...headers, authorization: "Bearer " + fresh, origin: webUrl }
+  const library = await fetch(daemonUrl + "/session-sidebar/library", { headers: scopedHeaders }).then(response => response.json())
+  const proof = await fetch(daemonUrl + promptPath + "/" + original.id + "/reconcile", {
+    headers: scopedHeaders, method: "POST",
+    body: JSON.stringify({ libraryID: library.id, id: original.id, items: original.items }),
+  }).then(response => response.json())
+  assert.equal(proof.status, "admitted")
+  assert.equal(proof.inputID, original.id)
+  console.log("web-write: daemon restart, dropped creation/send replies, original request recovery, queue, stop and ordinary approval passed")
+}
+
 try {
   await mkdir(profile, { recursive: true })
   await mkdir(join(profile, "Documents"), { recursive: true })
@@ -233,8 +390,8 @@ try {
     process.stdout.write(JSON.stringify({project:alpha.projectId,a}));
   `], { cwd: repo, env: { ...env, SIDEBAR_SMOKE_ROOT: root, SIDEBAR_SMOKE_MODE: mode } })
   const { project, a } = JSON.parse(seed.stdout)
-  if (mode === "web" || mode === "dev") await startFixtureModel()
-  const daemonPort = mode === "web" ? "4310" : newProjectTest ? "4315" : mode === "dev" ? "4312" : mode === "offline" ? "4314" : "4313"
+  if (web || mode === "dev") await startFixtureModel(a)
+  const daemonPort = web ? "4310" : newProjectTest ? "4315" : mode === "dev" ? "4312" : mode === "offline" ? "4314" : "4313"
   const daemonUrl = "http://127.0.0.1:" + daemonPort
   const webUrl = "http://127.0.0.1:4311"
   const registryPath = join(root, "data/daemon/registry.json")
@@ -256,7 +413,7 @@ try {
       startedAt: Date.now(), version: "offline-fixture",
     }))
   }
-  if (mode === "web") {
+  if (web) {
     const projects = await exec(process.execPath, [...cli, "daemon", "session-access", "projects"], { env, cwd: repo })
     assert.ok(JSON.parse(projects.stdout).some(item => item.id === project))
     const { stdout } = await exec(process.execPath, [...cli, "daemon", "session-access", "issue", "--project", project, "--origin", webUrl], { env, cwd: repo })
@@ -269,6 +426,9 @@ try {
     browser = await connect(9431, url => url === webUrl + "/")
     await until(() => browser.evaluate("Boolean(document.querySelector('input[type=password]'))"), "Web form did not render")
     assert.equal(await browser.evaluate("typeof window.desktop"), "undefined")
+    if (writingWeb) {
+      await checkOrdinaryWeb(browser, { project, webUrl, daemonUrl, registryPath, cwd: a, startDaemon })
+    } else {
     await browser.evaluate(setInput("input[type=password]", grant.token))
     await browser.evaluate("document.querySelector('form').requestSubmit()")
     try {
@@ -335,6 +495,7 @@ try {
     await browser.evaluate("document.querySelector('form').requestSubmit()")
     await until(() => browser.evaluate("document.querySelector('[role=status]')?.textContent.includes('expired or revoked')"), "Revocation status did not reach the browser")
     console.log("web: scoped list, history, session files, CLI reply in two tabs, refresh and CLI revoke passed")
+    }
   } else {
     const extra = { VYKOR_CONFIG_DIR: root, ...(!newProjectTest ? { VYKOR_DESKTOP_SESSION_PROJECTS: project } : {}) }
     const port = newProjectTest ? 9435 : mode === "dev" ? 9432 : mode === "offline" ? 9434 : 9433

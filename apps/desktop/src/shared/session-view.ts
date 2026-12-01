@@ -10,10 +10,11 @@ export function desktopSessionRecord(session: SessionRecord, managedWorkspace = 
 }
 
 export function desktopSessionView(
-  view: Omit<SessionSubscriptionView, "libraryID" | "event" | "session">,
+  view: Omit<SessionSubscriptionView, "libraryID" | "event" | "session"> & { libraryID?: string },
   session: DesktopSessionRecord
 ): DesktopSessionView {
   return {
+    ...(view.libraryID ? { libraryID: view.libraryID } : {}),
     session,
     cursor: view.cursor,
     syncStatus: view.status,

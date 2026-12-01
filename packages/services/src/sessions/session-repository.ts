@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { getDataRoot, getDesktopDataDir } from "@vykor/host-config/paths";
+import { ORDINARY_PROMPT_ID_PATTERN } from "@vykor/domain-contracts/inputs";
+import { eq } from "drizzle-orm";
+import { ordinarySessionCreations } from "../session-runtime/schema.js";
 
 import type { AppendEventInput } from "../conversations/commands.js";
 import type { CreateSessionInput, ListSessionsOptions, UpdateSessionInput, ClearSessionWorktreeBindingInput } from "./commands.js";
@@ -83,10 +86,23 @@ export class SessionRepository {
     }
   }
 
+  getOrdinaryCreation(id: string) {
+    return this.storage.database.orm.select().from(ordinarySessionCreations)
+      .where(eq(ordinarySessionCreations.id, id)).get();
+  }
+
+  reserveOrdinaryCreation(plan: typeof ordinarySessionCreations.$inferInsert): void {
+    this.storage.atomic(() => this.storage.database.orm.insert(ordinarySessionCreations).values(plan).run());
+  }
+
   create(input: CreateSessionInput): SessionRecord {
     return atomicWrite(this.storage, () => {
       this.storage.assertWritable();
       const id = input.id ?? randomUUID();
+      const plan = input.ordinaryCreation ? this.getOrdinaryCreation(id) : undefined;
+      if (ORDINARY_PROMPT_ID_PATTERN.test(id) &&
+          (!plan || plan.completed || input.parentId || input.storage === "memory" || plan.cwd !== input.cwd))
+        throw new Error("Session ID is reserved for ordinary session creation");
       if (this.storage.state.sessions[id])
         throw new Error(`Session already exists: ${id}`);
       const timestamp = now();
@@ -111,7 +127,7 @@ export class SessionRepository {
         const assigned = Object.values(this.storage.state.sessions).some((session) =>
           !session.parentId && session.projectId === project.id && relative(cwd, session.cwd) === ""
         );
-        if (assigned || !isRegisteredDesktopWorktree(input, project, cwd))
+        if (assigned || !(plan && plan.projectPath === project.path || isRegisteredDesktopWorktree(input, project, cwd)))
           throw new Error("Session cwd must be within the project directory");
       }
       const session: SessionRecord = {
@@ -132,6 +148,8 @@ export class SessionRepository {
       this.storage.rollback?.capture(this.storage.state.sessions, id);
       this.storage.state.sessions[id] = session;
       this.storage.mutations.sessions.add(id);
+      if (plan) this.storage.database.orm.update(ordinarySessionCreations)
+        .set({ completed: true }).where(eq(ordinarySessionCreations.id, id)).run();
       this.appendEvent?.({
         type: "session.created",
         sessionId: id,

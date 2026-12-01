@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react"
+import { isOrdinaryPermissionRequest, type SessionWriteOperation } from "@vykor/protocol"
 import { Button } from "@renderer/components/ui/button"
 import { Input } from "@renderer/components/ui/input"
 import { markStartupOverlayReady } from "@renderer/startup-overlay"
@@ -13,6 +14,11 @@ import { SessionFiles } from "../tools/files/session-files"
 import { ConversationTranscript } from "../conversation-page/transcript/transcript"
 import { ConversationScroller, ConversationScrollerProvider, ConversationScrollerViewport } from "../conversation-page/transcript/conversation-scroller"
 import { copyConversationText } from "../conversation-page/shared/conversation-text-actions"
+import { WebPromptComposer } from "./web-prompt-composer"
+import { WebSessionCreation } from "./web-session-creation"
+import { upsertSession } from "@renderer/stores/desktop-session/helpers"
+import { followUpFeedback, PendingPromptQueue, queuedPrompts } from "../conversation-page/transcript/pending-prompt-queue"
+import { PermissionStack } from "../conversation-page/message/blocks/permission-stack"
 import { sessionFileOpenPath } from "../layout/main-layout/utility-panel/file-open-request"
 import {
   ArchivedSessionList, ProjectGroup, SessionList, SessionRow,
@@ -30,6 +36,7 @@ export default function WebSessionShell(): React.JSX.Element {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [selected, setSelected] = useState<DesktopSessionRecord>()
   const [readRevision, setReadRevision] = useState(0)
+  const [writeAccess, setWriteAccess] = useState<Awaited<ReturnType<SidebarConnection["writeAccess"]>>>()
   const attempt = useRef(0)
   const connection = useSidebarConnection()
   useEffect(() => {
@@ -38,6 +45,7 @@ export default function WebSessionShell(): React.JSX.Element {
       if (sidebarQuery.connection) return
       useDesktopSessionStore.setState({ projects: [], sessions: [], archivedSessions: [] })
       setSelected(undefined)
+      setWriteAccess(undefined)
       setStatus(sidebarQuery.reason)
       setBusy(false)
     })
@@ -51,9 +59,10 @@ export default function WebSessionShell(): React.JSX.Element {
     try {
       const connection = sidebarQuery.connect({ baseUrl, token })
       try {
-        const lists = await connection.list()
+        const [lists, writable] = await Promise.all([connection.list(), connection.writeAccess().catch(() => undefined)])
         if (connection.signal.aborted) return
         useDesktopSessionStore.setState(lists)
+        setWriteAccess(writable)
         setReadRevision(revision => revision + 1)
         setStatus("已连接")
       } catch (error) {
@@ -80,6 +89,12 @@ export default function WebSessionShell(): React.JSX.Element {
       <aside className="overflow-auto border-r border-sidebar-border bg-sidebar p-3 text-sidebar-foreground" aria-label="会话侧栏">
         {connected ? <>
           <Button variant="ghost" size="sm" onClick={() => setSearch(true)}>搜索聊天</Button>
+          {writeAccess?.libraryID && connection && writeAccess.operations.some(operation => operation === "create" || operation === "create.reconcile") &&
+            <WebSessionCreation key={writeAccess.libraryID} connection={connection} projects={projects}
+              access={{ ...writeAccess, libraryID: writeAccess.libraryID }} onCreated={session => {
+                useDesktopSessionStore.setState(state => ({ sessions: upsertSession(state.sessions, session) }))
+                setSelected(session)
+              }} />}
           <details open className="mt-3">
             <summary className="cursor-pointer px-2 py-1 text-sm">活动会话</summary>
             {projects.map(project => <ProjectGroup key={project.id} project={project}
@@ -116,7 +131,7 @@ export default function WebSessionShell(): React.JSX.Element {
           <p role="status" className="text-sm text-muted-foreground">{status}</p>
         </form>
         {selected && connection && <WebConversation key={JSON.stringify([sidebarQuery.revision(), selected.id, readRevision])}
-          connection={connection} session={selected} />}
+          connection={connection} session={selected} writeAccess={writeAccess} />}
       </div>
       <DesktopSearchDialog readOnly open={search && connected} onOpenChange={setSearch}
         onOpenConversation={setSelected} />
@@ -124,16 +139,26 @@ export default function WebSessionShell(): React.JSX.Element {
   )
 }
 
-function WebConversation({ connection, session }: {
+function WebConversation({ connection, session, writeAccess }: {
   connection: SidebarConnection; session: DesktopSessionRecord
+  writeAccess?: Awaited<ReturnType<SidebarConnection["writeAccess"]>>
 }): React.JSX.Element {
   const [view, setView] = useState<DesktopSessionView>()
+  const [libraryID, setLibraryID] = useState<string>()
   const [error, setError] = useState<string>()
   const [filesOpen, setFilesOpen] = useState(false)
   const [requestedPath, setRequestedPath] = useState<string>()
+  const [controlError, setControlError] = useState<string>()
+  const [replying, setReplying] = useState<string>()
+  const [controlBusy, setControlBusy] = useState(false)
+  const controlSignal = useRef<AbortSignal>(undefined)
   useEffect(() => {
     const controller = new AbortController()
-    void observeSession(connection, session.id, update => setView(desktopSessionView(update, desktopSessionRecord(update.session))),
+    controlSignal.current = controller.signal
+    void observeSession(connection, session.id, update => {
+      setLibraryID(update.libraryID)
+      setView(desktopSessionView(update, desktopSessionRecord(update.session)))
+    },
       reason => {
         setView(undefined)
         setError(reason instanceof Error ? reason.message : String(reason))
@@ -143,6 +168,30 @@ function WebConversation({ connection, session }: {
   const selected = view?.session ?? session
   const pending = view?.permissions.filter(request => request.status === "pending").length ?? 0
   const running = view?.runs.some(run => run.status === "running" || run.status === "pending") ?? false
+  const matchingAccess = writeAccess?.libraryID === libraryID ? writeAccess : undefined
+  const canSend = selected.status !== "archived" && matchingAccess?.operations.includes("prompt") === true
+  const can = (operation: SessionWriteOperation) => !!libraryID && matchingAccess?.operations.includes(operation) === true
+  const activeRun = view?.runs.find(run => run.status === "running")
+  const ordinaryPermissions = view?.permissions.filter(permission =>
+    permission.status === "pending" && isOrdinaryPermissionRequest(permission) && permission.runId === activeRun?.id) ?? []
+  const queue = queuedPrompts(view ?? null, {})
+  async function control(action: (signal: AbortSignal) => Promise<unknown>, permissionId?: string): Promise<void> {
+    const signal = controlSignal.current
+    if (!signal || signal.aborted || controlBusy) return
+    setControlBusy(true)
+    setReplying(permissionId)
+    setControlError(undefined)
+    try {
+      await action(signal)
+    } catch (error) {
+      if (!signal.aborted) setControlError(error instanceof Error ? error.message : String(error))
+    } finally {
+      if (!signal.aborted) {
+        setControlBusy(false)
+        setReplying(undefined)
+      }
+    }
+  }
   return <section className="mt-5 flex min-h-0 flex-1 flex-col">
     <header className="shrink-0 border-b pb-2">
       <h2 className="text-lg font-medium">{selected.title || "未命名会话"}</h2>
@@ -150,8 +199,13 @@ function WebConversation({ connection, session }: {
       <div className="mt-2 flex flex-wrap items-center gap-3">
         <Button variant="outline" size="sm" aria-expanded={filesOpen}
           onClick={() => setFilesOpen(open => !open)}>会话文件</Button>
+        {activeRun && libraryID && can("interrupt") && <Button variant="outline" size="sm" disabled={controlBusy}
+          onClick={() => void control(async signal => {
+            const result = await connection.interrupt({ sessionID: session.id, libraryID, expectedRunId: activeRun.id }, { signal })
+            if (!result.interrupted) throw new Error("当前运行已变化。")
+          })}>停止当前运行</Button>}
         <p role="status" className="text-sm text-muted-foreground">
-          {error ?? (view?.syncStatus === "reconnecting" ? "正在重连…" : view ? "只读会话" : "正在读取会话…")}
+          {error ?? (view?.syncStatus === "reconnecting" ? "正在重连…" : view ? (canSend ? "已连接会话" : "只读会话") : "正在读取会话…")}
           {pending > 0 && ` · ${pending} 项审批待处理`}
         </p>
       </div>
@@ -176,5 +230,34 @@ function WebConversation({ connection, session }: {
         </ConversationScroller>
       </ConversationScrollerProvider>
     </div>}
+    {libraryID && <>
+      {controlError && <p role="alert" className="text-sm text-destructive">{controlError}</p>}
+      <PendingPromptQueue prompts={queue} activeRunId={activeRun?.id} localSubmissions={followUpFeedback(view ?? null, [])}
+        canPromote={can("prompt.promote") && !controlBusy} canCancel={can("prompt.cancel") && !controlBusy}
+        onPromote={(inputID, queuedRunId) => {
+          if (!activeRun || !can("prompt.promote")) return
+          void control(signal => connection.promoteQueuedPrompt({
+            sessionID: session.id, libraryID, inputID, queuedRunId, expectedActiveRunId: activeRun.id,
+          }, { signal }))
+        }}
+        onCancel={(inputID, queuedRunId) => {
+          if (can("prompt.cancel")) void control(signal => connection.cancelQueuedPrompt({
+            sessionID: session.id, libraryID, inputID, queuedRunId,
+          }, { signal }))
+        }} />
+      {can("permission.reply") && <PermissionStack sessionId={session.id} computerPermissionId={undefined}
+        permissions={ordinaryPermissions} replies={replying ? { [replying]: { pending: true, error: null } } : {}}
+        onReply={(requestID, status, _decision, answer) => {
+          const permission = ordinaryPermissions.find(item => item.id === requestID)
+          if (!permission?.runId) return
+          const runID = permission.runId
+          void control(signal => connection.replyPermission({
+            sessionID: session.id, libraryID, requestID, runID, status, decision: "once", answer,
+          }, { signal }), requestID)
+        }} />}
+    </>}
+    {view && libraryID && <WebPromptComposer key={libraryID} libraryID={libraryID} connection={connection}
+      sessionId={session.id} canSend={canSend} activeRunId={can("prompt.steer") ? activeRun?.id : undefined}
+      canRecover={can("prompt.reconcile")} />}
   </section>
 }

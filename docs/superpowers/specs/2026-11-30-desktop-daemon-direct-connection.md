@@ -1,6 +1,6 @@
 # Vykor 普通会话直连 daemon 的迁移方案
 
-> 普通会话全面直连、支持独立 Web、SDK 采用 OpenCode API 风格的方向已确认。阶段一和二的实施范围见[侧栏](../plans/2026-12-01-desktop-daemon-direct-phase-1.md)及[会话读取](../plans/2026-12-01-desktop-daemon-direct-phase-2.md)。阶段三和四待实施。
+> 普通会话全面直连、支持独立 Web、SDK 采用 OpenCode API 风格的方向已确认。实施范围见[侧栏](../plans/2026-12-01-desktop-daemon-direct-phase-1.md)、[会话读取](../plans/2026-12-01-desktop-daemon-direct-phase-2.md)和[普通会话写入](../plans/2026-12-01-desktop-daemon-direct-phase-3.md)。阶段四待实施。
 
 最终交付是同一套聊天界面在普通浏览器和 Desktop 中运行。只启动 daemon（运行 Agent 并保存会话的后台进程），用户就能新建或继续会话、发送消息、看流式回复、处理普通审批、停止运行并查看会话文件。打开 Electron 后，同一会话可以使用用户授权的嵌入浏览器、电脑控制和本机文件操作。
 

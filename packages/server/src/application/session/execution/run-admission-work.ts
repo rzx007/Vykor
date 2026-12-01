@@ -60,6 +60,8 @@ export async function admitPromptWork(
   prioritizeObservation: () => void,
   computer?: ComputerPromptAuthorization,
 ): Promise<AdmitPromptResult | { completion: Promise<AdmitPromptResult> }> {
+  const ordinary = input.ordinaryAdmission;
+  ordinary?.assertCurrent();
   const targetRunId = input.expectedActiveRunId;
   const allowsNativeImageChat = input.interactiveChat === true && !computer && !input.pluginAppContexts?.length &&
     input.metadata?.transcriptVisibility !== "hidden" && input.metadata?.approvalInstructionSource !== "external";
@@ -90,6 +92,8 @@ export async function admitPromptWork(
     traceId,
   };
   const runMetadata: Record<string, unknown> = { ...outputSchemaMetadata(input.runMetadata, input.outputSchema), traceId };
+  if (ordinary) runMetadata.ordinarySessionPrompt = true;
+  if (computer) runMetadata.hostPrivate = true;
   if (allowsNativeImageChat) runMetadata.nativeImageChat = true;
   const existingInput = input.id
     ? options.conversationTransactions.getInput(input.id)
@@ -179,9 +183,10 @@ export async function admitPromptWork(
       },
       run: { metadata: runMetadata },
     };
-    const admitted = options.attachmentLimits
+    const admitted = ordinary || options.attachmentLimits
       ? options.conversationTransactions.admitPromptWithRun(admission, {
-          attachmentLimits: options.attachmentLimits,
+          ...(options.attachmentLimits ? { attachmentLimits: options.attachmentLimits } : {}),
+          ...(ordinary ? { ordinaryAdmission: { fingerprint: ordinary.fingerprint, runId: randomUUID() } } : {}),
         })
       : options.conversationTransactions.admitPromptWithRun(admission);
     computer?.bind({ sessionId, runId: admitted.run.id, inputId: admitted.input.id });
@@ -202,6 +207,8 @@ export async function admitPromptWork(
         options.runOperations.getRun(targetRunId)?.status !== "running")) {
     throw new SessionApplicationError(409, "active_run_changed");
   }
+  if (ordinary && targetRunId && options.runOperations.getRun(targetRunId)?.metadata.hostPrivate === true)
+    throw new SessionApplicationError(409, "The active Run is controlled by its owning host");
   const admission = {
     id: input.id,
     sessionId,
@@ -211,9 +218,11 @@ export async function admitPromptWork(
     attachments,
     metadata,
   };
-  const admitted = options.attachmentLimits
+  ordinary?.assertCurrent();
+  const admitted = ordinary || options.attachmentLimits
     ? options.conversationTransactions.admitPrompt(admission, {
-        attachmentLimits: options.attachmentLimits,
+        ...(options.attachmentLimits ? { attachmentLimits: options.attachmentLimits } : {}),
+        ...(ordinary ? { ordinaryAdmission: { fingerprint: ordinary.fingerprint, runId: targetRunId } } : {}),
       })
     : options.conversationTransactions.admitPrompt(admission);
 

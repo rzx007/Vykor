@@ -3564,13 +3564,13 @@
     },
     {
       "path": "packages/server/src/application/session/interactions/session-interaction-service.ts",
-      "line": 505,
+      "line": 508,
       "text": "      if (Object.hasOwn(sourceRun.metadata, \"uiAction\") || Object.hasOwn(sourceRun.metadata, \"pluginAppAction\")) {",
       "reason": "Explicit generic-resume refusal for historical actions; no replay."
     },
     {
       "path": "packages/server/src/application/session/interactions/session-interaction-service.ts",
-      "line": 509,
+      "line": 512,
       "text": "          \"plugin_ui_action_not_resumable\",",
       "reason": "Explicit generic-resume refusal for historical actions; no replay."
     },
@@ -3996,7 +3996,7 @@
     },
     {
       "path": "packages/server/src/http/server.ts",
-      "line": 587,
+      "line": 612,
       "text": "    this.app.route(\"/sessions\", createSessionPluginUiHistoryRoutes(this.application.pluginUiHistory));",
       "reason": "Registers read-only history/410 routes only."
     },
@@ -4086,7 +4086,7 @@
     },
     {
       "path": "packages/services/src/conversations/conversation-transactions.ts",
-      "line": 466,
+      "line": 484,
       "text": "          const { pluginUi: _pluginUi, uiAction: _uiAction, pluginUiSubmission: _pluginUiSubmission, pluginAppAction: _pluginAppAction, pluginAppSubmission: _pluginAppSubmission, pluginAppSource: _pluginAppSource, ...importedMetadata } = partInput.metadata ?? {};",
       "reason": "Rejects/strips forged host metadata or recognizes non-model historical presentation."
     },

@@ -107,6 +107,8 @@ TUI transcript 只从 Message + Part 派生，不扫描 `runtime.*` 日志猜文
 
 ## Prompt ID 与可靠重试
 
+普通会话写入在同一 SQLite 事务保存输入和受理回执。普通聊天的恢复入口用会话 ID、输入 ID、原始内容和库身份核对，记录可以在历史编辑后继续证明受理。普通创建先持久化身份和目录计划，再准备实际目录或 Git 工作树，最后在写入会话时标记创建完成。恢复查询只读，仍在准备的请求可以凭原参数继续。连接失效只结束页面的观察，不停止后台已受理的工作。[HTTP 路由与状态归属](../packages/server/src/http/routes/README.md)
+
 `client.sessions.admitPrompt()` 在调用方未提供 `id` 时生成一个 request ID，随后把它放入请求 body。服务端 HTTP body 中 `id` 仍是可选字段，可以为简单调用生成 ID。
 
 需要可靠重试的调用方必须自己生成并持久保存稳定 ID：

@@ -1,5 +1,6 @@
 import { selectSessionInterrupting } from "./selectors"
 import { errorMessage } from "./error-state"
+import { sidebarQuery } from "./sidebar-query"
 import {
   acknowledgeOperation,
   beginOperation,
@@ -27,15 +28,21 @@ export function createQueuedPromptActions(
   return {
     async promoteQueuedPrompt(inputId, queuedRunId, expectedActiveRunId, targetSessionId) {
       if (!expectedActiveRunId) return
-      await runAction("promote", inputId, queuedRunId, targetSessionId, (sessionId) =>
-        window.desktop.sessions.promoteQueuedPrompt({ sessionId, inputId, queuedRunId, expectedActiveRunId })
-      )
+      await runAction("promote", inputId, queuedRunId, targetSessionId, async (sessionId, libraryID) => {
+        if (libraryID) {
+          if (!sidebarQuery.connection) throw new Error("请重新连接原会话库。")
+          await sidebarQuery.connection.promoteQueuedPrompt({ sessionID: sessionId, inputID: inputId, queuedRunId, expectedActiveRunId, libraryID })
+        } else await window.desktop.sessions.promoteQueuedPrompt({ sessionId, inputId, queuedRunId, expectedActiveRunId })
+      })
     },
 
     cancelQueuedPrompt(inputId, queuedRunId, targetSessionId) {
-      return runAction("cancel", inputId, queuedRunId, targetSessionId, (sessionId) =>
-        window.desktop.sessions.cancelQueuedPrompt({ sessionId, inputId, queuedRunId })
-      )
+      return runAction("cancel", inputId, queuedRunId, targetSessionId, async (sessionId, libraryID) => {
+        if (libraryID) {
+          if (!sidebarQuery.connection) throw new Error("请重新连接原会话库。")
+          await sidebarQuery.connection.cancelQueuedPrompt({ sessionID: sessionId, inputID: inputId, queuedRunId, libraryID })
+        } else await window.desktop.sessions.cancelQueuedPrompt({ sessionId, inputId, queuedRunId })
+      })
     },
   }
 
@@ -44,7 +51,7 @@ export function createQueuedPromptActions(
     inputId: string,
     runId: string,
     targetSessionId: string | undefined,
-    request: (sessionId: string) => Promise<void>
+    request: (sessionId: string, libraryID?: string) => Promise<void>
   ): Promise<void> {
     const state = get()
     const sessionId = targetSessionId ?? state.activeSessionId
@@ -70,7 +77,7 @@ export function createQueuedPromptActions(
       }
     ))
     try {
-      await request(sessionId)
+      await request(sessionId, state.sessionView?.session.id === sessionId ? state.sessionView.libraryID : undefined)
       settle()
     } catch (error) {
       settle(queuedPromptActionError(kind, error))

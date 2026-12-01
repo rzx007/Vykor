@@ -30,6 +30,6 @@
 
 测试位于 [`__test__/`](./__test__)；只覆盖下级分类的测试放在对应分类的 `__test__/`。
 
-`session-access.ts` 定义普通会话凭据、项目范围、允许的只读操作以及安装版 Desktop 来源。能力通过 `scopedSessionReads` 探测。可信签发方可以用 `allRegisteredProjects: true` 允许当前和以后登记的项目，或用 `projectIds` 固定范围。签发回执保留签发时的项目 ID，并标明是否按实时登记范围核验。
+`session-access.ts` 定义普通凭据、项目范围、具名写操作、读写能力、创建和输入回执。可信签发方可以用 `allRegisteredProjects: true` 跟随项目登记，或用 `projectIds` 固定范围。普通写操作逐项授予。受管项目外创建由 `allowManagedOutsideProject` 明确授权。
 
 `isOrdinarySessionReadTarget` 统一识别顶层持久会话和用户创建的持久分支。分支的 `fork.sourceSessionId` 必须与 `parentId` 一致，带子 Agent 标记或临时存储的会话仍不属于普通读取目标。这个函数只识别目标类型，项目授权由 daemon 核对，页面不能据此授予权限。

@@ -37,4 +37,4 @@ HTTP 组装与通用请求处理放在本层，资源入口放在 routes，返�
 
 测试放在本分类同层的 `__test__/`；覆盖多个子分类的测试放在共同上层的 `__test__/`。迁移文件时同步导入、公开入口、文档链接与旧引用清单。
 
-普通身份使用 `GET /sessions`、`GET /sessions/search` 和 `GET /session-sidebar/projects`。HTTP 先验证凭据和操作，查询服务再按项目过滤。申领和撤销由有实例凭据的本机客户端发起。[凭据校验](./control/session-access.ts)
+普通身份使用会话、项目、文件和事件读取入口。可信实例可另授予普通发送、创建、队列操作、停止和审批。HTTP 先验证凭据和操作，读写都按 daemon 核对的项目及会话归属执行。申领和撤销由有实例凭据的本机客户端发起。[凭据校验](./control/session-access.ts)

@@ -245,6 +245,9 @@ export class SessionInteractionService {
     const work = async () => {
       const prepared = await this.context.operationRunner.run(sessionId, () => {
         const session = this.requireSession(sessionId);
+        input.ordinaryAdmission?.assertCurrent();
+        if (input.ordinaryAdmission && this.context.liveChildren.has(sessionId))
+          throw new SessionApplicationError(409, "Ordinary prompt admission requires a persisted session");
         const computer = computerConnectionId === undefined
           ? undefined : this.context.authorizeComputerPrompt?.(session, computerConnectionId);
         if (computerConnectionId !== undefined && (!computer || this.context.liveChildren.has(sessionId))) {
@@ -437,7 +440,7 @@ export class SessionInteractionService {
       readCompletionCheckCommand(items, "live-child");
     }
     const live =
-      hasAttachments || capability.pluginId || input.pluginAppContexts?.length
+      hasAttachments || capability.pluginId || input.pluginAppContexts?.length || input.ordinaryAdmission
         ? undefined
         : input.expectedActiveRunId !== undefined ? undefined : await this.context.liveChildren.send(sessionId, {
             id: input.id,
@@ -639,12 +642,14 @@ export class SessionInteractionService {
     sessionId: string,
     expectedRunId?: string,
     source: "user" | "system" = "user",
+    assertCurrent?: () => void,
   ): Promise<{
     activeRunId?: string;
     queuedRunIds: string[];
     interrupted: boolean;
   }> {
     return this.context.operationRunner.run(sessionId, async () => {
+      assertCurrent?.();
       if (expectedRunId) {
         const requestedAt = Date.now();
         const result = this.context.control.interruptRun(
@@ -755,13 +760,16 @@ export class SessionInteractionService {
     sessionId: string,
     inputId: string,
     command: PromoteQueuedPromptInput,
+    assertCurrent?: () => void,
   ): Promise<PromoteQueuedRunResult> {
     const prepared = await this.context.operationRunner.run(sessionId, async () => {
+      assertCurrent?.();
       const promoted = await this.context.control.prepareQueuedRunPromotion(
         sessionId,
         inputId,
         command.queuedRunId,
         command.expectedActiveRunId,
+        ...(assertCurrent ? [assertCurrent] as const : []),
       );
       if (!promoted)
         throw new SessionApplicationError(
@@ -777,11 +785,13 @@ export class SessionInteractionService {
     sessionId: string,
     inputId: string,
     command: CancelQueuedPromptInput,
+    assertCurrent?: () => void,
   ): Promise<{
     input: SessionInputRecord;
     run: SessionRunRecord;
   }> {
     return this.context.operationRunner.run(sessionId, async () => {
+      assertCurrent?.();
       const input = this.context.conversations.getInput(inputId);
       let run = this.context.runs.getRun(command.queuedRunId);
       if (!input || input.sessionId !== sessionId) {

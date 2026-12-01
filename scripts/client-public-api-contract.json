@@ -10,7 +10,7 @@
     "permissions": ["list", "listApprovals", "reply", "revokeApproval"],
     "protocol": ["capabilities", "health"],
     "runtime": ["getDefaults", "getSessionMcp", "listAgentPersonas", "listCommands", "listModels", "listSkills"],
-    "session": ["library", "list", "messagePart", "projects", "search", "subscribe"],
+    "session": ["cancelQueuedPrompt", "create", "interrupt", "library", "list", "messagePart", "models", "projects", "promoteQueuedPrompt", "prompt", "reconcileCreation", "reconcilePrompt", "replyPermission", "search", "subscribe", "writeAccess"],
     "sessions": [
       "admitPrompt", "applyGoalAction", "archive", "cancelQueuedPrompt", "compact", "create", "createGoal",
       "delete", "editLatestPrompt", "export", "fork", "get", "getGoal", "getMessagePart", "getState", "getUsage",
@@ -19,6 +19,13 @@
     ]
   },
   "entries": [
+    { "name": "OrdinaryPromptInput", "kind": "type-export" },
+    { "name": "OrdinaryPromptReceipt", "kind": "type-export" },
+    { "name": "OrdinaryPromptReconciliation", "kind": "type-export" },
+    { "name": "OrdinarySessionCreateInput", "kind": "type-export" },
+    { "name": "OrdinarySessionCreation", "kind": "type-export" },
+    { "name": "OrdinarySessionCreationReconciliation", "kind": "type-export" },
+    { "name": "OrdinarySessionModels", "kind": "type-export" },
     {
       "name": "SessionSubscriptionView",
       "kind": "type-export"

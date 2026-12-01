@@ -1,6 +1,8 @@
 import { ProjectResource } from "../session/project-resource"
 import { WorktreeBindingResource } from "./worktree-binding-resource"
 import { getDataRoot } from "@vykor/host-config/paths"
+import { ORDINARY_PROMPT_ID_PATTERN } from "@vykor/protocol"
+import type { SessionRecord } from "@rzx/client"
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import {
@@ -108,6 +110,25 @@ async function gitPath(path: string, environment: Environment) {
 }
 function recordEnvironment(record: GitWorktreeRecord): Environment {
   return { kind: record.environment ?? "native", distribution: record.distribution }
+}
+
+function ordinaryWorktreeRecord(session: SessionRecord): GitWorktreeRecord | undefined {
+  const desktop = session.metadata.desktop as { settingsRoot?: string; worktree?: {
+    managedByDaemon?: boolean; id?: string; path?: string; branch?: string; baseCommit?: string;
+    environment?: Environment;
+  } } | undefined
+  const tree = desktop?.worktree
+  const configDir = getDataRoot()
+  if (!tree?.managedByDaemon || !session.projectId || !ORDINARY_PROMPT_ID_PATTERN.test(session.id) ||
+      tree.id !== session.id || tree.path !== session.cwd || tree.branch !== `worktree-${session.id}` ||
+      !desktop?.settingsRoot || !isAbsolute(desktop.settingsRoot) || !tree.baseCommit || !/^[a-f0-9]{40,64}$/.test(tree.baseCommit) ||
+      !isInsideGitDirectory(join(configDir, "worktrees"), tree.path))
+    return
+  return {
+    id: session.id, projectId: session.projectId, projectPath: desktop.settingsRoot, sessionId: session.id,
+    path: tree.path, branch: tree.branch, baseCommit: tree.baseCommit, slug: session.id, configDir, disposable: false,
+    environment: tree.environment?.kind === "wsl" ? "wsl" : "native", distribution: tree.environment?.distribution,
+  }
 }
 async function hostGitPath(path: string, environment: Environment) {
   if (environment.kind !== "wsl") return path
@@ -606,8 +627,15 @@ export class GitSettingsService {
   async worktrees(): Promise<ManagedGitWorktree[]> {
     const client = await desktopSessionService.agentClient()
     const sessions = await client.sessions.list({ includeArchived: true, limit: 10_000 })
+    const local = getGitSettings().worktrees
+    const known = new Set(local.map(record => record.id))
+    const discovered = sessions.map(ordinaryWorktreeRecord)
+      .filter((record): record is GitWorktreeRecord => !!record && !known.has(record.id))
+    if (discovered.length) updateGitWorktrees(current => [
+      ...current, ...discovered.filter(record => !current.some(existing => existing.id === record.id)),
+    ])
     return Promise.all(
-      getGitSettings().worktrees.map(async (record) => {
+      [...local, ...discovered].map(async (record) => {
         const session = sessions.find((item) => item.id === record.sessionId)
         // A missing/idle session is not proof that its tasks have finished; inspect stored runs.
         let active = !record.sessionId

@@ -41,6 +41,7 @@ type LocalPendingSubmission = Pick<
   | "dismissed"
   | "browserAnnotationContext"
   | "delivery"
+  | "libraryID"
 > & { attachments?: PendingPromptSubmission["attachments"]; restorable?: boolean }
 
 export function queuedPrompts(
@@ -99,6 +100,8 @@ export function PendingPromptQueue({
   onDismissLocal = () => {},
   onRetryLocal,
   onRestoreLocal,
+  canPromote = true,
+  canCancel = true,
 }: {
   prompts: PendingPrompt[]
   activeRunId?: string
@@ -109,6 +112,8 @@ export function PendingPromptQueue({
   onDismissLocal?: (inputId: string) => void
   onRetryLocal?: (inputId: string) => void
   onRestoreLocal?: (inputId: string) => Promise<boolean>
+  canPromote?: boolean
+  canCancel?: boolean
 }): React.JSX.Element | null {
   const [dismissed, setDismissed] = useState<Set<string>>(() => new Set())
   const authorityInputIds = new Set(prompts.map(({ input }) => input.id))
@@ -163,7 +168,7 @@ export function PendingPromptQueue({
                 ? "正在发送"
                 : visibleLocalSubmission.phase === "accepted"
                   ? visibleLocalSubmission.delivery === "steer" ? "等候进入当前回复" : "等待处理"
-                  : "发送失败"}
+                  : visibleLocalSubmission.libraryID ? "待核对" : "发送失败"}
             </span>
             {visibleLocalSubmission.phase === "failed" ? (
               <>
@@ -246,7 +251,7 @@ export function PendingPromptQueue({
                   variant="ghost"
                   shape="pill"
                   size="sm"
-                  disabled={!activeRunId || busy}
+                  disabled={!canPromote || !activeRunId || busy}
                   onClick={() => onPromote(input.id, run.id)}
                 >
                   {promoting ? (
@@ -263,7 +268,7 @@ export function PendingPromptQueue({
                 shape="circle"
                 size="icon-sm"
                 className="[&_svg]:size-3.5"
-                disabled={cancelling || waitingToApply}
+                disabled={!canCancel || cancelling || waitingToApply}
                 aria-label="删除待处理消息"
                 title="删除待处理消息"
                 onClick={() => onCancel(input.id, run.id)}

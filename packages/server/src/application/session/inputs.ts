@@ -2,6 +2,7 @@
 import type { InputDelivery, PermissionStatus, SessionStorage } from "@vykor/domain-contracts/sessions";
 import type { SessionUserInputItem, PromptAttachment as AdmitPromptAttachmentInput } from "@vykor/domain-contracts/inputs";
 export interface CreateSessionInput {
+  ordinaryCreation?: true;
   id?: string;
   storage?: SessionStorage;
   parentId?: string;

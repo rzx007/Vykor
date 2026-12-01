@@ -43,6 +43,7 @@ export interface SessionRoutesContext {
   interactions: Pick<SessionInteractionService, "warmSession">;
   traces: Pick<RequestTraceRegistry, "get">;
   access?: SessionAccess;
+  ordinaryCreation?: ReturnType<typeof import("./ordinary-session-creation.js").ordinarySessionCreation>;
 }
 
 export function createSessionRoutes(context: SessionRoutesContext): Hono {
@@ -73,12 +74,24 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
     .post("/", async (c) => {
       let input;
       try {
-        input = parseCreateSessionRequest(await readJson(c));
+        const body = await readJson(c);
+        if (context.access?.isScoped(c.req.raw) && context.ordinaryCreation)
+          return context.ordinaryCreation.handle(c.req.raw, body);
+        input = parseCreateSessionRequest(body);
       } catch (error) {
         return protocolValidationErrorResponse(error);
       }
       const session = context.commands.createSession(sessionCreateInput(input));
       return jsonResponse({ session }, 201);
+    })
+    .post("/:sessionId/creation/reconcile", async (c) => {
+      if (!context.access?.isScoped(c.req.raw) || !context.ordinaryCreation)
+        return errorResponse(403, "An ordinary session credential is required");
+      try {
+        return context.ordinaryCreation.handle(c.req.raw, await readJson(c), c.req.param("sessionId"));
+      } catch (error) {
+        return protocolValidationErrorResponse(error);
+      }
     })
     .get("/:sessionId", async (c) => {
       const sessionId = c.req.param("sessionId");

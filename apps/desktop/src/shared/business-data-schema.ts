@@ -70,7 +70,18 @@ export const composerDraftSchema = z.object({
     )
     .optional(),
 })
+export const ordinarySessionCreationSchema = z.object({
+  sessionID: string.min(1),
+  libraryID: string.min(1),
+  projectId: string.min(1).optional(),
+  location: z.enum(["current", "worktree"]),
+  model: string.min(1).optional(),
+  provider: string.min(1).optional(),
+})
+
 export const composerSubmissionSchema = z.object({
+  libraryID: string.min(1).optional(),
+  creation: ordinarySessionCreationSchema.optional(),
   interactiveUiEnabled: z.literal(true).optional(),
   delivery: z.enum(["queue", "steer"]).optional(),
   expectedActiveRunId: string.min(1).optional(),

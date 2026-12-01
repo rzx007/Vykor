@@ -1,4 +1,5 @@
 import type { IpcMainInvokeEvent, WebContents } from "electron"
+import { SESSION_WRITE_OPERATIONS } from "@vykor/protocol"
 import { SessionAccessResource } from "@vykor/daemon-admin/workspace"
 import { sessionAccessReauthorizeMessage, type DesktopSessionConnection } from "@shared/session-types"
 import type { AppContext } from "../../core/app-context"
@@ -78,7 +79,8 @@ export function rendererSessionAccess(
       const grant = await resource.issue(
         {
           origin,
-          ...(projectIds === undefined ? { allRegisteredProjects: true, includeUnassigned: true } : { projectIds }),
+          operations: [...SESSION_WRITE_OPERATIONS],
+          ...(projectIds === undefined ? { allRegisteredProjects: true, includeUnassigned: true, allowManagedOutsideProject: true } : { projectIds }),
         },
         AbortSignal.timeout(15_000)
       )

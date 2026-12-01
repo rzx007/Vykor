@@ -31,6 +31,7 @@ export interface SubmitPromptOptions {
   delivery?: "queue" | "steer"
   expectedActiveRunId?: string
   taskLocation?: "current" | "worktree"
+  resumeCreationSessionId?: string
   document?: ComposerDocument
   attachments?: readonly DesktopAttachmentDraft[]
   target?: { sessionId: string; view: DesktopSessionView | null }
@@ -44,6 +45,8 @@ export interface PendingPromptAttachmentSnapshot extends DesktopPromptAttachment
 }
 
 export interface PendingPromptSubmission {
+  libraryID?: string
+  creation?: import("@rzx/client").OrdinarySessionCreateInput
   interactiveUiEnabled?: true
   delivery?: "queue" | "steer"
   expectedActiveRunId?: string

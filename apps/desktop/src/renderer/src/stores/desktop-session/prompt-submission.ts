@@ -2,6 +2,8 @@ import { clearSubmittedDraft } from "./composer-draft-state"
 import { pluginAppModelContexts } from "@renderer/components/desktop/shell/plugin-apps/plugin-app-model-context"
 import { isTransientComposerSession, saveComposerRecovery } from "./composer-recovery"
 import { errorMessage } from "./error-state"
+import { submitOrdinaryPrompt } from "./ordinary-prompt"
+import { sidebarQuery } from "./sidebar-query"
 import {
   acknowledgeOperation,
   beginOperation,
@@ -64,6 +66,25 @@ export function createPromptSubmissionSender(
 
     async function send(): Promise<void> {
       try {
+        if (pending.libraryID) {
+          const connection = sidebarQuery.connection
+          if (!connection) throw new Error("请连接原会话库并核对发送结果。")
+          const receipt = await submitOrdinaryPrompt(connection, pending, {
+            retry: mode === "retry",
+            save: async () => {
+              await get().restoreComposerRecovery()
+              const state = get()
+              return state.composerRecoveryReady &&
+                state.sessionRuntimes[pending.sessionId]?.pendingPromptSubmissions[pending.id] !== undefined &&
+                await saveComposerRecovery(state)
+            },
+          })
+          if (sidebarQuery.connection === connection && receipt.inputID === pending.id) {
+            settlePromptSubmission(context, pending)
+            if (get().activeSessionId === pending.sessionId) await get().resyncActiveSessionSnapshot()
+          }
+          return
+        }
         const enableInteractiveUi = pending.delivery !== "steer" && (
           pending.interactiveUiEnabled === true || (mode !== "retry" &&
             (await window.desktop.settings?.getInteractiveUiEnabled?.().catch(() => false)) === true)
@@ -158,6 +179,7 @@ export function settlePromptSubmission(
     current.phase === "accepted" ||
     Boolean(
       get().sessionView?.session.id === pending.sessionId &&
+      (!pending.libraryID || get().sessionView?.libraryID === pending.libraryID) &&
       get().sessionView?.inputs.some((input) => input.id === pending.id)
     )
   const accepted = error === undefined || confirmed

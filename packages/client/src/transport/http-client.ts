@@ -29,7 +29,7 @@ export class VykorClient {
     this.permissions = new PermissionResource(transport);
     this.jobs = new JobResource(transport);
     this.events = new EventResource(transport, sse);
-    this.session = new SessionReadResource(this.sessions, transport, this.events);
+    this.session = new SessionReadResource(this.sessions, transport, this.events, this.permissions);
     this.files = new FilesResource(transport);
     this.file = new FileReadResource(this.files);
   }

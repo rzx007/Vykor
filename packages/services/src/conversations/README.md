@@ -37,3 +37,4 @@ Repository 提供查询和常规修改；ConversationTransactions 处理输入�
 围绕输入和消息的记录、命令、查询模型及事务放在一起，数据库机制放在 database。
 
 测试放在所属分类同层的 `__test__/`；覆盖多个子分类的测试放在共同上层的 `__test__/`。迁移时同步导入、公开入口、资源地址、文档和旧引用清单。
+普通直连发送在 [conversation-transactions.ts](./conversation-transactions.ts) 里将输入、受理回执和新运行一起保存。回执只记录输入、会话、运行和原内容的指纹，独立于可以编辑的消息历史。

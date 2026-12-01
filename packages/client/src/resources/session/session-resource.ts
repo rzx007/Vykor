@@ -310,7 +310,7 @@ export class SessionResource {
   /** `POST /sessions/:id/interrupt` — 中断当前/排队中的 run。 */
   async interrupt(
     sessionId: string,
-    options: { signal?: AbortSignal; expectedRunId?: string; source?: "user" | "system" } = {},
+    options: { signal?: AbortSignal; expectedRunId?: string; source?: "user" | "system"; libraryID?: string } = {},
   ): Promise<InterruptSessionResponse> {
     return await this.transport.request<InterruptSessionResponse>(
       `/sessions/${encodeURIComponent(sessionId)}/interrupt`,
@@ -320,6 +320,7 @@ export class SessionResource {
           ? {
               ...(options.expectedRunId ? { expectedRunId: options.expectedRunId } : {}),
               ...(options.source ? { source: options.source } : {}),
+              ...(options.libraryID ? { libraryID: options.libraryID } : {}),
             }
           : undefined,
         signal: options.signal,

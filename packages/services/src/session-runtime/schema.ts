@@ -773,3 +773,19 @@ export const noteFileIndex = sqliteTable("note_file_index", {
   sha256: text("sha256").notNull(),
   deletedAt: integer("deleted_at"),
 });
+// This record outlives transcript edits, which can remove an admitted input.
+export const ordinaryPromptReceipts = sqliteTable("ordinary_prompt_receipts", {
+  inputId: text("input_id").primaryKey(),
+  sessionId: text("session_id").notNull(),
+  fingerprint: text("fingerprint").notNull(),
+  runId: text("run_id"),
+});
+
+export const ordinarySessionCreations = sqliteTable("ordinary_session_creations", {
+  id: text("id").primaryKey(),
+  fingerprint: text("fingerprint").notNull(),
+  cwd: text("cwd").notNull(),
+  projectPath: text("project_path"),
+  settingsJson: text("settings_json").notNull(),
+  completed: integer("completed", { mode: "boolean" }).notNull().default(false),
+});

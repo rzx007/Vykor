@@ -10,6 +10,7 @@ export async function createDesktopGitWorktree(input: {
   slug: string;
   branch: string;
   runGit: GitRunner;
+  reuse?: boolean;
 }) {
   const manager = createChildAgentWorktreeManager({
     cwd: input.cwd,
@@ -25,6 +26,7 @@ export async function createDesktopGitWorktree(input: {
   if (!(await manager.isGitRepo()))
     throw new Error("项目不是 Git 仓库，不能创建独立工作目录。");
   const result = await manager.create(input.slug);
-  if (!result.created) throw new Error("独立工作目录已存在，请重新创建任务。");
+  if (!result.created && (!input.reuse || result.branch !== input.branch))
+    throw new Error("独立工作目录已存在，且无法核对其分支。");
   return { ...result, branch: input.branch };
 }

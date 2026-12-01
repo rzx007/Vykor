@@ -142,6 +142,8 @@ export function reconcileRuntimeWithView(
       Object.entries(runtime.operations).filter(
         ([operationId, operation]) =>
           operation.sessionId !== view.session.id ||
+          (runtime.pendingPromptSubmissions[operationId]?.libraryID !== undefined &&
+            runtime.pendingPromptSubmissions[operationId]?.libraryID !== view.libraryID) ||
           !operationConfirmedByView(operation, operationId, confirmedEntityIds, view)
       )
     ),

@@ -346,7 +346,8 @@ export function reconcileSubmittedDrafts(
   for (const pending of Object.values(
     state.sessionRuntimes[view.session.id]?.pendingPromptSubmissions ?? {}
   )) {
-    if (pending.phase !== "accepted" && ids.has(pending.id)) result = clearSubmittedDraft(result, pending)
+    if (pending.phase !== "accepted" && ids.has(pending.id) && (!pending.libraryID || pending.libraryID === view.libraryID))
+      result = clearSubmittedDraft(result, pending)
   }
   return { composerDraftsByScope: result.composerDraftsByScope }
 }

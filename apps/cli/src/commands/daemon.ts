@@ -166,7 +166,7 @@ export function createDaemonCommand(): Command {
     "Manage the Vykor daemon/server runtime",
   );
 
-  const access = cmd.command("session-access").description("Manage short-lived read-only session credentials");
+  const access = cmd.command("session-access").description("Manage short-lived ordinary session credentials");
   access.command("projects")
     .description("List registered project IDs for credential issuance")
     .action(async () => {
@@ -175,14 +175,27 @@ export function createDaemonCommand(): Command {
       process.stdout.write(JSON.stringify(projects.map(({ id, name, path }) => ({ id, name, path }))) + "\n");
     });
   access.command("issue")
-    .requiredOption("--project <id...>", "Project IDs to authorize")
+    .option("--project <id...>", "Project IDs to authorize")
     .option("--origin <origin>", "Bind requests to an exact browser origin")
     .option("--ttl-seconds <seconds>", "Credential lifetime (1–3600)", Number)
-    .action(async (options: { project: string[]; origin?: string; ttlSeconds?: number }) => {
+    .option("--prompt", "Allow ordinary text submission and admission reconciliation")
+    .option("--create", "Allow ordinary session creation and creation reconciliation")
+    .option("--outside-project", "Allow managed project-free workspaces")
+    .option("--controls", "Allow queue actions, targeted stop and ordinary permission replies")
+    .action(async (options: { project?: string[]; origin?: string; ttlSeconds?: number; prompt?: boolean; create?: boolean; outsideProject?: boolean; controls?: boolean }) => {
+      if (!options.project?.length && !options.outsideProject)
+        throw new Error("Specify --project or explicitly allow --outside-project");
+      if (options.outsideProject && !options.create) throw new Error("--outside-project requires --create");
       const { SessionAccessResource } = await import("@vykor/daemon-admin/workspace");
       const resource = new SessionAccessResource(await localSessionAccessTransport());
       const grant = await resource.issue({
-        projectIds: options.project, origin: options.origin, ttlSeconds: options.ttlSeconds,
+        projectIds: options.project ?? [], origin: options.origin, ttlSeconds: options.ttlSeconds,
+        operations: [
+          ...(options.prompt ? ["prompt", "prompt.reconcile"] as const : []),
+          ...(options.create ? ["create", "create.reconcile"] as const : []),
+          ...(options.controls ? ["prompt.steer", "prompt.promote", "prompt.cancel", "interrupt", "permission.reply"] as const : []),
+        ],
+        ...(options.outsideProject ? { allowManagedOutsideProject: true } : {}),
       }, AbortSignal.timeout(15_000));
       process.stdout.write(JSON.stringify(grant) + "\n");
     });

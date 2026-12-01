@@ -20,6 +20,16 @@ function sidebarSession(session: SessionRecord, host?: DesktopSessionHostInfo): 
 export interface SidebarConnection {
   baseUrl: string
   signal: AbortSignal
+  writeAccess: VykorClient["session"]["writeAccess"]
+  prompt: VykorClient["session"]["prompt"]
+  reconcilePrompt: VykorClient["session"]["reconcilePrompt"]
+  create: VykorClient["session"]["create"]
+  reconcileCreation: VykorClient["session"]["reconcileCreation"]
+  models: VykorClient["session"]["models"]
+  promoteQueuedPrompt: VykorClient["session"]["promoteQueuedPrompt"]
+  cancelQueuedPrompt: VykorClient["session"]["cancelQueuedPrompt"]
+  interrupt: VykorClient["session"]["interrupt"]
+  replyPermission: VykorClient["session"]["replyPermission"]
   listFiles(sessionID: string, path: string, signal: AbortSignal): ReturnType<VykorClient["file"]["list"]>
   readFile(sessionID: string, path: string, signal: AbortSignal): ReturnType<VykorClient["file"]["readText"]>
   readPart(input: Parameters<VykorClient["session"]["messagePart"]>[0], signal: AbortSignal): ReturnType<VykorClient["session"]["messagePart"]>
@@ -70,7 +80,7 @@ export class SidebarQuery {
         this.disconnect(error.message)
       }
     }
-    const run = async <T,>(query: (signal: AbortSignal) => Promise<T>, caller?: AbortSignal, disconnectOnForbidden = true): Promise<T> => {
+    const run = async <T,>(query: (signal: AbortSignal) => Promise<T>, caller?: AbortSignal, disconnectOnForbidden = true, write = false): Promise<T> => {
       const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(15_000), ...(caller ? [caller] : [])])
       try {
         const result = await query(signal)
@@ -78,13 +88,23 @@ export class SidebarQuery {
         return result
       } catch (error) {
         signal.throwIfAborted()
-        handleError(error, disconnectOnForbidden)
+        if (!write || error instanceof VykorApiError && error.status === 401) handleError(error, disconnectOnForbidden)
         throw error
       }
     }
     const connection: SidebarConnection = {
       baseUrl,
       signal: abort.signal,
+      writeAccess: options => run(signal => client.session.writeAccess({ signal }), options?.signal, false, true),
+      prompt: (input, options) => run(signal => client.session.prompt(input, { signal }), options?.signal, false, true),
+      reconcilePrompt: (input, options) => run(signal => client.session.reconcilePrompt(input, { signal }), options?.signal, false, true),
+      create: (input, options) => run(signal => client.session.create(input, { signal }), options?.signal, false, true),
+      reconcileCreation: (input, options) => run(signal => client.session.reconcileCreation(input, { signal }), options?.signal, false, true),
+      models: (input, options) => run(signal => client.session.models(input, { signal }), options?.signal, false, true),
+      promoteQueuedPrompt: (input, options) => run(signal => client.session.promoteQueuedPrompt(input, { signal }), options?.signal, false, true),
+      cancelQueuedPrompt: (input, options) => run(signal => client.session.cancelQueuedPrompt(input, { signal }), options?.signal, false, true),
+      interrupt: (input, options) => run(signal => client.session.interrupt(input, { signal }), options?.signal, false, true),
+      replyPermission: (input, options) => run(signal => client.session.replyPermission(input, { signal }), options?.signal, false, true),
       listFiles: (sessionID, path, signal) => run(
         request => client.file.list({ sessionID, path }, { signal: request }), signal, false),
       readFile: (sessionID, path, signal) => run(

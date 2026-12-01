@@ -25,6 +25,8 @@ function hasPluginCapability(items: readonly SessionUserInputItem[]): boolean {
 }
 
 export interface AdmitPromptInput {
+  /** Trusted route supplies the request fingerprint and rechecks the grant before committing. */
+  ordinaryAdmission?: { fingerprint: string; assertCurrent(): void };
   pluginAppContexts?: import("../plugins/plugin-app-inputs.js").PluginAppConversationRequest[];
   id?: string;
   delivery?: "queue" | "steer";
@@ -64,7 +66,7 @@ export interface RunAdmissionConversationTransactions {
       attachments?: AdmitPromptAttachmentInput[];
       metadata?: Record<string, unknown>;
     },
-    options?: { attachmentLimits?: AttachmentLimits },
+    options?: { attachmentLimits?: AttachmentLimits; ordinaryAdmission?: { fingerprint: string; runId?: string } },
   ): SessionInputRecord;
   admitPromptWithRun(
     input: {
@@ -79,7 +81,7 @@ export interface RunAdmissionConversationTransactions {
       };
       run?: { id?: string; metadata?: Record<string, unknown> };
     },
-    options?: { attachmentLimits?: AttachmentLimits },
+    options?: { attachmentLimits?: AttachmentLimits; ordinaryAdmission?: { fingerprint: string; runId?: string } },
   ): { input: SessionInputRecord; run: SessionRunRecord };
   replaceTranscriptAndAdmitPrompt(input: {
     transcript: { sessionId: string; messages: ReplaceTranscriptMessageInput[] };

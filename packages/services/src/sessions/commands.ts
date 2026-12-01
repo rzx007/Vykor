@@ -1,5 +1,7 @@
 import type { SessionRecord, SessionStorage } from "@vykor/domain-contracts/sessions";
 export interface CreateSessionInput {
+  /** The daemon has reserved and verified this ordinary workspace. */
+  ordinaryCreation?: true;
   id?: string;
   storage?: SessionStorage;
   parentId?: string;
