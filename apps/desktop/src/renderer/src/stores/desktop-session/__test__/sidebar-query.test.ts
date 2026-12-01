@@ -8,6 +8,27 @@ const capabilities = (features: Record<string, number> = { scopedSessionReads: 1
 const row = (id: string, updatedAt: number, status = "idle", metadata = {}) =>
   ({ id, cwd: "C:\\projects\\a", projectId: "a", status, updatedAt, metadata })
 
+it("drops an old session file response and keeps file denial in the active preview", async () => {
+  let finish!: (response: Response) => void
+  const delayed = new Promise<Response>(resolve => { finish = resolve })
+  const fetch = vi.fn<typeof globalThis.fetch>(async input => {
+    const { pathname } = new URL(String(input))
+    if (pathname === "/capabilities") return capabilities({ sessionFiles: 1 })
+    if (pathname.includes("/old/")) return delayed
+    return Response.json({ message: "Workspace path cannot be read" }, { status: 403 })
+  })
+  const reader = new SidebarQuery(fetch)
+  const connection = reader.connect(credential)
+  const old = new AbortController()
+  const dropped = expect(connection.readFile("old", "same.txt", old.signal)).rejects.toMatchObject({ name: "AbortError" })
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  old.abort()
+  await expect(connection.readFile("new", "same.txt", new AbortController().signal)).rejects.toThrow("Workspace path cannot be read")
+  finish(Response.json({ path: "same.txt", content: "old file", encoding: "utf-8", truncated: false }))
+  await dropped
+  expect(reader.connection).toBe(connection)
+})
+
 it.each([
   { baseUrl: "http://127.0.0.1:4312", token: ("vks1_" + "a".repeat(64)) },
   { baseUrl: "http://127.0.0.1:4310", token: ("vks1_" + "b".repeat(64)) },

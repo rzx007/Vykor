@@ -4,6 +4,7 @@
   "resourceMethods": {
     "attachments": ["delete", "download", "get", "upload"],
     "events": ["list", "stream"],
+    "file": ["list", "readText"],
     "files": ["find", "list", "readText", "search", "stat"],
     "jobs": ["cancel", "createBackgroundShell", "list", "read", "send", "wait"],
     "permissions": ["list", "listApprovals", "reply", "revokeApproval"],
@@ -44,6 +45,10 @@
     },
     {
       "name": "events",
+      "kind": "client-resource"
+    },
+    {
+      "name": "file",
       "kind": "client-resource"
     },
     {

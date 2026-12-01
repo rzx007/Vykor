@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -9,7 +9,11 @@ it("scopes list, project metadata and search before limiting, and fails closed",
   const root = mkdtempSync(join(tmpdir(), "vykor-scoped-sessions-"));
   const origin = "http://127.0.0.1:44100";
   const instanceToken = "vks1_custom-instance";
-  const server = new VykorHttpServer({ storePath: join(root, "sessions.db"), token: instanceToken, allowedOrigins: [origin], logger: () => {} });
+  const server = new VykorHttpServer({
+    storePath: join(root, "sessions.db"), token: instanceToken, allowedOrigins: [origin], logger: () => {},
+    settings: { model: "test", apiFormat: "openai", maxTurns: 5, permission: { mode: "default" },
+      agentEnvironment: { kind: "native" }, sandbox: { enabled: false } },
+  });
   const { url } = await server.listen();
   const call = (path: string, token?: string, init: RequestInit = {}) => fetch(url + path, {
     ...init,
@@ -19,10 +23,14 @@ it("scopes list, project metadata and search before limiting, and fails closed",
   try {
     const pathA = join(root, "a");
     const pathB = join(root, "b");
-    mkdirSync(pathA); mkdirSync(pathB);
+    const worktree = join(pathA, "worktree");
+    mkdirSync(pathA); mkdirSync(pathB); mkdirSync(worktree);
+    writeFileSync(join(pathA, "same.txt"), "project version");
+    writeFileSync(join(worktree, "same.txt"), "worktree version");
     const a = await server.application.projects.inspect(pathA);
     const b = await server.application.projects.inspect(pathB);
-    server.store.sessions.create({ id: "a-active", cwd: pathA, projectId: a.id, model: "test" });
+    server.store.sessions.create({ id: "a-active", cwd: worktree, projectId: a.id, model: "test",
+      metadata: { runtime: { model: "test" } } });
     server.store.sessions.create({ id: "a-archived", cwd: pathA, projectId: a.id, model: "test" });
     server.store.sessions.archive("a-archived");
     server.store.sessions.create({ id: "a-memory", cwd: pathA, projectId: a.id, model: "test", storage: "memory" });
@@ -53,6 +61,18 @@ it("scopes list, project metadata and search before limiting, and fails closed",
     expect(list.headers.get("access-control-allow-origin")).toBe(origin);
     expect((await list.json() as { sessions: { id: string }[] }).sessions.map(session => session.id).sort()).toEqual(["a-active", "a-archived"]);
     expect(await (await call("/session-sidebar/projects", grant.token, browser)).json()).toMatchObject({ projects: [{ id: a.id }] });
+    expect(await (await call("/sessions/a-active/files", grant.token, browser)).json()).toMatchObject({
+      entries: [{ name: "same.txt", path: "same.txt" }],
+    });
+    const text = await call("/sessions/a-active/files/text?path=same.txt&maxBytes=8", grant.token, browser);
+    if (process.platform === "win32" || process.platform === "linux") {
+      expect(await text.json()).toMatchObject({ content: "worktree", truncated: true });
+    } else {
+      expect(text.status).toBe(501);
+    }
+    expect((await call("/sessions/a-active/files/text?path=../same.txt", grant.token, browser)).status).toBe(400);
+    expect((await call("/sessions/b-400/files", grant.token, browser)).status).toBe(403);
+    expect((await call("/sessions/a-active/files/stat?path=.", grant.token, browser)).status).toBe(403);
     const match = await (await call("/sessions/search?query=matching&limit=1", grant.token, browser)).json() as {
       results: { session: { id: string } }[];
     };

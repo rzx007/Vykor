@@ -310,6 +310,9 @@ describe("UtilityPanel review tool access", () => {
     const scopeId = reason.includes("ENOENT") ? "session:denied-html-enoent-name" : "session:denied-html"
     mountPanel(scopeId, { fileOpenRequest: { id: 1, path: "C:/protected/report.txt" } })
     await settle()
+    expect(window.desktop.workspace.readFile).not.toHaveBeenCalled()
+    const local = Array.from(mountedContainer!.querySelectorAll("button")).find(button => button.textContent === "本机浏览")!
+    await act(async () => local.click())
     await settle()
     expect(readUtilityPanelRuntimeState(scopeId)!.browserTabs).toEqual([])
     expect(mountedContainer?.textContent).toContain("不支持预览该路径")
@@ -418,6 +421,9 @@ describe("UtilityPanel review tool access", () => {
       activeTabId: "files-tab",
     })
     mountPanel(scopeId)
+    await settle()
+    const local = Array.from(mountedContainer!.querySelectorAll("button")).find(button => button.textContent === "本机浏览")!
+    await act(async () => local.click())
     await settle()
 
     const props: React.ComponentProps<typeof UtilityPanel> = {

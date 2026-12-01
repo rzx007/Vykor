@@ -54,3 +54,16 @@ export class FilesResource {
     return decodeSessionSearchFilesResult(response);
   }
 }
+
+/** Object-parameter entry points for ordinary session file previews. */
+export class FileReadResource {
+  constructor(private readonly files: FilesResource) {}
+
+  list({ sessionID, ...input }: Omit<SessionFileListOptions, "signal"> & { sessionID: string }, options: SessionFileRequestOptions = {}) {
+    return this.files.list(sessionID, { ...input, ...options });
+  }
+
+  readText({ sessionID, path, maxBytes }: { sessionID: string; path: string; maxBytes?: number }, options: SessionFileRequestOptions = {}) {
+    return this.files.readText(sessionID, path, { maxBytes, ...options });
+  }
+}

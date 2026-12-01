@@ -1,4 +1,5 @@
 import { IncompatibleProtocolError, VykorApiError, VykorClient, normalizeDaemonBaseUrl, type SessionRecord } from "@rzx/client"
+import { useSyncExternalStore } from "react"
 import { SESSION_ACCESS_TOKEN_PATTERN } from "@vykor/protocol"
 import type { DesktopProject, DesktopSessionConnection, DesktopSessionHostInfo, DesktopSessionRecord, DesktopSessionSearchResult } from "@shared/session-types"
 import { isChannelSession, samePath, sortSessions } from "./helpers"
@@ -23,6 +24,8 @@ function sidebarSession(session: SessionRecord, host?: DesktopSessionHostInfo): 
 export interface SidebarConnection {
   baseUrl: string
   signal: AbortSignal
+  listFiles(sessionID: string, path: string, signal: AbortSignal): ReturnType<VykorClient["file"]["list"]>
+  readFile(sessionID: string, path: string, signal: AbortSignal): ReturnType<VykorClient["file"]["readText"]>
   list(host?: DesktopSessionHostInfo): Promise<{
     projects: DesktopProject[]
     sessions: DesktopSessionRecord[]
@@ -62,16 +65,17 @@ export class SidebarQuery {
     if (expiresAt <= Date.now()) throw new Error("会话凭据已过期，请重新授权。")
     const abort = new AbortController()
     const client = new VykorClient({ baseUrl, token, fetch: this.fetchImpl, handshakeTimeoutMs: 15_000 })
-    const run = async <T,>(query: (signal: AbortSignal) => Promise<T>, caller?: AbortSignal): Promise<T> => {
+    const run = async <T,>(query: (signal: AbortSignal) => Promise<T>, caller?: AbortSignal, disconnectOnForbidden = true): Promise<T> => {
       const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(15_000), ...(caller ? [caller] : [])])
       try {
         const result = await query(signal)
         signal.throwIfAborted()
         return result
       } catch (error) {
-        abort.signal.throwIfAborted()
+        signal.throwIfAborted()
         if (error instanceof IncompatibleProtocolError ||
-          (error instanceof VykorApiError && [401, 403, 426].includes(error.status)))
+          (error instanceof VykorApiError && (error.status === 401 || error.status === 426 ||
+            (disconnectOnForbidden && error.status === 403))))
           this.disconnect(error.message)
         throw error
       }
@@ -79,6 +83,10 @@ export class SidebarQuery {
     const connection: SidebarConnection = {
       baseUrl,
       signal: abort.signal,
+      listFiles: (sessionID, path, signal) => run(
+        request => client.file.list({ sessionID, path }, { signal: request }), signal, false),
+      readFile: (sessionID, path, signal) => run(
+        request => client.file.readText({ sessionID, path }, { signal: request }), signal, false),
       list: host => run(async signal => {
         const [records, projectRecords] = await Promise.all([
           client.session.list({ includeArchived: true, limit: 400 }, { signal }),
@@ -130,3 +138,8 @@ export class SidebarQuery {
 }
 
 export const sidebarQuery = new SidebarQuery()
+
+export function useSidebarConnection(): SidebarConnection | undefined {
+  useSyncExternalStore(sidebarQuery.subscribe, sidebarQuery.revision)
+  return sidebarQuery.connection
+}

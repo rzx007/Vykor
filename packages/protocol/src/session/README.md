@@ -30,4 +30,4 @@
 
 测试位于 [`__test__/`](./__test__)；只覆盖下级分类的测试放在对应分类的 `__test__/`。
 
-`session-access.ts` 定义普通会话凭据、项目范围、三个只读操作以及安装版 Desktop 来源。能力通过 `scopedSessionReads` 探测。可信签发方可以用 `allRegisteredProjects: true` 允许当前和以后登记的项目，或用 `projectIds` 固定范围。签发回执保留签发时的项目 ID，并标明是否按实时登记范围核验。
+`session-access.ts` 定义普通会话凭据、项目范围、允许的只读操作以及安装版 Desktop 来源。能力通过 `scopedSessionReads` 探测。可信签发方可以用 `allRegisteredProjects: true` 允许当前和以后登记的项目，或用 `projectIds` 固定范围。签发回执保留签发时的项目 ID，并标明是否按实时登记范围核验。

@@ -17,6 +17,7 @@ import {
 } from "@renderer/components/desktop/tools/browser/browser-tool"
 import type { UtilityToolRequest } from "./utility-panel-tabs"
 import { FilesTool } from "@renderer/components/desktop/tools/files/files-tool"
+import { SessionFiles } from "@renderer/components/desktop/tools/files/session-files"
 import { AttachmentDocumentPanel } from "@renderer/components/desktop/conversation-page/message/attachments/attachment-document-panel"
 import { toLocalFileUrl } from "@renderer/components/desktop/tools/browser/browser-navigation"
 import { getFileIcon } from "@renderer/components/desktop/tools/files/file-icons"
@@ -54,7 +55,7 @@ import {
   useDesktopSessionStore,
 } from "@renderer/stores/desktop-session"
 import { NEW_CONVERSATION_SCOPE } from "@renderer/stores/desktop-session/composer-draft-state"
-import { parseAttachmentDocumentPath, prepareFileOpenRequest } from "./file-open-request"
+import { parseAttachmentDocumentPath, prepareFileOpenRequest, sessionFileOpenPath } from "./file-open-request"
 import {
   readPersistedUtilityFileTabs,
   writePersistedUtilityFileTabs,
@@ -229,6 +230,10 @@ export function UtilityPanel({
   const workspaceProject = useDesktopSessionStore(selectActiveWorkspaceProject)
   const sessionCwd = useDesktopSessionStore((state) => selectActiveSessionRecord(state)?.cwd)
   const inSession = scopeId.startsWith("session:")
+  const [localFileScope, setLocalFileScope] = useState<string>()
+  const showSessionFiles = inSession && localFileScope !== scopeId
+  const sessionFilePath = showSessionFiles && fileOpenRequest
+    ? sessionFileOpenPath(fileOpenRequest.path, sessionCwd) : undefined
   const selectedProjectPath = inSession && workspaceProject?.localOnly
     ? sessionCwd
     : workspaceProject?.path
@@ -344,7 +349,7 @@ export function UtilityPanel({
   useEffect(() => {
     if (!fileOpenRequest || handledFileRequestId === fileOpenRequest.id) return
     if (!attachmentRequest && (
-      !preparedFileOpenRequest || preparedFileOpenRequest.placeholderPath || preparedFileOpenRequest.browserUrl
+      !preparedFileOpenRequest || preparedFileOpenRequest.placeholderPath || (!showSessionFiles && preparedFileOpenRequest.browserUrl)
     )) return
     const timer = window.setTimeout(() => {
       setHandledFileRequestId(fileOpenRequest.id)
@@ -363,7 +368,7 @@ export function UtilityPanel({
       }
       leaveImage(() =>
         setTabs((current) => {
-          const existing = current.find((tab) => tab.id === filesTabId || tab.tool === "files")
+          const existing = current.find((tab) => tab.id === filesTabId || (!showSessionFiles && tab.tool === "files"))
           if (existing) {
             setActiveTabId(existing.id)
             return current
@@ -377,6 +382,7 @@ export function UtilityPanel({
   }, [
     attachmentRequest,
     fileOpenRequest,
+    showSessionFiles,
     handledFileRequestId,
     preparedFileOpenRequest,
     setActiveTabId,
@@ -438,7 +444,7 @@ export function UtilityPanel({
 
   useEffect(() => {
     if (
-      !fileOpenRequest ||
+      showSessionFiles || !fileOpenRequest ||
       handledFileRequestId === fileOpenRequest.id ||
       !preparedFileOpenRequest?.browserUrl
     )
@@ -450,6 +456,7 @@ export function UtilityPanel({
     }, 0)
     return () => window.clearTimeout(timer)
   }, [
+    showSessionFiles,
     fileOpenRequest,
     handledFileRequestId,
     openBrowserTab,
@@ -612,6 +619,7 @@ export function UtilityPanel({
   const closingSideChat = close.request?.phase === "side-chat" && close.request.busy
 
   const selectTabNow = (tab: UtilityTab): void => {
+    if (tab.tool === "files" && tab.filePath) setLocalFileScope(scopeId)
     setActiveTabId(tab.id)
     if (tab.filePath) {
       setActiveFilePath(tab.filePath)
@@ -951,8 +959,22 @@ export function UtilityPanel({
           {activeTab?.tool === "attachment" && activeTab.attachmentAssetId && (
             <AttachmentDocumentPanel key={activeTab.id} assetId={activeTab.attachmentAssetId} />
           )}
-          {activeTab?.tool === "files" && (
-            <FilesTool
+          {activeTab?.tool === "files" && <div className="flex h-full min-h-0 flex-col">
+            {inSession && <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1">
+              <Button size="sm" variant={showSessionFiles ? "secondary" : "ghost"} onClick={() => setLocalFileScope(undefined)}>
+                会话文件
+              </Button>
+              <Button size="sm" variant={showSessionFiles ? "ghost" : "secondary"} onClick={() => setLocalFileScope(scopeId)}>
+                本机浏览
+              </Button>
+            </div>}
+            <div className="min-h-0 flex-1">
+            {showSessionFiles ? <>
+              {fileOpenRequest && !attachmentRequest && !sessionFilePath &&
+                <p role="status" className="px-3 py-2 text-sm">此路径不在会话工作区内。</p>}
+              <SessionFiles sessionID={scopeId.slice("session:".length)}
+                requestedPath={attachmentRequest ? undefined : sessionFilePath} />
+            </> : <FilesTool
               key={selectedProjectPath}
               scopeId={scopeId}
               rootPath={selectedProjectPath}
@@ -983,8 +1005,9 @@ export function UtilityPanel({
                   path.replace(/\\/g, "/").split("/").pop()
                 )
               }
-            />
-          )}
+            />}
+            </div>
+          </div>}
           {terminalMounted && (
             <TerminalTool
               active={activeTab?.tool === "terminal"}

@@ -7,6 +7,7 @@ import { samePath } from "@renderer/stores/desktop-session/helpers"
 import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 import type { DesktopSessionRecord } from "@shared/session-types"
 import { DesktopSearchDialog } from "../search/desktop-search-dialog"
+import { SessionFiles } from "../tools/files/session-files"
 import {
   ArchivedSessionList, ProjectGroup, SessionList, SessionRow,
 } from "../layout/main-layout/sidebar/sidebar-session-groups"
@@ -22,6 +23,7 @@ export default function WebSessionShell(): React.JSX.Element {
   const [search, setSearch] = useState(false)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [selected, setSelected] = useState<DesktopSessionRecord>()
+  const [filesOpen, setFilesOpen] = useState(false)
   const attempt = useRef(0)
   useSyncExternalStore(sidebarQuery.subscribe, sidebarQuery.revision)
   useEffect(() => {
@@ -109,6 +111,11 @@ export default function WebSessionShell(): React.JSX.Element {
         {selected ? <section className="mt-8">
           <h2 className="text-lg font-medium">{selected.title || "未命名会话"}</h2>
           <p className="mt-1 text-sm text-muted-foreground break-all">{selected.cwd}</p>
+          <Button variant="outline" size="sm" className="mt-3" aria-expanded={filesOpen}
+            onClick={() => setFilesOpen(open => !open)}>会话文件</Button>
+          {filesOpen && <div className="mt-2 h-80 overflow-hidden rounded-md border">
+            <SessionFiles sessionID={selected.id} />
+          </div>}
         </section> : null}
       </div>
       <DesktopSearchDialog readOnly open={search && connected} onOpenChange={setSearch}

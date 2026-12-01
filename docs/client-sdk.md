@@ -95,6 +95,15 @@ try {
 
 ## 会话工作区文件（只读）
 
+普通会话预览可用 `client.file` 的对象参数入口。两种调用共用原文件 API、路径校验及错误类型。
+
+```ts
+const directory = await client.file.list({ sessionID, path: "." }, { signal });
+const text = await client.file.readText({ sessionID, path: "README.md" }, { signal });
+```
+
+`sessionID` 由会话列表取得。限权凭据仅开放列目录与读文本。
+
 `client.files` 按会话访问 daemon 所在机器的实际工作目录，包括子会话自己的目录和独立代码工作树（worktree）。调用方提供会话 ID 和相对路径，不提交宿主目录、执行环境或权限配置。路径用 `/` 分隔，`.` 表示根目录；返回路径同样相对于会话工作区。
 
 先检查 `capabilities.features.sessionFiles >= 1`。旧 daemon 未声明此能力时应提示升级；本次增加能力标记，不改变通信协议版本。

@@ -557,7 +557,8 @@ export class VykorHttpServer {
       createTerminalRoutes(this.terminals, this.terminalEvents),
     );
     this.app.route("/projects", createProjectRoutes(this.application.projects));
-    this.app.route("/sessions", createSessionFileRoutes(this.application.files));
+    this.app.route("/sessions", createSessionFileRoutes(this.application.files, (request, sessionId) =>
+      access.isScoped(request) ? access.checkTarget(request, this.application.queries.getSession(sessionId)) : undefined));
     this.app.route(
       "/sessions",
       createSessionUtilityRoutes({

@@ -13,9 +13,10 @@ import {
 
 type Scope = Omit<SessionAccessGrant, "token"> & { origin?: string; digest: string };
 const sessionReadPaths = new Set(["/sessions", "/sessions/search", "/session-sidebar/projects"]);
+const fileReadPath = /^\/sessions\/[^/]+\/files(?:\/text)?$/;
 
 export function isSessionReadPath(path: string): boolean {
-  return sessionReadPaths.has(path);
+  return sessionReadPaths.has(path) || fileReadPath.test(path);
 }
 
 export function isHiddenSidebarProject(path: string): boolean {
@@ -77,6 +78,17 @@ export class SessionAccess {
     const scope = this.byId.get(id);
     if (scope) this.byDigest.delete(scope.digest);
     this.byId.delete(id);
+  }
+
+  isScoped(request: Request): boolean {
+    return this.authorized.has(request);
+  }
+
+  checkTarget(request: Request, session: SessionRecord | undefined): 401 | 403 | undefined {
+    const scope = this.authorized.get(request);
+    if (!scope) return;
+    if (this.byId.get(scope.id) !== scope || scope.expiresAt <= Date.now()) return 401;
+    if (!session || !this.sessionFilter(request)?.(session)) return 403;
   }
 
   allowsOrigin(origin: string, path: string): boolean {
