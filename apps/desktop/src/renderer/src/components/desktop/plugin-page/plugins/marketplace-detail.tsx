@@ -3,6 +3,7 @@ import type { MarketplaceEntry } from "@vykor/protocol"
 import { PluginDetailContent } from "./plugin-detail"
 
 const capabilityLabels: Record<string, string> = {
+  desktop: "桌面扩展",
   tool: "工具",
   tools: "工具",
   mcp: "工具服务",

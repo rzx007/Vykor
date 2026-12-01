@@ -1,4 +1,5 @@
 import { isOptionalDesktopPermission } from "@vykor/protocol"
+import { Switch } from "@renderer/components/ui/switch"
 import { groupPermissions, uiPermissionLabels } from "./plugin-permissions"
 
 export function InstallPermissionFields({ requested, selected, select }: {
@@ -17,12 +18,16 @@ export function InstallPermissionFields({ requested, selected, select }: {
           </ul>
         </div>
       ))}
-      {optional.length > 0 && <fieldset className="flex flex-col gap-1.5">
+      {optional.length > 0 && <fieldset className="flex flex-col">
         <legend className="mb-1 font-medium">可选的会话权限</legend>
-        {optional.map(permission => <label key={permission} className="flex items-center gap-2">
-          <input type="checkbox" value={permission} checked={selected.includes(permission)}
-            onChange={event => select(event.target.checked ? [...selected, permission] : selected.filter(p => p !== permission))} />
-          {uiPermissionLabels[permission]}
+        {optional.map(permission => <label key={permission} className="flex min-h-9 cursor-pointer items-center justify-between gap-4 py-1">
+          <span>{uiPermissionLabels[permission]}</span>
+          <Switch
+            aria-label={uiPermissionLabels[permission]}
+            data-permission={permission}
+            checked={selected.includes(permission)}
+            onCheckedChange={checked => select(checked ? [...selected, permission] : selected.filter(p => p !== permission))}
+          />
         </label>)}
       </fieldset>}
     </div>

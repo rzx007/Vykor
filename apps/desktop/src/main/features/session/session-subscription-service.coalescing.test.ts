@@ -616,24 +616,42 @@ describe("SessionSubscriptionService coalescing", () => {
 
   it("flushes a reconnecting frame immediately, ahead of the next window", async () => {
     vi.useFakeTimers()
+    let firstStream = true
     const client = clientWithStream(async function* () {
-      yield sessionUpdated(2)
-      yield sessionUpdated(3)
-      throw new Error("stream down")
+      if (firstStream) {
+        firstStream = false
+        yield sessionUpdated(2)
+        yield sessionUpdated(3)
+        throw new Error("stream down")
+      }
+      await new Promise<never>(() => undefined)
     })
     const { contents, sent } = webContents()
     const service = new SessionSubscriptionService({ sessionUpdateIntervalMs: 50 })
 
+    client.sessions.getState.mockResolvedValue(snapshot(3)).mockResolvedValueOnce(snapshot(1))
     await service.openSession(client as never, contents as never, "s1")
+    const first = service.bindings.primarySession(contents.id)!
     await vi.advanceTimersByTimeAsync(1)
 
     expect(service.bindings.primarySession(contents.id)).toBeUndefined()
     expect(sent).toHaveLength(1)
-    expect((sent[0]!.payload as DesktopSessionUpdate)).toMatchObject({
+    const disconnected = sent[0]!.payload as DesktopSessionUpdate
+    expect(disconnected).toMatchObject({
       kind: "snapshot",
       view: { syncStatus: "reconnecting" },
     })
-
+    expect(first.signal.aborted).toBe(true)
+    service.acknowledgeUpdate(contents.id, {
+      subscriptionId: disconnected.subscriptionId, generation: disconnected.generation,
+      deliveryId: disconnected.deliveryId, result: "applied",
+    })
+    await vi.advanceTimersByTimeAsync(2_000)
+    const resumed = service.bindings.primarySession(contents.id)!
+    expect(resumed.signal).not.toBe(first.signal)
+    expect(sent.at(-1)?.payload).toMatchObject({
+      kind: "snapshot", view: { syncStatus: "connected" },
+    })
     service.clearAll()
   })
 

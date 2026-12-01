@@ -15,7 +15,6 @@ import { RuntimeSettings } from "./runtime/runtime-settings"
 import { NotificationSettings } from "./notifications/notification-settings"
 import { AppearanceSettings } from "@renderer/components/appearance/appearance-settings"
 import { ConnectionsSettings } from "./connections/connections-settings"
-import { DesktopPluginSettings } from "./plugins/desktop-extension-settings"
 import { KeyboardShortcutsSettings } from "./general/keyboard-shortcuts-settings"
 import { ProfileSettings } from "./account/profile-settings"
 import { PersonalizationSettings } from "./personalization/personalization-settings"
@@ -36,7 +35,6 @@ const pages: Record<string, () => React.JSX.Element> = {
   键盘快捷键: KeyboardShortcutsSettings,
   用量统计: UsageSettings,
   连接: ConnectionsSettings,
-  扩展设置: DesktopPluginSettings,
   终端: TerminalSettings,
   Git: GitSettings,
   运行环境: RuntimeSettings,
@@ -78,7 +76,9 @@ export function SettingsContent({ selectedSection }: SettingsContentProps): Reac
     }
   }, [target, selectedSection])
   const Page = pages[selectedSection]
-  const ownHeading = ["个人资料", "个性化", "通知", "终端", "Git", "键盘快捷键"].includes(selectedSection)
+  const ownHeading = ["个人资料", "个性化", "通知", "终端", "Git", "键盘快捷键"].includes(
+    selectedSection
+  )
   return (
     <ScrollArea
       horizontal={false}

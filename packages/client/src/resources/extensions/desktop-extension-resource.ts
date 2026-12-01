@@ -1,5 +1,6 @@
 import {
   DESKTOP_EXTENSION_READ_FEATURE,
+  DESKTOP_CATALOG_VERSION,
   ProtocolDataError,
   type ApprovedDesktopCatalog,
   type ApprovedDesktopResourceRequest,
@@ -19,9 +20,11 @@ export class DesktopExtensionResource {
 
   async catalog(options: RequestOptions = {}): Promise<ApprovedDesktopCatalog> {
     await this.requireFeature(options.signal);
-    const { revision, contributions, settingsByPlugin } = await this.transport.request<ApprovedDesktopCatalog>(
-      "/plugins/desktop", options,
+    const { catalogVersion, revision, contributions, settingsByPlugin } = await this.transport.request<ApprovedDesktopCatalog & { catalogVersion?: number }>(
+      "/plugins/desktop", { ...options, query: { catalogVersion: DESKTOP_CATALOG_VERSION } },
     );
+    if (catalogVersion !== DESKTOP_CATALOG_VERSION)
+      throw new ProtocolDataError("Incompatible desktop catalog version; update the client and daemon together", "catalogVersion");
     return { revision: readRevision({ revision }).revision, contributions, settingsByPlugin };
   }
 

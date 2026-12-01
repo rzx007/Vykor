@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "slots": {
+    "conversation.view": [
+      {
+        "id": "trajectory",
+        "title": "轨迹",
+        "html": "./ui/trajectory.html",
+        "capabilities": ["session.readContent", "navigation.revealMessage"]
+      }
+    ]
+  }
+}

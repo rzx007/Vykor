@@ -45,6 +45,7 @@ describe("appearance preferences", () => {
   })
   it("provides the product defaults", () => {
     expect(DEFAULT_APPEARANCE_PREFERENCES).toEqual({
+      palettePreset: null,
       version: 1,
       theme: "system",
       accent: { kind: "preset", id: "neutral" },
@@ -79,6 +80,7 @@ describe("appearance preferences", () => {
           })
         )
       ).toEqual({
+        palettePreset: null,
         version: 1,
         theme: "dark",
         accent: { kind: "custom", value: "#0A6AFF" },
@@ -112,6 +114,7 @@ describe("appearance preferences", () => {
         })
       )
     ).toEqual({
+      palettePreset: null,
       version: 1,
       theme: "dark",
       accent: { kind: "preset", id: "neutral" },

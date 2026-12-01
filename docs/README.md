@@ -62,7 +62,7 @@
 - [插件能力调用](./plugin-capability-invocation-design.md)：选择插件后，本轮运行怎样装配并继承能力限制。
 - [MCP Apps](./mcp-apps.md)（[交互版](./mcp-apps.html)）：常驻页面、工具调用、授权、回执与草稿。
 - [MCP HTTP/SSE 与 OAuth](./mcp-http-transport-design.md)：传输、静态鉴权、登录、刷新和重连。
-- [Claude Code 真实插件回归](./claude-real-plugin-regression.md)：固定样本的转换、安装和发现验证。
+- [Claude Code 真实插件回归记录](./claude-real-plugin-regression.md)：2026 年 8 月固定样本的转换、安装和发现结果。
 - [斜杠命令清单](./slash-commands.md)、[分流流程](./slash-commands-flow.md)：命令由客户端还是后台处理。
 - [Skill 总览](./skills-flow.md)、[结构化输入流程](./skill-prompt-flow.md)：发现、选择、校验、加载和收尾。
 - [上下文与记忆索引](./context-memory-map.md)：信息来源、写入位置和注入时机。
@@ -85,7 +85,7 @@
 - [跨任务行为评测](./agent-behavior-evaluation.md)：脚本场景、真实模型证据及费用授权范围。
 - [真实运行验收提示词](./runtime-acceptance-prompts.md)：连接真实环境后的人工验收。
 
-日常文档检查运行 `pnpm check-docs` 与 `pnpm check:retired-ui`。有代码改动时按影响范围增加类型检查和测试，完整命令见[根 README](../README.md#检查与发布)。
+日常文档检查运行 `pnpm check-docs`。迁移文件时，再运行 `pnpm check:retired-ui` 检查退役的插件界面实现。有代码改动时按影响范围增加类型检查和测试，完整命令见[根 README](../README.md#检查与发布)。
 
 ## 待实施或待评审的提案
 

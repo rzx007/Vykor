@@ -3,6 +3,8 @@ import { ArrowLeft, ArrowRight, ExternalLink, MessageCircle, Settings2 } from "l
 import { cjk } from "@streamdown/cjk"
 import { Streamdown } from "streamdown"
 import { isPluginWebUrl } from "@vykor/protocol"
+import { PluginDisplayLocations } from "./plugin-display-locations"
+import { PluginPreferences } from "./plugin-preferences"
 import { Button } from "@renderer/components/ui/button"
 import { toast } from "@renderer/lib/toast"
 import type { DesktopPluginInfo } from "@shared/plugin-types"
@@ -12,11 +14,13 @@ import "./plugin-detail.css"
 
 export function PluginDetail({
   plugin,
+  hasDesktopEntries,
   onBack,
   onManage,
   onUse,
 }: {
   plugin: DesktopPluginInfo
+  hasDesktopEntries: boolean
   onBack: () => void
   onManage: () => void
   onUse?: (plugin: DesktopPluginInfo, prompt: string) => Promise<void>
@@ -32,6 +36,9 @@ export function PluginDetail({
     plugin.permissions.missing.length === 0 &&
     plugin.runtimeStatus.state !== "failed"
   )
+  const desktopOnly =
+    (plugin.inventory.desktop ?? 0) > 0 &&
+    Object.entries(plugin.inventory).every(([kind, count]) => kind === "desktop" || !count)
   const start = async (prompt = ""): Promise<void> => {
     if (!usable || !onUse || lock.current) return
     lock.current = true
@@ -57,14 +64,16 @@ export function PluginDetail({
             <Settings2 data-icon="inline-start" />
             管理
           </Button>
-          <Button shape="pill" disabled={!usable || starting} onClick={() => void start()}>
-            <MessageCircle data-icon="inline-start" />
-            {starting ? "正在打开…" : "立即使用"}
-          </Button>
+          {!desktopOnly && (
+            <Button shape="pill" disabled={!usable || starting} onClick={() => void start()}>
+              <MessageCircle data-icon="inline-start" />
+              {starting ? "正在打开…" : "立即使用"}
+            </Button>
+          )}
         </>
       }
       starting={starting}
-      onPrompt={usable ? (prompt) => void start(prompt) : undefined}
+      onPrompt={usable && !desktopOnly ? (prompt) => void start(prompt) : undefined}
       status={
         !usable ? (
           <p className="text-xs text-muted-foreground">
@@ -72,7 +81,14 @@ export function PluginDetail({
           </p>
         ) : undefined
       }
-    />
+    >
+      {hasDesktopEntries && (
+        <>
+          <PluginDisplayLocations pluginId={plugin.identity.id} />
+          <PluginPreferences pluginId={plugin.identity.id} />
+        </>
+      )}
+    </PluginDetailContent>
   )
 }
 

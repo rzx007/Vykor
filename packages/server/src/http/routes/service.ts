@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { DESKTOP_ID } from "@vykor/plugin-contracts/desktop";
-import { parseSkillMarketplaceInstall } from "@vykor/protocol";
+import { DESKTOP_CATALOG_VERSION, parseSkillMarketplaceInstall } from "@vykor/protocol";
 import { createMarketplaceRoutes } from "./marketplace.js";
 
 import { errorResponse, jsonResponse, readJson } from "../support.js";
@@ -255,17 +255,21 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
       }
     })
     .get("/plugins/desktop", async c => {
+      const received = c.req.query("catalogVersion");
+      if (received !== String(DESKTOP_CATALOG_VERSION)) {
+        return jsonResponse({ error: "desktop_catalog_version_mismatch", expected: DESKTOP_CATALOG_VERSION, received: received ?? null }, 426);
+      }
       if (!context.pluginService?.desktopCatalog) return errorResponse(501, "Desktop contributions are not configured");
       const scoped = context.sessionAccess?.isScoped(c.req.raw);
       const initial = context.desktopChangeRevision?.();
       try {
         const catalog = await context.pluginService.desktopCatalog();
-        if (!scoped) return jsonResponse(catalog);
+        if (!scoped) return jsonResponse({ ...catalog, catalogVersion: DESKTOP_CATALOG_VERSION });
         const denied = context.sessionAccess?.checkLifetime(c.req.raw);
         if (denied) return denied;
         if (initial !== context.desktopChangeRevision?.()) return errorResponse(409, "Desktop catalog changed");
         const { revision, contributions, settingsByPlugin } = catalog;
-        return jsonResponse({ revision, contributions, settingsByPlugin });
+        return jsonResponse({ revision, contributions, settingsByPlugin, catalogVersion: DESKTOP_CATALOG_VERSION });
       }
       catch { return errorResponse(409, "Desktop catalog changed or is unavailable"); }
     })
@@ -286,7 +290,7 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
         const params = new URL(c.req.url).searchParams;
         if (!rawRevision || !/^\d+$/.test(rawRevision) || !Number.isSafeInteger(revision) ||
           params.size !== 3 || !/^[a-z0-9.-]+$/.test(pluginId) ||
-          !DESKTOP_ID.test(id ?? "") || extra !== undefined || !["html", "image", "cover"].includes(role ?? ""))
+          !DESKTOP_ID.test(id ?? "") || extra !== undefined || !["html", "image", "cover", "component"].includes(role ?? ""))
           return errorResponse(400, "Invalid desktop resource reference");
       }
       try {

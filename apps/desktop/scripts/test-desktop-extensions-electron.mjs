@@ -57,7 +57,7 @@ try {
   await writeFile(join(profile, "records.zip"), archive)
   const recordUpdate = await JSZip.loadAsync(archive)
   const recordManifest = JSON.parse(await recordUpdate.file(manifest).async("string"))
-  recordUpdate.file(manifest, JSON.stringify({ ...recordManifest, version: "1.0.1" }))
+  recordUpdate.file(manifest, JSON.stringify({ ...recordManifest, version: "1.1.1" }))
   await writeFile(join(profile, "records-update.zip"), await recordUpdate.generateAsync({ type: "nodebuffer" }))
   const workbench = await buildWorkbenchArchive()
   await writeFile(join(profile, "workbench.zip"), workbench.archive)
@@ -79,7 +79,8 @@ try {
     if (i === 600) throw new Error("验收后台未就绪")
     await delay(100)
   }
-  const phases = process.argv.includes("--workbench-only") ? ["workbench"] :
+  const phases = process.argv.includes("--appearance-only") ? ["appearance"] :
+    process.argv.includes("--workbench-only") ? ["workbench"] :
     process.argv.includes("--session-only") ? ["session"] : ["install", "restart", "session", "workbench"]
   for (const phase of phases) {
     const child = spawn(require("electron"), ["--disable-gpu", "--user-data-dir=" + join(profile, "chromium"), harness], {

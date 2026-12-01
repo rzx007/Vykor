@@ -15,6 +15,7 @@ let port: {
 let inputs: FrameInputs
 let handshake: ReturnType<typeof vi.fn>
 let request: ReturnType<typeof vi.fn>
+let discardSessionAction: ReturnType<typeof vi.fn>
 let session: ReturnType<typeof bindFramePort>
 let changeCatalog: (snapshot: NonNullable<FrameInputs["catalog"]>) => void
 
@@ -53,10 +54,11 @@ beforeEach(() => {
   }
   handshake = vi.fn().mockResolvedValue("ready")
   request = vi.fn().mockImplementation(async ({ context }) => context)
+  discardSessionAction = vi.fn().mockResolvedValue(undefined)
   session = bindFramePort(
     frame,
     "binding",
-    { handshake, request } as unknown as DesktopExtensionsAPI,
+    { handshake, request, discardSessionAction } as unknown as DesktopExtensionsAPI,
     () => inputs,
     vi.fn(),
     listener => { changeCatalog = listener; return () => {} }
@@ -206,6 +208,7 @@ it("ends a pending draft confirmation without exposing the previous session's re
   complete({ actionId: "old", sessionId: "first" })
   await flush()
   expect(inputs.handleAction).not.toHaveBeenCalled()
+  expect(discardSessionAction).toHaveBeenCalledExactlyOnceWith({ bindingId: "binding", actionId: "old" })
   expect(port.postMessage.mock.calls).toEqual([[{ version: 1, id: "draft", error: "草稿请求已取消" }]])
 })
 

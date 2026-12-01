@@ -22,6 +22,7 @@ it("overlays verified theme settings below the user's colors and fonts, includin
   const personal = parseAppearancePreferences(
     JSON.stringify({
       version: 1,
+      palettePreset: { sourceKey: "source", pluginId: "test", id: "paper" },
       colors: { light: { foreground: "#fefefe" } },
       fontOverrides: { uiFont: true },
     })
@@ -33,5 +34,6 @@ it("overlays verified theme settings below the user's colors and fonts, includin
     codeFont: "consolas",
   })
   expect(applyExtensionTheme(personal, null)).toBe(personal)
+  expect(applyExtensionTheme(personal, { ...theme, sourceKey: "other" })).toBe(personal)
   expect(personal.colors.light.background).toBeNull()
 })

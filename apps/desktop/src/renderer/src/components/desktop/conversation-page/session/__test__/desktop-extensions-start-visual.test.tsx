@@ -69,7 +69,7 @@ beforeEach(() => {
     settingsByPlugin: {},
     localAssets: [],
     reloadRequiredBindings: [],
-    prefs: { startVisual: key, theme: null, brand: null, floating: {} },
+    prefs: { startVisual: key, brand: null, floating: {} },
   }
   host = {
     refreshCatalog: vi.fn(),

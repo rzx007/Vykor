@@ -1,8 +1,8 @@
 # Claude Code 真实插件回归
 
-> 状态：当前手动回归套件。
+> 状态：历史回归记录（2026-08-26）。
 
-这套回归用真实 Claude Code 插件源码验证完整链路：
+当时使用真实 Claude Code 插件源码走完以下流程。
 
 ```text
 Claude Code plugin source
@@ -15,51 +15,19 @@ Claude Code plugin source
   -> Runtime discover
 ```
 
-它不是普通 CI 默认测试，因为它依赖外部 GitHub 源码。目标是定期抽样真实生态输入，确认 Converter 和 Runtime 的边界仍然保守、可诊断、不误执行。
+当前 CI 使用仓内样本验证转换、校验、安装、发现和加载。运行 `pnpm --filter @vykor/plugin-converters test` 可复跑。 [转换器验收测试](../packages/plugin-converters/src/__test__/acceptance.test.ts)
 
 ## 样本来源
 
-当前样本来自 Anthropic 官方 Claude Code 插件目录：
+当时的样本来自 Anthropic 官方 Claude Code 插件目录。
 
 - Repository: `https://github.com/anthropics/claude-plugins-official`
 - 固定 commit: `b819188d2eea14e0400556ca29dbd1179a7c595b`
 - 本次回归日期：2026-08-26
 
-下载方式示例：
+当时的脚本保存在固定提交中。 [原始回归脚本](https://github.com/rzx007/Vykor/blob/3b20609b410aefd7372c1622c3a89d9ab6e71191/scripts/claude-real-plugin-regression.mjs)
 
-```powershell
-$root = Join-Path $env:TEMP 'vk-real-plugins'
-New-Item -ItemType Directory -Force -Path $root | Out-Null
-git clone --depth 1 --filter=blob:none --sparse https://github.com/anthropics/claude-plugins-official.git (Join-Path $root 'claude-plugins-official')
-Set-Location (Join-Path $root 'claude-plugins-official')
-git sparse-checkout set .claude-plugin plugins external_plugins
-git rev-parse HEAD
-```
-
-如果 HEAD 不是上面的固定 commit，应先记录新的 commit，再重新审查样本结果。
-
-## 复跑命令
-
-```powershell
-pnpm exec tsx scripts/claude-real-plugin-regression.mjs `
-  --cwd D:\code\personal-project\Vykor `
-  $env:TEMP\vk-real-plugins\claude-plugins-official\plugins\frontend-design `
-  $env:TEMP\vk-real-plugins\claude-plugins-official\plugins\commit-commands `
-  $env:TEMP\vk-real-plugins\claude-plugins-official\plugins\plugin-dev `
-  $env:TEMP\vk-real-plugins\claude-plugins-official\plugins\example-plugin `
-  $env:TEMP\vk-real-plugins\claude-plugins-official\plugins\claude-security `
-  $env:TEMP\vk-real-plugins\claude-plugins-official\plugins\ralph-loop `
-  $env:TEMP\vk-real-plugins\claude-plugins-official\plugins\explanatory-output-style `
-  $env:TEMP\vk-real-plugins\claude-plugins-official\plugins\hookify
-```
-
-脚本只把转换产物、cache 和 installed store 写到系统临时目录。默认结束后删除临时目录；需要保留现场时设置：
-
-```powershell
-$env:VYKOR_KEEP_REAL_PLUGIN_REGRESSION = '1'
-```
-
-## 当前样本结果
+## 样本结果
 
 | 样本 | 覆盖点 | 结果 | 关键观察 |
 | --- | --- | --- | --- |

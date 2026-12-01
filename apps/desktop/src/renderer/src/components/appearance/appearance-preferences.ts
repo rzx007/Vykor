@@ -1,3 +1,5 @@
+import type { DesktopExtensionKey } from "@shared/desktop-extension-types"
+
 export const APPEARANCE_STORAGE_KEY = "vykor-desktop-appearance-v1"
 
 export const UI_FONT_SIZE_RANGE = { min: 12, max: 18 } as const
@@ -14,7 +16,18 @@ export type AppearancePalette = {
   foreground: `#${string}` | null
 }
 
+export type ThemeSelection = null | "mist" | { personalId: string } | DesktopExtensionKey
+export type PersonalTheme = {
+  id: string
+  name: string
+  colors: Record<"light" | "dark", AppearancePalette>
+  uiFont?: UiFontId
+  codeFont?: CodeFontId
+}
+
 export type AppearancePreferences = {
+  palettePreset: ThemeSelection
+  personalThemes?: PersonalTheme[]
   version: 1
   theme: AppearanceTheme
   accent: { kind: "preset"; id: AccentPresetId } | { kind: "custom"; value: `#${string}` }
@@ -30,6 +43,7 @@ export type AppearancePreferences = {
 }
 
 export const DEFAULT_APPEARANCE_PREFERENCES: AppearancePreferences = {
+  palettePreset: null,
   version: 1,
   theme: "system",
   accent: { kind: "preset", id: "neutral" },
@@ -127,6 +141,42 @@ function parsePalette(value: unknown): AppearancePalette {
   }
 }
 
+function readThemeLibrary(value: unknown): PersonalTheme[] {
+  if (!Array.isArray(value)) return []
+  const themes: PersonalTheme[] = []
+  for (const item of value) {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "string" ||
+      typeof item.name !== "string" ||
+      !item.name.trim() ||
+      !isRecord(item.colors) ||
+      themes.some((theme) => theme.id === item.id)
+    )
+      continue
+    themes.push({
+      id: item.id,
+      name: item.name.trim(),
+      colors: { light: parsePalette(item.colors.light), dark: parsePalette(item.colors.dark) },
+      ...(isSetMember(UI_FONTS, item.uiFont) ? { uiFont: item.uiFont } : {}),
+      ...(isSetMember(CODE_FONTS, item.codeFont) ? { codeFont: item.codeFont } : {}),
+    })
+  }
+  return themes
+}
+
+function parseThemeSelection(value: unknown, themes: PersonalTheme[]): ThemeSelection {
+  if (value === "mist") return value
+  if (isRecord(value)) {
+    if (typeof value.personalId === "string" && themes.some((t) => t.id === value.personalId))
+      return { personalId: value.personalId }
+    const { sourceKey, pluginId, id } = value
+    if (typeof sourceKey === "string" && typeof pluginId === "string" && typeof id === "string")
+      return { sourceKey, pluginId, id }
+  }
+  return null
+}
+
 export function parseAppearancePreferences(raw: string | null): AppearancePreferences {
   if (raw === null) {
     return createDefaultPreferences()
@@ -144,7 +194,11 @@ export function parseAppearancePreferences(raw: string | null): AppearancePrefer
   }
 
   const defaults = createDefaultPreferences()
+  const personalThemes = readThemeLibrary(value.personalThemes)
+  const palettePreset = parseThemeSelection(value.palettePreset, personalThemes)
   return {
+    palettePreset,
+    ...(personalThemes.length ? { personalThemes } : {}),
     version: 1,
     theme: isSetMember(THEMES, value.theme) ? value.theme : defaults.theme,
     accent: parseAccent(value.accent),
@@ -154,12 +208,15 @@ export function parseAppearancePreferences(raw: string | null): AppearancePrefer
     },
     uiFont: isSetMember(UI_FONTS, value.uiFont) ? value.uiFont : defaults.uiFont,
     codeFont: isSetMember(CODE_FONTS, value.codeFont) ? value.codeFont : defaults.codeFont,
-    ...(isRecord(value.fontOverrides) && (value.fontOverrides.uiFont === true || value.fontOverrides.codeFont === true) ? {
-      fontOverrides: {
-        ...(value.fontOverrides.uiFont === true ? { uiFont: true as const } : {}),
-        ...(value.fontOverrides.codeFont === true ? { codeFont: true as const } : {}),
-      },
-    } : {}),
+    ...(isRecord(value.fontOverrides) &&
+    (value.fontOverrides.uiFont === true || value.fontOverrides.codeFont === true)
+      ? {
+          fontOverrides: {
+            ...(value.fontOverrides.uiFont === true ? { uiFont: true as const } : {}),
+            ...(value.fontOverrides.codeFont === true ? { codeFont: true as const } : {}),
+          },
+        }
+      : {}),
     uiFontSize: normalizeIntegerPreference(
       value.uiFontSize,
       defaults.uiFontSize,

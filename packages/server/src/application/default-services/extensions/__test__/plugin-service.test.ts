@@ -63,12 +63,13 @@ afterEach(async () => {
   await rm(scopedTmpdir, { recursive: true, force: true });
 });
 
-function service() {
+function service(uiEnabled = true) {
   return createDefaultPluginService({ current: {
     model: "test",
     apiFormat: "anthropic",
     maxTurns: 1,
     permission: { mode: "default" },
+    plugins: { enabled: true, uiEnabled },
   } });
 }
 
@@ -94,6 +95,8 @@ it("previews, approves and publishes desktop-only ZIPs through the archive servi
   const request = { cwd: root, archivePath, expectedArchiveDigest: preview.archiveDigest, approvedPermissions: [] as string[] };
   await expect(plugins.installArchive!(request)).rejects.toThrow();
   await plugins.installArchive!({ ...request, approvedPermissions: ["desktop:render"] });
+  expect((await plugins.list({ cwd: root })).plugins[0]).toMatchObject({ activation: "active", runtimeStatus: { state: "loaded", action: "none" } });
+  expect((await service(false).list({ cwd: root })).plugins[0]).toMatchObject({ activation: "inactive", runtimeStatus: { code: "desktop_disabled" } });
   expect(await plugins.desktopCatalog!()).toMatchObject({ contributions: [{ id: "clock", approvedCapabilities: ["desktop:render"] }] });
 });
 

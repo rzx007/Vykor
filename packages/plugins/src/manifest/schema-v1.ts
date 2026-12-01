@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DESKTOP_CAPABILITIES } from "@vykor/plugin-contracts/desktop";
+import { DESKTOP_PERMISSIONS } from "@vykor/plugin-contracts/desktop";
 import { isPluginIconSource } from "@vykor/plugin-contracts/presentation";
 import { PLUGIN_APP_MANIFEST_LIMITS } from "@vykor/plugin-contracts/limits";
 import type { VykorPluginManifestV1 } from "../shared/types.js";
@@ -107,8 +107,8 @@ export const VykorPluginManifestV1Schema: z.ZodType<VykorPluginManifestV1> = z
       .object({
         pluginData: z.array(z.literal("write")).min(1).max(1).optional(),
         desktop: z
-          .array(z.enum(DESKTOP_CAPABILITIES))
-          .max(DESKTOP_CAPABILITIES.length)
+          .array(z.enum(DESKTOP_PERMISSIONS))
+          .max(DESKTOP_PERMISSIONS.length)
           .refine((v) => new Set(v).size === v.length)
           .optional(),
         filesystem: permissionListSchema.optional(),

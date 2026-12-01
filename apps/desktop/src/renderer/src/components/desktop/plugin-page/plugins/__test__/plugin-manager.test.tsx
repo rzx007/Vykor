@@ -3,6 +3,7 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { DesktopPluginInfo, DesktopPluginSnapshot } from "@shared/plugin-types"
+import { ExtensionContext } from "../../../shell/desktop-extensions/context"
 
 const toastMocks = vi.hoisted(() => ({
   error: vi.fn(),
@@ -419,9 +420,15 @@ describe("PluginManager archive import", () => {
     api().confirmArchive.mockResolvedValue({ status: "installed", pluginName: "记录" })
     await render()
     await requestImport()
-    const summary = document.querySelector<HTMLInputElement>('input[value="desktop:session.readSummary"]')!
-    expect(summary.checked).toBe(false)
-    await act(async () => summary.click())
+    const summary = document.querySelector<HTMLElement>('[role="switch"][data-permission="desktop:session.readSummary"]')!
+    const content = document.querySelector<HTMLElement>('[role="switch"][data-permission="desktop:session.readContent"]')!
+    expect(summary.getAttribute("aria-checked")).toBe("false")
+    await act(async () => content.click())
+    expect(content.getAttribute("aria-checked")).toBe("true")
+    await act(async () => content.click())
+    await act(async () => summary.closest("label")!.click())
+    expect(summary.getAttribute("aria-checked")).toBe("true")
+    expect(api().confirmArchive).not.toHaveBeenCalled()
     await click("安装")
     expect(api().confirmArchive).toHaveBeenCalledWith({
       cwd: "D:/project", selectionId: "records", optionalPermissions: ["desktop:session.readSummary"],
@@ -686,6 +693,46 @@ describe("PluginManager archive import", () => {
     expect(button?.disabled).toBe(true)
     await click("立即使用")
     expect(onUse).not.toHaveBeenCalled()
+  })
+
+  it("keeps the selected installation and its desktop preferences in the same scope", async () => {
+    const user = plugin({
+      inventory: { desktop: 1 },
+      presentation: { prompts: [{ title: "写报告", prompt: "写报告" }] },
+    })
+    const managed = plugin({
+      ...user, scope: "managed", identity: { ...user.identity, displayName: "组织版" },
+    })
+    api().snapshot.mockResolvedValue({ ...snapshot, plugins: [user, managed] })
+    await act(async () => {
+      root.render(
+        <ExtensionContext.Provider value={{
+          snapshot: {
+            revision: 1, connectionGeneration: 1, sourceKey: "local", online: true,
+            localAssets: [], reloadRequiredBindings: [],
+            prefs: { startVisual: "builtin", brand: null, floating: {} },
+            entries: [{
+              scope: "managed", sourceKey: "local", version: "1.0.0", pluginId: "alpha",
+              id: "prefs", placement: "settings.extension", title: "组织偏好",
+              packageDigest: "digest", approvedCapabilities: [], requiredCapabilities: [],
+            }],
+            settingsByPlugin: { alpha: [{ id: "dense", type: "boolean", title: "紧凑", default: true }] },
+          },
+          context: { page: "plugins", theme: "light", reducedMotion: false },
+          windowVisible: true, catalogError: false, refreshCatalog: vi.fn(),
+          save: vi.fn(), open: vi.fn(), close: vi.fn(), importVisual: vi.fn(),
+        }}>
+          <PluginManager {...props} onUse={vi.fn()} />
+        </ExtensionContext.Provider>
+      )
+    })
+    await click("查看 Alpha 详情")
+    expect(host.querySelector('[aria-label="插件偏好"]')).toBeNull()
+    await click("返回插件")
+    await click("查看 组织版 详情")
+    expect(host.querySelector('[aria-label="组织版 插件详情"]')).not.toBeNull()
+    expect(host.querySelector('[aria-label="插件偏好"]')?.textContent).toContain("紧凑")
+    expect(host.querySelector<HTMLButtonElement>('[aria-label="使用示例：写报告"]')?.disabled).toBe(true)
   })
 
   it("keeps missing-permission use blocked in the shared detail without repeating its summary", async () => {

@@ -59,6 +59,8 @@ OpenCode 在指定提交中只向页面交付本机后台 URL。Electron 对来�
 
 **普通会话由可信主页面直连。插件需要原生能力时，由 daemon 定义能力接口、核对授权并派发请求，具体宿主提供实现。** 现有三批 Desktop 已有主题、起始页、浮窗、会话视图、按钮、设置和侧栏工作台。它们的桌面验收与独立 Web 的迁移进度分别记录。在普通聊天首先跑通后，Web 可按实际支持的界面位置复用同一份 `components.desktop` 清单、隔离 HTML 和插件 SDK。[有限客户端 UI 扩展设计与三批验收](./2026-10-28-desktop-ui-extensions-design.md)
 
+**2026-12-01 合并说明。** 本次合并保留远程新增的输入框三个位置、`component` 声明、组件代码及资源校验，并接入目录格式版本 2。用户已确认本轮停用在可信主页面直接执行第三方 React 组件；现有 `targetId` 按钮仍可打开隔离 iframe 视图。组件的隔离执行方案另行确认。声明有效、安装批准或读取到模块字节，都不表示插件获准继承主页面权限。[输入框扩展范围](./2026-12-01-composer-slots.md)
+
 | 从哪里发起 | 目标调用链 | 谁持有状态、谁能决定结果 |
 | --- | --- | --- |
 | 插件显示界面或操作草稿 | 主题、品牌和图片由可信主页面绘制。脚本在隔离 iframe（嵌入页面）中，经 `@vykor/plugins/desktop-sdk` 和专属消息通道请求界面宿主打开自己的视图、定位消息或插入草稿。 | 界面宿主是承载该页面的 Web 或 Desktop 客户端，掌握当前挂载、可见性和草稿。侧栏 `main.page` 即使从聊天打开也只有窗口上下文。`composer.insert` 经用户确认只追加草稿，发送仍由用户从普通聊天入口发起。[插件 SDK](../../../packages/plugins/src/desktop-sdk.ts) · [侧栏工作台示例](../../../examples/plugins/sidebar-workbench/README.md) |
@@ -68,6 +70,8 @@ OpenCode 在指定提交中只向页面交付本机后台 URL。Electron 对来�
 当前 Browser 和 Computer 各支持一个本机私有宿主连接。Browser 可先让宿主确认实际标签页和站点，再回 daemon 请求批准。Computer 在私有提交入口把宿主连接绑定到指定会话、输入和 Run，只有受信宿主能回复电脑审批。接入 Desktop 不会给正在进行的普通 Run 追加权限。其他宿主要实现相同的受信接入、目标复核和断开撤权才能承接动作。[浏览器派发与审批](../../../packages/server/src/application/browser-tools/browser-bridge.ts) · [电脑提交入口](../../../packages/server/src/http/routes/computer-host.ts) · [审批回复核验](../../../packages/server/src/permissions/permission-broker.ts)
 
 **目录和资源。** 获授 `readDesktopExtensions` 的普通凭据可通过公开 SDK 读取目录、指定目录修订下的资源和专用通知。Desktop Main 使用当前可信窗口文档的普通凭据；CLI 可为普通浏览器签发同类凭据。daemon 沿用安装来源、包摘要和资源 ID 核验，并在回包前再次检查凭据及安装修订。安装、卸载和修改授权留在管理入口。接入 Web 插件页面时仍需隔离来源、限制网络并核对实际挂载文档。[daemon 目录与资源核验](../../../packages/server/src/application/default-services/extensions/desktop-contributions.ts) · [Desktop 读取入口](../../../apps/desktop/src/main/features/desktop-extensions/runtime.ts)
+
+**聊天订阅与宿主绑定分开。** 普通聊天的快照、消息片段和事件由页面经 SDK 向 daemon 读取；Main 保留原生能力所需、可取消的现有窗口绑定。现有 Main 限权订阅按下述条件迁移，不因保留组件声明而扩大用途。
 
 **退役旧订阅有两个条件。**
 

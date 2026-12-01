@@ -46,7 +46,7 @@ export interface VykorPluginComponents {
 }
 
 export interface VykorPluginPermissions {
-  desktop?: Array<import("@vykor/plugin-contracts/desktop").DesktopCapability>;
+  desktop?: Array<import("@vykor/plugin-contracts/desktop").DesktopPermission>;
   /** Installation approval for exact reviewed app tools writing the plugin's own data. Not an OS sandbox. */
   pluginData?: Array<"write">;
   filesystem?: string[];

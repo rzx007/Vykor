@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { CURRENT_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "@vykor/protocol";
+import { CURRENT_PROTOCOL_VERSION, DESKTOP_CATALOG_VERSION, PROTOCOL_VERSION_HEADER } from "@vykor/protocol";
 import { createDefaultPluginService } from "../../application/default-services/extensions/plugin-service.js";
 import { createDefaultSettingsService } from "../../application/default-services/configuration/settings-service.js";
 import { VykorHttpServer } from "../server.js";
@@ -33,7 +33,7 @@ it("limits desktop reads and sends the current revision even if the change prece
   };
   const source = join(root, "source");
   const pluginId = "test.scoped";
-  const catalogPath = "/plugins/desktop";
+  const catalogPath = `/plugins/desktop?catalogVersion=${DESKTOP_CATALOG_VERSION}`;
   const revisionsPath = "/plugins/desktop/revisions";
   try {
     await server.application.ready();
@@ -89,7 +89,7 @@ it("limits desktop reads and sends the current revision even if the change prece
       method: "POST", body: JSON.stringify({ cwd: root }),
     });
     expect((await setEnabled(false)).status).toBe(200);
-    expect(await (await browser(catalogPath)).json()).toEqual({ revision: 2, contributions: [], settingsByPlugin: {} });
+    expect(await (await browser(catalogPath)).json()).toEqual({ catalogVersion: DESKTOP_CATALOG_VERSION, revision: 2, contributions: [], settingsByPlugin: {} });
     const stream = await browser(revisionsPath, grant.token, { signal: stop.signal });
     expect(stream.status).toBe(200);
     const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
@@ -164,6 +164,52 @@ it("limits desktop reads and sends the current revision even if the change prece
   }
 });
 
+it("reads an approved native composer component through the scoped resource route", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vykor-scoped-component-"));
+  vi.stubEnv("VYKOR_CONFIG_DIR", join(root, "config"));
+  const sourcePath = join(root, "source");
+  const settings = { model: "test", apiFormat: "anthropic" as const, permission: { mode: "default" as const }, maxTurns: 1 };
+  const server = new VykorHttpServer({ storePath: join(root, "sessions.db"), token: "instance", settings,
+    services: { plugin: createDefaultPluginService({ current: settings }) }, logger: () => {} });
+  const call = (path: string, token = "instance", body?: object) => server.app.request(path, {
+    ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+    headers: { [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), authorization: `Bearer ${token}`, "content-type": "application/json" },
+  });
+  try {
+    await server.application.ready();
+    await mkdir(join(sourcePath, ".vykor-plugin"), { recursive: true });
+    await writeFile(join(sourcePath, ".vykor-plugin/plugin.json"), JSON.stringify({
+      schemaVersion: 1, id: "test.component", name: "component", version: "1", components: { desktop: "./desktop.json" },
+      permissions: { desktop: ["nativeComponent"] },
+    }));
+    await writeFile(join(sourcePath, "desktop.json"), JSON.stringify({ schemaVersion: 1, slots: {
+      "composer.toolbar.right": [{ id: "timer", title: "Timer", component: "./timer.js" }],
+    } }));
+    const code = "export default function Timer() { return '时钟' }";
+    await writeFile(join(sourcePath, "timer.js"), code);
+    const install = { cwd: root, sourcePath, scope: "user", approvedPermissions: ["desktop:render"] };
+    expect((await call("/plugins/install-local", "instance", install)).status).toBe(400);
+    const installed = await call("/plugins/install-local", "instance", {
+      ...install, approvedPermissions: ["desktop:render", "desktop:nativeComponent"],
+    });
+    expect(installed.status, await installed.text()).toBe(200);
+    const grant = await (await call("/session-access", "instance", { projectIds: [], readDesktopExtensions: true })).json();
+    const catalog = await (await call(`/plugins/desktop?catalogVersion=${DESKTOP_CATALOG_VERSION}`, grant.token)).json();
+    const entry = catalog.contributions[0];
+    expect(entry).toMatchObject({ id: "timer", approvedCapabilities: ["desktop:render", "desktop:nativeComponent"] });
+    const resource = `/plugins/test.component/desktop/resources/timer%3Acomponent?scope=user&expectedPackageDigest=${entry.packageDigest}&revision=${catalog.revision}`;
+    const read = await call(resource, grant.token);
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({ mimeType: "text/javascript", bytesBase64: Buffer.from(code).toString("base64") });
+    expect((await call("/plugins/test.component/disable", "instance", { cwd: root })).status).toBe(200);
+    expect((await call(resource, grant.token)).status).toBe(409);
+  } finally {
+    await server.close();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("publishes an installed plugin revision through the production store and global event stream", async () => {
   const root = await mkdtemp(join(tmpdir(), "vykor-desktop-events-"));
   vi.stubEnv("VYKOR_CONFIG_DIR", join(root, "config"));
@@ -186,14 +232,20 @@ it("publishes an installed plugin revision through the production store and glob
     const installed = await server.app.request("/plugins/install-local", { method: "POST", headers,
       body: JSON.stringify({ cwd: root, sourcePath, scope: "user", approvedPermissions: ["desktop:render"] }) });
     expect(installed.status).toBe(200);
-    const catalog = await (await server.app.request("/plugins/desktop", { headers })).json();
-    expect(catalog).toMatchObject({ revision: 1, contributions: [{ id: "inter" }] });
+    const catalogPath = `/plugins/desktop?catalogVersion=${DESKTOP_CATALOG_VERSION}`;
+    for (const query of ["", `?catalogVersion=${DESKTOP_CATALOG_VERSION + 1}`]) {
+      const incompatible = await server.app.request("/plugins/desktop" + query, { headers });
+      expect(incompatible.status).toBe(426);
+      expect(await incompatible.json()).toMatchObject({ error: "desktop_catalog_version_mismatch", expected: DESKTOP_CATALOG_VERSION });
+    }
+    const catalog = await (await server.app.request(catalogPath, { headers })).json();
+    expect(catalog).toMatchObject({ catalogVersion: DESKTOP_CATALOG_VERSION, revision: 1, contributions: [{ id: "inter" }] });
     let revision = 1;
     for (const key of ["plugins.enabled", "plugins.uiEnabled"]) {
       for (const value of [false, true]) {
         const changed = await server.app.request("/settings", { method: "PATCH", headers, body: JSON.stringify({ path: key, value }) });
         expect(changed.status).toBe(200);
-        const current = await (await server.app.request("/plugins/desktop", { headers })).json();
+        const current = await (await server.app.request(catalogPath, { headers })).json();
         expect(current).toMatchObject({ revision: ++revision, contributions: value ? [{ id: "inter" }] : [] });
       }
     }

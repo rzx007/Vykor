@@ -1,7 +1,6 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { scanForbiddenSurfaces } from "./forbidden-compatibility-surfaces.mjs";
 import ts from "typescript";
 import { collectArchitecturePolicyErrors } from "./architecture-policy.mjs";
 export { checkModuleDependency } from "./architecture-policy.mjs";
@@ -395,9 +394,6 @@ function run() {
     ...policy.errors,
     ...collectArchitectureErrors(),
     ...validateLegacyBaseline(baseline, current),
-    ...scanForbiddenSurfaces({ cwd: root }).map(
-      (error) => `${error.file}:${error.line}:${error.column} forbidden ${error.surface}`,
-    ),
   ];
   if (errors.length > 0) {
     process.stderr.write(`${errors.join("\n")}\n`);

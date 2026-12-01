@@ -5,7 +5,7 @@ import type { ExtensionSession } from "./session-access"
 export const sessionPlacement = (placement: string) =>
   placement === "conversation.view" || placement === "tools.panel"
 export const acceptsSession = (entry: DesktopExtensionEntry) =>
-  sessionPlacement(entry.placement) ||
+  sessionPlacement(entry.placement) || !!entry.component ||
   (entry.placement === "shell.floating" && entry.followSession === true)
 export const sessionDenied = (): never => {
   throw new Error("当前视图没有可用的会话或所需权限。")

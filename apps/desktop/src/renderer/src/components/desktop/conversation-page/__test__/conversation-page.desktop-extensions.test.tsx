@@ -18,10 +18,11 @@ import type {
   DesktopExtensionSnapshot,
 } from "@shared/desktop-extension-types"
 import { ExtensionContext } from "../../shell/desktop-extensions/context"
-import { DesktopPluginSettings } from "../../settings-page/plugins/desktop-extension-settings"
+import { ComposerExtensions } from "../../shell/desktop-extensions/composer-extensions"
+import { PluginPreferences } from "../../plugin-page/plugins/plugin-preferences"
 import {
   ConversationExtensionTabs,
-  SessionExtensionButtons,
+  SessionHeaderActions,
 } from "../../shell/desktop-extensions/session-entries"
 import {
   SessionViewsProvider,
@@ -53,6 +54,8 @@ let root: Root,
   snapshot: DesktopExtensionSnapshot,
   host: ReturnType<typeof useSessionViews>
 const mount = vi.fn(),
+  mountComponent = vi.fn(),
+  componentInsert = vi.fn(),
   release = vi.fn(),
   save = vi.fn(),
   target = vi.fn(),
@@ -64,10 +67,11 @@ function Page() {
   return (
     <>
       <ConversationExtensionTabs />
-      <SessionExtensionButtons placement="conversation.header.actions" />
+      <SessionHeaderActions />
+      <ComposerExtensions placement="composer.toolbar.right" />
       {host?.selected && <SessionViewAnchor id={host.selected} />}
       <textarea id="message-composer" />
-      <DesktopPluginSettings />
+      <PluginPreferences pluginId="demo" />
     </>
   )
 }
@@ -118,7 +122,7 @@ beforeEach(() => {
     settingsByPlugin: {},
     localAssets: [],
     reloadRequiredBindings: [],
-    prefs: { startVisual: "builtin", theme: null, brand: null, floating: {} },
+    prefs: { startVisual: "builtin", brand: null, floating: {} },
   }
   let currentRoute: string | null = null
   mount.mockImplementation(async ({ sessionId }) => {
@@ -133,9 +137,12 @@ beforeEach(() => {
   target.mockResolvedValue(record)
   confirm.mockResolvedValue({ sessionId: "A", text: "追加" })
   discard.mockResolvedValue(undefined)
+  release.mockResolvedValue(undefined)
   vi.stubGlobal("desktop", {
     desktopExtensions: {
       mount,
+      mountComponent,
+      componentInsert,
       release,
       actionTarget: target,
       confirmSessionAction: confirm,
@@ -152,12 +159,62 @@ beforeEach(() => {
     },
   })
 })
-afterEach(() => {
-  act(() => root.unmount())
+afterEach(async () => {
+  await act(async () => root.unmount())
   container.remove()
   resetDesktopSessionStore()
   vi.clearAllMocks()
   vi.unstubAllGlobals()
+})
+
+it("keeps same-page plugin components disabled while preserving isolated composer actions", async () => {
+  const component: DesktopExtensionEntry = {
+    ...record, placement: "composer.toolbar.right", id: "templates", title: "插件模板",
+    approvedCapabilities: ["desktop:render", "desktop:nativeComponent", "desktop:composer.insert"],
+    component: { resourceId: "templates", mimeType: "text/javascript", sha256: "digest" },
+  }
+  const button = { ...action, id: "toolbar", placement: "composer.toolbar.right" } as const
+  snapshot.entries = [record, component, button]
+  mountComponent.mockResolvedValue({ bindingId: "unsafe", url: "data:text/javascript,throw new Error('plugin code must not run')" })
+  await render("A")
+  await act(async () => vi.dynamicImportSettled())
+  expect(mountComponent).not.toHaveBeenCalled()
+  expect(container.textContent).not.toContain(component.title)
+  expect(container.querySelector("textarea")?.disabled).toBe(false)
+  const control = container.querySelector<HTMLButtonElement>('[data-composer-extension] button[aria-label="打开会话记录"]')!
+  expect(control).toBeTruthy()
+  await act(async () => control.click())
+  expect(container.querySelector("iframe")).toBeTruthy()
+  expect(mount).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "A" }))
+  await render("A")
+  await render("B")
+  expect(mountComponent).not.toHaveBeenCalled()
+})
+
+it("opens a composer action in its own session and ignores a target returned after switching chats", async () => {
+  const button = { ...action, id: "toolbar", placement: "composer.toolbar.right" } as const
+  snapshot.entries = [record, button]
+  const click = () => container
+    .querySelector<HTMLButtonElement>('[data-composer-extension] button[aria-label="打开会话记录"]')!
+    .click()
+  let resolveTarget!: (entry: DesktopExtensionEntry) => void
+  target.mockReturnValueOnce(new Promise<DesktopExtensionEntry>((resolve) => {
+    resolveTarget = resolve
+  }))
+
+  await render("A")
+  await act(async () => click())
+  await render("B")
+  await act(async () => resolveTarget(record))
+  expect(host?.views).toHaveLength(0)
+
+  await act(async () => click())
+  expect(target).toHaveBeenLastCalledWith({
+    key: { id: "toolbar", pluginId: "demo", sourceKey: "source" },
+    sessionId: "B",
+  })
+  expect(host?.views.map((view) => view.sessionId)).toEqual(["B"])
+  expect(mountComponent).not.toHaveBeenCalled()
 })
 
 it("opens a validated native target, retains each session's frame and replaces private DOM on a reduced grant", async () => {
@@ -202,7 +259,7 @@ it("opens a validated native target, retains each session's frame and replaces p
   await render("B")
   expect(container.querySelectorAll("iframe")).toHaveLength(2)
   await act(async () =>
-    container.querySelector<HTMLButtonElement>('[aria-label="关闭 会话记录"]')!.click()
+    Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((tab) => tab.textContent === "对话")!.click()
   )
   expect(host?.selected).toBeNull()
 })
@@ -392,6 +449,16 @@ it("renders one set of declared fields for a plugin with multiple entries and no
   expect(save).toHaveBeenCalledWith({ kind: "setting", pluginId: "demo", id: "dense", value: false })
 })
 
+it("shows no preference section for a plugin when only another plugin has settings", async () => {
+  snapshot = {
+    ...snapshot,
+    entries: [record, { ...record, pluginId: "other", placement: "settings.extension" }],
+    settingsByPlugin: { other: [{ id: "dense", title: "紧凑布局", type: "boolean", default: true }] },
+  }
+  await render("A")
+  expect(container.querySelector("section[aria-label='插件偏好']")).toBeNull()
+})
+
 it("closes the custom settings view through its own verified port", async () => {
   let port!: { onmessage?: (event: MessageEvent) => void }
   vi.stubGlobal(
@@ -410,7 +477,7 @@ it("closes the custom settings view through its own verified port", async () => 
   }
   await render("A")
   const open = Array.from(container.querySelectorAll("button")).find(
-    (button) => button.textContent === "打开 阅读偏好"
+    (button) => button.getAttribute("aria-label") === "打开 阅读偏好"
   )!
   await act(async () => open.click())
   const frame = container.querySelector("iframe")!
@@ -429,6 +496,6 @@ it("closes the custom settings view through its own verified port", async () => 
     port.onmessage!({ data: { version: 1, id: "close", method: "view.close" } } as MessageEvent)
   )
   expect(frame.isConnected).toBe(false)
-  expect(open.textContent).toBe("打开 阅读偏好")
+  expect(open.getAttribute("aria-expanded")).toBe("false")
   expect(release).toHaveBeenCalledOnce()
 })

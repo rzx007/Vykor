@@ -82,10 +82,8 @@ export async function checkWorkbench({ win, evaluate, wait, click, frame, profil
   await wait("安装预览展示桌面扩展权限", () => evaluate("document.querySelector('[role=alertdialog]')?.innerText.includes('桌面扩展')"))
   await click("安装", "[role=alertdialog] button")
   await wait("安装后出现侧栏工作台", () => evaluate(`!!document.querySelector(${selector})`))
-  await click("春天的记录")
-  await home()
-  assert.equal(resource.count(), 0, "仅发现侧栏入口时不加载页面")
-  await open()
+  assert.equal(resource.count(), 0, "安装完成后等待用户打开工作台")
+  await click("打开 " + title, "button, a")
   const first = await loaded()
   assert.equal(resource.scopedReads.size, 3)
   const firstId = bindingId(first), firstNode = first.frameTreeNodeId

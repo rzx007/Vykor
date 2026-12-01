@@ -11,6 +11,7 @@ export function sameExtensionDocument(entry: DesktopExtensionEntry, current: Des
     current.version === entry.version &&
     current.scope === entry.scope &&
     current.placement === entry.placement &&
+    current.component?.sha256 === entry.component?.sha256 &&
     current.html?.sha256 === entry.html?.sha256 &&
     current.image?.sha256 === entry.image?.sha256 &&
     current.cover?.sha256 === entry.cover?.sha256
@@ -19,11 +20,13 @@ export function sameExtensionDocument(entry: DesktopExtensionEntry, current: Des
 
 export interface DesktopExtensionRect { x: number; y: number; width: number; height: number }
 export type DesktopStartVisual = "builtin" | "hidden" | { localId: string } | DesktopExtensionKey
+export interface PersonalBrand { id: string; name: string; iconDigest?: string }
+export type DesktopBrandChoice = DesktopExtensionKey | { localId: string } | null
 export interface DesktopExtensionPreferences {
+  personalBrands?: PersonalBrand[]
   pluginSettings?: Record<string, Record<string, string | number | boolean>>
   startVisual: DesktopStartVisual
-  theme: DesktopExtensionKey | null
-  brand: DesktopExtensionKey | null
+  brand: DesktopBrandChoice
   floating: Record<string, { rect?: DesktopExtensionRect; restore?: boolean; open?: boolean }>
 }
 export interface DesktopExtensionSnapshot {
@@ -40,7 +43,8 @@ export interface DesktopExtensionSnapshot {
 export type DesktopExtensionPreferenceChange =
   | { kind: "setting"; pluginId: string; id: string; value: string | number | boolean }
   | { kind: "startVisual"; value: DesktopStartVisual }
-  | { kind: "theme" | "brand"; value: DesktopExtensionKey | null }
+  | { kind: "brand"; value: DesktopBrandChoice }
+  | { kind: "saveBrand"; id?: string; name: string; icon: string | null }
   | { kind: "floating"; key: DesktopExtensionKey; rect?: DesktopExtensionRect; restore?: boolean; open?: boolean }
 export interface DesktopExtensionContext { theme: "light" | "dark"; reducedMotion: boolean; page: string }
 export interface DesktopExtensionSurface { width: number; height: number; pixelRatio: number; visible: boolean; seed?: string }
@@ -59,6 +63,8 @@ export interface DesktopExtensionsAPI {
   setSessionRoute(input: { sessionId: string | null }): Promise<void>
   setFrameVisible(input: { bindingId: string; visible: boolean }): Promise<void>
   actionTarget(input: { key: DesktopExtensionKey; sessionId: string }): Promise<DesktopExtensionKey>
+  mountComponent(input: { key: DesktopExtensionKey; expectedPackageDigest: string; sessionId: string; expectedConnectionGeneration: number }): Promise<{ bindingId: string; url: string }>
+  componentInsert(input: { bindingId: string; text: string }): Promise<{ bindingId: string; actionId: string; sessionId: string }>
   confirmSessionAction(input: { bindingId: string; actionId: string }): Promise<{ sessionId: string; messageId?: string; text?: string }>
   discardSessionAction(input: { bindingId: string; actionId: string }): Promise<void>
   onSessionChanged(listener: (input: { bindingId: string }) => void): () => void
@@ -72,6 +78,7 @@ export interface DesktopExtensionsAPI {
 export const DesktopExtensionChannels = {
   setSessionRoute: "desktop-extensions:session-route", setFrameVisible: "desktop-extensions:frame-visible",
   actionTarget: "desktop-extensions:action-target", confirmSessionAction: "desktop-extensions:confirm-session-action",
+  mountComponent: "desktop-extensions:mount-component", componentInsert: "desktop-extensions:component-insert",
   discardSessionAction: "desktop-extensions:discard-session-action",
   snapshot: "desktop-extensions:snapshot", savePreference: "desktop-extensions:save-preference",
   importStartVisual: "desktop-extensions:import-start-visual", image: "desktop-extensions:image",

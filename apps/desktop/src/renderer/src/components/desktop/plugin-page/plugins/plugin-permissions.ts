@@ -10,6 +10,7 @@ const permissionLabels: Record<string, string> = {
 }
 export const uiPermissionLabels: Record<string, string> = {
   "desktop:render": "在桌面显示已声明的插件界面、造型、主题或品牌",
+  "desktop:nativeComponent": "声明原生界面组件（当前宿主暂不支持执行）",
   "desktop:session.readSummary": "读取当前会话的标题、运行状态和消息数",
   "desktop:session.readContent": "读取当前会话的可见消息和工具详情",
   "desktop:navigation.revealMessage": "定位当前会话中的原消息（同时需要读取正文）",

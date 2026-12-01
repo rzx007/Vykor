@@ -30,6 +30,9 @@ export function createDesktopExtensions(ctx: AppContext) {
         if (!isCurrentOwner(owner)) return false
         contents.send(DesktopExtensionEvents.sessionChanged, { bindingId })
       },
+      componentRevoked(owner, bindingId) {
+        if (isCurrentOwner(owner)) contents.send(DesktopExtensionEvents.revoked, { bindingId })
+      },
       ownerEpoch: (id) => isCurrentOwner(id) ? requireDesktopPluginAppService().ownerEpoch(id) : undefined,
       liveFrames: (id) =>
         isCurrentOwner(id)

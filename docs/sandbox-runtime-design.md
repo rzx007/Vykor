@@ -49,7 +49,7 @@ Permission/approval 先决定工具调用是否允许，SRT 再限制 Native 进
 真实 WSL 验收覆盖 cwd、环境变量、退出码、文件读写、glob/grep、后台 Shell、stdio MCP、PTY resize 和 Ctrl-C：
 
 ```powershell
-pnpm --filter @vykor/sandbox e2e:wsl
+pnpm test:execution-integration
 ```
 
 SRT 验收：

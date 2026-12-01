@@ -2,14 +2,6 @@ import { useEffect, useState } from "react"
 
 import { SettingsResetButton } from "@renderer/components/desktop/settings-page/shared/settings-reset-button"
 import {
-  ColorPicker,
-  ColorPickerArea,
-  ColorPickerContent,
-  ColorPickerHexInput,
-  ColorPickerHue,
-  ColorPickerTrigger,
-} from "@renderer/components/motion/color-picker"
-import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -25,7 +17,6 @@ import {
   Field,
   FieldContent,
   FieldDescription,
-  FieldError,
   FieldGroup,
   FieldLabel,
   FieldTitle,
@@ -50,22 +41,15 @@ import {
   type DesktopWindowMaterialPreference,
 } from "@shared/window-material-types"
 
-import {
-  ACCENT_PRESET_COLORS,
-  APPEARANCE_SURFACES,
-  resolveAppearanceColors,
-  resolveAccentColor,
-} from "./appearance-colors"
+import { APPEARANCE_SURFACES, resolveAccentColor } from "./appearance-colors"
 import { CODE_FONT_OPTIONS, UI_FONT_OPTIONS, type AppearanceFontOption } from "./appearance-fonts"
 import {
   CODE_FONT_SIZE_RANGE,
   DEFAULT_APPEARANCE_PREFERENCES,
   GLASS_STRENGTH_RANGE,
   UI_FONT_SIZE_RANGE,
-  normalizeHexColor,
   type AppearancePalette,
   type AppearancePreferences,
-  type AccentPresetId,
   type AppearanceTheme,
   type CodeFontId,
   type ReducedMotionPreference,
@@ -73,17 +57,14 @@ import {
 } from "./appearance-preferences"
 import { useAppearance } from "./appearance-provider"
 import { ThemePreviewCard } from "./theme-preview-card"
+import { AccentColorPicker } from "./accent-color-picker"
+import { appearanceThemeBase } from "./extension-theme"
+import { AppearanceThemePicker } from "./appearance-theme-picker"
+import { AppearanceBrandPicker } from "./appearance-brand-picker"
 import { DesktopExtensionSettings } from "./desktop-extension-settings"
 import { windowMaterialDescription } from "./window-material-copy"
 
 const THEME_OPTIONS: readonly AppearanceTheme[] = ["system", "light", "dark"]
-const ACCENT_OPTIONS: readonly { id: AccentPresetId; label: string }[] = [
-  { id: "neutral", label: "中性" },
-  { id: "blue", label: "蓝色" },
-  { id: "violet", label: "紫色" },
-  { id: "terracotta", label: "陶红" },
-  { id: "green", label: "绿色" },
-]
 const MOTION_OPTIONS: readonly { value: ReducedMotionPreference; label: string }[] = [
   { value: "system", label: "跟随系统" },
   { value: "on", label: "开启" },
@@ -121,7 +102,6 @@ export function AppearanceSettings(): React.JSX.Element {
     effectivePreferences = preferences,
     extensionTheme,
     patchPreferences,
-    resolvedTheme,
     windowMaterial,
     fontAvailability,
     saveState,
@@ -131,23 +111,14 @@ export function AppearanceSettings(): React.JSX.Element {
   } = useAppearance()
   const selectedAccent = resolveAccentColor(preferences.accent)
   const accentChanged = selectedAccent !== defaultAccent
+  const themeBase = appearanceThemeBase(preferences, extensionTheme)
   const resetAccent = () => setPreference("accent", defaultPreferences.accent)
-  const palette = preferences.colors[resolvedTheme]
-  const effectivePalette = effectivePreferences.colors[resolvedTheme]
-  const requestedForeground = effectivePalette.foreground ?? defaultPaletteColor(resolvedTheme, "foreground")
-  const colors = resolveAppearanceColors(preferences.accent, resolvedTheme, effectivePalette)
-  const paletteColorChanged = (theme: (typeof COLOR_MODES)[number], key: keyof AppearancePalette) => {
-    const defaultColor = defaultPaletteColor(theme, key)
-    return extensionTheme ? preferences.colors[theme][key] !== null : (preferences.colors[theme][key] ?? defaultColor) !== defaultColor
-  }
-  const setPaletteColor = (key: keyof AppearancePalette, value: `#${string}` | null): boolean => {
-    const savedValue = !extensionTheme && value === defaultPaletteColor(resolvedTheme, key)
-      ? defaultPreferences.colors[resolvedTheme][key]
-      : value
-    return setPreference("colors", {
-      ...preferences.colors,
-      [resolvedTheme]: { ...palette, [key]: savedValue },
-    })
+  const paletteColorChanged = (
+    mode: (typeof COLOR_MODES)[number],
+    key: keyof AppearancePalette
+  ) => {
+    const override = preferences.colors[mode][key]
+    return override !== null && override !== defaultPaletteColor(mode, key)
   }
   const isWindows = typeof window !== "undefined" && window.electron?.process?.platform === "win32"
   const isMac = typeof window !== "undefined" && window.electron?.process?.platform === "darwin"
@@ -160,26 +131,28 @@ export function AppearanceSettings(): React.JSX.Element {
     (preferences[key] ?? defaultPreferences[key]) !== defaultPreferences[key] ||
     ((key === "uiFont" || key === "codeFont") && !!preferences.fontOverrides?.[key])
   function setFont<K extends "uiFont" | "codeFont">(key: K, value: AppearancePreferences[K]) {
-    if (!extensionTheme && !preferences.fontOverrides?.[key]) return setPreference(key, value)
-    return patchPreferences({ [key]: value, fontOverrides: { ...preferences.fontOverrides, [key]: true } })
+    if (!themeBase?.[key] && !preferences.fontOverrides?.[key]) return setPreference(key, value)
+    return patchPreferences({
+      [key]: value,
+      fontOverrides: { ...preferences.fontOverrides, [key]: true },
+    })
   }
   const resetPreference = (key: (typeof SCALAR_PREFERENCES)[number]) =>
-    preferenceChanged(key) ? () => {
-      if ((key === "uiFont" || key === "codeFont") && preferences.fontOverrides?.[key]) {
-        const fontOverrides = { ...preferences.fontOverrides }
-        delete fontOverrides[key]
-        return patchPreferences({ [key]: defaultPreferences[key], fontOverrides })
-      }
-      return setPreference(key, defaultPreferences[key])
-    } : undefined
-  const resetPaletteColor = (key: keyof AppearancePalette) =>
-    paletteColorChanged(resolvedTheme, key)
-      ? () => setPaletteColor(key, defaultPreferences.colors[resolvedTheme][key])
+    preferenceChanged(key)
+      ? () => {
+          if ((key === "uiFont" || key === "codeFont") && preferences.fontOverrides?.[key]) {
+            const fontOverrides = { ...preferences.fontOverrides }
+            delete fontOverrides[key]
+            return patchPreferences({ [key]: defaultPreferences[key], fontOverrides })
+          }
+          return setPreference(key, defaultPreferences[key])
+        }
       : undefined
   const hasChanges =
     SCALAR_PREFERENCES.some(preferenceChanged) ||
     windowMaterialChanged ||
     accentChanged ||
+    Boolean(preferences.palettePreset) ||
     COLOR_MODES.some((theme) => PALETTE_COLORS.some((key) => paletteColorChanged(theme, key)))
 
   const commitSingle = <T extends string>(
@@ -199,14 +172,16 @@ export function AppearanceSettings(): React.JSX.Element {
     <div data-appearance-settings className="flex flex-col gap-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p aria-live="polite" className="text-xs text-muted-foreground">
-          {saveState.status === "saved" ? "已自动保存到当前设备" : "更改会即时预览并自动保存"}
+          {saveState.status === "saved" ? "已自动保存到当前设备" : "外观偏好保存在当前设备"}
         </p>
         {hasChanges ? <ResetAppearanceDialog onReset={resetAppearance} /> : null}
       </div>
 
       <AppearanceSection
         title="模式"
-        titleAction={<SettingsResetButton label="恢复默认主题" onReset={resetPreference("theme")} />}
+        titleAction={
+          <SettingsResetButton label="恢复默认主题" onReset={resetPreference("theme")} />
+        }
       >
         <FieldGroup>
           <Field>
@@ -218,7 +193,7 @@ export function AppearanceSettings(): React.JSX.Element {
               onValueChange={(values) =>
                 commitSingle(values as AppearanceTheme[], (theme) => setPreference("theme", theme))
               }
-              className="grid w-full grid-cols-1 items-stretch sm:grid-cols-3"
+              className="grid w-full grid-cols-[repeat(auto-fit,minmax(min(100%,7.75rem),10rem))] items-stretch"
             >
               {THEME_OPTIONS.map((theme) => (
                 <ToggleGroupItem
@@ -230,7 +205,7 @@ export function AppearanceSettings(): React.JSX.Element {
                   <ThemePreviewCard
                     theme={theme}
                     selected={preferences.theme === theme}
-                    preferences={preferences}
+                    preferences={effectivePreferences}
                   />
                 </ToggleGroupItem>
               ))}
@@ -240,6 +215,8 @@ export function AppearanceSettings(): React.JSX.Element {
       </AppearanceSection>
 
       <DesktopExtensionSettings />
+      <AppearanceThemePicker />
+      <AppearanceBrandPicker />
 
       {windowMaterial && !isLinux ? (
         <AppearanceSection title="窗口">
@@ -332,86 +309,22 @@ export function AppearanceSettings(): React.JSX.Element {
         </AppearanceSection>
       ) : null}
 
-      <AppearanceSection title="颜色">
-        <FieldGroup>
-          <Field orientation="responsive">
-            <FieldContent>
-              <div className="flex items-center gap-1">
-                <FieldTitle>强调色</FieldTitle>
-                {preferences.accent.kind === "preset" && accentChanged ? (
-                  <SettingsResetButton label="恢复默认强调色" onReset={resetAccent} />
-                ) : null}
-              </div>
-              <FieldDescription>用于主要操作、链接和键盘焦点。</FieldDescription>
-            </FieldContent>
-            <ToggleGroup
-              aria-label="预设强调色"
-              variant="outline"
-              value={preferences.accent.kind === "preset" ? [preferences.accent.id] : []}
-              onValueChange={(values) =>
-                commitSingle(values as AccentPresetId[], (id) =>
-                  setPreference("accent", { kind: "preset", id })
-                )
-              }
-            >
-              {ACCENT_OPTIONS.map(({ id, label }) => (
-                <ToggleGroupItem key={id} value={id} aria-label={`${label}强调色`}>
-                  <span
-                    aria-hidden="true"
-                    className="size-3 rounded-full border border-border"
-                    style={{ backgroundColor: ACCENT_PRESET_COLORS[id] }}
-                  />
-                  {label}
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-          </Field>
-          <Separator />
-          <CustomColorField
-            id="appearance-custom-color"
-            label="自定义强调色"
-            title="自定义强调色"
-            description="输入六位颜色值，或打开选色板。列表选中与悬停底色由背景派生。"
-            initialColor={selectedAccent}
-            onChange={(value) =>
-              setPreference(
-                "accent",
-                value === defaultAccent ? defaultPreferences.accent : { kind: "custom", value }
-              )
-            }
-            onReset={preferences.accent.kind === "custom" && accentChanged ? resetAccent : undefined}
+      <AppearanceSection
+        title="强调色"
+        titleAction={
+          <SettingsResetButton
+            label="恢复默认强调色"
+            onReset={accentChanged ? resetAccent : undefined}
           />
-          <Separator />
-          <FieldDescription>
-            正在调整{resolvedTheme === "light" ? "浅色" : "深色"}模式的颜色。切换模式可分别设置。
-          </FieldDescription>
-          <CustomColorField
-            key={`background-${resolvedTheme}`}
-            id="appearance-background-color"
-            label="自定义背景色"
-            title="背景色"
-            description="工作区直接使用此色，侧栏、浮层和边框随之调整。"
-            initialColor={effectivePalette.background ?? defaultPaletteColor(resolvedTheme, "background")}
-            onChange={(value) => setPaletteColor("background", value)}
-            onReset={resetPaletteColor("background")}
+        }
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">用于主要操作、链接和键盘焦点。</p>
+          <AccentColorPicker
+            color={selectedAccent}
+            onChange={(accent) => setPreference("accent", accent)}
           />
-          <Separator />
-          <CustomColorField
-            key={`foreground-${resolvedTheme}`}
-            id="appearance-foreground-color"
-            label="自定义前景色"
-            title="前景色"
-            description="正文、控件与侧栏文字共用此色，按层级调整深浅。"
-            initialColor={requestedForeground}
-            onChange={(value) => setPaletteColor("foreground", value)}
-            onReset={resetPaletteColor("foreground")}
-          />
-          {colors.foreground !== requestedForeground ? (
-            <FieldDescription role="status">
-              前景与背景过于接近，已提高文字对比度，实际文字颜色为 {colors.foreground}。
-            </FieldDescription>
-          ) : null}
-        </FieldGroup>
+        </div>
       </AppearanceSection>
 
       <AppearanceSection title="字体">
@@ -487,7 +400,9 @@ export function AppearanceSettings(): React.JSX.Element {
           <Field orientation="horizontal">
             <FieldContent>
               <FieldLabel htmlFor="streaming-text-animation">Agent 逐字输出动画</FieldLabel>
-              <FieldDescription>新文字逐字淡入；开启减少动态效果时暂停，长回复保留性能保护。</FieldDescription>
+              <FieldDescription>
+                新文字逐字淡入；开启减少动态效果时暂停，长回复保留性能保护。
+              </FieldDescription>
             </FieldContent>
             <Switch
               id="streaming-text-animation"
@@ -499,100 +414,6 @@ export function AppearanceSettings(): React.JSX.Element {
         </FieldGroup>
       </AppearanceSection>
     </div>
-  )
-}
-
-function CustomColorField({
-  id,
-  label,
-  title,
-  description,
-  initialColor,
-  onChange,
-  onReset,
-}: {
-  id: string
-  label: string
-  title: string
-  description: string
-  initialColor: string
-  onChange: (value: `#${string}`) => boolean
-  onReset?: () => boolean
-}): React.JSX.Element {
-  const [draft, setDraft] = useState({ savedColor: initialColor, value: initialColor })
-  // 外部设置改变时同步草稿，保留输入节点与焦点，也不需要渲染后的额外同步。
-  if (draft.savedColor !== initialColor) {
-    setDraft({ savedColor: initialColor, value: initialColor })
-  }
-  const customColor = draft.savedColor === initialColor ? draft.value : initialColor
-  const setCustomColor = (value: string): void => setDraft({ savedColor: initialColor, value })
-  const normalizedCustomColor = normalizeHexColor(customColor)
-  const customColorInvalid = normalizedCustomColor === null
-
-  const handleCommit = (value: string): void => {
-    setCustomColor(value)
-    const normalized = normalizeHexColor(value)
-    if (normalized && !onChange(normalized)) setCustomColor(initialColor)
-  }
-
-  return (
-    <Field orientation="responsive" data-invalid={customColorInvalid || undefined}>
-      <FieldContent>
-        <div className="flex items-center gap-1">
-          <FieldLabel htmlFor={id}>{title}</FieldLabel>
-          <SettingsResetButton
-            label={`恢复默认${title}`}
-            onReset={
-              onReset
-                ? () => {
-                    if (onReset()) setCustomColor(initialColor)
-                  }
-                : undefined
-            }
-          />
-        </div>
-        <FieldDescription id={`${id}-description`}>{description}</FieldDescription>
-        {customColorInvalid ? (
-          <FieldError id={`${id}-error`}>请输入完整的六位颜色值，例如 #006AFF。</FieldError>
-        ) : null}
-      </FieldContent>
-      <div className="flex w-full max-w-52 items-center justify-center gap-2">
-        <ColorPicker
-          aria-label={`${label}选择器`}
-          value={normalizedCustomColor ?? initialColor}
-          alpha={false}
-          onValueChange={handleCommit}
-          className="w-fit max-w-none flex-none gap-0"
-        >
-          <ColorPickerTrigger
-            aria-label={`${label}选色板`}
-            aria-describedby={`${id}-description`}
-            title="打开选色板"
-            className="size-7 rounded-full border-0 bg-transparent p-0 hover:border-0 hover:bg-transparent"
-          >
-            <span className="sr-only">打开选色板</span>
-          </ColorPickerTrigger>
-          <ColorPickerContent aria-label={`${label}选择器`} align="end">
-            <ColorPickerArea label={`${label}饱和度和亮度`} />
-            <ColorPickerHue label={`${label}色相`} />
-            <ColorPickerHexInput aria-label={`${label}色值`} />
-          </ColorPickerContent>
-        </ColorPicker>
-        <Input
-          id={id}
-          aria-label={label}
-          aria-describedby={
-            customColorInvalid ? `${id}-description ${id}-error` : `${id}-description`
-          }
-          aria-invalid={customColorInvalid || undefined}
-          value={customColor}
-          maxLength={7}
-          spellCheck={false}
-          className="font-mono uppercase"
-          onChange={(event) => handleCommit(event.target.value)}
-        />
-      </div>
-    </Field>
   )
 }
 

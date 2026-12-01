@@ -24,4 +24,4 @@
 
 统计组装、刷新和模型容量解析放在这里；模型目录与供应商配置放在 default-services/models。`__test__/context-usage-live-binder.test.ts` 覆盖绑定归属与重复释放；Application 的同步构造失败和正常关闭回归放在上层 `__test__/daemon-application-context-usage.test.ts`。
 
-测试放在本分类同层的 `__test__/`；覆盖多个子分类的测试放在共同上层的 `__test__/`。迁移文件时同步导入、公开入口、文档链接与旧引用清单。
+测试放在本分类同层的 `__test__/`；覆盖多个子分类的测试放在共同上层的 `__test__/`。迁移文件时同步导入、公开入口和文档链接。

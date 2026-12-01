@@ -104,27 +104,25 @@ function imageType(
 async function loadFile(
   root: string,
   id: string,
-  role: "html" | "image" | "cover",
+  role: "html" | "image" | "cover" | "component",
   declaredPath: string,
   brand: boolean,
 ): Promise<DesktopFileMetadata> {
-  const html = role === "html";
-  if (html && !/\.html?$/i.test(declaredPath))
+  if (role === "html" && !/\.html?$/i.test(declaredPath))
     throw new Error("desktop_html_invalid");
+  const textType = role === "html" ? "text/html" : role === "component" ? "text/javascript" : undefined;
   const file = await readPluginFileBytes(
     root,
     declaredPath,
     PLUGIN_APP_RESOURCE_LIMITS.htmlBytes,
-    html ? "utf8" : "binary",
+    textType ? "utf8" : "binary",
   );
   if (!file.bytes.length) throw new Error("desktop_resource_empty");
-  const mimeType = html
-    ? "text/html"
-    : imageType(
-        file.bytes,
-        declaredPath,
-        brand ? "brand" : role === "cover" ? "cover" : "visual",
-      );
+  const mimeType = textType ?? imageType(
+    file.bytes,
+    declaredPath,
+    brand ? "brand" : role === "cover" ? "cover" : "visual",
+  );
   return {
     declaredPath,
     resolvedPath: file.path,
@@ -178,11 +176,10 @@ export async function loadDesktopContributions(
       continue;
     }
     const entry = checked.data;
-    if (
-      entry.capabilities?.some(
-        (cap) => !manifest.permissions?.desktop?.includes(cap),
-      )
-    ) {
+    const capabilities = "component" in entry
+      ? ["nativeComponent" as const, ...(manifest.permissions?.desktop ?? []).filter(cap => cap === "composer.insert")]
+      : entry.capabilities ?? [];
+    if (capabilities.some((cap) => !manifest.permissions?.desktop?.includes(cap))) {
       result.diagnostics.push({
         ...location,
         code: "desktop_capability_undeclared",
@@ -194,7 +191,7 @@ export async function loadDesktopContributions(
     const requiredCapabilities = [
       ...new Set([
         "desktop:render",
-        ...(entry.capabilities ?? []).map((cap) => "desktop:" + cap),
+        ...capabilities.map((cap) => "desktop:" + cap),
       ]),
     ];
     const contribution: DesktopContributionDescription = {
@@ -205,7 +202,7 @@ export async function loadDesktopContributions(
     };
     const files: DesktopFileMetadata[] = [];
     try {
-      for (const role of ["html", "image", "cover"] as const) {
+      for (const role of ["html", "image", "cover", "component"] as const) {
         const declaredPath = (entry as Partial<Record<typeof role, string>>)[
           role
         ];
@@ -281,7 +278,7 @@ export async function readDesktopContributionBytes(
     root,
     metadata.declaredPath,
     PLUGIN_APP_RESOURCE_LIMITS.htmlBytes,
-    metadata.descriptor.mimeType === "text/html" ? "utf8" : "binary",
+    metadata.descriptor.mimeType.startsWith("text/") ? "utf8" : "binary",
   );
   if (
     file.path !== metadata.resolvedPath ||

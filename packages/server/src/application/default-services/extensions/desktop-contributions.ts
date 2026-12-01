@@ -14,7 +14,7 @@ import {
   type InstalledPluginStoreV1,
 } from "@vykor/plugins";
 
-function installedWinners(store: InstalledPluginStoreV1) {
+export function installedWinners(store: InstalledPluginStoreV1) {
   return selectPluginInstallationWinners(
     Object.values(store.plugins).filter((record) => record.enabled),
   );
@@ -40,10 +40,14 @@ async function loadWinner(record: InstalledPluginRecord) {
         record.requestedPermissions.includes(cap) &&
         record.approvedPermissions.includes(cap),
     );
-    if (approvedCapabilities.includes("desktop:render"))
+    if (
+      approvedCapabilities.includes("desktop:render") &&
+      (!entry.component || approvedCapabilities.includes("desktop:nativeComponent"))
+    )
       contributions.push({
         ...entry,
         pluginId: record.id,
+        pluginDisplayName: plugin.manifest.displayName ?? plugin.manifest.name,
         scope: record.scope,
         version: record.currentVersion,
         packageDigest,
@@ -122,7 +126,7 @@ export async function desktopResource(
     verified.packageDigest !== input.expectedPackageDigest ||
     !verified.plugin?.desktop ||
     !verified.contributions?.some((entry) =>
-      [entry.image, entry.cover, entry.html].some(
+      [entry.image, entry.cover, entry.html, entry.component].some(
         (resource) => resource?.resourceId === input.resourceId,
       ),
     )

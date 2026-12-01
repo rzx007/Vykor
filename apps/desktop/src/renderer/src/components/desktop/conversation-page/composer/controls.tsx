@@ -288,6 +288,7 @@ export function HeaderIconButton({
       title={label}
       aria-label={label}
       aria-pressed={pressed}
+      shape="circle"
       onClick={onClick}
       className="text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
     >

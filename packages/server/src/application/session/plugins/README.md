@@ -30,10 +30,10 @@
 | [session-plugin-capability-service.ts](./session-plugin-capability-service.ts) | `SessionPluginCapabilityServiceContext`、`SessionPluginCapabilityService` |
 | [session-plugin-selection.ts](./session-plugin-selection.ts) | `InputPluginScope`、`RunPluginSelection`、`capturePluginSelectionPolicy`、`emptyPluginScope` 等 |
 
-历史展示记录服务保留在本分类，只读取已保存的历史记录。迁移该服务时要同步专用依赖检查和历史引用清单。
+历史展示记录服务保留在本分类，只读取已保存的历史记录。迁移该服务时要同步 `pnpm check:retired-ui` 中的依赖检查。
 
 ## 测试与维护
 
 会话范围的插件策略、绑定和应用操作放在这里；插件安装与市场实现放在 default-services/extensions。
 
-测试放在本分类同层的 `__test__/`；覆盖多个子分类的测试放在共同上层的 `__test__/`。迁移文件时同步导入、公开入口、文档链接与旧引用清单。
+测试放在本分类同层的 `__test__/`；覆盖多个子分类的测试放在共同上层的 `__test__/`。迁移文件时同步导入、公开入口和文档链接。

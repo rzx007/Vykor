@@ -11,7 +11,9 @@
 ## 主要文件
 
 - [plugin-manager.tsx](plugin-manager.tsx)
-- [plugin-detail.tsx](plugin-detail.tsx)
+- [plugin-detail.tsx](plugin-detail.tsx) 在已安装详情展示这个插件的入口和偏好。
+- [plugin-preferences.tsx](plugin-preferences.tsx) 只读取当前插件声明的字段和设置视图。未声明偏好的插件只展示它提供的功能。
+- [plugin-display-locations.tsx](plugin-display-locations.tsx) 按当前插件已核实的声明分组展示窗口剪影和入口。工作台打开对应页面，浮窗的打开与重启恢复在详情内操作，造型、主题和品牌跳到外观页对应字段。
 - [plugin-editor.tsx](plugin-editor.tsx)
 - [install-permission-fields.tsx](install-permission-fields.tsx) 用于归档、Git 和市场插件安装确认。
 

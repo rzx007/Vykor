@@ -104,6 +104,8 @@ export function Composer({
   onRetryAttachment,
   onRemoveAttachment,
   contextContent,
+  toolbarLeft,
+  toolbarRight,
 }: {
   id: string
   composerScope?: string
@@ -163,6 +165,8 @@ export function Composer({
   onRetryAttachment?: (draftId: string) => void | Promise<void>
   onRemoveAttachment?: (draftId: string) => void | Promise<void>
   contextContent?: ReactNode
+  toolbarLeft?: ReactNode
+  toolbarRight?: ReactNode
 }): React.JSX.Element {
   const browserAnnotations = useDesktopSessionStore(state =>
     composerScope ? state.composerDraftsByScope[composerScope]?.browserAnnotations : undefined
@@ -337,12 +341,17 @@ export function Composer({
 
   return (
     <form
+      noValidate
       className={cn(
         "@container/composer relative min-w-0 overflow-visible rounded-2xl bg-background shadow-composer ring-1 ring-black/7 dark:bg-card dark:ring-white/12",
         className
       )}
       onSubmit={(event) => {
         event.preventDefault()
+        const submitter = (event.nativeEvent as SubmitEvent).submitter ?? document.activeElement
+        if (submitter?.closest("[data-composer-extension]") ||
+          (document.activeElement instanceof HTMLInputElement &&
+            document.activeElement.closest("[data-composer-extension]"))) return
         submit()
       }}
       onKeyDown={(event) => {
@@ -652,7 +661,9 @@ export function Composer({
             closePicker()
           }}
         />
+        {toolbarLeft}
         <div className="ml-auto flex min-w-0 max-w-full basis-40 grow shrink-0 items-center justify-end gap-0.5">
+          {toolbarRight}
           <ModelPicker
             open={activePicker === "model"}
             onOpenChange={(open) => setActivePicker(open ? "model" : null)}

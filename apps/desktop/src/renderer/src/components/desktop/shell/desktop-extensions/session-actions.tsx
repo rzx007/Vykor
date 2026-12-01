@@ -23,6 +23,7 @@ type VerifiedAction = { bindingId: string; actionId: string; sessionId: string }
 type Preview = VerifiedAction & {
   text: string
   editor: HTMLElement
+  inserted?: boolean
   finish: (success: boolean) => void
 }
 export type SessionActionHost = {
@@ -82,7 +83,10 @@ export function useSessionActions(sessionId: string | null, showConversation: ()
   })
   useEffect(() => () => pending.current?.finish(false), [])
   const handleAction: SessionActionHost["handleAction"] = async (method, action, text, signal) => {
-    if (!isCurrent(action.sessionId) || signal.aborted) return false
+    if (!isCurrent(action.sessionId) || signal.aborted) {
+      void api.discardSessionAction(action).catch(() => {})
+      return false
+    }
     if (method === "navigation.revealMessage") {
       const confirmed = await api.confirmSessionAction({
         bindingId: action.bindingId,
@@ -171,6 +175,7 @@ export function useSessionActions(sessionId: string | null, showConversation: ()
         scope,
         composerDocument([...draft.items, { type: "text", text: confirmed.text }])
       )
+      item.inserted = true
       item.finish(true)
     } catch {
       item.finish(false)
@@ -185,7 +190,7 @@ export function useSessionActions(sessionId: string | null, showConversation: ()
           if (!open) preview.finish(false)
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent finalFocus={() => preview.inserted ? writableEditor(preview.sessionId) : true}>
           <AlertDialogHeader>
             <AlertDialogTitle>追加到当前会话草稿？</AlertDialogTitle>
             <AlertDialogDescription>确认后会将以下文字放到现有草稿末尾。</AlertDialogDescription>

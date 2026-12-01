@@ -20,7 +20,11 @@ export async function buildDesktopPage(entryUrl, name, writeOutput = false) {
   const html = template.replace("<!-- OFFLINE_SCRIPT -->",
     () => "<script>" + script.outputFiles[0].text.replace(/<\/script/gi, "<\\/script") + "</script>")
   const zip = new JSZip()
-  for (const path of [".vykor-plugin/plugin.json", "ui/desktop.json"]) zip.file(path, await readFile(join(directory, path)))
+  for (const path of [".vykor-plugin/plugin.json", "ui/desktop.json", "LICENSE"]) zip.file(path, await readFile(join(directory, path)))
+  const manifest = JSON.parse(await zip.file("ui/desktop.json").async("string"))
+  for (const { component } of Object.values(manifest.slots).flat()) {
+    if (component) zip.file(component.slice(2), await readFile(join(directory, component)))
+  }
   const htmlPath = "ui/" + name + ".html"
   zip.file(htmlPath, html)
   const archive = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" })

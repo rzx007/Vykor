@@ -110,7 +110,7 @@ SQLite 保存可重读的运行事实，Runtime 保存当前进程中的执行�
 | 命令 | 用途 |
 | --- | --- |
 | `pnpm check-docs` | 文档分类、导航、链接、源码路径与协议版本声明 |
-| `pnpm check:retired-ui` | 退役界面实现和精确历史引用登记 |
+| `pnpm check:retired-ui` | 退役插件界面的实现路径、SDK 导出、构建产物和只读历史依赖 |
 | `pnpm --filter <包名> test` | 被修改模块的测试 |
 | `pnpm check-types` | 工作区及 Server/Client 联合类型检查 |
 | `pnpm test` | 全量工作区与跨包测试 |

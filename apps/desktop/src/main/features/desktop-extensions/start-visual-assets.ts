@@ -41,12 +41,16 @@ export async function localVisualImage(
   asset: LocalAsset,
   kind: "image" | "cover"
 ): Promise<string | null> {
-  const digest = kind === "image" ? asset.id : asset.coverDigest
+  return kind === "image" ? readLocalImage(directory, asset.id, asset.mime) :
+    readLocalImage(directory, asset.coverDigest, "image/png")
+}
+
+export async function readLocalImage(directory: string, digest: string, mime: LocalAsset["mime"]): Promise<string | null> {
   if (!/^[a-f0-9]{64}$/.test(digest)) return null
   try {
     const bytes = await readFile(join(directory, digest))
     return bytes.byteLength <= byteLimit && hashAsset(bytes) === digest
-      ? await checkedImage(bytes, kind === "image" ? asset.mime : "image/png")
+      ? await checkedImage(bytes, mime)
       : null
   } catch {
     return null
@@ -85,4 +89,22 @@ export async function importVisualAsset(directory: string, path: string): Promis
   atomicSave(join(directory, id), bytes)
   atomicSave(join(directory, coverDigest), cover)
   return { id, coverDigest, mime, title: basename(path).slice(0, 200) }
+}
+
+// Personal brand icons are fixed-size raster thumbnails. Store the normalized PNG by content
+// so an edited brand stays available if the original file or plugin is removed.
+export async function storeBrandIcon(directory: string, dataUrl: string): Promise<string> {
+  const prefix = "data:image/png;base64,"
+  if (typeof dataUrl !== "string" || !dataUrl.startsWith(prefix) || dataUrl.length > 128 * 1024)
+    throw new Error("图标必须是大小不超过 128 × 128 的 PNG 缩略图。")
+  const bytes = Buffer.from(dataUrl.slice(prefix.length), "base64")
+  const image = sharp(bytes, { limitInputPixels: 128 * 128 })
+  const meta = await image.metadata()
+  if (meta.format !== "png" || !meta.width || !meta.height || meta.width > 128 || meta.height > 128)
+    throw new Error("图标格式或大小不受支持。")
+  const png = await image.png().toBuffer()
+  const digest = hashAsset(png)
+  await mkdir(directory, { recursive: true })
+  atomicSave(join(directory, digest), png)
+  return digest
 }

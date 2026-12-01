@@ -20,7 +20,7 @@
 
 要读取当前会话，可参考[会话记录助手](../examples/plugins/session-records/README.md)。它用同一页离线 HTML 提供会话标签和右侧面板。安装时分别批准摘要、分页正文与工具详情、定位原消息和追加草稿。头部和输入区的按钮通过同插件的 `targetId` 打开视图。
 
-要给主窗口增加起始页造型、浮窗、主题或应用内品牌，可以直接复制[狐狸桌面模板](../skills/create-plugin/templates/desktop-visuals/README.md)。根清单的 `components.desktop` 指向一份按显示位置组织的 `slots` 声明。模板可离线打包，导入后从「设置 → 外观」选择效果。
+要给主窗口增加起始页造型、浮窗、主题或应用内品牌，可以直接复制[狐狸桌面模板](../skills/create-plugin/templates/desktop-visuals/README.md)。根清单的 `components.desktop` 指向一份按显示位置组织的 `slots` 声明。模板可离线打包，导入后可从「插件 → 已安装」查看各个位置并打开浮窗，从「设置 → 外观」选择全局造型、主题和品牌。
 
 持有本仓库时，在仓库根目录执行以下命令，将工程生成到相邻独立插件仓库的 `plugins/my-weather` 子目录；申请市场收录时，`source.path` 就是 `plugins/my-weather`。工程子目录不能已经存在；需要 Node.js 24。独立安装 Skill 的作者使用 Skill 绝对路径调用同一脚本：
 

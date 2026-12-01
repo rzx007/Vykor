@@ -25,6 +25,8 @@
 
 `main.page` 工作台使用包内 HTML，`navigation.position` 固定为 `sidebar`，图标取自公共契约的 `DESKTOP_SIDEBAR_ICONS`。加载器把通过校验的导航信息随页面返回给侧栏。
 
+`composer.above`、`composer.toolbar.left` 和 `composer.toolbar.right` 接受打开隔离视图的 `targetId` 按钮。`component` 声明及包内 JS 资源校验继续保留，组件仍需声明 `permissions.desktop` 中的 `nativeComponent`；当前桌面不挂载同页面组件，安装批准不会解除这项限制。
+
 ## 状态放在哪里
 
 安装文件和安装记录由 installation 管理；加载与激活结果、运行期实例由调用方管理。

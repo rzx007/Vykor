@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { SessionMessagePartRecord, VykorClientState } from "@rzx/client"
-import { CURRENT_PROTOCOL_VERSION, type DesktopContributionCatalog, type DesktopContributionEntry } from "@vykor/protocol"
+import { CURRENT_PROTOCOL_VERSION, type DesktopContributionCatalog, type DesktopContributionEntry, type DesktopContributionResource } from "@vykor/protocol"
 import { IpcChannels, IpcEvents } from "../../../../shared/ipc-channels"
 import { sessionIpcContribution } from "../../session/ipc"
 import { desktopSessionService } from "../../session/session-service"
@@ -197,7 +197,7 @@ function host(connected?: { primarySession: () => ReturnType<typeof desktopSessi
       { ...base, id: "panel", placement: "tools.panel" },
       { ...base, id: "follow", placement: "shell.floating", followSession: true },
       { ...base, id: "cfg", placement: "settings.extension" },
-      { ...base, id: "open", placement: "composer.actions", targetId: "panel" },
+      { ...base, id: "open", placement: "composer.above", targetId: "panel" },
     ] as DesktopContributionEntry[],
   }
   let onUpdate: ((owner: number) => void) | undefined,
@@ -209,6 +209,7 @@ function host(connected?: { primarySession: () => ReturnType<typeof desktopSessi
     }
   })
   const changed = vi.fn()
+  const componentRevoked = vi.fn()
   const detail = vi.fn(async (_session: string, _message: string, _part: string, _signal: AbortSignal) =>
     sessionToolPart(state.primary, "m2", "tool"))
   const catalog = vi.fn(async () => ({
@@ -217,7 +218,8 @@ function host(connected?: { primarySession: () => ReturnType<typeof desktopSessi
     diagnostics: [],
     revision: state.revision,
   }))
-  const bytes = vi.fn(async () => ({ ...resource, bytes: html }))
+  const bytes = vi.fn(async (): Promise<DesktopContributionResource & { bytes: Uint8Array<ArrayBuffer> }> =>
+    ({ ...resource, bytes: html }))
   const grantSignal = new AbortController().signal
   const service = new DesktopExtensionService({
     preferences: prefs,
@@ -230,6 +232,7 @@ function host(connected?: { primarySession: () => ReturnType<typeof desktopSessi
     })),
     onSessionUpdate: observe,
     sessionChanged: changed,
+    componentRevoked,
     changed: () => {},
     chooseFile: async () => null,
     getConnection: async () => ({
@@ -291,6 +294,7 @@ function host(connected?: { primarySession: () => ReturnType<typeof desktopSessi
     catalog,
     bytes,
     changed,
+    componentRevoked,
     observe,
     emit: () => onUpdate?.(5),
     listening: () => !!onUpdate,
@@ -436,6 +440,21 @@ it("binds a scoped primary opened through IPC to extension reads without forward
   await expect(h.request(binding, "session.readSummary")).rejects.toThrow()
   await expect(openSession.handler(event, "outside")).rejects.toMatchObject({ status: 403 })
   expect(bindings.getOwnerSessionToken(owner.id, "outside")).toBeUndefined()
+})
+
+it("rejects same-page component execution even when the package has native approval", async () => {
+  const h = host()
+  const bytes = Buffer.from('import React from "react"; export default React.Fragment')
+  const component = { resourceId: "templates:component", mimeType: "text/javascript" as const, sha256: hashAsset(bytes) }
+  const caps = ["desktop:render", "desktop:nativeComponent", "desktop:composer.insert"]
+  const entry: DesktopContributionEntry = { ...h.state.entries[0]!, id: "templates", html: undefined,
+    placement: "composer.toolbar.left", component, requiredCapabilities: caps, approvedCapabilities: caps }
+  h.state.entries.push(entry)
+  h.bytes.mockResolvedValue({ ...component, bytes })
+  const { connectionGeneration } = await h.service.snapshot(5)
+  const input = { key: h.key(entry.id), expectedPackageDigest: entry.packageDigest, sessionId: "chat", expectedConnectionGeneration: connectionGeneration }
+  await expect(h.service.mountComponent(5, input)).rejects.toThrow("desktop_extension_native_component_unsupported")
+  await expect(h.service.mount(5, input)).rejects.toThrow("desktop_extension_native_component_unsupported")
 })
 it("pins primary-session views and isolates per-session state and page cursors", async () => {
   const h = host(),
@@ -595,6 +614,7 @@ it("consumes action tickets once, rejects changed session or grants, and validat
   })
   await expect(h.service.confirmSessionAction(5, ticket)).rejects.toThrow()
   const insert = await ask("composer.insert", { text: "new draft" })
+  await expect(ask("navigation.revealMessage", { messageId: "m2" })).rejects.toThrow()
   h.service.setFrameVisible(5, { bindingId: a, visible: false })
   await expect(
     h.service.confirmSessionAction(5, { bindingId: a, actionId: insert.actionId })
