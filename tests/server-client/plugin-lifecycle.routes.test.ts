@@ -173,10 +173,10 @@ describe("plugin lifecycle routes with real installation, discovery, registry an
       await expectRuntimeStopped(runtime);
       expect(routes.closedCwds).toEqual([fixture.cwds[0]]);
       expect(routes.reloadResponses[0]!.plugins[0]).toMatchObject({
-        installation: "invalid", activation: "reload-required",
+        installation: "invalid", activation: "inactive",
         diagnostics: [expect.objectContaining({ code: "plugin_installation_permissions_mismatch" })],
       });
-      expect(output).toContain("[enabled/invalid/reload-required]");
+      expect(output).toContain("[enabled/invalid/inactive]");
       expect(output).toContain("plugin_installation_permissions_mismatch");
       expect(output).toContain("network:example.test");
       expect(output).toContain("vk plugin link <source>");
