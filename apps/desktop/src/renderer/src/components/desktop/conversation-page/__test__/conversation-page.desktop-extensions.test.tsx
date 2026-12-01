@@ -202,7 +202,7 @@ it("opens a validated native target, retains each session's frame and replaces p
   await render("B")
   expect(container.querySelectorAll("iframe")).toHaveLength(2)
   await act(async () =>
-    container.querySelector<HTMLButtonElement>('[aria-label="关闭 会话记录"]')!.click()
+    Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((tab) => tab.textContent === "对话")!.click()
   )
   expect(host?.selected).toBeNull()
 })

@@ -4,7 +4,6 @@ import {
   FileDiff,
   FileText,
   Link,
-  ListFilter,
   Plus,
   RefreshCw,
   X,
@@ -165,6 +164,7 @@ function SessionSummary({
             type="button"
             variant="ghost"
             size="icon-sm"
+            shape="circle"
             aria-label="当前聊天的工作摘要"
             title="当前聊天的工作摘要"
             disabled={!view}
@@ -172,7 +172,11 @@ function SessionSummary({
           />
         }
       >
-        <ListFilter />
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round">
+          <circle cx="5" cy="6" r="3" />
+          <circle cx="5" cy="18" r="3" />
+          <path d="M12 6h10M12 18h10" />
+        </svg>
       </PopoverTrigger>
       <PopoverContent
         align="end"

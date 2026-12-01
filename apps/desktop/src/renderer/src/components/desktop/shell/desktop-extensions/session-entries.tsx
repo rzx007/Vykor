@@ -8,8 +8,8 @@ import {
   PanelsTopLeft,
   Puzzle,
   Search,
-  X,
 } from "lucide-react"
+import { Tabs, TabsList, TabsTrigger } from "@renderer/components/motion/tabs"
 import { Button } from "@renderer/components/ui/button"
 import {
   DropdownMenu,
@@ -38,52 +38,36 @@ export function ConversationExtensionTabs() {
   if (!session?.sessionId || !host?.snapshot?.online) return null
   const entries = host.snapshot.entries.filter((e) => e.placement === "conversation.view")
   if (!entries.length) return null
+  const selected = session.views.find((view) => view.id === session.selected && view.sessionId === session.sessionId)
+  const indicatorStyle = "inset-x-2.5 bottom-0 h-0.5 rounded-full bg-primary"
+  const tabStyle = "mb-0 h-8 min-h-8 gap-1.5 px-2.5 py-0 text-xs"
   return (
-    <div
-      role="tablist"
-      aria-label="会话视图"
-      className="flex shrink-0 items-center gap-1 overflow-x-auto border-b px-3 py-1"
+    <Tabs
+      variant="underline"
+      className="conversation-tabs min-w-0 shrink-0 px-2 shadow-[inset_0_-1px_var(--border)]"
+      value={selected ? desktopExtensionKey(selected.entry) : "chat"}
+      onValueChange={(value) => {
+        if (value === "chat") return session.selectChat()
+        const entry = entries.find((item) => desktopExtensionKey(item) === value)
+        if (entry) session.open(entry)
+      }}
     >
-      <Button
-        role="tab"
-        aria-selected={!session.selected}
-        size="sm"
-        variant={session.selected ? "ghost" : "secondary"}
-        onClick={session.selectChat}
-      >
-        对话
-      </Button>
-      {entries.map((entry) => {
-        const key = desktopExtensionKey(entry)
-        const opened = session.views.find(
-          (v) => v.sessionId === session.sessionId && desktopExtensionKey(v.entry) === key
-        )
-        const active = !!opened && opened.id === session.selected
-        return (
-          <div className="flex shrink-0 items-center" key={key}>
-            <Button
-              role="tab"
-              aria-selected={active}
-              size="sm"
-              variant={active ? "secondary" : "ghost"}
-              onClick={() => session.open(entry)}
-            >
-              {entry.title}
-            </Button>
-            {opened && (
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label={"关闭 " + entry.title}
-                onClick={() => session.close(opened.id)}
-              >
-                <X />
-              </Button>
-            )}
-          </div>
-        )
-      })}
-    </div>
+      <TabsList aria-label="会话视图" className="flex gap-0 border-0">
+        <TabsTrigger value="chat" indicatorClassName={indicatorStyle} className={tabStyle}>对话</TabsTrigger>
+        {entries.map((entry) => {
+          const key = desktopExtensionKey(entry)
+          const description = entry.title + " · " + (entry.pluginDisplayName ?? entry.pluginId)
+          return (
+            <TabsTrigger key={key} value={key} indicatorClassName={indicatorStyle} title={description} className={tabStyle}>
+              <span className="max-w-36 truncate">{entry.title}</span>
+              {entries.some((other) => other !== entry && other.title === entry.title) && (
+                <span className="max-w-20 truncate text-muted-foreground">{entry.pluginDisplayName ?? entry.pluginId}</span>
+              )}
+            </TabsTrigger>
+          )
+        })}
+      </TabsList>
+    </Tabs>
   )
 }
 
@@ -128,6 +112,7 @@ export function SessionExtensionButtons({
         return (
           <Button
             key={desktopExtensionKey(entry)}
+            shape={placement === "conversation.header.actions" ? "circle" : undefined}
             title={entry.title}
             aria-label={entry.title}
             size="icon-sm"
@@ -141,7 +126,7 @@ export function SessionExtensionButtons({
       {entries.length > 2 && (
         <DropdownMenu>
           <DropdownMenuTrigger
-            render={<Button size="icon-sm" variant="ghost" aria-label="更多扩展操作" />}
+            render={<Button size="icon-sm" variant="ghost" shape={placement === "conversation.header.actions" ? "circle" : undefined} aria-label="更多扩展操作" />}
           >
             <MoreHorizontal />
           </DropdownMenuTrigger>

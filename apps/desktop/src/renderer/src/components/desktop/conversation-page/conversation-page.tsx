@@ -520,7 +520,7 @@ function ConversationPane({
         }}
       >
         {hasSession ? (
-          <header className="flex h-12 shrink-0 items-center border-b bg-background px-3">
+          <header className="flex h-12 shrink-0 items-center border-b bg-background px-3 has-[+.conversation-tabs]:h-10 has-[+.conversation-tabs]:border-b-0">
             <div className="flex min-w-0 items-center gap-2">
               <HeaderNewConversationButton />
               <ProjectInfoButton
@@ -552,7 +552,7 @@ function ConversationPane({
               )}
             </div>
 
-            <div className="ml-auto flex shrink-0 items-center gap-1">
+            <div className="ml-auto flex shrink-0 items-center gap-2">
               <SessionExtensionButtons placement="conversation.header.actions" />
               <OpenWithSplitButton folderPath={sessionView?.session.cwd ?? selectedProject?.path} />
               <SessionSummaryPopover
@@ -572,7 +572,7 @@ function ConversationPane({
               />
               {!panelOpen && (
                 <HeaderIconButton label="展开工具面板" onClick={onTogglePanel}>
-                  <PanelRight />
+                  <PanelRight strokeWidth={1.75} />
                 </HeaderIconButton>
               )}
             </div>

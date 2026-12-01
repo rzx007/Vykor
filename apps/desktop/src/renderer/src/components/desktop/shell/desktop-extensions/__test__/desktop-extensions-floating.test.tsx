@@ -51,8 +51,20 @@ const render = async (path: string) => {
   )
 }
 
+async function chooseWindowAction(label: string) {
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label="计时器操作"]')!.click()
+  )
+  const item = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+    (el) => el.textContent === label
+  )
+  expect(item).toBeDefined()
+  await act(async () => item!.click())
+}
+
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+  document.body.append(container)
   root = createRoot(container)
   snapshot = {
     connectionGeneration: 1,
@@ -92,6 +104,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => root.unmount())
+  container.remove()
   vi.unstubAllGlobals()
 })
 
@@ -100,9 +113,7 @@ it("restores the opted-in window, retains its document across routes and collaps
   const frame = container.querySelector("iframe")
   expect(frame).not.toBeNull()
   await render("/settings/appearance")
-  await act(async () =>
-    container.querySelector<HTMLButtonElement>('[aria-label="收起 计时器"]')!.click()
-  )
+  await chooseWindowAction("收起")
   expect(container.querySelector("iframe")).toBe(frame)
   expect(frame?.closest("[hidden]")).not.toBeNull()
   await act(async () =>
@@ -124,9 +135,7 @@ it("restores only open and opted-in entries, keeping an explicitly closed window
     container.querySelector<HTMLButtonElement>('[aria-label="打开浮窗 计时器"]')!.click()
   )
   expect(container.querySelector("iframe")).not.toBeNull()
-  await act(async () =>
-    container.querySelector<HTMLButtonElement>('[aria-label="关闭 计时器"]')!.click()
-  )
+  await chooseWindowAction("关闭")
   expect(container.querySelector("iframe")).toBeNull()
   expect(save.mock.lastCall?.[0].change).toMatchObject({ kind: "floating", open: false })
 })
@@ -146,4 +155,60 @@ it("fits the preferred rectangle into a smaller viewport without overwriting it"
     height: 240,
   })
   expect(original.x).toBe(800)
+})
+
+it("saves keyboard movement and resizing from the host handle without reloading the plugin", async () => {
+  snapshot.prefs.floating[key].rect = { x: 10, y: 20, width: 300, height: 160 }
+  await render("/")
+  const frame = container.querySelector("iframe")
+  const handle = container.querySelector<HTMLButtonElement>('[aria-label="移动 计时器"]')!
+  for (const altKey of [false, true]) {
+    await act(async () => {
+      handle.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", altKey, bubbles: true })
+      )
+    })
+    expect(save.mock.lastCall?.[0].change.rect).toEqual({
+      x: 18,
+      y: 20,
+      width: altKey ? 308 : 300,
+      height: 160,
+    })
+  }
+  expect(container.querySelector("iframe")).toBe(frame)
+})
+
+it("resizes from the corner and saves the resulting size on release", async () => {
+  snapshot.prefs.floating[key].rect = { x: 10, y: 20, width: 300, height: 160 }
+  await render("/")
+  const grip = container.querySelector<HTMLElement>('[title="拖动调整大小"]')!
+  const box = container.querySelector("section[aria-label='计时器']")!.parentElement!
+  // jsdom has no layout. Let the library measure its own rendered dimensions.
+  Object.defineProperties(box, {
+    offsetWidth: { get: () => parseFloat(box.style.width) },
+    offsetHeight: { get: () => parseFloat(box.style.height) },
+  })
+  Object.defineProperties(box.parentElement!, {
+    offsetWidth: { value: 1024 },
+    offsetHeight: { value: 768 },
+  })
+  const mouse = (type: string, x: number, y: number) =>
+    new MouseEvent(type, {
+      bubbles: true,
+      clientX: x,
+      clientY: y,
+      buttons: type === "mouseup" ? 0 : 1,
+    })
+  await act(async () => {
+    grip.dispatchEvent(mouse("mousedown", 300, 160))
+  })
+  await act(async () => {
+    window.dispatchEvent(mouse("mousemove", 340, 190))
+  })
+  expect(box.style.width).toBe("340px")
+  expect(box.style.height).toBe("190px")
+  await act(async () => {
+    window.dispatchEvent(mouse("mouseup", 340, 190))
+  })
+  expect(save.mock.lastCall?.[0].change.rect).toMatchObject({ width: 340, height: 190 })
 })
