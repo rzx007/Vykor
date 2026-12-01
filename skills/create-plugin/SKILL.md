@@ -13,6 +13,8 @@ description: Use when creating, extending, validating, packaging, or preparing m
 
 需要读取当前聊天、增加会话标签或工具面板时，参考宿主仓库的[会话记录助手](../../examples/plugins/session-records/README.md)。分别声明摘要、正文、定位和追加草稿能力，定位还需要正文权限。切换会话后从第一页读取，丢弃旧分页游标。示例给出了从桌面安装、打开、关闭后重开与停用的步骤。
 
+在 `composer.above`、`composer.toolbar.left` 或 `composer.toolbar.right` 声明输入框扩展。打开同插件的会话视图或工具面板用 `icon` 和 `targetId`；自定义控件用 `component` 指向随包交付的单文件 ESM，默认导出 React 组件，React 和 JSX runtime 保留为外部依赖。组件接收 `sessionId`、`placement`、`insertDraft(text)`。包清单的 `permissions.desktop` 声明 `render` 和 `nativeComponent`，需要追加草稿时再声明 `composer.insert`。示例见[输入框扩展声明](../../examples/plugins/session-records/ui/desktop.json)。
+
 - 只有可复用的提示词或操作说明：一个普通 Skill 就够了；用户明确要求插件包时，再加 Native manifest。
 - 需要调用可执行代码：添加 Native Tool 或接入真实 MCP 服务。
 - 需要起始页造型、全局浮窗、配色或应用内品牌时，复制[桌面扩展模板](templates/desktop-visuals/README.md)。它包含可直接打包的 `slots` 清单、图片、Canvas 起始页和计时器。

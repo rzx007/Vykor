@@ -7,8 +7,9 @@
     <!-- https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self' vykor-plugin-app: vykor-preview: vykor-desktop-extension:"
+      content="default-src 'self'; script-src 'self' vykor-desktop-component: 'sha256-kJSvp0ALOe5rEaWkhLRR2ipV0pWexa5qs6Flw80RY9I='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self' vykor-plugin-app: vykor-preview: vykor-desktop-extension:"
     />
+    <script type="importmap">{"scopes":{"vykor-desktop-component://module/":{"react":"vykor-desktop-component://runtime/react","react/jsx-runtime":"vykor-desktop-component://runtime/jsx-runtime"}}}</script>
     <style>
       html,
       body,

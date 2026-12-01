@@ -1,4 +1,18 @@
 /** Offline desktop contributions. Paths are relative to the package root. */
+export const DESKTOP_COMPOSER_PLACEMENTS = [
+  "composer.above",
+  "composer.toolbar.left",
+  "composer.toolbar.right",
+] as const;
+export type DesktopComposerPlacement = (typeof DESKTOP_COMPOSER_PLACEMENTS)[number];
+export interface DesktopComposerComponentProps {
+  sessionId: string;
+  placement: DesktopComposerPlacement;
+  insertDraft(text: string): Promise<boolean>;
+}
+export function isDesktopComposerPlacement(placement: string): placement is DesktopComposerPlacement {
+  return DESKTOP_COMPOSER_PLACEMENTS.some((position) => position === placement);
+}
 export const DESKTOP_PLACEMENTS = [
   "start.visual",
   "shell.floating",
@@ -7,7 +21,7 @@ export const DESKTOP_PLACEMENTS = [
   "conversation.view",
   "tools.panel",
   "conversation.header.actions",
-  "composer.actions",
+  ...DESKTOP_COMPOSER_PLACEMENTS,
   "settings.extension",
   "main.page",
 ] as const;
@@ -26,6 +40,9 @@ export const DESKTOP_CAPABILITIES = [
   "composer.insert",
 ] as const;
 export type DesktopCapability = (typeof DESKTOP_CAPABILITIES)[number];
+/** Native component code runs in the host renderer. It requires an explicit package grant. */
+export const DESKTOP_PERMISSIONS = [...DESKTOP_CAPABILITIES, "nativeComponent"] as const;
+export type DesktopPermission = (typeof DESKTOP_PERMISSIONS)[number];
 
 /** Rendering is required; the user can independently decline each data or action grant. */
 export function isOptionalDesktopPermission(permission: string): boolean {
@@ -95,7 +112,15 @@ export interface DesktopSidebarNavigation {
   icon: DesktopSidebarIcon;
 }
 
-export interface DesktopSlotDeclarations {
+type DesktopComposerItem = (DesktopAction & { component?: never }) | {
+  id: string;
+  title: string;
+  component: string;
+  targetId?: never;
+  icon?: never;
+};
+
+export interface DesktopSlotDeclarations extends Record<DesktopComposerPlacement, DesktopComposerItem> {
   "start.visual": DesktopSlot & {
     cover?: string;
     supportsReducedMotion?: boolean;
@@ -110,7 +135,6 @@ export interface DesktopSlotDeclarations {
   "conversation.view": DesktopPage<DesktopCapability>;
   "tools.panel": DesktopPage<DesktopCapability>;
   "conversation.header.actions": DesktopAction;
-  "composer.actions": DesktopAction;
   "settings.extension": DesktopPage;
   "main.page": DesktopPage & { navigation: DesktopSidebarNavigation };
 }
@@ -122,7 +146,7 @@ export interface DesktopContributionManifest {
 
 export interface DesktopContributionResource {
   resourceId: string;
-  mimeType: "image/png" | "image/gif" | "image/webp" | "text/html";
+  mimeType: "image/png" | "image/gif" | "image/webp" | "text/html" | "text/javascript";
   sha256: string;
 }
 export interface DesktopContributionDescription extends DesktopThemeValues {
@@ -131,6 +155,7 @@ export interface DesktopContributionDescription extends DesktopThemeValues {
   placement: DesktopPlacement;
   requiredCapabilities: string[];
   html?: DesktopContributionResource;
+  component?: DesktopContributionResource;
   image?: DesktopContributionResource;
   cover?: DesktopContributionResource;
   name?: string;

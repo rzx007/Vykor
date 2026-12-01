@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState } from "react"
+import type { DesktopComposerPlacement } from "@vykor/protocol"
 import {
   BookOpen,
   FileText,
@@ -22,6 +23,8 @@ import { desktopExtensionKey, type DesktopExtensionEntry } from "@shared/desktop
 import { useConversationScroller } from "../../conversation-page/transcript/conversation-scroll-context"
 import { entryKey, useDesktopExtensions } from "./context"
 import { useSessionViews } from "./session-views"
+import { ComposerComponent } from "./composer-component"
+import { ComposerSlot } from "./composer-slot"
 
 export function TranscriptExtensionTarget({ sessionId }: { sessionId: string }) {
   const scroller = useConversationScroller()
@@ -38,7 +41,9 @@ export function ConversationExtensionTabs() {
   if (!session?.sessionId || !host?.snapshot?.online) return null
   const entries = host.snapshot.entries.filter((e) => e.placement === "conversation.view")
   if (!entries.length) return null
-  const selected = session.views.find((view) => view.id === session.selected && view.sessionId === session.sessionId)
+  const selected = session.views.find(
+    (view) => view.id === session.selected && view.sessionId === session.sessionId
+  )
   const indicatorStyle = "inset-x-2.5 bottom-0 h-0.5 rounded-full bg-primary"
   const tabStyle = "mb-0 h-8 min-h-8 gap-1.5 px-2.5 py-0 text-xs"
   return (
@@ -53,15 +58,25 @@ export function ConversationExtensionTabs() {
       }}
     >
       <TabsList aria-label="会话视图" className="flex gap-0 border-0">
-        <TabsTrigger value="chat" indicatorClassName={indicatorStyle} className={tabStyle}>对话</TabsTrigger>
+        <TabsTrigger value="chat" indicatorClassName={indicatorStyle} className={tabStyle}>
+          对话
+        </TabsTrigger>
         {entries.map((entry) => {
           const key = desktopExtensionKey(entry)
           const description = entry.title + " · " + (entry.pluginDisplayName ?? entry.pluginId)
           return (
-            <TabsTrigger key={key} value={key} indicatorClassName={indicatorStyle} title={description} className={tabStyle}>
+            <TabsTrigger
+              key={key}
+              value={key}
+              indicatorClassName={indicatorStyle}
+              title={description}
+              className={tabStyle}
+            >
               <span className="max-w-36 truncate">{entry.title}</span>
               {entries.some((other) => other !== entry && other.title === entry.title) && (
-                <span className="max-w-20 truncate text-muted-foreground">{entry.pluginDisplayName ?? entry.pluginId}</span>
+                <span className="max-w-20 truncate text-muted-foreground">
+                  {entry.pluginDisplayName ?? entry.pluginId}
+                </span>
               )}
             </TabsTrigger>
           )
@@ -82,13 +97,15 @@ const actionIcons = {
 export function SessionExtensionButtons({
   placement,
 }: {
-  placement: "conversation.header.actions" | "composer.actions"
+  placement: "conversation.header.actions" | DesktopComposerPlacement
 }) {
   const host = useDesktopExtensions(),
     session = useSessionViews()
   const [error, setError] = useState("")
-  if (!session?.sessionId || !host?.snapshot?.online) return null
-  const entries = host.snapshot.entries.filter((entry) => entry.placement === placement)
+  if (!session?.sessionId || !host?.snapshot?.online || host.catalogError) return null
+  const entries = host.snapshot.entries.filter((entry) =>
+    entry.placement === placement && (!entry.component || session.extensionSessionGeneration !== undefined)
+  )
   if (!entries.length) return null
   const open = async (entry: DesktopExtensionEntry) => {
     try {
@@ -105,28 +122,76 @@ export function SessionExtensionButtons({
       setError("当前会话无法打开此扩展")
     }
   }
+  const renderButton = (entry: DesktopExtensionEntry) => {
+    const Icon = actionIcons[entry.icon as keyof typeof actionIcons] ?? Puzzle
+    return (
+      <Button
+        key={desktopExtensionKey(entry)}
+        type="button"
+        shape="circle"
+        title={entry.title}
+        aria-label={entry.title}
+        size="icon-sm"
+        variant="ghost"
+        onClick={() => void open(entry)}
+      >
+        <Icon />
+      </Button>
+    )
+  }
+  if (placement !== "conversation.header.actions") {
+    const sessionId = session.sessionId
+    const generation = host.snapshot.connectionGeneration
+    return (
+      <>
+        <ComposerSlot
+          placement={placement}
+          entries={entries.sort((a, b) => a.pluginId.localeCompare(b.pluginId))}
+          renderEntry={(entry) =>
+            entry.component ? (
+              <ComposerComponent
+                key={JSON.stringify([
+                  generation,
+                  session.extensionSessionGeneration,
+                  sessionId,
+                  entry.scope,
+                  entry.version,
+                  entry.packageDigest,
+                  entry.approvedCapabilities,
+                ])}
+                entry={entry}
+                placement={placement}
+                sessionId={sessionId}
+                generation={generation}
+              />
+            ) : (
+              renderButton(entry)
+            )
+          }
+        />
+        {error && (
+          <span role="alert" className="text-xs text-destructive">
+            {error}
+          </span>
+        )}
+      </>
+    )
+  }
   return (
     <div className="flex shrink-0 items-center gap-1">
-      {entries.slice(0, 2).map((entry) => {
-        const Icon = actionIcons[entry.icon as keyof typeof actionIcons] ?? Puzzle
-        return (
-          <Button
-            key={desktopExtensionKey(entry)}
-            shape={placement === "conversation.header.actions" ? "circle" : undefined}
-            title={entry.title}
-            aria-label={entry.title}
-            size="icon-sm"
-            variant="ghost"
-            onClick={() => void open(entry)}
-          >
-            <Icon />
-          </Button>
-        )
-      })}
+      {entries.slice(0, 2).map(renderButton)}
       {entries.length > 2 && (
         <DropdownMenu>
           <DropdownMenuTrigger
-            render={<Button size="icon-sm" variant="ghost" shape={placement === "conversation.header.actions" ? "circle" : undefined} aria-label="更多扩展操作" />}
+            render={
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                shape="circle"
+                aria-label="更多扩展操作"
+              />
+            }
           >
             <MoreHorizontal />
           </DropdownMenuTrigger>

@@ -31,6 +31,10 @@ const action = common.extend({
   icon: z.string().regex(/^[A-Za-z][A-Za-z0-9-]{0,63}$/),
   targetId: z.string().regex(DESKTOP_ID),
 });
+const composerItem = z.union([
+  action,
+  z.strictObject({ id: z.string(), title, component: path.regex(/\.m?js$/i) }),
+]);
 const visual = common.extend({
   cover: path.optional(),
   supportsReducedMotion: z.boolean().optional(),
@@ -73,7 +77,9 @@ export const DESKTOP_SLOT_SCHEMAS = {
   "conversation.view": sessionView,
   "tools.panel": sessionView,
   "conversation.header.actions": action,
-  "composer.actions": action,
+  "composer.above": composerItem,
+  "composer.toolbar.left": composerItem,
+  "composer.toolbar.right": composerItem,
   "settings.extension": page,
   "main.page": page.extend({ navigation }),
 };

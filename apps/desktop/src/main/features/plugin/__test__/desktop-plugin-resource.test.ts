@@ -1,10 +1,11 @@
 import { CURRENT_PROTOCOL_VERSION, HttpTransport } from "@rzx/client";
+import { DESKTOP_CATALOG_VERSION } from "@vykor/protocol";
 import { expect, it } from "vitest";
 import { DesktopPluginResource } from "../desktop-plugin-resource";
 
 it("reads desktop resources by scope, package digest and opaque resource ID and decodes exact bytes", async () => {
   const requests: URL[] = [];
-  const catalog = { revision: 3, contributions: [], settingsByPlugin: {}, diagnostics: [] };
+  const catalog = { catalogVersion: DESKTOP_CATALOG_VERSION, revision: 3, contributions: [], settingsByPlugin: {}, diagnostics: [] };
   const resourceId = "avatar:image";
   const bytes = Uint8Array.from([0, 255, 128, 1]);
   const resource = { resourceId, mimeType: "image/png", sha256: "a".repeat(64) };
@@ -18,7 +19,17 @@ it("reads desktop resources by scope, package digest and opaque resource ID and 
   const expectedPackageDigest = "b".repeat(64);
   expect(await plugins.desktopResource({ pluginId: "test.desktop", scope: "managed", resourceId, expectedPackageDigest })).toEqual({ ...resource, bytes });
   expect(requests.map(url => url.pathname)).toEqual(["/plugins/desktop", "/plugins/test.desktop/desktop/resources/avatar%3Aimage"]);
+  expect(requests[0]?.searchParams.get("catalogVersion")).toBe(String(DESKTOP_CATALOG_VERSION));
   expect(Object.fromEntries(requests[1]!.searchParams)).toEqual({ scope: "managed", expectedPackageDigest });
+});
+
+it.each([undefined, DESKTOP_CATALOG_VERSION + 1])("rejects an incompatible catalog (%s) before it reaches the renderer", async catalogVersion => {
+  const plugins = new DesktopPluginResource(new HttpTransport({ baseUrl: "http://daemon.test", fetch: async input => {
+    if (new URL(String(input)).pathname === "/capabilities")
+      return Response.json({ serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: {} });
+    return Response.json({ catalogVersion, revision: 1, contributions: [{ placement: "composer.actions" }], settingsByPlugin: {}, diagnostics: [] });
+  } }));
+  await expect(plugins.desktopCatalog()).rejects.toThrow("桌面扩展目录版本不匹配");
 });
 
 it("reads archive preview and preserves structured installation failures", async () => {

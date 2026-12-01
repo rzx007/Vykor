@@ -23,6 +23,11 @@ export function createDesktopExtensions(ctx: AppContext) {
       if (contents?.id === owner && !contents.isDestroyed())
         contents.send(DesktopExtensionEvents.sessionChanged, { bindingId })
     },
+    componentRevoked(owner, bindingId) {
+      const contents = ctx.windowManager.getMain()?.webContents
+      if (contents?.id === owner && !contents.isDestroyed())
+        contents.send(DesktopExtensionEvents.revoked, { bindingId })
+    },
     ownerEpoch: (id) => requireDesktopPluginAppService().ownerEpoch(id),
     liveFrames: (id) => {
       const contents = ctx.windowManager.getMain()?.webContents

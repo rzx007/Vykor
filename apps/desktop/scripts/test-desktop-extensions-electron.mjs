@@ -57,7 +57,7 @@ try {
   await writeFile(join(profile, "records.zip"), archive)
   const recordUpdate = await JSZip.loadAsync(archive)
   const recordManifest = JSON.parse(await recordUpdate.file(manifest).async("string"))
-  recordUpdate.file(manifest, JSON.stringify({ ...recordManifest, version: "1.0.1" }))
+  recordUpdate.file(manifest, JSON.stringify({ ...recordManifest, version: "1.1.1" }))
   await writeFile(join(profile, "records-update.zip"), await recordUpdate.generateAsync({ type: "nodebuffer" }))
   const workbench = await buildWorkbenchArchive()
   await writeFile(join(profile, "workbench.zip"), workbench.archive)

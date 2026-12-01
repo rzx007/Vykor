@@ -39,7 +39,9 @@ const locations = {
   "conversation.view": { title: "会话顶部标签", areas: [[32, 6, 24, 7]] },
   "tools.panel": { title: "会话工具面板", areas: [[74, 6, 22, 48]] },
   "conversation.header.actions": { title: "会话标题栏操作", areas: [[76, 6, 17, 7]] },
-  "composer.actions": { title: "会话输入区操作", areas: [[34, 43, 10, 9]] },
+  "composer.above": { title: "输入框上方", areas: [[33, 34, 57, 5]] },
+  "composer.toolbar.left": { title: "输入框工具栏左侧", areas: [[35, 46, 15, 5]] },
+  "composer.toolbar.right": { title: "输入框工具栏右侧", areas: [[67, 46, 15, 5]] },
   "settings.extension": { title: "插件偏好", areas: [[32, 26, 60, 23]] },
 } satisfies Record<Placement, { title: string; areas: Area[]; appearanceAction?: string }>
 

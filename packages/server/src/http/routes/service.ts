@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { parseSkillMarketplaceInstall } from "@vykor/protocol";
+import { DESKTOP_CATALOG_VERSION, parseSkillMarketplaceInstall } from "@vykor/protocol";
 import { createMarketplaceRoutes } from "./marketplace.js";
 
 import { errorResponse, jsonResponse, readJson } from "../support.js";
@@ -250,9 +250,16 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
         );
       }
     })
-    .get("/plugins/desktop", async () => {
+    .get("/plugins/desktop", async c => {
+      const received = c.req.query("catalogVersion");
+      if (received !== String(DESKTOP_CATALOG_VERSION)) {
+        return jsonResponse({ error: "desktop_catalog_version_mismatch", expected: DESKTOP_CATALOG_VERSION, received: received ?? null }, 426);
+      }
       if (!context.pluginService?.desktopCatalog) return errorResponse(501, "Desktop contributions are not configured");
-      try { return jsonResponse(await context.pluginService.desktopCatalog()); }
+      try {
+        const catalog = await context.pluginService.desktopCatalog();
+        return jsonResponse({ ...catalog, catalogVersion: DESKTOP_CATALOG_VERSION });
+      }
       catch { return errorResponse(409, "Desktop catalog changed or is unavailable"); }
     })
     .get("/plugins/:id/desktop/resources/:resourceId", async c => {

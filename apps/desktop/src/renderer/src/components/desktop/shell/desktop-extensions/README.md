@@ -11,6 +11,8 @@
 - [image.tsx](image.tsx) 显示 Main 核验过的图片与静态首帧，读取失败时显示调用方提供的备用内容。
 - [session-views.tsx](session-views.tsx) 把当前会话页上报给 Main，按会话保留已打开的标签和面板。页面留在主窗口根部，标签和右栏为它提供显示区域。切走会话会隐藏页面并关闭数据访问。
 - [session-entries.tsx](session-entries.tsx) 从已安装的声明生成会话标签和操作按钮。宿主核对按钮目标后打开视图。
+- [composer-slot.tsx](composer-slot.tsx) 布置输入框上方及工具栏左右的条目。工具栏空间不足时原地切换到「更多」弹层，同一个控件只挂载一份。
+- [composer-component.tsx](composer-component.tsx) 加载主进程核验过的组件模块，与桌面共享 React。组件的草稿插入请求交给会话操作入口。会话切换、订阅断线、资源替换或授权撤回时卸载控件。主会话订阅恢复后的快照携带新的代次，界面据此重新挂载控件。
 - [session-actions.tsx](session-actions.tsx) 在宿主中定位原消息或预览待追加文字。确认时重新向 Main 核对授权，并从当前可写输入框的草稿末尾追加。
 
 消息边界及窗口恢复测试放在 [__test__](__test__/README.md)。新界面的渲染逻辑放入对应页面，跨页面的文档生命周期留在这里。

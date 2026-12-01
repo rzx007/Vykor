@@ -40,7 +40,10 @@ async function loadWinner(record: InstalledPluginRecord) {
         record.requestedPermissions.includes(cap) &&
         record.approvedPermissions.includes(cap),
     );
-    if (approvedCapabilities.includes("desktop:render"))
+    if (
+      approvedCapabilities.includes("desktop:render") &&
+      (!entry.component || approvedCapabilities.includes("desktop:nativeComponent"))
+    )
       contributions.push({
         ...entry,
         pluginId: record.id,
@@ -121,7 +124,7 @@ export async function desktopResource(
     verified.packageDigest !== input.expectedPackageDigest ||
     !verified.plugin?.desktop ||
     !verified.contributions?.some((entry) =>
-      [entry.image, entry.cover, entry.html].some(
+      [entry.image, entry.cover, entry.html, entry.component].some(
         (resource) => resource?.resourceId === input.resourceId,
       ),
     )

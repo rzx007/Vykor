@@ -12,8 +12,14 @@
     "conversation.header.actions": [
       { "id": "header-records", "title": "打开会话记录", "icon": "list", "targetId": "records" }
     ],
-    "composer.actions": [
+    "composer.above": [
       { "id": "composer-panel", "title": "打开记录面板", "icon": "panel-right", "targetId": "inspector" }
+    ],
+    "composer.toolbar.left": [
+      { "id": "templates", "title": "选择记录模板", "component": "./ui/templates.js" }
+    ],
+    "composer.toolbar.right": [
+      { "id": "focus-timer", "title": "专注计时", "component": "./ui/timer.js" }
     ],
     "shell.floating": [
       { "id": "following", "title": "当前会话摘要", "html": "./ui/records.html",

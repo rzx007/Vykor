@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router"
+import { isOptionalDesktopPermission } from "@vykor/protocol"
 import { useDesktopExtensions } from "../../shell/desktop-extensions/context"
 import { desktopExtensionKey } from "@shared/desktop-extension-types"
 import { InstallPermissionFields } from "./install-permission-fields"
@@ -696,9 +697,7 @@ function InstalledPluginManager({
             <AlertDialogDescription>
               {approval?.replacementRequired
                 ? "将替换现有插件并更换安装来源，请确认此操作及以下权限。"
-                : approval?.requestedPermissions.some(
-                      (p) => p.startsWith("desktop:") && p !== "desktop:render"
-                    )
+                : approval?.requestedPermissions.some(isOptionalDesktopPermission)
                   ? "确认安装权限并选择要开放的会话能力。"
                   : "该插件需要以下权限才能正常工作。"}
             </AlertDialogDescription>

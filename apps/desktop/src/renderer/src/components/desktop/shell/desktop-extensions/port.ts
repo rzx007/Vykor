@@ -214,17 +214,17 @@ export function bindFramePort(
         context: inputs.context,
         surface: inputs.surface,
       })
+      const action = data.method === "navigation.revealMessage" || data.method === "composer.insert"
+        ? result as { actionId: string; sessionId: string }
+        : undefined
       const current = read()
-      if (
-        !live ||
-        epoch !== deliveryGeneration ||
-        !current.connected ||
-        current.collapsed ||
-        !current.surface.visible
-      )
-        return
-      if (data.method === "navigation.revealMessage" || data.method === "composer.insert") {
-        const action = result as { actionId: string; sessionId: string }
+      const canDeliver = live && epoch === deliveryGeneration && current.connected &&
+        !current.collapsed && current.surface.visible
+      if (action && (!canDeliver || !current.handleAction)) {
+        void api.discardSessionAction({ bindingId, actionId: action.actionId }).catch(() => {})
+      }
+      if (!canDeliver) return
+      if (action) {
         const success = await current.handleAction?.(
           data.method,
           { ...action, bindingId },

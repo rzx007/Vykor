@@ -25,6 +25,8 @@
 
 `main.page` 工作台使用包内 HTML，`navigation.position` 固定为 `sidebar`，图标取自公共契约的 `DESKTOP_SIDEBAR_ICONS`。加载器把通过校验的导航信息随页面返回给侧栏。
 
+`composer.above`、`composer.toolbar.left` 和 `composer.toolbar.right` 接受打开视图的 `targetId` 按钮或指定包内 JS 模块的 `component`。组件需要包清单声明 `permissions.desktop` 中的 `nativeComponent`。加载器校验并登记模块字节，由桌面负责挂载。
+
 ## 状态放在哪里
 
 安装文件和安装记录由 installation 管理；加载与激活结果、运行期实例由调用方管理。

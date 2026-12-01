@@ -616,24 +616,42 @@ describe("SessionSubscriptionService coalescing", () => {
 
   it("flushes a reconnecting frame immediately, ahead of the next window", async () => {
     vi.useFakeTimers()
+    let firstStream = true
     const client = clientWithStream(async function* () {
-      yield sessionUpdated(2)
-      yield sessionUpdated(3)
-      throw new Error("stream down")
+      if (firstStream) {
+        firstStream = false
+        yield sessionUpdated(2)
+        yield sessionUpdated(3)
+        throw new Error("stream down")
+      }
+      await new Promise<never>(() => undefined)
     })
     const { contents, sent } = webContents()
     const service = new SessionSubscriptionService({ sessionUpdateIntervalMs: 50 })
 
-    await service.openSession(client as never, contents as never, "s1")
+    const opened = await service.openSession(client as never, contents as never, "s1")
+    const first = service.primaryExtensionSession(contents.id)!
+    expect(opened.extensionSessionGeneration).toBe(first.token.generation)
     await vi.advanceTimersByTimeAsync(1)
 
     expect(service.primaryExtensionSession(contents.id)).toBeUndefined()
     expect(sent).toHaveLength(1)
-    expect((sent[0]!.payload as DesktopSessionUpdate)).toMatchObject({
+    const disconnected = sent[0]!.payload as DesktopSessionUpdate
+    expect(disconnected).toMatchObject({
       kind: "snapshot",
-      view: { syncStatus: "reconnecting" },
+      view: { syncStatus: "reconnecting", extensionSessionGeneration: undefined },
     })
-
+    expect(first.signal.aborted).toBe(true)
+    service.acknowledgeUpdate(contents.id, {
+      subscriptionId: disconnected.subscriptionId, generation: disconnected.generation,
+      deliveryId: disconnected.deliveryId, result: "applied",
+    })
+    await vi.advanceTimersByTimeAsync(2_000)
+    const resumed = service.primaryExtensionSession(contents.id)!
+    expect(resumed.token.generation).toBeGreaterThan(first.token.generation)
+    expect(sent.at(-1)?.payload).toMatchObject({
+      kind: "snapshot", view: { syncStatus: "connected", extensionSessionGeneration: resumed.token.generation },
+    })
     service.clearAll()
   })
 

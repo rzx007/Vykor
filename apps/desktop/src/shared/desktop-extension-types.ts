@@ -11,6 +11,7 @@ export function sameExtensionDocument(entry: DesktopExtensionEntry, current: Des
     current.version === entry.version &&
     current.scope === entry.scope &&
     current.placement === entry.placement &&
+    current.component?.sha256 === entry.component?.sha256 &&
     current.html?.sha256 === entry.html?.sha256 &&
     current.image?.sha256 === entry.image?.sha256 &&
     current.cover?.sha256 === entry.cover?.sha256
@@ -62,6 +63,8 @@ export interface DesktopExtensionsAPI {
   setSessionRoute(input: { sessionId: string | null }): Promise<void>
   setFrameVisible(input: { bindingId: string; visible: boolean }): Promise<void>
   actionTarget(input: { key: DesktopExtensionKey; sessionId: string }): Promise<DesktopExtensionKey>
+  mountComponent(input: { key: DesktopExtensionKey; expectedPackageDigest: string; sessionId: string; expectedConnectionGeneration: number }): Promise<{ bindingId: string; url: string }>
+  componentInsert(input: { bindingId: string; text: string }): Promise<{ bindingId: string; actionId: string; sessionId: string }>
   confirmSessionAction(input: { bindingId: string; actionId: string }): Promise<{ sessionId: string; messageId?: string; text?: string }>
   discardSessionAction(input: { bindingId: string; actionId: string }): Promise<void>
   onSessionChanged(listener: (input: { bindingId: string }) => void): () => void
@@ -75,6 +78,7 @@ export interface DesktopExtensionsAPI {
 export const DesktopExtensionChannels = {
   setSessionRoute: "desktop-extensions:session-route", setFrameVisible: "desktop-extensions:frame-visible",
   actionTarget: "desktop-extensions:action-target", confirmSessionAction: "desktop-extensions:confirm-session-action",
+  mountComponent: "desktop-extensions:mount-component", componentInsert: "desktop-extensions:component-insert",
   discardSessionAction: "desktop-extensions:discard-session-action",
   snapshot: "desktop-extensions:snapshot", savePreference: "desktop-extensions:save-preference",
   importStartVisual: "desktop-extensions:import-start-visual", image: "desktop-extensions:image",

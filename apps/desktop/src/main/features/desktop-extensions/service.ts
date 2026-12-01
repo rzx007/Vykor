@@ -5,7 +5,7 @@ import type {
   DesktopContributionResource,
   DesktopResourceRequest,
 } from "@vykor/protocol"
-import { copyPluginAppJson, DESKTOP_PLACEMENTS, isDesktopSettingValue } from "@vykor/protocol"
+import { copyPluginAppJson, DESKTOP_PLACEMENTS, isDesktopComposerPlacement, isDesktopSettingValue } from "@vykor/protocol"
 import { join } from "node:path"
 import {
   desktopExtensionMethodParameters,
@@ -23,6 +23,7 @@ import {
 } from "../../../shared/desktop-extension-types"
 import { type IsolatedDocumentStore } from "../plugin-apps/isolated-documents"
 import { ExtensionPreferences } from "./preferences"
+import { ComponentModuleStore } from "./component-modules"
 import {
   checkedImage,
   firstFrame,
@@ -41,6 +42,7 @@ import {
   sessionDenied,
   type SessionBinding,
   type SessionDependencies,
+  type SessionScope,
 } from "./window-sessions"
 import {
   readExtensionMessages,
@@ -73,6 +75,7 @@ interface Dependencies extends SessionDependencies {
   documents: IsolatedDocumentStore
   ownerEpoch(id: number): number | undefined
   liveFrames?(id: number): number[]
+  componentRevoked?(owner: number, bindingId: string): void
   chooseFile(owner: number): Promise<string | null>
   changed(snapshot: DesktopExtensionSnapshot): void
 }
@@ -84,6 +87,7 @@ interface Authority {
   entries: DesktopExtensionEntry[]
 }
 interface Binding extends SessionBinding {
+  componentSessionToken?: object
   epoch: number
   mountedCapabilities: string[]
   handshaken: boolean
@@ -108,13 +112,12 @@ function keyOf(entry: DesktopExtensionKey): DesktopExtensionKey {
   return { sourceKey: entry.sourceKey, pluginId: entry.pluginId, id: entry.id }
 }
 function renderAllowed(entry: DesktopExtensionEntry): boolean {
-  return (
-    entry.requiredCapabilities.includes("desktop:render") &&
-    entry.approvedCapabilities.includes("desktop:render")
-  )
+  const required = entry.component ? ["desktop:render", "desktop:nativeComponent"] : ["desktop:render"]
+  return required.every(cap => entry.requiredCapabilities.includes(cap) && entry.approvedCapabilities.includes(cap))
 }
 
 export class DesktopExtensionService {
+  readonly components = new ComponentModuleStore()
   private readonly bindings = new Map<string, Binding>()
   private readonly sessions: WindowSessions
   private disposed = false
@@ -217,7 +220,10 @@ export class DesktopExtensionService {
     this.lastOwner = undefined
     this.connection = undefined
     this.pendingRead = undefined
-    for (const binding of this.bindings.values()) abortSessionReads(binding)
+    for (const binding of this.bindings.values()) {
+      abortSessionReads(binding)
+      if (binding.entry.component) this.components.revoke(binding.id)
+    }
     this.bindings.clear()
     this.sessions.refresh()
     this.deps.documents.clear(false)
@@ -225,7 +231,7 @@ export class DesktopExtensionService {
   invalidateConnection(): void {
     if (this.disposed) return
     for (const binding of this.bindings.values()) {
-      if (binding.entry.placement === "main.page") this.retire(binding)
+      if (binding.entry.placement === "main.page" || binding.entry.component) this.retire(binding)
       else abortSessionReads(binding)
     }
     this.generation++
@@ -237,7 +243,7 @@ export class DesktopExtensionService {
     if (this.connection?.client === connection.client) return
     const nextKey = this.deps.preferences.sourceKey(connection.storePath)
     for (const binding of this.bindings.values()) {
-      if (nextKey !== this.sourceKey || binding.entry.placement === "main.page")
+      if (nextKey !== this.sourceKey || binding.entry.placement === "main.page" || binding.entry.component)
         this.retire(binding)
     }
     if (nextKey !== this.sourceKey) {
@@ -308,10 +314,10 @@ export class DesktopExtensionService {
         (entry) => desktopExtensionKey(entry) === desktopExtensionKey(binding.entry)
       )
       if (
-        !this.deps.documents.owns(binding.id, binding.owner) ||
+        (!binding.entry.component && !this.deps.documents.owns(binding.id, binding.owner)) ||
         !current ||
         current.placement !== binding.entry.placement ||
-        !current.approvedCapabilities.includes("desktop:render")
+        (binding.entry.component && !sameExtensionDocument(binding.entry, current))
       ) {
         this.retire(binding)
       } else if (binding.replaced || !sameExtensionDocument(binding.entry, current)) {
@@ -343,7 +349,10 @@ export class DesktopExtensionService {
   private retire(binding: Binding): void {
     abortSessionReads(binding)
     this.bindings.delete(binding.id)
-    this.deps.documents.revoke(binding.id)
+    if (binding.entry.component) {
+      this.components.revoke(binding.id)
+      this.deps.componentRevoked?.(binding.owner, binding.id)
+    } else this.deps.documents.revoke(binding.id)
     this.sessions.refresh()
   }
   releaseOwner(owner: number): void {
@@ -405,7 +414,13 @@ export class DesktopExtensionService {
       denied()
     return data.bytes
   }
-  async mount(owner: number, input: Input<"mount">) {
+  mount(owner: number, input: Input<"mount">) {
+    return this.mountEntry(owner, input, false)
+  }
+  mountComponent(owner: number, input: Input<"mountComponent">) {
+    return this.mountEntry(owner, input, true)
+  }
+  private async mountEntry(owner: number, input: Input<"mount">, component: boolean) {
     const route = this.sessions.routeIdentity(owner),
       initial = this.deps.primarySession?.(owner)
     const epoch = this.ownerEpoch(owner),
@@ -416,33 +431,32 @@ export class DesktopExtensionService {
       (auth.generation !== input.expectedConnectionGeneration || input.sessionId !== undefined)
     )
       return denied()
-    const session = sessionPlacement(entry.placement)
-      ? this.sessions.primary(owner, auth.connection.client)
-      : undefined
     if (
-      sessionPlacement(entry.placement) &&
+      component &&
+      (auth.generation !== input.expectedConnectionGeneration || !isDesktopComposerPlacement(entry.placement))
+    )
+      return denied()
+    const needsSession = component || sessionPlacement(entry.placement)
+    const session = needsSession ? this.sessions.primary(owner, auth.connection.client) : undefined
+    if (
+      needsSession &&
       (!session ||
         initial?.token !== session.token ||
         this.sessions.routeIdentity(owner) !== route ||
         input.sessionId !== session.sessionId)
     )
       return sessionDenied()
+    const resource = component ? entry.component : entry.html
     if (
-      !entry.html ||
-      entry.html.mimeType !== "text/html" ||
-      ![
-        "start.visual",
-        "shell.floating",
-        "conversation.view",
-        "tools.panel",
-        "settings.extension",
-        "main.page",
-      ].includes(entry.placement) ||
+      !resource ||
+      resource.mimeType !== (component ? "text/javascript" : "text/html") ||
+      (!component && !["start.visual", "shell.floating", "conversation.view", "tools.panel",
+        "settings.extension", "main.page"].includes(entry.placement)) ||
       entry.packageDigest !== input.expectedPackageDigest
     )
       return denied()
-    const bytes = await this.resource(auth, entry, entry.html)
-    const html = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
+    const bytes = await this.resource(auth, entry, resource)
+    const source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
     const current = await this.fresh(owner, epoch)
     this.assertAuthority(owner, epoch, auth)
     if (
@@ -454,33 +468,33 @@ export class DesktopExtensionService {
     const mountedEntry = this.entry(current.entries, input.key)
     if (
       !sameExtensionDocument(entry, mountedEntry) ||
-      [...this.bindings.values()].some(
-        (binding) =>
-          binding.owner === owner &&
-          binding.sessionId === session?.sessionId &&
-          desktopExtensionKey(binding.entry) === desktopExtensionKey(entry)
-      )
+      (!component &&
+        [...this.bindings.values()].some(
+          (binding) =>
+            binding.owner === owner &&
+            binding.sessionId === session?.sessionId &&
+            desktopExtensionKey(binding.entry) === desktopExtensionKey(entry)
+        ))
     )
       return denied()
-    const { mountId, url } = this.deps.documents.register({
-      ownerId: owner,
-      connection: auth.connection.client,
-      html,
-      sha256: entry.html.sha256,
-    })
-    this.bindings.set(mountId, {
+    const { mountId, url } = component
+      ? this.components.register(owner, JSON.stringify([desktopExtensionKey(entry), entry.packageDigest, resource.sha256]), source)
+      : this.deps.documents.register({ ownerId: owner, connection: auth.connection.client, html: source, sha256: resource.sha256 })
+    const binding: Binding = {
       id: mountId,
       owner,
       epoch,
       client: auth.connection.client,
       entry: mountedEntry,
       mountedCapabilities: mountedEntry.approvedCapabilities,
-      visible: !acceptsSession(entry),
+      visible: component || !acceptsSession(entry),
       viewEpoch: 0,
       sessionId: session?.sessionId,
       handshaken: false,
       replaced: false,
-    })
+    }
+    if (component) binding.componentSessionToken = session!.token
+    this.bindings.set(mountId, binding)
     return { bindingId: mountId, url }
   }
   private binding(owner: number, id: string): Binding {
@@ -492,14 +506,16 @@ export class DesktopExtensionService {
       binding.owner !== owner ||
       binding.replaced ||
       binding.epoch !== this.ownerEpoch(owner) ||
-      !this.deps.documents.owns(id, owner, binding.client, true)
+      (binding.entry.component
+        ? binding.componentSessionToken !== this.sessions.primary(owner, binding.client)?.token
+        : !this.deps.documents.owns(id, owner, binding.client, true))
     )
       return denied()
     return binding
   }
   async handshake(owner: number, { bindingId }: Input<"handshake">): Promise<"ready" | "offline"> {
     const binding = this.binding(owner, bindingId)
-    if (binding.handshaken) return denied()
+    if (binding.entry.component || binding.handshaken) return denied()
     try {
       await this.fresh(owner, binding.epoch)
     } catch (error) {
@@ -521,6 +537,9 @@ export class DesktopExtensionService {
   setSessionRoute(owner: number, input: Input<"setSessionRoute">) {
     this.ownerEpoch(owner)
     this.sessions.route(owner, input.sessionId)
+    for (const binding of this.bindings.values())
+      if (binding.owner === owner && binding.entry.component && binding.sessionId !== input.sessionId)
+        this.retire(binding)
   }
   setFrameVisible(owner: number, input: Input<"setFrameVisible">) {
     const binding = this.bindings.get(input.bindingId)
@@ -554,7 +573,7 @@ export class DesktopExtensionService {
       this.sessions.routeIdentity(owner) !== route ||
       primary.sessionId !== input.sessionId ||
       !action.targetId ||
-      !["conversation.header.actions", "composer.actions"].includes(action.placement)
+      (action.placement !== "conversation.header.actions" && !isDesktopComposerPlacement(action.placement))
     )
       return sessionDenied()
     const target = this.entry(auth.entries, { ...input.key, id: action.targetId })
@@ -565,6 +584,29 @@ export class DesktopExtensionService {
     const binding = this.bindings.get(input.bindingId)
     if (binding?.owner === owner && binding.action?.id === input.actionId)
       binding.action = undefined
+  }
+  async componentInsert(owner: number, { bindingId, text }: Input<"componentInsert">) {
+    const binding = this.binding(owner, bindingId)
+    if (!binding.entry.component) return sessionDenied()
+    const scope = this.sessions.capture(binding)
+    const revision = this.revision
+    await this.fresh(owner, binding.epoch)
+    if (this.binding(owner, bindingId) !== binding || revision !== this.revision || !this.sessions.check(binding, scope))
+      return sessionDenied()
+    const action = this.prepareInsert(binding, scope, text)
+    return { bindingId, ...action }
+  }
+  private prepareInsert(binding: Binding, scope: SessionScope, text: unknown) {
+    if (!this.granted(binding, "composer.insert") ||
+        typeof text !== "string" || !text.trim() || text.length > 32768)
+      return sessionDenied()
+    return this.reserveAction(binding, scope, { text })
+  }
+  private reserveAction(binding: Binding, scope: SessionScope, payload: { text: string } | { messageId: string }) {
+    if (!scope.session || binding.action) return sessionDenied()
+    const actionId = randomUUID()
+    binding.action = { id: actionId, scope, revision: this.revision, ...payload }
+    return { actionId, sessionId: scope.session.sessionId }
   }
   async confirmSessionAction(owner: number, input: Input<"confirmSessionAction">) {
     const binding = this.binding(owner, input.bindingId)
@@ -695,20 +737,13 @@ export class DesktopExtensionService {
         )
           return sessionDenied()
         return this.sessions.subscribe(binding, params.active !== false)
-      case "navigation.revealMessage":
-      case "composer.insert": {
-        if (!session || !this.granted(binding, request.method)) return sessionDenied()
-        const actionId = randomUUID()
-        if (request.method === "navigation.revealMessage") {
-          if (!this.granted(binding, "session.readContent")) return sessionDenied()
-          const message = requireSessionMessage(session, params.messageId)
-          binding.action = { id: actionId, scope, revision, messageId: message.id }
-        } else {
-          if (typeof params.text !== "string" || !params.text.trim() || params.text.length > 32768)
-            return sessionDenied()
-          binding.action = { id: actionId, scope, revision, text: params.text }
-        }
-        return { actionId, sessionId: session.sessionId }
+      case "composer.insert":
+        return this.prepareInsert(binding, scope, params.text)
+      case "navigation.revealMessage": {
+        if (!session || !this.granted(binding, request.method) || !this.granted(binding, "session.readContent"))
+          return sessionDenied()
+        const message = requireSessionMessage(session, params.messageId)
+        return this.reserveAction(binding, scope, { messageId: message.id })
       }
       case "settings.read":
         return this.settings(binding.entry.pluginId)

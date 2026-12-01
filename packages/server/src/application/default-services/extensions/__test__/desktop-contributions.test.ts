@@ -51,6 +51,35 @@ function read(entry: DesktopContributionEntry) {
   return service.desktopResource!({ pluginId: entry.pluginId, scope: entry.scope, resourceId: entry.html!.resourceId, expectedPackageDigest: entry.packageDigest });
 }
 
+it("requires approval before a package update can deliver native renderer code", async () => {
+  await install();
+  const sourcePath = join(root, id);
+  const input = { cwd: root, sourcePath, scope: "user" as const };
+  await writeFile(join(sourcePath, ".vykor-plugin/plugin.json"), JSON.stringify({
+    schemaVersion: 1, id, name: "desktop", version: "2",
+    components: { desktop: "./desktop.json" }, permissions: { desktop: ["nativeComponent", "composer.insert"] },
+  }));
+  await writeFile(join(sourcePath, "desktop.json"), JSON.stringify({ schemaVersion: 1, slots: {
+    "composer.toolbar.right": [{ id: "timer", title: "Timer", component: "./timer.js" }],
+  } }));
+  const code = "export default function Timer() { return 'Timer' }";
+  await writeFile(join(sourcePath, "timer.js"), code);
+  await expect(service.installLocal!({ ...input, approvedPermissions: ["desktop:render"] }))
+    .rejects.toThrow("missing=[desktop:nativeComponent]");
+  await service.installLocal!({ ...input, approvedPermissions: ["desktop:render", "desktop:nativeComponent"] });
+  const [entry] = (await service.desktopCatalog!()).contributions;
+  expect(entry).toMatchObject({ approvedCapabilities: ["desktop:render", "desktop:nativeComponent"] });
+  const request = { pluginId: id, scope: entry!.scope, resourceId: "timer:component", expectedPackageDigest: entry!.packageDigest };
+  await expect(service.desktopResource!(request)).resolves.toMatchObject({
+    mimeType: "text/javascript", bytesBase64: Buffer.from(code).toString("base64"),
+  });
+  await updateInstalledPluginStore(getInstalledPluginStorePath(), store => {
+    store.plugins[`user::${id}`]!.approvedPermissions = ["desktop:render"];
+  });
+  expect((await service.desktopCatalog!()).contributions).toEqual([]);
+  await expect(service.desktopResource!(request)).rejects.toThrow("desktop_resource_unavailable");
+});
+
 it("discovers and reads workbenches with the same local ID from two installed plugins", async () => {
   await install();
   await install("1", false, undefined, "test.second-studio");

@@ -27,6 +27,7 @@ import icon from "../../resources/icon.png?asset"
 
 import {
   installPluginAppDocumentProtocol,
+  installComponentProtocol,
   desktopPluginAppDocuments,
 } from "./features/plugin-apps/document-protocol"
 import { createDesktopExtensions } from "./features/desktop-extensions/runtime"
@@ -115,6 +116,7 @@ function startDesktopApplication(): void {
     )
 
     desktopExtensions = createDesktopExtensions(ctx)
+    installComponentProtocol(session.defaultSession, desktopExtensions.service.components)
     ipcRegistry = new IpcRegistry(ctx)
     ipcRegistry.register(desktopExtensionsIpc(desktopExtensions.service))
     const disconnectComputer = () => {

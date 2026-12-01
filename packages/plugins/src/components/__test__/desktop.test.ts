@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { validateNativePlugin } from "../../manifest/validate.js";
 import { loadNativePlugin } from "../../loading/load-native-plugin.js";
-import type { DesktopCapability } from "@vykor/plugin-contracts/desktop";
+import { DESKTOP_COMPOSER_PLACEMENTS, type DesktopPermission } from "@vykor/plugin-contracts/desktop";
 import { requestedPluginPermissions } from "../../installation/installer.js";
 import { writeNativeAppFixture } from "../../__test__/helpers/native-app.js";
 import { readDesktopContributionBytes } from "../desktop.js";
@@ -19,7 +19,7 @@ const slots = {
   "appearance.theme": [{ id: "warm", title: "Warm", colors: { light: { background: "#f6f0e7" } }, uiFont: "inter", codeFont: "consolas" }],
   "shell.brand": [{ id: "studio", title: "Studio", name: "Studio", image: "./ui/pixel.png" }],
 };
-async function fixture(value: unknown = { schemaVersion: 1, slots }, mixed = false, capabilities: DesktopCapability[] = ["render"]) {
+async function fixture(value: unknown = { schemaVersion: 1, slots }, mixed = false, capabilities: DesktopPermission[] = ["render"]) {
   const plugin = await writeNativeAppFixture(root);
   if (!mixed) plugin.manifest.components = {};
   plugin.manifest.components.desktop = "./ui/desktop.json";
@@ -124,7 +124,7 @@ it("loads independent session views, restricts action targets and keeps settings
   const settings = [{ id: "dense", type: "boolean", title: "紧凑", default: true }];
   const checked = await fixture({ schemaVersion: 1, settings, slots: {
     "conversation.header.actions": [{ id: "launch", title: "记录", icon: "book", targetId: "records" }],
-    "composer.actions": [{ id: "bad-launch", title: "坏入口", icon: "book", targetId: "config" }],
+    "composer.above": [{ id: "bad-launch", title: "坏入口", icon: "book", targetId: "config" }],
     "tools.panel": [{ id: "panel", title: "面板", html, capabilities: ["session.readSummary"] }],
     "conversation.view": [{ id: "records", title: "记录", html, capabilities: ["session.readContent", "navigation.revealMessage"] }],
     "shell.floating": [{ id: "unbound", title: "无会话浮窗", html, capabilities: ["session.readSummary"] }],
@@ -138,4 +138,28 @@ it("loads independent session views, restricts action targets and keeps settings
     requiredCapabilities: ["desktop:render", "desktop:session.readContent", "desktop:navigation.revealMessage"],
   });
   expect(desktop.diagnostics.map(issue => issue.id).sort()).toEqual(["bad-launch", "unbound"]);
+});
+
+it.each(DESKTOP_COMPOSER_PLACEMENTS)("allows a view button or a native component in %s", async placement => {
+  const js = Buffer.from("export default function Timer() { return '◷' }");
+  await writeFile(join(root, "timer.js"), js);
+  const component = { id: "timer", title: "Timer", component: "./timer.js" };
+  const action = { id: "open", title: "Records", targetId: "records", icon: "list" };
+  const manifest = { schemaVersion: 1, slots: {
+    "tools.panel": [{ id: "records", title: "Records", html: "./ui/panel.html" }],
+    [placement]: [action, component, { ...component, ...action, id: "mixed" },
+      { ...component, id: "wrong-type", component: "./ui/panel.html" }],
+  } };
+  const unauthorized = await fixture(manifest);
+  expect(unauthorized.plugin!.desktop!.contributions.map(entry => entry.id)).toEqual(["records", "open"]);
+  const checked = await fixture(manifest, false, ["nativeComponent", "composer.insert"]);
+  const desktop = checked.plugin!.desktop!;
+  expect(desktop.diagnostics.map(issue => issue.id)).toEqual(["mixed", "wrong-type"]);
+  expect(desktop.contributions[2]).toMatchObject({ id: "timer", requiredCapabilities: [
+    "desktop:render", "desktop:nativeComponent", "desktop:composer.insert",
+  ], component: { resourceId: "timer:component", mimeType: "text/javascript" } });
+  const resource = desktop.resources.get("timer:component")!;
+  expect(await readDesktopContributionBytes(root, resource)).toEqual(js);
+  await writeFile(join(root, "timer.js"), "export default null");
+  await expect(readDesktopContributionBytes(root, resource)).rejects.toThrow("desktop_resource_changed");
 });

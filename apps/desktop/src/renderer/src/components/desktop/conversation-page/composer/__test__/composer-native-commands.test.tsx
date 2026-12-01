@@ -144,6 +144,30 @@ it("keeps ordinary follow-up delivery while an agent run is active", async () =>
   }
 })
 
+it("sends the draft when a toolbar extension has an empty required field", async () => {
+  await act(async () => root.render(
+    <Composer
+      id="extension-field-test"
+      draft={composerDocument([{ type: "text", text: "发送这条消息" }])}
+      sending={false}
+      models={models}
+      selectedModel="test-model"
+      selectedProvider="local"
+      modelLabel="测试模型"
+      effort={null}
+      onDraftChange={vi.fn()}
+      onSubmit={onSubmit}
+      onSelectModel={onSelectModel}
+      onSelectPermissionMode={vi.fn()}
+      onSelectEffort={onSelectEffort}
+      toolbarLeft={<div data-composer-extension="composer.toolbar.left"><input required /></div>}
+    />
+  ))
+  expect(container.querySelector<HTMLInputElement>("input[required]")!.validity.valueMissing).toBe(true)
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="发送"]')!.click())
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith(undefined)
+})
+
 it("sends a natural desktop task without a Computer toggle or app field", async () => {
   vi.stubGlobal("desktop", { computer: { isAvailable: async () => true } })
   await renderComputerComposer("session:test")

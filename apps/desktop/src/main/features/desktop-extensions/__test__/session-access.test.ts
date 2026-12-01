@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { SessionMessagePartRecord, VykorClientState } from "@rzx/client"
-import type { DesktopContributionCatalog, DesktopContributionEntry } from "@vykor/protocol"
+import type { DesktopContributionCatalog, DesktopContributionEntry, DesktopContributionResource } from "@vykor/protocol"
 import { DesktopExtensionService } from "../service"
 import { ExtensionPreferences } from "../preferences"
 import { DesktopExtensionDocumentStore } from "../documents"
@@ -189,7 +189,7 @@ function host() {
       { ...base, id: "panel", placement: "tools.panel" },
       { ...base, id: "follow", placement: "shell.floating", followSession: true },
       { ...base, id: "cfg", placement: "settings.extension" },
-      { ...base, id: "open", placement: "composer.actions", targetId: "panel" },
+      { ...base, id: "open", placement: "composer.above", targetId: "panel" },
     ] as DesktopContributionEntry[],
   }
   let onUpdate: ((owner: number) => void) | undefined,
@@ -201,6 +201,7 @@ function host() {
     }
   })
   const changed = vi.fn()
+  const componentRevoked = vi.fn()
   const detail = vi.fn(async (_session: string, _message: string, _part: string, _signal: AbortSignal) =>
     sessionToolPart(state.primary, "m2", "tool"))
   const catalog = vi.fn(async () => ({
@@ -209,7 +210,8 @@ function host() {
     diagnostics: [],
     revision: state.revision,
   }))
-  const bytes = vi.fn(async () => ({ ...resource, bytes: html }))
+  const bytes = vi.fn(async (): Promise<DesktopContributionResource & { bytes: Uint8Array }> =>
+    ({ ...resource, bytes: html }))
   const service = new DesktopExtensionService({
     preferences: prefs,
     defaultStorePath: dir,
@@ -218,6 +220,7 @@ function host() {
     primarySession: () => state.primary,
     onSessionUpdate: observe,
     sessionChanged: changed,
+    componentRevoked,
     changed: () => {},
     chooseFile: async () => null,
     getConnection: async () => ({
@@ -275,11 +278,48 @@ function host() {
     catalog,
     bytes,
     changed,
+    componentRevoked,
     observe,
     emit: () => onUpdate?.(5),
     listening: () => !!onUpdate,
   }
 }
+it("mounts approved code only in its owner toolbar and checks insertion again on confirmation", async () => {
+  const h = host()
+  const bytes = Buffer.from('import React from "react"; export default React.Fragment')
+  const component = { resourceId: "templates:component", mimeType: "text/javascript" as const, sha256: hashAsset(bytes) }
+  const caps = ["desktop:render", "desktop:nativeComponent", "desktop:composer.insert"]
+  const entry: DesktopContributionEntry = { ...h.state.entries[0]!, id: "templates", html: undefined,
+    placement: "composer.toolbar.left", component, requiredCapabilities: caps, approvedCapabilities: caps }
+  h.state.entries.push(entry)
+  h.bytes.mockResolvedValue({ ...component, bytes })
+  const { connectionGeneration } = await h.service.snapshot(5)
+  const input = { key: h.key(entry.id), expectedPackageDigest: entry.packageDigest, sessionId: "chat", expectedConnectionGeneration: connectionGeneration }
+  const mounted = await h.service.mountComponent(5, input)
+  const request = { url: mounted.url, ownerId: 5, frameTreeNodeId: 1, mainFrameTreeNodeId: 1, method: "GET", resourceType: "script" }
+  expect(h.service.components.authorizeRequest(request)).toBe(true)
+  expect(h.service.components.authorizeRequest({ ...request, frameTreeNodeId: 2 })).toBe(false)
+  expect(h.service.components.authorizeRequest({ ...request, ownerId: 4 })).toBe(false)
+  expect(await h.service.components.respond(new Request(mounted.url)).text()).toBe(bytes.toString())
+  const action = (text = "template") => h.service.componentInsert(5, { bindingId: mounted.bindingId, text })
+  const first = await action()
+  await expect(action("second")).rejects.toThrow()
+  await expect(h.service.confirmSessionAction(5, first)).resolves.toEqual({ text: "template", sessionId: "chat" })
+  const cancelled = await action("cancel this")
+  h.service.discardSessionAction(5, cancelled)
+  const pending = await action()
+  entry.approvedCapabilities = caps.filter(cap => cap !== "desktop:composer.insert")
+  h.state.revision++
+  await expect(h.service.confirmSessionAction(5, pending)).rejects.toThrow()
+  await expect(action()).rejects.toThrow()
+  h.service.setSessionRoute(5, {sessionId: null})
+  h.service.setSessionRoute(5, {sessionId: "chat"})
+  await expect(action()).rejects.toThrow()
+  expect(h.service.components.authorizeRequest(request)).toBe(false)
+  expect(h.componentRevoked).toHaveBeenCalledWith(5, mounted.bindingId)
+  entry.approvedCapabilities = ["desktop:render"]
+  await expect(h.service.mountComponent(5, input)).rejects.toThrow()
+})
 it("pins primary-session views and isolates per-session state and page cursors", async () => {
   const h = host(),
     original = h.state.primary,
@@ -420,6 +460,7 @@ it("consumes action tickets once, rejects changed session or grants, and validat
   })
   await expect(h.service.confirmSessionAction(5, ticket)).rejects.toThrow()
   const insert = await ask("composer.insert", { text: "new draft" })
+  await expect(ask("navigation.revealMessage", { messageId: "m2" })).rejects.toThrow()
   h.service.setFrameVisible(5, { bindingId: a, visible: false })
   await expect(
     h.service.confirmSessionAction(5, { bindingId: a, actionId: insert.actionId })

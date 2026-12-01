@@ -78,12 +78,13 @@ export class SessionSubscriptionService {
 
   private toView(
     state: VykorClientState,
-    sessionId: string,
+    subscription: SessionSubscription,
     source: SyncEventUpdate["source"]
   ): DesktopSessionView {
     return {
-      ...toDesktopSessionView(state, sessionId, source),
-      workflowRevision: this.workflowRevisions.get(sessionId) ?? 0,
+      ...toDesktopSessionView(state, subscription.sessionId, source),
+      workflowRevision: this.workflowRevisions.get(subscription.sessionId) ?? 0,
+      extensionSessionGeneration: this.extensionSessions.get(subscription)?.token.generation,
     }
   }
   private readonly subscriptions = new SessionSubscriptionRegistry()
@@ -105,7 +106,7 @@ export class SessionSubscriptionService {
     {
       client: object
       sessionId: string
-      token: object
+      token: { generation: number }
       signal: AbortSignal
       interrupt: AbortController
       state: VykorClientState
@@ -126,6 +127,7 @@ export class SessionSubscriptionService {
   >()
   private readonly sessionUpdateIntervalMs: number
   private nextGeneration = 1
+  private nextExtensionGeneration = 1
   private nextDeliveryId = 1
   private nextPrimarySubscriptionId = 1
 
@@ -177,7 +179,7 @@ export class SessionSubscriptionService {
         this.extensionSessions.set(subscription, {
           client,
           sessionId: subscription.sessionId,
-          token: {},
+          token: { generation: this.nextExtensionGeneration++ },
           signal,
           interrupt,
           state,
@@ -466,7 +468,7 @@ export class SessionSubscriptionService {
     if (!state || !state.buckets[live.sessionId]?.session) return
     let view: DesktopSessionView
     try {
-      view = this.toView(state, live.sessionId, source)
+      view = this.toView(state, live.subscription, source)
     } catch (error) {
       console.error(`[session] failed to build recovery snapshot for ${live.sessionId}`, error)
       return
@@ -603,7 +605,6 @@ export class SessionSubscriptionService {
       )
     }, 0)
 
-    const initialView = this.toView(snapshot.state, sessionId, snapshot.source)
     const session = snapshot.state.buckets[sessionId]?.session
     this.trackExtensionSession(
       webContents.id,
@@ -611,6 +612,7 @@ export class SessionSubscriptionService {
       client,
       snapshot.source === "reconnecting" ? undefined : snapshot.state
     )
+    const initialView = this.toView(snapshot.state, subscription, snapshot.source)
     if (session) this.primarySnapshots.set(subscription, session)
     this.observeAgentTasks(webContents.id, subscription, snapshot.state)
     for (const listener of this.snapshotListeners) listener(webContents.id, initialView)
@@ -688,7 +690,7 @@ export class SessionSubscriptionService {
         snapshot
       )
     }, 0)
-    const initialView = this.toView(snapshot.state, sessionId, snapshot.source)
+    const initialView = this.toView(snapshot.state, subscription, snapshot.source)
     if (this.getOwnerSessionToken(webContents.id, sessionId))
       for (const listener of this.snapshotListeners) listener(webContents.id, initialView)
     return initialView
@@ -853,7 +855,7 @@ export class SessionSubscriptionService {
               this.getOwnerSessionToken(webContents.id, sessionId)
             )
               for (const listener of this.snapshotListeners)
-                listener(webContents.id, this.toView(update.state, sessionId, update.source))
+                listener(webContents.id, this.toView(update.state, subscription, update.source))
           }
           if (update.source === "reconnecting") {
             requireSnapshot()
@@ -871,7 +873,7 @@ export class SessionSubscriptionService {
             this.getOwnerSessionToken(webContents.id, sessionId)
           )
             for (const listener of this.snapshotListeners)
-              listener(webContents.id, this.toView(last.state, sessionId, "reconnecting"))
+              listener(webContents.id, this.toView(last.state, subscription, "reconnecting"))
           live.latestState = last.state
           requireSnapshot()
           coalescer.flushNow(last.state, "reconnecting")

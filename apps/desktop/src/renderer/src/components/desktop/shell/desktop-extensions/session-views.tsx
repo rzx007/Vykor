@@ -21,6 +21,7 @@ import { useSessionActions, type SessionActionHost } from "./session-actions"
 type ResidentView = { id: string; entry: DesktopExtensionEntry; sessionId: string }
 type SessionViewHost = SessionActionHost & {
   sessionId: string | null
+  extensionSessionGeneration?: number
   views: ResidentView[]
   selected: string | null
   panelRequest: { id: string; sessionId: string } | null
@@ -48,6 +49,7 @@ export function SessionViewsProvider({
   )
   const currentSession =
     confirmed && pathname === "/conversation/" + encodeURIComponent(confirmed) ? confirmed : null
+  const extensionSessionGeneration = useDesktopSessionStore((s) => s.sessionView?.extensionSessionGeneration)
   const api = window.desktop?.desktopExtensions
   const [reported, setReported] = useState<string | null>(null)
   const sessionId = reported === currentSession ? currentSession : null
@@ -126,6 +128,7 @@ export function SessionViewsProvider({
       value={{
         ...actions.host,
         sessionId,
+        extensionSessionGeneration,
         views,
         selected,
         panelRequest,

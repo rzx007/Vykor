@@ -811,8 +811,10 @@ function ConversationPane({
                     </Select>
                   </div>
                 ) : null}
-                <SessionExtensionButtons placement="composer.actions" />
+                <SessionExtensionButtons placement="composer.above" />
                 <Composer
+                  toolbarLeft={<SessionExtensionButtons placement="composer.toolbar.left" />}
+                  toolbarRight={<SessionExtensionButtons placement="composer.toolbar.right" />}
                   composerScope={composerScope}
                   key={composerScope}
                   id="message-composer"

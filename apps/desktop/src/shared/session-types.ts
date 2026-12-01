@@ -314,6 +314,8 @@ export type DesktopSessionSyncStatus = "connected" | "reconnecting"
 export interface DesktopSessionView {
   /** Durable workflow events invalidate the separately read authoritative Job snapshot. */
   workflowRevision?: number
+  /** Identifies the live primary subscription that can bind native composer components. */
+  extensionSessionGeneration?: number
   cursor: number
   syncStatus: DesktopSessionSyncStatus
   session: DesktopSessionRecord

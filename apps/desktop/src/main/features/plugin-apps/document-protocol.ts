@@ -4,6 +4,7 @@ import { PluginAppDocumentStore, PLUGIN_APP_SCHEME } from "./document-store"
 import { DesktopExtensionDocumentStore } from "../desktop-extensions/documents"
 import { DESKTOP_EXTENSION_SCHEME, WindowDocumentBudget } from "./isolated-documents"
 import { registerIsolatedDocumentPolicy } from "./document-security"
+import { COMPONENT_SCHEME, type ComponentModuleStore } from "../desktop-extensions/component-modules"
 
 const budget = new WindowDocumentBudget()
 export const desktopPluginAppDocuments = new PluginAppDocumentStore((mountId, ownerId) => {
@@ -19,12 +20,17 @@ export const desktopExtensionDocuments = new DesktopExtensionDocumentStore(
 )
 
 export function registerPluginAppScheme(): void {
-  protocol.registerSchemesAsPrivileged(
-    [PLUGIN_APP_SCHEME, DESKTOP_EXTENSION_SCHEME].map((scheme) => ({
+  protocol.registerSchemesAsPrivileged([
+    ...[PLUGIN_APP_SCHEME, DESKTOP_EXTENSION_SCHEME].map((scheme) => ({
       scheme,
       privileges: { standard: true, secure: true },
-    }))
-  )
+    })),
+    { scheme: COMPONENT_SCHEME, privileges: { standard: true, secure: true, corsEnabled: true, supportFetchAPI: true } },
+  ])
+}
+export function installComponentProtocol(session: Session, modules: ComponentModuleStore): void {
+  session.protocol.handle(COMPONENT_SCHEME, (request) => modules.respond(request))
+  registerIsolatedDocumentPolicy(session, COMPONENT_SCHEME, modules)
 }
 export function installPluginAppDocumentProtocol(
   store: PluginAppDocumentStore,
