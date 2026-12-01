@@ -3,6 +3,12 @@ import { composerDocument, selectComposerDocumentText } from "./composer-documen
 import { createEmptySessionRuntime } from "./operation-state"
 import type { PendingPromptSubmission } from "./types"
 
+// 只锁住本机记录的读取与保存；网络请求在锁外，其他页面仍可编辑和核对。
+export function withWebRecoveryLock<T>(scope: string, action: () => T): Promise<T> {
+  if (!navigator.locks) return Promise.reject(new Error("当前浏览器无法安全协调多页发送，请在安全连接下使用新版浏览器。"))
+  return navigator.locks.request("vykor.web.recovery:" + scope, action)
+}
+
 function key(libraryID: string, sessionId: string): string {
   return "vykor.web.composer.v1:" + encodeURIComponent(libraryID) + ":" + encodeURIComponent(sessionId)
 }
@@ -16,9 +22,8 @@ export function readWebComposer(libraryID: string, sessionId: string) {
   const draftKey = key(libraryID, sessionId)
   const draft = read(draftKey).composerDraftsByScope[`session:${sessionId}`]
   const pending: PendingPromptSubmission[] = []
-  for (let index = 0; index < localStorage.length; index++) {
-    const storageKey = localStorage.key(index)
-    if (!storageKey?.startsWith(draftKey + ":")) continue
+  for (const storageKey of Object.keys(localStorage)) {
+    if (!storageKey.startsWith(draftKey + ":")) continue
     const recovered = read(storageKey).sessionRuntimes[sessionId]?.pendingPromptSubmissions ?? {}
     for (const record of Object.values(recovered)) {
       if (record.libraryID === libraryID && storageKey === draftKey + ":" + record.id) pending.push(record)

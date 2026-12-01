@@ -2,7 +2,7 @@ import type { OrdinarySessionCreateInput, OrdinarySessionCreation } from "@rzx/c
 import type { SidebarConnection } from "./sidebar-query"
 
 export async function createOrdinarySession(
-  connection: Pick<SidebarConnection, "create" | "reconcileCreation">,
+  connection: Pick<SidebarConnection, "create" | "reconcileCreation" | "writeAccess">,
   input: OrdinarySessionCreateInput,
   options: { retry: boolean; save(): boolean | Promise<boolean>; signal?: AbortSignal },
 ): Promise<OrdinarySessionCreation> {
@@ -16,6 +16,9 @@ export async function createOrdinarySession(
       throw new Error("创建结果仍待核对，请连接原会话库后重试。", { cause: error })
     }
   }
+  const access = await connection.writeAccess(request)
+  if (access.libraryID !== input.libraryID || !access.operations.includes("create"))
+    throw new Error("当前连接未开放普通会话创建，原创建记录已保留。")
   if (!await options.save()) throw new Error("无法保存创建记录，本次未提交。")
   try {
     return await connection.create(input, request)

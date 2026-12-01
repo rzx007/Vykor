@@ -38,6 +38,7 @@ export default function WebSessionShell(): React.JSX.Element {
   const [readRevision, setReadRevision] = useState(0)
   const [writeAccess, setWriteAccess] = useState<Awaited<ReturnType<SidebarConnection["writeAccess"]>>>()
   const attempt = useRef(0)
+  const navigationRevision = useRef(0)
   const connection = useSidebarConnection()
   useEffect(() => {
     markStartupOverlayReady()
@@ -77,7 +78,11 @@ export default function WebSessionShell(): React.JSX.Element {
     }
   }
 
-  const actions = { onOpen: setSelected }
+  function openSession(session: DesktopSessionRecord): void {
+    navigationRevision.current++
+    setSelected(session)
+  }
+  const actions = { onOpen: openSession }
   const belongs = (session: DesktopSessionRecord, project: (typeof projects)[number]) =>
     session.projectId ? session.projectId === project.id : samePath(session.cwd, project.path)
   const other = sessions.filter(session => !projects.some(project => belongs(session, project)))
@@ -91,9 +96,10 @@ export default function WebSessionShell(): React.JSX.Element {
           <Button variant="ghost" size="sm" onClick={() => setSearch(true)}>搜索聊天</Button>
           {writeAccess?.libraryID && connection && writeAccess.operations.some(operation => operation === "create" || operation === "create.reconcile") &&
             <WebSessionCreation key={writeAccess.libraryID} connection={connection} projects={projects}
-              access={{ ...writeAccess, libraryID: writeAccess.libraryID }} onCreated={session => {
+              access={{ ...writeAccess, libraryID: writeAccess.libraryID }} getNavigationRevision={() => navigationRevision.current}
+              onCreated={(session, ownerRevision) => {
                 useDesktopSessionStore.setState(state => ({ sessions: upsertSession(state.sessions, session) }))
-                setSelected(session)
+                if (navigationRevision.current === ownerRevision) openSession(session)
               }} />}
           <details open className="mt-3">
             <summary className="cursor-pointer px-2 py-1 text-sm">活动会话</summary>
@@ -134,7 +140,7 @@ export default function WebSessionShell(): React.JSX.Element {
           connection={connection} session={selected} writeAccess={writeAccess} />}
       </div>
       <DesktopSearchDialog readOnly open={search && connected} onOpenChange={setSearch}
-        onOpenConversation={setSelected} />
+        onOpenConversation={openSession} />
     </main>
   )
 }

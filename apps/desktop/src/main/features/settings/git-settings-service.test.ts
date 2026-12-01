@@ -29,7 +29,10 @@ vi.mock("../session/session-service", () => ({
     agentClient: async () => ({
       protocol: { capabilities: async () => ({ features: { gitWorktreeBindings: 1 } }) },
       sessions: {
-        list: async () => [{ id: "session", title: "Task" }],
+        list: async () => [{
+          ...host.state.session, id: "session", title: "Task", cwd: host.projectPath,
+          model: "test-model", createdAt: 1, updatedAt: 1,
+        }],
         getState: async () => host.state,
       },
     }),

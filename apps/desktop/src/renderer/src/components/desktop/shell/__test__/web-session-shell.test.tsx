@@ -28,6 +28,7 @@ let container: HTMLDivElement
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+  localStorage.clear()
   useDesktopSessionStore.setState({ projects: [], sessions: [], archivedSessions: [] })
   container = document.createElement("div")
   document.body.append(container)
@@ -41,14 +42,15 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-function serve(read: (url: URL, signal: AbortSignal) => Response | Promise<Response>): void {
+function serve(read: (url: URL, signal: AbortSignal) => Response | Promise<Response>, writable = false): void {
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input))
     if (url.pathname === "/capabilities") return Response.json({
-      serverVersion: "fixture", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { scopedSessionReads: 2 },
+      serverVersion: "fixture", protocol: { version: CURRENT_PROTOCOL_VERSION },
+      features: { scopedSessionReads: 2, ...(writable ? { ordinarySessionPrompt: 1, ordinarySessionCreate: 1 } : {}) },
     })
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + token)
-    if (url.pathname === "/sessions") return Response.json({ sessions: [session] })
+    if (url.pathname === "/sessions" && init?.method !== "POST") return Response.json({ sessions: [session] })
     if (url.pathname === "/session-sidebar/projects") return Response.json({ projects: [] })
     return read(url, init!.signal!)
   })
@@ -119,6 +121,79 @@ it("refreshes the same selected conversation after its initial library read fail
   expect(conversation().querySelector("h2")?.textContent).toBe("Recovered conversation")
   expect(conversation().textContent).toContain("只读会话")
   expect(conversation().textContent).not.toContain("temporary library failure")
+})
+
+it("keeps the user's selected conversation when an earlier creation returns late", async () => {
+  let finishCreation!: (response: Response) => void
+  let createdId = ""
+  const creation = new Promise<Response>(resolve => { finishCreation = resolve })
+  Object.defineProperty(navigator, "locks", { configurable: true, value: {
+    request: async (_name: string, action: () => unknown) => action(),
+  } })
+  serve((url, signal) => {
+    if (url.pathname === "/session-sidebar/write-access") return Response.json({
+      libraryID: "same-library", operations: ["create", "create.reconcile"], outsideProject: true,
+    })
+    if (url.pathname === "/session-sidebar/models") return Response.json({ model: "fixture", models: [] })
+    if (url.pathname === "/sessions") {
+      const key = Object.keys(localStorage).find(key => key.startsWith("vykor.web.creation.v1:"))!
+      createdId = JSON.parse(localStorage.getItem(key)!).sessionID
+      return creation
+    }
+    if (url.pathname === "/session-sidebar/library") return Response.json({ id: "same-library" })
+    if (url.pathname.endsWith("/state")) return snapshot("Selected saved conversation")
+    expect(url.pathname).toBe("/events/stream")
+    return stream(signal)
+  }, true)
+  try {
+    await mountAndConnect()
+    await act(() => container.querySelector<HTMLDetailsElement>("aside details")!.open = true)
+    await act(async () => { container.querySelector<HTMLFormElement>("aside form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) })
+    expect(createdId).toMatch(/^ordinary-/)
+    await openSaved()
+
+    await act(async () => { finishCreation(Response.json({ status: "created", session: {
+      ...session, id: createdId, title: "New conversation",
+    } })) })
+
+    expect(conversation().querySelector("h2")?.textContent).toBe("Selected saved conversation")
+    expect(useDesktopSessionStore.getState().sessions.some(item => item.id === createdId)).toBe(true)
+  } finally { Reflect.deleteProperty(navigator, "locks") }
+})
+
+it("opens a newly created conversation after reselecting the current conversation", async () => {
+  Object.defineProperty(navigator, "locks", { configurable: true, value: {
+    request: async (_name: string, action: () => unknown) => action(),
+  } })
+  let createdId = ""
+  serve((url, signal) => {
+    if (url.pathname === "/session-sidebar/write-access") return Response.json({
+      libraryID: "same-library", operations: ["create", "create.reconcile"], outsideProject: true,
+    })
+    if (url.pathname === "/session-sidebar/models") return Response.json({ model: "fixture", models: [] })
+    if (url.pathname === "/sessions") {
+      const key = Object.keys(localStorage).find(key => key.startsWith("vykor.web.creation.v1:"))!
+      createdId = JSON.parse(localStorage.getItem(key)!).sessionID
+      return Response.json({ status: "created", session: { ...session, id: createdId, title: "New conversation" } })
+    }
+    if (url.pathname === "/session-sidebar/library") return Response.json({ id: "same-library" })
+    if (url.pathname.endsWith("/state")) return Response.json({
+      cursor: 1, session: { ...session, ...(url.pathname.includes(createdId) && createdId
+        ? { id: createdId, title: "New conversation" } : {}) },
+      messages: [], parts: [], inputs: [], runs: [], attempts: [], permissions: [], tasks: [],
+    })
+    expect(url.pathname).toBe("/events/stream")
+    return stream(signal)
+  }, true)
+  try {
+    await mountAndConnect()
+    await openSaved()
+    await openSaved()
+    await act(async () => { container.querySelector<HTMLFormElement>("aside form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) })
+    expect(conversation().querySelector("h2")?.textContent).toBe("New conversation")
+  } finally { Reflect.deleteProperty(navigator, "locks") }
 })
 
 it.each(["snapshot", "error"])("ignores a late old %s after refreshing the selected conversation", async late => {

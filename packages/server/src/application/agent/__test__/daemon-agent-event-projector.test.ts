@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionStore } from "@vykor/services";
 import { SessionExecutionProjector } from "../../session/transcript/session-execution-projector.js";
 import { SessionTranscriptProjection } from "../../session/transcript/transcript-projection.js";
+import { bindToolDispatchCheck } from "../../session/execution/tool-dispatch-check.js";
 
 import {
   DaemonAgentEventProjector,
@@ -194,6 +195,34 @@ describe("DaemonAgentEventProjector", () => {
     const gate = new GoalModelAttemptService({ store, events: { checkpoint: () => 0, publishSince: vi.fn() } });
     return { store, goal, projector, started, gate, liveChildren };
   }
+
+  it("keeps ordinary prompt tool restrictions on child, follow-up and descendant Runs", async () => {
+    const { store, projector, started } = goalProjector();
+    const lease = store.acquireApplicationOwner({ ownerId: "ordinary-child-test", pid: process.pid, staleAfterMs: 30_000 });
+    for (const id of ["P1", "P2"]) store.runs.updateRun(id, { metadata: { ordinarySessionPrompt: true } });
+    await projector.apply(started("C1", "child", "P1"));
+    const followup = started("C2", "child", "P2");
+    store.runs.createRun({ id: "C2", sessionId: "child", inputId: "input-C2", metadata: { ordinarySessionPrompt: false } });
+    await projector.apply(followup);
+    await projector.apply({ ...followup, sequence: followup.sequence + 1 });
+    const descendant = started("C3", "grandchild", "C2", "child");
+    await projector.apply({ ...descendant, sequence: Math.max(descendant.sequence, followup.sequence + 2) });
+
+    const definition = { name: "Browser", description: "inert fixture", inputSchema: { type: "object" }, execute: vi.fn(async () => ({ content: [] })) };
+    const binding = { definition, invoke: definition.execute };
+    const tools = new Map([["Browser", binding], ["Read", binding]]);
+    const bind = bindToolDispatchCheck({ store, ownerLease: () => lease, accepting: () => true });
+    for (const runId of ["C1", "C2", "C3"]) {
+      const run = store.runs.getRun(runId)!;
+      expect(run.metadata.ordinarySessionPrompt).toBe(true);
+      const scope = { ...attemptScope({ sessionId: run.sessionId, runId }), cwd: store.sessions.get(run.sessionId)!.cwd };
+      const check = bind(scope, tools);
+      expect(() => check({ scope, binding, cwd: scope.cwd, toolUse: { type: "tool_use", id: "fixture", name: "Browser", input: {} } }))
+        .toThrow("requires a managed host or an administrative session");
+      expect(() => check({ scope, binding, cwd: scope.cwd, toolUse: { type: "tool_use", id: "fixture", name: "Read", input: {} } })).not.toThrow();
+    }
+    expect(definition.execute).not.toHaveBeenCalled();
+  });
 
   it("reports the actual goal stop reason instead of implying the token budget was exhausted", async () => {
     const { store, goal, projector, started, gate } = goalProjector();

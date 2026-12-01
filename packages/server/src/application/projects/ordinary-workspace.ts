@@ -9,6 +9,10 @@ import { createDesktopGitWorktree } from "./desktop-git-workspaces.js";
 
 const runFile = promisify(execFile);
 type GitEnvironment = { kind: "native" | "wsl"; distribution?: string };
+type WorkspaceInput = {
+  id: string; cwd: string; settingsRoot?: string; dataRoot: string;
+  location: "current" | "worktree"; environment: GitEnvironment; assertCurrent(): void;
+};
 
 export function ordinaryWorktreePath(projectPath: string, dataRoot: string, id: string): string {
   const repository = resolveGitRepository(projectPath);
@@ -27,10 +31,19 @@ export async function verifyOrdinaryDirectory(path: string): Promise<void> {
     throw new Error("工作目录的实际路径已变化。");
 }
 
-export async function prepareOrdinaryWorkspace(input: {
-  id: string; cwd: string; settingsRoot?: string; dataRoot: string;
-  location: "current" | "worktree"; environment: GitEnvironment; assertCurrent(): void;
-}): Promise<{ id: string; path: string; branch: string; baseCommit: string; managedByDaemon: true; environment: GitEnvironment } | undefined> {
+export async function inspectOrdinaryWorktreeBase(input: WorkspaceInput): Promise<string | undefined> {
+  if (!input.settingsRoot || input.location !== "worktree") return;
+  const runGit = ordinaryGitRunner(input);
+  const branch = await runGit(["for-each-ref", "--format=%(objectname)", `refs/heads/worktree-${input.id}`], input.settingsRoot);
+  if (branch.code !== 0 || branch.stdout.trim()) throw new Error("独立工作目录的分支已存在，不能接管。");
+  const head = await runGit(["rev-parse", "HEAD"], input.settingsRoot);
+  if (head.code !== 0 || !/^[0-9a-f]{40,64}$/.test(head.stdout.trim())) throw new Error("无法核对 Git 项目的 HEAD。");
+  return head.stdout.trim();
+}
+
+export async function prepareOrdinaryWorkspace(input: WorkspaceInput & { baseCommit?: string }): Promise<{
+  id: string; path: string; branch: string; baseCommit: string; managedByDaemon: true; environment: GitEnvironment;
+} | undefined> {
   if (!input.settingsRoot || input.location === "worktree") {
     const parent = dirname(input.cwd);
     input.assertCurrent();
@@ -51,16 +64,41 @@ export async function prepareOrdinaryWorkspace(input: {
   }
   if (ordinaryWorktreePath(input.settingsRoot, input.dataRoot, input.id) !== input.cwd)
     throw new Error("Git 仓库位置已变化。");
+  const runGit = ordinaryGitRunner(input);
+  const branch = `worktree-${input.id}`;
+  const head = await runGit(["rev-parse", "HEAD"], input.settingsRoot);
+  const baseCommit = input.baseCommit ?? head.stdout.trim();
+  if (head.code !== 0 || !/^[0-9a-f]{40,64}$/.test(baseCommit)) throw new Error("无法核对 Git 项目的 HEAD。");
+  const tree = await createDesktopGitWorktree({
+    cwd: input.settingsRoot, configDir: input.dataRoot, slug: input.id, branch, runGit, reuse: true,
+    baseCommit: input.baseCommit,
+  });
+  if (relative(input.cwd, tree.path) !== "") throw new Error("Git 返回了其他工作目录。");
+  await verifyOrdinaryDirectory(tree.path);
+  const top = await runGit(["rev-parse", "--show-toplevel"], tree.path);
+  const currentBranch = await runGit(["symbolic-ref", "--short", "HEAD"], tree.path);
+  const commonDir = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+  const [projectGit, worktreeGit] = await Promise.all([runGit(commonDir, input.settingsRoot), runGit(commonDir, tree.path)]);
   const pathForGit = input.environment.kind === "wsl" ? hostPathToWslPath : (path: string) => path;
-  const runGit: GitRunner = async (args, cwd) => {
+  if ([top, currentBranch, projectGit, worktreeGit].some(result => result.code !== 0) ||
+      top.stdout.trim().replace(/\\/g, "/").toLowerCase() !== pathForGit(tree.path).replace(/\\/g, "/").toLowerCase() ||
+      currentBranch.stdout.trim() !== branch || projectGit.stdout.trim() !== worktreeGit.stdout.trim())
+    throw new Error("Git 工作目录、当前分支或主仓库登记无法核对。");
+  return { id: input.id, path: tree.path, branch, baseCommit, managedByDaemon: true, environment: input.environment };
+}
+
+function ordinaryGitRunner(input: WorkspaceInput): GitRunner {
+  const pathForGit = input.environment.kind === "wsl" ? hostPathToWslPath : (path: string) => path;
+  return async (args, cwd) => {
     try {
       const adding = args[0] === "worktree" && args[1] === "add";
       if (adding) {
         await verifyOrdinaryDirectory(dirname(input.cwd));
         await verifyOrdinaryDirectory(input.settingsRoot!);
-        if (relative(input.cwd, args[4]!) !== "") throw new Error("Git 目标与创建记录不一致。");
+        const targetIndex = args[2] === "-b" ? 4 : 2;
+        if (relative(input.cwd, args[targetIndex]!) !== "") throw new Error("Git 目标与创建记录不一致。");
         input.assertCurrent();
-        args = [...args.slice(0, 4), pathForGit(args[4]!), ...args.slice(5)];
+        args = args.map((argument, index) => index === targetIndex ? pathForGit(argument) : argument);
       }
       const command = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", pathForGit(cwd), ...args];
       const wsl = input.environment.kind === "wsl";
@@ -78,22 +116,4 @@ export async function prepareOrdinaryWorkspace(input: {
       return { code: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
     }
   };
-  const branch = `worktree-${input.id}`;
-  const head = await runGit(["rev-parse", "HEAD"], input.settingsRoot);
-  const baseCommit = head.stdout.trim();
-  if (head.code !== 0 || !/^[0-9a-f]{40,64}$/.test(baseCommit)) throw new Error("无法核对 Git 项目的 HEAD。");
-  const tree = await createDesktopGitWorktree({
-    cwd: input.settingsRoot, configDir: input.dataRoot, slug: input.id, branch, runGit, reuse: true,
-  });
-  if (relative(input.cwd, tree.path) !== "") throw new Error("Git 返回了其他工作目录。");
-  await verifyOrdinaryDirectory(tree.path);
-  const top = await runGit(["rev-parse", "--show-toplevel"], tree.path);
-  const currentBranch = await runGit(["symbolic-ref", "--short", "HEAD"], tree.path);
-  const commonDir = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-  const [projectGit, worktreeGit] = await Promise.all([runGit(commonDir, input.settingsRoot), runGit(commonDir, tree.path)]);
-  if ([top, currentBranch, projectGit, worktreeGit].some(result => result.code !== 0) ||
-      top.stdout.trim().replace(/\\/g, "/").toLowerCase() !== pathForGit(tree.path).replace(/\\/g, "/").toLowerCase() ||
-      currentBranch.stdout.trim() !== branch || projectGit.stdout.trim() !== worktreeGit.stdout.trim())
-    throw new Error("Git 工作目录、当前分支或主仓库登记无法核对。");
-  return { id: input.id, path: tree.path, branch, baseCommit, managedByDaemon: true, environment: input.environment };
 }

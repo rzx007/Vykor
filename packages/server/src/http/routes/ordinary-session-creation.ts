@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { ORDINARY_PROMPT_ID_PATTERN, stringifyCanonicalJson, type SessionRecord } from "@vykor/protocol";
+import { isWorkMode, normalizeApprovalMode } from "@vykor/host-config";
 import type { ModelService } from "../../application/settings-api.js";
 import type { SessionCommandService } from "../../application/session/session-command-service.js";
-import { ordinaryWorktreePath, prepareOrdinaryWorkspace, verifyOrdinaryDirectory } from "../../application/projects/ordinary-workspace.js";
+import { inspectOrdinaryWorktreeBase, ordinaryWorktreePath, prepareOrdinaryWorkspace, verifyOrdinaryDirectory } from "../../application/projects/ordinary-workspace.js";
 import { sessionSettingsRoot } from "../../runtime/session-settings-root.js";
 import { sessionSidebarRecord, type SessionAccess } from "../control/session-access.js";
 import { applicationErrorResponse, errorResponse, jsonResponse } from "../support.js";
@@ -11,6 +12,10 @@ import { applicationErrorResponse, errorResponse, jsonResponse } from "../suppor
 const allowedFields = new Set(["id", "libraryID", "projectId", "location", "model", "provider"]);
 type CreationPlan = {
   id: string; fingerprint: string; cwd: string; projectPath?: string | null; settingsJson: string;
+};
+type CreationSettings = {
+  model: string; provider?: string; approvalMode?: string; workMode?: string; baseCommit?: string;
+  environment: Parameters<typeof prepareOrdinaryWorkspace>[0]["environment"];
 };
 class CreationStopped extends Error {
   constructor(readonly response: Response) { super(); }
@@ -88,8 +93,14 @@ export function ordinarySessionCreation(options: {
           return errorResponse(409, "This session ID is already in use with different creation parameters");
         if (existing && plan?.completed)
           return access.checkTarget(request, id) ?? jsonResponse({ status: "created", session: sessionSidebarRecord(existing) }, reconcile ? 200 : 201);
-        if (plan && plan.projectPath !== (project?.path ?? null))
-          return errorResponse(409, "The project changed before workspace preparation finished");
+        if (plan && (plan.projectPath !== (project?.path ?? null) || !project && plan.cwd !== join(options.outsideRoot, id)))
+          return errorResponse(409, "The authorized workspace changed before preparation finished");
+        const storedSettings = plan ? JSON.parse(plan.settingsJson) as CreationSettings : undefined;
+        if (storedSettings && (!isWorkMode(storedSettings.workMode) || !storedSettings.approvalMode ||
+            normalizeApprovalMode(storedSettings.approvalMode) !== storedSettings.approvalMode))
+          return errorResponse(409, "The original creation plan has no verified permission defaults; creation remains pending for review");
+        if (storedSettings && location === "worktree" && !/^[0-9a-f]{40,64}$/.test(storedSettings.baseCommit ?? ""))
+          return errorResponse(409, "The original creation plan has no verified Git base; creation remains pending for review");
         if (reconcile) return jsonResponse({ status: existing || plan?.completed ? "unknown" : plan ? "preparing" : "not_created" });
         if (existing || plan?.completed) return errorResponse(409, "The original session is no longer available");
         if (!plan) {
@@ -109,17 +120,22 @@ export function ordinarySessionCreation(options: {
             : { kind: "native" as const };
           const cwd = project ? location === "worktree" ? ordinaryWorktreePath(project.path, options.dataRoot, id) : project.path
             : join(options.outsideRoot, id);
+          const baseCommit = await inspectOrdinaryWorktreeBase({
+            id, cwd, settingsRoot: project?.path, dataRoot: options.dataRoot, location, environment, assertCurrent,
+          });
+          const permission = settings.permission as { mode?: unknown } | undefined;
+          const approvalMode = normalizeApprovalMode(permission?.mode) ?? "ask";
+          const workMode = permission?.mode === "plan" ? "plan" : "execute";
           assertCurrent();
           options.reserve({ id, fingerprint, cwd, projectPath: project?.path,
-            settingsJson: JSON.stringify({ model: desired, provider: selected?.provider ?? defaults.provider, environment }) });
+            settingsJson: JSON.stringify({ model: desired, provider: selected?.provider ?? defaults.provider,
+              approvalMode, workMode, environment, baseCommit }) });
           plan = options.plan(id)!;
         }
-        const settings = JSON.parse(plan.settingsJson) as {
-          model: string; provider?: string; environment: Parameters<typeof prepareOrdinaryWorkspace>[0]["environment"];
-        };
+        const settings = storedSettings ?? JSON.parse(plan.settingsJson) as CreationSettings;
         const worktree = await prepareOrdinaryWorkspace({
           id, cwd: plan.cwd, settingsRoot: project?.path, dataRoot: options.dataRoot, location,
-          environment: settings.environment, assertCurrent,
+          environment: settings.environment, baseCommit: settings.baseCommit, assertCurrent,
         });
         assertCurrent();
         const session = options.commands.createSession({
@@ -127,7 +143,9 @@ export function ordinarySessionCreation(options: {
           metadata: {
             ...(!project ? { desktop: { workspaceMode: "outside_project" } } : {}),
             ...(worktree ? { desktop: { settingsRoot: project!.path, worktree } } : {}),
-            runtime: { ...(settings.provider ? { provider: settings.provider } : {}) },
+            runtime: { ...(settings.provider ? { provider: settings.provider } : {}),
+              ...(settings.approvalMode ? { approvalMode: settings.approvalMode } : {}),
+              ...(settings.workMode ? { workMode: settings.workMode } : {}) },
           },
         });
         return jsonResponse({ status: "created", session: sessionSidebarRecord(session) }, 201);

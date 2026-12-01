@@ -151,9 +151,9 @@ export function createStartSessionAction(
       if (direct) {
         const connection = sidebarQuery.connection
         const access = await connection?.writeAccess()
-        if (!connection || !access?.libraryID || !access.operations.includes("create") ||
-            !access.operations.includes("create.reconcile") || !access.operations.includes("prompt") ||
-            !access.operations.includes("prompt.reconcile"))
+        if (!connection || !access?.libraryID || !access.operations.includes("create.reconcile") ||
+            !recovered && (!access.operations.includes("prompt.reconcile") ||
+              !access.operations.includes("create") || !access.operations.includes("prompt")))
           throw new Error("当前 daemon 或会话凭据未开放普通会话创建和发送。")
         if (!recovered && !project && !access.outsideProject)
           throw new Error("当前会话凭据未授权受管项目外工作区。")

@@ -21,6 +21,8 @@
 - [plugin-apps](plugin-apps/README.md)：根节点拥有 MCP Apps 常驻 iframe，侧栏只提供位置；Main 保留原会话、后台和操作权限。
 - [desktop-extensions](desktop-extensions/README.md) 管理主窗口插件浮窗、起始页隔离文档与浏览器 SDK 的消息端口。
 
-`web-session-shell.tsx` 为普通浏览器提供内存授权、会话分组、搜索和只读聊天。选中后通过 SDK 读取会话视图，复用 Desktop 聊天记录组件。文件使用同一限权连接按需读取。Web 入口跳过桌面草稿与插件宿主。
+`web-session-shell.tsx` 为普通浏览器提供内存授权、会话分组、搜索和聊天。选中后通过 SDK 读取会话视图，复用 Desktop 聊天记录组件。文件、普通创建和文本发送使用同一限权连接。Web 草稿与原请求保存在浏览器本地存储；凭据仅保留在连接内存，插件与原生能力仍由具体宿主提供。
+
+`web-prompt-composer.tsx` 和 `web-session-creation.tsx` 在分配新 ID 前，通过浏览器 Web Locks 协调同来源页面的恢复记录，重读已有请求并优先核对原 ID。锁只覆盖本机记录的读取和保存，网络请求交给共用提交函数与 daemon 的同 ID 受理规则处理。新提交需要支持 Web Locks 的现代浏览器及安全上下文（HTTPS 或 localhost）；不具备时仍可核对已有请求。Shell 持有导航版本，迟到的创建结果可以更新列表，不能抢走用户后来选择的会话。
 
 首次读取失败后可点击“刷新列表”重试：列表刷新成功会更新 Shell 内的读取版本，取消旧会话观察并重新读取当前选中的会话，清除旧错误；地址和凭据相同仍复用原 SDK 连接。流已经建立后的断线恢复继续由 SDK 负责。对应回归放在 `__test__/web-session-shell.test.tsx`。
