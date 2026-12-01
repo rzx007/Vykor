@@ -9,6 +9,31 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it("opens a user fork through the SDK after the existing fork action completes", async () => {
+  resetDesktopSessionStore()
+  const snapshot = emptySessionView("fork")
+  snapshot.session = { ...snapshot.session, parentId: "source", metadata: { fork: { sourceSessionId: "source" } } }
+  snapshot.messages = [{
+    id: "sdk-message", sessionId: "fork", seq: 1, role: "assistant", createdAt: 1, updatedAt: 1, metadata: {},
+  }]
+  const sessions = {
+    ...sidebarFixture(undefined, () => snapshot),
+    fork: vi.fn(async () => snapshot.session),
+    open: vi.fn(async () => ({ ...snapshot, messages: [] })),
+  }
+  vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions } })
+  sidebarQuery.connect(await sessions.readAccess())
+  const detach = attachDesktopSessionEvents()
+  try {
+    await useDesktopSessionStore.getState().forkSession("source")
+    expect(sessions.fork).toHaveBeenCalledWith({ sessionId: "source" })
+    expect(useDesktopSessionStore.getState().sessionView?.messages).toMatchObject([{ id: "sdk-message" }])
+    expect(useDesktopSessionStore.getState().activeSessionId).toBe("fork")
+  } finally {
+    detach()
+  }
+})
+
 it("refreshes workflows from SDK snapshots and workflow events without Main updates", async () => {
   resetDesktopSessionStore()
   const sessionId = "s1"

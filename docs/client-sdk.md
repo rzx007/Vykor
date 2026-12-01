@@ -179,6 +179,8 @@ for await (const view of client.session.subscribe({ sessionID, signal: controlle
 
 连接时把普通凭据放进 SDK 构造参数，SSE（持续接收后台事件的 HTTP 连接）仍使用请求头。凭据变更后创建新客户端，401 表示需要重新授权，409 表示会话库已更换。新版 daemon 通过 `features.scopedSessionReads >= 2` 声明限权观察能力。`client.session.library({ signal })` 返回当前鉴权连接的库 ID。`client.session.messagePart({ sessionID, messageID, partID }, { signal })` 按需读取工具等消息片段详情。
 
+普通凭据可读取获准项目中的顶层持久会话及用户创建的持久分支。分支须有与父会话 ID 一致的分叉来源记录，子 Agent 和临时会话仍被排除。默认会话列表继续隐藏带 `parentId` 的记录，已知分支 ID 可直接观察。普通事件订阅只提供目标会话的事件和只含该目标 ID 的删除通知，不包含定时任务等全局事件。收到目标删除事件时订阅以 404 结束，调用方应清除旧视图；发生积压或断线时，可能先结束流，再由新快照的拒读确认目标不可用。首次读取失败会向调用方报错；Web 用户可以用“刷新列表”重新观察当前会话，成功接流后的断线恢复仍由 SDK 负责。
+
 ## 结构化交付
 
 提交新排队任务时可指定 `outputSchema`；Client 检查服务端 `features.structuredDelivery >= 1` 后才发送。它要求模型用 `SubmitResult` 提交 `status`、`summary` 和符合 Schema 的 `data`；没有有效交付会明确失败。

@@ -70,4 +70,14 @@ Desktop 新增从 `sessionOpen` 到扩展读取的接线测试。测试延迟首
 
 独立 Web 提供只读聊天、文本文件和消息详情。发送、处理审批、原生终端、附件预览以及完整插件宿主仍由现有支持这些能力的入口提供。文件正文和目录受[现有环境支持范围](../../client-sdk.md#会话工作区文件只读)约束。
 
-普通凭据读取范围为顶层持久会话。Desktop 的持久化派生会话带有 `parentId`，从限权主会话入口直接打开会被拒绝。
+普通凭据读取获准项目中的顶层持久会话和用户创建的持久分支。daemon 核对分支的 `fork.sourceSessionId` 与 `parentId` 一致，并排除子 Agent 标记和临时会话，再沿用项目授权。Desktop 与 daemon 共用目标类型判定，分支正文、文件和事件仍走限权 SDK，没有新增管理连接回退。默认列表沿用隐藏父子记录的规则，已知分支 ID 可以直接打开。
+
+### 第二次审核修订
+
+- 事件权限在存储分页前和实时入队前共用严格会话判定，普通凭据不再收到其他项目的定时任务回复或插件全局通知。已建立的订阅收到自身删除通知时，响应只包含当前会话 ID，SDK 以 404 结束观察，页面清除旧视图。发生积压或断线时，允许先结束流，再由新快照的拒读核实不可用。管理和原生连接继续使用已有全局事件语义。
+- 用户分支按真实 daemon 分叉记录识别，避免与子 Agent 一起拒读。回归通过生产分叉 HTTP 入口创建分支，再核对普通凭据的快照、文件和事件权限，以及 renderer 的原有分叉动作仍使用 SDK 视图。
+- Web 的“刷新列表”成功后重新建立当前会话观察，取消旧读取和事件流并清除旧错误。同一地址及凭据继续复用 SDK 连接，没有增加自动重试循环。
+
+新增专项分别位于 `packages/server/src/http/__test__/session-event-access.test.ts`、`packages/server/src/http/__test__/session-fork-access.test.ts`、`apps/desktop/src/renderer/src/components/desktop/shell/__test__/web-session-shell.test.tsx` 和 `apps/desktop/src/renderer/src/stores/desktop-session/__test__/direct-session-workflows.test.ts`。
+
+本次修订先确认新增用例失败，再验证修复。SDK 完整 239 项、Desktop 会话相关 619 项和追加的 Web 删除回归、Server 相关 68 项、会话存储 61 项通过。最终联动调整后另跑 Desktop/Web 17 项及 Server 授权 7 项，均通过。SDK 构建、Client/Desktop/Server/Services/Protocol 类型检查、`check:client-api`、`check:retired-ui`、`check-docs` 通过；独立复审复跑 18 项，未发现剩余实质问题。本次没有重跑安装产物或 Electron 打包验收。

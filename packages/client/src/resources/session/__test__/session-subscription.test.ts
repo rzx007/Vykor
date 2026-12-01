@@ -1,6 +1,28 @@
 import { expect, it, vi } from "vitest";
 import { CURRENT_PROTOCOL_VERSION, VykorClient } from "../../../index.js";
 
+it("reports an observed session deletion instead of silently leaving its last view active", async () => {
+  const session = { id: "s1", cwd: "/repo", title: "Saved", model: "fixture", status: "idle",
+    createdAt: 1, updatedAt: 1, metadata: {} };
+  const client = new VykorClient({ baseUrl: "http://daemon.test", token: "vks1_" + "c".repeat(64),
+    fetch: async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/capabilities") return Response.json({ serverVersion: "fixture",
+        protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { scopedSessionReads: 2 } });
+      if (path === "/session-sidebar/library") return Response.json({ id: "library" });
+      if (path === "/sessions/s1/state") return Response.json({ cursor: 1, session,
+        messages: [], parts: [], inputs: [], runs: [], attempts: [], permissions: [], tasks: [] });
+      expect(path).toBe("/events/stream");
+      const event = { id: "deleted", seq: 2, schemaVersion: 1, type: "session.deleted",
+        createdAt: 2, payload: { sessionIds: ["s1"] } };
+      return new Response(`id: 2\nevent: session.deleted\ndata: ${JSON.stringify(event)}\n\n`);
+    },
+  });
+  const updates = client.session.subscribe({ sessionID: "s1" })[Symbol.asyncIterator]();
+  expect((await updates.next()).value).toMatchObject({ session: { id: "s1" }, status: "connected" });
+  await expect(updates.next()).rejects.toMatchObject({ status: 404 });
+});
+
 it.each([true, false])("checks the authenticated library before recovering a scoped stream (same library: %s)", async same => {
   const token = "vks1_" + "b".repeat(64);
   const session = {

@@ -4,6 +4,8 @@
 
 ## 目录边界
 
+普通会话观察与 daemon 共用 `isOrdinarySessionReadTarget` 区分用户分支和子 Agent。用户创建的持久分支仍通过限权 SDK 读取，打开失败不会改用管理连接。临时及辅助会话继续沿用已有 Main 入口。
+
 这里负责页面启动、会话选择、SDK 会话视图、本地待确认操作和草稿。主页面从 `sidebar-query.ts` 持有的限权连接读取，`session-observation.ts` 合并连续文本刷新，`store.ts` 在切换会话或凭据时取消旧观察。SDK 返回新快照或工作流事件时，页面刷新工作流面板。本机临时会话继续接收 Main 的更新。写入和原生能力通过 preload（向页面提供桌面方法的脚本）调用 Main。
 
 这里不负责：

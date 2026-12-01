@@ -22,3 +22,5 @@
 - [desktop-extensions](desktop-extensions/README.md) 管理主窗口插件浮窗、起始页隔离文档与浏览器 SDK 的消息端口。
 
 `web-session-shell.tsx` 为普通浏览器提供内存授权、会话分组、搜索和只读聊天。选中后通过 SDK 读取会话视图，复用 Desktop 聊天记录组件。文件使用同一限权连接按需读取。Web 入口跳过桌面草稿与插件宿主。
+
+首次读取失败后可点击“刷新列表”重试：列表刷新成功会更新 Shell 内的读取版本，取消旧会话观察并重新读取当前选中的会话，清除旧错误；地址和凭据相同仍复用原 SDK 连接。流已经建立后的断线恢复继续由 SDK 负责。对应回归放在 `__test__/web-session-shell.test.tsx`。

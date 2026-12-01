@@ -351,15 +351,15 @@ export class ConversationRepository {
       const limit = Math.floor(options.limit);
       for (let index = low; index < retained.length && page.length < limit; index++) {
         const event = retained[index]!;
-        if (matchesSessionEventScope(event, options.sessionId)) page.push(event);
+        if (matchesSessionEventScope(event, options.sessionId, options.includeGlobal)) page.push(event);
       }
       return clone(page);
     }
     let events = this.storage.state.events;
     if (options.afterSeq !== undefined)
       events = events.filter((event) => event.seq > options.afterSeq!);
-    if (options.sessionId) {
-      events = events.filter(event => matchesSessionEventScope(event, options.sessionId));
+    if (options.sessionId || options.includeGlobal === false) {
+      events = events.filter(event => matchesSessionEventScope(event, options.sessionId, options.includeGlobal));
     }
     events = [...events].sort((a, b) => a.seq - b.seq);
     if (options.limit !== undefined) events = events.slice(0, options.limit);

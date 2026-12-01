@@ -29,6 +29,7 @@ export default function WebSessionShell(): React.JSX.Element {
   const [search, setSearch] = useState(false)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [selected, setSelected] = useState<DesktopSessionRecord>()
+  const [readRevision, setReadRevision] = useState(0)
   const attempt = useRef(0)
   const connection = useSidebarConnection()
   useEffect(() => {
@@ -53,6 +54,7 @@ export default function WebSessionShell(): React.JSX.Element {
         const lists = await connection.list()
         if (connection.signal.aborted) return
         useDesktopSessionStore.setState(lists)
+        setReadRevision(revision => revision + 1)
         setStatus("已连接")
       } catch (error) {
         if (connection.signal.aborted) return
@@ -113,7 +115,7 @@ export default function WebSessionShell(): React.JSX.Element {
           <Button className="justify-self-start" type="submit" disabled={busy}>{connected ? "刷新列表" : "连接"}</Button>
           <p role="status" className="text-sm text-muted-foreground">{status}</p>
         </form>
-        {selected && connection && <WebConversation key={JSON.stringify([sidebarQuery.revision(), selected.id])}
+        {selected && connection && <WebConversation key={JSON.stringify([sidebarQuery.revision(), selected.id, readRevision])}
           connection={connection} session={selected} />}
       </div>
       <DesktopSearchDialog readOnly open={search && connected} onOpenChange={setSearch}

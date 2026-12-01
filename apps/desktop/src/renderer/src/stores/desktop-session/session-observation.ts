@@ -1,10 +1,11 @@
 import type { SessionSubscriptionView } from "@rzx/client"
+import { isOrdinarySessionReadTarget } from "@vykor/protocol"
 import type { DesktopSessionRecord } from "@shared/session-types"
 import type { SidebarConnection } from "./sidebar-query"
 
 export function usesDirectSessionRead(session?: DesktopSessionRecord): boolean {
   return typeof window !== "undefined" && typeof window.desktop?.sessions?.readAccess === "function" &&
-    session?.storage !== "memory" && !session?.parentId
+    (!session || isOrdinarySessionReadTarget(session))
 }
 
 /** Deliver state changes promptly and batch consecutive text chunks, including in background tabs. */

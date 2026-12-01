@@ -1,3 +1,15 @@
+import type { SessionRecord } from "./session.js";
+
+/** Classifies read targets only. The daemon still verifies their project against the grant. */
+export function isOrdinarySessionReadTarget(session: Pick<SessionRecord, "storage" | "parentId" | "metadata">): boolean {
+  if (session.storage === "memory") return false;
+  if (!session.parentId) return true;
+  const fork = session.metadata.fork;
+  return !!fork && typeof fork === "object" && !Array.isArray(fork)
+    && "sourceSessionId" in fork && fork.sourceSessionId === session.parentId
+    && session.metadata.childId === undefined && session.metadata.origin !== "child_session";
+}
+
 /** The installed Desktop shell has a registered, non-opaque Chromium origin. */
 export const DESKTOP_SESSION_ORIGIN = "vykor-desktop://app";
 export const SESSION_ACCESS_FEATURE = "scopedSessionReads";

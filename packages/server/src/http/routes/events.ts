@@ -45,6 +45,7 @@ export class HttpEventHub {
           events: this.events.list({
             afterSeq: readCursor(c),
             sessionId,
+            includeGlobal: access?.sessionFilter(c.req.raw) === undefined,
             limit: readLimit(c.req.query("limit")),
           }).map(event => publicPartEvent(event, c.req.query("partView") === "summary")),
         });
@@ -54,11 +55,13 @@ export class HttpEventHub {
         const check = () => access?.checkTarget(c.req.raw, sessionId);
         const rejected = check();
         if (rejected) return rejected;
+        const includeGlobal = access?.sessionFilter(c.req.raw) === undefined;
         const signal = access?.streamSignal(c.req.raw) ?? c.req.raw.signal;
         const abort = new AbortController();
         const subscription = this.events.subscribe({
           after: readEventCursor(c),
           sessionId,
+          includeGlobal,
           signal: AbortSignal.any([signal, abort.signal]),
         });
         let client: HttpEventClient | undefined;
@@ -89,7 +92,6 @@ export class HttpEventHub {
           },
           pull: async (controller) => {
             if (!client || !this.clients.has(client)) return;
-            if (check()) { abort.abort(); return; }
             if (!connected) {
               connected = true;
               controller.enqueue(this.encoder.encode(": connected\n\n"));
@@ -112,8 +114,15 @@ export class HttpEventHub {
                 client!.heartbeat.unref?.();
               });
               if (!this.clients.has(client)) return;
-              if (check()) { abort.abort(); return; }
               const outcome = current.outcome;
+              const nextEvent = outcome && "next" in outcome && !outcome.next.done ? outcome.next.value : undefined;
+              const deletion = !includeGlobal && nextEvent?.type === "session.deleted"
+                && Array.isArray(nextEvent.payload.sessionIds)
+                && nextEvent.payload.sessionIds.length === 1 && nextEvent.payload.sessionIds[0] === sessionId;
+              const denied = check();
+              // An established stream may report its own deletion after the target disappears.
+              // Revocation and expiry still abort through streamSignal, and 401 is never bypassed.
+              if (denied && !(denied.status === 403 && deletion)) { abort.abort(); return; }
               if (!outcome) {
                 controller.enqueue(this.encoder.encode(": keepalive\n\n"));
               } else {
@@ -125,6 +134,7 @@ export class HttpEventHub {
                 controller.enqueue(this.encoder.encode(
                   `id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(publicPartEvent(event, c.req.query("partView") === "summary"))}\n\n`,
                 ));
+                if (deletion) { controller.close(); this.removeClient(client); }
               }
             } catch (error) {
               if (this.clients.has(client)) { controller.error(error); this.removeClient(client); }

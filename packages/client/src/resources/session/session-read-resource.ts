@@ -86,7 +86,8 @@ export class SessionReadResource {
     };
     for await (const update of syncEvents(client, { sessionId: sessionID, signal, partView: "summary" })) {
       const bucket = update.state.buckets[sessionID];
-      if (signal?.aborted || !bucket?.session || libraryID === undefined) return;
+      if (signal?.aborted || libraryID === undefined) return;
+      if (!bucket?.session) throw new VykorApiError("会话已删除或不可用，请选择其他会话。", 404, null);
       yield {
         libraryID,
         session: bucket.session,

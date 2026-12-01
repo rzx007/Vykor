@@ -5,6 +5,7 @@ export interface ApplicationEventStore {
   listEvents(options?: {
     afterSeq?: number;
     sessionId?: string;
+    includeGlobal?: boolean;
     limit?: number;
   }): SessionEventRecord[];
   latestEventSeq(): number;
@@ -13,6 +14,7 @@ export interface ApplicationEventStore {
 export interface ApplicationEventStreamOptions {
   after?: number;
   sessionId?: string;
+  includeGlobal?: boolean;
   signal?: AbortSignal;
 }
 
@@ -27,6 +29,7 @@ export interface ApplicationEventSubscription {
 
 interface Subscriber {
   sessionId?: string;
+  includeGlobal?: boolean;
   after: number;
   queuedThrough: number;
   queue: SessionEventRecord[];
@@ -38,6 +41,13 @@ interface Subscriber {
 
 const EVENT_PAGE_SIZE = 128;
 const MAX_BUFFERED_EVENTS = 128;
+
+/** A restricted deletion notification must not expose the rest of the deleted tree. */
+function eventView(event: SessionEventRecord, sessionId?: string, includeGlobal = true): SessionEventRecord {
+  return !includeGlobal && event.type === "session.deleted"
+    ? { ...event, payload: { sessionIds: [sessionId] } }
+    : event;
+}
 
 export class ApplicationEventBackpressureError extends Error {
   constructor(readonly lastConsumedCursor: number) {
@@ -65,15 +75,17 @@ export class ApplicationEventService {
   list(options: {
     afterSeq?: number;
     sessionId?: string;
+    includeGlobal?: boolean;
     limit?: number;
   } = {}): SessionEventRecord[] {
-    return this.store.listEvents(options);
+    return this.store.listEvents(options).map(event => eventView(event, options.sessionId, options.includeGlobal));
   }
 
   subscribe(options: ApplicationEventStreamOptions = {}): ApplicationEventSubscription {
     if (this.closed) throw new Error("Application event service is closed");
     const subscriber: Subscriber = {
       sessionId: options.sessionId,
+      includeGlobal: options.includeGlobal,
       after: options.after ?? 0,
       queuedThrough: options.after ?? 0,
       queue: [],
@@ -122,14 +134,14 @@ export class ApplicationEventService {
     if (this.closed) return;
     for (const subscriber of this.subscribers) {
       if (event.seq <= subscriber.queuedThrough) continue;
-      if (!matchesSessionEventScope(event, subscriber.sessionId)) {
+      if (!matchesSessionEventScope(event, subscriber.sessionId, subscriber.includeGlobal)) {
         continue;
       }
       if (subscriber.queue.length >= MAX_BUFFERED_EVENTS) {
         this.terminate(subscriber, new ApplicationEventBackpressureError(subscriber.after));
         continue;
       }
-      subscriber.queue.push(event);
+      subscriber.queue.push(eventView(event, subscriber.sessionId, subscriber.includeGlobal));
       subscriber.queuedThrough = event.seq;
       subscriber.wake?.();
       subscriber.wake = undefined;
@@ -152,13 +164,14 @@ export class ApplicationEventService {
     try {
       while (subscriber.after < snapshotCursor && !subscriber.closed) {
         const page = this.store.listEvents({
-          afterSeq: subscriber.after, sessionId: subscriber.sessionId, limit: EVENT_PAGE_SIZE,
+          afterSeq: subscriber.after, sessionId: subscriber.sessionId,
+          includeGlobal: subscriber.includeGlobal, limit: EVENT_PAGE_SIZE,
         });
         if (!page.length) break;
         for (const event of page) {
           if (subscriber.closed || event.seq > snapshotCursor) break;
           subscriber.after = event.seq;
-          yield event;
+          yield eventView(event, subscriber.sessionId, subscriber.includeGlobal);
         }
         if (page.at(-1)!.seq >= snapshotCursor || page.length < EVENT_PAGE_SIZE) break;
       }

@@ -6,6 +6,7 @@ import {
   DESKTOP_SESSION_ORIGIN,
   SESSION_ACCESS_TOKEN_PREFIX,
   SESSION_READ_OPERATIONS,
+  isOrdinarySessionReadTarget,
   type ProjectRecord,
   type SessionAccessGrant,
   type SessionRecord,
@@ -135,7 +136,7 @@ export class SessionAccess {
     const projects = this.projects();
     const ids = new Set(scope.allRegisteredProjects ? projects.map(project => project.id) : scope.projectIds);
     return session => {
-      if (session.storage === "memory" || session.parentId) return false;
+      if (!isOrdinarySessionReadTarget(session)) return false;
       if (session.projectId) return ids.has(session.projectId);
       // Older CLI sessions have only cwd. The deepest registered project owns them.
       let owner: ProjectRecord | undefined;
@@ -178,7 +179,8 @@ export function sessionSidebarRecord(session: SessionRecord): SessionRecord {
       .filter(([, value]) => typeof value === "string")),
     ...(externalConversation && typeof externalConversation === "object" && !Array.isArray(externalConversation)
       ? { externalConversation: typeof connector === "string" ? { connector } : {} } : {}),
-    ...(fork ? { fork: true } : {}),
+    ...(fork ? { fork: session.parentId && isOrdinarySessionReadTarget(session)
+      ? { sourceSessionId: session.parentId } : true } : {}),
     ...(source === "channel" ? { source } : {}),
     ...(typeof defaultShell === "string" ? { defaultShell } : {}),
   } };
