@@ -130,17 +130,15 @@ export async function checkSessionRecords({ win, evaluate, wait, click, frame, d
     assert.equal(await back.executeJavaScript("Array.from(document.querySelectorAll('pre')).some(el => el.textContent.includes('春季工具详情'))"), false)
   } finally { traffic.releaseDetail() }
 
-  await click("打开设置")
-  await click("外观", "[data-settings-sidebar] button")
+  await click("插件", "nav button")
+  await click("查看 会话记录助手 详情")
   await click("打开浮窗 当前会话摘要")
   await inView("当前会话摘要", "当前没有打开的会话")
-  await click("扩展设置", "[data-settings-sidebar] button")
   await click("打开 记录显示偏好")
   const prefs = await inView("记录显示偏好", "保存行间距")
   await prefs.executeJavaScript("document.querySelector('#density').value='紧凑';document.querySelector('#save-density').click()")
   await wait("自定义设置保存", async () => (await visibleText(prefs)).includes("行间距已保存"))
-  await wait("原生设置同步自定义页的保存结果", () => evaluate("document.querySelector('[role=combobox][aria-label=行间距]')?.textContent.trim() === '紧凑'"))
-  await click("返回应用")
+  await wait("原生设置同步自定义页的保存结果", () => evaluate("document.querySelector('[role=combobox][aria-label=行间距]')?.innerText.includes('紧凑')"))
   await openChat("冬天的记录", "record-b")
   await inView("当前会话摘要", "冬天的记录")
 

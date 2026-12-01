@@ -18,7 +18,7 @@ import type {
   DesktopExtensionSnapshot,
 } from "@shared/desktop-extension-types"
 import { ExtensionContext } from "../../shell/desktop-extensions/context"
-import { DesktopPluginSettings } from "../../settings-page/plugins/desktop-extension-settings"
+import { PluginPreferences } from "../../plugin-page/plugins/plugin-preferences"
 import {
   ConversationExtensionTabs,
   SessionExtensionButtons,
@@ -67,7 +67,7 @@ function Page() {
       <SessionExtensionButtons placement="conversation.header.actions" />
       {host?.selected && <SessionViewAnchor id={host.selected} />}
       <textarea id="message-composer" />
-      <DesktopPluginSettings />
+      <PluginPreferences pluginId="demo" />
     </>
   )
 }
@@ -390,6 +390,16 @@ it("renders one set of declared fields for a plugin with multiple entries and no
   expect(container.querySelector('[aria-label="紧凑布局"]')).toBe(field)
   await act(async () => field.click())
   expect(save).toHaveBeenCalledWith({ kind: "setting", pluginId: "demo", id: "dense", value: false })
+})
+
+it("shows no preference section for a plugin when only another plugin has settings", async () => {
+  snapshot = {
+    ...snapshot,
+    entries: [record, { ...record, pluginId: "other", placement: "settings.extension" }],
+    settingsByPlugin: { other: [{ id: "dense", title: "紧凑布局", type: "boolean", default: true }] },
+  }
+  await render("A")
+  expect(container.querySelector("section[aria-label='插件偏好']")).toBeNull()
 })
 
 it("closes the custom settings view through its own verified port", async () => {

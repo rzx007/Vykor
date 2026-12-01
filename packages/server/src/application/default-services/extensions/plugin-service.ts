@@ -27,7 +27,7 @@ import type {
 } from "../../settings-api.js";
 import type { DaemonSettingsRef } from "../shared.js";
 import { createMarketplaceService } from "./marketplace-service.js";
-import { desktopCatalog, desktopResource } from "./desktop-contributions.js";
+import { desktopCatalog, desktopResource, installedWinners } from "./desktop-contributions.js";
 
 type RuntimeDiagnostic = PluginInfo["diagnostics"][number];
 type RuntimeToolStatus = NonNullable<PluginInfo["toolRuntime"]>;
@@ -346,6 +346,7 @@ function diagnosticRuntimeStatus(
 }
 
 function runtimeStatusForPlugin(input: {
+  desktop?: { enabled: boolean; winner: boolean };
   enabled: boolean;
   installation: PluginInfo["installation"];
   diagnostics: PluginInfo["diagnostics"];
@@ -418,6 +419,16 @@ function runtimeStatusForPlugin(input: {
     return { state: "loaded", message: "插件已加载。", action: "none" };
   }
 
+  if (input.desktop) {
+    if (!input.desktop.enabled) {
+      return { state: "degraded", code: "desktop_disabled", message: "桌面插件界面已全局关闭。", action: "details" };
+    }
+    if (!input.desktop.winner) {
+      return { state: "degraded", code: "desktop_shadowed", message: "此安装的桌面入口由同名托管插件提供。", action: "details" };
+    }
+    return { state: "loaded", message: "已启用，可在插件详情查看使用入口。", action: "none" };
+  }
+
   return {
     state: "pending_reload",
     message: "已启用，下一次对话生效。",
@@ -442,6 +453,7 @@ export function createDefaultPluginService(
       );
       const plugins: PluginInfo[] = [];
       const warnings: string[] = [];
+      const winners = new Set(installedWinners(store).winners);
       for (const record of Object.values(store.plugins)) {
         const verification = await verifyInstalledNativePlugin(record);
         const manifest =
@@ -491,6 +503,24 @@ export function createDefaultPluginService(
         const requested = manifest
           ? requestedPluginPermissions(manifest)
           : record.requestedPermissions;
+        const desktopOnly =
+          loaded?.components.desktop?.status === "loaded" &&
+          (inventory.desktop ?? 0) > 0 &&
+          Object.entries(inventory).every(([kind, count]) => kind === "desktop" || !count);
+        const desktop = desktopOnly ? { enabled: desktopEnabled(), winner: winners.has(record) } : undefined;
+        const runtimeStatus = runtimeStatusForPlugin({
+          ...(desktop && { desktop }),
+          enabled: record.enabled,
+          installation,
+          diagnostics,
+          ...(toolRuntime && { toolRuntime }),
+        });
+        let activation: PluginInfo["activation"] = "inactive";
+        if (record.enabled && installation === "installed") {
+          if (!desktop) activation = "reload-required";
+          else if (runtimeStatus.state === "loaded") activation = "active";
+          else if (desktop.enabled && desktop.winner && runtimeStatus.state === "degraded") activation = "partial";
+        }
         plugins.push({
           identity: {
             id: record.id,
@@ -507,14 +537,9 @@ export function createDefaultPluginService(
           scope: record.scope,
           enabled: record.enabled,
           installation,
-          activation: record.enabled && installation === "installed" ? "reload-required" : "inactive",
+          activation,
           ...(toolRuntime ? { toolRuntime } : {}),
-          runtimeStatus: runtimeStatusForPlugin({
-            enabled: record.enabled,
-            installation,
-            diagnostics,
-            ...(toolRuntime ? { toolRuntime } : {}),
-          }),
+          runtimeStatus,
           inventory,
           permissions: {
             requested,

@@ -29,7 +29,6 @@ import { Switch } from "@renderer/components/ui/switch"
 import { cn } from "@renderer/lib/utils"
 import type { DesktopPluginInfo } from "@shared/plugin-types"
 import { ExtensionIcon } from "../../plugin-page/shared/plugin-catalog"
-import { PluginSettingsLink } from "./desktop-extension-settings"
 
 const scopeLabels: Record<DesktopPluginInfo["scope"], string> = {
   user: "用户",
@@ -44,7 +43,7 @@ const activationLabels: Record<DesktopPluginInfo["activation"], string> = {
 }
 
 const runtimeActionHints = {
-  enable: "启用后下次对话生效。",
+  enable: "可在插件管理中启用。",
   reload: "新开对话或重载插件后生效。",
   reimport: "请重新导入插件包。",
   approve: "请重新导入并确认新增权限。",
@@ -163,7 +162,6 @@ export function PluginDetailsDialog({
           </DialogDescription>
         </DialogHeader>
         {actions}
-        <PluginSettingsLink pluginId={plugin.identity.id} close={() => onOpenChange(false)} />
         {error ? (
           <Alert variant="destructive">
             <AlertDescription>{error}</AlertDescription>

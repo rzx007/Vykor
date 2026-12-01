@@ -1,3 +1,6 @@
+import { Link } from "@tanstack/react-router"
+import { useDesktopExtensions } from "../../shell/desktop-extensions/context"
+import { desktopExtensionKey } from "@shared/desktop-extension-types"
 import { InstallPermissionFields } from "./install-permission-fields"
 import { Marketplace } from "./marketplace"
 import { useEffect, useRef, useState } from "react"
@@ -13,7 +16,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@renderer/components/ui/alert-dialog"
-import { Button } from "@renderer/components/ui/button"
+import { Button, buttonVariants } from "@renderer/components/ui/button"
 import {
   Dialog,
   DialogContent,
@@ -36,7 +39,6 @@ import { Skeleton } from "@renderer/components/ui/skeleton"
 import { Spinner } from "@renderer/components/ui/spinner"
 import { Switch } from "@renderer/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@renderer/components/motion/tabs"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@renderer/components/ui/tooltip"
 import { toast } from "@renderer/lib/toast"
 import { pluginErrorMessage as errorText } from "@renderer/lib/plugin-error"
 import type {
@@ -47,7 +49,7 @@ import type {
   DesktopPluginSnapshot,
 } from "@shared/plugin-types"
 import { PluginDetailsDialog } from "../../settings-page/plugins/plugin-settings"
-import { ExtensionIcon, ExtensionRow } from "../shared/plugin-catalog"
+import { ExtensionRow } from "../shared/plugin-catalog"
 import { PluginDetail } from "./plugin-detail"
 export interface PluginManagerProps {
   query: string
@@ -60,7 +62,11 @@ export interface PluginManagerProps {
   onDetailChange?: (open: boolean) => void
   onUse?: (plugin: DesktopPluginInfo, prompt: string) => Promise<void>
 }
+const pluginKey = (plugin: DesktopPluginInfo) => `${plugin.scope}::${plugin.identity.id}`
+
 export function PluginManager(props: PluginManagerProps): React.JSX.Element {
+  const [snapshot, setSnapshot] = useState<DesktopPluginSnapshot | null>(null)
+  const [detailKey, setDetailKey] = useState<string | null>(null)
   const [mode, setMode] = useState("installed")
   const [marketDetail, setMarketDetail] = useState(false)
   const [installedDetail, setInstalledDetail] = useState(false)
@@ -71,6 +77,18 @@ export function PluginManager(props: PluginManagerProps): React.JSX.Element {
   useEffect(() => {
     if (props.sourceAddRequest) setMode("marketplace")
   }, [props.sourceAddRequest])
+  useEffect(() => {
+    if (props.addRequest || props.gitAddRequest) setMode("installed")
+  }, [props.addRequest, props.gitAddRequest])
+  function updateInstalled(next: DesktopPluginSnapshot, openId?: string) {
+    setSnapshot(next)
+    const target =
+      openId && next.plugins.find((plugin) => plugin.identity.id === openId && plugin.scope === "user")
+    if (target) {
+      setDetailKey(pluginKey(target))
+      setMode("installed")
+    }
+  }
   return (
     <div className="flex flex-col gap-5">
       {!detailOpen ? (
@@ -86,10 +104,23 @@ export function PluginManager(props: PluginManagerProps): React.JSX.Element {
         </Tabs>
       ) : null}
       <div hidden={mode !== "marketplace"}>
-        <Marketplace {...props} notify={toast.success} onDetailChange={setMarketDetail} />
+        <Marketplace
+          {...props}
+          isActive={mode === "marketplace"}
+          notify={toast.success}
+          onDetailChange={setMarketDetail}
+          onInstalledSnapshot={updateInstalled}
+        />
       </div>
       <div hidden={mode !== "installed"}>
-        <InstalledPluginManager {...props} onDetailChange={setInstalledDetail} />
+        <InstalledPluginManager
+          {...props}
+          snapshot={snapshot}
+          setSnapshot={setSnapshot}
+          detailKey={detailKey}
+          setDetailKey={setDetailKey}
+          onDetailChange={setInstalledDetail}
+        />
       </div>
     </div>
   )
@@ -103,7 +134,11 @@ const displayName = (plugin: DesktopPluginInfo): string =>
 const needsAttention = (plugin: DesktopPluginInfo): boolean =>
   plugin.runtimeStatus.state === "failed" || plugin.runtimeStatus.state === "degraded"
 const pluginRuntimeLabel = (plugin: DesktopPluginInfo): string => plugin.runtimeStatus.message
-export function InstalledPluginManager({
+function InstalledPluginManager({
+  snapshot,
+  setSnapshot,
+  detailKey,
+  setDetailKey,
   query,
   addRequest,
   gitAddRequest,
@@ -112,15 +147,19 @@ export function InstalledPluginManager({
   notify,
   onDetailChange,
   onUse,
-}: PluginManagerProps): React.JSX.Element {
+}: PluginManagerProps & {
+  snapshot: DesktopPluginSnapshot | null
+  setSnapshot: React.Dispatch<React.SetStateAction<DesktopPluginSnapshot | null>>
+  detailKey: string | null
+  setDetailKey: (key: string | null) => void
+}): React.JSX.Element {
   const api = window.desktop?.plugins
-  const [snapshot, setSnapshot] = useState<DesktopPluginSnapshot | null>(null)
+  const catalog = useDesktopExtensions()?.snapshot
   const [loading, setLoading] = useState(Boolean(api))
   const [busy, setBusy] = useState(Boolean(api))
   const [filter, setFilter] = useState("all")
-  const [detailId, setDetailId] = useState<string | null>(null)
   const [manageOpen, setManageOpen] = useState(false)
-  const [removal, setRemoval] = useState<{ id: string; name: string } | null>(null)
+  const [removal, setRemoval] = useState<{ key: string; name: string } | null>(null)
   const [uninstallError, setUninstallError] = useState<string | null>(null)
   const [optionalPermissions, setOptionalPermissions] = useState<string[]>([])
   const [approval, setApproval] = useState<Approval | null>(null)
@@ -159,7 +198,7 @@ export function InstalledPluginManager({
     void api
       .snapshot({ cwd: projectPath })
       .then((value) => {
-        if (!cancelled) setSnapshot(value)
+        if (!cancelled) setSnapshot((current) => (current === snapshot ? value : current))
       })
       .catch((cause) => {
         if (!cancelled) reportFeedback(errorText(cause), { destructive: true })
@@ -188,11 +227,12 @@ export function InstalledPluginManager({
     }
     if (result.status === "installed") {
       if (result.snapshot) setSnapshot(result.snapshot)
-      const sessionAccess = approval?.requestedPermissions.some(p => p.startsWith("desktop:") && p !== "desktop:render")
-      const next = sessionAccess ? "可在会话中打开扩展。" : approval?.requestedPermissions.includes("desktop:render")
-        ? "桌面扩展已可用。"
+      const next = approval?.requestedPermissions.includes("desktop:render")
+        ? "可在「已安装」打开或查看插件。"
         : "将在下次对话中生效。"
-      notify(`${result.pluginName} 已安装或更新，${next}${result.snapshot ? "" : "插件列表可刷新。"}`)
+      notify(
+        `${result.pluginName} 已安装或更新，${next}${result.snapshot ? "" : "插件列表可刷新。"}`
+      )
       return
     }
     if (result.status === "unknown") {
@@ -336,7 +376,7 @@ export function InstalledPluginManager({
       setSnapshot(result)
       if (uninstall) {
         setRemoval(null)
-        setDetailId(null)
+        setDetailKey(null)
         setManageOpen(false)
       }
       notify(`${displayName(plugin)} 已${uninstall ? "卸载" : plugin.enabled ? "禁用" : "启用"}。`)
@@ -366,7 +406,16 @@ export function InstalledPluginManager({
       ) &&
       (filter === "all" || (filter === "enabled" ? plugin.enabled : needsAttention(plugin)))
   )
-  const detail = plugins.find((plugin) => plugin.identity.id === detailId) ?? null
+  const detail = plugins.find((plugin) => pluginKey(plugin) === detailKey) ?? null
+  function desktopEntries(plugin: DesktopPluginInfo) {
+    if (!plugin.enabled || plugin.installation !== "installed" || !catalog?.online) return []
+    return catalog.entries.filter(
+      (entry) =>
+        entry.pluginId === plugin.identity.id &&
+        entry.version === plugin.identity.version &&
+        entry.scope === plugin.scope
+    )
+  }
   const detailOpen = Boolean(detail)
   useEffect(() => {
     onDetailChange?.(detailOpen)
@@ -375,11 +424,12 @@ export function InstalledPluginManager({
     <div className="flex flex-col gap-9">
       {detail ? (
         <PluginDetail
-          key={detail.identity.id}
+          key={pluginKey(detail)}
           plugin={detail}
+          hasDesktopEntries={desktopEntries(detail).length > 0}
           onUse={onUse}
           onBack={() => {
-            setDetailId(null)
+            setDetailKey(null)
             setManageOpen(false)
           }}
           onManage={() => setManageOpen(true)}
@@ -392,46 +442,15 @@ export function InstalledPluginManager({
               <AlertDescription>{snapshot.warnings.join("；")}</AlertDescription>
             </Alert>
           ) : null}
-          <section className="flex flex-col gap-4" aria-labelledby="plugin-installed-title">
-            <div className="flex items-center justify-between gap-3">
-              <h2 id="plugin-installed-title" className="text-sm font-medium">
-                已安装
-              </h2>
+          {loading ? (
+            <div className="flex gap-6 py-2" aria-label="正在加载插件">
+              {[1, 2, 3, 4].map((id) => (
+                <Skeleton key={id} className="size-11 rounded-xl" />
+              ))}
             </div>
-            <Separator className="bg-border/50" />
-            {loading ? (
-              <div className="flex gap-6 py-2" aria-label="正在加载插件">
-                {[1, 2, 3, 4].map((id) => (
-                  <Skeleton key={id} className="size-11 rounded-xl" />
-                ))}
-              </div>
-            ) : plugins.length ? (
-              <div className="flex flex-wrap gap-x-5 gap-y-3 py-1" aria-label="已安装插件">
-                {plugins
-                  .filter((plugin) => matches(displayName(plugin), plugin.identity.id))
-                  .map((plugin) => (
-                    <Tooltip key={plugin.identity.id}>
-                      <TooltipTrigger
-                        className="relative rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        aria-label={`查看 ${displayName(plugin)} 详情`}
-                        onClick={() => setDetailId(plugin.identity.id)}
-                      >
-                        <ExtensionIcon name={displayName(plugin)} src={plugin.presentation?.icon} />
-                        {needsAttention(plugin) ? (
-                          <CircleAlert className="absolute -right-1 -bottom-1 size-4 rounded-full bg-background text-destructive" />
-                        ) : null}
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        {displayName(plugin)} · {pluginRuntimeLabel(plugin)}
-                      </TooltipContent>
-                    </Tooltip>
-                  ))}
-              </div>
-            ) : (
-              <NoPlugins />
-            )}
-          </section>
-          {plugins.length ? (
+          ) : !plugins.length ? (
+            <NoPlugins />
+          ) : (
             <section className="flex flex-col gap-3" aria-labelledby="plugin-list-title">
               <Tabs
                 value={filter}
@@ -462,63 +481,94 @@ export function InstalledPluginManager({
                 <TabsContent value={filter} className="mt-0">
                   {visiblePlugins.length ? (
                     <div className="grid grid-cols-1 gap-x-10 md:grid-cols-2">
-                      {visiblePlugins.map((plugin) => (
-                        <ExtensionRow
-                          key={plugin.identity.id}
-                          name={displayName(plugin)}
-                          icon={plugin.presentation?.icon}
-                          description={
-                            plugin.presentation?.description ||
-                            `${plugin.identity.version} · ${plugin.scope === "managed" ? "由组织管理" : "个人安装"} · ${pluginRuntimeLabel(plugin)}`
-                          }
-                          status={
-                            plugin.presentation?.description
-                              ? pluginRuntimeLabel(plugin)
-                              : undefined
-                          }
-                          onClick={() => setDetailId(plugin.identity.id)}
-                          action={
-                            <div className="flex items-center gap-2">
-                              <Switch
-                                size="sm"
-                                checked={plugin.enabled}
-                                disabled={busy || plugin.scope === "managed"}
-                                aria-label={`${plugin.enabled ? "禁用" : "启用"} ${displayName(plugin)}`}
-                                onCheckedChange={() => void mutate(plugin)}
-                              />
-                              <DropdownMenu>
-                                <DropdownMenuTrigger
-                                  render={<Button variant="ghost" size="icon-sm" />}
-                                  aria-label={`${displayName(plugin)} 更多操作`}
-                                >
-                                  <Ellipsis />
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end">
-                                  <DropdownMenuGroup>
-                                    <DropdownMenuItem
-                                      onClick={() => setDetailId(plugin.identity.id)}
-                                    >
-                                      查看详情
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem
-                                      disabled={busy || plugin.scope === "managed"}
-                                      variant="destructive"
-                                      onClick={() =>
-                                        setRemoval({
-                                          id: plugin.identity.id,
-                                          name: displayName(plugin),
-                                        })
-                                      }
-                                    >
-                                      卸载
-                                    </DropdownMenuItem>
-                                  </DropdownMenuGroup>
-                                </DropdownMenuContent>
-                              </DropdownMenu>
-                            </div>
-                          }
-                        />
-                      ))}
+                      {visiblePlugins.map((plugin) => {
+                        const workbenches = desktopEntries(plugin).filter(
+                          (entry) => entry.placement === "main.page"
+                        )
+                        return (
+                          <ExtensionRow
+                            key={pluginKey(plugin)}
+                            name={displayName(plugin)}
+                            icon={plugin.presentation?.icon}
+                            description={
+                              plugin.presentation?.description ||
+                              `${plugin.identity.version} · ${plugin.scope === "managed" ? "由组织管理" : "个人安装"} · ${pluginRuntimeLabel(plugin)}`
+                            }
+                            status={
+                              plugin.presentation?.description
+                                ? pluginRuntimeLabel(plugin)
+                                : undefined
+                            }
+                            onClick={() => setDetailKey(pluginKey(plugin))}
+                            action={
+                              <div className="flex items-center gap-2">
+                                {workbenches.length === 1 && (
+                                  <Link
+                                    to="/workbench/$contributionKey"
+                                    params={{
+                                      contributionKey: desktopExtensionKey(workbenches[0]!),
+                                    }}
+                                    className={buttonVariants({
+                                      variant: "outline",
+                                      shape: "pill",
+                                      size: "sm",
+                                    })}
+                                    aria-label={"打开 " + workbenches[0]!.title}
+                                  >
+                                    打开工作台
+                                  </Link>
+                                )}
+                                {workbenches.length > 1 && (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    shape="pill"
+                                    onClick={() => setDetailKey(pluginKey(plugin))}
+                                  >
+                                    选择工作台
+                                  </Button>
+                                )}
+                                <Switch
+                                  size="sm"
+                                  checked={plugin.enabled}
+                                  disabled={busy || plugin.scope === "managed"}
+                                  aria-label={`${plugin.enabled ? "禁用" : "启用"} ${displayName(plugin)}`}
+                                  onCheckedChange={() => void mutate(plugin)}
+                                />
+                                <DropdownMenu>
+                                  <DropdownMenuTrigger
+                                    render={<Button variant="ghost" size="icon-sm" />}
+                                    aria-label={`${displayName(plugin)} 更多操作`}
+                                  >
+                                    <Ellipsis />
+                                  </DropdownMenuTrigger>
+                                  <DropdownMenuContent align="end">
+                                    <DropdownMenuGroup>
+                                      <DropdownMenuItem
+                                        onClick={() => setDetailKey(pluginKey(plugin))}
+                                      >
+                                        查看详情
+                                      </DropdownMenuItem>
+                                      <DropdownMenuItem
+                                        disabled={busy || plugin.scope === "managed"}
+                                        variant="destructive"
+                                        onClick={() =>
+                                          setRemoval({
+                                            key: pluginKey(plugin),
+                                            name: displayName(plugin),
+                                          })
+                                        }
+                                      >
+                                        卸载
+                                      </DropdownMenuItem>
+                                    </DropdownMenuGroup>
+                                  </DropdownMenuContent>
+                                </DropdownMenu>
+                              </div>
+                            }
+                          />
+                        )
+                      })}
                     </div>
                   ) : (
                     <NoPlugins searched={Boolean(normalizedQuery) || filter !== "all"} />
@@ -526,7 +576,7 @@ export function InstalledPluginManager({
                 </TabsContent>
               </Tabs>
             </section>
-          ) : null}
+          )}
         </>
       )}
       <PluginDetailsDialog
@@ -547,7 +597,7 @@ export function InstalledPluginManager({
               <Button
                 variant="destructive"
                 disabled={busy || detail.scope === "managed"}
-                onClick={() => setRemoval({ id: detail.identity.id, name: displayName(detail) })}
+                onClick={() => setRemoval({ key: pluginKey(detail), name: displayName(detail) })}
               >
                 <Trash2 data-icon="inline-start" />
                 卸载
@@ -613,7 +663,7 @@ export function InstalledPluginManager({
             </AlertDialogDescription>
           </AlertDialogHeader>
           {uninstallError ? (
-            <p role="alert" className="whitespace-pre-wrap break-words text-sm text-destructive">
+            <p role="alert" className="text-sm break-words whitespace-pre-wrap text-destructive">
               {uninstallError}
             </p>
           ) : null}
@@ -624,7 +674,7 @@ export function InstalledPluginManager({
               disabled={busy}
               onClick={(event) => {
                 event.preventDefault()
-                const plugin = plugins.find((item) => item.identity.id === removal?.id)
+                const plugin = plugins.find((item) => pluginKey(item) === removal?.key)
                 if (plugin) void mutate(plugin, true)
               }}
             >
@@ -643,10 +693,21 @@ export function InstalledPluginManager({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>安装「{approval?.pluginName}」？</AlertDialogTitle>
-            <AlertDialogDescription>{approval?.replacementRequired ? "将替换现有插件并更换安装来源，请确认此操作及以下权限。" : approval?.requestedPermissions.some(p => p.startsWith("desktop:") && p !== "desktop:render") ? "确认安装权限并选择要开放的会话能力。" : "该插件需要以下权限才能正常工作。"}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {approval?.replacementRequired
+                ? "将替换现有插件并更换安装来源，请确认此操作及以下权限。"
+                : approval?.requestedPermissions.some(
+                      (p) => p.startsWith("desktop:") && p !== "desktop:render"
+                    )
+                  ? "确认安装权限并选择要开放的会话能力。"
+                  : "该插件需要以下权限才能正常工作。"}
+            </AlertDialogDescription>
           </AlertDialogHeader>
-          <InstallPermissionFields requested={approval?.requestedPermissions ?? []}
-            selected={optionalPermissions} select={setOptionalPermissions} />
+          <InstallPermissionFields
+            requested={approval?.requestedPermissions ?? []}
+            selected={optionalPermissions}
+            select={setOptionalPermissions}
+          />
           <AlertDialogFooter>
             <AlertDialogCancel disabled={busy} onClick={() => void cancelArchive()}>
               取消

@@ -3426,31 +3426,31 @@
     },
     {
       "path": "packages/server/src/application/default-services/extensions/__test__/plugin-service.test.ts",
-      "line": 434,
+      "line": 437,
       "text": "    expect(preview).not.toHaveProperty(\"uiInventory\");",
       "reason": "Regression fixture or assertion for read-only history, retired admission, metadata rejection or removal."
     },
     {
       "path": "packages/server/src/application/default-services/extensions/__test__/plugin-service.test.ts",
-      "line": 460,
+      "line": 463,
       "text": "      body: { code: \"plugin_archive_invalid\", diagnostics: [expect.objectContaining({ code: \"plugin_ui_retired\" })] },",
       "reason": "Regression fixture or assertion for read-only history, retired admission, metadata rejection or removal."
     },
     {
       "path": "packages/server/src/application/default-services/extensions/__test__/plugin-service.test.ts",
-      "line": 490,
+      "line": 493,
       "text": "    expect(discovery.warnings).toContainEqual(expect.stringContaining(\"components.ui has retired\"));",
       "reason": "Regression coverage for rejecting the entire retired package and exposing ordinary invalid installation diagnostics."
     },
     {
       "path": "packages/server/src/application/default-services/extensions/__test__/plugin-service.test.ts",
-      "line": 494,
+      "line": 497,
       "text": "      runtimeStatus: { state: \"failed\", code: \"plugin_ui_retired\" },",
       "reason": "Regression coverage for rejecting the entire retired package and exposing ordinary invalid installation diagnostics."
     },
     {
       "path": "packages/server/src/application/default-services/extensions/__test__/plugin-service.test.ts",
-      "line": 495,
+      "line": 498,
       "text": "      diagnostics: [{ severity: \"error\", code: \"plugin_ui_retired\" }],",
       "reason": "Regression coverage for rejecting the entire retired package and exposing ordinary invalid installation diagnostics."
     },

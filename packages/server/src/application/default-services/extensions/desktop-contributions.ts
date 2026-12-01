@@ -14,7 +14,7 @@ import {
   type InstalledPluginStoreV1,
 } from "@vykor/plugins";
 
-function installedWinners(store: InstalledPluginStoreV1) {
+export function installedWinners(store: InstalledPluginStoreV1) {
   return selectPluginInstallationWinners(
     Object.values(store.plugins).filter((record) => record.enabled),
   );

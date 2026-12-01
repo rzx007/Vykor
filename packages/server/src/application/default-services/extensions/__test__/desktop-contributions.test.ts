@@ -102,6 +102,9 @@ it("selects one approved managed winner and checks even a persisted managed dige
   });
   const [winner] = (await service.desktopCatalog!()).contributions;
   expect(winner!.scope).toBe("managed");
+  const { plugins } = await service.list({ cwd: root });
+  expect(plugins.find((p) => p.scope === "user")).toMatchObject({ activation: "inactive", runtimeStatus: { code: "desktop_shadowed" } });
+  expect(plugins.find((p) => p.scope === "managed")).toMatchObject({ activation: "active", runtimeStatus: { state: "loaded" } });
   await expect(read(user)).rejects.toThrow();
   await expect(read(winner!)).resolves.toBeDefined();
   await updateInstalledPluginStore(getInstalledPluginStorePath(), store => { store.plugins[`managed::${id}`]!.behaviorDigest = "0".repeat(64); });

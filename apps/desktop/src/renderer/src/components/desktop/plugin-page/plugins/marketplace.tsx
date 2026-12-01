@@ -1,7 +1,11 @@
 import { InstallPermissionFields } from "./install-permission-fields"
 import { useEffect, useRef, useState } from "react"
 import type { MarketplaceCatalog, MarketplaceEntry, MarketplaceOperation } from "@vykor/protocol"
-import type { DesktopMarketplacePreview, DesktopPluginInfo } from "@shared/plugin-types"
+import type {
+  DesktopMarketplacePreview,
+  DesktopPluginSnapshot,
+  DesktopPluginInfo,
+} from "@shared/plugin-types"
 import { Button } from "@renderer/components/ui/button"
 import { Input } from "@renderer/components/ui/input"
 import { Switch } from "@renderer/components/ui/switch"
@@ -19,6 +23,22 @@ import { Skeleton } from "@renderer/components/ui/skeleton"
 import { ExtensionRow } from "../shared/plugin-catalog"
 import { MarketplaceDetail } from "./marketplace-detail"
 
+function marketplaceInstallation(snapshot: DesktopPluginSnapshot | null, pluginId?: string) {
+  return snapshot?.plugins.find((item) => item.scope === "user" && item.identity.id === pluginId)
+}
+
+function matchesInstalledDesktop(
+  entry: MarketplaceEntry,
+  snapshot: DesktopPluginSnapshot | null
+): boolean {
+  const plugin = marketplaceInstallation(snapshot, entry.plugin.id)
+  return (
+    plugin?.installation === "installed" &&
+    plugin.identity.version === entry.plugin.version &&
+    plugin.provenance?.sourceId === entry.sourceId
+  )
+}
+
 export function Marketplace({
   query,
   projectPath,
@@ -27,6 +47,8 @@ export function Marketplace({
   notify,
   onUse,
   onDetailChange,
+  onInstalledSnapshot,
+  isActive = true,
 }: {
   query: string
   projectPath: string
@@ -34,7 +56,9 @@ export function Marketplace({
   sourceAddRequest?: number
   notify: (message: string) => void
   onUse?: (plugin: DesktopPluginInfo, prompt: string) => Promise<void>
+  onInstalledSnapshot: (snapshot: DesktopPluginSnapshot, openId?: string) => void
   onDetailChange?: (open: boolean) => void
+  isActive?: boolean
 }): React.JSX.Element {
   const api = window.desktop?.plugins
   const [catalog, setCatalog] = useState<MarketplaceCatalog>({ entries: [], sources: [] })
@@ -47,9 +71,9 @@ export function Marketplace({
   const [optionalPermissions, setOptionalPermissions] = useState<string[]>([])
   const [approval, setApproval] = useState<DesktopMarketplacePreview | null>(null)
   const [operation, setOperation] = useState<MarketplaceOperation | null>(null)
-  const [installedPlugins, setInstalledPlugins] = useState<DesktopPluginInfo[]>([])
-  const [installed, setInstalled] = useState<DesktopPluginInfo | null>(null)
+  const [installed, setInstalled] = useState<DesktopPluginSnapshot | null>(null)
   const generation = useRef(0)
+  const navigation = useRef(0)
   const handle = useRef<string | null>(null)
   const lock = useRef(false)
   const previousRefresh = useRef(refreshRequest)
@@ -64,12 +88,19 @@ export function Marketplace({
       (entry) => entry.sourceId === selected.sourceId && entry.plugin.id === selected.plugin.id
     )
   const detailOpen = Boolean(detail)
+  function browse(entry: MarketplaceEntry | null) {
+    navigation.current++
+    setSelected(entry)
+  }
+  useEffect(() => {
+    if (!isActive) navigation.current++
+  }, [isActive])
   useEffect(() => {
     if (wasDetailOpen.current && !detailOpen) heading.current?.focus({ preventScroll: true })
     wasDetailOpen.current = detailOpen
     onDetailChange?.(detailOpen)
   }, [detailOpen, onDetailChange])
-  async function load(refresh = false): Promise<void> {
+  async function load(refresh = false) {
     if (!api?.marketplaceCatalog) {
       setLoading(false)
       return
@@ -80,14 +111,16 @@ export function Marketplace({
       const snapshot = await api.snapshot({ cwd: projectPath })
       if (current === generation.current) {
         setCatalog(result)
-        setInstalledPlugins(snapshot?.plugins ?? [])
+        setInstalled(snapshot ?? null)
         setError("")
+        return { catalog: result, snapshot }
       }
     } catch (cause) {
       if (current === generation.current) setError(pluginErrorMessage(cause))
     } finally {
       if (current === generation.current) setLoading(false)
     }
+    return undefined
   }
   useEffect(() => {
     generation.current++
@@ -110,28 +143,36 @@ export function Marketplace({
   }, [sourceAddRequest])
   async function receive(
     result: MarketplaceOperation,
+    stillBrowsing: () => boolean,
     owner = operationEntry.current
   ): Promise<void> {
     const current = generation.current
     operationEntry.current = owner
     setOperation(result)
     if (result.status === "installed") {
-      notify(`${result.message} 新版本将在下次对话中生效。`)
-      await load()
-      if (current !== generation.current) return
-      const snapshot = await api?.snapshot({ cwd: projectPath }).catch(() => undefined)
-      if (current === generation.current && snapshot)
-        setInstalled(snapshot.plugins.find((p) => p.identity.id === result.pluginId) ?? null)
+      if (owner?.plugin.componentTypes.includes("desktop")) {
+        notify(`${result.message} 使用入口见插件详情。`)
+      } else notify(`${result.message} 新版本将在下次对话中生效。`)
+      const fresh = await load()
+      if (!fresh?.snapshot || current !== generation.current) return
+      const installedDesktop =
+        stillBrowsing() &&
+        owner?.plugin.componentTypes.includes("desktop") &&
+        result.pluginId === owner.plugin.id &&
+        matchesInstalledDesktop(owner, fresh.snapshot)
+      if (installedDesktop) setSelected(null)
+      onInstalledSnapshot(fresh.snapshot, installedDesktop ? result.pluginId : undefined)
     }
   }
-  async function run(action: () => Promise<void>): Promise<void> {
+  async function run(action: (stillBrowsing: () => boolean) => Promise<void>): Promise<void> {
     if (lock.current) return
     lock.current = true
     setBusy(true)
     setError("")
     const current = generation.current
+    const view = navigation.current
     try {
-      await action()
+      await action(() => view === navigation.current && current === generation.current)
     } catch (cause) {
       if (current === generation.current) setError(pluginErrorMessage(cause))
     } finally {
@@ -142,18 +183,18 @@ export function Marketplace({
   async function preview(entry: MarketplaceEntry): Promise<void> {
     if (!api) return
     const current = generation.current
-    await run(async () => {
+    await run(async (stillBrowsing) => {
       const result = await api.marketplacePreview({
         cwd: projectPath,
         sourceId: entry.sourceId,
         pluginId: entry.plugin.id,
         version: entry.plugin.version,
       })
-      if (current !== generation.current) {
+      if (current !== generation.current || (!result.operation && !stillBrowsing())) {
         await api.marketplaceCancel({ selectionId: result.selectionId })
         return
       }
-      if (result.operation) await receive(result.operation, entry)
+      if (result.operation) await receive(result.operation, stillBrowsing, entry)
       else {
         approvalEntry.current = entry
         handle.current = result.selectionId
@@ -181,9 +222,17 @@ export function Marketplace({
     operationEntry.current?.sourceId === detail.sourceId &&
     operationEntry.current.plugin.id === detail.plugin.id
   )
-  const usablePlugin = installedPlugins.find((plugin) => plugin.identity.id === detail?.plugin.id) ??
-    (ownsReceipt && operation?.status === "installed" ? installed : null)
+  const usablePlugin = marketplaceInstallation(installed, detail?.plugin.id)
+  const installedDesktop =
+    detail &&
+    detail.plugin.componentTypes.includes("desktop") &&
+    detail.installedSourceId === detail.sourceId &&
+    !detail.updateAvailable &&
+    matchesInstalledDesktop(detail, installed)
   const canUseInstalled =
+    !(
+      detail?.plugin.componentTypes.length === 1 && detail.plugin.componentTypes[0] === "desktop"
+    ) &&
     usablePlugin?.identity.id === detail?.plugin.id &&
     usablePlugin?.identity.version === detail?.plugin.version &&
     usablePlugin?.enabled &&
@@ -278,7 +327,7 @@ export function Marketplace({
             {s.updatedAt ? ` · 缓存时间 ${new Date(s.updatedAt).toLocaleString()}` : ""}
           </p>
         ))}
-      {operation && operation.status !== "installed" ? (
+      {operation && operation.status !== "installed" && (!detail || ownsReceipt) ? (
         <div role="status" className="flex items-center gap-3 text-sm">
           <span>{operation.message}</span>
           {operation.status === "unknown" || operation.status === "pending" ? (
@@ -286,14 +335,14 @@ export function Marketplace({
               variant="outline"
               disabled={busy}
               onClick={() =>
-                void run(async () => {
+                void run(async (stillBrowsing) => {
                   if (!api) return
                   const current = generation.current
                   const result = await api.marketplaceOperation({
                     cwd: projectPath,
                     operationId: operation.operationId,
                   })
-                  if (current === generation.current) await receive(result)
+                  if (current === generation.current) await receive(result, stillBrowsing)
                 })
               }
             >
@@ -309,11 +358,31 @@ export function Marketplace({
           installedSourceName={
             detail.installedSourceId ? sourceName(detail.installedSourceId) : undefined
           }
-          onBack={() => setSelected(null)}
+          onBack={() => browse(null)}
           starting={busy}
           onPrompt={canUseInstalled && onUse ? useInstalled : undefined}
           action={
-            canUseInstalled && usablePlugin && onUse ? (
+            installedDesktop ? (
+              <Button
+                shape="pill"
+                disabled={busy}
+                onClick={() =>
+                  void run(async (stillBrowsing) => {
+                    const fresh = await load()
+                    if (
+                      fresh?.snapshot &&
+                      stillBrowsing() &&
+                      matchesInstalledDesktop(detail, fresh.snapshot)
+                    ) {
+                      setSelected(null)
+                      onInstalledSnapshot(fresh.snapshot, detail.plugin.id)
+                    }
+                  })
+                }
+              >
+                查看已安装插件
+              </Button>
+            ) : canUseInstalled && usablePlugin && onUse ? (
               <Button shape="pill" disabled={busy} onClick={() => useInstalled()}>
                 新建对话使用
               </Button>
@@ -354,7 +423,7 @@ export function Marketplace({
               name={entry.plugin.displayName ?? entry.plugin.name}
               icon={entry.plugin.icon}
               description={entry.plugin.description}
-              onClick={() => setSelected(entry)}
+              onClick={() => browse(entry)}
               action={action(entry)}
             />
           ))}
@@ -377,8 +446,11 @@ export function Marketplace({
                 : `来自「${approval?.sourceName}」。请确认插件实际申请的权限。`}
             </DialogDescription>
           </DialogHeader>
-          <InstallPermissionFields requested={approval?.requestedPermissions ?? []}
-            selected={optionalPermissions} select={setOptionalPermissions} />
+          <InstallPermissionFields
+            requested={approval?.requestedPermissions ?? []}
+            selected={optionalPermissions}
+            select={setOptionalPermissions}
+          />
           {!approval?.requestedPermissions.length ? (
             <p className="text-sm text-muted-foreground">此插件未申请权限。</p>
           ) : null}
@@ -389,7 +461,7 @@ export function Marketplace({
             <Button
               disabled={busy}
               onClick={() =>
-                void run(async () => {
+                void run(async (stillBrowsing) => {
                   if (!api || !approval) return
                   const current = generation.current
                   const result = await api.marketplaceConfirm({
@@ -400,7 +472,7 @@ export function Marketplace({
                   handle.current = null
                   if (current !== generation.current) return
                   setApproval(null)
-                  await receive(result, approvalEntry.current)
+                  await receive(result, stillBrowsing, approvalEntry.current)
                 })
               }
             >

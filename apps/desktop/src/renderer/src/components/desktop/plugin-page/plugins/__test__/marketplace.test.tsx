@@ -51,6 +51,7 @@ describe("marketplace browsing", () => {
       builtin: true,
     },
   ]
+  const onInstalledSnapshot = vi.fn()
   const api = {
     marketplaceCatalog: vi.fn(),
     marketplacePreview: vi.fn(),
@@ -109,18 +110,31 @@ describe("marketplace browsing", () => {
   })
   it("uses an already installed plugin example after reopening the marketplace", async () => {
     const plugin = {
+      scope: "user",
       identity: { id: entry.plugin.id, name: "demo", version: "2.0.0" },
-      enabled: true, installation: "installed", permissions: { missing: [] },
+      enabled: true,
+      installation: "installed",
+      permissions: { missing: [] },
       runtimeStatus: { state: "ready" },
     }
-    api.snapshot.mockResolvedValue({ plugins: [plugin] })
+    api.snapshot.mockResolvedValue({ plugins: [{ ...plugin, scope: "managed" }, plugin] })
     api.marketplaceCatalog.mockResolvedValue({
-      entries: [{ ...entry, installedVersion: "2.0.0", updateAvailable: false }], sources,
+      entries: [{ ...entry, installedVersion: "2.0.0", updateAvailable: false }],
+      sources,
     })
     const onUse = vi.fn(async () => undefined)
-    await act(async () => root.render(
-      <Marketplace query="" projectPath="D:/project" refreshRequest={0} notify={vi.fn()} onUse={onUse} />
-    ))
+    await act(async () =>
+      root.render(
+        <Marketplace
+          onInstalledSnapshot={onInstalledSnapshot}
+          query=""
+          projectPath="D:/project"
+          refreshRequest={0}
+          notify={vi.fn()}
+          onUse={onUse}
+        />
+      )
+    )
     await click("查看 测试插件 详情")
     await click("使用示例：整理资料")
     expect(onUse).toHaveBeenCalledWith(plugin, entry.plugin.prompts[0]!.prompt)
@@ -130,6 +144,7 @@ describe("marketplace browsing", () => {
     await act(async () =>
       root.render(
         <Marketplace
+          onInstalledSnapshot={onInstalledSnapshot}
           query={query}
           refreshRequest={refreshRequest}
           projectPath="D:/project"
@@ -196,6 +211,7 @@ describe("marketplace browsing", () => {
     await act(async () =>
       root.render(
         <Marketplace
+          onInstalledSnapshot={onInstalledSnapshot}
           query="research"
           refreshRequest={0}
           projectPath="D:/project"
@@ -258,6 +274,7 @@ describe("marketplace browsing", () => {
     api.snapshot.mockResolvedValue({
       plugins: [
         {
+          scope: "user",
           identity: { id: entry.plugin.id, version: "2.0.0" },
           enabled: true,
           installation: "installed",
@@ -269,6 +286,7 @@ describe("marketplace browsing", () => {
     await act(async () =>
       root.render(
         <Marketplace
+          onInstalledSnapshot={onInstalledSnapshot}
           query=""
           refreshRequest={0}
           projectPath="D:/project"
@@ -326,6 +344,7 @@ describe("marketplace browsing", () => {
     api.snapshot.mockResolvedValue({
       plugins: [
         {
+          scope: "user",
           identity: { id: entry.plugin.id, version: "2.0.0" },
           enabled: true,
           installation: "installed",
@@ -337,6 +356,7 @@ describe("marketplace browsing", () => {
     await act(async () =>
       root.render(
         <Marketplace
+          onInstalledSnapshot={onInstalledSnapshot}
           query=""
           refreshRequest={0}
           projectPath="D:/project"
@@ -360,6 +380,83 @@ describe("marketplace browsing", () => {
     await click("使用示例：整理资料")
     expect(onUse).not.toHaveBeenCalled()
   })
+  it.each(["custom", "other"])(
+    "opens the installed desktop detail only for the confirmed source (%s)",
+    async (sourceId) => {
+      const desktop = { ...entry, plugin: { ...entry.plugin, componentTypes: ["desktop"] } }
+      const installed = {
+        plugins: [
+          {
+            scope: "managed",
+            identity: { id: desktop.plugin.id, version: desktop.plugin.version },
+            installation: "installed",
+            provenance: { sourceId: "custom" },
+          },
+          {
+            scope: "user",
+            identity: { id: desktop.plugin.id, version: desktop.plugin.version },
+            installation: "installed",
+            provenance: { sourceId },
+          },
+        ],
+      }
+      api.snapshot.mockResolvedValue(installed)
+      api.marketplaceCatalog.mockResolvedValue({ entries: [desktop], sources })
+      api.marketplaceConfirm.mockResolvedValue({
+        status: "installed",
+        pluginId: desktop.plugin.id,
+        message: "已安装",
+      })
+      await render()
+      await click("更新")
+      expect(onInstalledSnapshot).not.toHaveBeenCalled()
+      await click("确认安装")
+      expect(onInstalledSnapshot).toHaveBeenCalledWith(
+        installed,
+        sourceId === desktop.sourceId ? desktop.plugin.id : undefined
+      )
+    }
+  )
+
+  it("keeps the newly opened detail when an earlier installed-plugin lookup finishes", async () => {
+    const desktop = {
+      ...entry,
+      installedVersion: entry.plugin.version,
+      updateAvailable: false,
+      plugin: { ...entry.plugin, componentTypes: ["desktop"] },
+    }
+    const next = {
+      ...entry,
+      plugin: { ...entry.plugin, id: "another.plugin", displayName: "另一个插件" },
+    }
+    const snapshot = {
+      plugins: [
+        {
+          scope: "user",
+          identity: { id: entry.plugin.id, version: entry.plugin.version },
+          installation: "installed",
+          provenance: { sourceId: entry.sourceId },
+        },
+      ],
+    }
+    api.marketplaceCatalog.mockResolvedValue({ entries: [desktop, next], sources })
+    api.snapshot.mockResolvedValue(snapshot)
+    await render()
+    await click("查看 测试插件 详情")
+    let finish!: (result: typeof snapshot) => void
+    api.snapshot.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    await click("查看已安装插件")
+    await click("返回插件市场")
+    await click("查看 另一个插件 详情")
+    await act(async () => finish(snapshot))
+    expect(host.querySelector("h1")?.textContent).toBe("另一个插件")
+    expect(onInstalledSnapshot).not.toHaveBeenCalled()
+  })
+
   it("shows real permissions and source replacement before sending only the opaque selection", async () => {
     await render()
     await click("更新")

@@ -25,7 +25,6 @@
 - [通知设置](notifications/README.md)：通知开关和提示音偏好。
 - [权限设置](permissions/README.md)：权限偏好和审批管理界面。
 - [个性化设置](personalization/README.md)：自定义指令、记忆偏好和记忆管理。
-- [扩展设置](plugins/desktop-extension-settings.tsx)按插件列出声明的偏好字段和可选设置视图。保存操作由主进程校验，插件详情也可直接打开同一页。
 - [插件设置入口](plugins/README.md)：设置页内的插件设置组合与内容选择。
 - [模型供应商设置](providers/README.md)：供应商列表、连接、自定义表单、默认模型与请求头。
 - [运行环境设置](runtime/README.md)：运行环境选项、任务偏好及设置模型。
