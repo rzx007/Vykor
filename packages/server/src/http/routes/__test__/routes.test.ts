@@ -1037,6 +1037,7 @@ describe("event routes", () => {
     expect(listEvents).toHaveBeenCalledWith({
       afterSeq: 1,
       sessionId: "s1",
+      includeGlobal: true,
       limit: 5,
     });
     await expect(response.json()).resolves.toEqual({

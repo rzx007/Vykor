@@ -59,6 +59,7 @@ vi.mock("electron", async () => {
 })
 vi.mock("../features/settings/desktop-preferences", () => ({
   getDesktopPreferences: () => runtime.preferences,
+  initializeDesktopInstallIdentity: vi.fn(),
   patchDesktopPreferences: (patch: Partial<typeof runtime.preferences>) =>
     Object.assign(runtime.preferences, patch),
 }))

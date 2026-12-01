@@ -103,6 +103,9 @@ it("scopes list, project metadata and search before limiting, and fails closed",
     finally { now.mockRestore(); }
     const fresh = await (await call("/session-access", instanceToken, { ...grantInput,
       body: JSON.stringify({ projectIds: [a.id] }) })).json() as typeof grant;
+    for (const path of ["/browser-host/stream", "/computer-host/stream"]) {
+      expect((await call(path, fresh.token)).status, path).toBe(403);
+    }
     const stream = await call("/events/stream?sessionId=a-active&cursor=999999", fresh.token);
     expect(stream.status).toBe(200);
     const reader = stream.body!.getReader();

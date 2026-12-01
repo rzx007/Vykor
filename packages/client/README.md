@@ -43,6 +43,9 @@ const commands = await client.runtime.listCommands({ cwd: "/workspace" });
 | `files` | 按会话读取目录、文件信息和 UTF-8 文本，查找文件名与内容 |
 | `session` | 普通会话列表、搜索、库身份、消息片段，以及从快照接续实时更新 |
 | `file` | 用对象参数读取会话目录和文本，复用 `files` |
+| `desktopExtensions` | 用限权凭据读取获准扩展目录、资源及目录修订 |
+
+`desktopExtensions.catalog({ signal })` 返回带修订号的获准目录。`readResource({ pluginId, scope, resourceId, expectedPackageDigest, revision }, { signal })` 返回资源描述和 `Uint8Array` 字节。`subscribe({ signal })` 第一次报告当前修订，之后报告变更。断开即暂停旧目录授权，建立新订阅后重新读取目录。由可信 Main 或 CLI 明确签发扩展读权，凭据留在可信页面。
 
 `files` 通过 daemon 的实际会话工作区执行只读操作，按项检查路径和权限；调用方不提供宿主目录。支持 `list`、`stat`、`readText`、`find`、`search`，读取和搜索有上限并返回 `truncated`；使用前检查 `sessionFiles` 能力。
 

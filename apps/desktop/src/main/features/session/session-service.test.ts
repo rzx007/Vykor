@@ -365,7 +365,7 @@ describe("DesktopSessionService.readAgentActivity", () => {
   it("reads only the live model activity for the open session and matching run", async () => {
     const read = vi.fn(async () => response)
     const service = serviceWithClient({ jobs: { read } })
-    vi.spyOn(service.subscriptions, "getOwnerSessionToken").mockReturnValue({})
+    vi.spyOn(service.bindings, "getOwnerSessionToken").mockReturnValue(new AbortController().signal)
     await expect(service.readAgentActivity(owner, input)).resolves.toEqual({ runId: "run", model: { startedAt: 1000, lastStreamAt: 2000, lastProgressAt: 1500 } })
     expect(read).toHaveBeenCalledWith({ kind: "agent", jobId: "child", runId: "run" }, { sessionId: "parent", maxChars: 1, signal: expect.any(AbortSignal) })
   })
@@ -376,7 +376,7 @@ describe("DesktopSessionService.readAgentActivity", () => {
       options.signal.addEventListener("abort", () => reject(new Error("timed out")))
     }))
     const service = serviceWithClient({ jobs: { read } })
-    vi.spyOn(service.subscriptions, "getOwnerSessionToken").mockReturnValue({})
+    vi.spyOn(service.bindings, "getOwnerSessionToken").mockReturnValue(new AbortController().signal)
     const request = service.readAgentActivity(owner, input)
     await vi.waitFor(() => expect(read).toHaveBeenCalled())
     controller.abort()
@@ -390,18 +390,18 @@ describe("DesktopSessionService.readAgentActivity", () => {
       { ...response.snapshot, status: "completed" },
     ]) {
       const service = serviceWithClient({ jobs: { read: async () => ({ ...response, snapshot }) } })
-      vi.spyOn(service.subscriptions, "getOwnerSessionToken").mockReturnValue({})
+      vi.spyOn(service.bindings, "getOwnerSessionToken").mockReturnValue(new AbortController().signal)
       await expect(service.readAgentActivity(owner, input)).resolves.toBeNull()
     }
   })
   it("rejects an unopened session and a session switched during the read", async () => {
     const service = serviceWithClient({ jobs: { read: async () => response } })
-    const token = vi.spyOn(service.subscriptions, "getOwnerSessionToken")
+    const token = vi.spyOn(service.bindings, "getOwnerSessionToken")
     token.mockReturnValueOnce(undefined)
     await expect(service.readAgentActivity(owner, input)).rejects.toThrow()
-    token.mockReturnValueOnce({}).mockReturnValueOnce(undefined)
+    token.mockReturnValueOnce(new AbortController().signal).mockReturnValueOnce(undefined)
     await expect(service.readAgentActivity(owner, input)).rejects.toThrow()
-    const original = {}
+    const original = new AbortController().signal
     token.mockReturnValueOnce(original).mockReturnValueOnce(original).mockReturnValueOnce(undefined)
     await expect(service.readAgentActivity(owner, input)).rejects.toThrow()
   })

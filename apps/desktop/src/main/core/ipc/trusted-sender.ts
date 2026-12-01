@@ -9,7 +9,7 @@ const petChannels = new Set<string>([
   IpcChannels.windowGetMaterial,
 ])
 
-export function mainDocumentOrigin(ctx: AppContext, event: IpcMainInvokeEvent): string | undefined {
+export function mainDocumentOrigin(ctx: AppContext, event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">): string | undefined {
   const main = ctx.windowManager.getMain()?.webContents
   const frame = event.senderFrame
   if (main && event.sender === main && frame && frame === main.mainFrame)

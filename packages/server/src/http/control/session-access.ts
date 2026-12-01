@@ -21,6 +21,10 @@ const sessionReadPaths = new Set([
   "/session-sidebar/models",
 ]);
 const sessionReadPath = /^\/sessions\/[^/]+\/(?:files(?:\/text)?|state|messages\/[^/]+\/parts\/[^/]+)$/;
+export function isDesktopExtensionReadPath(path: string): boolean {
+  return path === "/plugins/desktop" || path === "/plugins/desktop/revisions" ||
+    /^\/plugins\/[^/]+\/desktop\/resources\/[^/]+$/.test(path);
+}
 const sessionWritePaths: readonly [RegExp, SessionWriteOperation][] = [
   [/^\/sessions\/[^/]+\/prompts$/, "prompt"],
   [/^\/sessions\/[^/]+\/prompts\/[^/]+\/reconcile$/, "prompt.reconcile"],
@@ -76,7 +80,9 @@ export class SessionAccess {
   ) {}
 
   issue(input: Record<string, unknown>): SessionAccessGrant {
-    const { projectIds, allRegisteredProjects, includeUnassigned, allowManagedOutsideProject, ttlSeconds = 900, origin, operations } = input;
+    const { projectIds, allRegisteredProjects, includeUnassigned, allowManagedOutsideProject, ttlSeconds = 900, origin, operations, readDesktopExtensions } = input;
+    if (readDesktopExtensions !== undefined && typeof readDesktopExtensions !== "boolean")
+      throw new Error("readDesktopExtensions must be a boolean");
     if (operations !== undefined && (!Array.isArray(operations)
       || operations.some(operation => !SESSION_WRITE_OPERATIONS.includes(operation))))
       throw new Error("operations must contain supported ordinary session operations");
@@ -106,6 +112,7 @@ export class SessionAccess {
       operations: [...new Set([...SESSION_READ_OPERATIONS, ...(operations as SessionWriteOperation[] | undefined ?? [])])],
       ...(allRegisteredProjects === true ? { allRegisteredProjects } : {}),
       ...(allowManagedOutsideProject === true ? { allowManagedOutsideProject: true } : {}),
+      ...(readDesktopExtensions === true ? { readDesktopExtensions: true } : {}),
     };
     const { token: _, ...scopeData } = grant;
     const scope: Scope = { ...scopeData, origin: origin as string | undefined, digest: digest(token), revoked: new AbortController() };
@@ -158,7 +165,8 @@ export class SessionAccess {
   }
 
   allowsOrigin(origin: string, path: string): boolean {
-    if (path !== "/health" && path !== "/capabilities" && !isSessionReadPath(path) && !sessionWriteOperation(path)) return false;
+    if (path !== "/health" && path !== "/capabilities" && !isSessionReadPath(path) &&
+      !isDesktopExtensionReadPath(path) && !sessionWriteOperation(path)) return false;
     return this.origins.has(origin);
   }
 
@@ -168,7 +176,9 @@ export class SessionAccess {
     if (scope.expiresAt <= Date.now()) {
       return 401;
     }
-    if (request.method !== "GET" || !isSessionReadPath(path)) {
+    const mayRead = request.method === "GET" && (isSessionReadPath(path) ||
+      (scope.readDesktopExtensions && isDesktopExtensionReadPath(path)));
+    if (!mayRead) {
       const operation = request.method === "POST" ? sessionWriteOperation(path) : undefined;
       if (!operation || !scope.operations.includes(operation) || this.writeDisabled(operation)) return 403;
     }

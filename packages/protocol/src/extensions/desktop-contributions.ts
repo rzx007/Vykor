@@ -1,3 +1,9 @@
+import type { DesktopContributionCatalog, DesktopResourceRequest } from "@vykor/plugin-contracts/desktop";
+
+export type ApprovedDesktopCatalog = Omit<DesktopContributionCatalog, "diagnostics">;
+export type ApprovedDesktopResourceRequest = DesktopResourceRequest & { revision: number };
+export const DESKTOP_EXTENSION_READ_FEATURE = "scopedDesktopExtensions";
+
 export type {
   DesktopPlacement,
   DesktopSidebarIcon,

@@ -3,6 +3,7 @@
   "version": 1,
   "resourceMethods": {
     "attachments": ["delete", "download", "get", "upload"],
+    "desktopExtensions": ["catalog", "readResource", "subscribe"],
     "events": ["list", "stream"],
     "file": ["list", "readText"],
     "files": ["find", "list", "readText", "search", "stat"],
@@ -19,6 +20,11 @@
     ]
   },
   "entries": [
+    { "name": "desktopExtensions", "kind": "client-resource" },
+    { "name": "ApprovedDesktopCatalog", "kind": "type-export" },
+    { "name": "ApprovedDesktopResourceRequest", "kind": "type-export" },
+    { "name": "DesktopContributionEntry", "kind": "type-export" },
+    { "name": "DesktopContributionResource", "kind": "type-export" },
     { "name": "OrdinaryPromptInput", "kind": "type-export" },
     { "name": "OrdinaryPromptReceipt", "kind": "type-export" },
     { "name": "OrdinaryPromptReconciliation", "kind": "type-export" },

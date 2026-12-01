@@ -373,6 +373,8 @@ SDK 按请求 ID 匹配应答，订阅返回取消函数，文档关闭时结束
 
 ### 新增服务端读取入口
 
+阶段 4B 为这两类读取增加了普通凭据授权，并提供只报告目录修订的专用 SSE。普通凭据使用目录里的修订号请求资源。Desktop 与普通浏览器共用公开 SDK，安装与授权管理沿用原入口。[阶段 4B 实施记录](../plans/2026-12-01-desktop-daemon-direct-phase-4b.md)
+
 桌面主进程通过 `DesktopPluginResource` 读取贡献目录和指定资源。该模块沿用插件管理的后台连接。插件包校验先核实安装身份、声明和内容摘要。桌面目录再按已批准能力返回条目，工具执行入口另行核对所需授权。撤回工具权限后，已获显示授权的离线页面仍可打开。[桌面插件资源](../../../apps/desktop/src/main/features/plugin/desktop-plugin-resource.ts) · [插件管理资源](../../../packages/daemon-admin/src/plugins/plugin-resource.ts)
 
 | 读取入口 | 参数和返回内容 |

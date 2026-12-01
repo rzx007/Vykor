@@ -5,11 +5,14 @@ import type {
   DesktopExtensionContext,
   DesktopExtensionKey,
   DesktopExtensionSurface,
+  DesktopExtensionSnapshot,
   DesktopExtensionsAPI,
 } from "@shared/desktop-extension-types"
 
 type Topic = "surface" | "context"
+type CatalogAuthority = Pick<DesktopExtensionSnapshot, "connectionGeneration" | "revision" | "online">
 export interface FrameInputs {
+  catalog?: CatalogAuthority | null
   scope?: string | null
   handleAction?: SessionActionHost["handleAction"]
   context: DesktopExtensionContext
@@ -25,7 +28,8 @@ export function bindFramePort(
   bindingId: string,
   api: DesktopExtensionsAPI,
   read: () => FrameInputs,
-  fail: (error: string) => void
+  fail: (error: string) => void,
+  observeCatalog?: (listener: (snapshot: CatalogAuthority) => void) => () => void
 ) {
   let live = true
   let readyPeer: Window | null = null
@@ -35,6 +39,9 @@ export function bindFramePort(
   let nextId = 0
   let frameTick = 0
   let deliveryGeneration = 0
+  let catalogEpoch = 0
+  let observedCatalog: CatalogAuthority | undefined
+  let lastCatalog = ""
   let lastAvailability = ""
   let visible = false
   let subscribed = false
@@ -121,7 +128,14 @@ export function bindFramePort(
   }
   const update = () => {
     const inputs = read()
+    const current = observedCatalog ?? inputs.catalog
+    const catalog = JSON.stringify([current?.connectionGeneration, current?.revision, current?.online])
+    if (catalog !== lastCatalog) {
+      lastCatalog = catalog
+      catalogEpoch++
+    }
     const availability = JSON.stringify([
+      catalogEpoch,
       inputs.connected,
       inputs.collapsed,
       inputs.surface.visible,
@@ -134,7 +148,7 @@ export function bindFramePort(
       for (const id of draftRequests) send({ id, error: "草稿请求已取消" })
       draftRequests.clear()
       actionScope = new AbortController()
-      visible = inputs.connected && !inputs.collapsed && inputs.surface.visible
+      visible = current?.online !== false && inputs.connected && !inputs.collapsed && inputs.surface.visible
       if (port && api.setFrameVisible) {
         void api
           .setFrameVisible({ bindingId, visible })
@@ -143,7 +157,7 @@ export function bindFramePort(
       }
       for (const subscription of topics.values()) subscription.sent = ""
     }
-    if (inputs.connected && readyPeer && !port) void connect()
+    if (current?.online !== false && inputs.connected && readyPeer && !port) void connect()
     if (live && topics.size && !frameTick) frameTick = requestAnimationFrame(publish)
   }
 
@@ -200,13 +214,14 @@ export function bindFramePort(
       send({ id, result: null })
       return
     }
-    if (!inputs.connected || inputs.collapsed || !inputs.surface.visible) {
+    if (observedCatalog?.online === false || !inputs.connected || inputs.collapsed || !inputs.surface.visible) {
       send({ id, error: "桌面连接已暂停" })
       return
     }
     pending.add(id)
     if (data.method === "composer.insert") draftRequests.add(id)
     const epoch = deliveryGeneration
+    const catalog = catalogEpoch
     try {
       const result = await api.request({
         bindingId,
@@ -234,7 +249,7 @@ export function bindFramePort(
         const after = read()
         const revealedInSameSession =
           data.method === "navigation.revealMessage" && after.scope === action.sessionId
-        if (live && after.connected && (epoch === deliveryGeneration || revealedInSameSession)) {
+        if (live && after.connected && catalog === catalogEpoch && (epoch === deliveryGeneration || revealedInSameSession)) {
           send(success ? { id, result: true } : { id, error: "宿主操作未完成" })
         }
       } else if (data.method === "view.open" || data.method === "view.close") {
@@ -264,7 +279,8 @@ export function bindFramePort(
   }
   async function connect() {
     const peer = readyPeer
-    if (!live || !peer || connecting || port || peer !== frame.contentWindow || !read().connected)
+    if (!live || !peer || connecting || port || peer !== frame.contentWindow ||
+      !read().connected || observedCatalog?.online === false)
       return
     connecting = true
     const epoch = deliveryGeneration
@@ -309,6 +325,10 @@ export function bindFramePort(
   }
 
   update()
+  const offCatalog = observeCatalog?.(snapshot => {
+    observedCatalog = snapshot
+    update()
+  })
   window.addEventListener("message", handshake)
   return {
     update,
@@ -316,6 +336,7 @@ export function bindFramePort(
       live = false
       actionScope.abort()
       offSession?.()
+      offCatalog?.()
       window.removeEventListener("message", handshake)
       if (frameTick) cancelAnimationFrame(frameTick)
       port?.close()

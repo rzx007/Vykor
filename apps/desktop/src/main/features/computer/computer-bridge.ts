@@ -34,6 +34,8 @@ interface ComputerBridgeOptions {
 
 interface Submission {
   sessionId: string
+  viewSignal?: AbortSignal
+  releaseView?: () => void
   runId?: string
   stopped: boolean
   stoppedRunIds?: Set<string>
@@ -56,6 +58,7 @@ interface Execution {
   abort: AbortController
   signal: AbortSignal
   awaitingApproval: boolean
+  dispatchRequested: boolean
 }
 
 const streamPath = "/computer-host/stream"
@@ -115,7 +118,19 @@ export class DesktopComputerBridge {
     const inputId = input.id
     if (!inputId) throw new Error("电脑操作需要消息 ID。")
     const remembered = connection.submissions.get(inputId)
-    const submission: Submission = remembered ?? { sessionId, stopped: false, dispatchedRequests: new Set() }
+    if (remembered && (remembered.stopped || remembered.viewSignal?.aborted))
+      throw new Error("这次运行的电脑操作许可已失效。")
+    const submission: Submission = remembered ?? {
+      sessionId, viewSignal: signal, stopped: false, dispatchedRequests: new Set(),
+    }
+    if (!remembered && signal) {
+      const revokeView = () => {
+        submission.stopped = true
+        if (submission.runId) this.revoke(sessionId, submission.runId)
+      }
+      signal.addEventListener("abort", revokeView, { once: true, signal: connection.signal })
+      submission.releaseView = () => signal.removeEventListener("abort", revokeView)
+    }
     connection.submissions.set(inputId, submission)
     try {
       const response = await this.http.request<PromptResponse>(this.path(connection, "submit"), {
@@ -127,13 +142,13 @@ export class DesktopComputerBridge {
       if (response.run) {
         bindRun(submission, response.run.id)
         if (response.run.status !== "running" && response.run.status !== "pending" &&
-          connection.submissions.get(inputId) === submission) connection.submissions.delete(inputId)
+          connection.submissions.get(inputId) === submission) this.forgetSubmission(connection, inputId)
       }
       return response
     } catch (error) {
       if (!remembered && !submission.runId && connection.submissions.get(inputId) === submission &&
         error instanceof VykorApiError && error.status >= 400 && error.status < 500) {
-        connection.submissions.delete(inputId)
+        this.forgetSubmission(connection, inputId)
         const body = error.body
         if (error.status === 409 && body && typeof body === "object" &&
           "code" in body && body.code === COMPUTER_SESSION_UNAVAILABLE)
@@ -141,6 +156,11 @@ export class DesktopComputerBridge {
       }
       throw error
     }
+  }
+
+  private forgetSubmission(connection: Connection, inputId: string) {
+    connection.submissions.get(inputId)?.releaseView?.()
+    connection.submissions.delete(inputId)
   }
 
   revoke(sessionId: string, runId?: string): void {
@@ -161,11 +181,11 @@ export class DesktopComputerBridge {
     }
     this.options.revoke?.(sessionId, runId)
     const active = this.executing
-    if (!active || active.connection !== connection || active.signal.aborted ||
+    if (!active || active.connection !== connection || active.abort.signal.aborted ||
       active.event.run.sessionId !== sessionId || (runId && active.event.run.runId !== runId)) return
     active.abort.abort()
     void this.result(active.event, active.connection, {
-      error: "电脑操作已停止。", executionState: "unknown",
+      error: "电脑操作已停止。", executionState: active.dispatchRequested ? "unknown" : "not_started",
     }, active.connection.signal).catch(() => {})
   }
 
@@ -257,7 +277,7 @@ export class DesktopComputerBridge {
         } else if (event.type === "ended") {
           const submission = connection.submissions.get(event.run.inputId)
           if (submission?.sessionId === event.run.sessionId && (!submission.runId || submission.runId === event.run.runId)) {
-            connection.submissions.delete(event.run.inputId)
+            this.forgetSubmission(connection, event.run.inputId)
             if (connection.capture?.run.runId === event.run.runId) connection.capture = undefined
             if (connection.captureRevocation?.run.runId === event.run.runId) connection.captureRevocation = undefined
             this.revoke(event.run.sessionId, event.run.runId)
@@ -282,7 +302,8 @@ export class DesktopComputerBridge {
     const submission = connection.submissions.get(event.run.inputId)
     if (submission?.dispatchedRequests.has(event.requestId)) return
     if (submission?.sessionId === event.run.sessionId) bindRun(submission, event.run.runId)
-    if (!submission || submission.sessionId !== event.run.sessionId || submission.stopped || submission.runId !== event.run.runId) {
+    if (!submission || submission.sessionId !== event.run.sessionId || submission.stopped ||
+        submission.viewSignal?.aborted || submission.runId !== event.run.runId) {
       await this.result(event, connection, { error: "这次运行的电脑操作许可已失效。", executionState: "not_started" }, connection.signal)
       return
     }
@@ -302,9 +323,10 @@ export class DesktopComputerBridge {
     const signal = AbortSignal.any([
       connection.signal,
       abort.signal,
+      ...(submission.viewSignal ? [submission.viewSignal] : []),
       AbortSignal.timeout(Math.min(remaining, 2_147_483_647)),
     ])
-    const execution: Execution = { connection, event, abort, signal, awaitingApproval: false }
+    const execution: Execution = { connection, event, abort, signal, awaitingApproval: false, dispatchRequested: false }
     connection.activeRun = event.run
     submission.dispatchedRequests.add(event.requestId)
     this.executing = execution
@@ -334,11 +356,10 @@ export class DesktopComputerBridge {
         execution.awaitingApproval = false
       }
     }
-    let dispatchRequested = false
     const dispatch: DesktopComputerDispatch = async operation => {
       const requestSignal = operation ? AbortSignal.any([signal, operation]) : signal
-      if (dispatchRequested || !isCurrent(requestSignal)) return false
-      dispatchRequested = true
+      if (execution.dispatchRequested || !isCurrent(requestSignal)) return false
+      execution.dispatchRequested = true
       try {
         const reply = await this.http.request<{ authorized: boolean }>(this.path(connection, `${encodeURIComponent(event.requestId)}/dispatch`), {
           method: "POST", body: {}, headers: this.headers, signal: requestSignal,

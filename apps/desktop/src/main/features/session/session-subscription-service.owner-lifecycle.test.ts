@@ -62,19 +62,21 @@ it("gives image reads only to the live root and its verified side chat", async (
   const owner = makeWebContents()
   try {
     await service.openSession(client as never, owner as never, "A")
-    expect(service.getImageSessionToken(77, "A")).toBeDefined()
+    expect(service.bindings.getImageSessionToken(77, "A")).toBeDefined()
     await service.openAuxSession(client as never, owner as never, { subscriptionId: "side-chat:impostor", sessionId: "child-A" })
-    expect(service.getImageSessionToken(77, "child-A")).toBeUndefined()
+    expect(service.bindings.getImageSessionToken(77, "child-A")).toBeUndefined()
     await service.openAuxSession(client as never, owner as never, { subscriptionId: "side-chat:one:check", sessionId: "side-A" })
-    expect(service.getImageSessionToken(77, "side-A")).toBeUndefined()
+    expect(service.bindings.getImageSessionToken(77, "side-A")).toBeUndefined()
     await service.openAuxSession(client as never, owner as never, { subscriptionId: "side-chat:one", sessionId: "side-A" })
-    const token = service.getImageSessionToken(77, "side-A")
+    const token = service.bindings.getImageSessionToken(77, "side-A")
     expect(token).toBeDefined()
-    expect(service.getImageSessionToken(78, "side-A")).toBeUndefined()
+    expect(service.bindings.getImageSessionToken(78, "side-A")).toBeUndefined()
     await service.openSession(client as never, owner as never, "A")
-    expect(service.getImageSessionToken(77, "side-A")).toBe(token)
+    expect(token?.aborted).toBe(true)
+    expect(service.bindings.getImageSessionToken(77, "side-A")).toBeDefined()
+    expect(service.bindings.getImageSessionToken(77, "side-A")).not.toBe(token)
     await service.openSession(client as never, owner as never, "B")
-    expect(service.getImageSessionToken(77, "side-A")).toBeUndefined()
+    expect(service.bindings.getImageSessionToken(77, "side-A")).toBeUndefined()
   } finally {
     service.clearAll()
   }
@@ -99,41 +101,42 @@ describe("session subscription owner lifecycle", () => {
     try {
       await service.openSession(client as never, owner as never, "A");
       await service.openAuxSession(client as never, owner as never, { subscriptionId: "agents:details", sessionId: source });
-      expect(service.getOwnerSessionToken(77, source)).toBeUndefined();
+      expect(service.bindings.getOwnerSessionToken(77, source)).toBeUndefined();
     } finally { service.clearAll(); }
   });
   it("grants child UI ownership only to the current root's exact open Agents details subscription", async () => {
     const service = new SessionSubscriptionService();
     const client = makeClient(); const owner = makeWebContents();
-    const observed: string[] = []; const invalidated: string[] = [];
+    const observed: string[] = [];
     service.onOwnerSnapshot((_ownerId, view) => { observed.push(view.session.id); });
-    service.onSessionInvalidated((_ownerId, sessionId) => { invalidated.push(sessionId); });
     try {
       await service.openSession(client as never, owner as never, "A");
-      const rootToken = service.getOwnerSessionToken(77, "A");
+      const rootToken = service.bindings.getOwnerSessionToken(77, "A");
       expect(rootToken).toBeDefined();
       await service.openAuxSession(client as never, owner as never, { subscriptionId: "side-chat", sessionId: "child-A" });
-      expect(service.getOwnerSessionToken(77, "child-A")).toBeUndefined();
+      expect(service.bindings.getOwnerSessionToken(77, "child-A")).toBeUndefined();
       await service.openAuxSession(client as never, owner as never, { subscriptionId: "agents:details", sessionId: "child-B" });
-      expect(service.getOwnerSessionToken(77, "child-B")).toBeUndefined();
+      expect(service.bindings.getOwnerSessionToken(77, "child-B")).toBeUndefined();
       await service.openAuxSession(client as never, owner as never, { subscriptionId: "agents:details", sessionId: "child-A" });
-      const childToken = service.getOwnerSessionToken(77, "child-A");
+      const childToken = service.bindings.getOwnerSessionToken(77, "child-A");
       expect(childToken).toBeDefined();
-      expect(service.getOwnerSessionToken(78, "child-A")).toBeUndefined();
+      expect(service.bindings.getOwnerSessionToken(78, "child-A")).toBeUndefined();
       expect(observed).toContain("child-A");
       await service.openSession(client as never, owner as never, "A");
-      expect(service.getOwnerSessionToken(77, "A")).toBe(rootToken);
-      expect(service.getOwnerSessionToken(77, "child-A")).toBe(childToken);
+      expect(rootToken?.aborted).toBe(true);
+      expect(service.bindings.getOwnerSessionToken(77, "A")).toBeDefined();
+      expect(childToken?.aborted).toBe(true);
+      expect(service.bindings.getOwnerSessionToken(77, "child-A")).toBeDefined();
       service.closeAuxSession(77, { subscriptionId: "agents:details" });
-      expect(service.getOwnerSessionToken(77, "child-A")).toBeUndefined();
-      expect(service.getOwnerSessionToken(77, "A")).toBe(rootToken);
-      expect(invalidated).toContain("child-A");
+      expect(service.bindings.getOwnerSessionToken(77, "child-A")).toBeUndefined();
+      expect(rootToken?.aborted).toBe(true);
+      expect(service.bindings.getOwnerSessionToken(77, "A")).toBeDefined();
       await service.openAuxSession(client as never, owner as never, { subscriptionId: "agents:details", sessionId: "child-A" });
-      expect(service.getOwnerSessionToken(77, "child-A")).not.toBe(childToken);
+      expect(service.bindings.getOwnerSessionToken(77, "child-A")).not.toBe(childToken);
       await service.openSession(client as never, owner as never, "B");
-      expect(service.getOwnerSessionToken(77, "child-A")).toBeUndefined();
+      expect(service.bindings.getOwnerSessionToken(77, "child-A")).toBeUndefined();
       await service.openSession(client as never, owner as never, "A");
-      expect(service.getOwnerSessionToken(77, "child-A")).toBeUndefined();
+      expect(service.bindings.getOwnerSessionToken(77, "child-A")).toBeUndefined();
     } finally { service.clearAll(); }
   });
   it("keeps the same worker through task completion/resync and retires its bridge when the task proof disappears", async () => {
@@ -148,21 +151,18 @@ describe("session subscription owner lifecycle", () => {
       }
       return snapshot;
     });
-    const invalidated: string[] = [];
-    service.onSessionInvalidated((_ownerId, sessionId) => { invalidated.push(sessionId); });
     try {
       await service.openSession(client as never, owner as never, "A");
       await service.openAuxSession(client as never, owner as never, { subscriptionId: "agents:details", sessionId: "child-A" });
-      const workerToken = service.getOwnerSessionToken(77, "child-A");
+      const workerToken = service.bindings.getOwnerSessionToken(77, "child-A");
       expect(workerToken).toBeDefined();
       status = "completed";
       await service.openSession(client as never, owner as never, "A");
-      expect(service.getOwnerSessionToken(77, "child-A")).toBe(workerToken);
-      expect(invalidated).toEqual([]);
+      expect(workerToken?.aborted).toBe(true);
+      expect(service.bindings.getOwnerSessionToken(77, "child-A")).toBeDefined();
       includeTask = false;
       await service.openSession(client as never, owner as never, "A");
-      expect(service.getOwnerSessionToken(77, "child-A")).toBeUndefined();
-      expect(invalidated).toEqual(["child-A"]);
+      expect(service.bindings.getOwnerSessionToken(77, "child-A")).toBeUndefined();
       expect(owner.send).toHaveBeenCalledWith("session:image-access-revoked", "child-A");
     } finally { service.clearAll(); }
   });

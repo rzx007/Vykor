@@ -27,7 +27,8 @@ function fixture() {
   } }
   const client = clientForPluginApps(new VykorClient(options), new HttpTransport(options))
   let currentClient = client
-  const token = {}, documents = new PluginAppDocumentStore()
+  let token = {}
+  const documents = new PluginAppDocumentStore()
   const messageReady = vi.fn(async () => true)
   const service = new DesktopPluginAppService({ messageReady, documents, getClient: async () => currentClient, getOwnerSessionToken: (_id, session) => session === active ? token : undefined })
   const owner = Object.assign(new EventEmitter(), { id: 42, isDestroyed: () => false, getURL: () => "file:///trusted.html" })
@@ -37,8 +38,39 @@ function fixture() {
     documents.authorizeRequest({ ownerId, url: mounted.url, resourceType: "subFrame", method: "GET", frameTreeNodeId: ownerId + 1, parentFrameTreeNodeId: 1, mainFrameTreeNodeId: 1 })
     documents.respond(new Request(mounted.url)); return mounted
   }
-  return { service, owner, mount, requests, messageReady, close, client, reconnect: () => { currentClient = Object.create(client) as PluginAppClient }, state: () => state, setState: (next: PluginAppResponse) => { state = next }, switchSession: () => { active = "other" } }
+  return { service, owner, mount, requests, messageReady, close, client, reconnect: () => { currentClient = Object.create(client) as PluginAppClient }, state: () => state, setState: (next: PluginAppResponse) => { state = next }, switchSession: () => { active = "other" }, reopenSession: () => { active = "session"; token = {} } }
 }
+it("drops a late initial mount after reopening the same session", async () => {
+  const f = fixture()
+  const ready = Promise.withResolvers<boolean>()
+  f.messageReady.mockReturnValueOnce(ready.promise)
+  const opening = expect(f.service.mount(42, source)).rejects.toThrow("plugin_app_owner_changed")
+  await vi.waitFor(() => expect(f.messageReady).toHaveBeenCalledOnce())
+  f.reopenSession()
+  ready.resolve(true)
+  await opening
+  await expect(f.mount()).resolves.toMatchObject({ state: { online: true } })
+})
+it.each([false, true])("cleans up only a new tool result mount if its reply is late (existing=%s)", async existing => {
+  const f = fixture()
+  if (existing) await f.mount()
+  vi.spyOn(f.client.pluginApps, "openToolResult").mockResolvedValue(initial)
+  const read = vi.spyOn(f.client.pluginApps, "initialResult")
+  const started = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<never>()
+  read.mockImplementationOnce(() => {
+    started.resolve()
+    return finish.promise
+  })
+  const opening = expect(f.service.openToolResult(42, { sessionId: source.sessionId, sourcePartId: "part" }))
+    .rejects.toThrow("plugin_app_owner_changed")
+  await started.promise
+  f.reopenSession()
+  finish.resolve({} as never)
+  await opening
+  await f.mount()
+  expect(f.messageReady).toHaveBeenCalledTimes(existing ? 1 : 2)
+})
 it("returns only the refreshed host tool policy and admits its declared argument budget", async () => {
   const f = fixture(), { mountId } = await f.mount()
   const policy = { confirmation: "granted" as const, maxArgumentsBytes: 128 * 1024, authorization: "plugin-data-write" as const }

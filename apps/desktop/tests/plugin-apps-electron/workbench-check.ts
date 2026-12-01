@@ -13,10 +13,18 @@ export function observeWorkbenchResource() {
   let count = 0, failNext = false, pauseNext = false
   let catalogOffline = false
   let release: (() => void) | undefined
+  const scopedReads = new Set<string>()
   globalThis.fetch = async (input, init) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url)
+    const path = decodeURIComponent(url.pathname)
+    if (path === "/plugins/desktop" || path === "/plugins/desktop/revisions" || path === "/plugins/" + pluginId + "/desktop/resources/workbench:html") {
+      const headers = new Headers(init?.headers)
+      assert.match(headers.get("authorization") ?? "", /^Bearer vks1_[a-f0-9]{64}$/)
+      assert.equal(headers.get("origin"), "vykor-desktop://app")
+      scopedReads.add(path)
+    }
     if (catalogOffline && url.pathname === "/plugins/desktop") return new Response(null, { status: 503 })
-    if (decodeURIComponent(url.pathname) !== "/plugins/" + pluginId + "/desktop/resources/workbench:html") return original(input, init)
+    if (path !== "/plugins/" + pluginId + "/desktop/resources/workbench:html") return original(input, init)
     count++
     if (failNext) { failNext = false; return new Response(null, { status: 503 }) }
     const response = await original(input, init)
@@ -28,6 +36,7 @@ export function observeWorkbenchResource() {
   }
   return {
     count: () => count, held: () => !!release,
+    scopedReads,
     setCatalogOffline(offline: boolean) { catalogOffline = offline },
     fail() { failNext = true }, pause() { pauseNext = true },
     resume() { release?.(); release = undefined },
@@ -65,6 +74,8 @@ export async function checkWorkbench({ win, evaluate, wait, click, frame, profil
     await wait("实际子页面已释放", async () => !win.webContents.mainFrame.framesInSubtree.some(f => !f.isDestroyed() && f.frameTreeNodeId === node))
     await assert.rejects(() => hostRequest(id, "state.read"))
   }
+  await click("春天的记录")
+  await home()
   await click("插件", "nav button")
   await click("添加扩展")
   await click("导入插件包")
@@ -76,6 +87,7 @@ export async function checkWorkbench({ win, evaluate, wait, click, frame, profil
   assert.equal(resource.count(), 0, "仅发现侧栏入口时不加载页面")
   await open()
   const first = await loaded()
+  assert.equal(resource.scopedReads.size, 3)
   const firstId = bindingId(first), firstNode = first.frameTreeNodeId
   const route = await evaluate<string>("location.hash")
   assert.ok(route.startsWith("#/workbench/"))

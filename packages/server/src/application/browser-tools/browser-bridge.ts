@@ -100,7 +100,7 @@ export class DesktopBrowserBridge implements BrowserHost {
 
   complete(connectionId: string, requestId: string, body: Record<string, unknown>): boolean {
     const pending = this.lookup(connectionId, requestId);
-    if (!pending || pending.approvalPending) return false;
+    if (!pending || (pending.approvalPending && typeof body.error !== "string")) return false;
     pending.finish(parseResult(pending.command, body));
     return true;
   }
@@ -153,7 +153,11 @@ export class DesktopBrowserBridge implements BrowserHost {
 
 function parseResult(command: BrowserBridgeCommand, body: Record<string, unknown>): BrowserResult | Error {
   if (typeof body.error === "string" && body.error.length > 0 && body.error.length <= 4_096
-    && body.result === undefined && body.screenshotBase64 === undefined) return new Error(body.error);
+    && body.result === undefined && body.screenshotBase64 === undefined) {
+    const state = body.executionState;
+    if (state === "not_started" || state === "unknown") return new BrowserBridgeError(body.error, state);
+    if (state === undefined) return new Error(body.error);
+  }
   const result = body.result;
   if (!result || typeof result !== "object" || Array.isArray(result) || body.error !== undefined) {
     throw new Error("Invalid browser result.");

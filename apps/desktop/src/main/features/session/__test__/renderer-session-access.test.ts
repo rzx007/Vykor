@@ -1,17 +1,20 @@
 import { EventEmitter } from "node:events"
 import { expect, it, vi } from "vitest"
 import { VykorApiError } from "@rzx/client"
+import { WindowSessionBindings } from "../window-session-bindings"
 import { rendererSessionAccess } from "../renderer-session-access"
 
 function claimFixture(request: () => Promise<unknown>) {
   const mainFrame = { url: "vykor-desktop://app/index.html#/" }
-  const owner = Object.assign(new EventEmitter(), { mainFrame })
+  const owner = Object.assign(new EventEmitter(), { id: 77, mainFrame, isDestroyed: () => false })
+  let primary = owner
   const ctx = {
     paths: {},
-    windowManager: { getMain: () => ({ webContents: owner }) },
+    windowManager: { getMain: () => ({ webContents: primary }) },
   } as never
   const event = { sender: owner, senderFrame: mainFrame } as never
   const revoke = vi.fn(async () => new Response(null, { status: 204 }))
+  const bindings = new WindowSessionBindings()
   const claim = rendererSessionAccess(ctx, {
     getClient: async () => ({}), onInvalidated: vi.fn(),
   } as never, async () => ({
@@ -19,9 +22,29 @@ function claimFixture(request: () => Promise<unknown>) {
     ensureProtocol: async () => ({ features: { scopedSessionReads: 1 } }),
     request,
     requestResponse: revoke,
-  }) as never)
-  return { claim, event, mainFrame, owner, revoke }
+  }) as never, owner => bindings.documentSignal(owner))
+  return { claim, event, mainFrame, owner, revoke, setPrimary: (next: typeof owner) => { primary = next } }
 }
+
+it("keeps window grants independent and revokes only the document that navigates", async () => {
+  let index = 0
+  const { claim, event, owner, revoke, setPrimary } = claimFixture(async () => {
+    const id = String(++index)
+    return { id, token: "token-" + id, expiresAt: Date.now() + 60_000 }
+  })
+  const first = await claim(event)
+  const secondOwner = Object.assign(new EventEmitter(), {
+    id: 78, mainFrame: { url: owner.mainFrame.url }, isDestroyed: () => false,
+  })
+  setPrimary(secondOwner)
+  expect(() => claim(event)).toThrow()
+  const second = await claim({ sender: secondOwner, senderFrame: secondOwner.mainFrame } as never)
+  expect(second.credential.token).not.toBe(first.credential.token)
+  owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false })
+  expect(first.signal.aborted).toBe(true)
+  expect(second.signal.aborted).toBe(false)
+  expect(revoke).toHaveBeenCalledExactlyOnceWith("/session-access/1", expect.objectContaining({ method: "DELETE" }))
+})
 
 it("revokes a late grant after the verified top document navigates", async () => {
   let finish!: (value: unknown) => void
@@ -46,7 +69,7 @@ it.each([
     const { claim, event } = claimFixture(request)
     await claim(event, false)
     expect(request).toHaveBeenCalledWith("/session-access", expect.objectContaining({
-      body: { origin: "vykor-desktop://app", ...scope,
+      body: { origin: "vykor-desktop://app", readDesktopExtensions: true, ...scope,
         operations: ["prompt", "prompt.reconcile", "create", "create.reconcile", "prompt.steer", "prompt.promote", "prompt.cancel", "interrupt", "permission.reply"] },
     }))
   } finally {
@@ -88,6 +111,6 @@ it("invalidates a cached document grant when the registered daemon rejects its n
   await expect(claim(event, false)).rejects.toThrow(/请重新授权/)
   expect(revoke).toHaveBeenCalledWith("/session-access", expect.objectContaining({ signal: expect.any(AbortSignal) }))
   expect(revoke).toHaveBeenCalledWith("/session-access/old-grant", expect.objectContaining({ method: "DELETE" }))
-  expect(owner.listenerCount("did-start-navigation")).toBe(0)
+  expect(owner.listenerCount("did-start-navigation")).toBe(1)
   expect(request).toHaveBeenCalledOnce()
 })

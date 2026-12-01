@@ -46,8 +46,8 @@ export interface AppMountBinding {
   admitted: boolean
   online: boolean
   closing?: boolean
-  sessionToken: object
 }
+type SessionScope = { owner: Owner; ownerId: number; epoch: number; client: PluginAppClient; sessionToken: object }
 interface Operation {
   mount: AppMountBinding
   identity: PluginAppResponse["app"]
@@ -157,7 +157,7 @@ export class DesktopPluginAppService {
       return false
     }
   }
-  private async capture(ownerId: number, sessionId: string) {
+  private async capture(ownerId: number, sessionId: string): Promise<SessionScope> {
     const owner = this.owners.get(ownerId),
       sessionToken = this.dependencies.getOwnerSessionToken(ownerId, sessionId)
     if (!owner || !sessionToken || !this.isOwner(ownerId))
@@ -166,13 +166,15 @@ export class DesktopPluginAppService {
       client = await this.dependencies.getClient()
     if ((await client.protocol.capabilities()).features.pluginApps !== 1)
       throw new Error("plugin_app_protocol_unavailable")
-    if (
-      !this.isOwner(ownerId) ||
-      owner.epoch !== epoch ||
-      this.dependencies.getOwnerSessionToken(ownerId, sessionId) !== sessionToken
-    )
+    const scope = { owner, ownerId, epoch, client, sessionToken }
+    this.assertSessionScope(scope, sessionId)
+    return scope
+  }
+  private assertSessionScope(scope: SessionScope, sessionId: string) {
+    if (!this.isOwner(scope.ownerId) || this.owners.get(scope.ownerId) !== scope.owner ||
+        scope.owner.epoch !== scope.epoch ||
+        this.dependencies.getOwnerSessionToken(scope.ownerId, sessionId) !== scope.sessionToken)
       throw new Error("plugin_app_owner_changed")
-    return { owner, ownerId, epoch, client, sessionToken }
   }
   assertBinding(mount: AppMountBinding, served = true): void {
     if (
@@ -195,56 +197,49 @@ export class DesktopPluginAppService {
     const sessionId = text(object(value).sessionId),
       scope = await this.capture(ownerId, sessionId)
     const result = await scope.client.pluginApps.catalog(sessionId)
-    if (!this.isOwner(ownerId) || scope.owner.epoch !== scope.epoch)
-      throw new Error("plugin_app_owner_changed")
+    this.assertSessionScope(scope, sessionId)
     return result
   }
   async open(ownerId: number, value: unknown): Promise<PluginAppMount> {
-    return this.withLifecycle(text(object(value).sessionId), () => this.openWithin(ownerId, value))
-  }
-  private async openWithin(ownerId: number, value: unknown): Promise<PluginAppMount> {
     const input = object(value),
       sessionId = text(input.sessionId),
       scope = await this.capture(ownerId, sessionId)
-    const definition = parseOpenPluginAppInput({
-      pluginId: input.pluginId,
-      surfaceId: input.surfaceId,
+    return this.withLifecycle(sessionId, async () => {
+      this.assertSessionScope(scope, sessionId)
+      const definition = parseOpenPluginAppInput({ pluginId: input.pluginId, surfaceId: input.surfaceId })
+      this.checkCapacity(ownerId, sessionId)
+      const response = await scope.client.pluginApps.open(sessionId, definition)
+      const mounted = await this.mountWithin(scope, response.source)
+      const binding = this.getBinding(ownerId, mounted.mountId, false)
+      if (response.openedByRequest === true && !response.app.activeActionRunId && !response.app.lastActionRunId)
+        binding.menuOpeningRevision = response.app.controlRevision
+      return mounted
     })
-    this.checkCapacity(ownerId, sessionId)
-    const response = await scope.client.pluginApps.open(sessionId, definition)
-    const mounted = await this.mountWithin(ownerId, response.source)
-    const binding = this.getBinding(ownerId, mounted.mountId, false)
-    if (
-      response.openedByRequest === true &&
-      !response.app.activeActionRunId &&
-      !response.app.lastActionRunId
-    )
-      binding.menuOpeningRevision = response.app.controlRevision
-    return mounted
   }
   async openToolResult(ownerId: number, value: unknown) {
-    return this.withLifecycle(text(object(value).sessionId), () =>
-      this.openToolResultWithin(ownerId, value)
-    )
-  }
-  private async openToolResultWithin(ownerId: number, value: unknown) {
     const input = object(value),
       sessionId = text(input.sessionId),
       sourcePartId = text(input.sourcePartId),
       scope = await this.capture(ownerId, sessionId)
     if (Object.keys(input).some((key) => !["sessionId", "sourcePartId"].includes(key)))
       throw new Error("plugin_app_invalid_request")
-    const response = await scope.client.pluginApps.openToolResult(sessionId, sourcePartId)
-    const mounted = await this.mountWithin(ownerId, response.source)
-    const binding = this.getBinding(ownerId, mounted.mountId, false)
-    if (!binding.response.lease) throw new Error("plugin_app_lease_invalid")
-    const initial = await binding.client.pluginApps.initialResult(
-      binding.response.source,
-      binding.response.lease,
-      sourcePartId
-    )
-    this.assertBinding(binding, false)
-    return { mounted, initial: { ...initial, sourcePartId } }
+    return this.withLifecycle(sessionId, async () => {
+      this.assertSessionScope(scope, sessionId)
+      const response = await scope.client.pluginApps.openToolResult(sessionId, sourcePartId)
+      const existing = this.findMount(ownerId, response.source)
+      const mounted = await this.mountWithin(scope, response.source)
+      const binding = this.getBinding(ownerId, mounted.mountId, false)
+      try {
+        if (!binding.response.lease) throw new Error("plugin_app_lease_invalid")
+        const initial = await binding.client.pluginApps.initialResult(binding.response.source, binding.response.lease, sourcePartId)
+        this.assertSessionScope(scope, sessionId)
+        this.assertBinding(binding, false)
+        return { mounted, initial: { ...initial, sourcePartId } }
+      } catch (error) {
+        if (!existing) this.retire(binding)
+        throw error
+      }
+    })
   }
   private checkCapacity(ownerId: number, sessionId: string): void {
     const owned = [...this.mounts.values()].filter((mount) => mount.ownerId === ownerId)
@@ -255,19 +250,23 @@ export class DesktopPluginAppService {
       throw new Error("plugin_app_capacity_reached")
   }
   async mount(ownerId: number, value: unknown): Promise<PluginAppMount> {
-    return this.withLifecycle(parsePluginAppSource(value).sessionId, () =>
-      this.mountWithin(ownerId, value)
-    )
+    const source = parsePluginAppSource(value)
+    const scope = await this.capture(ownerId, source.sessionId)
+    return this.withLifecycle(source.sessionId, () => this.mountWithin(scope, source))
   }
-  private async mountWithin(ownerId: number, value: unknown): Promise<PluginAppMount> {
-    const source = parsePluginAppSource(value),
-      key = `${ownerId}:${source.sessionId}:${source.appId}`
-    const prior = [...this.mounts.values()].find(
+  private findMount(ownerId: number, source: PluginAppResponse["source"]) {
+    return [...this.mounts.values()].find(
       (mount) =>
         mount.ownerId === ownerId &&
         mount.response.source.appId === source.appId &&
         mount.response.source.sessionId === source.sessionId
     )
+  }
+  private async mountWithin(scope: SessionScope, source: PluginAppResponse["source"]): Promise<PluginAppMount> {
+    const { ownerId } = scope
+    this.assertSessionScope(scope, source.sessionId)
+    const key = `${ownerId}:${source.sessionId}:${source.appId}`
+    const prior = this.findMount(ownerId, source)
     if (prior) {
       this.assertBinding(prior, false)
       delete prior.menuOpeningRevision
@@ -276,7 +275,6 @@ export class DesktopPluginAppService {
     const pending = this.opening.get(key)
     if (pending) return pending
     const promise = (async () => {
-      const scope = await this.capture(ownerId, source.sessionId)
       this.checkCapacity(ownerId, source.sessionId)
       const response = await scope.client.pluginApps.prepare(source)
       if (
@@ -300,11 +298,10 @@ export class DesktopPluginAppService {
         latest.app.definitionDigest !== response.app.definitionDigest ||
         latest.app.resourceUri !== response.app.resourceUri ||
         latest.app.status !== "open" ||
-        !latest.availability.canReadResource ||
-        !this.isOwner(ownerId) ||
-        scope.owner.epoch !== scope.epoch
+        !latest.availability.canReadResource
       )
         throw new Error("plugin_app_snapshot_changed")
+      this.assertSessionScope(scope, source.sessionId)
       const document = this.dependencies.documents.register({
         ownerId,
         connection: scope.client,
@@ -313,7 +310,10 @@ export class DesktopPluginAppService {
         ...html,
       })
       const mount: AppMountBinding = {
-        ...scope,
+        ownerId,
+        owner: scope.owner,
+        epoch: scope.epoch,
+        client: scope.client,
         ...document,
         response: latest,
         admitted: true,
@@ -324,7 +324,13 @@ export class DesktopPluginAppService {
         (await this.dependencies
           .messageReady?.(mount.client, source.sessionId)
           .catch(() => false)) ?? false
-      this.assertBinding(mount, false)
+      try {
+        this.assertSessionScope(scope, source.sessionId)
+        this.assertBinding(mount, false)
+      } catch (error) {
+        this.retire(mount)
+        throw error
+      }
       return { ...document, state: this.publicState(mount) }
     })()
     this.opening.set(key, promise)

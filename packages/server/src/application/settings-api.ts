@@ -265,7 +265,7 @@ export interface PluginArchiveError {
 
 export interface PluginService {
   desktopCatalog?(): Promise<import("@vykor/plugin-contracts/desktop").DesktopContributionCatalog>;
-  desktopResource?(input: import("@vykor/plugin-contracts/desktop").DesktopResourceRequest):
+  desktopResource?(input: import("@vykor/plugin-contracts/desktop").DesktopResourceRequest & { revision?: number }):
     Promise<import("@vykor/plugin-contracts/desktop").DesktopResourceResponse>;
   marketplace?: import("./default-services/extensions/marketplace-service.js").PluginMarketplaceService;
   list(input: {

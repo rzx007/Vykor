@@ -8,7 +8,9 @@ import type { Settings } from "@vykor/host-config";
 import { getDataRoot, getWorkspacesDir } from "@vykor/host-config/paths";
 import type { ChannelConfigStore } from "@vykor/auth";
 import { SESSION_ACCESS_TOKEN_PATTERN, type AttachmentLimits } from "@vykor/protocol";
-import { isHiddenSidebarProject, isSessionReadPath, SessionAccess, sessionWriteOperation } from "./control/session-access.js";
+import { isDesktopExtensionReadPath, isHiddenSidebarProject, isSessionReadPath, SessionAccess, sessionWriteOperation } from "./control/session-access.js";
+import { readInstalledPluginStore } from "@vykor/plugins";
+import { getInstalledPluginStorePath } from "@vykor/host-config";
 import { ordinaryPromptRoute } from "./routes/ordinary-prompt.js";
 import { ordinarySessionCreation } from "./routes/ordinary-session-creation.js";
 
@@ -420,7 +422,7 @@ export class VykorHttpServer {
         return;
       } else {
         if (!this.authorized(c) || (!this.token && c.req.header("origin") &&
-          (isSessionReadPath(c.req.path) || sessionWriteOperation(c.req.path))))
+          (isSessionReadPath(c.req.path) || isDesktopExtensionReadPath(c.req.path) || sessionWriteOperation(c.req.path))))
           return errorResponse(401, "Unauthorized");
       }
       await next();
@@ -454,6 +456,12 @@ export class VykorHttpServer {
       outsideProject: access.canCreateOutsideProject(c.req.raw),
     }, 200, { "cache-control": "no-store" }) : errorResponse(403, "An ordinary session credential is required"));
     this.app.get("/session-sidebar/models", c => ordinaryCreation.models(c.req.raw, c.req.query("projectId"), c.req.query("sessionId")));
+    this.app.get("/plugins/desktop/revisions", c => {
+      if (!access.isScoped(c.req.raw)) return errorResponse(403, "An ordinary extension credential is required");
+      if (!this.services.plugin?.desktopCatalog) return errorResponse(501, "Desktop contributions are not configured");
+      return this.eventHub.desktopRevisions(c.req.raw, access, async () =>
+        (await readInstalledPluginStore(getInstalledPluginStorePath())).revision);
+    });
 
     this.app.route(
       "/",
@@ -472,6 +480,7 @@ export class VykorHttpServer {
         mcpOAuthInstanceId: this.application.mcpOAuthOperations?.oauthInstanceId,
         pluginAppsReady: !!this.application.pluginApps && !!this.application.pluginAppConversation,
         scopedSessionReadsReady: Boolean(this.token),
+        desktopExtensionReadsReady: Boolean(this.token && this.services.plugin?.desktopCatalog && this.services.plugin.desktopResource),
         sessionFilesReady: !!this.application.files,
         browserBridgeReady: () => this.browserBridgeListening,
         pluginLifecycle: this.application.pluginLifecycle,
@@ -523,6 +532,8 @@ export class VykorHttpServer {
     this.app.route(
       "/",
       createServiceRoutes({
+        sessionAccess: access,
+        desktopChangeRevision: () => this.application.desktopChangeRevision ?? 0,
         contextService: this.services.context,
         dreamService: this.services.dream,
         profileService: this.services.profile,

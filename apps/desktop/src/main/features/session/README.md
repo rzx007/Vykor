@@ -10,7 +10,9 @@
 - `project-resource.ts` 从已认证连接读取和维护桌面的项目登记；`daemon-maintenance-resource.ts` 请求后台重启或切换会话数据库。项目记录和后台进程状态由后台管理。
 - `session-operations.ts` 执行会话和项目操作。分支切换、创建分支与其他方法一样显式接收 client；Git 等待结束后仍用本次调用持有的 client 检查项目并返回详情，交错调用不会覆盖彼此的连接。
 - `project-operations-support.ts` 执行 Git 命令、读取分支并补充项目目录是否可用。
-- `session-subscription-service.ts` 保存窗口对应的会话订阅和推送状态。服务入口接到连接失效通知后清除订阅；活动订阅的连接替换由 `activitySubscriptions` 处理。
+- `window-session-bindings.ts` 持有顶层文档、窗口选择和已核实的会话引用。每次核实产生可取消的引用，Browser、Computer、扩展和图片读取用它核对当前身份。
+- `session-subscription-service.ts` 打开实际数据来源，使用 SDK 读取快照和事件，把当前订阅上核实的数据交给绑定，并通知仍需要会话状态的消费者。
+- `session-update-delivery.ts` 负责旧界面的增量合并、投递、ACK（页面确认收到更新）及重新同步。活动订阅的连接替换由 `activitySubscriptions` 处理。
 - `session-operation-input.ts` 校验操作输入；`runtime-selection.ts` 解析桌面默认模型选择。其余读取和转换辅助文件放在本目录对应功能旁。
 
 `chooseProject` 通过系统弹窗选择目录，通过 `readLocalProjectDirectory` 读取本机 Git 分支。打开侧栏已登记的项目也使用本机分支读取入口。新目录在创建 Agent 会话前调用 `inspectProject`，用 daemon 返回的项目 ID 创建会话。
@@ -33,8 +35,10 @@
 
 `sessionHostInfo()` 在启动与刷新时提供已固定的数据根和本机路径信息，文件面板可以独立于 daemon 使用。`renderer-session-access.ts` 为可信主窗口文档申领限权凭据，在窗口、顶层导航或后台连接变化时撤销。默认凭据随 daemon 的项目登记更新。设置 `VYKOR_DESKTOP_SESSION_PROJECTS` 时，凭据始终使用指定的项目 ID。普通列表、搜索和项目分组由页面通过公开 SDK 读取，原 `bootstrap()` 只读取模型和运行配置。
 
+窗口扩展服务与该顶层文档共用普通凭据，通过 `readDesktopExtensions` 读取获准扩展。Main 仍用原连接身份核对库路径和会话绑定。目录流断开会核对本机 daemon 登记是否换代，同一实例上撤销的凭据需要可信窗口重新申领。
+
 daemon 项目入口过滤受管和保留目录。页面继续隐藏渠道目录与 Desktop 历史 `Vykor/YYYY-MM-DD/xN`，并由本机检查登记路径是否可用。
 
-普通会话的 `sessionOpen` 先核对顶层窗口，再用该窗口的限权凭据读取目标会话。Main 在首次快照确认后，才建立浏览器、电脑、扩展及工作流所用的窗口绑定。普通聊天由页面的 SDK 订阅更新。辅助聊天、Agent 详情和临时会话继续使用 Main 的投递确认。插件目录继续消费主进程的全局变更通知。
+普通会话的 `sessionOpen` 在取得凭据前先为当前窗口登记选择。Main 用该文档的限权凭据读取指定会话，核对返回 ID，才建立 Browser、Computer、扩展和工作流所用的绑定。普通聊天由页面的 SDK 订阅更新。顶层导航开始时撤销旧文档，导航提交后才能建立新引用。重开、撤权、连接替换或断线会取消旧引用。重连快照须跟上原有游标，核实后才产生新引用。
 
-主窗口扩展通过 `primaryExtensionSession` 读取已确认的主会话状态。Main 用自己的当前连接核对绑定。普通会话的快照与工具详情沿用窗口的限权凭据。断线、撤权或切换聊天后，旧读取令牌失效。
+Agent 详情根据主会话的任务记录及子会话的父子关系核实。侧聊根据内存分支及其来源核实，只用于绑定图片读取。两者与临时会话继续使用 Main 的投递确认，插件目录继续消费全局变更通知。退役条件和验收见[阶段 4A](../../../../../../docs/superpowers/plans/2026-12-01-desktop-daemon-direct-phase-4a.md)。

@@ -7,6 +7,163 @@ import { createDefaultPluginService } from "../../application/default-services/e
 import { createDefaultSettingsService } from "../../application/default-services/configuration/settings-service.js";
 import { VykorHttpServer } from "../server.js";
 
+it("limits desktop reads and sends the current revision even if the change preceded subscription", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vykor-scoped-desktop-"));
+  const origin = "http://127.0.0.1:44100";
+  const otherOrigin = "http://127.0.0.1:44101";
+  const instance = "test-instance";
+  vi.stubEnv("VYKOR_CONFIG_DIR", join(root, "config"));
+  const settings = { model: "test", apiFormat: "anthropic" as const, permission: { mode: "default" as const }, maxTurns: 1 };
+  const plugin = createDefaultPluginService({ current: settings });
+  const server = new VykorHttpServer({
+    storePath: join(root, "sessions.db"), token: instance, allowedOrigins: [origin, otherOrigin],
+    settings, services: { plugin }, logger: () => {},
+  });
+  const stop = new AbortController();
+  const call = (path: string, token: string, init: RequestInit = {}) => server.app.request(path, {
+    ...init, headers: {
+      [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION),
+      "content-type": "application/json", authorization: `Bearer ${token}`, ...init.headers,
+    },
+  });
+  const issue = async (body: object) => {
+    const response = await call("/session-access", instance, { method: "POST", body: JSON.stringify(body) });
+    expect(response.status).toBe(201);
+    return await response.json() as { id: string; token: string; readDesktopExtensions?: boolean };
+  };
+  const source = join(root, "source");
+  const pluginId = "test.scoped";
+  const catalogPath = "/plugins/desktop";
+  const revisionsPath = "/plugins/desktop/revisions";
+  try {
+    await server.application.ready();
+    await mkdir(join(source, ".vykor-plugin"), { recursive: true });
+    await writeFile(join(source, ".vykor-plugin/plugin.json"), JSON.stringify({
+      schemaVersion: 1, id: pluginId, name: "scoped", version: "1", components: { desktop: "./desktop.json" },
+    }));
+    await writeFile(join(source, "desktop.json"), JSON.stringify({ schemaVersion: 1, slots: {
+      "shell.floating": [{ id: "clock", title: "Clock", html: "./clock.html" }],
+    } }));
+    await writeFile(join(source, "clock.html"), "<!doctype html><title>时钟</title>");
+    const installed = await call("/plugins/install-local", instance, { method: "POST", body: JSON.stringify({
+      cwd: root, sourcePath: source, scope: "user", approvedPermissions: ["desktop:render"],
+    }) });
+    expect(installed.status, await installed.text()).toBe(200);
+    const legacy = await issue({ origin });
+    const grant = await issue({ origin, readDesktopExtensions: true });
+    const browser = (path: string, token = grant.token, init: RequestInit = {}) => call(path, token, {
+      ...init, headers: { origin, ...init.headers },
+    });
+    expect((await browser(catalogPath, legacy.token)).status).toBe(403);
+    expect((await browser(revisionsPath, legacy.token)).status).toBe(403);
+    expect(grant.readDesktopExtensions).toBe(true);
+    expect((await browser(catalogPath, grant.token, { headers: { origin: "null" } })).status).toBe(403);
+    expect((await browser(catalogPath, grant.token, { headers: { origin: otherOrigin } })).status).toBe(403);
+    for (const path of ["/plugins", "/events/stream", "/settings"]) {
+      expect((await browser(path)).status, path).toBe(403);
+    }
+    expect((await browser(`/plugins/${pluginId}/disable`, grant.token, { method: "POST" })).status).toBe(403);
+    const reply = await browser(catalogPath);
+    expect(reply.status).toBe(200);
+    expect(reply.headers.get("cache-control")).toBe("no-store");
+    const catalog = await reply.json();
+    expect(catalog).toMatchObject({ revision: 1, contributions: [{ id: "clock", pluginId }] });
+    expect(JSON.stringify(catalog)).not.toContain("clock.html");
+    expect(JSON.stringify(catalog)).not.toContain(JSON.stringify(root).slice(1, -1));
+    const entry = catalog.contributions[0];
+    const prefix = `/plugins/${pluginId}/desktop/resources`;
+    const query = `scope=user&expectedPackageDigest=${entry.packageDigest}&revision=1`;
+    const resource = `${prefix}/clock%3Ahtml?${query}`;
+    expect((await browser(resource, legacy.token)).status).toBe(403);
+    expect(await (await browser(resource)).json()).toMatchObject({
+      bytesBase64: Buffer.from("<!doctype html><title>时钟</title>").toString("base64"),
+    });
+    for (const path of [resource.replace("scope=user", "scope=managed"),
+      resource.replace(entry.packageDigest, "0".repeat(64)), `${prefix}/forged%3Ahtml?${query}`]) {
+      expect((await browser(path)).status, path).toBe(409);
+    }
+    for (const path of [resource.replace("revision=1", "revision=-1"), `${prefix}/..%2Fclock%3Ahtml?${query}`]) {
+      expect((await browser(path)).status, path).toBe(400);
+    }
+    const setEnabled = (enabled: boolean) => call(`/plugins/${pluginId}/${enabled ? "enable" : "disable"}`, instance, {
+      method: "POST", body: JSON.stringify({ cwd: root }),
+    });
+    expect((await setEnabled(false)).status).toBe(200);
+    expect(await (await browser(catalogPath)).json()).toEqual({ revision: 2, contributions: [], settingsByPlugin: {} });
+    const stream = await browser(revisionsPath, grant.token, { signal: stop.signal });
+    expect(stream.status).toBe(200);
+    const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
+    expect((await reader.read()).value).toContain('data: {"revision":2}');
+    server.application.events.broadcastEvent(server.store.conversations.appendEvent({
+      type: "scheduled.run.created", payload: { run: { private: true } },
+    }));
+    expect((await setEnabled(true)).status).toBe(200);
+    const change = (await reader.read()).value;
+    expect(change).toContain('data: {"revision":3}');
+    expect(change).not.toContain("private");
+    expect((await browser(resource)).status).toBe(409);
+    expect((await browser(resource.replace("revision=1", "revision=3"))).status).toBe(200);
+    const entered = Promise.withResolvers<void>();
+    const unblock = Promise.withResolvers<void>();
+    const read = plugin.desktopCatalog!;
+    vi.spyOn(plugin, "desktopCatalog").mockImplementationOnce(async () => {
+      const result = await read();
+      entered.resolve();
+      await unblock.promise;
+      return result;
+    });
+    const pending = browser(catalogPath);
+    await entered.promise;
+    expect((await call(`/session-access/${grant.id}`, instance, { method: "DELETE" })).status).toBe(204);
+    const nextGrant = await issue({ origin, readDesktopExtensions: true });
+    unblock.resolve();
+    expect((await pending).status).toBe(401);
+    expect((await reader.read()).done).toBe(true);
+    expect((await browser(catalogPath, nextGrant.token)).status).toBe(200);
+    const active = await browser(revisionsPath, nextGrant.token, { signal: stop.signal });
+    const changes = active.body!.pipeThrough(new TextDecoderStream()).getReader();
+    expect((await changes.read()).value).toContain('data: {"revision":3}');
+
+    const currentResource = resource.replace("revision=1", "revision=3");
+    const resourceEntered = Promise.withResolvers<void>();
+    const resourceReleased = Promise.withResolvers<void>();
+    const readResource = plugin.desktopResource!;
+    vi.spyOn(plugin, "desktopResource").mockImplementationOnce(async input => {
+      const result = await readResource(input);
+      resourceEntered.resolve();
+      await resourceReleased.promise;
+      return result;
+    });
+    const pendingResource = browser(currentResource, nextGrant.token);
+    await resourceEntered.promise;
+    const append = server.store.conversations.appendEvent.bind(server.store.conversations);
+    const publisher = vi.spyOn(server.store.conversations, "appendEvent").mockImplementation(input => {
+      if (input.type === "plugin.desktop.changed") throw new Error("event write unavailable");
+      return append(input);
+    });
+    const remove = await call(`/plugins/${pluginId}`, instance, { method: "DELETE", body: JSON.stringify({ cwd: root }) });
+    publisher.mockRestore();
+    expect(remove.status).toBe(200);
+    resourceReleased.resolve();
+    expect((await pendingResource).status).toBe(409);
+    expect((await changes.read()).done).toBe(true);
+
+    const shortGrant = await issue({ origin, ttlSeconds: 1, readDesktopExtensions: true });
+    const shortStream = await browser(revisionsPath, shortGrant.token);
+    const expires = shortStream.body!.getReader();
+    const baseline = await expires.read();
+    expect(new TextDecoder().decode(baseline.value)).toContain('data: {"revision":4}');
+    expect((await expires.read()).done).toBe(true);
+    expect((await browser(catalogPath, shortGrant.token)).status).toBe(401);
+    expect((await browser(catalogPath, nextGrant.token)).status).toBe(200);
+  } finally {
+    stop.abort();
+    await server.close();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("publishes an installed plugin revision through the production store and global event stream", async () => {
   const root = await mkdtemp(join(tmpdir(), "vykor-desktop-events-"));
   vi.stubEnv("VYKOR_CONFIG_DIR", join(root, "config"));

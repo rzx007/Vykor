@@ -30,6 +30,7 @@ import {
   desktopPluginAppDocuments,
 } from "../plugin-apps/document-protocol"
 import { getDesktopPluginAppService } from "../plugin-apps/service-runtime"
+import { desktopSessionService } from "../session/session-service"
 import {
   attachPluginAppWindowPolicy,
   isPluginAppExternalOpenBlocked,
@@ -106,6 +107,7 @@ export function createMainWindow(ctx: AppContext): BrowserWindow {
       },
     },
     onCreated: (win) => {
+      desktopSessionService.bindings.documentSignal(win.webContents)
       getDesktopPluginAppService()?.registerOwner(
         win.webContents,
         rendererDocument(ctx.paths).href

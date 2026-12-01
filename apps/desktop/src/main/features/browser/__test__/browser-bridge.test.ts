@@ -1,6 +1,6 @@
 import { EventEmitter, once } from "node:events"
 import { createServer, type ServerResponse } from "node:http"
-import { CURRENT_PROTOCOL_VERSION } from "@rzx/client"
+import { CURRENT_PROTOCOL_VERSION, type SessionStateSnapshot } from "@rzx/client"
 import { BROWSER_BRIDGE_MAX_RESULT_BODY_BYTES } from "@vykor/server/daemon-host"
 import { afterEach, expect, it, vi } from "vitest"
 
@@ -9,6 +9,31 @@ vi.mock("electron", () => ({ webContents: electron }))
 
 import { BrowserAgentService } from "../browser-agent-service"
 import { startBrowserBridge } from "../browser-bridge"
+import { SessionSubscriptionService } from "../../session/session-subscription-service"
+
+function windowSessions() {
+  const subscriptions = new SessionSubscriptionService()
+  const owner = Object.assign(new EventEmitter(), { id: 42, isDestroyed: () => false, send: vi.fn() })
+  const client = {
+    sessions: { getState: async (id: string): Promise<SessionStateSnapshot> => ({
+      cursor: 1,
+      session: { id, title: id, cwd: "D:/workspace", model: "fixture", status: "idle", metadata: {}, createdAt: 1, updatedAt: 1 },
+      inputs: [], messages: [], parts: [], runs: [], attempts: [], permissions: [], tasks: [],
+    }) },
+    events: {
+      list: async () => [],
+      stream: async function* ({ signal }: { signal?: AbortSignal }) {
+        if (signal && !signal.aborted)
+          await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }))
+      },
+    },
+  }
+  cleanups.push(() => subscriptions.clearAll())
+  return {
+    open: (id: string) => subscriptions.openSession(client, owner as never, id),
+    getOwnerSessionToken: (id: number, sessionId: string) => subscriptions.bindings.getOwnerSessionToken(id, sessionId),
+  }
+}
 
 const browserObservation = {
   url: "https://example.org/",
@@ -141,7 +166,7 @@ it.each([true, false])("waits for Computer input release after Browser approval 
   const daemon = await createDaemon()
   const handoff = Promise.withResolvers<boolean>()
   const releaseComputerInput = vi.fn(() => handoff.promise)
-  const ownerToken = {}
+  const ownerToken = new AbortController().signal
   cleanups.push(startBrowserBridge({
     browser, baseUrl: daemon.baseUrl, token: "registry-token", releaseComputerInput,
     getOwnerSessionToken: () => ownerToken,
@@ -167,7 +192,7 @@ it("does not release Computer input for an unowned or stale Browser target", asy
   const { browser, page } = createBrowser()
   const daemon = await createDaemon()
   const releaseComputerInput = vi.fn(async () => true)
-  const ownerToken = {}
+  const ownerToken = new AbortController().signal
   cleanups.push(startBrowserBridge({
     browser, baseUrl: daemon.baseUrl, token: "registry-token", releaseComputerInput,
     getOwnerSessionToken: (_owner, session) => session === "session-1" ? ownerToken : undefined,
@@ -184,7 +209,7 @@ it("does not release Computer input for an unowned or stale Browser target", asy
 it("posts approval and the screenshot result under the stream connection and command IDs", async () => {
   const { browser } = createBrowser()
   const daemon = await createDaemon()
-  const token = {}
+  const token = new AbortController().signal
   cleanups.push(
     startBrowserBridge({
       browser,
@@ -214,7 +239,7 @@ it("posts approval and the screenshot result under the stream connection and com
 it("aborts an approval when the stream closes and does not replay the command on reconnect", async () => {
   const { browser, page } = createBrowser()
   const daemon = await createDaemon({ holdApproval: true })
-  const token = {}
+  const token = new AbortController().signal
   cleanups.push(
     startBrowserBridge({
       browser,
@@ -237,10 +262,65 @@ it("aborts an approval when the stream closes and does not replay the command on
   expect(browser.listOriginApprovals()).toEqual([])
 })
 
+it.each(["approval", "action"] as const)("settles the original Browser request when A switches to B during %s", async phase => {
+  const { browser, page } = createBrowser()
+  const daemon = await createDaemon({ holdApproval: phase === "approval" })
+  const sessions = windowSessions()
+  await sessions.open("session-1")
+  const action = Promise.withResolvers<typeof browserObservation>()
+  page.executeJavaScript.mockReturnValueOnce(action.promise)
+  cleanups.push(startBrowserBridge({
+    browser, baseUrl: daemon.baseUrl, token: "registry-token",
+    getOwnerSessionToken: sessions.getOwnerSessionToken,
+  }))
+  await vi.waitFor(() => expect(daemon.streams).toHaveLength(1))
+  send(daemon.streams[0]!, {
+    ...command, action: { action: "scroll", direction: "down" },
+    requestId: "original", deadlineAt: Date.now() + 5_000,
+  })
+  await vi.waitFor(() => expect(daemon.requests[0]?.path).toMatch(/original\/approval$/u))
+  if (phase === "action") await vi.waitFor(() => expect(page.executeJavaScript).toHaveBeenCalledOnce())
+  await sessions.open("B")
+  // A late Electron action result cannot become a successful reply for A.
+  action.resolve(browserObservation)
+  await vi.waitFor(() => expect(daemon.requests.at(-1)).toEqual({
+    path: "/browser-host/connection-1/original/result",
+    body: { error: expect.stringContaining("session changed"), executionState: phase === "approval" ? "not_started" : "unknown" },
+  }))
+  expect(page.executeJavaScript).toHaveBeenCalledTimes(phase === "approval" ? 0 : 1)
+  expect(daemon.streams).toHaveLength(1)
+})
+
+it("stops Browser diagnostics when the same window reopens the same session", async () => {
+  const { browser, page } = createBrowser()
+  const daemon = await createDaemon()
+  const sessions = windowSessions()
+  await sessions.open("session-1")
+  cleanups.push(startBrowserBridge({
+    browser, baseUrl: daemon.baseUrl, token: "registry-token",
+    getOwnerSessionToken: sessions.getOwnerSessionToken,
+  }))
+  await vi.waitFor(() => expect(daemon.streams).toHaveLength(1))
+  const request = (action: string, requestId: string) => send(daemon.streams[0]!, {
+    ...command, kind: "developer", action: { action }, requestId, deadlineAt: Date.now() + 5_000,
+  })
+  request("start_diagnostics", "start")
+  await vi.waitFor(() => expect(daemon.requests.at(-1)).toMatchObject({
+    path: "/browser-host/connection-1/start/result", body: { result: { action: "start_diagnostics" } },
+  }))
+  expect(page.debugger.isAttached()).toBe(true)
+  await sessions.open("session-1")
+  expect(page.debugger.isAttached()).toBe(false)
+  request("read_diagnostics", "read")
+  await vi.waitFor(() => expect(daemon.requests.at(-1)).toMatchObject({
+    path: "/browser-host/connection-1/read/result", body: { executionState: "not_started" },
+  }))
+})
+
 it("receives cancellation while the approval POST is still pending", async () => {
   const { browser, page } = createBrowser()
   const daemon = await createDaemon({ holdApproval: true })
-  const token = {}
+  const token = new AbortController().signal
   cleanups.push(
     startBrowserBridge({
       browser,
@@ -270,7 +350,7 @@ it("receives cancellation while the approval POST is still pending", async () =>
 it("keeps the stream open when a result arrives after the daemon cancelled its request", async () => {
   const { browser } = createBrowser()
   const daemon = await createDaemon({ cancelledResultId: "cancelled" })
-  const token = {}
+  const token = new AbortController().signal
   cleanups.push(startBrowserBridge({
     browser,
     baseUrl: daemon.baseUrl,
@@ -295,7 +375,7 @@ it("keeps the stream open when a result arrives after the daemon cancelled its r
 it("keeps the stream open after the daemon rejects an oversized result", async () => {
   const { browser, page } = createBrowser()
   const daemon = await createDaemon({ maxResultBytes: 1_024 })
-  const token = {}
+  const token = new AbortController().signal
   const title = "x".repeat(2_048)
   page.executeJavaScript.mockResolvedValueOnce({ ...browserObservation, title })
   cleanups.push(startBrowserBridge({
@@ -325,7 +405,7 @@ it("keeps the stream open after the daemon rejects an oversized result", async (
 it("sends a short error when the serialized result exceeds the limit in bytes", async () => {
   const { browser, page } = createBrowser()
   const daemon = await createDaemon()
-  const token = {}
+  const token = new AbortController().signal
   // Each character takes three UTF-8 bytes. The rest of the JSON pushes it past the limit.
   const title = "界".repeat(BROWSER_BRIDGE_MAX_RESULT_BODY_BYTES / 3)
   page.executeJavaScript.mockResolvedValueOnce({ ...browserObservation, title })
@@ -342,13 +422,14 @@ it("sends a short error when the serialized result exceeds the limit in bytes", 
   await vi.waitFor(() => expect(daemon.requests.some((request) => request.path === path)).toBe(true))
   expect(daemon.requests.find((request) => request.path === path)?.body).toEqual({
     error: "The browser result was too large to return. The operation may already have run.",
+    executionState: "unknown",
   })
 })
 
 it("lets the next command run after cancelling an inspection waiting on Electron", async () => {
   const { browser, page } = createBrowser()
   const daemon = await createDaemon()
-  const token = {}
+  const token = new AbortController().signal
   const inspection = Promise.withResolvers<typeof browserObservation>()
   const started = Promise.withResolvers<void>()
   page.executeJavaScript.mockImplementationOnce(() => {
@@ -382,7 +463,7 @@ it("lets the next command run after cancelling an inspection waiting on Electron
 it("stops an in-flight navigation on disconnect so new browser commands can run", async () => {
   const { browser, page } = createBrowser()
   const daemon = await createDaemon()
-  const token = {}
+  const token = new AbortController().signal
   const navigation = Promise.withResolvers<void>()
   const started = Promise.withResolvers<void>()
   page.loadURL.mockImplementation(() => {
@@ -421,7 +502,7 @@ it("stops an in-flight navigation on disconnect so new browser commands can run"
 it("forwards both developer approvals and detaches diagnostics when the stream closes", async () => {
   const { browser, page } = createBrowser()
   const daemon = await createDaemon()
-  const token = {}
+  const token = new AbortController().signal
   cleanups.push(
     startBrowserBridge({
       browser,

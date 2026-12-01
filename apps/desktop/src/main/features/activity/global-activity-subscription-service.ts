@@ -44,20 +44,6 @@ const defaultCreateIterator: CreateIterator = (client, signal) =>
 export class GlobalActivitySubscriptionService {
   private readonly owners = new Map<number, Subscription>()
   private nextGeneration = 0
-  private desktopCatalogListener?: (
-    ownerId: number,
-    client: ActivityClient,
-    revision?: number
-  ) => void
-
-  onDesktopCatalog(
-    listener: (ownerId: number, client: ActivityClient, revision?: number) => void
-  ): () => void {
-    this.desktopCatalogListener = listener
-    return () => {
-      if (this.desktopCatalogListener === listener) this.desktopCatalogListener = undefined
-    }
-  }
 
   constructor(
     private readonly createIterator: CreateIterator = defaultCreateIterator,
@@ -146,18 +132,6 @@ export class GlobalActivitySubscriptionService {
       createIterator: () => this.createIterator(client, subscription.controller.signal),
       isActive: isCurrent,
       onUpdate: (value) => {
-        if (value.source === "snapshot")
-          this.desktopCatalogListener?.(subscription.webContents.id, client)
-        else if (
-          subscription.snapshot &&
-          value.event?.type === "plugin.desktop.changed" &&
-          typeof value.event.payload.revision === "number"
-        )
-          this.desktopCatalogListener?.(
-            subscription.webContents.id,
-            client,
-            value.event.payload.revision
-          )
         const update = this.project(subscription, value)
         if (!update) return
         if (update.delivery === "baseline") {

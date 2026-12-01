@@ -39,7 +39,7 @@ type ComputerPairing = { endpoint: ServiceEndpoint; token: string }
 
 export interface DaemonConnectionServiceOptions {
   onConnected?: (endpoint: ServiceEndpoint) => () => void
-  onComputerDaemonRestarted?: (client: VykorClient) => Promise<void>
+  onDaemonRestarted?: (client: VykorClient) => Promise<void>
 }
 
 export class DaemonConnectionService {
@@ -59,6 +59,7 @@ export class DaemonConnectionService {
     phase: "idle", message: "等待连接 daemon", updatedAt: Date.now(),
   }
   private restarting = false
+  private externalRestart = false
 
   constructor(private readonly options: DaemonConnectionServiceOptions = {}) {}
 
@@ -80,6 +81,16 @@ export class DaemonConnectionService {
     if (this.restarting || this.connection?.client !== client || !this.connection.endpoint.storePath)
       throw new Error("桌面扩展的数据来源已变化。")
     return this.connection.endpoint.storePath
+  }
+
+  invalidateIfDaemonReplaced(client: VykorClient): void {
+    const current = this.connection
+    if (this.restarting || current?.client !== client) return
+    const registered = readDaemonRegistry()
+    if (registered ? !sameRegistration(current.endpoint, registered) : !daemonPidAlive(current.endpoint.pid)) {
+      this.externalRestart = true
+      this.invalidateClient()
+    }
   }
 
   async getTransport(client?: VykorClient): Promise<HttpTransport> {
@@ -140,7 +151,6 @@ export class DaemonConnectionService {
   async getComputerBridge(
     authorizeOwner: () => void,
     ownerSignal: AbortSignal,
-    onControlledReset?: () => void,
     interaction?: ComputerInteraction,
   ): Promise<DesktopComputerBridge> {
     const assertOpen = () => {
@@ -168,7 +178,7 @@ export class DaemonConnectionService {
         throw new Error("当前后台无法完成电脑操作配对。")
       authorize()
       if (!this.computerPairing) {
-        this.pairingRestart ??= this.restartForComputerPairing(connection.endpoint, authorize, onControlledReset)
+        this.pairingRestart ??= this.restartForComputerPairing(connection.endpoint, authorize)
           .finally(() => { this.pairingRestart = undefined })
         await this.pairingRestart
       }
@@ -234,7 +244,7 @@ export class DaemonConnectionService {
   }
 
   private async restartForComputerPairing(
-    endpoint: ServiceEndpoint, authorize: () => void, onControlledReset?: () => void
+    endpoint: ServiceEndpoint, authorize: () => void
   ): Promise<void> {
     this.beginMaintenance()
     let client: VykorClient
@@ -268,7 +278,6 @@ export class DaemonConnectionService {
           const recovered = await this.confirmPreparedRestart(endpoint, maintenance, recovery).catch(() => false)
           if (!recovered) throw error
         }
-        onControlledReset?.()
         this.invalidateClient()
         await stopRegisteredDaemon(async candidate => {
           if (!sameComputerEndpoint(endpoint, candidate) ||
@@ -285,7 +294,7 @@ export class DaemonConnectionService {
     } finally {
       this.restarting = false
     }
-    await this.options.onComputerDaemonRestarted?.(client)
+    await this.options.onDaemonRestarted?.(client)
   }
 
   private async confirmPreparedRestart(
@@ -311,7 +320,13 @@ export class DaemonConnectionService {
     if (!this.clientPromise) {
       const controller = new AbortController()
       this.connectionAbort = controller
-      this.clientPromise = this.connect(controller.signal).catch((error: unknown) => {
+      this.clientPromise = this.connect(controller.signal).then(client => {
+        if (this.externalRestart && !controller.signal.aborted) {
+          this.externalRestart = false
+          void this.options.onDaemonRestarted?.(client).catch(() => undefined)
+        }
+        return client
+      }).catch((error: unknown) => {
         if (this.connectionAbort === controller) {
           this.clientPromise = null
           this.setDaemonStatus("error", "后台连接失败", { detail: errorMessage(error) })

@@ -139,6 +139,19 @@ it("does not let a scoped approval impersonate Desktop or target another Run", a
     expect((await call(`/permissions/${restricted.id}/reply`, token, body)).status).toBe(403);
     privateApproval.abort();
     await configuration;
+    const computerApproval = new AbortController();
+    const computer = server.application.permissions.ask({
+      runId: run.id, sessionId: session.id, toolName: "Computer",
+      payload: { computerApproval: true }, signal: computerApproval.signal,
+    });
+    const protectedRequest = server.application.permissions.listRequests({ sessionId: session.id })
+      .find(item => item.toolName === "Computer")!;
+    expect((await call(`/permissions/${protectedRequest.id}/reply`, token, body)).status).toBe(403);
+    expect((await call("/computer-host/connection/approval-reply", token, {
+      requestId: protectedRequest.id, sessionId: session.id, status: "approved",
+    })).status).toBe(403);
+    computerApproval.abort();
+    await computer;
     let reading!: () => void;
     let complete!: () => void;
     const entered = new Promise<void>(resolve => { reading = resolve; });

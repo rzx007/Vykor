@@ -1,6 +1,6 @@
 # Desktop MCP Apps Main 宿主
 
-`plugin-app-service.ts` 保存窗口 owner、原会话与经过服务端验证的应用 source、lease、工具目录；renderer 只得到 mountId、一次性文档 URL 和去掉 lease 的状态。初次 mount 要求原 Main 会话订阅 token；之后保留原会话来源，不以当前选择改目标。每次 prepare/执行仍由服务器验证当前授权。
+`plugin-app-service.ts` 保存窗口归属、原会话与经过服务端验证的应用来源、租约和工具目录。renderer 只得到挂载 ID、一次性文档 URL 和去掉租约的状态。目录查询与首次挂载从 [Main 会话绑定](../session/window-session-bindings.ts)取得原引用，异步步骤完成后复验。已挂载应用固定原会话，应用准备和执行继续由 daemon 核验自身租约和授权。
 
 `plugin-app-client.ts` 为每个已认证连接保留同一个宿主请求对象，用来复核活动窗口的连接身份。`plugin-app-resource.ts` 请求后台的应用状态、资源和操作回执；`plugin-app-policy.ts` 在读取后校验后台保存的策略。会话读取继续使用公开 SDK。新增宿主后台请求放在本目录，新测试放在 `__test__/`。
 

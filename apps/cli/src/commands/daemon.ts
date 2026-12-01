@@ -182,9 +182,10 @@ export function createDaemonCommand(): Command {
     .option("--create", "Allow ordinary session creation and creation reconciliation")
     .option("--outside-project", "Allow managed project-free workspaces")
     .option("--controls", "Allow queue actions, targeted stop and ordinary permission replies")
-    .action(async (options: { project?: string[]; origin?: string; ttlSeconds?: number; prompt?: boolean; create?: boolean; outsideProject?: boolean; controls?: boolean }) => {
-      if (!options.project?.length && !options.outsideProject)
-        throw new Error("Specify --project or explicitly allow --outside-project");
+    .option("--desktop-extensions", "Allow approved desktop extension reads and revision notifications")
+    .action(async (options: { project?: string[]; origin?: string; ttlSeconds?: number; prompt?: boolean; create?: boolean; outsideProject?: boolean; controls?: boolean; desktopExtensions?: boolean }) => {
+      if (!options.project?.length && !options.outsideProject && !options.desktopExtensions)
+        throw new Error("Specify --project, --outside-project, or --desktop-extensions");
       if (options.outsideProject && !options.create) throw new Error("--outside-project requires --create");
       const { SessionAccessResource } = await import("@vykor/daemon-admin/workspace");
       const resource = new SessionAccessResource(await localSessionAccessTransport());
@@ -196,6 +197,7 @@ export function createDaemonCommand(): Command {
           ...(options.controls ? ["prompt.steer", "prompt.promote", "prompt.cancel", "interrupt", "permission.reply"] as const : []),
         ],
         ...(options.outsideProject ? { allowManagedOutsideProject: true } : {}),
+        ...(options.desktopExtensions ? { readDesktopExtensions: true } : {}),
       }, AbortSignal.timeout(15_000));
       process.stdout.write(JSON.stringify(grant) + "\n");
     });

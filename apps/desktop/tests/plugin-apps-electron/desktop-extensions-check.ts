@@ -76,6 +76,8 @@ async function changePlugin(action: "disable" | "enable" | "uninstall") {
 async function run() {
   await app.whenReady()
   win = await expectEventually("主窗口", async () => BrowserWindow.getAllWindows().find(w => /index\.html#\/(?!pet)/.test(w.webContents.getURL())))
+  if (phase === "install" || phase === "session" || phase === "workbench")
+    await expectEventually("侧栏已装入测试项目", () => evaluate("document.body.innerText.includes('春天的记录')"))
   if (phase === "workbench") {
     await checkWorkbench({ win, evaluate, wait: expectEventually, click, frame, profile, daemonRequest, resource: workbenchResource! })
   } else if (phase === "session") {

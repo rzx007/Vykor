@@ -16,6 +16,7 @@ const { show, noteUnfocusedAttention, notifications, preferences, getFocusedWind
 
 vi.mock("../settings/desktop-preferences", () => ({
   getDesktopPreferences: () => preferences,
+  initializeDesktopInstallIdentity: vi.fn(),
   patchDesktopPreferences: (patch: unknown) => Object.assign(preferences, patch),
 }))
 

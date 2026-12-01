@@ -16,6 +16,7 @@ let inputs: FrameInputs
 let handshake: ReturnType<typeof vi.fn>
 let request: ReturnType<typeof vi.fn>
 let session: ReturnType<typeof bindFramePort>
+let changeCatalog: (snapshot: NonNullable<FrameInputs["catalog"]>) => void
 
 function announce(source: Window | null, origin = "null") {
   window.dispatchEvent(new MessageEvent("message", { data: ready, source, origin }))
@@ -57,7 +58,8 @@ beforeEach(() => {
     "binding",
     { handshake, request } as unknown as DesktopExtensionsAPI,
     () => inputs,
-    vi.fn()
+    vi.fn(),
+    listener => { changeCatalog = listener; return () => {} }
   )
 })
 afterEach(() => {
@@ -204,5 +206,31 @@ it("ends a pending draft confirmation without exposing the previous session's re
   complete({ actionId: "old", sessionId: "first" })
   await flush()
   expect(inputs.handleAction).not.toHaveBeenCalled()
+  expect(port.postMessage.mock.calls).toEqual([[{ version: 1, id: "draft", error: "草稿请求已取消" }]])
+})
+
+it("drops a successful Main read and cancels an open draft confirmation on a catalog revision", async () => {
+  inputs.catalog = { online: true, revision: 1, connectionGeneration: 1 }
+  session.update()
+  announce(frame.contentWindow)
+  await flush()
+  let confirmSignal: AbortSignal | undefined
+  let confirm!: (success: boolean) => void
+  inputs.handleAction = (_method, _action, _text, signal) => {
+    confirmSignal = signal
+    return new Promise(resolve => { confirm = resolve })
+  }
+  request.mockResolvedValueOnce({ actionId: "action", sessionId: "chat" })
+  port.onmessage!({ data: { id: "draft", version: 1, method: "composer.insert", params: { text: "draft" } } } as MessageEvent)
+  await flush()
+  let deliver!: (value: unknown) => void
+  request.mockImplementationOnce(() => new Promise(resolve => { deliver = resolve }))
+  port.onmessage!({ data: { id: "pending", version: 1, method: "state.read" } } as MessageEvent)
+  changeCatalog({ ...inputs.catalog, online: false })
+  changeCatalog({ ...inputs.catalog, revision: 2 })
+  expect(confirmSignal?.aborted).toBe(true)
+  deliver("late private state")
+  confirm(true)
+  await flush()
   expect(port.postMessage.mock.calls).toEqual([[{ version: 1, id: "draft", error: "草稿请求已取消" }]])
 })

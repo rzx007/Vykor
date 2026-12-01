@@ -51,7 +51,7 @@ describe("active session subscription after deletion", () => {
     await service.openSession(client as never, webContents as never, "gone")
 
     expect(service.hasPrimary(77, "gone")).toBe(true)
-    service.closeDeletedSessions(77, ["gone"])
+    service.bindings.closeDeletedSessions(77, ["gone"])
     expect(service.hasPrimary(77, "gone")).toBe(false)
     expect(webContents.send.mock.calls).toEqual([[IpcEvents.sessionImageAccessRevoked, "gone"]])
     service.clearAll()
@@ -104,7 +104,7 @@ describe("active session subscription after deletion", () => {
     try {
       await service.openSession(client as never, webContents as never, "A")
       const invalidatedOwners: number[] = []
-      service.onOwnerInvalidated(ownerId => invalidatedOwners.push(ownerId))
+      service.bindings.onOwnerInvalidated(ownerId => invalidatedOwners.push(ownerId))
       await service.openAuxSession(client as never, webContents as never, {
         subscriptionId: "side-B",
         sessionId: "B",
@@ -142,7 +142,7 @@ describe("active session subscription after deletion", () => {
           }),
         })
       )
-      service.closeSession(webContents.id)
+      service.bindings.closeOwner(webContents.id)
       expect(nextPrimary.aborted).toBe(true)
       expect(auxiliary.aborted).toBe(true)
       expect(service.hasPrimary(webContents.id, "A")).toBe(false)

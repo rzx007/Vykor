@@ -14,9 +14,10 @@ const exec = promisify(execFile)
 const repo = process.cwd()
 const desktop = resolve("apps/desktop")
 const mode = process.argv[2] ?? "web"
-assert.ok(["web", "web-write", "dev", "dev-projects", "packaged", "offline"].includes(mode), "Unknown smoke mode")
+assert.ok(["web", "web-write", "web-extensions", "dev", "dev-projects", "packaged", "offline"].includes(mode), "Unknown smoke mode")
 const writingWeb = mode === "web-write"
-const web = mode === "web" || writingWeb
+const extensionWeb = mode === "web-extensions"
+const web = mode === "web" || writingWeb || extensionWeb
 const newProjectTest = mode === "dev-projects"
 const development = mode === "dev" || newProjectTest
 const profile = await mkdtemp(join(tmpdir(), "vykor-sidebar-smoke-"))
@@ -87,6 +88,13 @@ async function connect(port, urlMatches) {
       return result.value
     },
   }
+}
+
+function openChrome(webUrl) {
+  const chrome = process.env.VYKOR_SMOKE_CHROME ?? "C:/Program Files/Google/Chrome/Application/chrome.exe"
+  run(chrome, ["--headless", "--disable-gpu", "--no-first-run", "--remote-debugging-port=9431", `--user-data-dir=${join(profile, "chrome")}`, webUrl],
+    repo, { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE })
+  return connect(9431, url => url === webUrl + "/")
 }
 let browser
 let secondBrowser
@@ -384,13 +392,14 @@ try {
     make('alpha-archive','Alpha archived',a);
     store.sessions.archive('alpha-archive');
     make('alpha-memory','Alpha memory fixture',a,'memory');
-    const betaCount=process.env.SIDEBAR_SMOKE_MODE==='dev-projects' ? 1 : 401;
+    const betaCount=process.env.SIDEBAR_SMOKE_MODE==='web-extensions' ? 0 :
+      process.env.SIDEBAR_SMOKE_MODE==='dev-projects' ? 1 : 401;
     for(let i=0;i<betaCount;i++) make('beta-'+i,'Beta hidden fixture',b);
     store.close();
     process.stdout.write(JSON.stringify({project:alpha.projectId,a}));
   `], { cwd: repo, env: { ...env, SIDEBAR_SMOKE_ROOT: root, SIDEBAR_SMOKE_MODE: mode } })
   const { project, a } = JSON.parse(seed.stdout)
-  if (web || mode === "dev") await startFixtureModel(a)
+  if ((web && !extensionWeb) || mode === "dev") await startFixtureModel(a)
   const daemonPort = web ? "4310" : newProjectTest ? "4315" : mode === "dev" ? "4312" : mode === "offline" ? "4314" : "4313"
   const daemonUrl = "http://127.0.0.1:" + daemonPort
   const webUrl = "http://127.0.0.1:4311"
@@ -413,17 +422,53 @@ try {
       startedAt: Date.now(), version: "offline-fixture",
     }))
   }
-  if (web) {
+  if (extensionWeb) {
+    const { CURRENT_PROTOCOL_VERSION } = await import("@rzx/client")
+    const { token } = JSON.parse(await readFile(registryPath, "utf8"))
+    const pluginId = "fixture.browser-extensions"
+    const sourcePath = join(profile, "extension")
+    const html = "<!doctype html><title>获准浏览器扩展</title>"
+    await mkdir(join(sourcePath, ".vykor-plugin"), { recursive: true })
+    await writeFile(join(sourcePath, ".vykor-plugin/plugin.json"), JSON.stringify({
+      schemaVersion: 1, id: pluginId, name: "browser-extensions", version: "1",
+      components: { desktop: "./desktop.json" },
+    }))
+    await writeFile(join(sourcePath, "desktop.json"), JSON.stringify({ schemaVersion: 1, slots: {
+      "shell.floating": [{ id: "sample", title: "Sample", html: "./sample.html" }],
+    } }))
+    await writeFile(join(sourcePath, "sample.html"), html)
+    const manage = async (path, input) => {
+      const response = await fetch(daemonUrl + path, { method: "POST", headers: {
+        authorization: "Bearer " + token, "content-type": "application/json",
+        "x-vykor-protocol-version": String(CURRENT_PROTOCOL_VERSION),
+      }, body: JSON.stringify({ cwd: a, ...input }) })
+      assert.equal(response.status, 200, await response.text())
+    }
+    await manage("/plugins/install-local", { sourcePath, scope: "user", approvedPermissions: ["desktop:render"] })
+    const { stdout } = await exec(process.execPath, [...cli, "daemon", "session-access", "issue", "--desktop-extensions", "--origin", webUrl], { env, cwd: repo })
+    const grant = JSON.parse(stdout)
+    assert.equal(grant.readDesktopExtensions, true)
+    assert.deepEqual(grant.projectIds, [])
+    run(process.execPath, [resolve("node_modules/vite/bin/vite.js"), "--config", "tests/browser-client/vite.config.ts", "--host", "127.0.0.1", "--port", "4311", "--strictPort"])
+    await until(async () => (await fetch(webUrl)).ok, "Browser SDK fixture did not start")
+    browser = await openChrome(webUrl)
+    await until(() => browser.evaluate("typeof window.openDesktopExtensionCheck === 'function'"), "Browser SDK did not load")
+    assert.equal(await browser.evaluate("typeof window.desktop"), "undefined")
+    assert.equal(await browser.evaluate(`(async () => {
+      window.extensionCheck = await window.openDesktopExtensionCheck(${JSON.stringify(daemonUrl)}, ${JSON.stringify(grant.token)});
+      return window.extensionCheck.text;
+    })()`), html)
+    await manage(`/plugins/${pluginId}/disable`)
+    assert.equal(await browser.evaluate("window.extensionCheck.afterChange()"), 2)
+    console.log("web-extensions: Chrome read approved bytes, received revision 2 and rejected the old resource")
+  } else if (web) {
     const projects = await exec(process.execPath, [...cli, "daemon", "session-access", "projects"], { env, cwd: repo })
     assert.ok(JSON.parse(projects.stdout).some(item => item.id === project))
     const { stdout } = await exec(process.execPath, [...cli, "daemon", "session-access", "issue", "--project", project, "--origin", webUrl], { env, cwd: repo })
     const grant = JSON.parse(stdout)
     run(process.execPath, [resolve("node_modules/vite/bin/vite.js"), "preview", "--config", "vite.web.config.ts"], desktop)
     await until(async () => (await fetch(webUrl)).ok, "Web server unavailable")
-    const chrome = process.env.VYKOR_SMOKE_CHROME ?? "C:/Program Files/Google/Chrome/Application/chrome.exe"
-    run(chrome, ["--headless", "--disable-gpu", "--no-first-run", "--remote-debugging-port=9431", `--user-data-dir=${join(profile,"chrome")}`, webUrl],
-      repo, { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE })
-    browser = await connect(9431, url => url === webUrl + "/")
+    browser = await openChrome(webUrl)
     await until(() => browser.evaluate("Boolean(document.querySelector('input[type=password]'))"), "Web form did not render")
     assert.equal(await browser.evaluate("typeof window.desktop"), "undefined")
     if (writingWeb) {

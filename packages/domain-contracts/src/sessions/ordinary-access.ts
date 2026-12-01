@@ -18,6 +18,7 @@ export interface SessionAccessInput {
   allowManagedOutsideProject?: boolean;
   ttlSeconds?: number;
   origin?: string;
+  readDesktopExtensions?: boolean;
   operations?: SessionWriteOperation[];
 }
 
@@ -30,6 +31,7 @@ export interface SessionAccessGrant {
   allRegisteredProjects?: true;
   includeUnassigned: boolean;
   allowManagedOutsideProject?: true;
+  readDesktopExtensions?: true;
   operations: readonly ((typeof SESSION_READ_OPERATIONS)[number] | SessionWriteOperation)[];
 }
 

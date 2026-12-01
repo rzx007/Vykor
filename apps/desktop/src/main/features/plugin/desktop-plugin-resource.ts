@@ -12,11 +12,6 @@ import type {
   MarketplaceCancelResponse,
 } from "@vykor/protocol"
 import type { HttpTransport } from "@rzx/client"
-import type {
-  DesktopContributionCatalog,
-  DesktopResourceRequest,
-  DesktopResourceResponse,
-} from "@vykor/protocol"
 import { PluginResource, type PluginInfo } from "@vykor/daemon-admin/plugins"
 
 export interface PluginArchivePreview {
@@ -45,28 +40,6 @@ export interface PluginGitPreview {
 export class DesktopPluginResource extends PluginResource {
   constructor(private readonly desktopTransport: HttpTransport) {
     super(desktopTransport)
-  }
-
-  desktopCatalog(options: { signal?: AbortSignal } = {}): Promise<DesktopContributionCatalog> {
-    return this.desktopTransport.request("/plugins/desktop", { method: "GET", ...options })
-  }
-
-  async desktopResource(input: DesktopResourceRequest, options: { signal?: AbortSignal } = {}) {
-    const { pluginId, resourceId, scope, expectedPackageDigest } = input
-    const path = this.desktopTransport.path(
-      `/plugins/${encodeURIComponent(pluginId)}/desktop/resources/${encodeURIComponent(resourceId)}`,
-      { scope, expectedPackageDigest }
-    )
-    const response = await this.desktopTransport.request<DesktopResourceResponse>(path, {
-      method: "GET",
-      ...options,
-    })
-    return {
-      resourceId: response.resourceId,
-      mimeType: response.mimeType,
-      sha256: response.sha256,
-      bytes: new Uint8Array(Buffer.from(response.bytesBase64, "base64")),
-    }
   }
 
   async marketplaceCatalog(

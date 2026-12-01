@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { DESKTOP_ID } from "@vykor/plugin-contracts/desktop";
 import { parseSkillMarketplaceInstall } from "@vykor/protocol";
 import { createMarketplaceRoutes } from "./marketplace.js";
 
@@ -17,8 +18,11 @@ import type {
 import type { DaemonControlService } from "../../application/control/index.js";
 import type { DaemonOperationLease } from "../../application/control/daemon-operation-gate.js";
 import type { PluginLifecycle, PluginLifecycleScope } from "../../application/session/plugins/plugin-lifecycle.js";
+import type { SessionAccess } from "../control/session-access.js";
 
 export interface ServiceRoutesContext {
+  sessionAccess?: SessionAccess;
+  desktopChangeRevision?(): number;
   pluginLifecycle?: PluginLifecycle;
   contextService?: ContextService;
   dreamService?: DreamService;
@@ -250,9 +254,19 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
         );
       }
     })
-    .get("/plugins/desktop", async () => {
+    .get("/plugins/desktop", async c => {
       if (!context.pluginService?.desktopCatalog) return errorResponse(501, "Desktop contributions are not configured");
-      try { return jsonResponse(await context.pluginService.desktopCatalog()); }
+      const scoped = context.sessionAccess?.isScoped(c.req.raw);
+      const initial = context.desktopChangeRevision?.();
+      try {
+        const catalog = await context.pluginService.desktopCatalog();
+        if (!scoped) return jsonResponse(catalog);
+        const denied = context.sessionAccess?.checkLifetime(c.req.raw);
+        if (denied) return denied;
+        if (initial !== context.desktopChangeRevision?.()) return errorResponse(409, "Desktop catalog changed");
+        const { revision, contributions, settingsByPlugin } = catalog;
+        return jsonResponse({ revision, contributions, settingsByPlugin });
+      }
       catch { return errorResponse(409, "Desktop catalog changed or is unavailable"); }
     })
     .get("/plugins/:id/desktop/resources/:resourceId", async c => {
@@ -262,10 +276,29 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
       if ((scope !== "user" && scope !== "managed") || !expectedPackageDigest || !/^[a-f0-9]{64}$/.test(expectedPackageDigest)) {
         return errorResponse(400, "Valid scope and expectedPackageDigest are required");
       }
+      const scoped = context.sessionAccess?.isScoped(c.req.raw);
+      const initial = context.desktopChangeRevision?.();
+      const pluginId = c.req.param("id"), resourceId = c.req.param("resourceId");
+      const rawRevision = c.req.query("revision");
+      const revision = Number(rawRevision);
+      if (scoped) {
+        const [id, role, extra] = resourceId.split(":");
+        const params = new URL(c.req.url).searchParams;
+        if (!rawRevision || !/^\d+$/.test(rawRevision) || !Number.isSafeInteger(revision) ||
+          params.size !== 3 || !/^[a-z0-9.-]+$/.test(pluginId) ||
+          !DESKTOP_ID.test(id ?? "") || extra !== undefined || !["html", "image", "cover"].includes(role ?? ""))
+          return errorResponse(400, "Invalid desktop resource reference");
+      }
       try {
-        return jsonResponse(await context.pluginService.desktopResource({
-          pluginId: c.req.param("id"), resourceId: c.req.param("resourceId"), scope, expectedPackageDigest,
-        }));
+        const resource = await context.pluginService.desktopResource({
+          pluginId, resourceId, scope, expectedPackageDigest, ...(scoped ? { revision } : {}),
+        });
+        if (scoped) {
+          const denied = context.sessionAccess?.checkLifetime(c.req.raw);
+          if (denied) return denied;
+          if (initial !== context.desktopChangeRevision?.()) return errorResponse(409, "Desktop catalog changed");
+        }
+        return jsonResponse(resource);
       } catch { return errorResponse(409, "Desktop resource is unavailable or changed"); }
     })
     .get("/plugins", async (c) => {

@@ -39,7 +39,7 @@ const owners = new WeakMap<AppContext, ComputerOwner>()
 export function computerPromptOwner(ctx: AppContext, event: IpcMainInvokeEvent, sessionId: string) {
   const frame = event.senderFrame
   if (!frame || computerPlatformAvailability() !== "enabled") return
-  const session = desktopSessionService.subscriptions.getOwnerSessionRecord(event.sender.id)
+  const session = desktopSessionService.bindings.getOwnerSessionRecord(event.sender.id)
   if (session?.id !== sessionId || session.parentId !== undefined || session.status === "archived" || session.status === "closing") return
   const runtime = readRuntimeMetadata(session.metadata)
   if (runtime.workMode === "plan" || runtime.permissionMode === "plan") return
@@ -61,17 +61,15 @@ export function computerPromptOwner(ctx: AppContext, event: IpcMainInvokeEvent, 
     const contents = event.sender
     const main = ctx.windowManager.getMain()
     const interaction = createComputerInteraction(contents, controller.signal,
-      (sessionId) => desktopSessionService.subscriptions.getOwnerSessionId(contents.id) === sessionId,
+      (sessionId) => desktopSessionService.bindings.getOwnerSessionId(contents.id) === sessionId,
       (sessionId, runId) => { void desktopSessionService.interruptSession({ sessionId, expectedRunId: runId }).catch(() => {}) })
     const invalidateView = (nextSessionId?: string) => {
       desktopSessionService.invalidateComputerView(nextSessionId)
       interaction.clearPreview()
     }
     const hidden = () => invalidateView()
-    const removeInvalidation = desktopSessionService.subscriptions.onOwnerInvalidated((id, change) => {
-      if (id !== contents.id) return
-      if (change?.daemonReset) interaction.clearPreview()
-      else invalidateView(change?.nextSessionId)
+    const removeInvalidation = desktopSessionService.bindings.onOwnerInvalidated(id => {
+      if (id === contents.id) interaction.clearPreview()
     })
     const removeSnapshot = desktopSessionService.subscriptions.onOwnerSnapshot((id, view) => {
       const activity = interaction.getBoundActivity()
@@ -217,7 +215,7 @@ export const computerIpcContribution: IpcContribution = {
         contents.on("did-start-navigation", navigate)
         main.once("hide", abort)
         main.once("minimize", abort)
-        const removeInvalidation = desktopSessionService.subscriptions.onOwnerInvalidated((id) => {
+        const removeInvalidation = desktopSessionService.bindings.onOwnerInvalidated((id) => {
           if (id === contents.id) abort()
         })
         try {

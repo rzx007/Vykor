@@ -126,6 +126,8 @@ describe("application backup notes", () => {
         Reflect.get(source, "storage").database.connection.exec(
           `DROP TABLE tool_result;
            DROP TABLE session_plugin_app;
+           DROP TABLE ordinary_prompt_receipts;
+           DROP TABLE ordinary_session_creations;
            DROP TABLE note_file_index;
            DELETE FROM __drizzle_migrations WHERE created_at >= 1791186378776;`,
         );
@@ -228,6 +230,8 @@ describe("application backup notes", () => {
       Reflect.get(source, "storage").database.connection.exec(
         `DROP TABLE tool_result;
          DROP TABLE session_plugin_app;
+         DROP TABLE ordinary_prompt_receipts;
+         DROP TABLE ordinary_session_creations;
          DELETE FROM __drizzle_migrations WHERE created_at >= 1792515110875;`,
       );
       await createVersionThreeFixture(source, backup);

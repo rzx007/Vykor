@@ -129,6 +129,7 @@ export type DesktopSessionConnection = Pick<
       DaemonConnectionService,
       | "getTransport"
       | "connectedStorePath"
+      | "invalidateIfDaemonReplaced"
       | "getComputerBridge"
       | "revokeComputerRun"
       | "revokeComputerApp"
@@ -152,16 +153,16 @@ export class DesktopSessionService {
     const sessionId = requireString(input?.sessionId, "会话 ID")
     const jobId = requireString(input?.jobId, "任务 ID")
     const runId = requireString(input?.runId, "运行 ID")
-    const token = this.subscriptions.getOwnerSessionToken(owner.id, sessionId)
+    const token = this.bindings.getOwnerSessionToken(owner.id, sessionId)
     if (!token) throw new Error("请先打开所属会话。")
     const client = await this.agentClient()
-    if (this.subscriptions.getOwnerSessionToken(owner.id, sessionId) !== token)
+    if (this.bindings.getOwnerSessionToken(owner.id, sessionId) !== token)
       throw new Error("会话已切换。")
     const read = await client.jobs.read(
       { kind: "agent", jobId, runId },
       { sessionId, maxChars: 1, signal: AbortSignal.timeout(10_000) }
     )
-    if (this.subscriptions.getOwnerSessionToken(owner.id, sessionId) !== token)
+    if (this.bindings.getOwnerSessionToken(owner.id, sessionId) !== token)
       throw new Error("会话已切换。")
     const job = read.snapshot
     if (
@@ -199,15 +200,15 @@ export class DesktopSessionService {
   ): Promise<DesktopWorkflowSnapshot> {
     const sessionId = requireString(input?.sessionId, "会话 ID")
     await this.subscriptions.pendingPrimaryOpen(owner.id, sessionId)
-    const token = this.subscriptions.getOwnerSessionToken(owner.id, sessionId)
-    if (!token || this.subscriptions.getOwnerSessionId(owner.id) !== sessionId)
+    const token = this.bindings.getOwnerSessionToken(owner.id, sessionId)
+    if (!token || this.bindings.getOwnerSessionId(owner.id) !== sessionId)
       throw new Error("请先打开所属会话。")
     const client = await this.agentClient()
-    if (this.subscriptions.getOwnerSessionToken(owner.id, sessionId) !== token)
+    if (this.bindings.getOwnerSessionToken(owner.id, sessionId) !== token)
       throw new Error("会话已切换。")
     if (input.jobId !== undefined && !input.jobId.trim()) throw new Error("无效的编排 ID。")
     const snapshot = await readDesktopWorkflows(client, sessionId, input.jobId)
-    if (this.subscriptions.getOwnerSessionToken(owner.id, sessionId) !== token)
+    if (this.bindings.getOwnerSessionToken(owner.id, sessionId) !== token)
       throw new Error("会话已切换。")
     return snapshot
   }
@@ -216,19 +217,20 @@ export class DesktopSessionService {
     const sessionId = requireString(input?.sessionId, "会话 ID")
     const target = input?.target
     if (target?.kind !== "workflow" || !target.jobId?.trim()) throw new Error("编排目标无效。")
-    const token = this.subscriptions.getOwnerSessionToken(owner.id, sessionId)
-    if (!token || this.subscriptions.getOwnerSessionId(owner.id) !== sessionId)
+    const token = this.bindings.getOwnerSessionToken(owner.id, sessionId)
+    if (!token || this.bindings.getOwnerSessionId(owner.id) !== sessionId)
       throw new Error("只能停止当前会话所属的编排。")
     const client = await this.agentClient()
-    if (this.subscriptions.getOwnerSessionToken(owner.id, sessionId) !== token)
+    if (this.bindings.getOwnerSessionToken(owner.id, sessionId) !== token)
       throw new Error("会话已切换。")
     await client.jobs.cancel(target, { sessionId, reason: "用户在编排面板中停止了执行" })
   }
   readonly connection: DesktopSessionConnection
   readonly subscriptions = new SessionSubscriptionService()
+  readonly bindings = this.subscriptions.bindings
   readonly activitySubscriptions = new GlobalActivitySubscriptionService(
     undefined,
-    (ownerId, sessionIds) => this.subscriptions.closeDeletedSessions(ownerId, sessionIds)
+    (ownerId, sessionIds) => this.bindings.closeDeletedSessions(ownerId, sessionIds)
   )
   readonly operations = new SessionOperations()
   private readonly pendingComputerPrompts = new Map<
@@ -247,9 +249,9 @@ export class DesktopSessionService {
             releaseComputerInput: (sessionId) =>
               this.connection.yieldComputerInputToBrowser?.(sessionId),
             getOwnerSessionToken: (ownerId, sessionId) =>
-              this.subscriptions.getOwnerSessionToken(ownerId, sessionId),
+              this.bindings.getOwnerSessionToken(ownerId, sessionId),
           }),
-        onComputerDaemonRestarted: (client) => this.notifyDaemonRestart(client),
+        onDaemonRestarted: (client) => this.notifyDaemonRestart(client),
       })
     this.connection.onInvalidated(() => this.subscriptions.clearAll())
   }
@@ -406,7 +408,7 @@ export class DesktopSessionService {
       if (typeof value !== "string" || !value.trim())
         throw new Error("会话、消息和内容 ID 不能为空。")
     }
-    const scope = owner && this.subscriptions.getImageSessionToken(owner.id, input.sessionId)
+    const scope = owner && this.bindings.getImageSessionToken(owner.id, input.sessionId)
     const client = await this.agentClient()
     const part = await client.sessions.getMessagePart(
       input.sessionId,
@@ -419,7 +421,7 @@ export class DesktopSessionService {
       (!scope ||
         !owner ||
         owner.isDestroyed() ||
-        this.subscriptions.getImageSessionToken(owner.id, input.sessionId) !== scope ||
+        this.bindings.getImageSessionToken(owner.id, input.sessionId) !== scope ||
         part.sessionId !== input.sessionId ||
         part.messageId !== input.messageId ||
         part.id !== input.partId)
@@ -517,19 +519,24 @@ export class DesktopSessionService {
   }
 
   async openOwnedTemporarySession(webContents: WebContents, sessionId: string): Promise<DesktopSessionView> {
-    const client = await this.agentClient()
-    return this.subscriptions.openSession({
-      events: client.events,
-      sessions: { getState: async (id, options) => {
-        const snapshot = await client.sessions.getState(id, options)
-        if (snapshot.session.storage !== "memory" || snapshot.session.parentId)
-          throw new Error("临时会话绑定已失效。")
-        return snapshot
-      } },
-    }, webContents, sessionId, {
-      client,
-      getMessagePart: (messageId, partId, signal) =>
-        client.sessions.getMessagePart(sessionId, messageId, partId, { signal }),
+    return this.subscriptions.openPrimary(webContents, sessionId, async () => {
+      const client = await this.agentClient()
+      return {
+        client: {
+          events: client.events,
+          sessions: { getState: async (id, options) => {
+            const snapshot = await client.sessions.getState(id, options)
+            if (snapshot.session.storage !== "memory" || snapshot.session.parentId)
+              throw new Error("临时会话绑定已失效。")
+            return snapshot
+          } },
+        },
+        access: {
+          client,
+          getMessagePart: (messageId, partId, signal) =>
+            client.sessions.getMessagePart(sessionId, messageId, partId, { signal }),
+        },
+      }
     })
   }
 
@@ -561,15 +568,14 @@ export class DesktopSessionService {
   }
 
   closeSession(webContentsId: number): void {
-    this.subscriptions.closeSession(webContentsId)
+    this.bindings.closeOwner(webContentsId)
   }
 
   async openAuxSession(
     webContents: WebContents,
     input: OpenDesktopAuxSessionInput
   ): Promise<DesktopSessionView> {
-    const client = await this.agentClient()
-    return await this.subscriptions.openAuxSession(client, webContents, input)
+    return await this.subscriptions.openAuxSession(() => this.agentClient(), webContents, input)
   }
 
   closeAuxSession(webContentsId: number, input: CloseDesktopAuxSessionInput): void {
@@ -599,15 +605,13 @@ export class DesktopSessionService {
     )
       throw new Error("电脑操作需要从主聊天发起一条新的用户消息。")
     const submission = { stop: new AbortController(), view: new AbortController() }
+    const binding = this.bindings.primarySession(owner.id)
+    if (!binding || binding.sessionId !== sessionId) throw new Error("电脑操作的主聊天已失效。")
     const ordinarySignal = AbortSignal.any([ownerSignal, submission.stop.signal])
-    const signal = AbortSignal.any([ordinarySignal, submission.view.signal])
-    let requestedViewWasReset = false
-    const authorize = (allowControlledReset = false) => {
+    const signal = AbortSignal.any([ordinarySignal, submission.view.signal, binding.signal])
+    const authorize = () => {
       authorizeWindow()
       signal.throwIfAborted()
-      const active = this.subscriptions.getOwnerSessionId(owner.id)
-      if (active !== sessionId && !(allowControlledReset && active === undefined))
-        throw new Error("会话已切换。")
     }
     const pending = this.pendingComputerPrompts.get(sessionId) ?? new Set()
     pending.add(submission)
@@ -621,28 +625,24 @@ export class DesktopSessionService {
               try {
                 authorize()
                 const bridge = await this.connection.getComputerBridge?.(
-                  () => authorize(requestedViewWasReset),
+                  authorize,
                   ownerSignal,
-                  () => {
-                    requestedViewWasReset =
-                      this.subscriptions.getOwnerSessionId(owner.id) === sessionId
-                  },
                   interaction
                 )
                 if (!bridge) throw new Error("当前后台不支持电脑操作。")
-                // Restore the current chat before admitting a run that can immediately ask for consent.
-                if (requestedViewWasReset)
-                  await this.subscriptions.waitForPrimarySnapshot(owner.id, sessionId, signal)
                 authorize()
                 privateSubmit = true
                 return await bridge.submit(id, prompt, authorize, signal, ordinarySignal)
               } catch (error) {
                 if (privateSubmit && !(error instanceof ComputerPromptNotSubmittedError))
                   throw error
-                // An ordinary message can still be sent when the view moved or the host never received its request.
+                if (binding.signal.aborted)
+                  throw new Error("电脑操作的主聊天已失效，请在连接恢复后重新发送。", { cause: error })
+                // Keep ordinary admission when native preparation explicitly did not submit.
                 ordinarySignal.throwIfAborted()
                 const client = await this.agentClient()
                 ordinarySignal.throwIfAborted()
+                binding.signal.throwIfAborted()
                 return client.sessions.admitPrompt(id, prompt, { signal: ordinarySignal })
               }
             },
@@ -759,7 +759,7 @@ export class DesktopSessionService {
     authorizeComputer?: () => void
   ): Promise<void> {
     const id = requireString(input?.permissionId, "权限请求 ID")
-    const permission = owner && this.subscriptions.getOwnerPermission(owner.id, id)
+    const permission = owner && this.bindings.getOwnerPermission(owner.id, id)
     if (permission?.payload.computerApproval === true) {
       if (
         !authorizeComputer ||
@@ -933,11 +933,12 @@ export class DesktopSessionService {
   }
 
   private async notifyDaemonRestart(client: VykorClient): Promise<void> {
-    await this.activitySubscriptions.replaceClient(client)
+    const activity = this.activitySubscriptions.replaceClient(client)
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.webContents.isDestroyed())
         window.webContents.send(IpcEvents.sessionDaemonRestarted)
     }
+    await activity
   }
 
   async switchDataDirectory(

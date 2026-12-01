@@ -40,7 +40,7 @@ export interface SessionScope {
 export interface SessionDependencies {
   primarySession?(owner: number): ExtensionSession | undefined
   onSessionUpdate?(listener: (owner: number) => void): () => void
-  sessionChanged?(owner: number, bindingId: string): void
+  sessionChanged?(owner: number, bindingId: string): boolean | void
 }
 export class WindowSessions {
   private routes = new Map<number, { sessionId: string | null }>()
@@ -153,6 +153,9 @@ export class WindowSessions {
       this.stop = undefined
     }
   }
+  catalogAvailable(owner: number) {
+    this.changed(owner)
+  }
   private changed(owner: number) {
     if (
       this.timers.has(owner) ||
@@ -170,14 +173,10 @@ export class WindowSessions {
           cursor = session?.state.lastSeq ?? null
         if (binding.notified?.token === session?.token && binding.notified?.cursor === cursor)
           continue
-        binding.notified = { token: session?.token, cursor }
-        this.deps.sessionChanged?.(owner, binding.id)
+        if (this.deps.sessionChanged?.(owner, binding.id) !== false)
+          binding.notified = { token: session?.token, cursor }
       }
     }, 200)
     this.timers.set(owner, timer)
-  }
-  releaseOwner(owner: number) {
-    this.routes.delete(owner)
-    this.refresh()
   }
 }

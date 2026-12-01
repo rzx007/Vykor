@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { execFileSync } from "node:child_process"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
@@ -39,7 +40,7 @@ it("revokes the exact Computer run synchronously before Chat Stop connects to th
 
 it("does not submit a preparing Computer prompt after an untargeted Chat Stop", async () => {
   const { service, connection } = serviceWithConnection()
-  vi.spyOn(service.subscriptions, "getOwnerSessionId").mockReturnValue("session")
+  const owner = await bindComputerSession(service)
   vi.spyOn(service, "agentClient").mockRejectedValue(new Error("daemon offline"))
   let finishPreparation!: () => void
   const preparing = new Promise<void>(resolve => { finishPreparation = resolve })
@@ -49,7 +50,7 @@ it("does not submit a preparing Computer prompt after an untargeted Chat Stop", 
     authorize()
     return { submit } as never
   })
-  const request = service.sendComputerPrompt({ id: 43 } as never, {
+  const request = service.sendComputerPrompt(owner, {
     id: "input", sessionId: "session", items: [{ type: "text", text: "打开记事本" }], attachments: [],
   }, () => {}, new AbortController().signal)
   await expect(service.interruptSession({ sessionId: "session" })).rejects.toThrow(/daemon offline/)
@@ -59,31 +60,14 @@ it("does not submit a preparing Computer prompt after an untargeted Chat Stop", 
   expect(submit).not.toHaveBeenCalled()
 })
 
-it("waits for its replacement snapshot when the first Computer request pairs the daemon", async () => {
-  const h = await pairingPrompt()
-  try {
-    await h.reset
-    const opening = h.openReplacement()
-    await Promise.resolve()
-    expect(h.submit).not.toHaveBeenCalled()
-    h.restore.resolve(h.snapshot)
-    await opening
-    await expect(h.request).resolves.toBeUndefined()
-    expect(h.submit).toHaveBeenCalledExactlyOnceWith("session", expect.objectContaining({ id: "input" }),
-      expect.any(Function), expect.any(AbortSignal), expect.any(AbortSignal))
-  } finally {
-    h.cleanup()
-  }
-})
-
 it("finishes an automatic message receipt after switching chats while revoking its Computer view", async () => {
   const { service, connection } = serviceWithConnection()
-  vi.spyOn(service.subscriptions, "getOwnerSessionId").mockReturnValue("session")
+  const owner = await bindComputerSession(service)
   const pending = Promise.withResolvers<void>()
   const submit = vi.fn(() => pending.promise)
   vi.spyOn(connection, "getComputerBridge").mockResolvedValue({ submit } as never)
   const invalidated = vi.spyOn(connection, "invalidateComputerView")
-  const request = service.sendComputerPrompt({ id: 43 } as never, {
+  const request = service.sendComputerPrompt(owner, {
     id: "ordinary", sessionId: "session", items: [{ type: "text", text: "打开记事本" }], attachments: [],
   }, () => {}, new AbortController().signal)
   await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce())
@@ -96,10 +80,33 @@ it("finishes an automatic message receipt after switching chats while revoking i
   await expect(request).resolves.toBeUndefined()
 })
 
+it("shares the Computer bridge document identity across submissions with separate request lifetimes", async () => {
+  const { service, connection } = serviceWithConnection()
+  const owner = await bindComputerSession(service)
+  const document = new AbortController()
+  const submit = vi.fn((_id, _prompt, _authorize, _signal: AbortSignal) => Promise.resolve())
+  const bridge = vi.spyOn(connection, "getComputerBridge").mockResolvedValue({ submit } as never)
+  try {
+    for (const id of ["first", "second"])
+      await service.sendComputerPrompt(owner, {
+        id, sessionId: "session", items: [{ type: "text", text: id }], attachments: [],
+      }, () => {}, document.signal)
+    expect(bridge.mock.calls.map(([, signal]) => signal)).toEqual([document.signal, document.signal])
+    const [first, second] = submit.mock.calls.map(([, , , signal]) => signal)
+    expect(first).not.toBe(second)
+    await bindComputerSession(service, undefined, owner)
+    expect(first?.aborted).toBe(true)
+    expect(second?.aborted).toBe(true)
+    expect(document.signal.aborted).toBe(false)
+  } finally {
+    service.subscriptions.clearAll()
+  }
+})
+
 it.each(["hidden", "before-submit", "uncertain-submit", "stop"] as const)(
   "preserves the ordinary message only when no Computer request was submitted (%s)", async phase => {
     const { service, connection } = serviceWithConnection()
-    vi.spyOn(service.subscriptions, "getOwnerSessionId").mockReturnValue("session")
+    const owner = await bindComputerSession(service)
     const plain = vi.fn().mockResolvedValue({})
     vi.spyOn(service, "agentClient").mockResolvedValue({ sessions: { admitPrompt: plain } } as never)
     const submit = vi.fn().mockRejectedValue(phase === "before-submit"
@@ -112,7 +119,7 @@ it.each(["hidden", "before-submit", "uncertain-submit", "stop"] as const)(
       }
       return { submit } as never
     })
-    const result = service.sendComputerPrompt({ id: 43 } as never, {
+    const result = service.sendComputerPrompt(owner, {
       id: "ordinary", sessionId: "session", items: [{ type: "text", text: "打开记事本" }], attachments: [],
     }, () => { if (phase === "hidden") throw new Error("hidden Desktop") }, new AbortController().signal)
     if (phase === "uncertain-submit" || phase === "stop") {
@@ -126,35 +133,52 @@ it.each(["hidden", "before-submit", "uncertain-submit", "stop"] as const)(
   }
 )
 
-it.each(["switch", "hide", "stop"] as const)("cancels a first paired Computer prompt when the user chooses to %s during reconnect", async action => {
-  const h = await pairingPrompt()
-  try {
-    await h.reset
-    const rejected = expect(h.request).rejects.toThrow(action === "stop" ? /停止/ : /daemon offline/)
-    if (action === "stop") {
-      await expect(h.service.interruptSession({ sessionId: "session" })).rejects.toThrow(/daemon offline/)
-    } else if (action === "hide") {
-      h.service.invalidateComputerView()
-    } else {
-      await h.service.subscriptions.openSession({ ...h.client, sessions: { getState: async () => ({
-        ...h.snapshot, session: { ...h.snapshot.session, id: "other" },
-      }) } }, h.owner, "other")
+it.each(["switch", "reopen", "navigate", "destroy", "revoke", "replace"] as const)(
+  "never revives a Computer submission whose binding changed during preparation (%s)", async change => {
+    const { service, connection, invalidate } = serviceWithConnection()
+    const grant = new AbortController()
+    const owner = await bindComputerSession(service, grant.signal)
+    const preparing = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const submit = vi.fn()
+    vi.spyOn(connection, "getComputerBridge").mockImplementation(async authorize => {
+      preparing.resolve()
+      await resume.promise
+      authorize()
+      return { submit } as never
+    })
+    const input = { id: "input", sessionId: "session", items: [{ type: "text" as const, text: "打开记事本" }], attachments: [] }
+    const request = service.sendComputerPrompt(owner, input, () => {}, new AbortController().signal)
+    const rejected = expect(request).rejects.toThrow(/主聊天已失效/)
+    try {
+      await preparing.promise
+      const old = service.bindings.getOwnerSessionToken(owner.id, "session")
+      if (change === "navigate") {
+        owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false } as never)
+        owner.emit("did-navigate", {} as never, "vykor-desktop://app/index.html", -1, "")
+      }
+      if (change === "destroy") owner.emit("destroyed")
+      if (change === "revoke") grant.abort()
+      if (change === "replace") invalidate()
+      if (change === "switch") await bindComputerSession(service, undefined, owner, "other")
+      if (change !== "destroy") await bindComputerSession(service, undefined, owner)
+      expect(old?.aborted).toBe(true)
+      resume.resolve()
+      await rejected
+      expect(submit).not.toHaveBeenCalled()
+    } finally {
+      resume.resolve()
+      service.subscriptions.clearAll()
     }
-    await rejected
-    h.restore.resolve(h.snapshot)
-    await h.openReplacement()
-    expect(h.submit).not.toHaveBeenCalled()
-  } finally {
-    h.cleanup()
   }
-})
+)
 
 it("uses the private reply only for a Computer approval delivered to the current primary session", async () => {
   const { service, connection } = serviceWithConnection()
   const reply = vi.spyOn(connection, "replyComputerApproval").mockResolvedValue()
   const authorize = vi.fn()
   const owner = { id: 43 } as never
-  vi.spyOn(service.subscriptions, "getOwnerPermission").mockImplementation((ownerId, permissionId) =>
+  vi.spyOn(service.bindings, "getOwnerPermission").mockImplementation((ownerId, permissionId) =>
     ownerId === 43 && permissionId === "protected" ? {
       id: "protected", sessionId: "session", toolName: "Computer", status: "pending",
       payload: { computerApproval: true }, createdAt: 1, updatedAt: 1,
@@ -342,44 +366,27 @@ function serviceWithConnection() {
   }
 }
 
-async function pairingPrompt() {
-  const { service, connection, invalidate } = serviceWithConnection()
-  const owner = { id: 43, once: vi.fn(), isDestroyed: () => false, send: vi.fn() } as never
+async function bindComputerSession(
+  service: DesktopSessionService,
+  scopedSignal?: AbortSignal,
+  owner = Object.assign(new EventEmitter(), { id: 43, isDestroyed: () => false, send: vi.fn() }) as unknown as Electron.WebContents,
+  sessionId = "session"
+) {
   const snapshot: SessionStateSnapshot = {
-    cursor: 1, session: { id: "session", title: "记事本", cwd: "D:/repo", model: "fixture", status: "idle", createdAt: 1, updatedAt: 1, metadata: {} },
+    cursor: 1,
+    session: { id: sessionId, title: "记事本", cwd: "D:/repo", model: "fixture", status: "idle", createdAt: 1, updatedAt: 1, metadata: {} },
     inputs: [], messages: [], parts: [], runs: [], attempts: [], permissions: [], tasks: [],
   }
   const client = {
     sessions: { getState: async () => snapshot },
-    events: { list: async () => [], stream: async function* () {} },
-  }
-  await service.subscriptions.openSession(client, owner, "session")
-  const removeInvalidation = service.subscriptions.onOwnerInvalidated((_owner, change) => {
-    if (!change?.daemonReset) service.invalidateComputerView(change?.nextSessionId)
-  })
-  const restore = Promise.withResolvers<SessionStateSnapshot>()
-  const reset = Promise.withResolvers<void>()
-  const submit = vi.fn(async (_id: string, _prompt: unknown, authorize: () => void) => { authorize() })
-  const lifetime = new AbortController()
-  vi.spyOn(service, "agentClient").mockRejectedValue(new Error("daemon offline"))
-  vi.spyOn(connection, "getComputerBridge").mockImplementation(async (authorize, _signal, onControlledReset) => {
-    onControlledReset?.()
-    invalidate()
-    authorize()
-    reset.resolve()
-    return { submit } as never
-  })
-  const request = service.sendComputerPrompt(owner, {
-    id: "input", sessionId: "session", items: [{ type: "text", text: "打开记事本" }], attachments: [],
-  }, () => {}, lifetime.signal)
-  void request.catch(() => {})
-  return {
-    service, client, owner, snapshot, restore, reset: reset.promise, submit, request,
-    openReplacement: () => service.subscriptions.openSession({ ...client, sessions: { getState: () => restore.promise } }, owner, "session"),
-    cleanup() {
-      lifetime.abort()
-      removeInvalidation()
-      service.subscriptions.clearAll()
+    events: {
+      list: async () => [],
+      stream: async function* ({ signal }: { signal?: AbortSignal }) {
+        if (signal && !signal.aborted)
+          await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }))
+      },
     },
   }
+  await service.subscriptions.openSession(client, owner, sessionId, { client, scopedSignal })
+  return owner
 }

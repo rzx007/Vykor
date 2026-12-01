@@ -155,7 +155,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
-function host(connected?: { primarySession: () => ReturnType<typeof desktopSessionService.subscriptions.primaryExtensionSession>; client: object }) {
+function host(connected?: { primarySession: () => ReturnType<typeof desktopSessionService.bindings.primarySession>; client: object }) {
   const dir = mkdtempSync(join(tmpdir(), "desktop-session-"))
   const prefs = new ExtensionPreferences(dir),
     docs = new DesktopExtensionDocumentStore(new WindowDocumentBudget())
@@ -218,6 +218,7 @@ function host(connected?: { primarySession: () => ReturnType<typeof desktopSessi
     revision: state.revision,
   }))
   const bytes = vi.fn(async () => ({ ...resource, bytes: html }))
+  const grantSignal = new AbortController().signal
   const service = new DesktopExtensionService({
     preferences: prefs,
     defaultStorePath: dir,
@@ -233,10 +234,15 @@ function host(connected?: { primarySession: () => ReturnType<typeof desktopSessi
     chooseFile: async () => null,
     getConnection: async () => ({
       client: connected?.client ?? state.primary.client,
+      signal: grantSignal,
       storePath: dir,
       resources: {
-        desktopCatalog: catalog,
-        desktopResource: bytes,
+        catalog,
+        readResource: bytes,
+        async *subscribe({ signal } = {}) {
+          yield { revision: state.revision }
+          if (!signal?.aborted) await new Promise<void>(resolve => signal?.addEventListener("abort", () => resolve(), { once: true }))
+        },
       },
     }),
   })
@@ -308,11 +314,11 @@ it("binds a scoped primary opened through IPC to extension reads without forward
     request: async () => ({ id: "grant", token, expiresAt: Date.now() + 60_000 }),
     requestResponse: revoke,
   } as never)
-  const { subscriptions } = desktopSessionService
+  const { subscriptions, bindings } = desktopSessionService
   const snapshots = vi.fn()
   const stopSnapshots = subscriptions.onOwnerSnapshot(snapshots)
   cleanups.push(() => { owner.emit("destroyed"); stopSnapshots() })
-  const h = host({ client: nativeClient, primarySession: () => subscriptions.primaryExtensionSession(owner.id) })
+  const h = host({ client: nativeClient, primarySession: () => bindings.primarySession(owner.id) })
   const bucket = h.state.primary.state.buckets.chat!
   const session = { ...bucket.session!, cwd: "D:/repo", model: "fixture" }
   const permission = {
@@ -324,12 +330,16 @@ it("binds a scoped primary opened through IPC to extension reads without forward
     createdAt: 3, payload: { session: { ...session, title: "实时标题", updatedAt: 3 } },
   }
   const part = sessionToolPart(h.state.primary, "m2", "tool")
+  const parts = Object.values(bucket.partsByMessageId).flat().filter(value => value.type === "text" || value.type === "tool")
   const detail = vi.fn(async (signal: AbortSignal) => {
     signal.throwIfAborted()
     return Response.json({ part: { ...part, output: { result: "scoped detail" } } })
   })
   const pendingSnapshot = Promise.withResolvers<Response>()
   const snapshotRequested = Promise.withResolvers<void>()
+  let snapshotCount = 0
+  let closeStream: (() => void) | undefined
+  const recovered = Promise.withResolvers<Response>()
   vi.stubGlobal("fetch", async (input: string, init: RequestInit) => {
     const url = new URL(input)
     const headers = new Headers(init.headers)
@@ -339,15 +349,20 @@ it("binds a scoped primary opened through IPC to extension reads without forward
     })
     expect(headers.get("authorization")).toBe("Bearer " + token)
     if (url.pathname === "/sessions/chat/state") {
+      if (++snapshotCount > 1) return recovered.promise
       snapshotRequested.resolve()
       return pendingSnapshot.promise
     }
+    if (url.pathname === "/sessions/outside/state")
+      return Response.json({ error: "Session is outside the credential scope" }, { status: 403 })
     if (url.pathname === "/sessions/chat/messages/m2/parts/tool") return detail(init.signal!)
     expect(url.pathname).toBe("/events/stream")
     expect(url.searchParams.get("sessionId")).toBe("chat")
     return new Response(new ReadableStream({ start(controller) {
       controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(changed)}\n\n`))
-      init.signal!.addEventListener("abort", () => controller.close(), { once: true })
+      const close = () => { controller.close(); init.signal!.removeEventListener("abort", close) }
+      closeStream = close
+      init.signal!.addEventListener("abort", close, { once: true })
     } }), { headers: { "content-type": "text/event-stream" } })
   })
   const handlers = sessionIpcContribution.register({
@@ -355,26 +370,29 @@ it("binds a scoped primary opened through IPC to extension reads without forward
   } as never)
   const event = { sender: owner, senderFrame: mainFrame } as never
   const openSession = handlers.find(item => item.channel === IpcChannels.sessionOpen)!
+  await expect(openSession.handler({ sender: owner, senderFrame: { ...mainFrame } } as never, "chat")).rejects.toThrow(/可信主窗口/)
+  await expect(openSession.handler({ sender: owner, senderFrame: { url: "vykor-preview://local/file" } } as never, "chat")).rejects.toThrow(/可信主窗口/)
+  await expect(openSession.handler(event, { sessionId: "chat", runId: "forged", connected: true })).rejects.toThrow(/会话 ID/)
   const readWorkflows = handlers.find(item => item.channel === IpcChannels.workflowRead)!
   const opening = openSession.handler(event, "chat")
   await snapshotRequested.promise
   const workflow = expect(readWorkflows.handler(event, { sessionId: "chat" }))
     .resolves.toMatchObject({ sessionId: "chat", runs: [] })
   try {
-    expect(subscriptions.getOwnerSessionId(owner.id)).toBeUndefined()
-    expect(subscriptions.getOwnerSessionToken(owner.id, session.id)).toBeUndefined()
+    expect(bindings.getOwnerSessionId(owner.id)).toBeUndefined()
+    expect(bindings.getOwnerSessionToken(owner.id, session.id)).toBeUndefined()
     expect(listWorkflows).not.toHaveBeenCalled()
   } finally {
     pendingSnapshot.resolve(Response.json({
-      cursor: 555, session, messages: bucket.messages, parts: [part],
+      cursor: 555, session, messages: bucket.messages, parts,
       inputs: [], runs: [], attempts: [], permissions: [permission], tasks: [],
     }))
     await expect(opening).resolves.toMatchObject({ session: { title: "标题" } })
     await workflow
   }
   expect(listWorkflows).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "chat" }))
-  expect(subscriptions.getOwnerSessionToken(owner.id, session.id)).toBeDefined()
-  expect(subscriptions.getOwnerPermission(owner.id, permission.id)).toEqual(permission)
+  expect(bindings.getOwnerSessionToken(owner.id, session.id)).toBeDefined()
+  expect(bindings.getOwnerPermission(owner.id, permission.id)).toEqual(permission)
   const binding = await h.open("record")
   await expect(h.request(binding, "session.readTool", { messageId: "m2", partId: "tool" }))
     .resolves.toMatchObject({ output: { result: "scoped detail" } })
@@ -385,6 +403,9 @@ it("binds a scoped primary opened through IPC to extension reads without forward
   }))
   expect(owner.send.mock.calls.filter(([channel]) => channel === IpcEvents.sessionUpdated)).toEqual([])
 
+  const page = await h.request(binding, "session.readMessages", { limit: 1 }) as { nextCursor: string }
+  expect(page.nextCursor).toBeTruthy()
+  const draft = await h.request(binding, "composer.insert", { text: "断线前的草稿" }) as { actionId: string }
   const started = Promise.withResolvers<AbortSignal>()
   detail.mockImplementationOnce(signal => {
     started.resolve(signal)
@@ -392,11 +413,29 @@ it("binds a scoped primary opened through IPC to extension reads without forward
   })
   const pending = expect(h.request(binding, "session.readTool", { messageId: "m2", partId: "tool" })).rejects.toThrow()
   const signal = await started.promise
-  const renew = handlers.find(item => item.channel === IpcChannels.sessionReadAccess)!
-  await renew.handler(event, true)
+  closeStream!()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(bindings.getOwnerSessionToken(owner.id, session.id)).toBeUndefined()
   expect(signal.aborted).toBe(true)
   await pending
+  await expect(h.request(binding, "session.readMessages", { cursor: page.nextCursor })).rejects.toThrow()
+  const confirmOldDraft = { bindingId: binding, actionId: draft.actionId }
+  recovered.resolve(Response.json({
+    cursor: 556, session, messages: bucket.messages, parts,
+    inputs: [], runs: [], attempts: [], permissions: [permission], tasks: [],
+  }))
+  await vi.advanceTimersByTimeAsync(300)
+  expect(bindings.getOwnerSessionToken(owner.id, session.id)).toBeDefined()
+  await expect(h.service.confirmSessionAction(owner.id, confirmOldDraft)).rejects.toThrow()
+  await expect(h.request(binding, "session.readMessages", { cursor: page.nextCursor })).rejects.toThrow()
+  await expect(h.request(binding, "session.readSummary")).resolves.toMatchObject({ title: "标题" })
+
+  const renew = handlers.find(item => item.channel === IpcChannels.sessionReadAccess)!
+  await renew.handler(event, true)
+  expect(bindings.getOwnerSessionToken(owner.id, session.id)).toBeUndefined()
   await expect(h.request(binding, "session.readSummary")).rejects.toThrow()
+  await expect(openSession.handler(event, "outside")).rejects.toMatchObject({ status: 403 })
+  expect(bindings.getOwnerSessionToken(owner.id, "outside")).toBeUndefined()
 })
 it("pins primary-session views and isolates per-session state and page cursors", async () => {
   const h = host(),
@@ -453,8 +492,8 @@ it("reads the catalog once for a message page and again after fetching tool deta
   expect(h.detail).toHaveBeenCalledTimes(1)
 })
 it("fences pending tool responses across a same-name connection replacement and a partial grant revocation", async () => {
-  const h = host(),
-    view = await h.open("record")
+  const h = host()
+  let view = await h.open("record")
   await expect(
     h.request(view, "session.readTool", { messageId: "m1", partId: "tool" })
   ).rejects.toThrow()
@@ -486,6 +525,10 @@ it("fences pending tool responses across a same-name connection replacement and 
     release(sessionToolPart(h.state.primary, "m2", "tool"))
     await expect(waiting).rejects.toThrow()
     await h.service.snapshot(5)
+    if (change === "reconnect") {
+      await expect(h.request(view, "session.readSummary")).rejects.toThrow()
+      view = await h.open("record")
+    }
   }
   await expect(h.request(view, "session.readSummary")).resolves.toMatchObject({ title: "标题" })
   await expect(h.request(view, "session.readMessages")).rejects.toThrow()
@@ -517,6 +560,20 @@ it("coalesces both subscribed views over one primary listener and removes it on 
   await vi.advanceTimersByTimeAsync(200)
   expect(h.changed).toHaveBeenCalledTimes(2)
   expect(h.listening()).toBe(false)
+})
+
+it("delivers the latest session update after the catalog can be verified again", async () => {
+  const h = host()
+  const view = await h.open("record")
+  await h.request(view, "session.subscribe")
+  h.catalog.mockRejectedValueOnce(new Error("offline"))
+  await expect(h.service.snapshot(5)).resolves.toMatchObject({ online: false })
+  h.state.primary.state.lastSeq++
+  h.emit()
+  await new Promise(resolve => setTimeout(resolve, 250))
+  expect(h.changed).not.toHaveBeenCalled()
+  await expect(h.service.snapshot(5)).resolves.toMatchObject({ online: true })
+  await vi.waitFor(() => expect(h.changed).toHaveBeenCalledExactlyOnceWith(5, view))
 })
 it("consumes action tickets once, rejects changed session or grants, and validates plugin-wide settings", async () => {
   const h = host(),

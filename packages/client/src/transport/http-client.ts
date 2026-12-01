@@ -6,6 +6,7 @@ import { ProtocolClient } from "../protocol/index.js";
 import { RuntimeResource, SessionResource, AttachmentResource, PermissionResource, JobResource, EventResource, FilesResource } from "../resources/index.js";
 import { SessionReadResource } from "../resources/session/session-read-resource.js";
 import { FileReadResource } from "../resources/files/files-resource.js";
+import { DesktopExtensionResource } from "../resources/extensions/desktop-extension-resource.js";
 
 export class VykorClient {
   readonly protocol: ProtocolClient;
@@ -18,6 +19,7 @@ export class VykorClient {
   readonly events: EventResource;
   readonly files: FilesResource;
   readonly file: FileReadResource;
+  readonly desktopExtensions: DesktopExtensionResource;
 
   constructor(options: VykorClientOptions) {
     const transport = new HttpTransport(options);
@@ -32,5 +34,6 @@ export class VykorClient {
     this.session = new SessionReadResource(this.sessions, transport, this.events, this.permissions);
     this.files = new FilesResource(transport);
     this.file = new FileReadResource(this.files);
+    this.desktopExtensions = new DesktopExtensionResource(transport, sse);
   }
 }

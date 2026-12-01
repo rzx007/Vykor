@@ -5,6 +5,7 @@
 | 目录 | 资源与用途 |
 | --- | --- |
 | [configuration/](./configuration/README.md) | `PermissionResource` 查询和回复运行权限请求 |
+| [extensions/](./extensions/README.md) | `desktopExtensions` 读取获准扩展目录、指定资源和目录修订 |
 | [files/](./files/README.md) | `FilesResource` 读取会话工作区目录、文件信息、文本并查找文件或内容 |
 | [runtime/](./runtime/README.md) | `RuntimeResource` 读取已有能力，`JobResource` 观察和控制后台/子任务 |
 | [session/](./session/README.md) | `SessionResource` 生命周期、`AttachmentResource` 附件、`EventResource` 事件 |

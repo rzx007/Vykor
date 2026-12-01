@@ -15,6 +15,8 @@ export interface ApplicationEventStreamOptions {
   after?: number;
   sessionId?: string;
   includeGlobal?: boolean;
+  /** Subscribe at the current cursor and queue only this global event type. */
+  liveGlobalType?: SessionEventRecord["type"];
   signal?: AbortSignal;
 }
 
@@ -30,6 +32,7 @@ export interface ApplicationEventSubscription {
 interface Subscriber {
   sessionId?: string;
   includeGlobal?: boolean;
+  liveGlobalType?: SessionEventRecord["type"];
   after: number;
   queuedThrough: number;
   queue: SessionEventRecord[];
@@ -86,6 +89,7 @@ export class ApplicationEventService {
     const subscriber: Subscriber = {
       sessionId: options.sessionId,
       includeGlobal: options.includeGlobal,
+      liveGlobalType: options.liveGlobalType,
       after: options.after ?? 0,
       queuedThrough: options.after ?? 0,
       queue: [],
@@ -104,6 +108,7 @@ export class ApplicationEventService {
       throw error;
     }
     subscriber.queue = subscriber.queue.filter(event => event.seq > snapshotCursor);
+    if (subscriber.liveGlobalType) subscriber.after = snapshotCursor;
     subscriber.queuedThrough = Math.max(subscriber.after, snapshotCursor, subscriber.queue.at(-1)?.seq ?? 0);
     const abort = () => this.terminate(subscriber);
     subscriber.cleanup = () => options.signal?.removeEventListener("abort", abort);
@@ -134,7 +139,9 @@ export class ApplicationEventService {
     if (this.closed) return;
     for (const subscriber of this.subscribers) {
       if (event.seq <= subscriber.queuedThrough) continue;
-      if (!matchesSessionEventScope(event, subscriber.sessionId, subscriber.includeGlobal)) {
+      if (subscriber.liveGlobalType
+        ? event.sessionId !== undefined || event.type !== subscriber.liveGlobalType
+        : !matchesSessionEventScope(event, subscriber.sessionId, subscriber.includeGlobal)) {
         continue;
       }
       if (subscriber.queue.length >= MAX_BUFFERED_EVENTS) {
@@ -155,6 +162,11 @@ export class ApplicationEventService {
       this.terminate(subscriber);
     }
     this.subscribers.clear();
+  }
+
+  closeLiveGlobal(type: SessionEventRecord["type"]): void {
+    for (const subscriber of this.subscribers)
+      if (subscriber.liveGlobalType === type) this.terminate(subscriber);
   }
 
   private async *stream(

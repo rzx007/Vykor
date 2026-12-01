@@ -161,11 +161,11 @@ describe("SessionSubscriptionService coalescing", () => {
     })
     try {
       await service.openSession(client as never, contents as never, "s1")
-      const initial = service.primaryExtensionSession(contents.id)
+      const initial = service.bindings.primarySession(contents.id)
       expect(initial?.state.lastSeq).toBe(1)
       expect(initial?.client).toBe(client)
       await vi.advanceTimersByTimeAsync(1)
-      const updated = service.primaryExtensionSession(contents.id)
+      const updated = service.bindings.primarySession(contents.id)
       expect(updated?.token).toBe(initial?.token)
       expect(updated?.state.lastSeq).toBe(101)
       expect(updated?.state.buckets.s1?.partsByMessageId.m1?.[0]?.text).toBe("x".repeat(100))
@@ -627,7 +627,7 @@ describe("SessionSubscriptionService coalescing", () => {
     await service.openSession(client as never, contents as never, "s1")
     await vi.advanceTimersByTimeAsync(1)
 
-    expect(service.primaryExtensionSession(contents.id)).toBeUndefined()
+    expect(service.bindings.primarySession(contents.id)).toBeUndefined()
     expect(sent).toHaveLength(1)
     expect((sent[0]!.payload as DesktopSessionUpdate)).toMatchObject({
       kind: "snapshot",
@@ -651,7 +651,7 @@ describe("SessionSubscriptionService coalescing", () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(sent).toHaveLength(0)
 
-    service.closeSession(contents.id)
+    service.bindings.closeOwner(contents.id)
     await vi.advanceTimersByTimeAsync(1)
     await vi.advanceTimersByTimeAsync(50)
 

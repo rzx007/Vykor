@@ -71,12 +71,6 @@ export class DesktopPluginService {
     this.gitSelections = new PluginGitSelectionStore(this.now)
   }
 
-  async desktopResources(
-    client: Awaited<ReturnType<typeof desktopSessionService.agentClient>>
-  ): Promise<DesktopPluginResource> {
-    return new DesktopPluginResource(await desktopSessionService.daemonTransport(client))
-  }
-
   async marketplaceCatalog(input: { cwd: string; refresh?: boolean }) {
     return this.withDaemonRetry((client) =>
       client.plugins.marketplaceCatalog({ cwd: normalizeCwd(input.cwd), refresh: input.refresh })

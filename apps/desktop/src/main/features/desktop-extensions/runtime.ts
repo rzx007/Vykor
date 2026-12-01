@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog } from "electron"
+import { app, BrowserWindow, dialog, type WebContents } from "electron"
 import { join } from "node:path"
 import { getDataRoot, resolveUserDataPaths } from "@vykor/host-config/paths"
 import { DesktopExtensionEvents } from "../../../shared/desktop-extension-types"
@@ -6,79 +6,90 @@ import type { AppContext } from "../../core/app-context"
 import { desktopSessionService } from "../session/session-service"
 import { desktopExtensionDocuments } from "../plugin-apps/document-protocol"
 import { requireDesktopPluginAppService } from "../plugin-apps/service-runtime"
-import { desktopPluginService } from "../plugin/plugin-service"
+import { desktopRendererSessionAccess } from "../session/renderer-session-access"
 import { DesktopExtensionService } from "./service"
 import { ExtensionPreferences } from "./preferences"
 
 export function createDesktopExtensions(ctx: AppContext) {
-  const service = new DesktopExtensionService({
-    preferences: new ExtensionPreferences(join(app.getPath("userData"), "desktop-extensions")),
-    defaultStorePath: resolveUserDataPaths(getDataRoot()).sessionsDatabasePath,
-    documents: desktopExtensionDocuments,
-    primarySession: (id) => desktopSessionService.subscriptions.primaryExtensionSession(id),
-    onSessionUpdate: (listener) =>
-      desktopSessionService.subscriptions.onPrimaryExtensionUpdate(listener),
-    sessionChanged(owner, bindingId) {
-      const contents = ctx.windowManager.getMain()?.webContents
-      if (contents?.id === owner && !contents.isDestroyed())
+  const preferences = new ExtensionPreferences(join(app.getPath("userData"), "desktop-extensions"))
+  const claim = desktopRendererSessionAccess(ctx)
+  const services = new Map<number, DesktopExtensionService>()
+  function serviceFor(contents: WebContents) {
+    const active = services.get(contents.id)
+    if (active) return active
+    const isCurrentOwner = (id: number) =>
+      id === contents.id && !contents.isDestroyed() && ctx.windowManager.getMain()?.webContents === contents
+    const service = new DesktopExtensionService({
+      preferences,
+      defaultStorePath: resolveUserDataPaths(getDataRoot()).sessionsDatabasePath,
+      documents: desktopExtensionDocuments,
+      primarySession: (id) => desktopSessionService.bindings.primarySession(id),
+      onSessionUpdate: (listener) =>
+        desktopSessionService.bindings.onPrimaryUpdate(listener),
+      sessionChanged(owner, bindingId) {
+        if (!isCurrentOwner(owner)) return false
         contents.send(DesktopExtensionEvents.sessionChanged, { bindingId })
-    },
-    ownerEpoch: (id) => requireDesktopPluginAppService().ownerEpoch(id),
-    liveFrames: (id) => {
-      const contents = ctx.windowManager.getMain()?.webContents
-      return contents?.id === id && !contents.isDestroyed()
-        ? contents.mainFrame.framesInSubtree.map((frame) => frame.frameTreeNodeId)
-        : []
-    },
-    async getConnection() {
-      const client = await desktopSessionService.agentClient()
-      const storePath = desktopSessionService.connection.connectedStorePath?.(client)
-      if (!storePath) throw new Error("桌面扩展无法核对当前数据位置。")
-      const resources = await desktopPluginService.desktopResources(client)
-      return {
-        client,
-        storePath,
-        resources,
-      }
-    },
-    chooseFile: async (owner) => {
-      const win = ctx.windowManager.getMain()
-      if (!win || win.webContents.id !== owner)
-        throw new Error("desktop_extension_owner_unavailable")
-      const selection = await dialog.showOpenDialog(win, {
-        title: "导入起始页图片",
-        properties: ["openFile"],
-        filters: [{ name: "PNG、WebP 或 GIF 图片", extensions: ["png", "webp", "gif"] }],
-      })
-      return selection.canceled ? null : (selection.filePaths[0] ?? null)
-    },
-    changed(snapshot) {
-      const contents = ctx.windowManager.getMain()?.webContents
-      if (contents && !contents.isDestroyed()) contents.send(DesktopExtensionEvents.changed, snapshot)
-    },
+      },
+      ownerEpoch: (id) => isCurrentOwner(id) ? requireDesktopPluginAppService().ownerEpoch(id) : undefined,
+      liveFrames: (id) =>
+        isCurrentOwner(id)
+          ? contents.mainFrame.framesInSubtree.map((frame) => frame.frameTreeNodeId)
+          : [],
+      async getConnection(owner) {
+        if (!isCurrentOwner(owner)) throw new Error("desktop_extension_owner_unavailable")
+        const grant = await claim({ sender: contents, senderFrame: contents.mainFrame })
+        const storePath = desktopSessionService.connection.connectedStorePath?.(grant.client)
+        if (!storePath || grant.signal.aborted) throw new Error("桌面扩展无法核对当前数据位置。")
+        return {
+          client: grant.client,
+          signal: grant.signal,
+          storePath,
+          resources: grant.scopedClient.desktopExtensions,
+          checkDaemonReplacement: () => desktopSessionService.connection.invalidateIfDaemonReplaced?.(grant.client),
+        }
+      },
+      chooseFile: async (owner) => {
+        const win = ctx.windowManager.getMain()
+        if (!win || win.webContents.id !== owner)
+          throw new Error("desktop_extension_owner_unavailable")
+        const selection = await dialog.showOpenDialog(win, {
+          title: "导入起始页图片",
+          properties: ["openFile"],
+          filters: [{ name: "PNG、WebP 或 GIF 图片", extensions: ["png", "webp", "gif"] }],
+        })
+        return selection.canceled ? null : (selection.filePaths[0] ?? null)
+      },
+      changed(snapshot) {
+        if (isCurrentOwner(contents.id))
+          contents.send(DesktopExtensionEvents.changed, snapshot)
+      },
+    })
+    services.set(contents.id, service)
+    return service
+  }
+  const stopInvalidation = desktopSessionService.onDaemonInvalidated(() => {
+    for (const service of services.values()) service.invalidateConnection()
   })
-  const stopInvalidation = desktopSessionService.onDaemonInvalidated(() =>
-    service.invalidateConnection()
-  )
-  const stopCatalog = desktopSessionService.activitySubscriptions.onDesktopCatalog(
-    (owner, client, revision) => service.observeCatalog(owner, client, revision)
-  )
+  const release = (owner: number) => {
+    services.get(owner)?.dispose()
+    services.delete(owner)
+  }
   const onWindowCreated = (_event: Electron.Event, window: BrowserWindow) => {
     const contents = window.webContents,
       owner = contents.id
-    contents.on("did-start-navigation", (_event, _url, inPlace, main) => {
-      if (main && !inPlace) service.releaseOwner(owner)
+    contents.on("did-start-navigation", (details) => {
+      if (details.isMainFrame && !details.isSameDocument) release(owner)
     })
-    contents.once("destroyed", () => service.releaseOwner(owner))
+    contents.on("render-process-gone", () => release(owner))
+    contents.once("destroyed", () => release(owner))
   }
   app.on("browser-window-created", onWindowCreated)
   return {
-    service,
+    serviceFor,
     dispose() {
       stopInvalidation()
-      stopCatalog()
       app.off("browser-window-created", onWindowCreated)
-      service.dispose()
+      for (const owner of services.keys()) release(owner)
     },
   }
 }

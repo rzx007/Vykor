@@ -24,4 +24,5 @@ export type {
   JobCapabilities, JobTarget, JobInputReceipt, JobListResult, JobKind, JobReadResult, JobStatus, JobWaitResult,
   OrdinaryPromptReceipt, OrdinaryPromptReconciliation,
   OrdinarySessionCreateInput, OrdinarySessionCreation, OrdinarySessionCreationReconciliation, OrdinarySessionModels,
+  ApprovedDesktopCatalog, ApprovedDesktopResourceRequest, DesktopContributionEntry, DesktopContributionResource,
 } from "@vykor/protocol";

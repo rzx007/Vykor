@@ -121,6 +121,7 @@ function MountedFrame({
   const [error, setError] = useState("")
   const element = useRef<HTMLIFrameElement>(null)
   const host = useDesktopExtensions()!
+  const observeCatalog = host.observeCatalog
   const sessionViews = useSessionViews()
   const [started, setStarted] = useState(!sessionId)
   const workbenchPaused =
@@ -204,6 +205,7 @@ function MountedFrame({
       const rect = frame.getBoundingClientRect()
       const entry = findEntry(host.snapshot, pinned, pinned.placement)
       return {
+        catalog: host.snapshot,
         context: host.context,
         scope: sessionId || pinned.followSession ? sessionViews?.sessionId : undefined,
         handleAction: sessionViews?.handleAction,
@@ -252,7 +254,7 @@ function MountedFrame({
         },
       }
     }
-    const port = bindFramePort(frame, mount.bindingId, api, read, setError)
+    const port = bindFramePort(frame, mount.bindingId, api, read, setError, observeCatalog)
     connection.current = port
     const observer = new ResizeObserver(port.update)
     observer.observe(frame)
@@ -263,7 +265,7 @@ function MountedFrame({
       observer.disconnect()
       window.removeEventListener("resize", port.update)
     }
-  }, [api, error, mount, pinned, sessionId])
+  }, [api, error, mount, observeCatalog, pinned, sessionId])
 
   useEffect(() => {
     if (error && mount) void api.release({ bindingId: mount.bindingId }).catch(() => {})

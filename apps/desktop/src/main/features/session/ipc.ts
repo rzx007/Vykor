@@ -1,8 +1,7 @@
 import { requireDesktopPluginAppService } from "../plugin-apps/service-runtime"
 import { stat } from "node:fs/promises"
 import { isAbsolute } from "node:path"
-import type { WebContents } from "electron"
-import { VykorApiError, VykorClient } from "@rzx/client"
+import { VykorApiError } from "@rzx/client"
 import { mainDocumentOrigin } from "../../core/ipc/trusted-sender"
 import { IpcChannels } from "../../../shared/ipc-channels"
 import type {
@@ -36,15 +35,15 @@ import type {
 import type { IpcContribution } from "../../core/ipc/types"
 import { assertComputerSender, computerPromptOwner } from "../computer/ipc"
 import { desktopSessionService } from "./session-service"
-import { rendererSessionAccess } from "./renderer-session-access"
+import { desktopRendererSessionAccess } from "./renderer-session-access"
 import { readLegacyRendererStorage } from "../business-data/legacy-renderer-storage"
 
 export const sessionIpcContribution: IpcContribution = {
   id: "session",
   register(ctx) {
     // Includes local context preparation, before sendPrompt reaches daemon admission.
-    const claimSessionAccess = rendererSessionAccess(ctx, desktopSessionService.connection, client => desktopSessionService.daemonTransport(client))
-    let temporarySessions = new WeakMap<WebContents, Set<string>>()
+    const claimSessionAccess = desktopRendererSessionAccess(ctx)
+    let temporarySessions = new WeakMap<AbortSignal, Set<string>>()
     desktopSessionService.connection.onInvalidated(() => { temporarySessions = new WeakMap() })
     const promptSubmissions = new Map<string, Set<Promise<void>>>()
     return [
@@ -227,11 +226,14 @@ export const sessionIpcContribution: IpcContribution = {
       {
         channel: IpcChannels.sessionCreate,
         handler: async (event, input) => {
+          const document = desktopSessionService.bindings.documentSignal(event.sender)
+          document.throwIfAborted()
+          const ownedSessions = temporarySessions
           const session = await desktopSessionService.createSession(input as CreateDesktopSessionInput)
-          if (session.storage === "memory") {
-            const owned = temporarySessions.get(event.sender) ?? new Set<string>()
+          if (session.storage === "memory" && !document.aborted && ownedSessions === temporarySessions) {
+            const owned = ownedSessions.get(document) ?? new Set<string>()
             owned.add(session.id)
-            temporarySessions.set(event.sender, owned)
+            ownedSessions.set(document, owned)
           }
           return session
         },
@@ -241,23 +243,20 @@ export const sessionIpcContribution: IpcContribution = {
         handler: async (event, sessionId) => {
           const origin = mainDocumentOrigin(ctx, event)
           if (!origin) throw new Error("只有可信主窗口可以绑定主会话。")
-          const id = String(sessionId ?? "")
-          if (temporarySessions.get(event.sender)?.has(id))
+          if (typeof sessionId !== "string") throw new Error("会话 ID 必须是文本。")
+          const id = sessionId
+          const document = desktopSessionService.bindings.documentSignal(event.sender)
+          if (temporarySessions.get(document)?.has(id))
             return desktopSessionService.openOwnedTemporarySession(event.sender, id)
-          const access = await claimSessionAccess(event, undefined)
-          const client = new VykorClient({
-            ...access.credential,
-            fetch: (url, init) => {
-              const headers = new Headers(init?.headers)
-              headers.set("origin", origin)
-              return fetch(url, { ...init, headers })
-            },
-          })
-          return desktopSessionService.subscriptions.openSession(client, event.sender, id, {
-            client: access.client,
-            scopedSignal: access.signal,
-            getMessagePart: (messageId, partId, signal) =>
-              client.sessions.getMessagePart(id, messageId, partId, { signal }),
+          return desktopSessionService.subscriptions.openPrimary(event.sender, id, async () => {
+            const access = await claimSessionAccess(event, undefined)
+            const client = access.scopedClient
+            return { client, access: {
+              client: access.client,
+              scopedSignal: access.signal,
+              getMessagePart: (messageId, partId, signal) =>
+                client.sessions.getMessagePart(id, messageId, partId, { signal }),
+            } }
           })
         },
       },

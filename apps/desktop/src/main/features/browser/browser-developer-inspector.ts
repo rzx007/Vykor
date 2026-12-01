@@ -93,6 +93,8 @@ type DeveloperLease = {
   paused: boolean
   currentUrl: string
   approvedByUs: boolean
+  binding?: AbortSignal
+  releaseBinding?: () => void
   expiryTimer?: ReturnType<typeof setTimeout>
   console: DeveloperConsoleEntry[]
   network: DeveloperNetworkEntry[]
@@ -220,8 +222,10 @@ export class BrowserDeveloperInspector {
       cwd: string
       url: string
       navigationEpoch: number
-    }
+    },
+    binding?: AbortSignal
   ): Promise<{ expiresAt: number }> {
+    binding?.throwIfAborted()
     if (this.lease && this.lease.sessionId !== target.sessionId) {
       throw new Error("Another session is already capturing browser diagnostics.")
     }
@@ -247,6 +251,7 @@ export class BrowserDeveloperInspector {
       paused: false,
       currentUrl: target.url,
       approvedByUs: false,
+      binding,
       console: [],
       network: [],
       droppedConsole: 0,
@@ -266,6 +271,11 @@ export class BrowserDeveloperInspector {
       guest,
     }
     this.lease = lease
+    if (binding) {
+      const revoke = () => this.stopDiagnostics("window session changed")
+      binding.addEventListener("abort", revoke, { once: true })
+      lease.releaseBinding = () => binding.removeEventListener("abort", revoke)
+    }
     lease.expiryTimer = setTimeout(() => {
       if (this.lease === lease) this.stopDiagnostics("expired")
     }, DEVELOPER_DIAGNOSTICS_TTL_MS)
@@ -317,11 +327,11 @@ export class BrowserDeveloperInspector {
 
   readDiagnostics(
     guest: DeveloperGuest,
-    input: { sessionId: string; scope: string; navigationEpoch: number }
+    input: { sessionId: string; scope: string; navigationEpoch: number; binding?: AbortSignal }
   ): DeveloperDiagnosticsPage {
     const lease = this.lease
     if (!lease) throw new Error("No browser diagnostics capture is active.")
-    if (lease.sessionId !== input.sessionId) {
+    if (lease.sessionId !== input.sessionId || lease.binding !== input.binding) {
       throw new Error("This session does not own the active browser diagnostics capture.")
     }
     if (lease.webContentsId !== guest.id || lease.scope !== input.scope) {
@@ -351,6 +361,7 @@ export class BrowserDeveloperInspector {
     const lease = this.lease
     if (!lease) return false
     this.lease = undefined
+    lease.releaseBinding?.()
     if (lease.expiryTimer) clearTimeout(lease.expiryTimer)
     try {
       lease.debugger.off("message", lease.listeners.message)

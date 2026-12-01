@@ -193,6 +193,7 @@ export interface DaemonApplicationOptions {
  * daemon 对外暴露的能力面。HTTP 路由只调这些，不自己造 Agent、不自己写会话记录。
  */
 export interface DurableAgentApplication {
+  readonly desktopChangeRevision?: number;
   readonly files?: SessionFileService;
   createMaintenanceService?(host?: Pick<MaintenanceApplicationContext, "logs" | "settings"> & { beforeClose?(): void }): ReturnType<typeof createMaintenanceApplicationService>;
   readonly diagnosticState?: { phase: "starting" | "ready" | "failed" | "closing" | "closed"; accepting: boolean };
@@ -302,6 +303,11 @@ export class DaemonApplication implements DurableAgentApplication {
   private closePromise?: Promise<void>;
   private releaseContextUsageLiveAssembler?: () => void;
   private releasePluginChanges?: () => void;
+  private desktopRevision = 0;
+
+  get desktopChangeRevision(): number {
+    return this.desktopRevision;
+  }
   private readyState: "starting" | "ready" | "failed" | "closing" | "closed" = "starting";
   get diagnosticState() { return { phase: this.readyState, accepting: this.readyState === "ready" && this.operationGate.accepting }; }
   private ownerLease: ApplicationOwnerLease;
@@ -356,9 +362,11 @@ export class DaemonApplication implements DurableAgentApplication {
       this.events = new ApplicationEventService(store.conversations);
       this.eventPublisher = new SessionEventPublisher(store.conversations, this.events);
       this.releasePluginChanges = subscribeInstalledPluginChanges(getInstalledPluginStorePath(), revision => {
+        this.desktopRevision = revision;
         try {
           this.events.broadcastEvent(store.conversations.appendEvent({ type: "plugin.desktop.changed", payload: { revision } }));
         } catch (error) {
+          this.events.closeLiveGlobal("plugin.desktop.changed");
           options.log({ level: "error", event: "plugin.desktop.changed.publish_failed", error: String(error) });
         }
       });

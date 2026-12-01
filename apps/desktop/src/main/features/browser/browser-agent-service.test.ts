@@ -171,7 +171,7 @@ describe("BrowserAgentService click actions", () => {
   })
 
   it("discards an approval when the window switches away from the subscribed session", async () => {
-    let ownerToken = {}
+    let ownerToken = new AbortController().signal
     const approval = Promise.withResolvers<boolean>()
     const requested = Promise.withResolvers<void>()
     const action = service.execute({
@@ -190,7 +190,7 @@ describe("BrowserAgentService click actions", () => {
         : undefined,
     })
     await requested.promise
-    ownerToken = {}
+    ownerToken = new AbortController().signal
     approval.resolve(true)
 
     await expect(action).rejects.toThrow(/session changed/i)
@@ -199,7 +199,7 @@ describe("BrowserAgentService click actions", () => {
   })
 
   it("discards an approval when the same URL reloads during the prompt", async () => {
-    const ownerToken = {}
+    const ownerToken = new AbortController().signal
     const approval = Promise.withResolvers<boolean>()
     const requested = Promise.withResolvers<void>()
     const action = service.execute({
@@ -224,7 +224,7 @@ describe("BrowserAgentService click actions", () => {
     expect(page.captureCount).toBe(0)
   })
   it("rejects a click target from before a same-address reload", async () => {
-    const ownerToken = {}
+    const ownerToken = new AbortController().signal
     const scope = { signal: new AbortController().signal, getOwnerSessionToken: () => ownerToken }
     const input = {
       sessionId: "session-1",

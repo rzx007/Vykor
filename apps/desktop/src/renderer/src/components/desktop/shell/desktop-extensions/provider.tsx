@@ -23,6 +23,7 @@ export function DesktopExtensionsProvider({
   const api = window.desktop?.desktopExtensions
   const { resolvedTheme, resolvedReducedMotion, setExtensionTheme } = useAppearance()
   const [snapshot, setSnapshot] = useState<DesktopExtensionSnapshot | null>(null)
+  const catalogObservers = useRef(new Set<(snapshot: DesktopExtensionSnapshot) => void>())
   const [catalogError, setCatalogError] = useState(false)
   const snapshotRef = useRef(snapshot)
   const generation = useRef(0)
@@ -35,6 +36,7 @@ export function DesktopExtensionsProvider({
     if (token !== generation.current) return
     setCatalogError(false)
     snapshotRef.current = next
+    for (const listener of catalogObservers.current) listener(next)
     setSnapshot(next)
     const restore = next.online && restoreSource.current !== next.sourceKey
     if (restore) restoreSource.current = next.sourceKey
@@ -58,6 +60,11 @@ export function DesktopExtensionsProvider({
       }
       return kept
     })
+  }, [])
+
+  const observeCatalog = useCallback((listener: (snapshot: DesktopExtensionSnapshot) => void) => {
+    catalogObservers.current.add(listener)
+    return () => { catalogObservers.current.delete(listener) }
   }, [])
 
   const refreshCatalog = useCallback(() => {
@@ -145,6 +152,7 @@ export function DesktopExtensionsProvider({
     <ExtensionContext.Provider
       value={{
         snapshot,
+        observeCatalog,
         catalogError,
         refreshCatalog,
         context: {

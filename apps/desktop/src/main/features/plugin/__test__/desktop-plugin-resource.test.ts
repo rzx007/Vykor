@@ -2,25 +2,6 @@ import { CURRENT_PROTOCOL_VERSION, HttpTransport } from "@rzx/client";
 import { expect, it } from "vitest";
 import { DesktopPluginResource } from "../desktop-plugin-resource";
 
-it("reads desktop resources by scope, package digest and opaque resource ID and decodes exact bytes", async () => {
-  const requests: URL[] = [];
-  const catalog = { revision: 3, contributions: [], settingsByPlugin: {}, diagnostics: [] };
-  const resourceId = "avatar:image";
-  const bytes = Uint8Array.from([0, 255, 128, 1]);
-  const resource = { resourceId, mimeType: "image/png", sha256: "a".repeat(64) };
-  const plugins = new DesktopPluginResource(new HttpTransport({ baseUrl: "http://daemon.test", fetch: async input => {
-    const url = new URL(String(input));
-    if (url.pathname === "/capabilities") return Response.json({ serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: {} });
-    requests.push(url);
-    return Response.json(url.pathname === "/plugins/desktop" ? catalog : { ...resource, bytesBase64: Buffer.from(bytes).toString("base64") });
-  } }));
-  expect(await plugins.desktopCatalog()).toEqual(catalog);
-  const expectedPackageDigest = "b".repeat(64);
-  expect(await plugins.desktopResource({ pluginId: "test.desktop", scope: "managed", resourceId, expectedPackageDigest })).toEqual({ ...resource, bytes });
-  expect(requests.map(url => url.pathname)).toEqual(["/plugins/desktop", "/plugins/test.desktop/desktop/resources/avatar%3Aimage"]);
-  expect(Object.fromEntries(requests[1]!.searchParams)).toEqual({ scope: "managed", expectedPackageDigest });
-});
-
 it("reads archive preview and preserves structured installation failures", async () => {
   const requests: Request[] = [];
   const preview = {

@@ -109,7 +109,7 @@ function startDesktopApplication(): void {
         return clientForPluginApps(agent, await desktopSessionService.daemonTransport(agent))
       },
       getOwnerSessionToken: (id, sessionId) =>
-        desktopSessionService.subscriptions.getOwnerSessionToken(id, sessionId),
+        desktopSessionService.bindings.getOwnerSessionToken(id, sessionId),
     })
     setDesktopPluginAppService(pluginApps)
     desktopSessionService.connection.onInvalidated(() => pluginApps.invalidateConnection())
@@ -119,7 +119,7 @@ function startDesktopApplication(): void {
 
     desktopExtensions = createDesktopExtensions(ctx)
     ipcRegistry = new IpcRegistry(ctx)
-    ipcRegistry.register(desktopExtensionsIpc(desktopExtensions.service))
+    ipcRegistry.register(desktopExtensionsIpc(desktopExtensions.serviceFor))
     const disconnectComputer = () => {
       void desktopSessionService.disconnectComputer()
     }

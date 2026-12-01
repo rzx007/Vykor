@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto"
+import type { VykorClient } from "@rzx/client"
 import type {
-  DesktopContributionCatalog,
+  ApprovedDesktopCatalog,
   DesktopContributionResource,
-  DesktopResourceRequest,
 } from "@vykor/protocol"
 import { copyPluginAppJson, DESKTOP_PLACEMENTS, isDesktopSettingValue } from "@vykor/protocol"
 import { join } from "node:path"
@@ -48,17 +48,16 @@ import {
 } from "./session-access"
 
 export interface ExtensionConnection {
+  // Main's connection identity, also used by the 4A window session bindings.
   client: object
+  // The trusted top document's ordinary credential lifetime.
+  signal: AbortSignal
   storePath: string
-  resources: {
-    desktopCatalog(): Promise<DesktopContributionCatalog>
-    desktopResource(
-      input: DesktopResourceRequest
-    ): Promise<DesktopContributionResource & { bytes: Uint8Array }>
-  }
+  resources: Pick<VykorClient["desktopExtensions"], "catalog" | "readResource" | "subscribe">
+  checkDaemonReplacement?(): void
 }
 interface Dependencies extends SessionDependencies {
-  getConnection(): Promise<ExtensionConnection>
+  getConnection(owner: number): Promise<ExtensionConnection>
   defaultStorePath: string
   preferences: ExtensionPreferences
   documents: IsolatedDocumentStore
@@ -70,6 +69,8 @@ interface Dependencies extends SessionDependencies {
 type Input<K extends keyof DesktopExtensionsAPI> = Parameters<DesktopExtensionsAPI[K]>[0]
 interface Authority {
   generation: number
+  revision: number
+  signal: AbortSignal
   sourceKey: string
   connection: ExtensionConnection
   entries: DesktopExtensionEntry[]
@@ -113,19 +114,27 @@ export class DesktopExtensionService {
   private connection?: ExtensionConnection
   private revision = -1
   private minRevision = -1
+  private catalogScope = new AbortController()
+  private stream?: { stop: AbortController; ready: Promise<void> }
   private entries: DesktopExtensionEntry[] = []
-  private settingsByPlugin: DesktopContributionCatalog["settingsByPlugin"] = {}
+  private settingsByPlugin: ApprovedDesktopCatalog["settingsByPlugin"] = {}
   private online = false
   private pendingRead?: {
-    generation: number
-    minimum: number
-    result: Promise<DesktopContributionCatalog>
+    signal: AbortSignal
+    result: Promise<ApprovedDesktopCatalog>
   }
   private retry?: ReturnType<typeof setTimeout>
   private lastOwner?: number
   private sourceKey: string
   constructor(private readonly deps: Dependencies) {
-    this.sessions = new WindowSessions(deps, () => this.bindings.values())
+    this.sessions = new WindowSessions({
+      ...deps,
+      sessionChanged: (owner, id) => {
+        if (!this.online || this.minRevision > this.revision || this.connection?.signal.aborted)
+          return false
+        return deps.sessionChanged?.(owner, id)
+      },
+    }, () => this.bindings.values())
     this.sourceKey = deps.preferences.sourceKey(deps.defaultStorePath)
   }
 
@@ -143,7 +152,8 @@ export class DesktopExtensionService {
     this.assertOwner(owner, epoch)
     if (
       auth.generation !== this.generation ||
-      auth.connection.client !== this.connection?.client ||
+      auth.signal.aborted || auth.connection.signal.aborted ||
+      !this.online || auth.revision !== this.revision || auth.revision < this.minRevision ||
       auth.sourceKey !== this.sourceKey
     )
       denied()
@@ -173,6 +183,7 @@ export class DesktopExtensionService {
     return snapshot
   }
   private offline(connectionChanged = false): void {
+    this.invalidateCatalog()
     if (this.online || connectionChanged) {
       this.online = false
       this.publishSnapshot()
@@ -185,19 +196,81 @@ export class DesktopExtensionService {
     }, 2500)
     this.retry.unref()
   }
-  private readCatalog(connection: ExtensionConnection): Promise<DesktopContributionCatalog> {
+  private invalidateCatalog(): void {
+    this.catalogScope.abort()
+    this.catalogScope = new AbortController()
+    this.clearPendingHostReads()
+  }
+  private clearPendingHostReads(): void {
+    for (const binding of this.bindings.values()) {
+      abortSessionReads(binding)
+      binding.page = undefined
+      binding.action = undefined
+    }
+  }
+  private readCatalog(connection: ExtensionConnection, signal: AbortSignal): Promise<ApprovedDesktopCatalog> {
     const current = this.pendingRead
-    if (current && current.generation === this.generation && current.minimum === this.minRevision)
-      return current.result
+    if (current?.signal === signal) return current.result
     const read = {
-      generation: this.generation,
-      minimum: this.minRevision,
-      result: connection.resources.desktopCatalog(),
+      signal,
+      result: connection.resources.catalog({
+        signal: AbortSignal.any([signal, connection.signal, AbortSignal.timeout(10_000)]),
+      }),
     }
     this.pendingRead = read
     return read.result.finally(() => {
       if (this.pendingRead === read) this.pendingRead = undefined
     })
+  }
+  private stopStream(): void {
+    const stream = this.stream
+    this.stream = undefined
+    stream?.stop.abort()
+  }
+  private ensureStream(owner: number, connection: ExtensionConnection): Promise<void> {
+    if (this.stream) return this.stream.ready
+    const stop = new AbortController()
+    const baseline = Promise.withResolvers<void>()
+    const stream = this.stream = { stop, ready: baseline.promise }
+    const signal = AbortSignal.any([stop.signal, connection.signal])
+    const timeout = setTimeout(() => stop.abort(), 10_000)
+    timeout.unref()
+    const end = () => {
+      clearTimeout(timeout)
+      baseline.reject(new CatalogOfflineError(signal.reason))
+      if (this.stream !== stream) return
+      this.stream = undefined
+      this.offline()
+      if (!connection.signal.aborted) connection.checkDaemonReplacement?.()
+    }
+    signal.addEventListener("abort", end, { once: true })
+    if (signal.aborted) end()
+    void (async () => {
+      let first = true
+      try {
+        for await (const { revision } of connection.resources.subscribe({ signal })) {
+          if (this.stream !== stream || signal.aborted) return
+          const advanced = revision > Math.max(this.revision, this.minRevision)
+          if (advanced) {
+            this.minRevision = revision
+            this.offline()
+          }
+          if (first) {
+            first = false
+            clearTimeout(timeout)
+            baseline.resolve()
+          } else if (advanced) {
+            void this.snapshot(owner).catch(() => {})
+          }
+        }
+      } catch {
+        // A new stream must establish a baseline before host calls can resume.
+      } finally {
+        signal.removeEventListener("abort", end)
+        end()
+      }
+    })()
+    return baseline.promise
   }
   dispose(): void {
     if (this.disposed) return
@@ -206,31 +279,29 @@ export class DesktopExtensionService {
     if (this.retry) clearTimeout(this.retry)
     this.retry = undefined
     this.lastOwner = undefined
+    this.stopStream()
+    this.invalidateCatalog()
     this.connection = undefined
     this.pendingRead = undefined
-    for (const binding of this.bindings.values()) abortSessionReads(binding)
+    for (const binding of this.bindings.values()) this.deps.documents.revoke(binding.id, false)
     this.bindings.clear()
     this.sessions.refresh()
-    this.deps.documents.clear(false)
   }
   invalidateConnection(): void {
     if (this.disposed) return
-    for (const binding of this.bindings.values()) {
-      if (binding.entry.placement === "main.page") this.retire(binding)
-      else abortSessionReads(binding)
-    }
+    this.stopStream()
+    for (const binding of this.bindings.values()) this.retire(binding)
     this.generation++
     this.connection = undefined
     this.revision = this.minRevision = -1
     this.offline(true)
   }
   private adopt(connection: ExtensionConnection): void {
-    if (this.connection?.client === connection.client) return
+    if (this.isCurrentConnection(connection)) return
+    this.stopStream()
+    this.invalidateCatalog()
     const nextKey = this.deps.preferences.sourceKey(connection.storePath)
-    for (const binding of this.bindings.values()) {
-      if (nextKey !== this.sourceKey || binding.entry.placement === "main.page")
-        this.retire(binding)
-    }
+    for (const binding of this.bindings.values()) this.retire(binding)
     if (nextKey !== this.sourceKey) {
       this.entries = []
       this.settingsByPlugin = {}
@@ -240,33 +311,36 @@ export class DesktopExtensionService {
     this.revision = this.minRevision = -1
     this.connection = connection
   }
-  private async fresh(owner: number, epoch: number, expectedClient?: object): Promise<Authority> {
+  private isCurrentConnection(connection: ExtensionConnection): boolean {
+    return this.connection?.client === connection.client && this.connection.signal === connection.signal
+  }
+  private async fresh(owner: number, epoch: number): Promise<Authority> {
     this.lastOwner = owner
     const before = this.generation
-    const connection = await this.deps.getConnection().catch((error) => {
+    const connection = await this.deps.getConnection(owner).catch((error) => {
       if (this.generation === before) this.offline()
       throw new CatalogOfflineError(error)
     })
     this.assertOwner(owner, epoch)
-    if (
-      (before !== this.generation && connection.client !== this.connection?.client) ||
-      (expectedClient && expectedClient !== connection.client)
-    )
-      denied()
+    if (connection.signal.aborted || (before !== this.generation && !this.isCurrentConnection(connection)))
+      return denied()
     this.adopt(connection)
-    const auth = {
-      generation: this.generation,
-      sourceKey: this.sourceKey,
-      connection,
-      entries: this.entries,
-    }
-    const catalog = await this.readCatalog(connection).catch((error) => {
-      if (auth.generation === this.generation && this.deps.ownerEpoch(owner) === epoch)
-        this.offline(auth.generation !== before)
+    const generation = this.generation
+    const ready = this.ensureStream(owner, connection)
+    const stream = this.stream
+    await ready
+    this.assertOwner(owner, epoch)
+    if (!stream || this.stream !== stream || generation !== this.generation || connection.signal.aborted)
+      return denied()
+    const signal = this.catalogScope.signal
+    const catalog = await this.readCatalog(connection, signal).catch((error) => {
+      if (!signal.aborted && this.deps.ownerEpoch(owner) === epoch)
+        this.offline(generation !== before)
       throw new CatalogOfflineError(error)
     })
-    this.assertAuthority(owner, epoch, auth)
+    this.assertOwner(owner, epoch)
     if (
+      signal.aborted || connection.signal.aborted ||
       !Number.isSafeInteger(catalog.revision) ||
       catalog.revision < Math.max(this.revision, this.minRevision)
     )
@@ -278,22 +352,25 @@ export class DesktopExtensionService {
     const settingsByPlugin = Object.fromEntries(
       Object.entries(catalog.settingsByPlugin).filter(([pluginId]) => activePlugins.has(pluginId))
     )
+    const recovered = !this.online || this.minRevision > this.revision
     const changed =
-      !this.online ||
+      recovered ||
       this.revision !== catalog.revision ||
       JSON.stringify(this.entries) !== JSON.stringify(entries) ||
       JSON.stringify(this.settingsByPlugin) !== JSON.stringify(settingsByPlugin)
+    if (catalog.revision > this.revision) this.clearPendingHostReads()
     this.entries = entries
     this.settingsByPlugin = settingsByPlugin
     if (this.retry) clearTimeout(this.retry)
     this.retry = undefined
     this.online = true
     this.revision = catalog.revision
-    this.reconcile(entries, connection.client)
+    this.reconcile(entries)
+    if (recovered) this.sessions.catalogAvailable(owner)
     if (changed) this.publishSnapshot()
-    return { ...auth, entries }
+    return { generation, revision: catalog.revision, signal, sourceKey: this.sourceKey, connection, entries }
   }
-  private reconcile(entries: DesktopExtensionEntry[], client: object): void {
+  private reconcile(entries: DesktopExtensionEntry[]): void {
     for (const binding of this.bindings.values()) {
       const current = entries.find(
         (entry) => desktopExtensionKey(entry) === desktopExtensionKey(binding.entry)
@@ -314,10 +391,6 @@ export class DesktopExtensionService {
           abortSessionReads(binding)
         }
       } else {
-        if (binding.client !== client) {
-          this.deps.documents.rebind(binding.id, binding.client, client)
-          binding.client = client
-        }
         // A running frame can lose grants, but cannot acquire newly granted access until remounted.
         binding.entry = {
           ...binding.entry,
@@ -337,31 +410,6 @@ export class DesktopExtensionService {
     this.deps.documents.revoke(binding.id)
     this.sessions.refresh()
   }
-  releaseOwner(owner: number): void {
-    for (const binding of this.bindings.values()) if (binding.owner === owner) this.retire(binding)
-    this.sessions.releaseOwner(owner)
-    if (this.lastOwner === owner) {
-      if (this.retry) clearTimeout(this.retry)
-      this.retry = undefined
-      this.lastOwner = undefined
-    }
-  }
-
-  observeCatalog(owner: number, client: object, revision?: number): void {
-    const epoch = this.deps.ownerEpoch(owner)
-    if (
-      this.disposed ||
-      epoch === undefined ||
-      (this.connection && this.connection.client !== client)
-    )
-      return
-    if (revision !== undefined && this.connection?.client === client) {
-      if (revision <= this.revision) return
-      this.minRevision = Math.max(this.minRevision, revision)
-      for (const binding of this.bindings.values()) abortSessionReads(binding)
-    }
-    void this.fresh(owner, epoch, client).catch(() => {})
-  }
   async snapshot(owner: number): Promise<DesktopExtensionSnapshot> {
     const epoch = this.ownerEpoch(owner)
     try {
@@ -380,12 +428,13 @@ export class DesktopExtensionService {
     entry: DesktopExtensionEntry,
     resource: DesktopContributionResource
   ) {
-    const data = await auth.connection.resources.desktopResource({
+    const data = await auth.connection.resources.readResource({
       pluginId: entry.pluginId,
       scope: entry.scope,
       expectedPackageDigest: entry.packageDigest,
       resourceId: resource.resourceId,
-    })
+      revision: auth.revision,
+    }, { signal: AbortSignal.any([auth.signal, auth.connection.signal, AbortSignal.timeout(10_000)]) })
     if (
       data.resourceId !== resource.resourceId ||
       data.mimeType !== resource.mimeType ||
@@ -492,7 +541,8 @@ export class DesktopExtensionService {
     const binding = this.binding(owner, bindingId)
     if (binding.handshaken) return denied()
     try {
-      await this.fresh(owner, binding.epoch)
+      const auth = await this.fresh(owner, binding.epoch)
+      this.assertAuthority(owner, binding.epoch, auth)
     } catch (error) {
       if (error instanceof CatalogOfflineError && this.binding(owner, bindingId) === binding)
         return "offline"
@@ -537,6 +587,7 @@ export class DesktopExtensionService {
       initial = this.deps.primarySession?.(owner)
     const epoch = this.ownerEpoch(owner),
       auth = await this.fresh(owner, epoch)
+    this.assertAuthority(owner, epoch, auth)
     const action = this.entry(auth.entries, input.key)
     const primary = this.sessions.primary(owner, auth.connection.client)
     if (
@@ -562,10 +613,12 @@ export class DesktopExtensionService {
     const pending = binding.action
     if (!pending || pending.id !== input.actionId) return sessionDenied()
     binding.action = undefined
-    await this.fresh(owner, binding.epoch)
+    const signal = this.catalogScope.signal
+    const auth = await this.fresh(owner, binding.epoch)
+    this.assertAuthority(owner, binding.epoch, auth)
     const session = this.sessions.check(binding, pending.scope)
     if (
-      !session ||
+      !session || signal.aborted ||
       pending.revision !== this.revision ||
       this.minRevision > pending.revision ||
       binding !== this.binding(owner, input.bindingId)
@@ -634,12 +687,13 @@ export class DesktopExtensionService {
     if (Object.keys(params).some((key) => !allowed.includes(key))) return denied()
     const scope = this.sessions.capture(binding)
     const generation = this.generation,
-      revision = this.revision
+      revision = this.revision,
+      authority = this.catalogScope.signal
     const auth = await this.fresh(owner, binding.epoch)
     const checkRequest = () => {
       this.assertAuthority(owner, binding.epoch, auth)
       if (
-        generation !== auth.generation ||
+        generation !== auth.generation || authority.aborted ||
         this.binding(owner, binding.id) !== binding ||
         this.revision !== revision ||
         this.minRevision > revision

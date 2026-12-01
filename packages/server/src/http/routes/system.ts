@@ -23,7 +23,7 @@ import type {
 import type { DaemonControlService } from "../../application/control/index.js";
 import type { ApplicationRetentionService } from "../../application/retention/application-retention-service.js";
 import { DEFAULT_ATTACHMENT_LIMITS } from "@vykor/services";
-import { CURRENT_PROTOCOL_VERSION, parseExecutionObservationFilter } from "@vykor/protocol";
+import { CURRENT_PROTOCOL_VERSION, DESKTOP_EXTENSION_READ_FEATURE, parseExecutionObservationFilter } from "@vykor/protocol";
 import type { AttachmentLimits, RuntimeDefaults, ServerCapabilities } from "@vykor/protocol";
 import { settingsPatchRuntimeImpact } from "../../application/default-services/configuration/settings-service.js";
 import type { PluginLifecycle } from "../../application/session/plugins/plugin-lifecycle.js";
@@ -54,6 +54,7 @@ export interface SystemRoutesContext {
   >;
   capabilities?: ServerCapabilities;
   scopedSessionReadsReady?: boolean;
+  desktopExtensionReadsReady?: boolean;
   /** Random per-daemon-boot MCP OAuth instance id advertised in capabilities. */
   mcpOAuthInstanceId?: string;
   attachmentLimits?: AttachmentLimits;
@@ -111,6 +112,7 @@ export function createSystemRoutes(context: SystemRoutesContext): Hono {
               ...(context.scopedSessionReadsReady ? {
                 scopedSessionReads: 2, ordinarySessionPrompt: 1, ordinarySessionCreate: 1, ordinarySessionControl: 1,
               } : {}),
+              ...(context.desktopExtensionReadsReady ? { [DESKTOP_EXTENSION_READ_FEATURE]: 1 } : {}),
               ...(context.memoryManagementReady ? { memoryManagement: 1 } : {}),
             },
             attachments: {

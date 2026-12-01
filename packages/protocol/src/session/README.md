@@ -32,4 +32,6 @@
 
 `session-access.ts` 定义普通凭据、项目范围、具名写操作、读写能力、创建和输入回执。可信签发方可以用 `allRegisteredProjects: true` 跟随项目登记，或用 `projectIds` 固定范围。普通写操作逐项授予。受管项目外创建由 `allowManagedOutsideProject` 明确授权。
 
+可信签发方可另授 `readDesktopExtensions: true`，让该凭据读取获准扩展目录、指定修订的资源和目录修订流。这个字段独立于会话项目范围。
+
 `isOrdinarySessionReadTarget` 统一识别顶层持久会话和用户创建的持久分支。分支的 `fork.sourceSessionId` 必须与 `parentId` 一致，带子 Agent 标记或临时存储的会话仍不属于普通读取目标。这个函数只识别目标类型，项目授权由 daemon 核对，页面不能据此授予权限。
