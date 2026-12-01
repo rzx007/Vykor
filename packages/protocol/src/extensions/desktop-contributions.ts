@@ -4,7 +4,6 @@ export const DESKTOP_CATALOG_VERSION = 2;
 export type {
   DesktopPlacement,
   DesktopComposerPlacement,
-  DesktopComposerComponentProps,
   DesktopSidebarIcon,
   DesktopSidebarNavigation,
   DesktopThemeValues,

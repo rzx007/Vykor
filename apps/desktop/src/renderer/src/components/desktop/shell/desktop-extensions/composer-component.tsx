@@ -7,10 +7,16 @@ import React, {
   type ReactNode,
 } from "react"
 import * as jsxRuntime from "react/jsx-runtime"
-import type { DesktopComposerComponentProps, DesktopComposerPlacement } from "@vykor/protocol"
+import type { DesktopComposerPlacement } from "@vykor/protocol"
 import type { DesktopExtensionEntry } from "@shared/desktop-extension-types"
 import { toast } from "@renderer/lib/toast"
 import { useSessionViews } from "./session-views"
+
+interface DesktopComposerComponentProps {
+  sessionId: string
+  placement: DesktopComposerPlacement
+  insertDraft(text: string): Promise<boolean>
+}
 
 // The import map's react and react/jsx-runtime modules re-export the host instances.
 Object.assign(globalThis, {

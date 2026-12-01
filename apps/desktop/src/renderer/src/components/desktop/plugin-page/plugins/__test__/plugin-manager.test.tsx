@@ -420,9 +420,15 @@ describe("PluginManager archive import", () => {
     api().confirmArchive.mockResolvedValue({ status: "installed", pluginName: "记录" })
     await render()
     await requestImport()
-    const summary = document.querySelector<HTMLInputElement>('input[value="desktop:session.readSummary"]')!
-    expect(summary.checked).toBe(false)
-    await act(async () => summary.click())
+    const summary = document.querySelector<HTMLElement>('[role="switch"][data-permission="desktop:session.readSummary"]')!
+    const content = document.querySelector<HTMLElement>('[role="switch"][data-permission="desktop:session.readContent"]')!
+    expect(summary.getAttribute("aria-checked")).toBe("false")
+    await act(async () => content.click())
+    expect(content.getAttribute("aria-checked")).toBe("true")
+    await act(async () => content.click())
+    await act(async () => summary.closest("label")!.click())
+    expect(summary.getAttribute("aria-checked")).toBe("true")
+    expect(api().confirmArchive).not.toHaveBeenCalled()
     await click("安装")
     expect(api().confirmArchive).toHaveBeenCalledWith({
       cwd: "D:/project", selectionId: "records", optionalPermissions: ["desktop:session.readSummary"],

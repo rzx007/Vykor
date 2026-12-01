@@ -70,10 +70,11 @@ export async function checkSessionRecords({ win, evaluate, wait, click, frame, d
   ))
   for (const capability of ["session.readSummary", "session.readContent", "navigation.revealMessage", "composer.insert"]) {
     await wait("安装授权 " + capability, () => evaluate(`(() => {
-      const input = document.querySelector('[role=alertdialog] input[value="desktop:${capability}"]')
-      if (!input || input.disabled) return false
-      if (!input.checked) input.click()
-      return input.checked
+      const toggle = document.querySelector('[role=alertdialog] [role=switch][data-permission="desktop:${capability}"]')
+      if (!toggle) return false
+      if (toggle.getAttribute('aria-checked') === 'true') return true
+      toggle.click()
+      return false
     })()`))
   }
   await click("安装", "[role=alertdialog] button")

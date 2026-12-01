@@ -14,7 +14,7 @@
 - [session-entry-action.tsx](session-entry-action.tsx) 提供当前会话指定位置的条目和打开视图的按钮。页头和输入框共用这条路径，主进程核对目标后，界面确认仍在同一会话再打开。
 - [composer-extensions.tsx](composer-extensions.tsx) 根据输入框位置的声明显示按钮或 React 控件。连接、会话订阅、插件版本或授权变化时，重新绑定对应控件。
 - [composer-slot.tsx](composer-slot.tsx) 布置输入框上方及工具栏左右的条目。工具栏空间不足时原地切换到「更多」弹层，同一个控件只挂载一份。
-- [composer-component.tsx](composer-component.tsx) 加载主进程核验过的组件模块，与桌面共享 React。组件的草稿插入请求交给会话操作入口。会话切换、订阅断线、资源替换或授权撤回时卸载控件。主会话订阅恢复后的快照携带新的代次，界面据此重新挂载控件。
+- [composer-component.tsx](composer-component.tsx) 加载主进程核验过的组件模块，与桌面共享 React。挂载时传入 `sessionId`、`placement` 和 `insertDraft`。插入请求交给会话操作入口，回调返回草稿是否实际更新。会话切换、订阅断线、资源替换或授权撤回时卸载控件。主会话订阅恢复后的快照携带新的代次，界面据此重新挂载控件。
 - [session-actions.tsx](session-actions.tsx) 在宿主中定位原消息或预览待追加文字。确认时重新向 Main 核对授权，并从当前可写输入框的草稿末尾追加。
 
 消息边界及窗口恢复测试放在 [__test__](__test__/README.md)。新界面的渲染逻辑放入对应页面，跨页面的文档生命周期留在这里。

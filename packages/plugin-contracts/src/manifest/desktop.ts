@@ -5,11 +5,6 @@ export const DESKTOP_COMPOSER_PLACEMENTS = [
   "composer.toolbar.right",
 ] as const;
 export type DesktopComposerPlacement = (typeof DESKTOP_COMPOSER_PLACEMENTS)[number];
-export interface DesktopComposerComponentProps {
-  sessionId: string;
-  placement: DesktopComposerPlacement;
-  insertDraft(text: string): Promise<boolean>;
-}
 export function isDesktopComposerPlacement(placement: string): placement is DesktopComposerPlacement {
   return DESKTOP_COMPOSER_PLACEMENTS.some((position) => position === placement);
 }
