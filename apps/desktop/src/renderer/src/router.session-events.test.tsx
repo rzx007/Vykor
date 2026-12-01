@@ -3,6 +3,7 @@ import { createMemoryHistory, createRouter, Outlet, RouterProvider } from "@tans
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { AppearanceProvider } from "./components/appearance/appearance-provider"
 
 const sessionEvents = vi.hoisted(() => ({
   detach: vi.fn(),
@@ -304,7 +305,7 @@ it("keeps the splash while child route initialization is pending, then reveals t
     defaultPendingMinMs: 0,
   })
 
-  await act(async () => root.render(<RouterProvider router={router} />))
+  await act(async () => root.render(<AppearanceProvider><RouterProvider router={router} /></AppearanceProvider>))
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
   })
@@ -326,7 +327,7 @@ async function mountRouter(path: string) {
     history: createMemoryHistory({ initialEntries: [path] }),
   })
   await router.load()
-  await act(async () => root.render(<RouterProvider router={router} />))
+  await act(async () => root.render(<AppearanceProvider><RouterProvider router={router} /></AppearanceProvider>))
   return router
 }
 
