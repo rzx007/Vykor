@@ -26,7 +26,7 @@ applyStartupTheme()
 async function render(): Promise<void> {
   if (location.hash === "#/legacy-storage" && location.protocol === "file:") return
   if (location.protocol === "vykor-desktop:" && location.hash !== "#/pet") {
-    const marker = "vykor.desktop.file-storage-copied.v1"
+    const marker = "vykor.desktop.file-storage-copied.v2"
     try {
       if (!localStorage.getItem(marker)) {
         const values = await window.desktop.sessions.legacyRendererStorage()

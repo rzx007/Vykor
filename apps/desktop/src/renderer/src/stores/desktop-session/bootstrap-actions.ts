@@ -19,6 +19,10 @@ import { clearPersistedActiveSessionId, readPersistedActiveSessionId } from "./p
 import type { BootstrapActions, DesktopSessionState, DesktopStoreContext } from "./types"
 import { createInitialState } from "./initial-state"
 import { clearComposerRecovery, readComposerRecovery, readStoredComposerRecovery } from "./composer-recovery"
+import { reconcileSubmittedDrafts } from "./composer-draft-state"
+import { reconcileRuntimeWithView } from "./session-view-state"
+import { createActivityState } from "./activity-state"
+import { readActivityPersistence } from "./activity-persistence"
 import { sidebarQuery } from "./sidebar-query"
 
 const emptySidebarScope = { sessions: new Set<string>(), projects: new Set<string>() }
@@ -31,17 +35,38 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
   let startup: { dataRootGeneration: number; result: Promise<void> } | undefined
 
   let recovery: typeof startup
+  let recoveredInputs: { dataRootGeneration: number; ids: Set<string> } | undefined
   const restoreComposerRecovery = (): Promise<void> => {
     if (get().composerRecoveryReady) return Promise.resolve()
     const dataRootGeneration = storageGeneration
     if (recovery?.dataRootGeneration === dataRootGeneration) return recovery.result
+    if (recoveredInputs?.dataRootGeneration !== dataRootGeneration)
+      recoveredInputs = { dataRootGeneration, ids: new Set<string>() }
+    const restoredInputIds = recoveredInputs.ids
     const apply = (recovered: Awaited<ReturnType<typeof readComposerRecovery>>, ready: boolean): void => {
       if (dataRootGeneration !== storageGeneration) return
-      set((state) => ({
-        composerRecoveryReady: ready,
-        composerDraftsByScope: { ...recovered.composerDraftsByScope, ...state.composerDraftsByScope },
-        sessionRuntimes: { ...recovered.sessionRuntimes, ...state.sessionRuntimes },
-      }))
+      set((state) => {
+        const sessionRuntimes = { ...state.sessionRuntimes }
+        for (const [sessionId, restored] of Object.entries(recovered.sessionRuntimes)) {
+          const current = sessionRuntimes[sessionId] ?? restored
+          const pendingPromptSubmissions = { ...state.sessionRuntimes[sessionId]?.pendingPromptSubmissions }
+          for (const [id, pending] of Object.entries(restored.pendingPromptSubmissions)) {
+            if (!restoredInputIds.has(id) && !pendingPromptSubmissions[id]) pendingPromptSubmissions[id] = pending
+            restoredInputIds.add(id)
+          }
+          sessionRuntimes[sessionId] = { ...current, pendingPromptSubmissions }
+        }
+        const merged = {
+          composerDraftsByScope: { ...recovered.composerDraftsByScope, ...state.composerDraftsByScope },
+          sessionRuntimes,
+        }
+        const view = state.sessionView
+        if (view && sessionRuntimes[view.session.id]) {
+          merged.composerDraftsByScope = reconcileSubmittedDrafts(merged, view).composerDraftsByScope
+          sessionRuntimes[view.session.id] = reconcileRuntimeWithView(sessionRuntimes[view.session.id], view)
+        }
+        return { ...merged, composerRecoveryReady: ready }
+      })
     }
     const result = (async () => {
       apply(await readStoredComposerRecovery(), false)
@@ -183,7 +208,11 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
       if (get().loadStatus === "ready" || get().loadStatus === "loading") return Promise.resolve()
       const dataRootGeneration = storageGeneration
       const result = (async () => {
-        set({ loadStatus: "loading", sidebarScope: emptySidebarScope })
+        set(state => ({
+          loadStatus: "loading", sidebarScope: emptySidebarScope,
+          ...(!state.activity.initialized && state.activity.cursor === 0
+            ? { activity: createActivityState(readActivityPersistence()) } : {}),
+        }))
         const api = window.desktop.sessions
         const host = await api.hostInfo()
         if (dataRootGeneration !== storageGeneration) return

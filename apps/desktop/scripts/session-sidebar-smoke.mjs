@@ -224,12 +224,17 @@ try {
         }] })
         const legacy = join(profile, "legacy.cjs")
         await writeFile(legacy, `
-          const {app,BrowserWindow}=require("electron");
+          const {app,BrowserWindow,protocol}=require("electron");
+          protocol.registerSchemesAsPrivileged([{scheme:"vykor-desktop",privileges:{standard:true,secure:true}}]);
           app.setPath("userData",${JSON.stringify(join(profile,"electron"))});
           app.whenReady().then(async()=>{
             const window=new BrowserWindow({show:false});
             await window.loadFile(${JSON.stringify(join(desktop, "out/renderer/index.html"))},{hash:"/legacy-storage"});
             await window.webContents.executeJavaScript(${JSON.stringify("localStorage.setItem('vykor.desktop.composer-recovery.v1'," + JSON.stringify(recovery) + ")")});
+            await window.webContents.executeJavaScript("localStorage.setItem('vykor.desktop.activity.v1', JSON.stringify({version:1,lastObservedCursor:1,lastNotifiedCursor:1,readSeqBySessionId:{'legacy-inactive':7}}));localStorage.setItem('vykor.desktop.sidebar-section-expansion', JSON.stringify({projects:true,im:true,recent:true}))");
+            protocol.handle("vykor-desktop",()=>new Response("<!doctype html><title>Existing profile</title>"));
+            await window.loadURL("vykor-desktop://app/index.html");
+            await window.webContents.executeJavaScript("localStorage.setItem('vykor.desktop.file-storage-copied.v1','true');localStorage.setItem('vykor.desktop.sidebar-section-expansion',JSON.stringify({projects:true,im:false,recent:false}))");
             window.webContents.session.flushStorageData();
             app.quit();
           }).catch(error=>{console.error(error);app.exit(1)});
@@ -248,6 +253,9 @@ try {
         }, "Legacy pending record did not import", 60000)
         assert.ok(composer.includes("legacy-sidebar-draft"))
         assert.doesNotMatch(output.join(""), /business-data composer (?:write REVISION_CONFLICT|import LEGACY_CONFLICT)/)
+        assert.equal(await browser.evaluate("JSON.parse(localStorage.getItem('vykor.desktop.activity.v1')).readSeqBySessionId['legacy-inactive']"), 7)
+        assert.equal(await browser.evaluate("JSON.parse(localStorage.getItem('vykor.desktop.activity.v1')).lastNotifiedCursor"), 1)
+        assert.deepEqual(await browser.evaluate("JSON.parse(localStorage.getItem('vykor.desktop.sidebar-section-expansion'))"), { projects: true, im: false, recent: false })
       }
       if (newProjectTest) {
         await until(() => browser.evaluate("document.body.innerText.includes('Project Alpha')"), "Default Desktop list unavailable", 35000)

@@ -6,6 +6,8 @@ import { sidebarQuery } from "./sidebar-query"
 
 import { createInitialRuntimeState } from "./initial-state"
 import { createEmptySessionRuntime } from "./operation-state"
+import { createBootstrapActions } from "./bootstrap-actions"
+import { createProjectDetailsCoordinator } from "./project-details-coordinator"
 import { useDesktopSessionStore } from "./store"
 import type { DesktopSessionRuntime } from "./types"
 
@@ -86,7 +88,15 @@ export function resetDesktopSessionStore(): void {
       clear: () => values.clear(),
     })
   }
-  useDesktopSessionStore.setState({ ...initialState, ...createInitialRuntimeState() }, true)
+  useDesktopSessionStore.setState({
+    ...initialState,
+    ...createInitialRuntimeState(),
+    ...createBootstrapActions({
+      get: useDesktopSessionStore.getState,
+      set: useDesktopSessionStore.setState,
+      projectDetailsCoordinator: createProjectDetailsCoordinator(),
+    }),
+  }, true)
 }
 
 export function sessionRuntime(sessionId: string): DesktopSessionRuntime {

@@ -17,7 +17,7 @@ export async function readLegacyRendererStorage(
     return await legacy.webContents.executeJavaScript(`Object.fromEntries(
       Object.entries(localStorage).filter(([key]) =>
         ["vykor.desktop.composer-recovery.v1", "vykor.desktop.note-recovery-v1",
-          "vykor.desktop.note-recovery-v1:quick", "vykor.desktop.active-session.v1",
+          "vykor.desktop.note-recovery-v1:quick", "vykor.desktop.active-session.v1", "vykor.desktop.activity.v1",
           "vykor-desktop-appearance-v1", "vykor.desktop.shortcut-overrides-v1",
           "vykor.desktop.sidebar-section-expansion", "vykor.desktop.workspace-sidebar-width-px"].includes(key)
         || /^vykor-image-annotations-v1:[a-f0-9]{64}$/.test(key))

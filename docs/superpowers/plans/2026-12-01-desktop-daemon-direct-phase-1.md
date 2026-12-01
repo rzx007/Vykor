@@ -88,3 +88,13 @@ node apps/desktop/scripts/session-sidebar-smoke.mjs offline
 - Desktop 启动测试延迟模型和默认值的回包，通过补读到的会话新建事件触发侧栏刷新。验证第二次 SDK 列表请求发生后，首屏的模型配置仍会写入。
 - 普通 Chrome 以真实 CLI 凭据连接，查询 A 的 400 条侧栏记录后，搜索更早会话的正文，点击结果可以打开该会话摘要。
 - Desktop 相关回归通过 631 项，Server 全量通过 2623 项并按配置跳过 1 项。Desktop、Server 和 Protocol 类型检查，以及 `pnpm check:client-api`、`pnpm check:retired-ui` 和 `pnpm check-docs` 均通过。Desktop 首次全量运行发现旧测试夹具和一次本机临时调试用例失败。仓库内失败用例更新后复跑通过，本轮未重跑 Desktop 全量。
+
+## 审核修复
+
+从 `275e0a790` 继续修复两项审核发现。打开会话与恢复磁盘记录并发时，待发送项按输入 ID 并入当前运行状态，再用当前会话快照核对已受理及已完成输入。当前发送的状态和较新的草稿继续保留。同一数据根内分类失败后重试，也不会重新带回已核实完成的输入；切换数据根后重新建立恢复记录。
+
+旧文件来源的复制名单补入 `vykor.desktop.activity.v1`，复制标记改为 v2。已有 v1 标记的配置会补读遗漏的活动游标，当前来源已有值继续保留。主窗口开始初始化时，在首批活动前读取迁移后的游标；已经收到实时活动时使用当前状态。
+
+恢复回归从生产 `initialize`、`openSession`、`sendMessage` 和保存入口验证原输入身份、确认状态及磁盘结果，另测旧数据分类失败后重试。安装构建验收准备旧文件来源和已有 v1 标记的新来源，检查活动游标被带入且当前来源的侧栏偏好得到保留。[恢复回归](../../../apps/desktop/src/renderer/src/stores/desktop-session/__test__/business-data-hydration.test.ts) · [旧来源读取回归](../../../apps/desktop/src/main/features/business-data/__test__/legacy-renderer-storage.test.ts) · [安装构建验收](../../../apps/desktop/scripts/session-sidebar-smoke.mjs)
+
+本次相关 50 个测试文件共 445 项通过，Desktop 三项类型检查、公开 SDK 接口检查、旧 UI 引用检查和文档检查通过。重新构建的 Windows x64 解包产物通过 `packaged` 和 `offline` 两条验收。独立复审发现的分类失败重试问题已补回归并修复，复审后未发现剩余实质问题。

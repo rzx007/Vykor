@@ -24,4 +24,4 @@ T10/T11 可在取得迁移互斥并冻结编辑之后调用 `prepareDesktopBusin
 
 legacy-import.json 的顶层 legacySources 只由本机维护宿主提供已核实路径和身份，renderer 只能提交支持键摘要。普通 scan 失效不会删除这份来源证据；目标迁移副本置 consumed 后继续保留审计，不作为下次迁移输入。
 
-`legacy-renderer-storage.ts` 在原 Electron 配置目录中读取旧文件来源的业务键。新来源只补缺少的键，原业务存储继续执行格式校验、去重和未核对会话登记。
+`legacy-renderer-storage.ts` 在原 Electron 配置目录中读取旧文件来源的业务键和活动游标。新来源只补缺少的键，原业务存储继续执行格式校验、去重和未核对会话登记。页面迁移标记升级到 v2 后，已迁移的配置仍会补读遗漏的活动记录，当前来源已有的值继续保留。主窗口初始化时在首批活动到达前重读这些游标，保留未读状态。

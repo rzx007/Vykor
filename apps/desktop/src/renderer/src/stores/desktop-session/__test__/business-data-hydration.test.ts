@@ -12,8 +12,8 @@ import {
 import type { DesktopDaemonStatus } from "@shared/session-types"
 import { attachDesktopDaemonStatusEvents } from "../bootstrap-actions"
 import { useDesktopSessionStore } from "../store"
-import { resetDesktopSessionStore, refreshedBootstrap, sidebarFixture } from "../store-test-fixtures"
-import { readComposerRecovery } from "../composer-recovery"
+import { emptySessionView, resetDesktopSessionStore, refreshedBootstrap, sidebarFixture } from "../store-test-fixtures"
+import { decodeComposerRecovery, exportComposerRecovery, readComposerRecovery } from "../composer-recovery"
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -22,6 +22,178 @@ const draft = (text: string) => ({
   document: { version: 1, items: [{ type: "text", text }] },
   attachments: [],
 })
+
+it.each(["unknown", "accepted", "completed"])("reconciles saved inputs after opening a session during recovery (%s)", async outcome => {
+  resetDesktopSessionStore()
+  localStorage.clear()
+  await businessDataFixture.write({ kind: "composer" }, {
+    version: 1, drafts: { "session:saved": draft("previous result unknown") }, submissions: [{
+      id: "saved-input", sessionId: "saved", items: [{ type: "text", text: "previous result unknown" }],
+      attachments: [], createdAt: 1, placement: "transcript",
+    }],
+  }, null)
+  let finish!: () => void
+  const gate = new Promise<void>(resolve => { finish = resolve })
+  const read = businessDataFixture.read.bind(businessDataFixture)
+  vi.spyOn(businessDataFixture, "read").mockImplementationOnce(async key => {
+    await gate
+    return read(key)
+  })
+  const view = emptySessionView("saved")
+  if (outcome === "accepted") view.inputs = [{
+    id: "saved-input", sessionId: "saved", seq: 1, delivery: "queue", content: "previous result unknown",
+    items: [{ type: "text", text: "previous result unknown" }], attachments: [], metadata: {}, createdAt: 1,
+  }]
+  if (outcome === "completed") view.runs = [{
+    id: "saved-run", sessionId: "saved", inputId: "saved-input", status: "completed",
+    metadata: {}, createdAt: 1, updatedAt: 2,
+  }]
+  vi.stubGlobal("window", { desktop: {
+    businessData: businessDataFixture,
+    sessions: { ...sidebarFixture(), bootstrap: async () => refreshedBootstrap, open: async () => view },
+  } })
+  await useDesktopSessionStore.getState().initialize()
+  await useDesktopSessionStore.getState().openSession("saved")
+  finish()
+  await vi.waitFor(() => expect(useDesktopSessionStore.getState().composerRecoveryReady).toBe(true))
+  await flushRendererBusinessData()
+
+  const pending = useDesktopSessionStore.getState().sessionRuntimes.saved?.pendingPromptSubmissions["saved-input"]
+  const saved = businessDataSnapshot({ kind: "composer" })
+  if (outcome === "completed") {
+    expect(pending).toBeUndefined()
+    expect(saved.submissions).toEqual([])
+  } else {
+    expect(pending).toMatchObject({
+      id: "saved-input", phase: outcome === "accepted" ? "accepted" : "failed", content: "previous result unknown",
+    })
+    expect(saved.submissions).toMatchObject([{ id: "saved-input", sessionId: "saved" }])
+    if (outcome === "accepted") expect(saved.drafts).toEqual({})
+  }
+})
+
+it("preserves both the old input and a new send that starts while recovery is pending", async () => {
+  resetDesktopSessionStore()
+  localStorage.clear()
+  await businessDataFixture.write({ kind: "composer" }, {
+    version: 1, drafts: {}, submissions: [{
+      id: "saved-input", sessionId: "saved", items: [{ type: "text", text: "previous result unknown" }],
+      attachments: [], createdAt: 1, placement: "transcript",
+    }],
+  }, null)
+  let finish!: () => void
+  const gate = new Promise<void>(resolve => { finish = resolve })
+  const read = businessDataFixture.read.bind(businessDataFixture)
+  vi.spyOn(businessDataFixture, "read").mockImplementationOnce(async key => { await gate; return read(key) })
+  const submitted: string[] = []
+  vi.stubGlobal("window", { desktop: {
+    businessData: businessDataFixture,
+    sessions: {
+      ...sidebarFixture(), bootstrap: async () => refreshedBootstrap, open: async () => emptySessionView("saved"),
+      sendPrompt: async ({ id }: { id: string }) => { submitted.push(id); throw new Error("response lost") },
+    },
+  } })
+  await useDesktopSessionStore.getState().initialize()
+  await useDesktopSessionStore.getState().openSession("saved")
+  const sending = expect(useDesktopSessionStore.getState().sendMessage("new input")).rejects.toThrow("response lost")
+  const newer = Object.keys(useDesktopSessionStore.getState().sessionRuntimes.saved.pendingPromptSubmissions)[0]
+  expect(newer).toBeTruthy()
+  finish()
+  await sending
+  await flushRendererBusinessData()
+  const runtime = useDesktopSessionStore.getState().sessionRuntimes.saved
+  expect(Object.keys(runtime.pendingPromptSubmissions).sort()).toEqual(["saved-input", newer].sort())
+  expect(runtime.pendingPromptSubmissions[newer]).toMatchObject({ phase: "failed", error: "response lost" })
+  expect(businessDataSnapshot({ kind: "composer" }).submissions.map((input: { id: string }) => input.id).sort())
+    .toEqual(["saved-input", newer].sort())
+  expect(submitted).toEqual([newer])
+})
+
+it("loads migrated activity before the first live baseline even if the store was created earlier", async () => {
+  resetDesktopSessionStore()
+  localStorage.clear()
+  localStorage.setItem("vykor.desktop.activity.v1", JSON.stringify({
+    version: 1, lastObservedCursor: 10, lastNotifiedCursor: 10, readSeqBySessionId: { saved: 10 },
+  }))
+  vi.stubGlobal("window", { desktop: {
+    businessData: businessDataFixture,
+    sessions: { ...sidebarFixture(), bootstrap: async () => refreshedBootstrap },
+  } })
+  await useDesktopSessionStore.getState().initialize()
+  useDesktopSessionStore.getState().applyActivityUpdate({
+    cursor: 20, delivery: "baseline", scheduled: [], sessions: [{
+      session: emptySessionView("saved").session, executionState: "completed",
+      attentionState: "unread", activitySeq: 20, updatedAt: 20,
+    }],
+  })
+  const activity = useDesktopSessionStore.getState().activity
+  expect(activity.sessions.saved.attentionState).toBe("unread")
+  expect(activity.readSeqBySessionId.saved).toBe(10)
+  expect(activity.lastNotifiedCursor).toBe(10)
+})
+
+it("keeps an activity baseline that arrived before initialization", async () => {
+  resetDesktopSessionStore()
+  localStorage.clear()
+  useDesktopSessionStore.getState().applyActivityUpdate({
+    cursor: 20, delivery: "baseline", scheduled: [], sessions: [{
+      session: emptySessionView("saved").session, executionState: "completed",
+      attentionState: "read", activitySeq: 20, updatedAt: 20,
+    }],
+  })
+  const current = useDesktopSessionStore.getState().activity
+  localStorage.setItem("vykor.desktop.activity.v1", JSON.stringify({
+    version: 1, lastObservedCursor: 10, lastNotifiedCursor: 10, readSeqBySessionId: { saved: 10 },
+  }))
+  vi.stubGlobal("window", { desktop: {
+    businessData: businessDataFixture,
+    sessions: { ...sidebarFixture(), bootstrap: async () => refreshedBootstrap },
+  } })
+  await useDesktopSessionStore.getState().initialize()
+  expect(useDesktopSessionStore.getState().activity).toBe(current)
+})
+
+it.each([false, true])("does not restore a confirmed input again when legacy classification retries (%s)", async retry => {
+  resetDesktopSessionStore()
+  localStorage.clear()
+  const source = { version: 1, drafts: {}, submissions: [{
+    id: "saved-input", sessionId: "saved", items: [{ type: "text", text: "earlier input" }],
+    attachments: [], createdAt: 1, placement: "transcript",
+  }] }
+  await businessDataFixture.write({ kind: "composer" }, exportComposerRecovery(decodeComposerRecovery(source)), null)
+  localStorage.setItem("vykor.desktop.composer-recovery.v1", JSON.stringify(source))
+  let finish!: () => void
+  const gate = new Promise<void>(resolve => { finish = resolve })
+  vi.spyOn(businessDataFixture, "classifySessions").mockImplementationOnce(async () => {
+    await gate
+    if (retry) throw new Error("daemon disconnected during classification")
+    return { saved: "persistent" }
+  })
+  vi.stubGlobal("window", { desktop: {
+    businessData: businessDataFixture,
+    sessions: { ...sidebarFixture(), bootstrap: async () => refreshedBootstrap, open: async (id: string) => emptySessionView(id) },
+  } })
+  await useDesktopSessionStore.getState().initialize()
+  await vi.waitFor(() => expect(useDesktopSessionStore.getState().sessionRuntimes.saved?.pendingPromptSubmissions["saved-input"]).toBeDefined())
+  await useDesktopSessionStore.getState().openSession("saved")
+  useDesktopSessionStore.getState().applySessionUpdate({
+    ...emptySessionView("saved", 1), runs: [{
+      id: "saved-run", sessionId: "saved", inputId: "saved-input", status: "completed",
+      metadata: {}, createdAt: 1, updatedAt: 2,
+    }],
+  })
+  await useDesktopSessionStore.getState().openSession("other")
+  const restoring = useDesktopSessionStore.getState().restoreComposerRecovery()
+  finish()
+  await restoring
+  if (retry) await useDesktopSessionStore.getState().restoreComposerRecovery()
+  await vi.waitFor(() => expect(useDesktopSessionStore.getState().composerRecoveryReady).toBe(true))
+  await flushRendererBusinessData()
+  expect(useDesktopSessionStore.getState().activeSessionId).toBe("other")
+  expect(useDesktopSessionStore.getState().sessionRuntimes.saved.pendingPromptSubmissions).toEqual({})
+  expect(businessDataSnapshot({ kind: "composer" }).submissions).toEqual([])
+})
+
 it("serializes legacy import and subsequent draft writes with the imported revision", async () => {
   resetDesktopSessionStore()
   const record = recoveryRecord({ kind: "composer" })
