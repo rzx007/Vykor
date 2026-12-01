@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events"
 import { expect, it, vi } from "vitest"
 import { rendererSessionAccess } from "../renderer-session-access"
 
-it("revokes a late grant after the verified top document navigates", async () => {
+function claimFixture(request: () => Promise<unknown>) {
   const mainFrame = { url: "vykor-desktop://app/index.html#/" }
   const owner = Object.assign(new EventEmitter(), { mainFrame })
   const ctx = {
@@ -10,8 +10,6 @@ it("revokes a late grant after the verified top document navigates", async () =>
     windowManager: { getMain: () => ({ webContents: owner }) },
   } as never
   const event = { sender: owner, senderFrame: mainFrame } as never
-  let finish!: (value: unknown) => void
-  const request = vi.fn(() => new Promise(resolve => { finish = resolve }))
   const revoke = vi.fn(async () => new Response(null, { status: 204 }))
   const claim = rendererSessionAccess(ctx, { onInvalidated: vi.fn() } as never, async () => ({
     baseUrl: "http://127.0.0.1:4310",
@@ -19,6 +17,13 @@ it("revokes a late grant after the verified top document navigates", async () =>
     request,
     requestResponse: revoke,
   }) as never)
+  return { claim, event, mainFrame, owner, revoke }
+}
+
+it("revokes a late grant after the verified top document navigates", async () => {
+  let finish!: (value: unknown) => void
+  const request = vi.fn(() => new Promise(resolve => { finish = resolve }))
+  const { claim, event, mainFrame, owner, revoke } = claimFixture(request)
   expect(() => claim({ sender: owner, senderFrame: { ...mainFrame } } as never, false)).toThrow()
   const result = expect(claim(event, false)).rejects.toThrow(/已切换/)
   await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
@@ -26,4 +31,28 @@ it("revokes a late grant after the verified top document navigates", async () =>
   finish({ id: "late-id", token: "fixture", expiresAt: Date.now() + 60_000 })
   await result
   expect(revoke).toHaveBeenCalledWith("/session-access/late-id", expect.objectContaining({ method: "DELETE" }))
+})
+
+it("keeps a new claim active when the superseded claim finishes first", async () => {
+  let finishOld!: (value: unknown) => void
+  let finishNew!: (value: unknown) => void
+  const request = vi.fn<() => Promise<unknown>>()
+    .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
+    .mockImplementationOnce(() => new Promise(resolve => { finishNew = resolve }))
+  const { claim, event, owner, revoke } = claimFixture(request)
+  const oldResult = expect(claim(event, false)).rejects.toThrow(/已切换/)
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
+  const newResult = claim(event, true)
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+
+  const expiresAt = Date.now() + 60_000
+  finishOld({ id: "old-id", token: "old-fixture", expiresAt })
+  await oldResult
+  expect(owner.listenerCount("did-start-navigation")).toBe(1)
+  expect(claim(event, false)).toBe(newResult)
+
+  finishNew({ id: "new-id", token: "new-fixture", expiresAt })
+  await expect(newResult).resolves.toEqual({ baseUrl: "http://127.0.0.1:4310", token: "new-fixture", expiresAt })
+  expect(revoke).toHaveBeenCalledOnce()
+  expect(revoke).toHaveBeenCalledWith("/session-access/old-id", expect.objectContaining({ method: "DELETE" }))
 })

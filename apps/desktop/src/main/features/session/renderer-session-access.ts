@@ -24,15 +24,13 @@ export function rendererSessionAccess(
     const owner = event.sender
     if (document?.owner === owner && renew !== true) return document.result
     document?.release()
-    const controller = new AbortController()
     let revoke: (() => void) | undefined
     const navigation = (details: { isMainFrame: boolean; isSameDocument: boolean }): void => {
       if (details.isMainFrame && !details.isSameDocument) release()
     }
     const release = (): void => {
-      if (document?.owner !== owner || document.release !== release) return
+      if (document?.release !== release) return
       document = undefined
-      controller.abort()
       owner.off("did-start-navigation", navigation)
       owner.off("destroyed", release)
       setRendererConnection(owner, origin)
@@ -42,9 +40,10 @@ export function rendererSessionAccess(
     owner.once("destroyed", release)
     const result = (async () => {
       const transport = await getTransport()
+      if (document?.release !== release)
+        throw new DOMException("This operation was aborted", "AbortError")
       if (!isLoopbackDaemonUrl(transport.baseUrl))
         throw new Error("Desktop 只向已核实的本机 daemon 申领普通凭据。")
-      controller.signal.throwIfAborted()
       const resource = new SessionAccessResource(transport)
       const configured = process.env.VYKOR_DESKTOP_SESSION_PROJECTS
       const projectIds = configured
@@ -62,7 +61,7 @@ export function rendererSessionAccess(
       revoke = () => {
         void resource.revoke(grant.id, AbortSignal.timeout(5_000)).catch(() => undefined)
       }
-      if (controller.signal.aborted || mainDocumentOrigin(ctx, event) !== origin) {
+      if (document?.release !== release || mainDocumentOrigin(ctx, event) !== origin) {
         revoke()
         throw new Error("主窗口页面已切换，请从当前页面重新连接。")
       }
