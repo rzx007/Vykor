@@ -234,7 +234,7 @@
     },
     {
       "path": "apps/desktop/src/renderer/src/components/desktop/plugin-page/plugins/__test__/plugin-manager.test.tsx",
-      "line": 308,
+      "line": 309,
       "text": "          diagnostics: [{ severity: \"error\", phase: \"validate\", code: \"plugin_ui_retired\", message: \"此插件使用了已停用的界面声明。\" }],",
       "reason": "Regression coverage for rejecting the entire retired package and exposing ordinary invalid installation diagnostics."
     },
