@@ -33,6 +33,23 @@ it("revokes a late grant after the verified top document navigates", async () =>
   expect(revoke).toHaveBeenCalledWith("/session-access/late-id", expect.objectContaining({ method: "DELETE" }))
 })
 
+it.each([
+  { configured: undefined, scope: { allRegisteredProjects: true, includeUnassigned: true } },
+  { configured: "a", scope: { projectIds: ["a"] } },
+])("issues only the scope set by Desktop Main ($configured)", async ({ configured, scope }) => {
+  vi.stubEnv("VYKOR_DESKTOP_SESSION_PROJECTS", configured)
+  try {
+    const request = vi.fn(async () => ({ id: "scope", token: "fixture", expiresAt: Date.now() + 60_000 }))
+    const { claim, event } = claimFixture(request)
+    await claim(event, false)
+    expect(request).toHaveBeenCalledWith("/session-access", expect.objectContaining({
+      body: { origin: "vykor-desktop://app", ...scope },
+    }))
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
 it("keeps a new claim active when the superseded claim finishes first", async () => {
   let finishOld!: (value: unknown) => void
   let finishNew!: (value: unknown) => void

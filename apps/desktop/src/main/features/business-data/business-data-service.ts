@@ -13,6 +13,8 @@ import {
   invalidateDesktopScan,
   recordDesktopScan,
 } from "./legacy-import"
+const emptyComposerDigest = digestBusinessValue({ version: 1, drafts: {}, submissions: [] })
+
 export class BusinessDataService {
   // ponytail: one queue for desktop recovery volume; split by record only if throughput requires it.
   private tail: Promise<unknown> = Promise.resolve()
@@ -64,7 +66,10 @@ export class BusinessDataService {
   read(input: BusinessDataKey): Promise<BusinessDataRecord | null> {
     return this.enqueue(async () => {
       const { key, path } = this.location(input)
-      return this.load(key, path)
+      const record = await this.load(key, path)
+      if (record && key.kind === "composer" && Object.hasOwn(readLegacyImportManifest(this.paths().legacyImportFilePath).sources, "composer"))
+        return { ...record, legacyImported: true }
+      return record
     })
   }
   write(
@@ -134,11 +139,12 @@ export class BusinessDataService {
         return current
       }
       const targetDigest = digestBusinessValue(parsed)
-      if (current && digestBusinessValue(current.value) !== targetDigest)
-        throw new Error(`business-data ${key.kind} import LEGACY_CONFLICT`)
-      if (!current) {
-        current = { version: 1, revision: 1, value: parsed }
-        await this.replace(path, current)
+      const currentDigest = current && digestBusinessValue(current.value)
+      if (currentDigest !== targetDigest) {
+        // An earlier offline startup could save an empty composer before classifying legacy sessions.
+        if (current && !(key.kind === "composer" && currentDigest === emptyComposerDigest))
+          throw new Error(`business-data ${key.kind} import LEGACY_CONFLICT`)
+        await this.replace(path, { version: 1, revision: (current?.revision ?? 0) + 1, value: parsed })
       }
       const verified = await this.load(key, path)
       if (!verified || digestBusinessValue(verified.value) !== targetDigest)

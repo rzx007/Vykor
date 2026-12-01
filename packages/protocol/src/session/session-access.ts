@@ -7,8 +7,10 @@ export const SESSION_ACCESS_TOKEN_PATTERN = /^vks1_[0-9a-f]{64}$/;
 export const SESSION_READ_OPERATIONS = ["list", "search", "projects"] as const;
 
 export interface SessionAccessInput {
-  /** Omit to snapshot the current project IDs (trusted Desktop's default). */
+  /** Omit to snapshot the current project IDs unless allRegisteredProjects is set. */
   projectIds?: string[];
+  /** Allow current and future registered projects. Cannot be combined with projectIds. */
+  allRegisteredProjects?: true;
   includeUnassigned?: boolean;
   ttlSeconds?: number;
   origin?: string;
@@ -18,7 +20,9 @@ export interface SessionAccessGrant {
   id: string;
   token: string;
   expiresAt: number;
+  /** Project IDs at issuance. When allRegisteredProjects is true, the daemon checks the current registry. */
   projectIds: string[];
+  allRegisteredProjects?: true;
   includeUnassigned: boolean;
   operations: typeof SESSION_READ_OPERATIONS;
 }

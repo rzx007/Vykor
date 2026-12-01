@@ -41,7 +41,9 @@ export class SessionAccess {
   constructor(private readonly projects: () => ProjectRecord[]) {}
 
   issue(input: Record<string, unknown>): SessionAccessGrant {
-    const { projectIds, includeUnassigned, ttlSeconds = 900, origin } = input;
+    const { projectIds, allRegisteredProjects, includeUnassigned, ttlSeconds = 900, origin } = input;
+    if (allRegisteredProjects !== undefined && (allRegisteredProjects !== true || projectIds !== undefined))
+      throw new Error("allRegisteredProjects must be true and may not be combined with projectIds");
     if (projectIds !== undefined && (!Array.isArray(projectIds)
       || projectIds.some(id => typeof id !== "string" || !id)))
       throw new Error("projectIds must be an array of project IDs");
@@ -61,6 +63,7 @@ export class SessionAccess {
     const grant: SessionAccessGrant = {
       id: randomUUID(), token, expiresAt: Date.now() + ttlSeconds * 1000,
       projectIds: ids, includeUnassigned: includeUnassigned === true, operations: SESSION_READ_OPERATIONS,
+      ...(allRegisteredProjects === true ? { allRegisteredProjects } : {}),
     };
     const { token: _, ...scopeData } = grant;
     const scope: Scope = { ...scopeData, origin: origin as string | undefined, digest: digest(token) };
@@ -94,14 +97,14 @@ export class SessionAccess {
 
   scopedProjects(request: Request): ProjectRecord[] {
     const scope = this.authorized.get(request);
-    return scope ? this.projects().filter(project => scope.projectIds.includes(project.id)) : [];
+    return scope ? this.projects().filter(project => scope.allRegisteredProjects || scope.projectIds.includes(project.id)) : [];
   }
 
   sessionFilter(request: Request): ((session: SessionRecord) => boolean) | undefined {
     const scope = this.authorized.get(request);
     if (!scope) return;
     const projects = this.projects();
-    const ids = new Set(scope.projectIds);
+    const ids = new Set(scope.allRegisteredProjects ? projects.map(project => project.id) : scope.projectIds);
     return session => {
       if (session.storage === "memory" || session.parentId) return false;
       if (session.projectId) return ids.has(session.projectId);

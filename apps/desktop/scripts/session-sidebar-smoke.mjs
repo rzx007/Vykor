@@ -11,13 +11,16 @@ const exec = promisify(execFile)
 const repo = process.cwd()
 const desktop = resolve("apps/desktop")
 const mode = process.argv[2] ?? "web"
-assert.ok(["web", "dev", "packaged", "offline"].includes(mode), "Expected web, dev, packaged or offline")
+assert.ok(["web", "dev", "dev-projects", "packaged", "offline"].includes(mode), "Expected web, dev, dev-projects, packaged or offline")
+const newProjectTest = mode === "dev-projects"
+const development = mode === "dev" || newProjectTest
 const profile = await mkdtemp(join(tmpdir(), "vykor-sidebar-smoke-"))
 const root = join(profile, "root")
 const args = ["--import", pathToFileURL(resolve("apps/cli/node_modules/tsx/dist/loader.mjs")).href]
 const cli = [...args, resolve("apps/cli/src/index.ts"), "--data-root", root]
 const env = { ...process.env, HOME: profile, USERPROFILE: profile, VYKOR_AGENT_ENVIRONMENT: "native" }
 delete env.VYKOR_CONFIG_DIR
+delete env.VYKOR_DESKTOP_SESSION_PROJECTS
 delete env.ELECTRON_RUN_AS_NODE
 const children = []
 const output = []
@@ -81,6 +84,7 @@ async function connect(port, urlMatches) {
   }
 }
 let browser
+let restartOfflineDaemon = false
 const setInput = (selector, value) => `{const input=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)});input.dispatchEvent(new Event('input',{bubbles:true}));}`
 try {
   await mkdir(profile, { recursive: true })
@@ -105,28 +109,41 @@ try {
       store.conversations.upsertMessagePart({id:id+'-text',sessionId:id,messageId:m.id,type:'text',status:'completed',text:'sidebar commonkeyword '+title});
       return session;
     }
+    if(process.env.SIDEBAR_SMOKE_MODE==='web'){
+      const old=store.sessions.create({id:'alpha-outside-sidebar',title:'Alpha older match',cwd:a,model:'fixture'});
+      const message=store.conversations.createMessage({sessionId:old.id,role:'user'});
+      store.conversations.upsertMessagePart({id:'alpha-old-text',sessionId:old.id,messageId:message.id,type:'text',status:'completed',text:'outside-sidebar-needle'});
+      await new Promise(resolve=>setTimeout(resolve,20));
+      for(let i=0;i<398;i++) store.sessions.create({id:'alpha-sidebar-'+i,title:'Alpha sidebar fixture',cwd:a,model:'fixture'});
+    }
     const alpha=make('alpha-active','Alpha visible',a);
     make('alpha-archive','Alpha archived',a);
     store.sessions.archive('alpha-archive');
     make('alpha-memory','Alpha memory fixture',a,'memory');
-    for(let i=0;i<401;i++) make('beta-'+i,'Beta hidden fixture',b);
+    const betaCount=process.env.SIDEBAR_SMOKE_MODE==='dev-projects' ? 1 : 401;
+    for(let i=0;i<betaCount;i++) make('beta-'+i,'Beta hidden fixture',b);
     store.close();
     process.stdout.write(JSON.stringify({project:alpha.projectId,a}));
-  `], { cwd: repo, env: { ...env, SIDEBAR_SMOKE_ROOT: root } })
+  `], { cwd: repo, env: { ...env, SIDEBAR_SMOKE_ROOT: root, SIDEBAR_SMOKE_MODE: mode } })
   const { project, a } = JSON.parse(seed.stdout)
-  const daemonPort = mode === "web" ? "4310" : mode === "dev" ? "4312" : mode === "offline" ? "4314" : "4313"
+  const daemonPort = mode === "web" ? "4310" : newProjectTest ? "4315" : mode === "dev" ? "4312" : mode === "offline" ? "4314" : "4313"
   const daemonUrl = "http://127.0.0.1:" + daemonPort
   const webUrl = "http://127.0.0.1:4311"
-  if (mode !== "offline") {
+  const registryPath = join(root, "data/daemon/registry.json")
+  const composerPath = join(root, "data/desktop/composer-recovery.json")
+  const startDaemon = async () => {
     run(process.execPath, [...cli, "serve", "--register", "--port", daemonPort, "--allow-origin", webUrl])
     await until(async () => {
-      await readFile(join(root, "data/daemon/registry.json"))
+      await readFile(registryPath)
       const health = await fetch(daemonUrl + "/health").then(r => r.json())
       return health.ok && health.ready !== false
-    }, "Daemon did not start", 30000)
+    }, "Daemon did not start", 90000)
+  }
+  if (mode !== "offline") {
+    await startDaemon()
   } else {
     await mkdir(join(root, "data/daemon"), { recursive: true })
-    await writeFile(join(root, "data/daemon/registry.json"), JSON.stringify({
+    await writeFile(registryPath, JSON.stringify({
       url: daemonUrl, pid: process.pid, token: "offline-fixture", storePath: join(root, "data/session-runtime/sessions.db"),
       startedAt: Date.now(), version: "offline-fixture",
     }))
@@ -168,6 +185,19 @@ try {
     await browser.evaluate(setInput("[role=combobox]", "commonkeyword"))
     await until(() => browser.evaluate("[...document.querySelectorAll('[role=option]')].some(o=>o.textContent.includes('sidebar commonkeyword'))"), "Search did not show scoped results")
     assert.equal(await browser.evaluate("document.body.innerText.includes('Beta hidden fixture')"), false)
+    assert.equal(await browser.evaluate("document.body.innerText.includes('Alpha older match')"), false)
+    await browser.evaluate(setInput("[role=combobox]", "outside-sidebar-needle"))
+    const olderMatch = "[...document.querySelectorAll('[role=option]')].find(o=>o.textContent.includes('outside-sidebar-needle'))"
+    await until(() => browser.evaluate("Boolean(" + olderMatch + ")"), "Search did not find the session beyond the 400-row sidebar")
+    const olderLabel = await browser.evaluate(olderMatch + ".textContent")
+    assert.match(olderLabel, /Alpha older match/)
+    await browser.evaluate(olderMatch + ".click()")
+    try {
+      await until(() => browser.evaluate("document.querySelector('main section h2')?.textContent === 'Alpha older match'"), "Web did not show the selected search result", 8000)
+    } catch (error) {
+      console.error("Web selection:", await browser.evaluate("({summary: document.querySelector('main section h2')?.textContent, searchOpen: Boolean(document.querySelector('[role=combobox]'))})"), browser.exceptions)
+      throw error
+    }
     await browser.call("Page.reload")
     await until(() => browser.evaluate("Boolean(document.querySelector('input[type=password]')) && !document.querySelector('input[type=password]').value"), "Page did not clear the credential")
     assert.equal(await browser.evaluate("document.body.innerText.includes('Alpha visible')"), false)
@@ -177,15 +207,15 @@ try {
     await until(() => browser.evaluate("document.querySelector('[role=status]')?.textContent.includes('expired or revoked')"), "Revocation status did not reach the browser")
     console.log("web: scoped list, archive, search, one GET, refresh removes credentials, real CLI revoke passed")
   } else {
-    const extra = { VYKOR_DESKTOP_SESSION_PROJECTS: project, VYKOR_CONFIG_DIR: root }
-    const port = mode === "dev" ? 9432 : mode === "offline" ? 9434 : 9433
+    const extra = { VYKOR_CONFIG_DIR: root, ...(!newProjectTest ? { VYKOR_DESKTOP_SESSION_PROJECTS: project } : {}) }
+    const port = newProjectTest ? 9435 : mode === "dev" ? 9432 : mode === "offline" ? 9434 : 9433
     const chromium = `--user-data-dir=${join(profile, "electron")}`
-    if (mode === "dev") {
+    if (development) {
       run(process.execPath, [join(desktop, "node_modules/electron-vite/bin/electron-vite.js"), "dev",
         "--rendererOnly", "--remoteDebuggingPort", String(port), "--", chromium], desktop, extra)
     } else {
       const exe = process.env.VYKOR_SMOKE_ELECTRON ?? resolve("apps/desktop/dist/sidebar-direct-smoke/win-unpacked/Vykor.exe")
-      if (mode === "packaged") {
+      if (mode === "packaged" || mode === "offline") {
         const items = [{ type: "text", text: "legacy-sidebar-draft" }]
         const recovery = JSON.stringify({ version: 1, drafts: {
           "new-conversation": { document: { version: 1, items }, attachments: [] },
@@ -211,7 +241,44 @@ try {
     browser = await connect(port, url => /#\/$/.test(url) && !url.startsWith("file:"))
     try {
       await until(() => browser.evaluate("Boolean(window.desktop?.sessions?.readAccess) && document.querySelector('#root')?.childElementCount"), "Desktop app did not render", 60000)
-      if (mode !== "offline") {
+      const checkLegacyRecovery = async () => {
+        const composer = await until(async () => {
+          const saved = await readFile(composerPath, "utf8")
+          return saved.includes("legacy-pending-sidebar") && saved
+        }, "Legacy pending record did not import", 60000)
+        assert.ok(composer.includes("legacy-sidebar-draft"))
+        assert.doesNotMatch(output.join(""), /business-data composer (?:write REVISION_CONFLICT|import LEGACY_CONFLICT)/)
+      }
+      if (newProjectTest) {
+        await until(() => browser.evaluate("document.body.innerText.includes('Project Alpha')"), "Default Desktop list unavailable", 35000)
+        const { stdout } = await exec(process.execPath,
+          [...cli, "daemon", "session-access", "issue", "--project", project], { env, cwd: repo })
+        const fixed = JSON.parse(stdout)
+        const projectPath = join(root, "fixtures", "Project Newly Registered")
+        await mkdir(projectPath)
+        const { project: registered } = await browser.evaluate(`window.desktop.sessions.inspectProject(${JSON.stringify(projectPath)})`)
+        const { token: instanceToken } = JSON.parse(await readFile(registryPath, "utf8"))
+        const created = await fetch(daemonUrl + "/sessions", {
+          method: "POST",
+          headers: { authorization: "Bearer " + instanceToken, "x-vykor-protocol-version": "7", "content-type": "application/json" },
+          body: JSON.stringify({ title: "New visible session", cwd: projectPath, projectId: registered.id, model: "fixture" }),
+        })
+        assert.equal(created.status, 201)
+        const newGroup = "document.querySelector('button[aria-label=\"Project Newly Registered\"]')"
+        await until(() => browser.evaluate("Boolean(" + newGroup + ")"), "Default Desktop never showed the new project", 15000)
+        await browser.evaluate(`{ const group = ${newGroup}; if (group.getAttribute('aria-expanded') === 'false') group.click() }`)
+        await until(() => browser.evaluate("document.body.innerText.includes('New visible session')"), "Default Desktop never showed the new session", 15000)
+        const headers = { authorization: "Bearer " + fixed.token, "x-vykor-protocol-version": "7" }
+        const readFixed = async path => {
+          const result = await fetch(daemonUrl + path, { headers })
+          assert.equal(result.status, 200)
+          return await result.json()
+        }
+        const { sessions } = await readFixed("/sessions?includeArchived=true")
+        assert.deepEqual(sessions.map(session => session.id).sort(), ["alpha-active", "alpha-archive"])
+        assert.deepEqual((await readFixed("/session-sidebar/projects")).projects.map(item => item.id), [project])
+        assert.equal((output.join("").match(/"method":"POST","path":"\/session-access","status":201/g) ?? []).length, 2)
+      } else if (mode !== "offline") {
         await until(() => browser.evaluate("document.body.innerText.includes('Alpha visible')"), "Desktop scoped session missing", 35000)
         assert.equal(await browser.evaluate("document.body.innerText.includes('Beta hidden fixture')"), false)
         assert.equal((output.join("").match(/"method":"GET","path":"\/sessions","status":200/g) ?? []).length, 1)
@@ -222,11 +289,7 @@ try {
         await browser.evaluate(setInput("[role=combobox]", "commonkeyword"))
         await until(() => browser.evaluate("[...document.querySelectorAll('[role=option]')].some(o=>o.textContent.includes('sidebar commonkeyword'))"), "Desktop search did not return Alpha", 10000)
         assert.equal(await browser.evaluate("document.body.innerText.includes('Beta hidden')"), false)
-        if (mode === "packaged") {
-          await until(async () => (await readFile(join(root,"data/desktop/composer-recovery.json"),"utf8")).includes("legacy-pending-sidebar"), "Legacy pending record did not import", 15000)
-          assert.ok((await readFile(join(root,"data/desktop/composer-recovery.json"),"utf8")).includes("legacy-sidebar-draft"))
-          assert.doesNotMatch(output.join(""), /business-data composer write REVISION_CONFLICT/)
-        }
+        if (mode === "packaged") await checkLegacyRecovery()
       } else {
         const listing = await browser.evaluate(`window.desktop.sessions.readLocalProjectDirectory(${JSON.stringify(a)})`)
         assert.equal(listing.path, a)
@@ -234,12 +297,22 @@ try {
         assert.match(JSON.stringify(files), /local-preview\.txt/)
         const preview = await browser.evaluate(`window.desktop.workspace.readFile({rootPath:${JSON.stringify(a)},path:"local-preview.txt"})`)
         assert.match(JSON.stringify(preview), /offline-local-fixture/)
+        await until(() => browser.evaluate("window.desktop.sessions.daemonStatus().then(status=>status.phase==='error')"),
+          "Offline classification did not settle", 65000)
+        await delay(750)
+        await assert.rejects(readFile(composerPath), { code: "ENOENT" })
+        await rm(registryPath)
+        restartOfflineDaemon = true
+        await browser.evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='重新授权会话列表').click()")
+        await checkLegacyRecovery()
       }
       const origin = await browser.evaluate("location.href")
-      assert.ok(mode === "dev" ? origin.startsWith("http://localhost:") || origin.startsWith("http://127.0.0.1:") : origin.startsWith("vykor-desktop://app/index.html"))
-      console.log(mode + ": " + origin + (mode === "offline"
-        ? " local directory, tree, and preview passed"
-        : " scoped list and search passed" + (mode === "packaged" ? ", including legacy recovery" : "")))
+      assert.ok(development ? origin.startsWith("http://localhost:") || origin.startsWith("http://127.0.0.1:") : origin.startsWith("vykor-desktop://app/index.html"))
+      const result = mode === "offline"
+        ? " offline local files and legacy recovery after reconnect passed"
+        : newProjectTest ? " new project appeared with the original Desktop grant"
+          : " scoped list and search passed" + (mode === "packaged" ? ", including legacy recovery" : "")
+      console.log(mode + ": " + origin + result)
     } catch (error) {
       console.error("Desktop status:", await browser.evaluate("document.body.innerText.slice(0, 1000)"), browser.exceptions.slice(0, 6), await browser.evaluate("location.href"))
       throw error
@@ -257,6 +330,19 @@ try {
     return exited
   })
   await Promise.race([Promise.all(stopped), delay(3_000)])
+  if (restartOfflineDaemon) {
+    await exec(process.execPath, [...args, "--input-type=module", "-e", `
+      import {join} from 'node:path';
+      import {stopRegisteredDaemon} from '@vykor/server/daemon-host';
+      import {verifyDaemonProcess} from './apps/cli/src/daemon-lifecycle.ts';
+      const root=process.env.SIDEBAR_SMOKE_ROOT;
+      const store=join(root,'data','session-runtime','sessions.db');
+      await stopRegisteredDaemon(async daemon=>daemon.storePath===store && verifyDaemonProcess(daemon),
+        join(root,'data','daemon','registry.json'));
+    `], { cwd: repo, env: { ...env, SIDEBAR_SMOKE_ROOT: root }, timeout: 30000 }).catch(() => {
+      console.warn("Could not stop the daemon registered in the temporary fixture profile.")
+    })
+  }
   const [tempRoot, target] = await Promise.all([realpath(tmpdir()), realpath(profile)])
   if (dirname(target) === tempRoot && basename(target).startsWith("vykor-sidebar-smoke-")) {
     await rm(target, { recursive: true, force: true, maxRetries: 6, retryDelay: 200 }).catch(() => {

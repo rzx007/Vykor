@@ -112,7 +112,7 @@ export default function WebSessionShell(): React.JSX.Element {
         </section> : null}
       </div>
       <DesktopSearchDialog readOnly open={search && connected} onOpenChange={setSearch}
-        onOpenConversation={id => setSelected([...sessions, ...archived].find(session => session.id === id))} />
+        onOpenConversation={setSelected} />
     </main>
   )
 }

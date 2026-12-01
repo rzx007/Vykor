@@ -125,6 +125,7 @@ export interface DesktopRuntimeState {
 
 export interface BootstrapActions {
   initialize: () => Promise<void>
+  restoreComposerRecovery: () => Promise<void>
   refreshBootstrap: () => Promise<void>
   refreshSidebar: (renew?: boolean) => Promise<void>
 }

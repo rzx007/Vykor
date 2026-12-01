@@ -25,8 +25,9 @@ type RecoveredComposer = ComposerDraftState & {
 }
 export async function readComposerRecovery(): Promise<RecoveredComposer> {
   const storage = recoveryRecord({ kind: "composer" })
+  const stored = await storage.read()
   const raw = localStorage.getItem(key)
-  if (raw) {
+  if (raw && !stored?.legacyImported) {
     let value: unknown
     try {
       value = JSON.parse(raw)
@@ -63,8 +64,9 @@ export async function readComposerRecovery(): Promise<RecoveredComposer> {
       ),
     }
     await storage.importLegacy(raw, exportComposerRecovery(filtered), unresolved)
+    return decodeComposerRecovery((await storage.read())?.value)
   }
-  return decodeComposerRecovery((await storage.read())?.value)
+  return decodeComposerRecovery(stored?.value)
 }
 
 export async function readStoredComposerRecovery(): Promise<RecoveredComposer> {

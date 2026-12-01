@@ -53,8 +53,7 @@ export function rendererSessionAccess(
       const grant = await resource.issue(
         {
           origin,
-          projectIds,
-          includeUnassigned: projectIds === undefined,
+          ...(projectIds === undefined ? { allRegisteredProjects: true, includeUnassigned: true } : { projectIds }),
         },
         AbortSignal.timeout(15_000)
       )

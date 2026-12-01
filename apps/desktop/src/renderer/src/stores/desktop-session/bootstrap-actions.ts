@@ -27,25 +27,36 @@ let storageGeneration = 0
 export function createBootstrapActions(context: DesktopStoreContext): BootstrapActions {
   const { get, set } = context
   let generation = 0
+  let runtimeGeneration = 0
   let startup: { dataRootGeneration: number; result: Promise<void> } | undefined
 
-  let recoveryGeneration = 0
-  const restore = async (legacy: boolean): Promise<void> => {
-    const own = ++recoveryGeneration
-    const data = storageGeneration
-    const recovered = await (legacy
-      ? readComposerRecovery().catch(() => readStoredComposerRecovery())
-      : readStoredComposerRecovery())
-    if (own !== recoveryGeneration || data !== storageGeneration) return
-    set((state) => ({
-      composerRecoveryReady: legacy,
-      composerDraftsByScope: { ...recovered.composerDraftsByScope, ...state.composerDraftsByScope },
-      sessionRuntimes: { ...recovered.sessionRuntimes, ...state.sessionRuntimes },
-    }))
+  let recovery: typeof startup
+  const restoreComposerRecovery = (): Promise<void> => {
+    if (get().composerRecoveryReady) return Promise.resolve()
+    const dataRootGeneration = storageGeneration
+    if (recovery?.dataRootGeneration === dataRootGeneration) return recovery.result
+    const apply = (recovered: Awaited<ReturnType<typeof readComposerRecovery>>, ready: boolean): void => {
+      if (dataRootGeneration !== storageGeneration) return
+      set((state) => ({
+        composerRecoveryReady: ready,
+        composerDraftsByScope: { ...recovered.composerDraftsByScope, ...state.composerDraftsByScope },
+        sessionRuntimes: { ...recovered.sessionRuntimes, ...state.sessionRuntimes },
+      }))
+    }
+    const result = (async () => {
+      apply(await readStoredComposerRecovery(), false)
+      if (dataRootGeneration !== storageGeneration) return
+      apply(await readComposerRecovery(), true)
+    })().catch(() => undefined).finally(() => {
+      if (recovery?.result === result) recovery = undefined
+    })
+    recovery = { dataRootGeneration, result }
+    return result
   }
 
   const refresh = async (initial = false, initialHost?: DesktopSessionHostInfo, sidebarOnly = false, renew = false): Promise<void> => {
     const revision = ++generation
+    const runtimeRevision = sidebarOnly ? undefined : ++runtimeGeneration
     const dataRootGeneration = storageGeneration
     const restoredSessionId = initial ? readPersistedActiveSessionId() : null
     const operationId = globalThis.crypto.randomUUID()
@@ -61,7 +72,7 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
       if (renew) sidebarQuery.disconnect("正在重新申领会话凭据。")
       const runtime = sidebarOnly ? undefined : api.bootstrap().catch(() => undefined)
       const runtimeReady = runtime?.then(models => {
-        if (!models || revision !== generation || dataRootGeneration !== storageGeneration) return
+        if (!models || runtimeRevision !== runtimeGeneration || dataRootGeneration !== storageGeneration) return
         const state = get()
         const recent = mostRecentSessionSelection({ ...models, sessions: state.sessions })
         set({
@@ -178,9 +189,7 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
         if (dataRootGeneration !== storageGeneration) return
         set({ outsideProjectWorkspaceRoot: host.outsideProjectWorkspaceRoot })
         void api.daemonStatus().then(daemonStatus => set({ daemonStatus })).catch(() => undefined)
-        void restore(false).then(async () => {
-          if (dataRootGeneration === storageGeneration) await restore(true)
-        }).catch(() => undefined)
+        void restoreComposerRecovery()
         void importOtherLegacyBusinessData().then(recordLegacyBusinessScan).catch(() => undefined)
         void refresh(true, host).catch(() => undefined)
       })().catch(() => {
@@ -191,6 +200,7 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
       startup = { dataRootGeneration, result }
       return result
     },
+    restoreComposerRecovery,
     refreshBootstrap: () => refresh(),
     refreshSidebar: renew => refresh(false, undefined, true, renew),
   }
@@ -208,6 +218,12 @@ export function attachDesktopDaemonStatusEvents(context: DesktopStoreContext): (
     if (connection && (daemonStatus.phase !== "ready" || daemonStatus.url !== connection.baseUrl))
       sidebarQuery.disconnect("后台连接已变化。")
     context.set({ daemonStatus })
+    if (daemonStatus.phase === "ready" && !context.get().composerRecoveryReady) {
+      const generation = storageGeneration
+      void context.get().restoreComposerRecovery().then(async () => {
+        if (generation === storageGeneration) await context.get().restoreComposerRecovery()
+      })
+    }
   })
   const detachData = window.desktop.sessions.onDataDirectoryChanged(() => {
     storageGeneration += 1

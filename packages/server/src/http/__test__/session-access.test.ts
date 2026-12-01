@@ -70,6 +70,41 @@ it("scopes list, project metadata and search before limiting, and fails closed",
       body: JSON.stringify({ projectIds: [a.id] }) })).json() as typeof grant;
     expect((await call(`/session-access/${fresh.id}`, instanceToken, { method: "DELETE" })).status).toBe(204);
     expect((await call("/sessions", fresh.token)).status).toBe(401);
+
+    const currentDesktop = await (await call("/session-access", instanceToken, {
+      ...grantInput, body: JSON.stringify({ allRegisteredProjects: true, includeUnassigned: true, origin }),
+    })).json() as typeof grant;
+    const conflicting = await call("/session-access", instanceToken, {
+      ...grantInput, body: JSON.stringify({ allRegisteredProjects: true, projectIds: [a.id], origin }),
+    });
+    const pathNew = join(root, "new");
+    mkdirSync(pathNew);
+    const registration = await call("/projects/inspect", instanceToken, {
+      ...grantInput, body: JSON.stringify({ path: pathNew }),
+    });
+    expect(registration.ok).toBe(true);
+    const { project: newProject } = await registration.json() as { project: { id: string } };
+    const newSession = server.store.sessions.create({ id: "new-session", cwd: pathNew, projectId: newProject.id, model: "test" });
+    const message = server.store.conversations.createMessage({ sessionId: newSession.id, role: "user" });
+    server.store.conversations.upsertMessagePart({
+      id: "new-part", sessionId: newSession.id, messageId: message.id, type: "text", status: "completed", text: "new-registration fixture",
+    });
+
+    expect(await (await call("/session-sidebar/projects", currentDesktop.token, browser)).json())
+      .toMatchObject({ projects: expect.arrayContaining([{ ...newProject }]) });
+    expect(await (await call("/sessions?cwd=" + encodeURIComponent(pathNew), currentDesktop.token, browser)).json())
+      .toMatchObject({ sessions: [{ id: newSession.id }] });
+    expect(await (await call("/sessions/search?query=new-registration", currentDesktop.token, browser)).json())
+      .toMatchObject({ results: [{ session: { id: newSession.id } }] });
+    expect(conflicting.status).toBe(400);
+    expect(await (await call("/session-sidebar/projects", grant.token, browser)).json())
+      .toMatchObject({ projects: [{ id: a.id }] });
+    const fixedList = await (await call("/sessions?includeArchived=true", grant.token, browser)).json() as {
+      sessions: { id: string }[];
+    };
+    expect(fixedList.sessions.map(session => session.id).sort()).toEqual(["a-active", "a-archived"]);
+    expect(await (await call("/sessions/search?query=new-registration", grant.token, browser)).json())
+      .toEqual({ results: [] });
   } finally {
     await server.close();
     rmSync(root, { recursive: true, force: true });

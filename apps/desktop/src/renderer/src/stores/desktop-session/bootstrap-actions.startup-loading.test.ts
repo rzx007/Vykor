@@ -4,7 +4,7 @@ import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixtur
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { useDesktopSessionStore } from "./store"
-import { refreshedBootstrap, resetDesktopSessionStore, sidebarFixture } from "./store-test-fixtures"
+import { emptySessionView, refreshedBootstrap, resetDesktopSessionStore, sidebarFixture } from "./store-test-fixtures"
 
 function mountSplash(): void {
   document.body.innerHTML = `
@@ -61,6 +61,38 @@ describe("desktop session initialize splash", () => {
     finish({ baseUrl: "http://127.0.0.1:4310", token: ("vks1_" + "a".repeat(64)), expiresAt: Date.now() + 60_000 })
     await vi.waitFor(() => expect(useDesktopSessionStore.getState().loadStatus).toBe("ready"))
     expect(document.getElementById("startup-loading")?.dataset.startupReady).toBeUndefined()
+  })
+
+  it("keeps startup runtime defaults when a replayed new session refreshes the side panel", async () => {
+    let finishRuntime!: (value: typeof refreshedBootstrap) => void
+    stubDesktopSessions({ bootstrap: () => new Promise(resolve => { finishRuntime = resolve }) })
+    const store = useDesktopSessionStore.getState()
+    await store.initialize()
+    await vi.waitFor(() => expect(useDesktopSessionStore.getState().loadStatus).toBe("ready"))
+    store.applyActivityUpdate({
+      cursor: 1,
+      delivery: "catchup",
+      eventType: "session.created",
+      sessions: [{
+        session: emptySessionView("new-activity").session,
+        executionState: "idle",
+        attentionState: "read",
+        activitySeq: 1,
+        updatedAt: 1,
+      }],
+      scheduled: [],
+    })
+    await vi.waitFor(() => {
+      const listRequests = vi.mocked(fetch).mock.calls.filter(([url]) => new URL(String(url)).pathname === "/sessions")
+      expect(listRequests).toHaveLength(2)
+    })
+    finishRuntime(refreshedBootstrap)
+    await vi.waitFor(() => {
+      const state = useDesktopSessionStore.getState()
+      expect(state.defaultModel).toBe(refreshedBootstrap.defaultModel)
+      expect(state.selectedProvider).toBe(refreshedBootstrap.defaultProvider)
+      expect(state.models).toEqual(refreshedBootstrap.models)
+    })
   })
 
   it("leaves splash readiness to the rendered page when already initialized", async () => {

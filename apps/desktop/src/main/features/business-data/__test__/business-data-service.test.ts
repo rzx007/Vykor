@@ -53,6 +53,24 @@ it("reports replacement failure and flush cannot claim success", async () => {
   await expect(service.write({ kind: "notes" }, value, null)).rejects.toThrow()
   await expect(service.flush()).rejects.toThrow()
 })
+it("imports a legacy composer over an unconfirmed empty file left by an offline upgrade", async () => {
+  const { service } = await setup()
+  const key = { kind: "composer" } as const
+  const empty = { version: 1, drafts: {}, submissions: [] }
+  const legacy = {
+    ...empty,
+    drafts: {
+      "session:old": { document: { version: 1, items: [{ type: "text", text: "old draft" }] }, attachments: [] },
+    },
+  }
+  await service.write(key, empty, null)
+  const digest = "a".repeat(64)
+  expect(await service.importLegacy(key, legacy, digest)).toEqual({ version: 1, revision: 2, value: legacy })
+  await service.write(key, empty, 2)
+  expect((await service.importLegacy(key, legacy, digest)).value).toEqual(empty)
+  expect(await service.read(key)).toEqual({ version: 1, revision: 3, value: empty, legacyImported: true })
+})
+
 it("confirms legacy imports, preserves newer target data and detects changed legacy sources", async () => {
   const { root, service } = await setup()
   const digest = "a".repeat(64)

@@ -97,7 +97,9 @@ export const useDesktopSessionStore = create<DesktopSessionState>((set, get) => 
         seenActivitySessions.clear()
       }
       const scope = get().sidebarScope
-      if (scope && get().loadStatus === "ready" && sidebarQuery.connection && update.delivery === "live") {
+      const refreshesDirectory = update.delivery === "live" ||
+        (update.delivery === "catchup" && update.eventType === "session.created")
+      if (scope && get().loadStatus === "ready" && sidebarQuery.connection && refreshesDirectory) {
         const unseen = acceptedSessions.filter(session =>
           !scope.sessions.has(session.id) && !seenActivitySessions.has(session.id))
         if (unseen.length) {

@@ -4,6 +4,8 @@ export interface BusinessDataRecord {
   version: 1
   revision: number
   value: unknown
+  /** Set by Main when a composer record already has a legacy import receipt. */
+  legacyImported?: true
 }
 export interface BusinessDataApi {
   read(key: BusinessDataKey): Promise<BusinessDataRecord | null>

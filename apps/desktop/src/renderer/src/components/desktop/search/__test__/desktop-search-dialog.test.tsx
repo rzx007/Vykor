@@ -154,7 +154,10 @@ describe("desktop chat search", () => {
     expect(options()[0].textContent).toContain("网络调试")
     expect(options()[0].textContent).toContain("ECONNRESET 连接错误")
     await key("Enter")
-    expect(onOpenConversation).toHaveBeenCalledWith("older", { messageId: "message-1", query: "ECONNRESET" })
+    expect(onOpenConversation).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "older" }),
+      { messageId: "message-1", query: "ECONNRESET" }
+    )
   })
   it("ignores an older response after the query changes", async () => {
     let resolveOld!: (results: DesktopSessionSearchResult[]) => void
@@ -253,7 +256,7 @@ describe("desktop chat search", () => {
     await type("旧搜索方案")
     expect(options()).toHaveLength(1)
     await act(async () => options()[0].click())
-    expect(onOpenConversation).toHaveBeenCalledWith("old")
+    expect(onOpenConversation).toHaveBeenCalledWith(expect.objectContaining({ id: "old" }))
     expect(useDesktopSessionStore.getState().archivedSessions[0].status).toBe("archived")
   })
   it("limits initial chats to nine but searches older records when a query is entered", async () => {
@@ -267,7 +270,7 @@ describe("desktop chat search", () => {
     await type("最早的独立对话")
     expect(options()).toHaveLength(1)
     await key("Enter")
-    expect(onOpenConversation).toHaveBeenCalledWith("s0")
+    expect(onOpenConversation).toHaveBeenCalledWith(expect.objectContaining({ id: "s0" }))
   })
   it("never exposes child agents or memory-only chats", async () => {
     useDesktopSessionStore.setState({
@@ -290,7 +293,7 @@ describe("desktop chat search", () => {
     await type("搜索")
     await key("ArrowDown")
     await key("Enter")
-    expect(onOpenConversation).toHaveBeenCalledWith("old")
+    expect(onOpenConversation).toHaveBeenCalledWith(expect.objectContaining({ id: "old" }))
     expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
   it("makes Alt+1 select the first filtered chat, not the first original chat", async () => {
@@ -298,7 +301,7 @@ describe("desktop chat search", () => {
     await type("优化搜索界面")
     expect(options()[0].textContent).toContain("Alt+1")
     await key("1", { altKey: true, code: "Digit1" })
-    expect(onOpenConversation).toHaveBeenCalledWith("b")
+    expect(onOpenConversation).toHaveBeenCalledWith(expect.objectContaining({ id: "b" }))
   })
   it("does not select a chat when Enter confirms IME composition", async () => {
     await render()

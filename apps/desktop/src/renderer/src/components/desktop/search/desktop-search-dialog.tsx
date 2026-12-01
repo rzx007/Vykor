@@ -9,7 +9,7 @@ import {
   selectSessions,
 } from "@renderer/stores/desktop-session/selectors"
 import { channelConnectorLabel } from "@shared/channel-types"
-import type { DesktopSessionSearchResult } from "@shared/session-types"
+import type { DesktopSessionRecord, DesktopSessionSearchResult } from "@shared/session-types"
 import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 import { useOnOpen } from "@renderer/lib/hooks/use-on-open"
 import { settingsNavigation } from "../settings-page/navigation/settings-navigation"
@@ -34,7 +34,7 @@ export function DesktopSearchDialog({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  onOpenConversation: (sessionId: string, match?: { messageId: string; query: string }) => void
+  onOpenConversation: (session: DesktopSessionRecord, match?: { messageId: string; query: string }) => void
   onNewConversation?: () => void
   onChooseProject?: () => void
   onSearchFiles?: () => void
@@ -85,7 +85,7 @@ export function DesktopSearchDialog({
         group: "聊天内容",
         badge: result.session.status === "archived" ? "已归档" : undefined,
         onSelect: () =>
-          onOpenConversation(result.session.id, {
+          onOpenConversation(result.session, {
             messageId: result.messageId,
             query: contentSearch.query,
           }),
@@ -138,7 +138,7 @@ export function DesktopSearchDialog({
           session.title.toLowerCase(),
           session.cwd,
         ],
-        onSelect: () => onOpenConversation(session.id),
+        onSelect: () => onOpenConversation(session),
       }
     })
     const actions: CommandItem[] = [

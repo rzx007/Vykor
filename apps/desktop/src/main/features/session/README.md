@@ -31,7 +31,7 @@
 
 普通提交从桌面待发送记录取得本机交互界面开关的快照，`session-operations.ts` 在开启时随输入提交 `replyPresentation`。重新发送使用原快照，已经入队的请求沿用后台保存的输入。插入当前运行的消息沿用该运行已有的说明。
 
-`sessionHostInfo()` 在启动与刷新时提供已固定的数据根和本机路径信息，文件面板可以独立于 daemon 使用。`renderer-session-access.ts` 为可信主窗口文档申领限权凭据，在窗口、顶层导航或后台连接变化时撤销。普通列表、搜索和项目分组由页面通过公开 SDK 读取，原 `bootstrap()` 只读取模型和运行配置。
+`sessionHostInfo()` 在启动与刷新时提供已固定的数据根和本机路径信息，文件面板可以独立于 daemon 使用。`renderer-session-access.ts` 为可信主窗口文档申领限权凭据，在窗口、顶层导航或后台连接变化时撤销。默认凭据随 daemon 的项目登记更新。设置 `VYKOR_DESKTOP_SESSION_PROJECTS` 时，凭据始终使用指定的项目 ID。普通列表、搜索和项目分组由页面通过公开 SDK 读取，原 `bootstrap()` 只读取模型和运行配置。
 
 daemon 项目入口过滤受管和保留目录。页面继续隐藏渠道目录与 Desktop 历史 `Vykor/YYYY-MM-DD/xN`，并由本机检查登记路径是否可用。
 

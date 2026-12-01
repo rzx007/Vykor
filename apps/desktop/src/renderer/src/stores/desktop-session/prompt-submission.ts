@@ -97,11 +97,15 @@ export function createPromptSubmissionSender(
             })
           }
           // A failed write must prevent admission, otherwise a restart could lose the original ID.
-          if (
-            !isTransientComposerSession(get(), pending.sessionId) &&
-            !(await saveComposerRecovery(get()))
-          ) {
-            throw new Error("无法保存发送记录，本次未提交。请释放本机存储空间后重试。")
+          if (!isTransientComposerSession(get(), pending.sessionId)) {
+            await get().restoreComposerRecovery()
+            if (!get().sessionRuntimes[pending.sessionId]?.pendingPromptSubmissions[pending.id]) return
+            if (!get().composerRecoveryReady) {
+              throw new Error("草稿恢复尚未完成，本次未提交。请在后台连接后重试。")
+            }
+            if (!(await saveComposerRecovery(get()))) {
+              throw new Error("无法保存发送记录，本次未提交。请释放本机存储空间后重试。")
+            }
           }
           if (!get().sessionRuntimes[pending.sessionId]?.pendingPromptSubmissions[pending.id]) return
           const request: Parameters<typeof window.desktop.sessions.sendPrompt>[0] = {

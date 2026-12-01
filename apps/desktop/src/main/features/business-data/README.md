@@ -4,7 +4,7 @@
 
 `business-data-service.ts` 将记录保存在 `dataRoot/data/desktop/`。每次写入携带读取时的 revision（版本号）；单一队列先比对版本，再写临时文件并替换目标。旧版本或写盘失败会拒绝请求，`flush()` 等待队列并报告未解决的写入失败。
 
-`legacy-composer.ts` 通过既有 session get 入口仅判定会话是否持久、临时或不存在。renderer 在导出前过滤临时和 linked-chat 正文；不存在的会话仅留下 ID，原旧键保留。
+`legacy-composer.ts` 通过既有 session get 入口仅判定会话是否持久、临时或不存在。renderer 在导出前过滤临时和 linked-chat 正文；不存在的会话仅留下 ID，原旧键保留。初次导入遇到离线时，页面继续读取已有本机数据，等 daemon 恢复再分类和导入。主进程允许用旧内容修复未确认的空草稿文件，已导入的记录可凭本机收据离线读取。
 
 `legacy-import.ts` 管理 `legacy-import.json`：来源原文 SHA-256、目标规范值摘要、revision 和确认状态。目标写入后重新读取并核对摘要才写确认。来源相同的旧副本不会覆盖后来更新的目标；来源改变会失败。Git JSON 同用这个同步原子确认入口，保留原 worktree 路径。
 

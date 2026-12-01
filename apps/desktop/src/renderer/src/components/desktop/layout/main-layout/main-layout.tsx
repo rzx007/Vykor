@@ -619,7 +619,7 @@ export function MainLayout(): React.JSX.Element {
             <DesktopSearchDialog
               open={searchOpen}
               onOpenChange={setSearchOpen}
-              onOpenConversation={openConversationRoute}
+              onOpenConversation={(session, match) => openConversationRoute(session.id, match)}
               onNewConversation={startNewConversationRoute}
               onChooseProject={() => {
                 showCurrentConversation()

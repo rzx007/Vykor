@@ -9,6 +9,8 @@ import {
   flushRendererBusinessData,
   recoveryRecord,
 } from "@renderer/lib/business-data"
+import type { DesktopDaemonStatus } from "@shared/session-types"
+import { attachDesktopDaemonStatusEvents } from "../bootstrap-actions"
 import { useDesktopSessionStore } from "../store"
 import { resetDesktopSessionStore, refreshedBootstrap, sidebarFixture } from "../store-test-fixtures"
 import { readComposerRecovery } from "../composer-recovery"
@@ -90,6 +92,81 @@ it("does not write empty state during hydration or replace a newer edit with the
     useDesktopSessionStore.getState().composerDraftsByScope["session:s"]?.document.items
   ).toEqual([{ type: "text", text: "keep" }])
 })
+it("keeps old drafts and pending submissions importable when the upgrade starts offline", async () => {
+  resetDesktopSessionStore()
+  localStorage.clear()
+  const source = {
+    version: 1,
+    drafts: { "session:old": draft("old draft") },
+    submissions: [{
+      id: "old-input",
+      sessionId: "old",
+      items: [{ type: "text", text: "check earlier send" }],
+      attachments: [],
+      createdAt: 1,
+      placement: "transcript",
+    }],
+  }
+  localStorage.setItem("vykor.desktop.composer-recovery.v1", JSON.stringify(source))
+  const classify = vi.spyOn(businessDataFixture, "classifySessions")
+    .mockRejectedValueOnce(new Error("daemon offline"))
+  let daemonStatusChanged!: (status: DesktopDaemonStatus) => void
+  vi.stubGlobal("window", { desktop: {
+    businessData: businessDataFixture,
+    sessions: {
+      ...sidebarFixture(),
+      bootstrap: async () => { throw new Error("daemon offline") },
+      readAccess: async () => { throw new Error("daemon offline") },
+      daemonStatus: async () => ({ phase: "error", updatedAt: 1 }),
+      onDaemonStatusChanged: (listener: typeof daemonStatusChanged) => {
+        daemonStatusChanged = listener
+        return () => undefined
+      },
+      onDataDirectoryChanged: () => () => undefined,
+      onDaemonRestarted: () => () => undefined,
+    },
+  } })
+  const detach = attachDesktopDaemonStatusEvents({
+    get: useDesktopSessionStore.getState,
+    set: useDesktopSessionStore.setState,
+  } as Parameters<typeof attachDesktopDaemonStatusEvents>[0])
+  try {
+    await useDesktopSessionStore.getState().initialize()
+    await vi.waitFor(() => expect(classify).toHaveBeenCalledOnce())
+    await flushRendererBusinessData()
+    expect(businessDataSnapshot({ kind: "composer" })).toBeUndefined()
+
+    daemonStatusChanged({ phase: "ready", message: "connected", url: "http://127.0.0.1:4310", updatedAt: 2 })
+    await vi.waitFor(() => expect(useDesktopSessionStore.getState().composerRecoveryReady).toBe(true))
+    expect(useDesktopSessionStore.getState().composerDraftsByScope["session:old"]).toEqual(draft("old draft"))
+    expect(useDesktopSessionStore.getState().sessionRuntimes.old?.pendingPromptSubmissions["old-input"]?.phase).toBe("failed")
+    expect(businessDataSnapshot({ kind: "composer" })).toMatchObject(source)
+    await flushRendererBusinessData()
+  } finally {
+    detach()
+    localStorage.clear()
+  }
+})
+
+it("reads an already imported composer while offline without classifying legacy sessions again", async () => {
+  resetDesktopSessionStore()
+  localStorage.clear()
+  localStorage.setItem("vykor.desktop.composer-recovery.v1", JSON.stringify({
+    version: 1, drafts: { "session:old": draft("old value") }, submissions: [],
+  }))
+  const classify = vi.spyOn(businessDataFixture, "classifySessions").mockRejectedValue(new Error("daemon offline"))
+  vi.spyOn(businessDataFixture, "read").mockResolvedValue({
+    version: 1, revision: 2, legacyImported: true,
+    value: { version: 1, drafts: { "session:old": draft("current value") }, submissions: [] },
+  })
+  try {
+    expect((await readComposerRecovery()).composerDraftsByScope["session:old"]).toEqual(draft("current value"))
+    expect(classify).not.toHaveBeenCalled()
+  } finally {
+    localStorage.clear()
+  }
+})
+
 it("filters old memory and linked-chat bodies before import and preserves the source", async () => {
   resetDesktopSessionStore()
   localStorage.clear()
