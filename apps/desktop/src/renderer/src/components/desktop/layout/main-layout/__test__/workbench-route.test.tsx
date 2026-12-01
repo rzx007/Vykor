@@ -169,7 +169,7 @@ beforeEach(() => {
     settingsByPlugin: {},
     localAssets: [],
     reloadRequiredBindings: [],
-    prefs: { startVisual: "builtin", theme: null, brand: null, floating: {} },
+    prefs: { startVisual: "builtin", brand: null, floating: {} },
   }
   count = 0
   catalog.mockReset().mockImplementation(async () => snapshot)

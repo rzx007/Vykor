@@ -21,11 +21,8 @@ import { useMatchRoute } from "@tanstack/react-router"
 import { nextExplicitTheme } from "@renderer/components/appearance/appearance-actions"
 import { useAppearance } from "@renderer/components/appearance/appearance-provider"
 import { SharedLayoutBg } from "@renderer/components/motion/shared-layout-bg"
-import {
-  findEntry,
-  useDesktopExtensions,
-} from "@renderer/components/desktop/shell/desktop-extensions/context"
-import { ExtensionImage } from "@renderer/components/desktop/shell/desktop-extensions/image"
+import { useDesktopExtensions } from "@renderer/components/desktop/shell/desktop-extensions/context"
+import { BrandLabel, selectedBrand } from "@renderer/components/appearance/appearance-brand"
 import { Button } from "@renderer/components/ui/button"
 import {
   getShortcutRevision,
@@ -195,11 +192,7 @@ export function Sidebar({
   const runningRecent = recentSessions.some((session) => runningSessionIds.has(session.id))
 
   const extensions = useDesktopExtensions()
-  const brand = findEntry(
-    extensions?.snapshot ?? null,
-    extensions?.snapshot?.prefs.brand ?? null,
-    "shell.brand"
-  )
+  const brand = selectedBrand(extensions?.snapshot)
   const notify = (): void => {
     void window.desktop.tray.notify({
       title: "Vykor",
@@ -266,10 +259,7 @@ export function Sidebar({
             type="button"
             className="flex h-8 items-center gap-1 rounded-md px-1.5 text-base font-semibold hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           >
-            {brand?.image && (
-              <ExtensionImage entry={brand} alt="" className="size-5 object-contain" />
-            )}
-            {brand?.name ?? "Vykor"}
+            <BrandLabel brand={brand} />
           </button>
           <div className="ml-auto flex items-center gap-0.5">
             <Button

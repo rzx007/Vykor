@@ -105,33 +105,33 @@ describe("AppearanceSettings", () => {
 
   it("keeps incomplete custom color text and commits only a complete HEX value", async () => {
     await renderSettings()
-    const input = container.querySelector<HTMLInputElement>('[aria-label="自定义强调色"]')
+    expect(container.querySelector('[aria-label="自定义强调色色值"]')).toBeNull()
+    await clickButton("自定义强调色选色板")
+    expect(setPreference).not.toHaveBeenCalled()
+    const input = container.querySelector<HTMLInputElement>('[aria-label="自定义强调色色值"]')
     expect(input).not.toBeNull()
 
     act(() => {
       setInputValue(input, "#12")
       input?.dispatchEvent(new Event("input", { bubbles: true }))
     })
-    expect(input?.value).toBe("#12")
+    expect(input?.value).toBe("12")
     expect(setPreference).not.toHaveBeenCalledWith("accent", expect.anything())
 
     act(() => {
-      setInputValue(input, "#006aff")
+      setInputValue(input, "#286577")
       input?.dispatchEvent(new Event("input", { bubbles: true }))
     })
     expect(setPreference).toHaveBeenCalledWith("accent", {
       kind: "custom",
-      value: "#006AFF",
+      value: "#286577",
     })
   })
 
-  it("opens the custom color picker and commits its selected color", async () => {
+  it("uses a matching preset when its hex is typed in the custom picker", async () => {
     await renderSettings()
     const trigger = container.querySelector<HTMLButtonElement>('[aria-label="自定义强调色选色板"]')
     expect(trigger).not.toBeNull()
-    expect(trigger?.className).toContain("border-0")
-    expect(trigger?.parentElement?.parentElement?.className).toContain("justify-center")
-
     act(() => {
       trigger?.click()
     })
@@ -147,46 +147,55 @@ describe("AppearanceSettings", () => {
     })
 
     expect(setPreference).toHaveBeenCalledWith("accent", {
-      kind: "custom",
-      value: "#7C3AED",
+      kind: "preset",
+      id: "violet",
     })
   })
 
-  it("offers separate background and foreground controls for the active mode", async () => {
+  async function clickButton(label: string) {
+    const button = Array.from(document.querySelectorAll("button")).find(
+      (element) => element.getAttribute("aria-label") === label || element.textContent?.trim() === label
+    )
+    expect(button, label).toBeDefined()
+    await act(async () => button!.click())
+  }
+
+  function editHex(id: string, value: string) {
+    const input = document.getElementById(id) as HTMLInputElement
+    act(() => {
+      setInputValue(input, value)
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+  }
+
+  it("previews both colors in the dialog and saves them together on apply", async () => {
     await renderSettings()
-    const background = container.querySelector<HTMLInputElement>('[aria-label="自定义背景色"]')
-    const foreground = container.querySelector<HTMLInputElement>('[aria-label="自定义前景色"]')
-    expect(background?.value).toBe("#FFFFFF")
-    expect(foreground?.value).toBe("#1A1C1F")
-    act(() => {
-      setInputValue(background, "#eff1f5")
-      background?.dispatchEvent(new Event("input", { bubbles: true }))
-    })
-    expect(setPreference).toHaveBeenCalledWith("colors", {
-      light: { background: "#EFF1F5", foreground: null },
+    expect(document.getElementById("appearance-background-color")).toBeNull()
+    await clickButton("调整配色")
+    await clickButton("调整背景色")
+    editHex("appearance-background-color", "eff1f5")
+    await clickButton("调整文字颜色")
+    editHex("appearance-foreground-color", "4c4f69")
+    const { patchPreferences } = mocks.useAppearance()
+    expect(patchPreferences).not.toHaveBeenCalled()
+    await clickButton("应用")
+    expect(patchPreferences).toHaveBeenCalledWith({ colors: {
+      light: { background: "#EFF1F5", foreground: "#4C4F69" },
       dark: { background: null, foreground: null },
-    })
-    act(() => {
-      setInputValue(foreground, "#4c4f69")
-      foreground?.dispatchEvent(new Event("input", { bubbles: true }))
-    })
-    expect(setPreference).toHaveBeenCalledWith("colors", {
-      light: { background: null, foreground: "#4C4F69" },
-      dark: { background: null, foreground: null },
-    })
+    } })
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
 
-  it("keeps invalid background drafts out of saved preferences", async () => {
+  it("discards a canceled draft including incomplete hex input", async () => {
     await renderSettings()
-    const input = container.querySelector<HTMLInputElement>('[aria-label="自定义背景色"]')
-    expect(input).not.toBeNull()
-    act(() => {
-      setInputValue(input, "#12")
-      input?.dispatchEvent(new Event("input", { bubbles: true }))
-    })
-    expect(input?.value).toBe("#12")
-    expect(input?.getAttribute("aria-invalid")).toBe("true")
-    expect(setPreference).not.toHaveBeenCalled()
+    await clickButton("调整配色")
+    await clickButton("背景色")
+    editHex("appearance-background-color", "12")
+    await clickButton("取消")
+    expect(mocks.useAppearance().patchPreferences).not.toHaveBeenCalled()
+    await clickButton("调整配色")
+    await clickButton("背景色")
+    expect((document.getElementById("appearance-background-color") as HTMLInputElement).value).toBe("FFFFFF")
   })
 
   it("edits dark colors without overwriting the saved light palette", async () => {
@@ -202,18 +211,22 @@ describe("AppearanceSettings", () => {
       },
     })
     await renderSettings()
-    const input = container.querySelector<HTMLInputElement>('[aria-label="自定义背景色"]')
-    expect(input?.value).toBe("#282A36")
-    act(() => container.querySelector<HTMLButtonElement>('[aria-label="恢复默认背景色"]')?.click())
-    expect(setPreference).toHaveBeenCalledWith("colors", {
+    await clickButton("调整配色")
+    await clickButton("背景色")
+    const input = document.getElementById("appearance-background-color") as HTMLInputElement
+    expect(input.value).toBe("282A36")
+    await clickButton("恢复默认背景色")
+    await clickButton("应用")
+    expect(mocks.useAppearance().patchPreferences).toHaveBeenCalledWith({ colors: {
       light: { background: "#EFF1F5", foreground: "#4C4F69" },
       dark: { background: null, foreground: "#F8F8F2" },
-    })
+    } })
   })
 
   it("keeps the color input mounted and refreshes it when preferences change", async () => {
     await renderSettings()
-    const input = container.querySelector<HTMLInputElement>('[aria-label="自定义强调色"]')!
+    await clickButton("自定义强调色选色板")
+    const input = container.querySelector<HTMLInputElement>('[aria-label="自定义强调色色值"]')!
     input.focus()
     mocks.useAppearance.mockReturnValue({
       ...mocks.useAppearance(),
@@ -223,8 +236,8 @@ describe("AppearanceSettings", () => {
       },
     })
     await renderSettings()
-    expect(container.querySelector('[aria-label="自定义强调色"]')).toBe(input)
-    expect(input.value).toBe("#123456")
+    expect(container.querySelector('[aria-label="自定义强调色色值"]')).toBe(input)
+    expect(input.value).toBe("123456")
     expect(document.activeElement).toBe(input)
   })
 

@@ -19,11 +19,13 @@ export function sameExtensionDocument(entry: DesktopExtensionEntry, current: Des
 
 export interface DesktopExtensionRect { x: number; y: number; width: number; height: number }
 export type DesktopStartVisual = "builtin" | "hidden" | { localId: string } | DesktopExtensionKey
+export interface PersonalBrand { id: string; name: string; iconDigest?: string }
+export type DesktopBrandChoice = DesktopExtensionKey | { localId: string } | null
 export interface DesktopExtensionPreferences {
+  personalBrands?: PersonalBrand[]
   pluginSettings?: Record<string, Record<string, string | number | boolean>>
   startVisual: DesktopStartVisual
-  theme: DesktopExtensionKey | null
-  brand: DesktopExtensionKey | null
+  brand: DesktopBrandChoice
   floating: Record<string, { rect?: DesktopExtensionRect; restore?: boolean; open?: boolean }>
 }
 export interface DesktopExtensionSnapshot {
@@ -40,7 +42,8 @@ export interface DesktopExtensionSnapshot {
 export type DesktopExtensionPreferenceChange =
   | { kind: "setting"; pluginId: string; id: string; value: string | number | boolean }
   | { kind: "startVisual"; value: DesktopStartVisual }
-  | { kind: "theme" | "brand"; value: DesktopExtensionKey | null }
+  | { kind: "brand"; value: DesktopBrandChoice }
+  | { kind: "saveBrand"; id?: string; name: string; icon: string | null }
   | { kind: "floating"; key: DesktopExtensionKey; rect?: DesktopExtensionRect; restore?: boolean; open?: boolean }
 export interface DesktopExtensionContext { theme: "light" | "dark"; reducedMotion: boolean; page: string }
 export interface DesktopExtensionSurface { width: number; height: number; pixelRatio: number; visible: boolean; seed?: string }

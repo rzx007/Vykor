@@ -24,7 +24,7 @@ export function ThemePreviewCard({
 
   return (
     <span className="flex w-full flex-col gap-2">
-      <span aria-hidden="true" className="flex h-24 w-full overflow-hidden rounded-md border">
+      <span aria-hidden="true" className="flex h-16 w-full overflow-hidden rounded-md border">
         {modes.map((mode) => {
           const colors = resolveAppearanceColors(preferences.accent, mode, preferences.colors[mode])
           return (
@@ -34,7 +34,7 @@ export function ThemePreviewCard({
               style={{ backgroundColor: colors.background }}
             >
               <span
-                className="flex w-[32%] shrink-0 flex-col gap-2 px-1.5 py-3"
+                className="flex w-[32%] shrink-0 flex-col gap-1.5 px-1.5 py-2"
                 style={{ backgroundColor: colors.shellSolid }}
               >
                 <span
@@ -46,7 +46,7 @@ export function ThemePreviewCard({
                   style={{ backgroundColor: colors.sidebarSelected }}
                 />
               </span>
-              <span className="flex min-w-0 flex-1 flex-col gap-2 p-3">
+              <span className="flex min-w-0 flex-1 flex-col gap-1 p-2">
                 <span
                   className="h-1.5 w-3/5 rounded-full"
                   style={{ backgroundColor: colors.foreground }}

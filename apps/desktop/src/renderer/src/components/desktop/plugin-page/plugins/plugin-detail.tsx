@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, ExternalLink, MessageCircle, Settings2 } from "l
 import { cjk } from "@streamdown/cjk"
 import { Streamdown } from "streamdown"
 import { isPluginWebUrl } from "@vykor/protocol"
+import { PluginDisplayLocations } from "./plugin-display-locations"
 import { Button } from "@renderer/components/ui/button"
 import { toast } from "@renderer/lib/toast"
 import type { DesktopPluginInfo } from "@shared/plugin-types"
@@ -72,7 +73,9 @@ export function PluginDetail({
           </p>
         ) : undefined
       }
-    />
+    >
+      {plugin.enabled && <PluginDisplayLocations pluginId={plugin.identity.id} />}
+    </PluginDetailContent>
   )
 }
 

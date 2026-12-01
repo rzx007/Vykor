@@ -53,11 +53,22 @@ function textButton(text: string, scope: ParentNode = container) {
 }
 
 function enterColor(label: string, value: string) {
-  const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+  const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value)
     input.dispatchEvent(new Event("input", { bubbles: true }))
   })
+}
+
+async function editPalette() {
+  await act(async () => textButton("调整配色")!.click())
+}
+
+async function draftColor(label: "背景色" | "前景色", value: string) {
+  await act(async () =>
+    document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click()
+  )
+  enterColor("自定义" + label, value)
 }
 
 it("hides every reset entry when the appearance uses defaults", async () => {
@@ -113,16 +124,23 @@ it("puts the theme reset beside its title and shows its tooltip on keyboard focu
 
 it("hides reset entries after typing the original colors back", async () => {
   await renderSettings()
-  enterColor("自定义背景色", "#ddeeff")
-  expect(labeledButton("恢复默认背景色")).not.toBeNull()
-  enterColor("自定义背景色", "#ffffff")
-  expect(labeledButton("恢复默认背景色")).toBeNull()
+  await editPalette()
+  await draftColor("背景色", "ddeeff")
+  enterColor("自定义背景色", "ffffff")
+  await act(async () => textButton("应用", document)!.click())
   expect(textButton("恢复默认")).toBeUndefined()
 
-  enterColor("自定义强调色", "#123456")
-  expect(labeledButton("恢复默认自定义强调色")).not.toBeNull()
-  enterColor("自定义强调色", "#525252")
-  expect(labeledButton("恢复默认自定义强调色")).toBeNull()
+  const custom = labeledButton("自定义强调色选色板")!
+  await act(async () => custom.click())
+  expect(labeledButton("中性强调色")!.getAttribute("aria-pressed")).toBe("true")
+  enterColor("自定义强调色色值", "123456")
+  expect(custom.getAttribute("aria-pressed")).toBe("true")
+  expect(labeledButton("中性强调色")!.getAttribute("aria-pressed")).toBe("false")
+  expect(labeledButton("恢复默认强调色")).not.toBeNull()
+  enterColor("自定义强调色色值", "525252")
+  expect(labeledButton("中性强调色")!.getAttribute("aria-pressed")).toBe("true")
+  expect(custom.getAttribute("aria-pressed")).toBe("false")
+  expect(labeledButton("恢复默认强调色")).toBeNull()
   expect(textButton("恢复默认")).toBeUndefined()
 })
 
@@ -183,5 +201,76 @@ it.each(["Agent 逐字输出动画", "半透明侧边栏"])(
     await act(async () => textButton("确认恢复", document)!.click())
     expect(toggle.getAttribute("aria-checked")).toBe("true")
     expect(textButton("恢复默认")).toBeUndefined()
+  }
+)
+
+it("undoes a preset switch for both palettes while preserving subsequent accent changes", async () => {
+  await renderSettings()
+  const choose = (title: string) =>
+    act(() => {
+      container
+        .querySelector<HTMLInputElement>(`input[type="radio"][aria-label="${title}"]`)!
+        .click()
+    })
+  choose("雾青")
+  await editPalette()
+  await draftColor("背景色", "FDF6E3")
+  act(() => textButton("深色配色", document)!.click())
+  await draftColor("前景色", "DDEEFF")
+  await act(async () => textButton("应用", document)!.click())
+  choose("默认")
+  expect(document.documentElement.style.getPropertyValue("--background")).toBe("#FFFFFF")
+  act(() => labeledButton("蓝色强调色")!.click())
+  act(() => labeledButton("撤销主题切换")!.click())
+
+  expect(document.documentElement.style.getPropertyValue("--background")).toBe("#FDF6E3")
+  expect(JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY)!)).toMatchObject({
+    palettePreset: "mist",
+    colors: { light: { background: "#FDF6E3" }, dark: { foreground: "#DDEEFF" } },
+    accent: { kind: "preset", id: "blue" },
+  })
+  expect(labeledButton("撤销主题切换")).toBeNull()
+})
+
+it.each([true, false])(
+  "deletes and restores a personal theme from its card (selected: %s)",
+  async (active) => {
+    const palettePreset = active ? { personalId: "sea" } : "mist"
+    const colors = {
+      light: { background: "#FFF1CF", foreground: null },
+      dark: { background: null, foreground: "#DBEDF0" },
+    }
+    const theme = {
+      id: "sea",
+      name: "海盐",
+      colors: {
+        light: { background: "#E8F2F2", foreground: "#20343B" },
+        dark: { background: "#20343B", foreground: "#E8F2F2" },
+      },
+    }
+    localStorage.setItem(
+      APPEARANCE_STORAGE_KEY,
+      JSON.stringify({ version: 1, palettePreset, colors, personalThemes: [theme] })
+    )
+    await renderSettings()
+    const read = () => JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY)!)
+    const selected = () =>
+      container
+        .querySelector<HTMLInputElement>('[aria-label="主题预设"] input:checked')
+        ?.getAttribute("aria-label")
+    await act(async () => labeledButton("管理主题 海盐")!.click())
+    expect(selected()).toBe(active ? "海盐" : "雾青")
+    const remove = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+      (item) => item.textContent === "删除"
+    )
+    await act(async () => remove!.click())
+    expect(container.querySelector('input[aria-label="海盐"]')).toBeNull()
+    expect(selected()).toBe(active ? "默认" : "雾青")
+    expect(document.documentElement.style.getPropertyValue("--background")).toBe(
+      active ? "#FFFFFF" : "#FFF1CF"
+    )
+    await act(async () => textButton("撤销删除")!.click())
+    expect(read()).toMatchObject({ personalThemes: [theme], palettePreset, colors })
+    expect(selected()).toBe(active ? "海盐" : "雾青")
   }
 )

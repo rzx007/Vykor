@@ -9,7 +9,7 @@ import {
 } from "@shared/desktop-extension-types"
 import { DesktopExtensionsProvider } from "../provider"
 import { clampRect } from "../floating-layer"
-import { DesktopExtensionSettings } from "@renderer/components/appearance/desktop-extension-settings"
+import { PluginDisplayLocations } from "@renderer/components/desktop/plugin-page/plugins/plugin-display-locations"
 
 const setTheme = vi.hoisted(() => vi.fn())
 vi.mock("@renderer/components/appearance/appearance-provider", () => ({
@@ -45,7 +45,7 @@ const render = async (path: string) => {
   await act(async () =>
     root.render(
       <DesktopExtensionsProvider pathname={path} onOpenWorkbench={vi.fn()}>
-        <DesktopExtensionSettings />
+        <PluginDisplayLocations pluginId="clock" />
       </DesktopExtensionsProvider>
     )
   )
@@ -65,7 +65,6 @@ beforeEach(() => {
     reloadRequiredBindings: [],
     prefs: {
       startVisual: "builtin",
-      theme: null,
       brand: null,
       floating: { [key]: { open: true, restore: true } },
     },

@@ -118,7 +118,7 @@ beforeEach(() => {
     settingsByPlugin: {},
     localAssets: [],
     reloadRequiredBindings: [],
-    prefs: { startVisual: "builtin", theme: null, brand: null, floating: {} },
+    prefs: { startVisual: "builtin", brand: null, floating: {} },
   }
   let currentRoute: string | null = null
   mount.mockImplementation(async ({ sessionId }) => {

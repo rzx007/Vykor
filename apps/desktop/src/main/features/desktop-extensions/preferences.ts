@@ -5,6 +5,7 @@ import type {
   DesktopExtensionEntry,
   DesktopExtensionPreferenceChange,
   DesktopExtensionPreferences,
+  PersonalBrand,
 } from "../../../shared/desktop-extension-types"
 import { desktopExtensionKey } from "../../../shared/desktop-extension-types"
 
@@ -35,7 +36,7 @@ export function atomicSave(path: string, bytes: string | Buffer): void {
 
 function defaults(): SourcePreferences {
   return {
-    prefs: { startVisual: "builtin", brand: null, theme: null, floating: {} },
+    prefs: { startVisual: "builtin", brand: null, floating: {} },
     localAssets: [],
     state: {},
   }
@@ -67,7 +68,7 @@ export class ExtensionPreferences {
     const path = this.path(sourceKey)
     return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : defaults()
   }
-  save(sourceKey: string, change: DesktopExtensionPreferenceChange): void {
+  save(sourceKey: string, change: Exclude<DesktopExtensionPreferenceChange, { kind: "saveBrand" }>): void {
     const current = this.read(sourceKey)
     if (change.kind === "floating") {
       const key = desktopExtensionKey(change.key)
@@ -87,7 +88,16 @@ export class ExtensionPreferences {
         },
       }
     } else if (change.kind === "startVisual") current.prefs.startVisual = change.value
-    else current.prefs[change.kind] = change.value
+    else if (change.kind === "brand") current.prefs.brand = change.value
+    this.commit(this.path(sourceKey), JSON.stringify(current))
+  }
+  savePersonalBrand(sourceKey: string, id: string | undefined, name: string, iconDigest?: string): void {
+    const current = this.read(sourceKey)
+    const brands = current.prefs.personalBrands ?? []
+    if (id !== undefined && !brands.some(brand => brand.id === id)) throw new Error("品牌已移除。")
+    const brand: PersonalBrand = { id: id ?? randomUUID(), name, ...(iconDigest && { iconDigest }) }
+    current.prefs.personalBrands = id ? brands.map(item => item.id === id ? brand : item) : [...brands, brand]
+    current.prefs.brand = { localId: brand.id }
     this.commit(this.path(sourceKey), JSON.stringify(current))
   }
   selectImported(sourceKey: string, asset: LocalAsset): void {

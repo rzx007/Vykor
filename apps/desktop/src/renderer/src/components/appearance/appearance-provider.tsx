@@ -213,7 +213,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }): React
   }, [])
 
   const resetAppearance = useCallback(() => {
-    const saved = persistPreferences(parseAppearancePreferences(null))
+    const defaults = parseAppearancePreferences(null)
+    if (preferencesRef.current.personalThemes) defaults.personalThemes = preferencesRef.current.personalThemes
+    const saved = persistPreferences(defaults)
     if (saved && windowMaterialRef.current) setWindowMaterial(DEFAULT_WINDOW_MATERIAL_PREFERENCE)
     return saved
   }, [persistPreferences, setWindowMaterial])

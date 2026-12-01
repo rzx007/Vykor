@@ -28,7 +28,9 @@ import {
   firstFrame,
   hashAsset,
   importVisualAsset,
+  storeBrandIcon,
   localVisualImage,
+  readLocalImage,
 } from "./start-visual-assets"
 
 import {
@@ -822,12 +824,14 @@ export class DesktopExtensionService {
     const epoch = this.ownerEpoch(owner)
     this.source(input.sourceKey)
     if (input.kind !== "image" && input.kind !== "cover") return denied()
-    const asset = this.deps.preferences
-      .read(this.sourceKey)
-      .localAssets.find((item) => item.id === input.id)
-    const result = asset
-      ? await localVisualImage(join(this.deps.preferences.directory, "images"), asset, input.kind)
-      : null
+    const saved = this.deps.preferences.read(this.sourceKey)
+    const asset = saved.localAssets.find((item) => item.id === input.id)
+    const directory = join(this.deps.preferences.directory, "images")
+    let result: string | null = null
+    if (asset) result = await localVisualImage(directory, asset, input.kind)
+    else if (saved.prefs.personalBrands?.some((item) => item.iconDigest === input.id)) {
+      result = await readLocalImage(directory, input.id, "image/png")
+    }
     this.assertOwner(owner, epoch)
     this.source(input.sourceKey)
     return result
@@ -857,7 +861,17 @@ export class DesktopExtensionService {
       this.source(input.sourceKey)
       return this.saveSetting(change.pluginId, change.id, change.value)
     }
-    let validated: DesktopExtensionPreferenceChange
+    if (change.kind === "saveBrand") {
+      const name = typeof change.name === "string" && change.name.trim()
+      if (!name || name.length > 80 || (change.id !== undefined && typeof change.id !== "string")) return denied()
+      const digest = change.icon === null ? undefined :
+        await storeBrandIcon(join(this.deps.preferences.directory, "images"), change.icon)
+      this.assertOwner(owner, epoch)
+      this.source(input.sourceKey)
+      this.deps.preferences.savePersonalBrand(this.sourceKey, change.id, name, digest)
+      return this.publishSnapshot()
+    }
+    let validated: Exclude<DesktopExtensionPreferenceChange, { kind: "saveBrand" }>
     if (change.kind === "startVisual" && (change.value === "builtin" || change.value === "hidden"))
       validated = change
     else if (
@@ -872,7 +886,12 @@ export class DesktopExtensionService {
       )
         return denied()
       validated = { kind: change.kind, value: { localId: change.value.localId } }
-    } else if ((change.kind === "brand" || change.kind === "theme") && change.value === null)
+    } else if (change.kind === "brand" && change.value && typeof change.value === "object" && "localId" in change.value) {
+      const localId = change.value.localId
+      if (!this.deps.preferences.read(this.sourceKey).prefs.personalBrands?.some(brand => brand.id === localId))
+        return denied()
+      validated = { kind: "brand", value: { localId } }
+    } else if (change.kind === "brand" && change.value === null)
       validated = change
     else {
       const key = change.kind === "floating" ? change.key : change.value
@@ -886,7 +905,6 @@ export class DesktopExtensionService {
       const placement = {
         startVisual: "start.visual",
         floating: "shell.floating",
-        theme: "appearance.theme",
         brand: "shell.brand",
       }[change.kind]
       if (entry.placement !== placement) return denied()

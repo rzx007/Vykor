@@ -21,7 +21,7 @@ export function DesktopExtensionsProvider({
   children: ReactNode
 }) {
   const api = window.desktop?.desktopExtensions
-  const { resolvedTheme, resolvedReducedMotion, setExtensionTheme } = useAppearance()
+  const { preferences, resolvedTheme, resolvedReducedMotion, setExtensionTheme } = useAppearance()
   const [snapshot, setSnapshot] = useState<DesktopExtensionSnapshot | null>(null)
   const [catalogError, setCatalogError] = useState(false)
   const snapshotRef = useRef(snapshot)
@@ -83,7 +83,9 @@ export function DesktopExtensionsProvider({
     return () => document.removeEventListener("visibilitychange", changed)
   }, [])
 
-  const selectedTheme = findEntry(snapshot, snapshot?.prefs.theme ?? null, "appearance.theme")
+  const preset = preferences?.palettePreset
+  const pluginPreset = preset && typeof preset === "object" && "pluginId" in preset ? preset : null
+  const selectedTheme = findEntry(snapshot, pluginPreset, "appearance.theme")
   useLayoutEffect(() => {
     setExtensionTheme(selectedTheme ?? null)
     return () => setExtensionTheme(null)

@@ -392,3 +392,24 @@ it("retains the copied picture and first frame after moving the source; invalid 
   await expect(f.service.importStartVisual(42, f.key)).rejects.toThrow()
   expect(f.prefs.read(f.key.sourceKey).prefs.startVisual).toEqual({ localId: id })
 })
+
+it("keeps a personal brand and its checked icon in its source across selection and editing", async () => {
+  const f = fixture()
+  const {sourceKey} = f.key
+  const icon = "data:image/png;base64," + (await sharp({create:{width:12,height:12,channels:4,background:"#563412"}}).png().toBuffer()).toString("base64")
+  const save = (change: Parameters<typeof f.service.savePreference>[1]["change"]) =>
+    f.service.savePreference(42,{sourceKey,change})
+  const snapshot = await save({kind:"saveBrand",name:"墨室",icon})
+  const brand = snapshot.prefs.personalBrands![0]!
+  expect(snapshot.prefs.brand).toEqual({localId:brand.id})
+  const loadIcon = () => f.service.localImage(42, {sourceKey, id:brand.iconDigest!, kind:"image"})
+  expect(await loadIcon()).toMatch(/^data:image\/png;base64,/)
+  await expect(save({kind:"saveBrand",id:brand.id,name:"不应保存",icon:"https://invalid/img.png"})).rejects.toThrow()
+  expect(f.prefs.read(sourceKey).prefs.personalBrands).toEqual([brand])
+  await save({kind:"brand",value:null})
+  await expect(save({kind:"brand",value:{localId:"unknown"}})).rejects.toThrow()
+  await save({kind:"brand",value:{localId:brand.id}})
+  const edited = await save({kind:"saveBrand",id:brand.id,name:"墨室二号",icon:null})
+  expect(edited.prefs.personalBrands).toEqual([{id:brand.id,name:"墨室二号"}])
+  expect(await loadIcon()).toBeNull()
+})

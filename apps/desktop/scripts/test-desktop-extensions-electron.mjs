@@ -79,7 +79,8 @@ try {
     if (i === 600) throw new Error("验收后台未就绪")
     await delay(100)
   }
-  const phases = process.argv.includes("--workbench-only") ? ["workbench"] :
+  const phases = process.argv.includes("--appearance-only") ? ["appearance"] :
+    process.argv.includes("--workbench-only") ? ["workbench"] :
     process.argv.includes("--session-only") ? ["session"] : ["install", "restart", "session", "workbench"]
   for (const phase of phases) {
     const child = spawn(require("electron"), ["--disable-gpu", "--user-data-dir=" + join(profile, "chromium"), harness], {

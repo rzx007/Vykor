@@ -3,6 +3,15 @@
   container: settings / inline-size;
 }
 
+@media (hover: hover) and (pointer: fine) {
+  [data-appearance-settings] section:not(:hover, :has(:focus-visible)) .appearance-section-actions,
+  .appearance-choice:not(:hover, :has(:focus-visible, [aria-expanded="true"]))
+    > .appearance-choice-actions {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
 .settings-content-column {
   display: flex;
   flex-direction: column;
