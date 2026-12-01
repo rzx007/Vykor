@@ -3,7 +3,7 @@ import { existsSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { app, BrowserWindow } from "electron"
-import { HttpTransport, VykorApiError, VykorClient } from "@rzx/client"
+import { HttpTransport, IncompatibleProtocolError, VykorApiError, VykorClient } from "@rzx/client"
 import { Service, type ServiceEndpoint } from "@rzx/client/service"
 import { getDataRoot } from "@vykor/host-config/paths"
 import {
@@ -505,6 +505,15 @@ export class DaemonConnectionService {
         published.timeout.throwIfAborted()
       } else {
         existing.timeout.throwIfAborted()
+      }
+      if (isLoopbackDaemonUrl(registry.url)) {
+        // Discovery deliberately hides individual probe failures. Report an
+        // incompatible protocol to the user when the registered host is reachable.
+        await new VykorClient({ baseUrl: registry.url }).protocol.capabilities({
+          signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
+        }).catch(error => {
+          if (error instanceof IncompatibleProtocolError) throw error
+        })
       }
       throw new Error("已登记的后台暂时不可达，请稍后重试。")
     }

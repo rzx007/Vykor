@@ -248,6 +248,21 @@ export interface DesktopBootstrapData {
   outsideProjectWorkspaceRoot: string
 }
 
+export type DesktopRuntimeBootstrap = Omit<DesktopBootstrapData,
+  "projects" | "sessions" | "archivedSessions" | "outsideProjectWorkspaceRoot">
+
+export interface DesktopSessionConnection {
+  baseUrl: string
+  token: string
+  expiresAt: number
+}
+
+export interface DesktopSessionHostInfo {
+  documentsDir: string
+  managedWorkspaceRoots: string[]
+  outsideProjectWorkspaceRoot: string
+}
+
 export interface DesktopSessionLists {
   sessions: DesktopSessionRecord[]
   archivedSessions: DesktopSessionRecord[]

@@ -1,12 +1,12 @@
 # Vykor 普通会话直连 daemon 的迁移方案
 
-> 状态：提案。普通会话全面直连、支持独立 Web、SDK 采用 OpenCode API 风格的方向已确认。已纳入现有 Desktop 三批 UI 扩展及其迁移依赖。以下四个直连阶段均待实施验收。
+> 普通会话全面直连、支持独立 Web、SDK 采用 OpenCode API 风格的方向已确认。阶段一已实施，验收范围见[实施记录](../plans/2026-12-01-desktop-daemon-direct-phase-1.md)。阶段二至四待实施。
 
 最终交付是同一套聊天界面在普通浏览器和 Desktop 中运行。只启动 daemon（运行 Agent 并保存会话的后台进程），用户就能新建或继续会话、发送消息、看流式回复、处理普通审批、停止运行并查看会话文件。打开 Electron 后，同一会话可以使用用户授权的嵌入浏览器、电脑控制和本机文件操作。
 
 **首个里程碑覆盖阶段 1 和 2。** 不启动 Electron，在浏览器打开现有侧栏，选择一个真实会话，预览该会话工作区的文件，并实时看到 CLI 在该会话发消息产生的回复。用这个场景先验证会话身份、读权限和断线恢复，再迁移有副作用的写入。
 
-## 现有入口与目标分工
+## 迁移基线与目标分工
 
 今天 Desktop 的聊天请求从渲染页面经 preload（向页面提供桌面方法的预加载脚本）和 IPC（进程间通信）进入 Electron Main。Main 发现或启动 daemon，核对协议和数据目录，持有实例凭据，使用公开 SDK 请求 daemon。CLI 和 TUI 已直接使用这套 SDK。[Desktop 连接服务](../../../apps/desktop/src/main/features/session/daemon-connection-service.ts) · [CLI 入口](../../../apps/cli/src/print-session.ts) · [TUI 入口](../../../apps/frontend/src/hooks/useServerSync.ts)
 
@@ -79,6 +79,8 @@ OpenCode 在指定提交中只向页面交付本机后台 URL。Electron 对来�
 各批用真实入口验证，可以模拟模型、切断连接或丢弃回包。**回退只改变传输。** 对已迁入限权模式的会话，IPC 必须以同一普通身份向 daemon 请求，或由 daemon 施加完全相同的项目、操作和有效期限制。原有 Main 代理使用实例凭据，不能直接作为这些请求的回退。权限被拒、过期、撤销或旧版本无法保证同等权限时，停用相应操作；Desktop 的本机离线入口仍可用。[旧列表和启动聚合](../../../apps/desktop/src/main/features/session/session-service.ts)
 
 ### 阶段 1 · 限权连接与会话列表
+
+实际调用链、启动命令和验证状态见[阶段一实施记录](../plans/2026-12-01-desktop-daemon-direct-phase-1.md)。
 
 **交付**　Web 和 Desktop 共用现有侧栏。首屏只查一次列表，局部刷新复用同一方法，搜索走已有搜索接口。拆开 `bootstrap()` 中的会话、项目和本机信息。Web 只读启动跳过桌面草稿恢复，Desktop 保留离线外壳和旧草稿。独立 Web 使用稳定的可信 HTTP(S) 页面地址，可由固定端口的 daemon 同源提供。若连接自动发现的动态端口，草稿继续归属同一网页来源。安装版应给离线外壳一个可精确校验的应用来源，单独允许该来源访问指定 daemon，保留对 `null` 来源的拒绝。切换来源前迁回旧草稿和待核对记录。[首屏入口](../../../apps/desktop/src/renderer/src/stores/desktop-session/bootstrap-actions.ts) · [本机 daemon 启动](../../../apps/cli/src/ensure-daemon.ts)
 

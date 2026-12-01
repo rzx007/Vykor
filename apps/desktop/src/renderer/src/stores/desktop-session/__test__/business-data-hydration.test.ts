@@ -7,9 +7,10 @@ import {
 import {
   importOtherLegacyBusinessData,
   flushRendererBusinessData,
+  recoveryRecord,
 } from "@renderer/lib/business-data"
 import { useDesktopSessionStore } from "../store"
-import { resetDesktopSessionStore, refreshedBootstrap } from "../store-test-fixtures"
+import { resetDesktopSessionStore, refreshedBootstrap, sidebarFixture } from "../store-test-fixtures"
 import { readComposerRecovery } from "../composer-recovery"
 afterEach(() => {
   vi.restoreAllMocks()
@@ -19,6 +20,32 @@ const draft = (text: string) => ({
   document: { version: 1, items: [{ type: "text", text }] },
   attachments: [],
 })
+it("serializes legacy import and subsequent draft writes with the imported revision", async () => {
+  resetDesktopSessionStore()
+  const record = recoveryRecord({ kind: "composer" })
+  const importLegacy = businessDataFixture.importLegacy.bind(businessDataFixture)
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const importSpy = vi.spyOn(businessDataFixture, "importLegacy").mockImplementationOnce(async (...args) => {
+    await gate
+    return await importLegacy(...args)
+  })
+  const write = vi.spyOn(businessDataFixture, "write")
+  const legacy = { version: 1, drafts: { "session:old": draft("old draft") }, submissions: [] }
+  const importing = record.importLegacy(JSON.stringify(legacy), legacy)
+  await vi.waitFor(() => expect(importSpy).toHaveBeenCalledOnce())
+  const saving = record.update(current => ({
+    ...current as typeof legacy,
+    drafts: { ...(current as typeof legacy).drafts, "new-conversation": draft("new edit") },
+  }))
+  expect(write).not.toHaveBeenCalled()
+  release()
+  await Promise.all([importing, saving])
+  expect(write).toHaveBeenCalledWith({ kind: "composer" }, expect.objectContaining({ drafts: {
+    "session:old": draft("old draft"), "new-conversation": draft("new edit"),
+  } }), 1)
+})
+
 it("does not write empty state during hydration or replace a newer edit with the old read", async () => {
   resetDesktopSessionStore()
   localStorage.clear()
@@ -34,6 +61,7 @@ it("does not write empty state during hydration or replace a newer edit with the
     desktop: {
       businessData: businessDataFixture,
       sessions: {
+        ...sidebarFixture(),
         bootstrap: async () => refreshedBootstrap,
         daemonStatus: async () => ({ phase: "ready" }),
       },
@@ -54,7 +82,7 @@ it("does not write empty state during hydration or replace a newer edit with the
     },
   })
   await starting
-  expect(useDesktopSessionStore.getState().loadStatus).toBe("ready")
+  await vi.waitFor(() => expect(useDesktopSessionStore.getState().composerRecoveryReady).toBe(true))
   expect(
     useDesktopSessionStore.getState().composerDraftsByScope["new-conversation"]?.document.items
   ).toEqual([{ type: "text", text: "new edit" }])

@@ -3,6 +3,7 @@ import { normalizeApprovalMode } from "@rzx/client"
 import type {
   DesktopBootstrapData,
   DesktopProject,
+  DesktopSessionHostInfo,
   DesktopWorkspaceMode,
 } from "@shared/session-types"
 import { normalizeDesktopAttachmentSupport } from "@shared/attachment-types"
@@ -17,157 +18,213 @@ import { resolveInitialProject, sessionProvider, sortSessions } from "./helpers"
 import { clearPersistedActiveSessionId, readPersistedActiveSessionId } from "./persistence"
 import type { BootstrapActions, DesktopSessionState, DesktopStoreContext } from "./types"
 import { createInitialState } from "./initial-state"
-import { clearComposerRecovery, readComposerRecovery } from "./composer-recovery"
+import { clearComposerRecovery, readComposerRecovery, readStoredComposerRecovery } from "./composer-recovery"
+import { sidebarQuery } from "./sidebar-query"
+
+const emptySidebarScope = { sessions: new Set<string>(), projects: new Set<string>() }
+let storageGeneration = 0
 
 export function createBootstrapActions(context: DesktopStoreContext): BootstrapActions {
   const { get, set } = context
+  let generation = 0
+  let startup: { dataRootGeneration: number; result: Promise<void> } | undefined
+
+  let recoveryGeneration = 0
+  const restore = async (legacy: boolean): Promise<void> => {
+    const own = ++recoveryGeneration
+    const data = storageGeneration
+    const recovered = await (legacy
+      ? readComposerRecovery().catch(() => readStoredComposerRecovery())
+      : readStoredComposerRecovery())
+    if (own !== recoveryGeneration || data !== storageGeneration) return
+    set((state) => ({
+      composerRecoveryReady: legacy,
+      composerDraftsByScope: { ...recovered.composerDraftsByScope, ...state.composerDraftsByScope },
+      sessionRuntimes: { ...recovered.sessionRuntimes, ...state.sessionRuntimes },
+    }))
+  }
+
+  const refresh = async (initial = false, initialHost?: DesktopSessionHostInfo, sidebarOnly = false, renew = false): Promise<void> => {
+    const revision = ++generation
+    const dataRootGeneration = storageGeneration
+    const restoredSessionId = initial ? readPersistedActiveSessionId() : null
+    const operationId = globalThis.crypto.randomUUID()
+    set(state => ({
+      appOperations: beginScopedOperation(state.appOperations, {
+        id: operationId, kind: "project-action", sessionId: null,
+        target: "refresh-bootstrap", startedAt: Date.now(),
+      }),
+    }))
+    try {
+      const api = window.desktop.sessions
+      const host = initialHost ?? await api.hostInfo()
+      if (renew) sidebarQuery.disconnect("正在重新申领会话凭据。")
+      const runtime = sidebarOnly ? undefined : api.bootstrap().catch(() => undefined)
+      const runtimeReady = runtime?.then(models => {
+        if (!models || revision !== generation || dataRootGeneration !== storageGeneration) return
+        const state = get()
+        const recent = mostRecentSessionSelection({ ...models, sessions: state.sessions })
+        set({
+          models: models.models,
+          attachmentSupport: normalizeDesktopAttachmentSupport(models.attachments),
+          defaultModel: models.defaultModel,
+          defaultProvider: models.defaultProvider ?? null,
+          defaultPermissionMode: models.defaultPermissionMode,
+          ...(!state.activeSessionId ? {
+            selectedModel: recent.model ?? models.defaultModel,
+            selectedProvider: recent.provider ?? models.defaultProvider ?? null,
+            selectedPermissionMode: models.defaultPermissionMode,
+          } : {}),
+        })
+      })
+      const credential = await api.readAccess(renew)
+      if (revision !== generation) return
+      const connection = sidebarQuery.connect(credential)
+      const lists = await connection.list(host)
+      if (revision !== generation || connection.signal.aborted) return
+      set(state => {
+        const data = {
+          connected: true as const,
+          ...lists,
+          models: state.models,
+          attachments: state.attachmentSupport,
+          defaultModel: state.defaultModel,
+          defaultProvider: state.defaultProvider ?? undefined,
+          defaultPermissionMode: state.defaultPermissionMode,
+          outsideProjectWorkspaceRoot: host.outsideProjectWorkspaceRoot,
+        }
+        const next = sidebarOnly ? { ...lists, loadStatus: "ready" as const }
+          : applyBootstrapData(data, state.selectedProject, state.workspaceMode, null, null)
+        return {
+          ...next,
+          sidebarScope: {
+            sessions: new Set([...lists.sessions, ...lists.archivedSessions].map(item => item.id)),
+            projects: new Set(lists.projects.map(item => item.id)),
+          },
+          ...(state.activeSessionId ? {
+            selectedModel: state.selectedModel,
+            selectedProvider: state.selectedProvider,
+            selectedPermissionMode: state.selectedPermissionMode,
+          } : {}),
+        }
+      })
+      if (lists.projects.length) {
+        void (async () => {
+          const available = new Map<string, boolean>()
+          for (let offset = 0; offset < lists.projects.length; offset += 400) {
+            if (revision !== generation || connection.signal.aborted) return
+            const batch = lists.projects.slice(offset, offset + 400)
+            const checks = await api.localProjectAvailability(batch.map(project => project.path))
+            batch.forEach((project, index) => available.set(project.path, checks[index] === true))
+          }
+          if (revision !== generation || connection.signal.aborted) return
+          set(state => ({
+            projects: state.projects.map(project => ({ ...project, available: available.get(project.path) ?? project.available })),
+          }))
+        })().catch(() => undefined)
+      }
+      if (initial) {
+        if (revision !== generation || connection.signal.aborted) return
+        const sessionId = !get().activeSessionId && restoredSessionId === readPersistedActiveSessionId()
+          ? restoredSessionId : null
+        const selectedProject = get().selectedProject
+        if (selectedProject && !selectedProject.localOnly)
+          void get().selectProject(selectedProject).catch(() => undefined)
+        if (!selectedProject?.localOnly && sessionId) {
+          if (lists.sessions.some(session => session.id === sessionId)) {
+            await get().openSession(sessionId).catch(error => {
+              if (revision !== generation || connection.signal.aborted) return
+              set(state => ({
+                appOperations: failScopedOperation(state.appOperations, operationId, errorMessage(error), Date.now()),
+              }))
+            })
+          } else {
+            clearPersistedActiveSessionId()
+          }
+        }
+      }
+      if (!initial) await runtimeReady
+    } catch (error) {
+      if (revision !== generation) return
+      const message = errorMessage(error)
+      sidebarQuery.disconnect(message)
+      set(state => ({
+        loadStatus: "error",
+        sidebarScope: emptySidebarScope,
+        projects: [],
+        sessions: [],
+        archivedSessions: [],
+        appOperations: failScopedOperation(state.appOperations, operationId, message, Date.now()),
+      }))
+      throw error
+    } finally {
+      set(state => {
+        const operation = state.appOperations[operationId]
+        if (operation?.phase !== "pending") return state
+        return { appOperations: removeScopedOperation(state.appOperations, operationId) }
+      })
+    }
+  }
 
   return {
-    async initialize() {
-      if (get().loadStatus === "loading") return
-      if (get().loadStatus === "ready") return
-      const operationId = globalThis.crypto.randomUUID()
-      set((state) => ({
-        loadStatus: "loading",
-        daemonStatus: {
-          phase: "discovering",
-          message: "正在观察 daemon 状态",
-          updatedAt: Date.now(),
-        },
-        appOperations: beginScopedOperation(state.appOperations, {
-          id: operationId,
-          kind: "project-action",
-          sessionId: null,
-          target: "initialize",
-          startedAt: Date.now(),
-        }),
-      }))
-      try {
-        const daemonStatus = await window.desktop.sessions.daemonStatus()
-        set({ daemonStatus })
-        const data = await window.desktop.sessions.bootstrap()
-        const recovered = await readComposerRecovery()
-        await importOtherLegacyBusinessData()
-        await recordLegacyBusinessScan()
-        const latestDaemonStatus = await window.desktop.sessions
-          .daemonStatus()
-          .catch(() => get().daemonStatus)
-        const currentProject = get().selectedProject
-        const workspaceMode =
-          get().workspaceMode === "outside_project" ||
-          (!currentProject?.localOnly && data.projects.length === 0)
-            ? "outside_project"
-            : "project"
-        const selectedProject = resolveInitialProject(data, get().selectedProject, workspaceMode)
-        const sessions = sortSessions(data.sessions)
-        const archivedSessions = sortSessions(data.archivedSessions)
-        const persistedSessionId = readPersistedActiveSessionId()
-        const recentSelection = mostRecentSessionSelection(data)
-        set((state) => ({
-          ...recovered,
-          composerDraftsByScope: { ...recovered.composerDraftsByScope, ...state.composerDraftsByScope },
-          sessionRuntimes: { ...recovered.sessionRuntimes, ...state.sessionRuntimes },
-          loadStatus: "ready",
-          daemonStatus: latestDaemonStatus,
-          projects: data.projects,
-          sessions,
-          archivedSessions,
-          models: data.models,
-          attachmentSupport: normalizeDesktopAttachmentSupport(data.attachments),
-          defaultModel: data.defaultModel,
-          defaultProvider: data.defaultProvider ?? null,
-          defaultPermissionMode: normalizeApprovalMode(data.defaultPermissionMode) ?? "ask",
-          selectedModel: recentSelection.model ?? data.defaultModel,
-          selectedProvider: recentSelection.provider ?? data.defaultProvider ?? null,
-          selectedPermissionMode: normalizeApprovalMode(data.defaultPermissionMode) ?? "ask",
-          workspaceMode,
-          outsideProjectWorkspaceRoot: data.outsideProjectWorkspaceRoot,
-          selectedProject,
-          ...(!selectedProject?.localOnly
-            ? { selectedProjectGit: false, selectedProjectGitCheckedAt: null, branches: [] }
-            : {}),
-        }))
-        if (selectedProject && !selectedProject.localOnly)
-          await get()
-            .selectProject(selectedProject)
-            .catch(() => undefined)
-        if (!selectedProject?.localOnly && persistedSessionId) {
-          if (sessions.some((session) => session.id === persistedSessionId))
-            await get().openSession(persistedSessionId)
-          else clearPersistedActiveSessionId()
-        }
-        set((state) => ({
-          appOperations: removeScopedOperation(state.appOperations, operationId),
-        }))
-      } catch (error) {
-        const daemonStatus = await window.desktop.sessions
-          .daemonStatus()
-          .catch(() => get().daemonStatus)
-        const message = errorMessage(error)
-        set((state) => ({
-          loadStatus: "error",
-          daemonStatus,
-          appOperations: failScopedOperation(state.appOperations, operationId, message, Date.now()),
-        }))
-      }
+    initialize() {
+      if (startup?.dataRootGeneration === storageGeneration) return startup.result
+      if (get().loadStatus === "ready" || get().loadStatus === "loading") return Promise.resolve()
+      const dataRootGeneration = storageGeneration
+      const result = (async () => {
+        set({ loadStatus: "loading", sidebarScope: emptySidebarScope })
+        const api = window.desktop.sessions
+        const host = await api.hostInfo()
+        if (dataRootGeneration !== storageGeneration) return
+        set({ outsideProjectWorkspaceRoot: host.outsideProjectWorkspaceRoot })
+        void api.daemonStatus().then(daemonStatus => set({ daemonStatus })).catch(() => undefined)
+        void restore(false).then(async () => {
+          if (dataRootGeneration === storageGeneration) await restore(true)
+        }).catch(() => undefined)
+        void importOtherLegacyBusinessData().then(recordLegacyBusinessScan).catch(() => undefined)
+        void refresh(true, host).catch(() => undefined)
+      })().catch(() => {
+        if (dataRootGeneration === storageGeneration) set({ loadStatus: "error" })
+      }).finally(() => {
+        if (startup?.result === result) startup = undefined
+      })
+      startup = { dataRootGeneration, result }
+      return result
     },
-
-    async refreshBootstrap() {
-      const operationId = globalThis.crypto.randomUUID()
-      set((state) => ({
-        appOperations: beginScopedOperation(state.appOperations, {
-          id: operationId,
-          kind: "project-action",
-          sessionId: null,
-          target: "refresh-bootstrap",
-          startedAt: Date.now(),
-        }),
-      }))
-      try {
-        const data = await window.desktop.sessions.bootstrap()
-        set((state) => ({
-          ...applyBootstrapData(data, state.selectedProject, state.workspaceMode, null, null),
-          ...(state.activeSessionId
-            ? {
-                selectedModel: state.selectedModel,
-                selectedProvider: state.selectedProvider,
-                selectedPermissionMode: state.selectedPermissionMode,
-              }
-            : {}),
-          appOperations: removeScopedOperation(state.appOperations, operationId),
-        }))
-      } catch (error) {
-        set((state) => ({
-          appOperations: failScopedOperation(
-            state.appOperations,
-            operationId,
-            errorMessage(error),
-            Date.now()
-          ),
-        }))
-        throw error
-      }
-    },
+    refreshBootstrap: () => refresh(),
+    refreshSidebar: renew => refresh(false, undefined, true, renew),
   }
 }
 
 export function attachDesktopDaemonStatusEvents(context: DesktopStoreContext): () => void {
+  const clearLists = (): void => context.set({
+    sidebarScope: emptySidebarScope, projects: [], sessions: [], archivedSessions: [],
+  })
+  const detachSidebar = sidebarQuery.subscribe(() => {
+    if (!sidebarQuery.connection) clearLists()
+  })
   const detachStatus = window.desktop.sessions.onDaemonStatusChanged((daemonStatus) => {
+    const connection = sidebarQuery.connection
+    if (connection && (daemonStatus.phase !== "ready" || daemonStatus.url !== connection.baseUrl))
+      sidebarQuery.disconnect("后台连接已变化。")
     context.set({ daemonStatus })
   })
   const detachData = window.desktop.sessions.onDataDirectoryChanged(() => {
+    storageGeneration += 1
+    sidebarQuery.disconnect("后台数据目录已变化。")
     clearPersistedActiveSessionId()
     clearComposerRecovery()
-    context.set({ ...createInitialState(), loadStatus: "loading" })
-    void context.get().refreshBootstrap().then(() => context.set({ loadStatus: "ready" }), () => context.set({ loadStatus: "error" }))
+    context.set({ ...createInitialState(), sidebarScope: emptySidebarScope })
+    void context.get().initialize()
   })
   const detachRestart = window.desktop.sessions.onDaemonRestarted(() => {
+    sidebarQuery.disconnect("后台已重启。")
     void context.get().refreshBootstrap().then(
-      () => context.get().resyncActiveSessionSnapshot(),
-      () => undefined
+      () => context.get().resyncActiveSessionSnapshot(), () => undefined,
     )
   })
   return () => {
+    detachSidebar()
     detachStatus()
     detachData()
     detachRestart()
@@ -215,7 +272,7 @@ export function applyBootstrapData(
   }
 }
 
-function mostRecentSessionSelection(data: DesktopBootstrapData): {
+function mostRecentSessionSelection(data: Pick<DesktopBootstrapData, "sessions" | "models">): {
   model: string | null
   provider: string | null
 } {

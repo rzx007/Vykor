@@ -34,7 +34,7 @@ import {
   attachPluginAppWindowPolicy,
   isPluginAppExternalOpenBlocked,
 } from "../plugin-apps/window-policy"
-import { pathToFileURL } from "node:url"
+import { rendererDocument } from "../../core/services/renderer-origin"
 import {
   getWindowMaterialPreference,
   setWindowMaterialPreference,
@@ -108,7 +108,7 @@ export function createMainWindow(ctx: AppContext): BrowserWindow {
     onCreated: (win) => {
       getDesktopPluginAppService()?.registerOwner(
         win.webContents,
-        ctx.paths.rendererUrl ?? pathToFileURL(ctx.paths.indexHtml).href
+        rendererDocument(ctx.paths).href
       )
       attachPluginAppWindowPolicy(
         win.webContents,

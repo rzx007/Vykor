@@ -744,9 +744,10 @@ export const desktopAPI = {
     readAgentActivity: (input: IpcInvokeMap[typeof IpcChannels.sessionAgentActivity]["args"][0]) =>
       invoke(IpcChannels.sessionAgentActivity, input),
     bootstrap: () => invoke(IpcChannels.sessionBootstrap),
-    list: () => invoke(IpcChannels.sessionList),
-    search: (input: IpcInvokeMap[typeof IpcChannels.sessionSearch]["args"][0]) =>
-      invoke(IpcChannels.sessionSearch, input),
+    readAccess: (renew?: boolean) => invoke(IpcChannels.sessionReadAccess, renew),
+    hostInfo: () => invoke(IpcChannels.sessionHostInfo),
+    localProjectAvailability: (paths: string[]) => invoke(IpcChannels.sessionLocalProjectAvailability, paths),
+    legacyRendererStorage: () => invoke(IpcChannels.sessionLegacyRendererStorage),
     daemonStatus: () => invoke(IpcChannels.sessionDaemonStatus),
     chooseProject: () => invoke(IpcChannels.sessionChooseProject),
     readLocalProjectDirectory: (path: string) =>

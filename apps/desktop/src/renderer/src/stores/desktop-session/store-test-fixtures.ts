@@ -1,6 +1,8 @@
 import { businessDataFixture, resetBusinessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
 import type { DesktopBootstrapData, DesktopSessionView } from "@shared/session-types"
 import { vi } from "vitest"
+import { CURRENT_PROTOCOL_VERSION } from "@rzx/client"
+import { sidebarQuery } from "./sidebar-query"
 
 import { createInitialRuntimeState } from "./initial-state"
 import { createEmptySessionRuntime } from "./operation-state"
@@ -47,9 +49,31 @@ export const refreshedBootstrap: DesktopBootstrapData = {
   outsideProjectWorkspaceRoot: "C:\\Users\\tester\\Documents\\Vykor",
 }
 
+export function sidebarFixture(data: () => DesktopBootstrapData = () => refreshedBootstrap) {
+  const baseUrl = "http://127.0.0.1:4310"
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    switch (new URL(url).pathname) {
+      case "/capabilities": return Response.json({ serverVersion: "fixture",
+        protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { scopedSessionReads: 1 } })
+      case "/sessions": return Response.json({ sessions: [...data().sessions, ...data().archivedSessions] })
+      case "/session-sidebar/projects": return Response.json({ projects: data().projects })
+      default: throw new Error("Unexpected sidebar request")
+    }
+  }))
+  return {
+    hostInfo: vi.fn(async () => ({
+      documentsDir: "C:\\Users\\tester\\Documents", managedWorkspaceRoots: [],
+      outsideProjectWorkspaceRoot: data().outsideProjectWorkspaceRoot,
+    })),
+    readAccess: vi.fn(async () => ({ baseUrl, token: ("vks1_" + "a".repeat(64)), expiresAt: Date.now() + 60_000 })),
+    daemonStatus: vi.fn(async () => ({ phase: "ready", message: "ready", updatedAt: 1, url: baseUrl })),
+  }
+}
+
 const initialState = useDesktopSessionStore.getState()
 
 export function resetDesktopSessionStore(): void {
+  sidebarQuery.disconnect("fixture reset")
   resetBusinessDataFixture()
   if (typeof window !== "undefined" && window.document) Object.defineProperty(window, "desktop", { configurable: true, writable: true, value: { ...window.desktop, businessData: businessDataFixture } })
   else vi.stubGlobal("window", { desktop: { businessData: businessDataFixture } })

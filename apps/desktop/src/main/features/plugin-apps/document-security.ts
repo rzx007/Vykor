@@ -1,10 +1,15 @@
-import type { Session } from "electron"
+import type { Session, WebContents } from "electron"
 
 export interface IsolatedDocumentPolicy {
   authorizeRequest(request: IsolatedDocumentRequest): boolean
   isPluginFrame(ownerId: number, frameTreeNodeId: number): boolean
 }
 const policies = new WeakMap<Session, Map<string, IsolatedDocumentPolicy>>()
+const rendererConnections = new WeakMap<WebContents, { page: string; daemon?: string }>()
+
+export function setRendererConnection(contents: WebContents, page: string, daemon?: string): void {
+  rendererConnections.set(contents, { page, daemon })
+}
 /** Electron permits one listener per session. All isolated schemes share this owner. */
 export function registerIsolatedDocumentPolicy(
   session: Session,
@@ -22,6 +27,7 @@ export function registerIsolatedDocumentPolicy(
         const frame = details.frame
         const owner = details.webContentsId
         const target = registered.get(new URL(details.url).protocol.slice(0, -1))
+        const renderer = details.webContents && rendererConnections.get(details.webContents)
         // A registered app frame cannot load another app's scheme or a nested frame.
         const isolated =
           owner !== undefined &&
@@ -42,6 +48,12 @@ export function registerIsolatedDocumentPolicy(
             parentFrameTreeNodeId: frame?.parent?.frameTreeNodeId,
             mainFrameTreeNodeId: details.webContents?.mainFrame.frameTreeNodeId,
           })
+        else if (renderer && ["xhr", "webSocket"].includes(details.resourceType)) {
+          const destination = new URL(details.url)
+          const origin = destination.protocol + "//" + destination.host
+          const devSocketOrigin = renderer.page.replace(/^http/, "ws")
+          cancel = origin !== renderer.page && origin !== renderer.daemon && origin !== devSocketOrigin
+        }
       } catch {
         cancel = true
       }

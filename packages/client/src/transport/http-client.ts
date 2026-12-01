@@ -4,11 +4,13 @@ import { HttpTransport } from "./http-transport.js";
 import { SseTransport } from "./sse-transport.js";
 import { ProtocolClient } from "../protocol/index.js";
 import { RuntimeResource, SessionResource, AttachmentResource, PermissionResource, JobResource, EventResource, FilesResource } from "../resources/index.js";
+import { SessionReadResource } from "../resources/session/session-read-resource.js";
 
 export class VykorClient {
   readonly protocol: ProtocolClient;
   readonly runtime: RuntimeResource;
   readonly sessions: SessionResource;
+  readonly session: SessionReadResource;
   readonly attachments: AttachmentResource;
   readonly permissions: PermissionResource;
   readonly jobs: JobResource;
@@ -21,6 +23,7 @@ export class VykorClient {
     this.protocol = new ProtocolClient(transport);
     this.runtime = new RuntimeResource(transport);
     this.sessions = new SessionResource(transport);
+    this.session = new SessionReadResource(this.sessions, transport);
     this.attachments = new AttachmentResource(transport);
     this.permissions = new PermissionResource(transport);
     this.jobs = new JobResource(transport);

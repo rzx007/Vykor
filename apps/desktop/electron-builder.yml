@@ -9,6 +9,7 @@ files:
   # 排除旧构建留下的插件包，避免被 out/** 再次收进应用。
   - '!out/bundled-plugins/**'
   - '!out/office-engine/**'
+  - '!out/web/**'
   - '!out/computer-windows/**'
   - resources/**
   - '!resources/computer-windows/**'

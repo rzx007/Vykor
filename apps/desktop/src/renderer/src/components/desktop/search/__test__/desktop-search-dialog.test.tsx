@@ -3,6 +3,8 @@ import { act, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { CURRENT_PROTOCOL_VERSION } from "@rzx/client"
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 import type {
   DesktopSessionRecord,
   DesktopSessionSearchResult,
@@ -81,6 +83,13 @@ beforeEach(() => {
     value: { sessions: { search: searchSessions } },
   })
   searchSessions.mockReset().mockResolvedValue([])
+  vi.stubGlobal("fetch", async (input: string) => {
+    const url = new URL(input)
+    if (url.pathname === "/capabilities")
+      return Response.json({ serverVersion: "fixture", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { scopedSessionReads: 1 } })
+    return Response.json({ results: await searchSessions({ query: url.searchParams.get("query")!, limit: 30 }) })
+  })
+  sidebarQuery.connect({ baseUrl: "http://127.0.0.1:4310", token: ("vks1_" + "a".repeat(64)) })
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   vi.stubGlobal(
     "ResizeObserver",
@@ -120,6 +129,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => root.unmount())
+  sidebarQuery.disconnect("fixture reset")
   host.remove()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -191,7 +201,7 @@ describe("desktop chat search", () => {
       await new Promise((resolve) => setTimeout(resolve, 350))
     })
     expect(options()[0].textContent).toContain("优化搜索界面")
-    expect(document.querySelector('[role="status"]')?.textContent).toContain("搜索失败")
+    expect(document.querySelector('[role="status"]')?.textContent).toContain("daemon unavailable")
     await type("找不到")
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 350))

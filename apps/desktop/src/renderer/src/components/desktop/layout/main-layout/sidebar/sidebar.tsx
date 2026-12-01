@@ -47,6 +47,7 @@ import { Label } from "@renderer/components/ui/label"
 import { ScrollArea } from "@renderer/components/ui/scroll-area"
 import { cn } from "@renderer/lib/utils"
 import { isChannelSession, useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 import {
   groupImSessions,
   selectActiveSessionId,
@@ -137,6 +138,9 @@ export function Sidebar({
   const imGroups = useMemo(() => groupImSessions(sessions), [sessions])
   const activeSessionId = useDesktopSessionStore(selectActiveSessionId)
   const loadStatus = useDesktopSessionStore(selectLoadStatus)
+  const refreshSidebar = useDesktopSessionStore(state => state.refreshSidebar)
+  const hasScopedSidebar = useDesktopSessionStore(state => Boolean(state.sidebarScope))
+  useSyncExternalStore(sidebarQuery.subscribe, sidebarQuery.revision)
   const selectOutsideProject = useDesktopSessionStore((state) => state.selectOutsideProject)
   const renameProject = useDesktopSessionStore((state) => state.renameProject)
   const togglePinProject = useDesktopSessionStore((state) => state.togglePinProject)
@@ -390,6 +394,14 @@ export function Sidebar({
           viewportClassName="px-2 pt-4"
           contentClassName="pb-4"
         >
+          {hasScopedSidebar && loadStatus !== "loading" ? (
+            <div className="px-2.5">
+              {!sidebarQuery.connection ? <p role="status" className="text-xs text-sidebar-muted">{sidebarQuery.reason}</p> : null}
+              <Button variant="ghost" size="sm" onClick={() => void refreshSidebar(true).catch(() => undefined)}>
+                重新授权会话列表
+              </Button>
+            </div>
+          ) : null}
           {archiveMode ? (
             <ArchivedSessionList
               sessions={archivedSessions}

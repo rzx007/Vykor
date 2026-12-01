@@ -126,6 +126,7 @@ export interface DesktopRuntimeState {
 export interface BootstrapActions {
   initialize: () => Promise<void>
   refreshBootstrap: () => Promise<void>
+  refreshSidebar: (renew?: boolean) => Promise<void>
 }
 
 export interface ProjectActions {
@@ -310,6 +311,8 @@ export interface DesktopSessionState
   goalsBySession: Record<string, SessionGoal | null>
   goalComposersByScope: Record<string, GoalComposerState>
   loadStatus: LoadStatus
+  composerRecoveryReady: boolean
+  sidebarScope?: { sessions: ReadonlySet<string>; projects: ReadonlySet<string> }
   daemonStatus: DesktopDaemonStatus
   projects: DesktopProject[]
   sessions: DesktopSessionRecord[]

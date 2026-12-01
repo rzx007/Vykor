@@ -40,7 +40,9 @@ import type {
   CreateDesktopSessionInput,
   CheckoutDesktopProjectBranchInput,
   CreateDesktopProjectBranchInput,
-  DesktopBootstrapData,
+  DesktopRuntimeBootstrap,
+  DesktopSessionConnection,
+  DesktopSessionHostInfo,
   DesktopDaemonStatus,
   DesktopProjectDetails,
   DesktopProjectDirectory,
@@ -49,9 +51,6 @@ import type {
   CompactDesktopSessionInput,
   DesktopCompactSessionResult,
   DesktopSessionRecord,
-  DesktopSessionLists,
-  DesktopSessionSearchResult,
-  SearchSessionsOptions,
   DesktopSessionView,
   DesktopSessionUpdateAck,
   DesktopSessionUpdateAckResult,
@@ -283,8 +282,10 @@ export const IpcChannels = {
 
   sessionBootstrap: "session:bootstrap",
   activityOpen: "activity:open",
-  sessionList: "session:list",
-  sessionSearch: "session:search",
+  sessionReadAccess: "session:read-access",
+  sessionHostInfo: "session:host-info",
+  sessionLocalProjectAvailability: "session:local-project-availability",
+  sessionLegacyRendererStorage: "session:legacy-renderer-storage",
   sessionDaemonStatus: "session:daemon-status",
   sessionChooseProject: "session:choose-project",
   sessionReadLocalProjectDirectory: "session:read-local-project-directory",
@@ -795,12 +796,11 @@ export interface IpcInvokeMap
   [IpcChannels.connectionsRuntimeStart]: { args: []; result: ChannelRuntimeStatus }
   [IpcChannels.connectionsRuntimeStop]: { args: []; result: ChannelRuntimeStatus }
 
-  [IpcChannels.sessionBootstrap]: { args: []; result: DesktopBootstrapData }
-  [IpcChannels.sessionList]: { args: []; result: DesktopSessionLists }
-  [IpcChannels.sessionSearch]: {
-    args: [SearchSessionsOptions]
-    result: DesktopSessionSearchResult[]
-  }
+  [IpcChannels.sessionBootstrap]: { args: []; result: DesktopRuntimeBootstrap }
+  [IpcChannels.sessionReadAccess]: { args: [renew?: boolean]; result: DesktopSessionConnection }
+  [IpcChannels.sessionHostInfo]: { args: []; result: DesktopSessionHostInfo }
+  [IpcChannels.sessionLocalProjectAvailability]: { args: [paths: string[]]; result: boolean[] }
+  [IpcChannels.sessionLegacyRendererStorage]: { args: []; result: Record<string, string> }
   [IpcChannels.sessionDaemonStatus]: { args: []; result: DesktopDaemonStatus }
   [IpcChannels.sessionChooseProject]: { args: []; result: DesktopProjectDirectory | null }
   [IpcChannels.sessionReadLocalProjectDirectory]: { args: [path: string]; result: DesktopProjectDirectory }
@@ -935,11 +935,11 @@ export interface IpcInvokeMap
   }
   [IpcChannels.sessionSetDefaultModel]: {
     args: [input: SetDefaultDesktopModelInput]
-    result: DesktopBootstrapData
+    result: DesktopRuntimeBootstrap
   }
   [IpcChannels.sessionSetDefaultPermissionMode]: {
     args: [input: SetDefaultDesktopPermissionModeInput]
-    result: DesktopBootstrapData
+    result: DesktopRuntimeBootstrap
   }
   [IpcChannels.sessionUpdateModel]: {
     args: [input: UpdateDesktopSessionModelInput]

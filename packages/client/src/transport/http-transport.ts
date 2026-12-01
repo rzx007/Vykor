@@ -12,7 +12,7 @@
  * 约束：不感知任何业务 Resource 领域逻辑。
  */
 
-import { ProtocolDataError, CURRENT_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, checkProtocolCompatibility, parseServerCapabilities, type ServerCapabilities } from "@vykor/protocol";
+import { ProtocolDataError, CURRENT_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SESSION_ACCESS_TOKEN_PATTERN, checkProtocolCompatibility, parseServerCapabilities, type ServerCapabilities } from "@vykor/protocol";
 import { IncompatibleProtocolError } from "../protocol/protocol-client.js";
 
 export interface HttpTransportOptions {
@@ -179,7 +179,7 @@ export class HttpTransport {
   constructor(options: HttpTransportOptions) {
     this.baseUrl = normalizeDaemonBaseUrl(options.baseUrl);
     this.token = options.token;
-    this.fetchImpl = options.fetch ?? fetch;
+    this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.handshakeTimeoutMs = options.handshakeTimeoutMs;
   }
 
@@ -275,6 +275,7 @@ export class HttpTransport {
       headers,
       body: hasJsonBody ? JSON.stringify(options.body) : undefined,
       signal: options.signal,
+      ...this.scopedFetchPolicy(),
     });
 
     if (!response.ok) {
@@ -305,6 +306,7 @@ export class HttpTransport {
     const init: RequestInit & { duplex?: "half" } = {
       ...options,
       headers,
+      ...this.scopedFetchPolicy(),
     };
     if (isReadableStream(init.body) && !init.duplex) {
       init.duplex = "half";
@@ -319,6 +321,12 @@ export class HttpTransport {
 
   async throwResponseError(response: Response): Promise<never> {
     return throwResponseError(response);
+  }
+
+  private scopedFetchPolicy(): RequestInit {
+    return this.token && SESSION_ACCESS_TOKEN_PATTERN.test(this.token)
+      ? { redirect: "error", credentials: "omit", cache: "no-store" }
+      : {};
   }
 }
 

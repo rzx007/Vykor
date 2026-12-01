@@ -23,8 +23,7 @@ function ScheduledRoute(): React.JSX.Element {
       while (refreshQueuedRef.current) {
         refreshQueuedRef.current = false
         try {
-          const lists = await window.desktop.sessions.list()
-          useDesktopSessionStore.setState(lists)
+          await useDesktopSessionStore.getState().refreshSidebar()
           lastError = undefined
         } catch (cause) {
           lastError = cause

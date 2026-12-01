@@ -1,28 +1,18 @@
-import { pathToFileURL } from "node:url"
 import type { IpcMainInvokeEvent, WebFrameMain } from "electron"
 import { readRuntimeMetadata } from "@vykor/protocol"
 import type { DesktopComputerControl, DesktopComputerSettings } from "../../../shared/computer-types"
 import { IpcChannels } from "../../../shared/ipc-channels"
 import type { AppContext } from "../../core/app-context"
 import type { IpcContribution } from "../../core/ipc/types"
+import { mainDocumentOrigin } from "../../core/ipc/trusted-sender"
 import { desktopSessionService } from "../session/session-service"
 import { patchDesktopPreferences } from "../settings/desktop-preferences"
 import { computerAvailability, computerDriverAvailability, computerPlatformAvailability, computerSettingsPolicy } from "./availability"
 import { createComputerInteraction, listComputerAppGrants, replyToComputerInteraction, revokeComputerAppGrant } from "./interaction"
 import { shareWindowsPicture } from "./window-share"
 
-function documentUrl(value: string): string {
-  const url = new URL(value)
-  url.hash = ""
-  return url.href
-}
-
 export function assertComputerSender(ctx: AppContext, event: IpcMainInvokeEvent, frame: WebFrameMain | null): asserts frame is WebFrameMain {
-  const main = ctx.windowManager.getMain()
-  const source = ctx.paths.rendererUrl ?? pathToFileURL(ctx.paths.indexHtml).href
-  if (!frame || !main || main.webContents !== event.sender || event.sender.isDestroyed() ||
-    event.sender.mainFrame !== frame || event.senderFrame !== frame ||
-    !frame.url || documentUrl(frame.url) !== documentUrl(source)) {
+  if (!frame || event.senderFrame !== frame || event.sender.isDestroyed() || !mainDocumentOrigin(ctx, event)) {
     throw new Error("电脑操作只能从当前 Vykor 主窗口发送。")
   }
 }

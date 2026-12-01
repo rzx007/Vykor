@@ -86,3 +86,7 @@ node-gyp failed to rebuild ...\node-pty
 pnpm --filter @vykor/desktop typecheck
 pnpm --filter @vykor/desktop lint
 ```
+
+## 独立 Web 会话列表
+
+从仓库构建并启动 `web:build`、`web:start` 可在 `http://127.0.0.1:4311` 打开同一套会话列表组件。可信 CLI 为 Web 签发项目限权凭据。Desktop 使用自身窗口来源并向同一个 daemon 申领普通凭据。[启动与验证](../../docs/superpowers/plans/2026-12-01-desktop-daemon-direct-phase-1.md)

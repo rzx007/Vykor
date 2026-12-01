@@ -29,7 +29,9 @@ import type {
   CheckoutDesktopProjectBranchInput,
   CreateDesktopSessionInput,
   CreateDesktopProjectBranchInput,
-  DesktopBootstrapData,
+  DesktopRuntimeBootstrap,
+  DesktopSessionConnection,
+  DesktopSessionHostInfo,
   DesktopAuxSessionUpdate,
   DesktopCommandCatalogEntry,
   DesktopComposerCatalog,
@@ -39,9 +41,6 @@ import type {
   DesktopProjectDetails,
   DesktopProjectDirectory,
   DesktopSessionRecord,
-  DesktopSessionLists,
-  DesktopSessionSearchResult,
-  SearchSessionsOptions,
   DesktopSessionView,
   DesktopSessionUpdate,
   DesktopSessionUpdateAck,
@@ -514,9 +513,11 @@ export type DesktopAPI = {
   }
   sessions: {
     readAgentActivity: (input: import("./session-types").ReadDesktopAgentActivityInput) => Promise<import("./session-types").DesktopAgentActivity | null>
-    bootstrap: () => Promise<DesktopBootstrapData>
-    list: () => Promise<DesktopSessionLists>
-    search: (input: SearchSessionsOptions) => Promise<DesktopSessionSearchResult[]>
+    bootstrap: () => Promise<DesktopRuntimeBootstrap>
+    readAccess: (renew?: boolean) => Promise<DesktopSessionConnection>
+    hostInfo: () => Promise<DesktopSessionHostInfo>
+    localProjectAvailability: (paths: string[]) => Promise<boolean[]>
+    legacyRendererStorage: () => Promise<Record<string, string>>
     daemonStatus: () => Promise<DesktopDaemonStatus>
     chooseProject: () => Promise<DesktopProjectDirectory | null>
     readLocalProjectDirectory: (path: string) => Promise<DesktopProjectDirectory>
@@ -560,10 +561,10 @@ export type DesktopAPI = {
     cancelQueuedPrompt: (input: CancelDesktopQueuedPromptInput) => Promise<void>
     interrupt: (input: InterruptDesktopSessionInput) => Promise<void>
     replyPermission: (input: ReplyDesktopPermissionInput) => Promise<void>
-    setDefaultModel: (input: SetDefaultDesktopModelInput) => Promise<DesktopBootstrapData>
+    setDefaultModel: (input: SetDefaultDesktopModelInput) => Promise<DesktopRuntimeBootstrap>
     setDefaultPermissionMode: (
       input: SetDefaultDesktopPermissionModeInput
-    ) => Promise<DesktopBootstrapData>
+    ) => Promise<DesktopRuntimeBootstrap>
     updateModel: (input: UpdateDesktopSessionModelInput) => Promise<DesktopSessionRecord>
     updatePermissionMode: (
       input: UpdateDesktopSessionPermissionModeInput

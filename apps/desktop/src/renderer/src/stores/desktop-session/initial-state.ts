@@ -53,6 +53,8 @@ export function createInitialState(): Omit<
 > {
   return {
     loadStatus: "idle" as const,
+    composerRecoveryReady: false,
+    sidebarScope: undefined,
     goalsBySession: {},
     goalComposersByScope: {},
     daemonStatus: createInitialDaemonStatus(),

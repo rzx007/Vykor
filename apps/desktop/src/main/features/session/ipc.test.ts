@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest"
 
 vi.mock("./session-service", () => ({ desktopSessionService: {
+  connection: { onInvalidated: vi.fn() },
   sendPrompt: vi.fn(), goalAction: vi.fn(), acknowledgeSessionUpdate: vi.fn(), requestSessionUpdateResync: vi.fn(),
 } }))
 

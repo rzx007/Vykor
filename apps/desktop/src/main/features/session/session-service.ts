@@ -8,7 +8,7 @@
  */
 import { app, BrowserWindow, dialog, type OpenDialogOptions, type WebContents } from "electron"
 import log from "electron-log/main"
-import { getDataRoot, getWorkspacesDir, isHiddenManagedProjectPath } from "@vykor/host-config/paths"
+import { getDataRoot, getWorkspacesDir, getManagedWorkspaceRoots } from "@vykor/host-config/paths"
 
 import { VykorApiError, type HttpTransport, type VykorClient } from "@rzx/client"
 import { ProtocolDataError, type PluginAppConversationRequest } from "@vykor/protocol"
@@ -22,7 +22,8 @@ import type {
   CompactDesktopSessionInput,
   CreateDesktopProjectBranchInput,
   CreateDesktopSessionInput,
-  DesktopBootstrapData,
+  DesktopRuntimeBootstrap,
+  DesktopSessionHostInfo,
   DesktopCommandCatalogEntry,
   DesktopComposerCatalog,
   DesktopCompactSessionResult,
@@ -31,9 +32,6 @@ import type {
   DesktopProjectDetails,
   DesktopProjectDirectory,
   DesktopSessionRecord,
-  DesktopSessionLists,
-  DesktopSessionSearchResult,
-  SearchSessionsOptions,
   DesktopSessionView,
   DesktopAgentActivity,
   ReadDesktopAgentActivityInput,
@@ -68,14 +66,8 @@ import type {
 } from "../../../shared/session-types"
 import { resolveDesktopAttachmentSupport } from "../../../shared/attachment-types"
 import { IpcEvents } from "../../../shared/ipc-channels"
-import { requireDesktopPluginCapabilities } from "../../../shared/plugin-capabilities"
 import type { DesktopContextUsageSnapshot } from "../../../shared/context-usage-types"
 import { parseDesktopContextUsageSnapshot } from "../../../shared/parse-context-usage-snapshot"
-import {
-  isLegacyOutsideProjectWorkspacePath,
-  normalizeWorkspacePath,
-} from "./outside-project-workspace"
-import { isChannelSessionMetadata } from "../../../shared/channel-types"
 import { workspaceService } from "../workspace/workspace-service"
 import { readToolImagePreview } from "./read-tool-image-preview"
 import { readDesktopWorkflows } from "./read-workflows"
@@ -261,52 +253,25 @@ export class DesktopSessionService {
     this.connection.onInvalidated(() => this.subscriptions.clearAll())
   }
 
-  async listSessions(): Promise<DesktopSessionLists> {
-    const client = await this.agentClient()
-    const allSessions = await client.sessions.list({ includeArchived: true, limit: 400 })
+  sessionHostInfo(): DesktopSessionHostInfo {
+    workspaceService.configureAllowedRoots({ configDir: getDataRoot(), workspacesDir: getWorkspacesDir() })
+    let documentsDir = ""
+    try { documentsDir = app.getPath("documents") }
+    catch { /* The OS may have disconnected its redirected Documents folder. */ }
     return {
-      sessions: sortSessions(
-        allSessions
-          .filter((session) => session.storage !== "memory" && session.status !== "archived")
-          .map(toDesktopSessionRecord)
-      ),
-      archivedSessions: sortSessions(
-        allSessions
-          .filter((session) => session.storage !== "memory" && session.status === "archived")
-          .map(toDesktopSessionRecord)
-      ),
+      documentsDir,
+      managedWorkspaceRoots: getManagedWorkspaceRoots(),
+      outsideProjectWorkspaceRoot: getWorkspacesDir(),
     }
   }
 
-  async searchSessions(input: SearchSessionsOptions): Promise<DesktopSessionSearchResult[]> {
-    const query = requireString(input?.query, "query")
-    if (query.length > 256) throw new Error("搜索关键词不能超过 256 个字符")
+  async bootstrap(): Promise<DesktopRuntimeBootstrap> {
     const client = await this.agentClient()
-    const results = await client.sessions.search({ query, limit: 30 })
-    return results.map((result) => ({ ...result, session: toDesktopSessionRecord(result.session) }))
-  }
-
-  async bootstrap(): Promise<DesktopBootstrapData> {
-    workspaceService.configureAllowedRoots({
-      configDir: getDataRoot(),
-      workspacesDir: getWorkspacesDir(),
-    })
-    const client = await this.agentClient()
-    const transport = await this.daemonTransport(client)
-    const [defaults, providers, allSessions, projectRecords, capabilities] = await Promise.all([
+    const [defaults, providers, capabilities] = await Promise.all([
       client.runtime.getDefaults(),
       client.runtime.listModels(),
-      client.sessions.list({ includeArchived: true, limit: 400 }),
-      new ProjectResource(transport).list(),
       client.protocol.capabilities(),
     ])
-    requireDesktopPluginCapabilities(capabilities)
-    const sessions = allSessions
-      .filter((session) => session.storage !== "memory" && session.status !== "archived")
-      .map(toDesktopSessionRecord)
-    const archivedSessions = allSessions
-      .filter((session) => session.storage !== "memory" && session.status === "archived")
-      .map(toDesktopSessionRecord)
     const models = providers.flatMap((provider) => provider.models)
     const runtimeSnapshot = resolveDesktopRuntimeSnapshot(models, {
       model: defaults.model,
@@ -317,28 +282,8 @@ export class DesktopSessionService {
     const defaultProvider = runtimeSnapshot.defaultProvider
     const defaultPermissionMode = defaults.approvalMode
 
-    const channelSessionCwds = new Set(
-      allSessions
-        .filter((session) => isChannelSessionMetadata(session.metadata ?? {}))
-        .map((session) => normalizeWorkspacePath(session.cwd))
-    )
-    const documentsDir = app.getPath("documents")
-    const projects = await Promise.all(
-      projectRecords
-        .filter(
-          (project) =>
-            !isLegacyOutsideProjectWorkspacePath(project.path, documentsDir) &&
-            !isHiddenManagedProjectPath(project.path) &&
-            !channelSessionCwds.has(normalizeWorkspacePath(project.path))
-        )
-        .map(toDesktopProject)
-    )
-
     return {
       connected: true,
-      projects,
-      sessions: sortSessions(sessions),
-      archivedSessions: sortSessions(archivedSessions),
       models: runtimeSnapshot.models,
       defaultModel,
       ...(defaultProvider ? { defaultProvider } : {}),
@@ -347,7 +292,6 @@ export class DesktopSessionService {
         isPackaged: app.isPackaged,
         forceDisable: process.env.VYKOR_DESKTOP_ATTACHMENTS === "0",
       }),
-      outsideProjectWorkspaceRoot: getWorkspacesDir(),
     }
   }
 
@@ -825,7 +769,7 @@ export class DesktopSessionService {
     await this.operations.replyPermission(client, input)
   }
 
-  async setDefaultModel(input: SetDefaultDesktopModelInput): Promise<DesktopBootstrapData> {
+  async setDefaultModel(input: SetDefaultDesktopModelInput): Promise<DesktopRuntimeBootstrap> {
     const model = requireString(input.model, "模型")
     const client = await this.agentClient()
     const provider = await resolveProviderForModel(client, model, input.provider)
@@ -850,7 +794,7 @@ export class DesktopSessionService {
 
   async setDefaultPermissionMode(
     input: SetDefaultDesktopPermissionModeInput
-  ): Promise<DesktopBootstrapData> {
+  ): Promise<DesktopRuntimeBootstrap> {
     const permissionMode = requirePermissionMode(input.permissionMode)
     const system = new SystemResource(await this.daemonTransport())
     const settings = await system.getSettings()
@@ -1000,10 +944,5 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     ? (value as Record<string, unknown>)
     : undefined
 }
-
-function sortSessions(sessions: DesktopSessionRecord[]): DesktopSessionRecord[] {
-  return [...sessions].sort((a, b) => b.updatedAt - a.updatedAt)
-}
-
 
 export const desktopSessionService = new DesktopSessionService()

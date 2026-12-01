@@ -6,7 +6,7 @@ import { createEmptySessionRuntime } from "./operation-state"
 import {
   emptySessionView,
   projectDetails,
-  refreshedBootstrap,
+  refreshedBootstrap, sidebarFixture,
   resetDesktopSessionStore,
 } from "./store-test-fixtures"
 
@@ -25,6 +25,7 @@ describe("desktop session store provider refresh", () => {
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
+          ...sidebarFixture(),
           bootstrap: vi.fn(async () => refreshedBootstrap),
         },
       },
@@ -101,7 +102,8 @@ describe("desktop session store project order", () => {
     const oldSession = { id: "s1", projectId: project.id, cwd: "D:\\old\\sub", title: "test", model: "test", status: "idle" as const, metadata: {}, createdAt: 1, updatedAt: 1 }
     vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: {
       rebindProject: async () => rebound,
-      bootstrap: async () => ({ ...refreshedBootstrap, projects: [rebound], sessions: [{ ...oldSession, cwd: "D:\\new\\sub" }] }),
+      ...sidebarFixture(() => ({ ...refreshedBootstrap, projects: [rebound], sessions: [{ ...oldSession, cwd: "D:\\new\\sub" }] })),
+      bootstrap: async () => refreshedBootstrap,
     } } })
     useDesktopSessionStore.setState({ projects: [project], sessions: [oldSession], selectedProject: project })
     await useDesktopSessionStore.getState().rebindProject(project.id)
@@ -568,6 +570,7 @@ describe("desktop session store project order", () => {
       desktop: { businessData: businessDataFixture,
         sessions: {
           chooseProject: vi.fn(async () => ({ path, git: false, branch: null, branches: [] })),
+          ...sidebarFixture(),
           inspectProject,
           bootstrap: vi.fn(async () => ({ ...refreshedBootstrap, projects: [] })),
         },
@@ -636,7 +639,9 @@ describe("desktop session store bootstrap operations", () => {
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
-          bootstrap: vi.fn(async () => {
+          ...sidebarFixture(),
+          bootstrap: vi.fn(async () => refreshedBootstrap),
+          readAccess: vi.fn(async () => {
             throw new Error("bootstrap refresh unavailable")
           }),
         },
@@ -663,8 +668,8 @@ describe("desktop session store bootstrap operations", () => {
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
-          daemonStatus: vi.fn(async () => ({ phase: "ready", message: "ready", updatedAt: 1 })),
-          bootstrap: vi.fn(async () => ({ ...refreshedBootstrap, sessions: [restoredSession] })),
+          ...sidebarFixture(() => ({ ...refreshedBootstrap, sessions: [restoredSession] })),
+          bootstrap: vi.fn(async () => refreshedBootstrap),
           onDaemonStatusChanged: vi.fn(),
         },
       },
@@ -680,9 +685,9 @@ describe("desktop session store bootstrap operations", () => {
     try {
       await useDesktopSessionStore.getState().initialize()
 
-      expect(Object.values(useDesktopSessionStore.getState().appOperations)).toContainEqual(
+      await vi.waitFor(() => expect(Object.values(useDesktopSessionStore.getState().appOperations)).toContainEqual(
         expect.objectContaining({ phase: "failed", error: "restore unavailable" })
-      )
+      ))
     } finally {
       useDesktopSessionStore.setState({ openSession })
       vi.unstubAllGlobals()

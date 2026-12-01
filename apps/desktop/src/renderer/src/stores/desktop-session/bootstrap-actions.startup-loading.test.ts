@@ -4,7 +4,7 @@ import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixtur
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { useDesktopSessionStore } from "./store"
-import { refreshedBootstrap, resetDesktopSessionStore } from "./store-test-fixtures"
+import { refreshedBootstrap, resetDesktopSessionStore, sidebarFixture } from "./store-test-fixtures"
 
 function mountSplash(): void {
   document.body.innerHTML = `
@@ -16,6 +16,7 @@ function mountSplash(): void {
 function stubDesktopSessions(sessions: {
   bootstrap?: () => Promise<unknown>
   daemonStatus?: () => Promise<unknown>
+  readAccess?: () => Promise<unknown>
 }): void {
   Object.defineProperty(window, "desktop", {
     configurable: true,
@@ -23,6 +24,8 @@ function stubDesktopSessions(sessions: {
     value: {
       businessData: businessDataFixture,
       sessions: {
+        ...sidebarFixture(),
+        ...(sessions.readAccess ? { readAccess: sessions.readAccess } : {}),
         daemonStatus:
           sessions.daemonStatus ??
           vi.fn(async () => ({
@@ -48,26 +51,15 @@ describe("desktop session initialize splash", () => {
     vi.unstubAllGlobals()
   })
 
-  it("keeps the HTML splash until bootstrap finishes", async () => {
-    let finishBootstrap!: (value: typeof refreshedBootstrap) => void
-    stubDesktopSessions({
-      bootstrap: vi.fn(
-        () =>
-          new Promise((resolve) => {
-            finishBootstrap = resolve
-          })
-      ),
-    })
-    useDesktopSessionStore.setState({ loadStatus: "idle" })
-
-    const initialize = useDesktopSessionStore.getState().initialize()
-    await vi.waitFor(() => expect(useDesktopSessionStore.getState().loadStatus).toBe("loading"))
-    expect(document.getElementById("startup-loading")).not.toBeNull()
-
-    finishBootstrap(refreshedBootstrap)
-    await initialize
-
-    expect(useDesktopSessionStore.getState().loadStatus).toBe("ready")
+  it("returns the local shell before a daemon credential becomes available", async () => {
+    let finish!: (value: { baseUrl: string; token: string; expiresAt: number }) => void
+    stubDesktopSessions({ readAccess: () => new Promise(resolve => { finish = resolve }) })
+    const store = useDesktopSessionStore.getState()
+    await store.initialize()
+    expect(useDesktopSessionStore.getState().outsideProjectWorkspaceRoot).toBe(refreshedBootstrap.outsideProjectWorkspaceRoot)
+    expect(useDesktopSessionStore.getState().loadStatus).toBe("loading")
+    finish({ baseUrl: "http://127.0.0.1:4310", token: ("vks1_" + "a".repeat(64)), expiresAt: Date.now() + 60_000 })
+    await vi.waitFor(() => expect(useDesktopSessionStore.getState().loadStatus).toBe("ready"))
     expect(document.getElementById("startup-loading")?.dataset.startupReady).toBeUndefined()
   })
 
@@ -91,7 +83,7 @@ describe("desktop session initialize splash", () => {
 
   it("keeps the splash until the error page has rendered after initialize fails", async () => {
     stubDesktopSessions({
-      bootstrap: vi.fn(async () => {
+      readAccess: vi.fn(async () => {
         throw new Error("bootstrap unavailable")
       }),
     })
@@ -99,7 +91,7 @@ describe("desktop session initialize splash", () => {
 
     await useDesktopSessionStore.getState().initialize()
 
-    expect(useDesktopSessionStore.getState().loadStatus).toBe("error")
+    await vi.waitFor(() => expect(useDesktopSessionStore.getState().loadStatus).toBe("error"))
     expect(document.getElementById("startup-loading")?.dataset.startupReady).toBeUndefined()
   })
 })

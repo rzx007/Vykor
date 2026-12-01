@@ -1,0 +1,266 @@
+import assert from "node:assert/strict"
+import { execFile, spawn } from "node:child_process"
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { basename, dirname, join, resolve } from "node:path"
+import { tmpdir } from "node:os"
+import { promisify } from "node:util"
+import { setTimeout as delay } from "node:timers/promises"
+import { pathToFileURL } from "node:url"
+
+const exec = promisify(execFile)
+const repo = process.cwd()
+const desktop = resolve("apps/desktop")
+const mode = process.argv[2] ?? "web"
+assert.ok(["web", "dev", "packaged", "offline"].includes(mode), "Expected web, dev, packaged or offline")
+const profile = await mkdtemp(join(tmpdir(), "vykor-sidebar-smoke-"))
+const root = join(profile, "root")
+const args = ["--import", pathToFileURL(resolve("apps/cli/node_modules/tsx/dist/loader.mjs")).href]
+const cli = [...args, resolve("apps/cli/src/index.ts"), "--data-root", root]
+const env = { ...process.env, HOME: profile, USERPROFILE: profile, VYKOR_AGENT_ENVIRONMENT: "native" }
+delete env.VYKOR_CONFIG_DIR
+delete env.ELECTRON_RUN_AS_NODE
+const children = []
+const output = []
+function run(executable, args, cwd = repo, extraEnv = {}) {
+  const child = spawn(executable, args, { cwd, env: { ...env, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
+  child.stdout.on("data", bytes => output.push(String(bytes)))
+  child.stderr.on("data", bytes => output.push(String(bytes)))
+  child.on("error", error => output.push(error.message + "\n"))
+  children.push(child)
+  return child
+}
+async function until(check, label, ms = 120000) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    try {
+      const value = await check()
+      if (value) return value
+    } catch { /* not ready */ }
+    await delay(250)
+  }
+  throw Error(label)
+}
+async function connect(port, urlMatches) {
+  const target = await until(async () => {
+    const list = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())
+    return list.find(tab => tab.type === "page" && urlMatches(tab.url))
+  }, "No matching debuggable page", 240000)
+  const socket = new WebSocket(target.webSocketDebuggerUrl)
+  await new Promise((ok, fail) => { socket.addEventListener("open", ok); socket.addEventListener("error", fail) })
+  const pending = new Map()
+  const exceptions = []
+  const calls = []
+  let sequence = 0
+  socket.addEventListener("message", ({ data }) => {
+    const parsed = JSON.parse(data)
+    if (parsed.id) {
+      const callback = pending.get(parsed.id)
+      pending.delete(parsed.id)
+      callback?.(parsed)
+    } else if (parsed.method === "Runtime.exceptionThrown") {
+      exceptions.push(parsed.params.exceptionDetails.exception?.description ?? parsed.params.exceptionDetails.text)
+    } else if (parsed.method === "Network.requestWillBeSent") {
+      const { url, method, headers } = parsed.params.request
+      const headerNames = Object.entries(headers).find(([name]) => name.toLowerCase() === "access-control-request-headers")?.[1]
+      calls.push({ url, method, headerNames })
+    }
+  })
+  const call = (method, params = {}) => new Promise((ok, fail) => {
+    const id = ++sequence
+    pending.set(id, response => response.error ? fail(new Error(response.error.message)) : ok(response.result))
+    socket.send(JSON.stringify({ id, method, params }))
+  })
+  await call("Runtime.enable"); await call("Network.enable")
+  return {
+    call, calls, exceptions, close: () => socket.close(),
+    async evaluate(expression) {
+      const { result, exceptionDetails } = await call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })
+      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
+      return result.value
+    },
+  }
+}
+let browser
+const setInput = (selector, value) => `{const input=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)});input.dispatchEvent(new Event('input',{bubbles:true}));}`
+try {
+  await mkdir(profile, { recursive: true })
+  await mkdir(join(profile, "Documents"), { recursive: true })
+  const seed = await exec(process.execPath, [...args, "--input-type=module", "-e", `
+    import {mkdir,writeFile} from 'node:fs/promises';
+    import {join} from 'node:path';
+    import {SessionStore} from '@vykor/services';
+    import {initializeDataRoot} from '@vykor/host-config/paths';
+    import {importLegacyNotes} from '@vykor/services/notes';
+    const root=process.env.SIDEBAR_SMOKE_ROOT;
+    await initializeDataRoot({explicitRoot:root});
+    const db=join(root,'data','session-runtime','sessions.db');
+    await importLegacyNotes({databasePath:db,destination:join(root,'data','desktop','notes')});
+    const store=new SessionStore({path:db});
+    const a=join(root,'fixtures','Project Alpha'), b=join(root,'fixtures','Project Beta');
+    await mkdir(a,{recursive:true}); await mkdir(b,{recursive:true});
+    await writeFile(join(a,'local-preview.txt'),'offline-local-fixture');
+    function make(id,title,cwd,storage){
+      const session=store.sessions.create({id,title,cwd,model:'fixture',storage});
+      const m=store.conversations.createMessage({sessionId:id,role:'user'});
+      store.conversations.upsertMessagePart({id:id+'-text',sessionId:id,messageId:m.id,type:'text',status:'completed',text:'sidebar commonkeyword '+title});
+      return session;
+    }
+    const alpha=make('alpha-active','Alpha visible',a);
+    make('alpha-archive','Alpha archived',a);
+    store.sessions.archive('alpha-archive');
+    make('alpha-memory','Alpha memory fixture',a,'memory');
+    for(let i=0;i<401;i++) make('beta-'+i,'Beta hidden fixture',b);
+    store.close();
+    process.stdout.write(JSON.stringify({project:alpha.projectId,a}));
+  `], { cwd: repo, env: { ...env, SIDEBAR_SMOKE_ROOT: root } })
+  const { project, a } = JSON.parse(seed.stdout)
+  const daemonPort = mode === "web" ? "4310" : mode === "dev" ? "4312" : mode === "offline" ? "4314" : "4313"
+  const daemonUrl = "http://127.0.0.1:" + daemonPort
+  const webUrl = "http://127.0.0.1:4311"
+  if (mode !== "offline") {
+    run(process.execPath, [...cli, "serve", "--register", "--port", daemonPort, "--allow-origin", webUrl])
+    await until(async () => {
+      await readFile(join(root, "data/daemon/registry.json"))
+      const health = await fetch(daemonUrl + "/health").then(r => r.json())
+      return health.ok && health.ready !== false
+    }, "Daemon did not start", 30000)
+  } else {
+    await mkdir(join(root, "data/daemon"), { recursive: true })
+    await writeFile(join(root, "data/daemon/registry.json"), JSON.stringify({
+      url: daemonUrl, pid: process.pid, token: "offline-fixture", storePath: join(root, "data/session-runtime/sessions.db"),
+      startedAt: Date.now(), version: "offline-fixture",
+    }))
+  }
+  if (mode === "web") {
+    const projects = await exec(process.execPath, [...cli, "daemon", "session-access", "projects"], { env, cwd: repo })
+    assert.ok(JSON.parse(projects.stdout).some(item => item.id === project))
+    const { stdout } = await exec(process.execPath, [...cli, "daemon", "session-access", "issue", "--project", project, "--origin", webUrl], { env, cwd: repo })
+    const grant = JSON.parse(stdout)
+    run(process.execPath, [resolve("node_modules/vite/bin/vite.js"), "preview", "--config", "vite.web.config.ts"], desktop)
+    await until(async () => (await fetch(webUrl)).ok, "Web server unavailable")
+    const chrome = process.env.VYKOR_SMOKE_CHROME ?? "C:/Program Files/Google/Chrome/Application/chrome.exe"
+    run(chrome, ["--headless", "--disable-gpu", "--no-first-run", "--remote-debugging-port=9431", `--user-data-dir=${join(profile,"chrome")}`, webUrl],
+      repo, { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE })
+    browser = await connect(9431, url => url === webUrl + "/")
+    await until(() => browser.evaluate("Boolean(document.querySelector('input[type=password]'))"), "Web form did not render")
+    assert.equal(await browser.evaluate("typeof window.desktop"), "undefined")
+    await browser.evaluate(setInput("input[type=password]", grant.token))
+    await browser.evaluate("document.querySelector('form').requestSubmit()")
+    try {
+      await until(() => browser.evaluate("document.body.innerText.includes('Alpha visible')"), "Browser scoped session missing", 20000)
+    } catch (error) {
+      console.error("Web status:", await browser.evaluate("document.querySelector('[role=status]')?.textContent"), browser.exceptions, browser.calls.filter(c => c.url.startsWith(daemonUrl)).map(c => c.method + " " + new URL(c.url).pathname))
+      console.error("Web text:", await browser.evaluate("document.body.innerText"))
+      const list = await fetch(daemonUrl + "/sessions?includeArchived=true", {
+        headers: { origin: webUrl, authorization: "Bearer " + grant.token, "x-vykor-protocol-version": "7" },
+      }).then(r => r.json())
+      console.error("Fixture session rows:", list.sessions?.map(({ id, title, projectId }) => ({ id, title, projectId })))
+      throw error
+    }
+    assert.ok(await browser.evaluate("document.body.innerText.includes('Alpha archived')"))
+    assert.equal(await browser.evaluate("/Beta hidden fixture|Alpha memory fixture/.test(document.body.innerText)"), false)
+    assert.equal(browser.calls.filter(c => new URL(c.url).pathname === "/sessions" && c.method === "GET").length, 1)
+    const preflight = browser.calls.find(c => new URL(c.url).pathname === "/sessions" && c.method === "OPTIONS")
+    assert.match(preflight?.headerNames ?? "", /authorization/i)
+    assert.match(preflight?.headerNames ?? "", /x-vykor-protocol-version/i)
+    await browser.evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='搜索聊天').click()")
+    await until(() => browser.evaluate("Boolean(document.querySelector('[role=combobox]'))"), "Search dialog unavailable")
+    await browser.evaluate(setInput("[role=combobox]", "commonkeyword"))
+    await until(() => browser.evaluate("[...document.querySelectorAll('[role=option]')].some(o=>o.textContent.includes('sidebar commonkeyword'))"), "Search did not show scoped results")
+    assert.equal(await browser.evaluate("document.body.innerText.includes('Beta hidden fixture')"), false)
+    await browser.call("Page.reload")
+    await until(() => browser.evaluate("Boolean(document.querySelector('input[type=password]')) && !document.querySelector('input[type=password]').value"), "Page did not clear the credential")
+    assert.equal(await browser.evaluate("document.body.innerText.includes('Alpha visible')"), false)
+    await exec(process.execPath, [...cli, "daemon", "session-access", "revoke", grant.id], { env, cwd: repo })
+    await browser.evaluate(setInput("input[type=password]", grant.token))
+    await browser.evaluate("document.querySelector('form').requestSubmit()")
+    await until(() => browser.evaluate("document.querySelector('[role=status]')?.textContent.includes('expired or revoked')"), "Revocation status did not reach the browser")
+    console.log("web: scoped list, archive, search, one GET, refresh removes credentials, real CLI revoke passed")
+  } else {
+    const extra = { VYKOR_DESKTOP_SESSION_PROJECTS: project, VYKOR_CONFIG_DIR: root }
+    const port = mode === "dev" ? 9432 : mode === "offline" ? 9434 : 9433
+    const chromium = `--user-data-dir=${join(profile, "electron")}`
+    if (mode === "dev") {
+      run(process.execPath, [join(desktop, "node_modules/electron-vite/bin/electron-vite.js"), "dev",
+        "--rendererOnly", "--remoteDebuggingPort", String(port), "--", chromium], desktop, extra)
+    } else {
+      const exe = process.env.VYKOR_SMOKE_ELECTRON ?? resolve("apps/desktop/dist/sidebar-direct-smoke/win-unpacked/Vykor.exe")
+      if (mode === "packaged") {
+        const items = [{ type: "text", text: "legacy-sidebar-draft" }]
+        const recovery = JSON.stringify({ version: 1, drafts: {
+          "new-conversation": { document: { version: 1, items }, attachments: [] },
+        }, submissions: [{
+          id: "legacy-pending-sidebar", sessionId: "alpha-active", items, attachments: [], createdAt: Date.now(), placement: "transcript",
+        }] })
+        const legacy = join(profile, "legacy.cjs")
+        await writeFile(legacy, `
+          const {app,BrowserWindow}=require("electron");
+          app.setPath("userData",${JSON.stringify(join(profile,"electron"))});
+          app.whenReady().then(async()=>{
+            const window=new BrowserWindow({show:false});
+            await window.loadFile(${JSON.stringify(join(desktop, "out/renderer/index.html"))},{hash:"/legacy-storage"});
+            await window.webContents.executeJavaScript(${JSON.stringify("localStorage.setItem('vykor.desktop.composer-recovery.v1'," + JSON.stringify(recovery) + ")")});
+            window.webContents.session.flushStorageData();
+            app.quit();
+          }).catch(error=>{console.error(error);app.exit(1)});
+        `)
+        await exec(join(desktop, "node_modules/electron/dist/electron.exe"), [legacy, chromium], { env, cwd: desktop })
+      }
+      run(exe, [`--remote-debugging-port=${port}`, chromium, "--data-root", root, "--disable-gpu"], desktop, extra)
+    }
+    browser = await connect(port, url => /#\/$/.test(url) && !url.startsWith("file:"))
+    try {
+      await until(() => browser.evaluate("Boolean(window.desktop?.sessions?.readAccess) && document.querySelector('#root')?.childElementCount"), "Desktop app did not render", 60000)
+      if (mode !== "offline") {
+        await until(() => browser.evaluate("document.body.innerText.includes('Alpha visible')"), "Desktop scoped session missing", 35000)
+        assert.equal(await browser.evaluate("document.body.innerText.includes('Beta hidden fixture')"), false)
+        assert.equal((output.join("").match(/"method":"GET","path":"\/sessions","status":200/g) ?? []).length, 1)
+        await browser.evaluate("document.querySelector('button[aria-label=已归档]').click()")
+        await until(() => browser.evaluate("document.body.innerText.includes('Alpha archived')"), "Desktop archive list did not include Alpha", 5000)
+        await browser.evaluate("document.querySelector('button[aria-label=搜索]').click()")
+        await until(() => browser.evaluate("Boolean(document.querySelector('[role=combobox]'))"), "Desktop search dialog unavailable", 10000)
+        await browser.evaluate(setInput("[role=combobox]", "commonkeyword"))
+        await until(() => browser.evaluate("[...document.querySelectorAll('[role=option]')].some(o=>o.textContent.includes('sidebar commonkeyword'))"), "Desktop search did not return Alpha", 10000)
+        assert.equal(await browser.evaluate("document.body.innerText.includes('Beta hidden')"), false)
+        if (mode === "packaged") {
+          await until(async () => (await readFile(join(root,"data/desktop/composer-recovery.json"),"utf8")).includes("legacy-pending-sidebar"), "Legacy pending record did not import", 15000)
+          assert.ok((await readFile(join(root,"data/desktop/composer-recovery.json"),"utf8")).includes("legacy-sidebar-draft"))
+          assert.doesNotMatch(output.join(""), /business-data composer write REVISION_CONFLICT/)
+        }
+      } else {
+        const listing = await browser.evaluate(`window.desktop.sessions.readLocalProjectDirectory(${JSON.stringify(a)})`)
+        assert.equal(listing.path, a)
+        const files = await browser.evaluate(`window.desktop.workspace.listFiles({rootPath:${JSON.stringify(a)},path:"."})`)
+        assert.match(JSON.stringify(files), /local-preview\.txt/)
+        const preview = await browser.evaluate(`window.desktop.workspace.readFile({rootPath:${JSON.stringify(a)},path:"local-preview.txt"})`)
+        assert.match(JSON.stringify(preview), /offline-local-fixture/)
+      }
+      const origin = await browser.evaluate("location.href")
+      assert.ok(mode === "dev" ? origin.startsWith("http://localhost:") || origin.startsWith("http://127.0.0.1:") : origin.startsWith("vykor-desktop://app/index.html"))
+      console.log(mode + ": " + origin + (mode === "offline"
+        ? " local directory, tree, and preview passed"
+        : " scoped list and search passed" + (mode === "packaged" ? ", including legacy recovery" : "")))
+    } catch (error) {
+      console.error("Desktop status:", await browser.evaluate("document.body.innerText.slice(0, 1000)"), browser.exceptions.slice(0, 6), await browser.evaluate("location.href"))
+      throw error
+    }
+  }
+} catch (error) {
+  console.error(output.slice(-35).join("").replace(/vks1_[a-f0-9]+/g, "[redacted]"))
+  throw error
+} finally {
+  browser?.close()
+  const stopped = children.reverse().map(child => {
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
+    const exited = new Promise(resolve => child.once("exit", resolve))
+    child.kill()
+    return exited
+  })
+  await Promise.race([Promise.all(stopped), delay(3_000)])
+  const [tempRoot, target] = await Promise.all([realpath(tmpdir()), realpath(profile)])
+  if (dirname(target) === tempRoot && basename(target).startsWith("vykor-sidebar-smoke-")) {
+    await rm(target, { recursive: true, force: true, maxRetries: 6, retryDelay: 200 }).catch(() => {
+      console.warn("Fixture profile still in use: " + target)
+    })
+  }
+}

@@ -284,6 +284,7 @@ export class SessionRepository {
   list(options: ListSessionsOptions = {}): SessionRecord[] {
     const cwd = options.cwd ? resolve(options.cwd) : undefined;
     let sessions = Object.values(this.storage.state.sessions);
+    if (options.filter) sessions = sessions.filter(options.filter);
     if (cwd) sessions = sessions.filter((session) => session.cwd === cwd);
     if (!options.includeArchived)
       sessions = sessions.filter((session) => session.status !== "archived");

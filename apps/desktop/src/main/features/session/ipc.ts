@@ -1,4 +1,6 @@
 import { requireDesktopPluginAppService } from "../plugin-apps/service-runtime"
+import { stat } from "node:fs/promises"
+import { isAbsolute } from "node:path"
 import { IpcChannels } from "../../../shared/ipc-channels"
 import type {
   CheckoutDesktopProjectBranchInput,
@@ -27,16 +29,18 @@ import type {
   UpdateDesktopSessionEffortInput,
   UpdateDesktopSessionPluginSelectionInput,
   GetDesktopContextUsageInput,
-  SearchSessionsOptions,
 } from "../../../shared/session-types"
 import type { IpcContribution } from "../../core/ipc/types"
 import { assertComputerSender, computerPromptOwner } from "../computer/ipc"
 import { desktopSessionService } from "./session-service"
+import { rendererSessionAccess } from "./renderer-session-access"
+import { readLegacyRendererStorage } from "../business-data/legacy-renderer-storage"
 
 export const sessionIpcContribution: IpcContribution = {
   id: "session",
   register(ctx) {
     // Includes local context preparation, before sendPrompt reaches daemon admission.
+    const claimSessionAccess = rendererSessionAccess(ctx, desktopSessionService.connection, () => desktopSessionService.daemonTransport())
     const promptSubmissions = new Map<string, Set<Promise<void>>>()
     return [
       {
@@ -70,13 +74,25 @@ export const sessionIpcContribution: IpcContribution = {
         handler: () => desktopSessionService.bootstrap(),
       },
       {
-        channel: IpcChannels.sessionList,
-        handler: () => desktopSessionService.listSessions(),
+        channel: IpcChannels.sessionReadAccess,
+        handler: claimSessionAccess,
       },
       {
-        channel: IpcChannels.sessionSearch,
-        handler: (_event, input) =>
-          desktopSessionService.searchSessions(input as SearchSessionsOptions),
+        channel: IpcChannels.sessionHostInfo,
+        handler: () => desktopSessionService.sessionHostInfo(),
+      },
+      {
+        channel: IpcChannels.sessionLocalProjectAvailability,
+        handler: (_event, paths) => {
+          if (!Array.isArray(paths) || paths.length > 400 ||
+            !paths.every(path => typeof path === "string" && isAbsolute(path)))
+            throw new Error("项目目录必须使用本机绝对路径。")
+          return Promise.all(paths.map(path => stat(path).then(info => info.isDirectory(), () => false)))
+        },
+      },
+      {
+        channel: IpcChannels.sessionLegacyRendererStorage,
+        handler: () => readLegacyRendererStorage(ctx.paths),
       },
       {
         channel: IpcChannels.sessionDaemonStatus,

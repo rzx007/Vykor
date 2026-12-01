@@ -1,7 +1,20 @@
 import type { HttpTransport } from "@rzx/client";
+import type { ProjectRecord } from "@vykor/protocol";
 
 export class ProjectResource {
-  constructor(private readonly transport: HttpTransport) {}
+  constructor(protected readonly transport: HttpTransport) {}
+
+  /** `GET /projects` */
+  async list(
+    options: { includeArchived?: boolean; signal?: AbortSignal } = {},
+  ): Promise<ProjectRecord[]> {
+    const { signal, ...query } = options;
+    const response = await this.transport.request<{ projects: ProjectRecord[] }>(
+      this.transport.path("/projects", query),
+      { signal },
+    );
+    return response.projects;
+  }
 
   /** `POST /project/init` */
   async init(

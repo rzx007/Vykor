@@ -8,7 +8,6 @@ import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { join, relative, win32, posix } from "node:path"
 import { describe, expect, it, vi } from "vitest"
-import { CURRENT_PROTOCOL_VERSION } from "@rzx/client"
 import { getDataRoot } from "@vykor/host-config/paths"
 
 vi.mock("electron", () => ({
@@ -140,48 +139,15 @@ describe("managed workspace data root", () => {
     ).toBe("project")
   })
 
-  it("hides managed projects and unmapped historical chat folders during bootstrap", async () => {
-    const { root } = await writeMapFixture()
-    const documents = join(root, "old-documents")
-    const projectPaths = [
-      join(root, "workspaces", "x1"),
-      join(root, "channels", "chat"),
-      join(root, "legacy-documents", "Vykor", "x1"),
-      join(root, "retained-migration", "stage"),
-      join(documents, "Vykor", "2026-11-12", "x1"),
-      join(documents, "Vykor", "2026-11-11", "x11"),
-    ]
-    const realProjectPaths = [
-      join(documents, "Vykor", "real-project"),
-      join(documents, "Vykor", "2026-11-12", "real-project"),
-      join(documents, "Vykor-backup", "2026-11-12", "x1"),
-      join(root, "Documents", "Vykor", "unmapped"),
-      join(root, "external-project"),
-    ]
-    const api = {
-      runtime: { getDefaults: vi.fn(async () => ({ modelDisabled: false, approvalMode: "ask", workMode: "execute", showReasoning: false })), listModels: async () => [] },
-      sessions: { list: async () => [] },
-      projects: { list: async () => [...projectPaths, ...realProjectPaths].map((path, id) => ({ id: String(id), path })) },
-      protocol: {
-        capabilities: async () => ({
-          serverVersion: "current",
-          protocol: { version: CURRENT_PROTOCOL_VERSION },
-          features: { pluginCapabilities: 1 },
-        }),
-      },
-    }
+  it("initializes local project paths without claiming a daemon connection", async () => {
+    const { root, legacy } = await writeMapFixture()
     const connection = new DaemonConnectionService()
-    vi.spyOn(connection, "getClient").mockResolvedValue(api as never)
-    vi.spyOn(connection, "getTransport").mockResolvedValue({
-      path: (path: string) => path,
-      request: async (path: string) => {
-        if (path === "/projects") return { projects: await api.projects.list() }
-        throw new Error("Unexpected daemon request: " + path)
-      },
-    } as never)
-    const result = await new DesktopSessionService(connection).bootstrap()
-    expect(result.outsideProjectWorkspaceRoot).toBe(join(root, "workspaces"))
-    expect(result.projects.map((project) => project.path)).toEqual(realProjectPaths)
+    const getClient = vi.spyOn(connection, "getClient")
+    const host = new DesktopSessionService(connection).sessionHostInfo()
+    expect(host.outsideProjectWorkspaceRoot).toBe(join(root, "workspaces"))
+    expect(host.managedWorkspaceRoots).toContain(legacy)
+    expect(host.documentsDir).toBe(join(root, "old-documents"))
+    expect(getClient).not.toHaveBeenCalled()
   })
 
   it("keeps five managed execution directories in one root and the real project in place", async () => {

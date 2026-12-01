@@ -1,21 +1,7 @@
-import type { HttpTransport } from "@rzx/client";
+import { ProjectResource as DaemonProjectResource } from "@vykor/daemon-admin/workspace"
 import type { ProjectRecord } from "@vykor/protocol";
 
-export class ProjectResource {
-  constructor(private readonly transport: HttpTransport) {}
-
-  /** `GET /projects` */
-  async list(
-    options: { includeArchived?: boolean; signal?: AbortSignal } = {},
-  ): Promise<ProjectRecord[]> {
-    const { signal, ...query } = options;
-    const response = await this.transport.request<{ projects: ProjectRecord[] }>(
-      this.transport.path("/projects", query),
-      { signal },
-    );
-    return response.projects;
-  }
-
+export class ProjectResource extends DaemonProjectResource {
   /** `POST /projects/inspect` */
   async inspect(path: string): Promise<ProjectRecord> {
     return (

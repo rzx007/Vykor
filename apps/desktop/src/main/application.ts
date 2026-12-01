@@ -9,6 +9,7 @@ import { createAppContext, type AppContext } from "./core/app-context"
 import { IpcRegistry } from "./core/ipc/registry"
 import { quitApp, setForceQuit } from "./core/services/lifecycle"
 import { WindowManager } from "./core/services/window-manager"
+import { installRendererProtocol } from "./core/services/renderer-origin"
 import { allIpcContributions } from "./features"
 import { createMainWindow, showMainWindow } from "./features/main-window/window"
 import { createPetWindow } from "./features/pet/window"
@@ -97,6 +98,8 @@ function startDesktopApplication(): void {
       windowManager,
       createMainWindow: () => createMainWindow(requireContext()),
     })
+    installRendererProtocol(session.defaultSession, ctx.paths.indexHtml)
+    desktopSessionService.sessionHostInfo()
 
     const pluginApps = new DesktopPluginAppService({
       messageReady: pluginAppMessageReady,

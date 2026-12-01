@@ -4,6 +4,7 @@ import type { AppContext } from "../../../core/app-context"
 import { IpcChannels } from "../../../../shared/ipc-channels"
 
 const service = vi.hoisted(() => ({
+  connection: { onInvalidated: vi.fn() },
   sendPrompt: vi.fn(),
   sendComputerPrompt: vi.fn(),
   controlComputer: vi.fn(),

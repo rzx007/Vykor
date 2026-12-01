@@ -53,6 +53,7 @@ export interface SystemRoutesContext {
     | "queryExecutionObservations"
   >;
   capabilities?: ServerCapabilities;
+  scopedSessionReadsReady?: boolean;
   /** Random per-daemon-boot MCP OAuth instance id advertised in capabilities. */
   mcpOAuthInstanceId?: string;
   attachmentLimits?: AttachmentLimits;
@@ -107,6 +108,7 @@ export function createSystemRoutes(context: SystemRoutesContext): Hono {
               mcpOAuth: 1,
               executionObservability: 1,
               structuredDelivery: 1,
+              ...(context.scopedSessionReadsReady ? { scopedSessionReads: 1 } : {}),
               ...(context.memoryManagementReady ? { memoryManagement: 1 } : {}),
             },
             attachments: {

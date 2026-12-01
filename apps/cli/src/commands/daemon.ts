@@ -52,6 +52,15 @@ export function daemonHealthUrl(baseUrl: string): string {
   return `${baseUrl.replace(/\/+$/, "")}/health`;
 }
 
+async function localSessionAccessTransport() {
+  const { HttpTransport } = await import("@rzx/client");
+  const { Service } = await import("@rzx/client/service");
+  const registration = await Service.discover({ file: getDaemonRegistryPath(), timeoutMs: 15_000 });
+  if (!registration?.token || !isLoopbackHost(new URL(registration.url).hostname))
+    throw new Error("Start a registered loopback daemon before managing session credentials.");
+  return new HttpTransport(Service.clientOptions(registration));
+}
+
 async function runServe(options: ServeOptions): Promise<void> {
   const { createBearerToken, createDaemonRegistryEntry, readDaemonRegistry, startVykorDaemon, writeDaemonRegistry } =
     await import("@vykor/server");
@@ -156,6 +165,33 @@ export function createDaemonCommand(): Command {
   const cmd = new Command("daemon").description(
     "Manage the Vykor daemon/server runtime",
   );
+
+  const access = cmd.command("session-access").description("Manage short-lived read-only session credentials");
+  access.command("projects")
+    .description("List registered project IDs for credential issuance")
+    .action(async () => {
+      const { ProjectResource } = await import("@vykor/daemon-admin/workspace");
+      const projects = await new ProjectResource(await localSessionAccessTransport()).list();
+      process.stdout.write(JSON.stringify(projects.map(({ id, name, path }) => ({ id, name, path }))) + "\n");
+    });
+  access.command("issue")
+    .requiredOption("--project <id...>", "Project IDs to authorize")
+    .option("--origin <origin>", "Bind requests to an exact browser origin")
+    .option("--ttl-seconds <seconds>", "Credential lifetime (1–3600)", Number)
+    .action(async (options: { project: string[]; origin?: string; ttlSeconds?: number }) => {
+      const { SessionAccessResource } = await import("@vykor/daemon-admin/workspace");
+      const resource = new SessionAccessResource(await localSessionAccessTransport());
+      const grant = await resource.issue({
+        projectIds: options.project, origin: options.origin, ttlSeconds: options.ttlSeconds,
+      }, AbortSignal.timeout(15_000));
+      process.stdout.write(JSON.stringify(grant) + "\n");
+    });
+  access.command("revoke")
+    .argument("<id>", "Grant ID")
+    .action(async (id: string) => {
+      const { SessionAccessResource } = await import("@vykor/daemon-admin/workspace");
+      await new SessionAccessResource(await localSessionAccessTransport()).revoke(id, AbortSignal.timeout(15_000));
+    });
 
   cmd
     .command("start")

@@ -4,6 +4,7 @@ import { existsSync } from "node:fs"
 import { configureLinuxInputMethod } from "./core/linux-input-method"
 import { registerDocumentPreviewScheme } from "./features/workspace/document-preview-protocol"
 import { registerPluginAppScheme } from "./features/plugin-apps/document-protocol"
+import { registerRendererScheme } from "./core/services/renderer-origin"
 import { acquireDataRootWriter, assertNoLegacyDirectoryOverrides, dataRootHome, getInitializedDataRootInputs, initializeDataRoot, parseDataRootArgument, readDataRootSelector, resolveUserDataPaths } from "@vykor/host-config/paths"
 
 // Electron reads schemes and Chromium switches before ready. These modules only
@@ -12,6 +13,7 @@ if (!process.argv.some(arg => ["--daemon-service", "--daemon-watchdog", "--daemo
   configureLinuxInputMethod(app.commandLine, process.platform)
   registerDocumentPreviewScheme()
   registerPluginAppScheme()
+  registerRendererScheme()
   if (process.platform === "linux") app.commandLine.appendSwitch("enable-transparent-visuals")
 }
 

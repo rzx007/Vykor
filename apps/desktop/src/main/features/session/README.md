@@ -31,10 +31,8 @@
 
 普通提交从桌面待发送记录取得本机交互界面开关的快照，`session-operations.ts` 在开启时随输入提交 `replyPresentation`。重新发送使用原快照，已经入队的请求沿用后台保存的输入。插入当前运行的消息沿用该运行已有的说明。
 
-`bootstrap()` 把进程已固定的用户根交给工作区文件访问列表；工作区服务没有显式 `allowedRoots` 时也使用同一个根，避免启动后的环境变量变化把受保护配置当成普通外部文件。`outside-project-workspace.ts` 直接接收 `workspacesDir`，以用户本地日期和独占 mkdir 分配 `workspaces/YYYY-MM-DD/xN`，失败只清理这次分配且仍为空的目录。bootstrap 返回同一个 workspaces 根，并隐藏规范 workspaces/channels、显式历史受管映射、已知渠道会话 cwd 和映射中的暂存/保留根。会话分类使用同一历史映射，不再永久识别 Documents/Vykor。
+`sessionHostInfo()` 在启动与刷新时提供已固定的数据根和本机路径信息，文件面板可以独立于 daemon 使用。`renderer-session-access.ts` 为可信主窗口文档申领限权凭据，在窗口、顶层导航或后台连接变化时撤销。普通列表、搜索和项目分组由页面通过公开 SDK 读取，原 `bootstrap()` 只读取模型和运行配置。
 
-bootstrap 的项目列表也隐藏旧版在系统文档目录下分配的 `Vykor/YYYY-MM-DD/xN`。这条兼容规则只用于项目列表显示，历史目录即使没有迁移映射或关联会话也能识别。
-
-`__test__/managed-data-root.test.ts` 在隔离用户根中贯通聊天、渠道 cwd、定时任务和真实 Git worktree 分配，检查五个目录都归属该根、真实外部项目 cwd 未改变、bootstrap 隐藏和文件允许根未扩大。
+daemon 项目入口过滤受管和保留目录。页面继续隐藏渠道目录与 Desktop 历史 `Vykor/YYYY-MM-DD/xN`，并由本机检查登记路径是否可用。
 
 主窗口扩展通过 `primaryExtensionSession` 读取当前主会话的已确认同步状态。它沿用已有初始快照和增量更新，辅助会话不参与。断线或切换聊天后，旧读取令牌立即失效。

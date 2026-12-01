@@ -18,6 +18,7 @@ import type { RequestTraceRegistry } from "../control/index.js";
 import type { SessionCommandService } from "../../application/session/session-command-service.js";
 import type { SessionInteractionService } from "../../application/session/interactions/session-interaction-service.js";
 import type { SessionQueryService } from "../../application/session/session-query-service.js";
+import { sessionSidebarRecord, type SessionAccess } from "../control/session-access.js";
 
 export interface SessionRoutesContext {
   queries: Pick<
@@ -41,29 +42,33 @@ export interface SessionRoutesContext {
   >;
   interactions: Pick<SessionInteractionService, "warmSession">;
   traces: Pick<RequestTraceRegistry, "get">;
+  access?: SessionAccess;
 }
 
 export function createSessionRoutes(context: SessionRoutesContext): Hono {
   return new Hono()
     .get("/", (c) => {
+      const filter = context.access?.sessionFilter(c.req.raw);
       const sessions = context.queries.listSessions({
         cwd: c.req.query("cwd") ?? undefined,
         includeArchived: c.req.query("includeArchived") === "true",
         includeChildren: c.req.query("includeChildren") === "true",
-        limit: readLimit(c.req.query("limit")),
-      });
-      return jsonResponse({ sessions });
+        limit: filter ? Math.min(400, readLimit(c.req.query("limit")) ?? 400) : readLimit(c.req.query("limit")),
+      }, filter);
+      return jsonResponse({ sessions: filter ? sessions.map(sessionSidebarRecord) : sessions });
     })
     .get("/search", (c) => {
       const query = c.req.query("query") ?? "";
       if (query.length > 256)
         return errorResponse(400, "query must be at most 256 characters");
-      return jsonResponse({
-        results: context.queries.searchSessions({
+      const filter = context.access?.sessionFilter(c.req.raw);
+      const results = context.queries.searchSessions({
           query,
           limit: readLimit(c.req.query("limit")),
-        }),
-      });
+      }, filter);
+      return jsonResponse({ results: filter
+        ? results.map(result => ({ ...result, session: sessionSidebarRecord(result.session) }))
+        : results });
     })
     .post("/", async (c) => {
       let input;

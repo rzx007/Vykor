@@ -1,0 +1,78 @@
+import type { IpcMainInvokeEvent, WebContents } from "electron"
+import { SessionAccessResource } from "@vykor/daemon-admin/workspace"
+import type { DesktopSessionConnection } from "@shared/session-types"
+import type { AppContext } from "../../core/app-context"
+import { mainDocumentOrigin } from "../../core/ipc/trusted-sender"
+import { isLoopbackDaemonUrl } from "../daemon-autostart/daemon-surface"
+import { setRendererConnection } from "../plugin-apps/document-security"
+import type { HttpTransport } from "@rzx/client"
+import type { DaemonConnectionService } from "./daemon-connection-service"
+
+export function rendererSessionAccess(
+  ctx: AppContext,
+  connection: Pick<DaemonConnectionService, "onInvalidated">,
+  getTransport: () => Promise<HttpTransport>
+) {
+  let document:
+    | { owner: WebContents; release: () => void; result: Promise<DesktopSessionConnection> }
+    | undefined
+  connection.onInvalidated(() => document?.release())
+
+  return (event: IpcMainInvokeEvent, renew: unknown): Promise<DesktopSessionConnection> => {
+    const origin = mainDocumentOrigin(ctx, event)
+    if (!origin) throw new Error("只有可信主窗口的顶层页面可以申领会话凭据。")
+    const owner = event.sender
+    if (document?.owner === owner && renew !== true) return document.result
+    document?.release()
+    const controller = new AbortController()
+    let revoke: (() => void) | undefined
+    const navigation = (details: { isMainFrame: boolean; isSameDocument: boolean }): void => {
+      if (details.isMainFrame && !details.isSameDocument) release()
+    }
+    const release = (): void => {
+      if (document?.owner !== owner || document.release !== release) return
+      document = undefined
+      controller.abort()
+      owner.off("did-start-navigation", navigation)
+      owner.off("destroyed", release)
+      setRendererConnection(owner, origin)
+      revoke?.()
+    }
+    owner.on("did-start-navigation", navigation)
+    owner.once("destroyed", release)
+    const result = (async () => {
+      const transport = await getTransport()
+      if (!isLoopbackDaemonUrl(transport.baseUrl))
+        throw new Error("Desktop 只向已核实的本机 daemon 申领普通凭据。")
+      controller.signal.throwIfAborted()
+      const resource = new SessionAccessResource(transport)
+      const configured = process.env.VYKOR_DESKTOP_SESSION_PROJECTS
+      const projectIds = configured
+        ?.split(",")
+        .map((id) => id.trim())
+        .filter(Boolean)
+      const grant = await resource.issue(
+        {
+          origin,
+          projectIds,
+          includeUnassigned: projectIds === undefined,
+        },
+        AbortSignal.timeout(15_000)
+      )
+      revoke = () => {
+        void resource.revoke(grant.id, AbortSignal.timeout(5_000)).catch(() => undefined)
+      }
+      if (controller.signal.aborted || mainDocumentOrigin(ctx, event) !== origin) {
+        revoke()
+        throw new Error("主窗口页面已切换，请从当前页面重新连接。")
+      }
+      setRendererConnection(owner, origin, new URL(transport.baseUrl).origin)
+      return { baseUrl: transport.baseUrl, token: grant.token, expiresAt: grant.expiresAt }
+    })().catch((error) => {
+      release()
+      throw error
+    })
+    document = { owner, release, result }
+    return result
+  }
+}

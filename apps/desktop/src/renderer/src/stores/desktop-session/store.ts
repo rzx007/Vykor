@@ -9,6 +9,7 @@ import { saveActivityPersistence } from "./activity-persistence"
 import { clearPersistedActiveSessionId } from "./persistence"
 import { saveComposerRecovery } from "./composer-recovery"
 import { toast } from "@renderer/lib/toast"
+import { sidebarQuery } from "./sidebar-query"
 import { isTopLevelSession, upsertSession } from "./helpers"
 import { createAttachmentActions } from "./attachment-actions"
 import {
@@ -46,6 +47,9 @@ let detachDesktopSessionUpdates: (() => void) | null = null
 let detachDesktopDaemonStatus: (() => void) | null = null
 let detachDesktopAttachmentUploads: (() => void) | null = null
 let detachDesktopActivity: (() => void) | null = null
+let refreshSidebarTimer: ReturnType<typeof setTimeout> | undefined
+let activitySidebarRevision = -1
+const seenActivitySessions = new Set<string>()
 let activityAttachGeneration = 0
 const projectDetailsCoordinator = createProjectDetailsCoordinator()
 
@@ -88,6 +92,23 @@ export const useDesktopSessionStore = create<DesktopSessionState>((set, get) => 
         const session = activity.sessions[item.session.id]?.session
         return session && isTopLevelSession(session) ? [session] : []
       })
+      if (activitySidebarRevision !== sidebarQuery.revision()) {
+        activitySidebarRevision = sidebarQuery.revision()
+        seenActivitySessions.clear()
+      }
+      const scope = get().sidebarScope
+      if (scope && get().loadStatus === "ready" && sidebarQuery.connection && update.delivery === "live") {
+        const unseen = acceptedSessions.filter(session =>
+          !scope.sessions.has(session.id) && !seenActivitySessions.has(session.id))
+        if (unseen.length) {
+          for (const session of unseen) seenActivitySessions.add(session.id)
+          clearTimeout(refreshSidebarTimer)
+          const connection = sidebarQuery.connection
+          refreshSidebarTimer = setTimeout(() => {
+            if (!connection.signal.aborted) void get().refreshSidebar().catch(() => undefined)
+          }, 250)
+        }
+      }
       set((current) => ({
         activity,
         ...(removedSessions.size
@@ -166,7 +187,7 @@ async function flushComposerRecovery(): Promise<void> {
   clearTimeout(recoveryTimer)
   recoveryTimer = undefined
   const state = useDesktopSessionStore.getState()
-  if (state.loadStatus !== "ready") {
+  if (!state.composerRecoveryReady) {
     if (Object.keys(state.composerDraftsByScope).length) throw new Error("草稿仍在加载，请稍后重试。")
     return
   }
@@ -182,7 +203,7 @@ async function flushComposerRecovery(): Promise<void> {
 }
 registerBusinessDataFlusher(flushComposerRecovery)
 useDesktopSessionStore.subscribe((state, previous) => {
-  if (state.composerDraftsByScope !== previous.composerDraftsByScope || state.sessionRuntimes !== previous.sessionRuntimes) {
+  if (state.composerRecoveryReady && (state.composerDraftsByScope !== previous.composerDraftsByScope || state.sessionRuntimes !== previous.sessionRuntimes)) {
     clearTimeout(recoveryTimer)
     recoveryTimer = setTimeout(() => void flushComposerRecovery().catch(() => undefined), 250)
   }

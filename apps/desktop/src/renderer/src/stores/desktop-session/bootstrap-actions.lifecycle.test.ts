@@ -3,13 +3,14 @@ import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixtur
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { attachDesktopDaemonStatusEvents } from "./bootstrap-actions"
 import { useDesktopSessionStore } from "./store"
-import { emptySessionView, refreshedBootstrap, resetDesktopSessionStore } from "./store-test-fixtures"
+import { emptySessionView, refreshedBootstrap, resetDesktopSessionStore, sidebarFixture } from "./store-test-fixtures"
 
 afterEach(() => { resetDesktopSessionStore(); vi.unstubAllGlobals() })
 function attach() {
   const callbacks: Record<string, () => void> = {}
   const detach = vi.fn()
   vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: {
+    ...sidebarFixture(),
     onDaemonStatusChanged: () => detach,
     onDataDirectoryChanged: (cb: () => void) => { callbacks.data = cb; return detach },
     onDaemonRestarted: (cb: () => void) => { callbacks.restart = cb; return detach },

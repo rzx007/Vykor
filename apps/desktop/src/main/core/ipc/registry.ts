@@ -1,8 +1,9 @@
-import { ipcMain } from 'electron'
+import { ipcMain } from "electron"
 
-import type { AppContext } from '../app-context'
-import type { IpcContribution } from './types'
-import { wrapIpcHandler } from './wrap-handler'
+import type { AppContext } from "../app-context"
+import type { IpcContribution } from "./types"
+import { wrapIpcHandler } from "./wrap-handler"
+import { authorizeDesktopIpc } from "./trusted-sender"
 
 export class IpcRegistry {
   private readonly registered = new Map<string, string>()
@@ -18,7 +19,13 @@ export class IpcRegistry {
         continue
       }
 
-      ipcMain.handle(channel, wrapIpcHandler(contribution.id, channel, handler))
+      ipcMain.handle(
+        channel,
+        wrapIpcHandler(contribution.id, channel, (event, ...args) => {
+          authorizeDesktopIpc(this.ctx, channel, event)
+          return handler(event, ...args)
+        })
+      )
       this.registered.set(channel, contribution.id)
     }
   }

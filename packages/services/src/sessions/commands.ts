@@ -1,4 +1,4 @@
-import type { SessionStorage } from "@vykor/domain-contracts/sessions";
+import type { SessionRecord, SessionStorage } from "@vykor/domain-contracts/sessions";
 export interface CreateSessionInput {
   id?: string;
   storage?: SessionStorage;
@@ -26,6 +26,7 @@ export interface ClearSessionWorktreeBindingInput {
 }
 
 export interface ListSessionsOptions {
+  filter?: (session: SessionRecord) => boolean;
   cwd?: string;
   includeArchived?: boolean;
   limit?: number;

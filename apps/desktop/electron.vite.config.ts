@@ -83,6 +83,7 @@ export default defineConfig({
     },
   },
   renderer: {
+    server: { headers: { "Content-Security-Policy": "frame-ancestors 'none'" } },
     worker: {
       format: "es",
     },

@@ -3372,7 +3372,7 @@
     },
     {
       "path": "packages/protocol/src/index.ts",
-      "line": 34,
+      "line": 35,
       "text": "export * from \"./extensions/plugin-ui-history.js\";",
       "reason": "Public read-only historical parsers/resource or retired installation inventory; no execution method."
     },
@@ -3996,7 +3996,7 @@
     },
     {
       "path": "packages/server/src/http/server.ts",
-      "line": 541,
+      "line": 578,
       "text": "    this.app.route(\"/sessions\", createSessionPluginUiHistoryRoutes(this.application.pluginUiHistory));",
       "reason": "Registers read-only history/410 routes only."
     },

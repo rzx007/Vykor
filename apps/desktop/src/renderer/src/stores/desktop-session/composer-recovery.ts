@@ -66,6 +66,10 @@ export async function readComposerRecovery(): Promise<RecoveredComposer> {
   }
   return decodeComposerRecovery((await storage.read())?.value)
 }
+
+export async function readStoredComposerRecovery(): Promise<RecoveredComposer> {
+  return decodeComposerRecovery((await recoveryRecord({ kind: "composer" }).read())?.value)
+}
 export function decodeComposerRecovery(raw: unknown): RecoveredComposer {
   const result: RecoveredComposer = {
     composerDraftsByScope: {},

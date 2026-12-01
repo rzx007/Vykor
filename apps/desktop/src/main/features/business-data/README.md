@@ -23,3 +23,5 @@ T10/T11 可在取得迁移互斥并冻结编辑之后调用 `prepareDesktopBusin
 本机旧布局维护使用 createBusinessDataIpcContribution(lookup)，分类函数来自已核对的真实旧数据集；默认窗口继续通过已有 daemon 分类。最终 flush 失败且尚未 seal 时，只有设置宿主确认原根恢复和无 pending 后才能通知 renderer 恢复交互；已 seal 窗口退出时不再二次 flush。
 
 legacy-import.json 的顶层 legacySources 只由本机维护宿主提供已核实路径和身份，renderer 只能提交支持键摘要。普通 scan 失效不会删除这份来源证据；目标迁移副本置 consumed 后继续保留审计，不作为下次迁移输入。
+
+`legacy-renderer-storage.ts` 在原 Electron 配置目录中读取旧文件来源的业务键。新来源只补缺少的键，原业务存储继续执行格式校验、去重和未核对会话登记。

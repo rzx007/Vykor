@@ -1,4 +1,5 @@
 export * from "./session/session.js";
+export * from "./session/session-access.js";
 export * from "./runtime/maintenance.js";
 export * from "./runtime/runtime-config.js";
 export type { CommandCatalogEntry, CommandKind, CommandSelection, CommandSource, RuntimeDefaults } from "@vykor/domain-contracts/sessions";

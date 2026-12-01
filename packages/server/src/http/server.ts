@@ -6,7 +6,8 @@ import { Hono, type Context } from "hono";
 import { SessionStore } from "@vykor/services";
 import type { Settings } from "@vykor/host-config";
 import type { ChannelConfigStore } from "@vykor/auth";
-import type { AttachmentLimits } from "@vykor/protocol";
+import { SESSION_ACCESS_TOKEN_PATTERN, type AttachmentLimits } from "@vykor/protocol";
+import { isHiddenSidebarProject, isSessionReadPath, SessionAccess } from "./control/session-access.js";
 
 import type { CommandCatalogProvider } from "../commands/commands.js";
 import type { DurableAgentApplication } from "../application/daemon-application.js";
@@ -48,7 +49,9 @@ import {
   CORS_EXPOSE_HEADERS,
   CORS_METHODS,
   errorResponse,
+  jsonResponse,
   normalizeAllowedOrigins,
+  readJson,
   type JsonRecord,
   type VykorServerHealth,
 } from "./support.js";
@@ -188,6 +191,8 @@ export class VykorHttpServer {
 
   constructor(options: VykorServerOptions = {}) {
     this.app = new Hono();
+    if (options.token && SESSION_ACCESS_TOKEN_PATTERN.test(options.token))
+      throw new Error("This instance token uses the reserved ordinary session credential format");
     this.token = options.token;
     if (options.enableDesktopBrowser && this.token && !options.application && !options.browserHost) {
       this.browserBridge = new DesktopBrowserBridge();
@@ -325,6 +330,7 @@ export class VykorHttpServer {
     computerToken: string | undefined,
     resolveRuntimeSettings: (cwd?: string) => Promise<Record<string, unknown>>,
   ): void {
+    const access = new SessionAccess(() => this.application.projects.list({ includeArchived: true }));
     this.app.onError((error) =>
       errorResponse(
         500,
@@ -361,7 +367,7 @@ export class VykorHttpServer {
         await next();
         return;
       }
-      if (!this.allowedOrigins.has(origin))
+      if (!this.allowedOrigins.has(origin) && !access.allowsOrigin(origin, c.req.path))
         return errorResponse(403, "Origin is not allowed");
       const headers = {
         "access-control-allow-origin": origin,
@@ -388,9 +394,38 @@ export class VykorHttpServer {
         await next();
         return;
       }
-      if (!this.authorized(c)) return errorResponse(401, "Unauthorized");
+      const authorization = c.req.header("authorization");
+      const bearer = authorization?.startsWith("Bearer ") ? authorization.slice("Bearer ".length) : undefined;
+      if (bearer && SESSION_ACCESS_TOKEN_PATTERN.test(bearer)) {
+        const denied = access.verify(c.req.raw, bearer, c.req.path);
+        if (denied) return errorResponse(denied, denied === 401 ? "Session credential is invalid, expired or revoked" : "Session credential does not allow this request");
+      } else {
+        if (!this.authorized(c) || (!this.token && c.req.header("origin") && isSessionReadPath(c.req.path)))
+          return errorResponse(401, "Unauthorized");
+      }
       await next();
     });
+
+    this.app.get("/session-access", c =>
+      this.token && !c.req.header("origin")
+        ? c.body(null, 204) : errorResponse(403, "Session grants require a trusted native client"));
+    this.app.post("/session-access", async c => {
+      if (!this.token || c.req.header("origin")) return errorResponse(403, "Session grants require a trusted native client");
+      try {
+        const grant = access.issue(await readJson(c));
+        return c.json(grant, 201, { "cache-control": "no-store" });
+      } catch (error) {
+        return errorResponse(400, error instanceof Error ? error.message : "Invalid session grant");
+      }
+    });
+    this.app.delete("/session-access/:id", c => {
+      if (!this.token || c.req.header("origin")) return errorResponse(403, "Session grants require a trusted native client");
+      access.revoke(c.req.param("id"));
+      return c.body(null, 204);
+    });
+    this.app.get("/session-sidebar/projects", c =>
+      jsonResponse({ projects: access.scopedProjects(c.req.raw).filter(project =>
+        !project.archivedAt && !isHiddenSidebarProject(project.path)) }));
 
     this.app.route(
       "/",
@@ -408,6 +443,7 @@ export class VykorHttpServer {
         attachmentLimits: this.application.attachments.limits,
         mcpOAuthInstanceId: this.application.mcpOAuthOperations?.oauthInstanceId,
         pluginAppsReady: !!this.application.pluginApps && !!this.application.pluginAppConversation,
+        scopedSessionReadsReady: Boolean(this.token),
         sessionFilesReady: !!this.application.files,
         browserBridgeReady: () => this.browserBridgeListening,
         pluginLifecycle: this.application.pluginLifecycle,
@@ -531,6 +567,7 @@ export class VykorHttpServer {
     this.app.route(
       "/sessions",
       createSessionRoutes({
+        access,
         queries: this.application.queries,
         commands: this.application.commands,
         interactions: this.application.interactions,
