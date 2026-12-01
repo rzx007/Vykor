@@ -11,7 +11,7 @@ import {
 } from "@renderer/lib/business-data"
 import type { DesktopDaemonStatus } from "@shared/session-types"
 import { attachDesktopDaemonStatusEvents } from "../bootstrap-actions"
-import { useDesktopSessionStore } from "../store"
+import { attachDesktopSessionEvents, useDesktopSessionStore } from "../store"
 import { emptySessionView, resetDesktopSessionStore, refreshedBootstrap, sidebarFixture } from "../store-test-fixtures"
 import { decodeComposerRecovery, exportComposerRecovery, readComposerRecovery } from "../composer-recovery"
 afterEach(() => {
@@ -50,10 +50,14 @@ it.each(["unknown", "accepted", "completed"])("reconciles saved inputs after ope
   }]
   vi.stubGlobal("window", { desktop: {
     businessData: businessDataFixture,
-    sessions: { ...sidebarFixture(), bootstrap: async () => refreshedBootstrap, open: async () => view },
+    sessions: { ...sidebarFixture(undefined, () => view),
+      bootstrap: async () => refreshedBootstrap, open: async () => emptySessionView("saved") },
   } })
-  await useDesktopSessionStore.getState().initialize()
-  await useDesktopSessionStore.getState().openSession("saved")
+  const detach = attachDesktopSessionEvents()
+  try {
+    await useDesktopSessionStore.getState().initialize()
+    await useDesktopSessionStore.getState().openSession("saved")
+  } finally { detach() }
   finish()
   await vi.waitFor(() => expect(useDesktopSessionStore.getState().composerRecoveryReady).toBe(true))
   await flushRendererBusinessData()

@@ -21,4 +21,4 @@
 - [plugin-apps](plugin-apps/README.md)：根节点拥有 MCP Apps 常驻 iframe，侧栏只提供位置；Main 保留原会话、后台和操作权限。
 - [desktop-extensions](desktop-extensions/README.md) 管理主窗口插件浮窗、起始页隔离文档与浏览器 SDK 的消息端口。
 
-`web-session-shell.tsx` 为普通浏览器提供内存授权、会话分组和搜索。它复用内置侧栏行、项目组和归档组件，连接逻辑在会话 store 中。Web 入口跳过桌面草稿与插件宿主。
+`web-session-shell.tsx` 为普通浏览器提供内存授权、会话分组、搜索和只读聊天。选中后通过 SDK 读取会话视图，复用 Desktop 聊天记录组件。文件使用同一限权连接按需读取。Web 入口跳过桌面草稿与插件宿主。

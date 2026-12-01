@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { HttpTransport, VykorClient, type SessionStateSnapshot } from "@rzx/client"
 import { startVykorDaemon } from "@vykor/server/daemon-host"
+import { SessionAccessResource } from "@vykor/daemon-admin/workspace"
 import { gitSettingsService } from "../settings/git-settings-service"
 const send = vi.hoisted(() => vi.fn())
 const showOpenDialog = vi.hoisted(() => vi.fn())
@@ -235,12 +236,15 @@ it("recursively lists, previews and edits local project files while its session 
   }
 })
 
-it("creates a Desktop Git worktree session and reads the worktree locally", async () => {
+const worktreeEnvironments = process.platform === "win32" && process.env.VYKOR_TEST_WSL === "1"
+  ? ["native", "wsl"] : ["native"]
+
+it.each(worktreeEnvironments)("reads a real Desktop Git worktree using the %s session environment", async environment => {
   const root = await mkdtemp(join(tmpdir(), "vykor-worktree-session-"))
   let daemon: Awaited<ReturnType<typeof startVykorDaemon>> | undefined
   const mocks: Array<{ mockRestore(): void }> = []
   try {
-    vi.stubEnv("VYKOR_AGENT_ENVIRONMENT", "native")
+    vi.stubEnv("VYKOR_AGENT_ENVIRONMENT", environment)
     const project = join(root, "project")
     await mkdir(project)
     const git = (...args: string[]) => execFileSync("git", ["-C", project, ...args], { windowsHide: true, stdio: "pipe" })
@@ -249,12 +253,15 @@ it("creates a Desktop Git worktree session and reads the worktree locally", asyn
     git("add", ".")
     git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--quiet", "-m", "fixture")
     await mkdir(join(project, ".vykor"), { recursive: true })
-    await writeFile(join(project, ".vykor", "settings.json"), JSON.stringify({ permission: { mode: "plan" } }))
+    await writeFile(join(project, ".vykor", "settings.json"), JSON.stringify({
+      permission: { mode: "plan" }, sandbox: { enabled: false },
+    }))
 
     daemon = await startVykorDaemon({
       host: "127.0.0.1", port: 0, storePath: join(root, "test.db"), logger: () => {},
+      token: "worktree-fixture", executionSurface: "desktop_managed",
     })
-    const options = { baseUrl: daemon.listen.url }
+    const options = { baseUrl: daemon.listen.url, token: "worktree-fixture" }
     const client = new VykorClient(options)
     const transport = new HttpTransport(options)
     mocks.push(vi.spyOn(desktopSessionService, "agentClient").mockResolvedValue(client))
@@ -284,6 +291,14 @@ it("creates a Desktop Git worktree session and reads the worktree locally", asyn
       .toContainEqual(expect.objectContaining({ path: "worktree-only.txt" }))
     expect(await workspaceService.readFile({ rootPath: session.cwd, path: "same.txt" }))
       .toMatchObject({ content: "worktree version" })
+    const grant = await new SessionAccessResource(transport).issue({ projectIds: [projectId] })
+    const scoped = new VykorClient({ baseUrl: options.baseUrl, token: grant.token })
+    expect((await scoped.file.list({ sessionID: session.id, path: "." })).entries)
+      .toContainEqual(expect.objectContaining({ path: "worktree-only.txt" }))
+    if (process.platform === "win32" || process.platform === "linux") {
+      expect(await scoped.file.readText({ sessionID: session.id, path: "same.txt" }))
+        .toMatchObject({ content: "worktree version" })
+    }
     await expect(client.sessions.create({
       projectId, cwd: session.cwd, model: "fixture", metadata: session.metadata,
     })).rejects.toThrow("Session cwd must be within the project directory")

@@ -1,6 +1,6 @@
 # 生命周期资源导航
 
-[index.ts](./index.ts) 导出公开资源类；`VykorClient` 组合这些资源与 `ProtocolClient`，实例提供 protocol、runtime、sessions、permissions、attachments、jobs、events、files。
+[index.ts](./index.ts) 导出公开资源类。实例还通过 `session` 和 `file` 提供普通会话的读取方法。
 
 | 目录 | 资源与用途 |
 | --- | --- |

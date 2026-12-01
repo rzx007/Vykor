@@ -26,11 +26,12 @@ export function ReadImagePreview({ part, path, calling }: { part: DesktopSession
   const [attempt, setAttempt] = useState(0)
   const [loaded, setLoaded] = useState<{ key: string; url?: string; preview?: DesktopAttachmentPreview; error?: string }>()
   const key = JSON.stringify([part.sessionId, part.messageId, part.id, part.updatedAt, part.status, path, attempt])
+  const sessions = typeof window === "undefined" ? undefined : window.desktop?.sessions
   useEffect(() => {
-    if (calling) return
+    if (calling || !sessions) return
     let current = true
     let url: string | undefined
-    void window.desktop.sessions.readToolImagePreview({ sessionId: part.sessionId, messageId: part.messageId, partId: part.id }).then(preview => {
+    void sessions.readToolImagePreview({ sessionId: part.sessionId, messageId: part.messageId, partId: part.id }).then(preview => {
       if (!current) return
       url = URL.createObjectURL(new Blob([preview.bytes], { type: preview.mediaType }))
       setLoaded({ key, url, preview })
@@ -40,7 +41,8 @@ export function ReadImagePreview({ part, path, calling }: { part: DesktopSession
     return () => { current = false; if (url) URL.revokeObjectURL(url) }
     // key 完整标识当前记录和重试次数；不随对象重新创建而重载图片。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, calling])
+  }, [key, calling, sessions])
+  if (!sessions) return <p role="status" className="px-3 py-3 text-xs text-ui-muted">图片预览在 Desktop 中可用。</p>
   const name = path.split(/[\\/]/).pop() || path
   const visible = loaded?.key === key ? loaded : undefined
   return (

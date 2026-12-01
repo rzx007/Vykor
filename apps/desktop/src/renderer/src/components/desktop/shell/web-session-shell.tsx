@@ -1,13 +1,19 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Button } from "@renderer/components/ui/button"
 import { Input } from "@renderer/components/ui/input"
 import { markStartupOverlayReady } from "@renderer/startup-overlay"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import { samePath } from "@renderer/stores/desktop-session/helpers"
-import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
-import type { DesktopSessionRecord } from "@shared/session-types"
+import { sidebarQuery, useSidebarConnection, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
+import { observeSession } from "@renderer/stores/desktop-session/session-observation"
+import { desktopSessionRecord, desktopSessionView } from "@shared/session-view"
+import type { DesktopSessionRecord, DesktopSessionView } from "@shared/session-types"
 import { DesktopSearchDialog } from "../search/desktop-search-dialog"
 import { SessionFiles } from "../tools/files/session-files"
+import { ConversationTranscript } from "../conversation-page/transcript/transcript"
+import { ConversationScroller, ConversationScrollerProvider, ConversationScrollerViewport } from "../conversation-page/transcript/conversation-scroller"
+import { copyConversationText } from "../conversation-page/shared/conversation-text-actions"
+import { sessionFileOpenPath } from "../layout/main-layout/utility-panel/file-open-request"
 import {
   ArchivedSessionList, ProjectGroup, SessionList, SessionRow,
 } from "../layout/main-layout/sidebar/sidebar-session-groups"
@@ -23,9 +29,8 @@ export default function WebSessionShell(): React.JSX.Element {
   const [search, setSearch] = useState(false)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [selected, setSelected] = useState<DesktopSessionRecord>()
-  const [filesOpen, setFilesOpen] = useState(false)
   const attempt = useRef(0)
-  useSyncExternalStore(sidebarQuery.subscribe, sidebarQuery.revision)
+  const connection = useSidebarConnection()
   useEffect(() => {
     markStartupOverlayReady()
     return sidebarQuery.subscribe(() => {
@@ -66,10 +71,10 @@ export default function WebSessionShell(): React.JSX.Element {
     session.projectId ? session.projectId === project.id : samePath(session.cwd, project.path)
   const other = sessions.filter(session => !projects.some(project => belongs(session, project)))
   const activeSessionId = selected?.id ?? null
-  const connected = sidebarQuery.connection !== undefined
+  const connected = connection !== undefined
 
   return (
-    <main className="grid h-full bg-background text-foreground sm:grid-cols-[18rem_1fr]">
+    <main className="grid h-full min-h-0 bg-background text-foreground sm:grid-cols-[18rem_minmax(0,1fr)]">
       <aside className="overflow-auto border-r border-sidebar-border bg-sidebar p-3 text-sidebar-foreground" aria-label="会话侧栏">
         {connected ? <>
           <Button variant="ghost" size="sm" onClick={() => setSearch(true)}>搜索聊天</Button>
@@ -88,7 +93,7 @@ export default function WebSessionShell(): React.JSX.Element {
           <ArchivedSessionList sessions={archived} activeSessionId={activeSessionId} actions={actions} />
         </> : <p className="px-2 py-1 text-sm text-sidebar-muted">授权后显示会话</p>}
       </aside>
-      <div className="p-6">
+      <div className="flex min-h-0 min-w-0 flex-col overflow-auto p-6">
         <form className="grid max-w-md gap-3" onSubmit={connect}>
           <h1 className="text-lg font-semibold">连接 daemon</h1>
           <label className="grid gap-1 text-sm">daemon 地址
@@ -108,18 +113,66 @@ export default function WebSessionShell(): React.JSX.Element {
           <Button className="justify-self-start" type="submit" disabled={busy}>{connected ? "刷新列表" : "连接"}</Button>
           <p role="status" className="text-sm text-muted-foreground">{status}</p>
         </form>
-        {selected ? <section className="mt-8">
-          <h2 className="text-lg font-medium">{selected.title || "未命名会话"}</h2>
-          <p className="mt-1 text-sm text-muted-foreground break-all">{selected.cwd}</p>
-          <Button variant="outline" size="sm" className="mt-3" aria-expanded={filesOpen}
-            onClick={() => setFilesOpen(open => !open)}>会话文件</Button>
-          {filesOpen && <div className="mt-2 h-80 overflow-hidden rounded-md border">
-            <SessionFiles sessionID={selected.id} />
-          </div>}
-        </section> : null}
+        {selected && connection && <WebConversation key={JSON.stringify([sidebarQuery.revision(), selected.id])}
+          connection={connection} session={selected} />}
       </div>
       <DesktopSearchDialog readOnly open={search && connected} onOpenChange={setSearch}
         onOpenConversation={setSelected} />
     </main>
   )
+}
+
+function WebConversation({ connection, session }: {
+  connection: SidebarConnection; session: DesktopSessionRecord
+}): React.JSX.Element {
+  const [view, setView] = useState<DesktopSessionView>()
+  const [error, setError] = useState<string>()
+  const [filesOpen, setFilesOpen] = useState(false)
+  const [requestedPath, setRequestedPath] = useState<string>()
+  useEffect(() => {
+    const controller = new AbortController()
+    void observeSession(connection, session.id, update => setView(desktopSessionView(update, desktopSessionRecord(update.session))),
+      reason => {
+        setView(undefined)
+        setError(reason instanceof Error ? reason.message : String(reason))
+      }, controller.signal)
+    return () => controller.abort()
+  }, [connection, session.id])
+  const selected = view?.session ?? session
+  const pending = view?.permissions.filter(request => request.status === "pending").length ?? 0
+  const running = view?.runs.some(run => run.status === "running" || run.status === "pending") ?? false
+  return <section className="mt-5 flex min-h-0 flex-1 flex-col">
+    <header className="shrink-0 border-b pb-2">
+      <h2 className="text-lg font-medium">{selected.title || "未命名会话"}</h2>
+      <p className="mt-1 text-sm text-muted-foreground break-all">{selected.cwd}</p>
+      <div className="mt-2 flex flex-wrap items-center gap-3">
+        <Button variant="outline" size="sm" aria-expanded={filesOpen}
+          onClick={() => setFilesOpen(open => !open)}>会话文件</Button>
+        <p role="status" className="text-sm text-muted-foreground">
+          {error ?? (view?.syncStatus === "reconnecting" ? "正在重连…" : view ? "只读会话" : "正在读取会话…")}
+          {pending > 0 && ` · ${pending} 项审批待处理`}
+        </p>
+      </div>
+    </header>
+    {filesOpen && <div className="mt-2 h-64 shrink-0 overflow-hidden rounded-md border">
+      <SessionFiles sessionID={session.id} requestedPath={requestedPath} />
+    </div>}
+    {view && <div className="min-h-32 flex-1">
+      <ConversationScrollerProvider>
+        <ConversationScroller>
+          <ConversationScrollerViewport className="px-4">
+            <ConversationTranscript messages={view.messages} inputs={view.inputs} parts={view.parts}
+              runs={view.runs} tasks={view.tasks} running={running} pendingPermissionCount={pending}
+              canEditLastUserMessage={false} onEditLastUserMessage={() => {}}
+              onCopyAssistantMessage={async content => { await copyConversationText(content) }}
+              onOpenFile={path => {
+                const relative = sessionFileOpenPath(path, selected.cwd)
+                if (relative) { setRequestedPath(relative); setFilesOpen(true) }
+              }}
+              canOpenReview={false} onOpenReview={() => {}} onOpenTerminal={() => {}} />
+          </ConversationScrollerViewport>
+        </ConversationScroller>
+      </ConversationScrollerProvider>
+    </div>}
+  </section>
 }

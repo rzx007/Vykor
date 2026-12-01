@@ -79,14 +79,12 @@ function SessionDirectory({ path, connection, sessionID, onOpen }: {
 }
 
 function DirectoryEntry({ name, ...props }: Parameters<typeof SessionDirectory>[0] & { name: string }): React.JSX.Element {
-  const [expanded, setExpanded] = useState(false)
   const [opened, setOpened] = useState(false)
   return <details onToggle={event => {
-    setExpanded(event.currentTarget.open)
     if (event.currentTarget.open) setOpened(true)
   }}>
     <summary className="cursor-pointer truncate px-1 py-1" title={props.path}>{name}</summary>
-    {opened && <div className="pl-3" hidden={!expanded}><SessionDirectory {...props} /></div>}
+    {opened && <div className="pl-3"><SessionDirectory {...props} /></div>}
   </details>
 }
 

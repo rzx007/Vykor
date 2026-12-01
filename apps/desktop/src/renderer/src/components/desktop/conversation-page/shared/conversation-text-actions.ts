@@ -33,7 +33,8 @@ export function readConversationSelection(
 export async function copyConversationText(text: string): Promise<boolean> {
   if (!text) return false
   try {
-    await window.desktop.clipboard.writeText(text)
+    if (window.desktop?.clipboard) await window.desktop.clipboard.writeText(text)
+    else await navigator.clipboard.writeText(text)
     toast.success("已复制")
     return true
   } catch {

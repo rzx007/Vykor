@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react"
 import type { DesktopSessionPart } from "@shared/session-types"
+import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { sidebarQuery, useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
+import { usesDirectSessionRead } from "@renderer/stores/desktop-session/session-observation"
 
 function detailIdentity(part?: DesktopSessionPart): string {
   if (!part) return ""
@@ -39,7 +42,11 @@ export function useToolDetails(
   result?: DesktopSessionPart,
   enabled = false
 ) {
-  const key = `${detailIdentity(call)}:${detailIdentity(result)}`
+  const primary = useDesktopSessionStore(state => state.activeSessionId === call.sessionId &&
+    usesDirectSessionRead(state.sessionView?.session))
+  const direct = typeof window === "undefined" || !window.desktop || primary
+  const connection = useSidebarConnection()
+  const key = `${direct ? sidebarQuery.revision() : "native"}:${detailIdentity(call)}:${detailIdentity(result)}`
   const needsDetail = [call, result].some(
     (part) => part?.bodyView?.input === "preview" || part?.bodyView?.output === "preview"
   )
@@ -54,14 +61,13 @@ export function useToolDetails(
       setLoaded(undefined)
       return
     }
-    let current = true
+    const controller = new AbortController()
     const read = async (part: DesktopSessionPart): Promise<DesktopSessionPart> => {
       if (part.bodyView?.input !== "preview" && part.bodyView?.output !== "preview") return part
-      const detail = await window.desktop.sessions.getMessagePart({
-        sessionId: part.sessionId,
-        messageId: part.messageId,
-        partId: part.id,
-      })
+      if (direct && !connection) throw new Error(sidebarQuery.reason)
+      const detail = direct
+        ? await connection!.readPart({ sessionID: part.sessionId, messageID: part.messageId, partID: part.id }, controller.signal)
+        : await window.desktop.sessions.getMessagePart({ sessionId: part.sessionId, messageId: part.messageId, partId: part.id })
       if (
         detail.sessionId !== part.sessionId ||
         detail.messageId !== part.messageId ||
@@ -69,22 +75,20 @@ export function useToolDetails(
         detail.updatedAt < part.updatedAt
       )
         throw new Error("内容已变化")
-      return detail
+      return detail as DesktopSessionPart
     }
     void Promise.all([read(call), result ? read(result) : Promise.resolve(undefined)]).then(
       ([fullCall, fullResult]) => {
-        if (current) setLoaded({ key, call: fullCall, result: fullResult })
+        if (!controller.signal.aborted) setLoaded({ key, call: fullCall, result: fullResult })
       },
       () => {
-        if (current) setLoaded({ key, error: "完整详情不可用；当前仅显示预览。" })
+        if (!controller.signal.aborted) setLoaded({ key, error: "完整详情不可用；当前仅显示预览。" })
       }
     )
-    return () => {
-      current = false
-    }
+    return () => controller.abort()
     // Only identity, settlement and bounded availability fields invalidate this read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, enabled, needsDetail])
+  }, [key, enabled, needsDetail, direct, connection])
   const detail = enabled && loaded?.key === key ? loaded : undefined
   return {
     call: withBodies(call, detail?.call),

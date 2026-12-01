@@ -15,7 +15,7 @@ Client 不运行 Agent、不读 SQLite、不决定 prompt 是 steer 还是 queue
 
 ## 公开入口
 
-公开 `VykorClient` 只组装八个资源：`protocol`、`runtime`、`sessions`、`permissions`、`attachments`、`jobs`、`events`、`files`。`runtime` 只读取已有模型、Agent persona、技能和会话 MCP 能力；`files` 按会话提供有界的只读工作区访问，正文在打开文件后重新授权，不参与快照或事件同步。文件支持范围见 [Client SDK 使用指南](./client-sdk.md#会话工作区文件只读)。
+公开 `VykorClient` 组装 `protocol`、`runtime`、`sessions`、`permissions`、`attachments`、`jobs`、`events` 和 `files`，另提供普通会话的 `session` 和 `file` 读取入口。文件支持范围见 [Client SDK 使用指南](./client-sdk.md#会话工作区文件只读)。
 
 ```ts
 const client = new VykorClient({ baseUrl, token });
@@ -54,6 +54,8 @@ Resource method
 当前协议版本为 7，版本必须完全相等。缺少版本、版本不一致或响应格式错误都会在业务请求前失败；Client 不尝试 min/max 范围协商，也不降级到旧协议。
 
 ## 单个 Session 的 snapshot-first attach
+
+Web 和 Desktop 的普通会话调用 `client.session.subscribe({ sessionID, signal })`。该入口在初次订阅和断流恢复时，通过已鉴权的 HTTP 请求核对会话库 ID。库相同则进入共用的快照读取，库变化则抛出 409，由页面替换客户端并重新授权。页面只接收该会话的合并视图，取消观察会关闭读取连接。
 
 `SessionSyncController` 是无 UI 框架依赖的同步控制器。给定 `sessionId` 时，它先建立完整基线，再接 live stream：
 

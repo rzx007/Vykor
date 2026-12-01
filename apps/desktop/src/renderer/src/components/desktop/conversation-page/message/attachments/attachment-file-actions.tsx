@@ -13,7 +13,8 @@ export function AttachmentFileActions({
   source: Extract<ImageSource, { kind: "attachment" }>
   preview?: boolean
   onOpen?: () => void
-}): React.JSX.Element {
+}): React.JSX.Element | null {
+  if (typeof window === "undefined" || !window.desktop?.attachments) return null
   const { access, assetId, name } = source
   const className = preview ? attachmentImageActionClassName : undefined
   return (

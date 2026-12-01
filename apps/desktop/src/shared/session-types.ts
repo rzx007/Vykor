@@ -251,6 +251,8 @@ export interface DesktopBootstrapData {
 export type DesktopRuntimeBootstrap = Omit<DesktopBootstrapData,
   "projects" | "sessions" | "archivedSessions" | "outsideProjectWorkspaceRoot">
 
+export const sessionAccessReauthorizeMessage = "后台连接已失效，请重新授权会话。"
+
 export interface DesktopSessionConnection {
   baseUrl: string
   token: string

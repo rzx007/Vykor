@@ -18,7 +18,7 @@ import type { RequestTraceRegistry } from "../control/index.js";
 import type { SessionCommandService } from "../../application/session/session-command-service.js";
 import type { SessionInteractionService } from "../../application/session/interactions/session-interaction-service.js";
 import type { SessionQueryService } from "../../application/session/session-query-service.js";
-import { sessionSidebarRecord, type SessionAccess } from "../control/session-access.js";
+import { sessionReadDenied, sessionSidebarRecord, type SessionAccess } from "../control/session-access.js";
 
 export interface SessionRoutesContext {
   queries: Pick<
@@ -43,6 +43,7 @@ export interface SessionRoutesContext {
   interactions: Pick<SessionInteractionService, "warmSession">;
   traces: Pick<RequestTraceRegistry, "get">;
   access?: SessionAccess;
+  checkSessionRead?: (request: Request, sessionId: string) => 401 | 403 | undefined;
 }
 
 export function createSessionRoutes(context: SessionRoutesContext): Hono {
@@ -132,6 +133,8 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
     .get("/:sessionId/state", (c) => {
       const sessionId = c.req.param("sessionId");
       if (!sessionId) return errorResponse(400, "sessionId is required");
+      const denied = sessionReadDenied(context.checkSessionRead?.(c.req.raw, sessionId));
+      if (denied) return denied;
       try {
         const snapshot = context.queries.getSessionState(sessionId);
         return jsonResponse({ ...snapshot, parts: snapshot.parts.map(c.req.query("partView") === "summary" ? summarizePart : publicPart) });
@@ -199,6 +202,8 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
     .get("/:sessionId/messages/:messageId/parts/:partId", (c) => {
       try {
         const { sessionId, messageId, partId } = c.req.param();
+        const denied = sessionReadDenied(context.checkSessionRead?.(c.req.raw, sessionId));
+        if (denied) return denied;
         const part = context.queries.getMessagePart(sessionId, messageId, partId);
         if (part?.sessionId !== sessionId || part.messageId !== messageId || part.id !== partId) {
           return errorResponse(404, "Message part unavailable");

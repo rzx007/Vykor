@@ -4,7 +4,10 @@ export const SESSION_ACCESS_FEATURE = "scopedSessionReads";
 export const SESSION_ACCESS_TOKEN_PREFIX = "vks1_";
 /** Reserve only daemon-issued token syntax. Older custom instance tokens with similar prefixes still work. */
 export const SESSION_ACCESS_TOKEN_PATTERN = /^vks1_[0-9a-f]{64}$/;
-export const SESSION_READ_OPERATIONS = ["list", "search", "projects", "file.list", "file.readText"] as const;
+export const SESSION_READ_OPERATIONS = [
+  "list", "search", "projects", "file.list", "file.readText",
+  "library", "snapshot", "messagePart", "eventReplay", "subscribe",
+] as const;
 
 export interface SessionAccessInput {
   /** Omit to snapshot the current project IDs unless allRegisteredProjects is set. */

@@ -9,7 +9,9 @@ import { saveActivityPersistence } from "./activity-persistence"
 import { clearPersistedActiveSessionId } from "./persistence"
 import { saveComposerRecovery } from "./composer-recovery"
 import { toast } from "@renderer/lib/toast"
-import { sidebarQuery } from "./sidebar-query"
+import { sidebarQuery, type SidebarConnection } from "./sidebar-query"
+import { observeSession, usesDirectSessionRead } from "./session-observation"
+import { desktopSessionRecord, desktopSessionView } from "@shared/session-view"
 import { isTopLevelSession, upsertSession } from "./helpers"
 import { createAttachmentActions } from "./attachment-actions"
 import {
@@ -32,7 +34,7 @@ import { createApplySessionUpdate } from "./session-view-actions"
 import { applySessionPartDeltas } from "./session-view-state"
 import { createSessionUpdateDeliveryAcknowledger } from "./session-update-delivery"
 import type { DesktopSessionState } from "./types"
-import type { DesktopSessionUpdate } from "@shared/session-types"
+import { sessionAccessReauthorizeMessage, type DesktopSessionUpdate } from "@shared/session-types"
 
 const selectedProjectGitRefreshScheduler = createSelectedProjectGitRefreshScheduler(
   (options) => useDesktopSessionStore.getState().refreshSelectedProjectGit(options),
@@ -44,6 +46,7 @@ const goalRefreshScheduler = createGoalRefreshScheduler(
 )
 let desktopSessionEventSubscriptionCount = 0
 let detachDesktopSessionUpdates: (() => void) | null = null
+let readDirectSession: ((refresh?: boolean) => Promise<void>) | undefined
 let detachDesktopDaemonStatus: (() => void) | null = null
 let detachDesktopAttachmentUploads: (() => void) | null = null
 let detachDesktopActivity: (() => void) | null = null
@@ -59,6 +62,7 @@ export const useDesktopSessionStore = create<DesktopSessionState>((set, get) => 
     get,
     projectDetailsCoordinator,
     scheduleSelectedProjectGitRefresh: selectedProjectGitRefreshScheduler.schedule,
+    readDirectSession: async (refresh?: boolean) => { await readDirectSession?.(refresh) },
   }
 
   return {
@@ -211,6 +215,105 @@ useDesktopSessionStore.subscribe((state, previous) => {
   }
 })
 
+function attachDirectSessionObservation(): () => void {
+  if (typeof window.desktop.sessions.readAccess !== "function") return () => {}
+  let active: {
+    sessionId: string
+    connection?: SidebarConnection
+    controller?: AbortController
+    ready: Promise<void>
+  } | undefined
+  let libraryId: string | undefined
+  const { getState, setState } = useDesktopSessionStore
+  function synchronize(refresh = false): Promise<void> {
+    const state = getState()
+    const sessionId = state.activeSessionId
+    const selected = state.sessionView?.session.id === sessionId ? state.sessionView.session :
+      state.sessions.find(session => session.id === sessionId) ?? state.archivedSessions.find(session => session.id === sessionId)
+    const connection = sidebarQuery.connection
+    if (!sessionId || !usesDirectSessionRead(selected)) {
+      active?.controller?.abort()
+      active = undefined
+      return Promise.resolve()
+    }
+    if (!refresh && active?.sessionId === sessionId && active.connection === connection) return active.ready
+    const previous = active
+    previous?.controller?.abort()
+    const controller = new AbortController()
+    let settle!: () => void
+    let fail!: (error: unknown) => void
+    const ready = new Promise<void>((resolve, reject) => { settle = resolve; fail = reject })
+    void ready.catch(() => undefined)
+    active = { sessionId, connection, controller, ready }
+    controller.signal.addEventListener("abort", () => fail(controller.signal.reason), { once: true })
+    if (!connection) {
+      setState({ sessionView: null, sessionReadError: sidebarQuery.reason })
+      fail(new Error(sidebarQuery.reason))
+      return ready
+    }
+    const replacedConnection = previous?.connection !== connection
+    if (replacedConnection) setState({ sessionView: null, sessionReadError: undefined })
+    let rebind = replacedConnection && previous?.sessionId === sessionId
+    let checkingAccess = false
+    void observeSession(connection, sessionId, view => {
+      const latest = getState()
+      if (latest.activeSessionId !== sessionId || controller.signal.aborted) return
+      if (libraryId && libraryId !== view.libraryID && previous?.sessionId === sessionId) {
+        libraryId = view.libraryID
+        clearPersistedActiveSessionId()
+        setState({ activeSessionId: null, sessionView: null, sessionReadError: undefined })
+        void window.desktop.sessions.close().catch(() => undefined)
+        sidebarQuery.disconnect("会话库已变化，请重新授权并选择会话。")
+        return
+      }
+      libraryId = view.libraryID
+      // After an external restart CORS can hide the HTTP 401. Main can verify
+      // the registered instance without broadening the renderer's origin access.
+      if (view.status === "reconnecting" && !checkingAccess) {
+        checkingAccess = true
+        void window.desktop.sessions.readAccess(false).catch(error => {
+          if (!controller.signal.aborted && sidebarQuery.connection === connection &&
+            error instanceof Error && error.message.includes(sessionAccessReauthorizeMessage)) {
+            sidebarQuery.disconnect(sessionAccessReauthorizeMessage)
+          }
+        }).finally(() => { checkingAccess = false })
+      }
+      if (rebind) {
+        rebind = false
+        void window.desktop.sessions.open(sessionId).catch(() => undefined)
+      }
+      const current = latest.sessionView
+      if (view.event?.type === "session.message.part.delta" && current?.session.id === sessionId) {
+        setState({ sessionView: { ...current, cursor: view.cursor, parts: view.parts as typeof current.parts } })
+      } else {
+        latest.applySessionUpdate(desktopSessionView(view, desktopSessionRecord(view.session, selected?.workspaceMode === "outside_project")))
+        goalRefreshScheduler.schedule(sessionId)
+        if (latest.sessionReadError) setState({ sessionReadError: undefined })
+      }
+      settle()
+    }, error => {
+      if (getState().activeSessionId === sessionId) {
+        setState({ sessionView: null, sessionReadError: error instanceof Error ? error.message : String(error) })
+      }
+      fail(error)
+    }, controller.signal).finally(() => {
+      fail(connection.signal.reason ?? new Error("会话订阅已结束。"))
+    })
+    return ready
+  }
+  readDirectSession = synchronize
+  const detachStore = useDesktopSessionStore.subscribe((state, previous) => {
+    if (state.activeSessionId !== previous.activeSessionId) void synchronize()
+  })
+  const detachSidebar = sidebarQuery.subscribe(() => { void synchronize() })
+  void synchronize()
+  return () => {
+    active?.controller?.abort()
+    readDirectSession = undefined
+    detachStore()
+    detachSidebar()
+  }
+}
 
 export function attachDesktopSessionEvents(): () => void {
   if (desktopSessionEventSubscriptionCount === 0) {
@@ -220,9 +323,23 @@ export function attachDesktopSessionEvents(): () => void {
       projectDetailsCoordinator,
     })
     const acknowledger = createSessionUpdateDeliveryAcknowledger(window.desktop.sessions)
+    const detachDirect = attachDirectSessionObservation()
     let activeSubscriptionId: string | null = null
     let activeGeneration = 0
     const unsubscribe = window.desktop.sessions.onUpdated((update: DesktopSessionUpdate) => {
+      const state = useDesktopSessionStore.getState()
+      const known = update.kind === "snapshot" ? update.view.session :
+        state.sessions.find(session => session.id === update.sessionId) ?? state.sessionView?.session
+      if (usesDirectSessionRead(known)) {
+        if (update.kind === "snapshot" && update.view.session.id === state.activeSessionId) {
+          const revision = update.view.workflowRevision ?? 0
+          if (state.nativeWorkflowRevision?.sessionId !== state.activeSessionId || state.nativeWorkflowRevision.revision !== revision) {
+            useDesktopSessionStore.setState({ nativeWorkflowRevision: { sessionId: update.view.session.id, revision } })
+          }
+        }
+        acknowledger.acknowledge(update, "applied")
+        return
+      }
       if (
         activeSubscriptionId !== null &&
         update.subscriptionId !== activeSubscriptionId &&
@@ -250,7 +367,6 @@ export function attachDesktopSessionEvents(): () => void {
         return
       }
 
-      const state = useDesktopSessionStore.getState()
       if (
         state.activeSessionId !== update.sessionId ||
         state.sessionView?.session.id !== update.sessionId
@@ -271,6 +387,7 @@ export function attachDesktopSessionEvents(): () => void {
     detachDesktopSessionUpdates = () => {
       unsubscribe()
       acknowledger.dispose()
+      detachDirect()
     }
     if (typeof window.desktop.activity?.onUpdated === "function") {
       const generation = ++activityAttachGeneration

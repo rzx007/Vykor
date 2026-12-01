@@ -29,3 +29,5 @@ Session、Input、Run、Message、Goal、附件和事件游标由 daemon 保存�
 测试位于 [`__test__/`](./__test__)；只覆盖下级分类的测试放在对应分类的 `__test__/`。
 
 `session-read-resource.ts` 提供 `client.session.list(input, { signal })`、`client.session.search(input, { signal })` 和 `client.session.projects({ signal })`。列表和搜索委托同目录的原资源。普通凭据请求先探测限权能力，项目元数据只返回获准范围。
+
+`client.session.subscribe({ sessionID, signal })` 用已鉴权的库 ID 跟踪同一会话库，委托 [sync.ts](../../state/sync.ts) 取快照，重放缺口、合并实时事件和处理断流。返回视图包含消息、片段、输入、执行和审批状态。展开片段详情时用 `client.session.messagePart`。

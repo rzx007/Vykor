@@ -123,6 +123,7 @@ function ConversationPane({
   const messageViewportRef = useRef<HTMLDivElement>(null)
   const activeSessionId = useDesktopSessionStore((state) => state.activeSessionId)
   const sessionView = useDesktopSessionStore((state) => state.sessionView)
+  const sessionReadError = useDesktopSessionStore((state) => state.sessionReadError)
   const activeSession = useDesktopSessionStore(selectActiveSessionRecord)
   const conversationActivities = useDesktopSessionStore((state) => state.activity.sessions)
   const openingSession = useDesktopSessionStore(selectActiveSessionOpening)
@@ -536,6 +537,9 @@ function ConversationPane({
                   正在重连
                 </span>
               ) : null}
+              {sessionReadError && <span role="status" title={sessionReadError} className="truncate text-ui-caption text-ui-muted">
+                会话读取暂不可用。{sessionReadError}
+              </span>}
               {sessionView ? (
                 <SessionMoreMenu
                   session={sessionView.session}

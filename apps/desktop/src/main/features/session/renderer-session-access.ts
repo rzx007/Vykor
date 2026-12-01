@@ -1,11 +1,11 @@
 import type { IpcMainInvokeEvent, WebContents } from "electron"
 import { SessionAccessResource } from "@vykor/daemon-admin/workspace"
-import type { DesktopSessionConnection } from "@shared/session-types"
+import { sessionAccessReauthorizeMessage, type DesktopSessionConnection } from "@shared/session-types"
 import type { AppContext } from "../../core/app-context"
 import { mainDocumentOrigin } from "../../core/ipc/trusted-sender"
 import { isLoopbackDaemonUrl } from "../daemon-autostart/daemon-surface"
 import { setRendererConnection } from "../plugin-apps/document-security"
-import type { HttpTransport } from "@rzx/client"
+import { VykorApiError, type HttpTransport } from "@rzx/client"
 import type { DaemonConnectionService } from "./daemon-connection-service"
 
 export function rendererSessionAccess(
@@ -22,7 +22,23 @@ export function rendererSessionAccess(
     const origin = mainDocumentOrigin(ctx, event)
     if (!origin) throw new Error("只有可信主窗口的顶层页面可以申领会话凭据。")
     const owner = event.sender
-    if (document?.owner === owner && renew !== true) return document.result
+    if (document?.owner === owner && renew !== true) {
+      const current = document
+      if (renew !== false) return current.result
+      return current.result.then(async credential => {
+        try {
+          const transport = await getTransport()
+          await transport.requestResponse("/session-access", { signal: AbortSignal.timeout(5_000) })
+        } catch (error) {
+          if (!(error instanceof VykorApiError) || error.status !== 401) throw error
+          current.release()
+          throw new Error(sessionAccessReauthorizeMessage)
+        }
+        if (document !== current || mainDocumentOrigin(ctx, event) !== origin)
+          throw new DOMException("This operation was aborted", "AbortError")
+        return credential
+      })
+    }
     document?.release()
     let revoke: (() => void) | undefined
     const navigation = (details: { isMainFrame: boolean; isSameDocument: boolean }): void => {

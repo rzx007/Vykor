@@ -10,7 +10,7 @@
     "permissions": ["list", "listApprovals", "reply", "revokeApproval"],
     "protocol": ["capabilities", "health"],
     "runtime": ["getDefaults", "getSessionMcp", "listAgentPersonas", "listCommands", "listModels", "listSkills"],
-    "session": ["list", "projects", "search"],
+    "session": ["library", "list", "messagePart", "projects", "search", "subscribe"],
     "sessions": [
       "admitPrompt", "applyGoalAction", "archive", "cancelQueuedPrompt", "compact", "create", "createGoal",
       "delete", "editLatestPrompt", "export", "fork", "get", "getGoal", "getMessagePart", "getState", "getUsage",
@@ -19,6 +19,10 @@
     ]
   },
   "entries": [
+    {
+      "name": "SessionSubscriptionView",
+      "kind": "type-export"
+    },
     {
       "name": "CommandCatalogEntry",
       "kind": "type-export"

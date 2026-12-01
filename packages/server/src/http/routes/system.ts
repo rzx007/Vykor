@@ -108,7 +108,7 @@ export function createSystemRoutes(context: SystemRoutesContext): Hono {
               mcpOAuth: 1,
               executionObservability: 1,
               structuredDelivery: 1,
-              ...(context.scopedSessionReadsReady ? { scopedSessionReads: 1 } : {}),
+              ...(context.scopedSessionReadsReady ? { scopedSessionReads: 2 } : {}),
               ...(context.memoryManagementReady ? { memoryManagement: 1 } : {}),
             },
             attachments: {

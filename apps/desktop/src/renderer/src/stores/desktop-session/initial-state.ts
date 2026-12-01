@@ -82,6 +82,8 @@ export function createInitialState(): Omit<
     branches: [],
     activeSessionId: null,
     sessionView: null,
+    sessionReadError: undefined,
+    nativeWorkflowRevision: undefined,
     activity: createActivityState(readActivityPersistence()),
     selectedScheduledTaskId: null,
     contextUsageSnapshot: null,

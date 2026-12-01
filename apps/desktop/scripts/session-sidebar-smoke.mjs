@@ -2,8 +2,11 @@ import assert from "node:assert/strict"
 import { execFile, spawn } from "node:child_process"
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path"
+import { once } from "node:events"
+import { createServer } from "node:http"
+import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
-import { promisify } from "node:util"
+import { promisify, stripVTControlCharacters } from "node:util"
 import { setTimeout as delay } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
 
@@ -18,7 +21,7 @@ const profile = await mkdtemp(join(tmpdir(), "vykor-sidebar-smoke-"))
 const root = join(profile, "root")
 const args = ["--import", pathToFileURL(resolve("apps/cli/node_modules/tsx/dist/loader.mjs")).href]
 const cli = [...args, resolve("apps/cli/src/index.ts"), "--data-root", root]
-const env = { ...process.env, HOME: profile, USERPROFILE: profile, VYKOR_AGENT_ENVIRONMENT: "native" }
+const env = { ...process.env, HOME: profile, USERPROFILE: profile, VYKOR_AGENT_ENVIRONMENT: "native", VYKOR_DISABLE_MODELS_FETCH: "1" }
 delete env.VYKOR_CONFIG_DIR
 delete env.VYKOR_DESKTOP_SESSION_PROJECTS
 delete env.ELECTRON_RUN_AS_NODE
@@ -75,7 +78,7 @@ async function connect(port, urlMatches) {
   })
   await call("Runtime.enable"); await call("Network.enable")
   return {
-    call, calls, exceptions, close: () => socket.close(),
+    call, calls, exceptions, targetId: target.id, close: () => socket.close(),
     async evaluate(expression) {
       const { result, exceptionDetails } = await call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })
       if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
@@ -84,8 +87,106 @@ async function connect(port, urlMatches) {
   }
 }
 let browser
+let secondBrowser
+let terminal
+let modelServer
+let daemonProcess
+let finishReply
 let restartOfflineDaemon = false
 const setInput = (selector, value) => `{const input=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)});input.dispatchEvent(new Event('input',{bubbles:true}));}`
+const liveReply = "sidebar-fixture-live-prefix"
+const finalReply = "sidebar-fixture-final"
+const model = "sidebar-fixture-model"
+const provider = "sidebar-fixture-provider"
+const history = "sidebar commonkeyword Alpha visible"
+
+function clickText(page, label) {
+  return page.evaluate(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(label)})?.click()`)
+}
+
+async function startFixtureModel() {
+  modelServer = createServer(async (request, response) => {
+    for await (const _ of request) { /* Request body is needed only by the model. */ }
+    if (request.url !== "/v1/chat/completions") { response.writeHead(404).end(); return }
+    response.writeHead(200, { "content-type": "text/event-stream" })
+    const frame = (delta, finish = null) => "data: " + JSON.stringify({
+      id: "chatcmpl-sidebar-fixture", object: "chat.completion.chunk", created: 0, model,
+      choices: [{ index: 0, delta, finish_reason: finish }],
+    }) + "\n\n"
+    const released = new Promise(resolve => { finishReply = () => { finishReply = undefined; resolve() } })
+    response.write(frame({ role: "assistant", content: liveReply }))
+    await released
+    response.end(frame({ content: "\n\n" + "line of deterministic reply\n\n".repeat(200) + finalReply }) +
+      frame({}, "stop") + "data: [DONE]\n\n")
+  }).listen(0, "127.0.0.1")
+  await once(modelServer, "listening")
+  await writeFile(join(root, "settings.json"), JSON.stringify({
+    provider, model, apiFormat: "openai",
+    customProviders: [{ id: provider, displayName: "Sidebar fixture", apiFormat: "openai",
+      baseUrl: "http://127.0.0.1:" + modelServer.address().port + "/v1",
+      models: [{ id: model, displayName: model }] }],
+    permission: { mode: "default" }, plugins: { enabled: false },
+    memory: { enabled: false, sessionMemoryEnabled: false, autoExtractEnabled: false, autoDreamEnabled: false },
+  }))
+  await writeFile(join(root, "credentials.json"), JSON.stringify({ [provider]: { api_key: "isolated-fixture" } }))
+}
+
+async function openCli(daemonUrl, registryPath, cwd) {
+  const { token } = JSON.parse(await readFile(registryPath, "utf8"))
+  const { spawn: spawnTerminal } = createRequire(import.meta.url)(join(desktop, "node_modules/node-pty"))
+  terminal = spawnTerminal(process.execPath, [
+    ...cli, "--tui", "--daemon-url", daemonUrl, "--daemon-token", token,
+  ], { cwd, env, cols: 120, rows: 40 })
+  let transcript = ""
+  terminal.onData(chunk => { transcript = (transcript + stripVTControlCharacters(chunk)).slice(-16_000) })
+  await until(() => transcript.includes("Ask anything"), "CLI composer was unavailable", 25000)
+  await typePrompt(terminal, "/sessions open alpha-active")
+  await until(() => transcript.includes("Alpha visible") || transcript.includes("sidebar commonkeyword"),
+    "CLI did not open the existing session", 25000).catch(error => {
+      console.error("CLI terminal:", transcript.slice(-3500))
+      throw error
+    })
+  return terminal
+}
+
+async function typePrompt(tui, text) {
+  tui.write(text)
+  await delay(150)
+  tui.write("\r")
+}
+
+async function checkLiveReply(pages, daemonUrl, registryPath, cwd) {
+  const tui = await openCli(daemonUrl, registryPath, cwd)
+  const see = async (page, text) => until(() => page.evaluate(`document.body.innerText.includes(${JSON.stringify(text)})`),
+    "Conversation did not display " + text, 25000)
+  await typePrompt(tui, "Generate the fixture reply.")
+  try {
+    await Promise.all(pages.map(page => see(page, liveReply)))
+    assert.equal(await pages[0].evaluate(`document.body.innerText.includes(${JSON.stringify(finalReply)})`), false)
+  } catch (error) {
+    for (const page of pages) console.error("Observation:", await page.evaluate("document.body.innerText.slice(-1400)"), page.exceptions.slice(-3))
+    throw error
+  } finally { finishReply?.() }
+  await Promise.all(pages.map(page => see(page, finalReply)))
+  const { token } = JSON.parse(await readFile(registryPath, "utf8"))
+  await until(async () => {
+    const result = await fetch(daemonUrl + "/sessions/alpha-active/state", {
+      headers: { authorization: "Bearer " + token, "x-vykor-protocol-version": "7" },
+    }).then(response => response.json())
+    return result.runs?.at(-1)?.status === "completed"
+  }, "CLI reply did not reach completed state", 10000)
+  if (pages.length > 1) {
+    await pages[0].call("Target.closeTarget", { targetId: pages[1].targetId })
+    secondBrowser?.close()
+    secondBrowser = undefined
+    await typePrompt(tui, "Generate another fixture reply.")
+    await until(() => typeof finishReply === "function", "Remaining observation lost its model reply", 10000)
+    finishReply()
+    await until(async () => await pages[0].evaluate(`document.body.innerText.includes("Generate another fixture reply.")`),
+      "Remaining observer missed the second prompt", 15000)
+  }
+}
+
 try {
   await mkdir(profile, { recursive: true })
   await mkdir(join(profile, "Documents"), { recursive: true })
@@ -104,7 +205,8 @@ try {
     await mkdir(a,{recursive:true}); await mkdir(b,{recursive:true});
     await writeFile(join(a,'local-preview.txt'),'offline-local-fixture');
     function make(id,title,cwd,storage){
-      const session=store.sessions.create({id,title,cwd,model:'fixture',storage});
+      const session=store.sessions.create({id,title,cwd,model:${JSON.stringify(model)},storage,
+        metadata:{runtime:{model:${JSON.stringify(model)},provider:${JSON.stringify(provider)}}}});
       const m=store.conversations.createMessage({sessionId:id,role:'user'});
       store.conversations.upsertMessagePart({id:id+'-text',sessionId:id,messageId:m.id,type:'text',status:'completed',text:'sidebar commonkeyword '+title});
       return session;
@@ -126,13 +228,14 @@ try {
     process.stdout.write(JSON.stringify({project:alpha.projectId,a}));
   `], { cwd: repo, env: { ...env, SIDEBAR_SMOKE_ROOT: root, SIDEBAR_SMOKE_MODE: mode } })
   const { project, a } = JSON.parse(seed.stdout)
+  if (mode === "web" || mode === "dev") await startFixtureModel()
   const daemonPort = mode === "web" ? "4310" : newProjectTest ? "4315" : mode === "dev" ? "4312" : mode === "offline" ? "4314" : "4313"
   const daemonUrl = "http://127.0.0.1:" + daemonPort
   const webUrl = "http://127.0.0.1:4311"
   const registryPath = join(root, "data/daemon/registry.json")
   const composerPath = join(root, "data/desktop/composer-recovery.json")
   const startDaemon = async () => {
-    run(process.execPath, [...cli, "serve", "--register", "--port", daemonPort, "--allow-origin", webUrl])
+    daemonProcess = run(process.execPath, [...cli, "serve", "--register", "--port", daemonPort, "--allow-origin", webUrl])
     await until(async () => {
       await readFile(registryPath)
       const health = await fetch(daemonUrl + "/health").then(r => r.json())
@@ -174,6 +277,25 @@ try {
       console.error("Fixture session rows:", list.sessions?.map(({ id, title, projectId }) => ({ id, title, projectId })))
       throw error
     }
+    await clickText(browser, "Alpha visible")
+    await until(() => browser.evaluate(`document.body.innerText.includes(${JSON.stringify(history)})`), "Web history missing", 15000)
+    await clickText(browser, "会话文件")
+    await until(() => browser.evaluate("Boolean(document.querySelector('button[title=\"local-preview.txt\"]'))"), "Session file listing missing", 15000)
+    await browser.evaluate("document.querySelector('button[title=\"local-preview.txt\"]').click()")
+    await until(() => browser.evaluate("document.body.innerText.includes('offline-local-fixture')"), "Session file preview missing", 15000)
+    await clickText(browser, "会话文件")
+    const observerUrl = webUrl + "/?observer=2"
+    await browser.call("Target.createTarget", { url: observerUrl })
+    secondBrowser = await connect(9431, url => url === observerUrl)
+    await until(() => secondBrowser.evaluate("Boolean(document.querySelector('input[type=password]'))"), "Second web form missing", 15000)
+    await secondBrowser.evaluate(setInput("input[type=password]", grant.token))
+    await secondBrowser.evaluate("document.querySelector('form').requestSubmit()")
+    await until(() => secondBrowser.evaluate("document.body.innerText.includes('Alpha visible')"), "Second sidebar missing", 15000)
+    await clickText(secondBrowser, "Alpha visible")
+    await until(() => secondBrowser.evaluate(`document.body.innerText.includes(${JSON.stringify(history)})`), "Second tab history missing", 15000)
+    await checkLiveReply([browser, secondBrowser], daemonUrl, registryPath, a)
+    assert.equal(browser.calls.filter(c => c.method === "GET" && c.url.includes("/events/stream")).every(c =>
+      new URL(c.url).searchParams.get("sessionId") && !c.url.includes(grant.token)), true)
     assert.ok(await browser.evaluate("document.body.innerText.includes('Alpha archived')"))
     assert.equal(await browser.evaluate("/Beta hidden fixture|Alpha memory fixture/.test(document.body.innerText)"), false)
     assert.equal(browser.calls.filter(c => new URL(c.url).pathname === "/sessions" && c.method === "GET").length, 1)
@@ -198,14 +320,16 @@ try {
       console.error("Web selection:", await browser.evaluate("({summary: document.querySelector('main section h2')?.textContent, searchOpen: Boolean(document.querySelector('[role=combobox]'))})"), browser.exceptions)
       throw error
     }
+    await exec(process.execPath, [...cli, "daemon", "session-access", "revoke", grant.id], { env, cwd: repo })
+    await until(() => browser.evaluate("!document.querySelector('main section h2') && document.querySelector('[role=status]')?.textContent.includes('expired or revoked')"),
+      "Web stream did not close after revocation", 10000)
     await browser.call("Page.reload")
     await until(() => browser.evaluate("Boolean(document.querySelector('input[type=password]')) && !document.querySelector('input[type=password]').value"), "Page did not clear the credential")
     assert.equal(await browser.evaluate("document.body.innerText.includes('Alpha visible')"), false)
-    await exec(process.execPath, [...cli, "daemon", "session-access", "revoke", grant.id], { env, cwd: repo })
     await browser.evaluate(setInput("input[type=password]", grant.token))
     await browser.evaluate("document.querySelector('form').requestSubmit()")
     await until(() => browser.evaluate("document.querySelector('[role=status]')?.textContent.includes('expired or revoked')"), "Revocation status did not reach the browser")
-    console.log("web: scoped list, archive, search, one GET, refresh removes credentials, real CLI revoke passed")
+    console.log("web: scoped list, history, session files, CLI reply in two tabs, refresh and CLI revoke passed")
   } else {
     const extra = { VYKOR_CONFIG_DIR: root, ...(!newProjectTest ? { VYKOR_DESKTOP_SESSION_PROJECTS: project } : {}) }
     const port = newProjectTest ? 9435 : mode === "dev" ? 9432 : mode === "offline" ? 9434 : 9433
@@ -297,6 +421,27 @@ try {
         await browser.evaluate(setInput("[role=combobox]", "commonkeyword"))
         await until(() => browser.evaluate("[...document.querySelectorAll('[role=option]')].some(o=>o.textContent.includes('sidebar commonkeyword'))"), "Desktop search did not return Alpha", 10000)
         assert.equal(await browser.evaluate("document.body.innerText.includes('Beta hidden')"), false)
+        if (mode === "dev") {
+          await browser.evaluate("[...document.querySelectorAll('[role=option]')].find(option=>option.textContent.includes('Alpha visible')).click()")
+          await until(async () => browser.calls.some(c => c.method === "GET" && c.url.includes("/sessions/alpha-active/state")) &&
+            await browser.evaluate(`!document.querySelector('[role=combobox]') && document.body.innerText.includes(${JSON.stringify(history)})`),
+          "Desktop direct history missing", 20000)
+          await browser.evaluate("document.activeElement?.blur()")
+          await browser.call("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "E", code: "KeyE", modifiers: 10, windowsVirtualKeyCode: 69 })
+          await browser.call("Input.dispatchKeyEvent", { type: "keyUp", key: "E", code: "KeyE", modifiers: 10, windowsVirtualKeyCode: 69 })
+          await until(() => browser.evaluate("Boolean(document.querySelector('[aria-label=\"会话文件树\"] button[title=\"local-preview.txt\"]'))"),
+            "Desktop session file listing missing", 15000)
+          await browser.evaluate("document.querySelector('[aria-label=\"会话文件树\"] button[title=\"local-preview.txt\"]').click()")
+          await until(() => browser.evaluate("document.body.innerText.includes('offline-local-fixture')"), "Desktop session file content missing", 15000)
+          await checkLiveReply([browser], daemonUrl, registryPath, a)
+          const daemonExited = once(daemonProcess, "exit")
+          daemonProcess.kill()
+          await daemonExited
+          await startDaemon()
+          await until(() => browser.evaluate("document.body.innerText.includes('会话读取暂不可用')"), "Old Desktop credential survived a daemon restart", 15000)
+          await clickText(browser, "重新授权会话列表")
+          await until(() => browser.evaluate(`document.body.innerText.includes(${JSON.stringify(finalReply)})`), "Desktop did not recover history after reauthorization", 25000)
+        }
         if (mode === "packaged") await checkLegacyRecovery()
       } else {
         const listing = await browser.evaluate(`window.desktop.sessions.readLocalProjectDirectory(${JSON.stringify(a)})`)
@@ -319,7 +464,8 @@ try {
       const result = mode === "offline"
         ? " offline local files and legacy recovery after reconnect passed"
         : newProjectTest ? " new project appeared with the original Desktop grant"
-          : " scoped list and search passed" + (mode === "packaged" ? ", including legacy recovery" : "")
+          : mode === "dev" ? " scoped list, files, CLI reply and reauthorization passed"
+            : " scoped list and search passed, including legacy recovery"
       console.log(mode + ": " + origin + result)
     } catch (error) {
       console.error("Desktop status:", await browser.evaluate("document.body.innerText.slice(0, 1000)"), browser.exceptions.slice(0, 6), await browser.evaluate("location.href"))
@@ -331,6 +477,11 @@ try {
   throw error
 } finally {
   browser?.close()
+  secondBrowser?.close()
+  finishReply?.()
+  terminal?.kill()
+  modelServer?.closeAllConnections()
+  modelServer?.close()
   const stopped = children.reverse().map(child => {
     if (!child.pid || child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
     const exited = new Promise(resolve => child.once("exit", resolve))

@@ -1,4 +1,4 @@
-import { IncompatibleProtocolError, VykorApiError, VykorClient, normalizeDaemonBaseUrl, type SessionRecord } from "@rzx/client"
+import { IncompatibleProtocolError, VykorApiError, VykorClient, normalizeDaemonBaseUrl, type SessionRecord, type SessionSubscriptionView } from "@rzx/client"
 import { useSyncExternalStore } from "react"
 import { SESSION_ACCESS_TOKEN_PATTERN } from "@vykor/protocol"
 import type { DesktopProject, DesktopSessionConnection, DesktopSessionHostInfo, DesktopSessionRecord, DesktopSessionSearchResult } from "@shared/session-types"
@@ -26,6 +26,8 @@ export interface SidebarConnection {
   signal: AbortSignal
   listFiles(sessionID: string, path: string, signal: AbortSignal): ReturnType<VykorClient["file"]["list"]>
   readFile(sessionID: string, path: string, signal: AbortSignal): ReturnType<VykorClient["file"]["readText"]>
+  readPart(input: Parameters<VykorClient["session"]["messagePart"]>[0], signal: AbortSignal): ReturnType<VykorClient["session"]["messagePart"]>
+  observe(sessionID: string, signal: AbortSignal): AsyncIterable<SessionSubscriptionView>
   list(host?: DesktopSessionHostInfo): Promise<{
     projects: DesktopProject[]
     sessions: DesktopSessionRecord[]
@@ -65,6 +67,13 @@ export class SidebarQuery {
     if (expiresAt <= Date.now()) throw new Error("会话凭据已过期，请重新授权。")
     const abort = new AbortController()
     const client = new VykorClient({ baseUrl, token, fetch: this.fetchImpl, handshakeTimeoutMs: 15_000 })
+    const handleError = (error: unknown, disconnectOnForbidden = false): void => {
+      if (error instanceof IncompatibleProtocolError ||
+        (error instanceof VykorApiError && (error.status === 401 || error.status === 426 || error.status === 409 ||
+          (disconnectOnForbidden && error.status === 403)))) {
+        this.disconnect(error.message)
+      }
+    }
     const run = async <T,>(query: (signal: AbortSignal) => Promise<T>, caller?: AbortSignal, disconnectOnForbidden = true): Promise<T> => {
       const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(15_000), ...(caller ? [caller] : [])])
       try {
@@ -73,10 +82,7 @@ export class SidebarQuery {
         return result
       } catch (error) {
         signal.throwIfAborted()
-        if (error instanceof IncompatibleProtocolError ||
-          (error instanceof VykorApiError && (error.status === 401 || error.status === 426 ||
-            (disconnectOnForbidden && error.status === 403))))
-          this.disconnect(error.message)
+        handleError(error, disconnectOnForbidden)
         throw error
       }
     }
@@ -87,6 +93,18 @@ export class SidebarQuery {
         request => client.file.list({ sessionID, path }, { signal: request }), signal, false),
       readFile: (sessionID, path, signal) => run(
         request => client.file.readText({ sessionID, path }, { signal: request }), signal, false),
+      readPart: (input, signal) => run(
+        request => client.session.messagePart(input, { signal: request }), signal, false),
+      async *observe(sessionID, caller) {
+        const signal = AbortSignal.any([abort.signal, caller])
+        try {
+          yield* client.session.subscribe({ sessionID, signal })
+        } catch (error) {
+          signal.throwIfAborted()
+          handleError(error)
+          throw error
+        }
+      },
       list: host => run(async signal => {
         const [records, projectRecords] = await Promise.all([
           client.session.list({ includeArchived: true, limit: 400 }, { signal }),
@@ -140,6 +158,6 @@ export class SidebarQuery {
 export const sidebarQuery = new SidebarQuery()
 
 export function useSidebarConnection(): SidebarConnection | undefined {
-  useSyncExternalStore(sidebarQuery.subscribe, sidebarQuery.revision)
+  useSyncExternalStore(sidebarQuery.subscribe, sidebarQuery.revision, sidebarQuery.revision)
   return sidebarQuery.connection
 }

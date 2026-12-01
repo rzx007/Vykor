@@ -2,11 +2,10 @@ import { isManagedWorkspacePath } from "@vykor/host-config/paths"
 import type { WebContents } from "electron"
 import {
   syncEvents,
+  selectSessionInputs, selectSessionOrderedMessages, selectSessionParts,
+  selectSessionPermissions, selectSessionRuns, selectSessionTasks,
   type VykorClientState,
-  type SessionAttachmentMessagePartRecord,
-  type SessionMessagePartRecord,
   type SessionRecord,
-  type SessionTransformationMessagePartRecord,
   type SyncEventUpdate,
 } from "@rzx/client"
 
@@ -23,9 +22,9 @@ import type {
   DesktopSessionUpdateAck,
   DesktopSessionUpdateAckResult,
   DesktopSessionView,
-  DesktopStandardSessionPart,
   OpenDesktopAuxSessionInput,
 } from "../../../shared/session-types"
+import { desktopSessionRecord, desktopSessionView } from "../../../shared/session-view"
 import { pumpSubscription } from "./session-subscription-pump"
 import { createSessionUpdateCoalescer } from "./session-update-coalescer"
 import {
@@ -971,39 +970,20 @@ export function toDesktopSessionView(
 ): DesktopSessionView {
   const bucket = state.buckets[sessionId]
   if (!bucket?.session) throw new Error(`会话 ${sessionId} 不存在。`)
-  return {
+  return desktopSessionView({
     cursor: state.lastSeq,
-    syncStatus: source === "reconnecting" ? "reconnecting" : "connected",
-    session: toDesktopSessionRecord(bucket.session),
-    inputs: [...bucket.inputs],
-    messages: [...bucket.messages].sort((a, b) => a.seq - b.seq),
-    parts: Object.values(bucket.partsByMessageId)
-      .flat()
-      .sort((a, b) => a.seq - b.seq)
-      .map(toDesktopSessionPart),
-    runs: Object.values(bucket.runs),
-    tasks: Object.values(bucket.tasks),
-    permissions: Object.values(bucket.permissions),
-  }
-}
-
-function toDesktopSessionPart(part: SessionMessagePartRecord): DesktopSessionPart {
-  if (part.type === "attachment") {
-    return part as SessionAttachmentMessagePartRecord
-  }
-  if (part.type === "transformation") {
-    return part as SessionTransformationMessagePartRecord
-  }
-  return part as DesktopStandardSessionPart
+    status: source === "reconnecting" ? "reconnecting" : "connected",
+    inputs: selectSessionInputs(bucket),
+    messages: selectSessionOrderedMessages(bucket),
+    parts: selectSessionParts(bucket),
+    runs: selectSessionRuns(bucket),
+    tasks: selectSessionTasks(bucket),
+    permissions: selectSessionPermissions(bucket),
+  }, toDesktopSessionRecord(bucket.session))
 }
 
 export function toDesktopSessionRecord(session: SessionRecord): DesktopSessionRecord {
-  const desktop = readDesktopMetadata(session.metadata)
-  const workspaceMode =
-    desktop["workspaceMode"] === "outside_project" || isManagedWorkspacePath(session.cwd)
-      ? "outside_project"
-      : "project"
-  return { ...session, workspaceMode }
+  return desktopSessionRecord(session, isManagedWorkspacePath(session.cwd))
 }
 
 export function readDesktopMetadata(metadata: Record<string, unknown>): Record<string, unknown> {

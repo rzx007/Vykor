@@ -5,7 +5,8 @@ import {
   type SessionFileErrorCode,
 } from "@vykor/protocol";
 import type { SessionFileService } from "../../application/files/session-file-service.js";
-import { errorResponse, jsonResponse } from "../support.js";
+import { jsonResponse } from "../support.js";
+import { sessionReadDenied } from "../control/session-access.js";
 
 export type SessionFileRouteService = Pick<SessionFileService, "list" | "stat" | "readText" | "find" | "search">;
 
@@ -27,10 +28,7 @@ export function createSessionFileRoutes(
   authorize?: (request: Request, sessionId: string) => 401 | 403 | undefined,
 ): Hono {
   async function respond(c: Context, work: (service: SessionFileRouteService) => Promise<unknown>): Promise<Response> {
-    const check = () => {
-      const status = authorize?.(c.req.raw, c.req.param("sessionId")!);
-      return status && errorResponse(status, status === 401 ? "Session credential is invalid, expired or revoked" : "Session is outside the credential scope");
-    };
+    const check = () => sessionReadDenied(authorize?.(c.req.raw, c.req.param("sessionId")!));
     const denied = check();
     if (denied) return denied;
     if (!files) return jsonResponse({ code: "file_not_supported", message: "Session file service is not configured" }, 501);

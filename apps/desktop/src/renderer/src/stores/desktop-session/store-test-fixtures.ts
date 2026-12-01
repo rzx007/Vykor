@@ -51,15 +51,27 @@ export const refreshedBootstrap: DesktopBootstrapData = {
   outsideProjectWorkspaceRoot: "C:\\Users\\tester\\Documents\\Vykor",
 }
 
-export function sidebarFixture(data: () => DesktopBootstrapData = () => refreshedBootstrap) {
+export function sidebarFixture(
+  data: () => DesktopBootstrapData = () => refreshedBootstrap,
+  state?: (sessionId: string) => DesktopSessionView,
+) {
   const baseUrl = "http://127.0.0.1:4310"
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    switch (new URL(url).pathname) {
+    const path = new URL(url).pathname
+    switch (path) {
       case "/capabilities": return Response.json({ serverVersion: "fixture",
-        protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { scopedSessionReads: 1 } })
+        protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { scopedSessionReads: state ? 2 : 1 } })
       case "/sessions": return Response.json({ sessions: [...data().sessions, ...data().archivedSessions] })
       case "/session-sidebar/projects": return Response.json({ projects: data().projects })
-      default: throw new Error("Unexpected sidebar request")
+      case "/session-sidebar/library": return Response.json({ id: "fixture-library" })
+      case "/events/stream": return new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(new TextEncoder().encode(": connected\n\n"))
+      } }))
+      default: {
+        const match = /^\/sessions\/([^/]+)\/state$/.exec(path)
+        if (state && match) return Response.json({ ...state(decodeURIComponent(match[1])), attempts: [] })
+        throw new Error("Unexpected sidebar request")
+      }
     }
   }))
   return {
@@ -69,6 +81,10 @@ export function sidebarFixture(data: () => DesktopBootstrapData = () => refreshe
     })),
     readAccess: vi.fn(async () => ({ baseUrl, token: ("vks1_" + "a".repeat(64)), expiresAt: Date.now() + 60_000 })),
     daemonStatus: vi.fn(async () => ({ phase: "ready", message: "ready", updatedAt: 1, url: baseUrl })),
+    onUpdated: () => () => {},
+    onDaemonStatusChanged: () => () => {},
+    onDaemonRestarted: () => () => {},
+    onDataDirectoryChanged: () => () => {},
   }
 }
 

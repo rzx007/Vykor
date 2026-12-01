@@ -75,7 +75,8 @@ export function MainLayout(): React.JSX.Element {
   const sessions = useDesktopSessionStore(selectSessions)
   const activeSessionId = useDesktopSessionStore(selectActiveSessionId)
   const workflowRevision = useDesktopSessionStore(
-    (state) => state.sessionView?.workflowRevision ?? 0
+    (state) => state.nativeWorkflowRevision?.sessionId === state.activeSessionId
+      ? state.nativeWorkflowRevision?.revision ?? 0 : state.sessionView?.workflowRevision ?? 0
   )
   const workflowSyncStatus = useDesktopSessionStore((state) =>
     state.sessionView?.session.id === state.activeSessionId

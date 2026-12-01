@@ -165,6 +165,20 @@ HTTP 错误仍由 `VykorApiError` 携带 `status` 与原始 `body`，文件错�
 | `file_timeout` / `file_cancelled` | 408，直接操作超时或已取消 |
 | `file_operation_failed` | 500，其它读取失败；响应不包含宿主绝对路径 |
 
+## 观察单个会话
+
+```ts
+const client = new VykorClient({ baseUrl, token });
+const controller = new AbortController();
+for await (const view of client.session.subscribe({ sessionID, signal: controller.signal })) {
+  showConversation(view.messages, view.parts, view.runs, view.permissions, view.status);
+}
+```
+
+第一条视图来自只读快照。后续视图含已合并的事件，`status` 为 `connected` 或 `reconnecting`。调用方可在读取首条视图前显示连接中。断线时仍可显示上一份视图，SDK 先核实库身份、重新取快照，再从快照记录的位置接收事件。取消迭代或调用 `controller.abort()` 只结束观察。
+
+连接时把普通凭据放进 SDK 构造参数，SSE（持续接收后台事件的 HTTP 连接）仍使用请求头。凭据变更后创建新客户端，401 表示需要重新授权，409 表示会话库已更换。新版 daemon 通过 `features.scopedSessionReads >= 2` 声明限权观察能力。`client.session.library({ signal })` 返回当前鉴权连接的库 ID。`client.session.messagePart({ sessionID, messageID, partID }, { signal })` 按需读取工具等消息片段详情。
+
 ## 结构化交付
 
 提交新排队任务时可指定 `outputSchema`；Client 检查服务端 `features.structuredDelivery >= 1` 后才发送。它要求模型用 `SubmitResult` 提交 `status`、`summary` 和符合 Schema 的 `data`；没有有效交付会明确失败。

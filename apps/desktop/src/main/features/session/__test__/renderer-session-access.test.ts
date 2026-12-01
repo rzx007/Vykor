@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events"
 import { expect, it, vi } from "vitest"
+import { VykorApiError } from "@rzx/client"
 import { rendererSessionAccess } from "../renderer-session-access"
 
 function claimFixture(request: () => Promise<unknown>) {
@@ -66,10 +67,22 @@ it("keeps a new claim active when the superseded claim finishes first", async ()
   finishOld({ id: "old-id", token: "old-fixture", expiresAt })
   await oldResult
   expect(owner.listenerCount("did-start-navigation")).toBe(1)
-  expect(claim(event, false)).toBe(newResult)
+  expect(claim(event, undefined)).toBe(newResult)
 
   finishNew({ id: "new-id", token: "new-fixture", expiresAt })
   await expect(newResult).resolves.toEqual({ baseUrl: "http://127.0.0.1:4310", token: "new-fixture", expiresAt })
   expect(revoke).toHaveBeenCalledOnce()
   expect(revoke).toHaveBeenCalledWith("/session-access/old-id", expect.objectContaining({ method: "DELETE" }))
+})
+
+it("invalidates a cached document grant when the registered daemon rejects its native connection", async () => {
+  const request = vi.fn(async () => ({ id: "old-grant", token: "fixture", expiresAt: Date.now() + 60_000 }))
+  const { claim, event, owner, revoke } = claimFixture(request)
+  await claim(event, false)
+  revoke.mockRejectedValueOnce(new VykorApiError("Unauthorized", 401, null))
+  await expect(claim(event, false)).rejects.toThrow(/请重新授权/)
+  expect(revoke).toHaveBeenCalledWith("/session-access", expect.objectContaining({ signal: expect.any(AbortSignal) }))
+  expect(revoke).toHaveBeenCalledWith("/session-access/old-grant", expect.objectContaining({ method: "DELETE" }))
+  expect(owner.listenerCount("did-start-navigation")).toBe(0)
+  expect(request).toHaveBeenCalledOnce()
 })

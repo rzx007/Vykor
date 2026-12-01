@@ -4,18 +4,18 @@
 
 ## 目录边界
 
-这里负责 renderer 一侧的会话页面状态：初始化、项目与会话目录、当前会话的权威快照、本地尚未被快照确认的操作、每个输入框自己的附件草稿，以及调用 `window.desktop.sessions`/`window.desktop.attachments` IPC。
+这里负责页面启动、会话选择、SDK 会话视图、本地待确认操作和草稿。主页面从 `sidebar-query.ts` 持有的限权连接读取，`session-observation.ts` 合并连续文本刷新，`store.ts` 在切换会话或凭据时取消旧观察。写入和原生能力通过 preload（向页面提供桌面方法的脚本）调用 Main。
 
 这里不负责：
 
 - 不实现 daemon 的会话、排队、幂等 ID 或 cursor 语义；
-- 不维护第二个 primary SSE（Server-Sent Events，服务端持续推送的事件流）订阅；
+- 普通聊天正文只由 SDK 更新。Main 的更新仍用于原生绑定、工作流通知和本机临时会话；
 - 不改 Electron main process 的 IPC 协议；
 - 不保存完整消息副本。完整 transcript 只来自当前 `sessionView` 的权威快照。
 
 组件从本目录入口导入 `useDesktopSessionStore`；业务代码也保持在本目录。
 
-系统弹窗选中的目录先保存为本机选择，供文件面板立即读取。普通消息和 `/goal` 创建会话前共用 `helpers.ts` 的项目识别入口，用该路径请求 daemon，把返回的项目记录加入 `projects`，再用项目 ID 创建会话。点击消息里的相对路径时，桌面按来源会话的工作目录定位文件，再通过 Electron Main 读取本机文件。
+系统弹窗选中的目录先保存为本机选择，供文件面板立即读取。普通消息和 `/goal` 创建会话前共用 `helpers.ts` 的项目识别入口，用该路径请求 daemon，把返回的项目记录加入 `projects`，再用项目 ID 创建会话。会话中的文件按会话 ID 和相对路径交给 SDK。本机浏览继续用原文件工具。
 
 新会话的 `newSessionModes` 记录输入框里明确选过的模式，也记录从已有会话发起新会话时沿用的模式。创建普通会话和 `/goal` 时，Electron Main 用全局审批和项目工作模式填入未指定的值。会话创建后，页面从会话快照读取实际模式。
 

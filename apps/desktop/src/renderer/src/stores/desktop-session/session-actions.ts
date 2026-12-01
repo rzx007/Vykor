@@ -29,6 +29,7 @@ import {
   releaseAcknowledgedRuntime,
 } from "./session-view-state"
 import { parseDesktopContextUsageSnapshot } from "@shared/parse-context-usage-snapshot"
+import { usesDirectSessionRead } from "./session-observation"
 import type {
   DesktopSessionRuntime,
   DesktopSessionState,
@@ -38,6 +39,7 @@ import type {
 
 interface SessionActionsContext extends DesktopStoreContext {
   scheduleSelectedProjectGitRefresh: (force: boolean) => void
+  readDirectSession?: (refresh?: boolean) => Promise<void>
 }
 
 type OpenSessionResult = "applied" | "cancelled" | "failed"
@@ -76,6 +78,7 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       return {
         activeSessionId: sessionId,
         sessionView: null,
+        sessionReadError: undefined,
         contextUsageSnapshot: null,
         sessionRuntimes: {
           ...state.sessionRuntimes,
@@ -92,14 +95,17 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
     })
     try {
       const view = await window.desktop.sessions.open(sessionId)
+      const direct = usesDirectSessionRead(view.session)
+      if (direct && get().activeSessionId === sessionId) await context.readDirectSession?.()
       let opened = false
       set((state) => {
         const runtime = state.sessionRuntimes[sessionId]
         const operation = runtime?.operations[operationId]
-        if (!operation || operation.phase !== "pending") {
+        const observed = !operation && state.activeSessionId === sessionId &&
+          state.sessionView?.session.id === sessionId && navigationGeneration === primaryNavigationGeneration
+        if (!runtime || (operation?.phase !== "pending" && !(direct && observed))) {
           // A session update can settle the open operation before its reply arrives.
-          opened = !operation && state.activeSessionId === sessionId &&
-            state.sessionView?.session.id === sessionId
+          opened = observed
           return state
         }
         if (state.activeSessionId !== sessionId) {
@@ -111,10 +117,11 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
           }
         }
 
-        const acceptedView = acceptActiveSessionView(state.activeSessionId, state.sessionView, view)
-        const settledRuntime = reconcileRuntimeWithView(removeOperation(runtime, operationId), view)
-        opened = acceptedView?.session.id === sessionId
-        if (acceptedView !== view) {
+        const acceptedView = direct ? state.sessionView : acceptActiveSessionView(state.activeSessionId, state.sessionView, view)
+        const settled = removeOperation(runtime, operationId)
+        const settledRuntime = !direct ? reconcileRuntimeWithView(settled, view) : settled
+        opened = direct || acceptedView?.session.id === sessionId
+        if (!direct && acceptedView !== view) {
           return {
             sessionRuntimes: {
               ...state.sessionRuntimes,
@@ -123,26 +130,27 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
           }
         }
 
-        const workspace = resolveSessionWorkspace(state.projects, view.session)
+        const session = acceptedView?.session ?? view.session
+        const workspace = resolveSessionWorkspace(state.projects, session)
         const ownsProjectSelection = projectDetailsCoordinator.ownsSelection(
           projectSelectionGeneration
         )
         return {
           ...(ownsProjectSelection ? workspace : {}),
-          ...reconcileSubmittedDrafts(state, view),
-          sessionView: view,
-          selectedModel: view.session.model,
-          selectedProvider: sessionProvider(view.session, state.defaultProvider),
-          selectedPermissionMode: sessionPermissionMode(view.session, state.defaultPermissionMode),
-          selectedWorkMode: sessionWorkMode(view.session),
-          selectedEffort: sessionEffort(view.session),
+          ...(!direct ? reconcileSubmittedDrafts(state, view) : {}),
+          sessionView: acceptedView,
+          selectedModel: session.model,
+          selectedProvider: sessionProvider(session, state.defaultProvider),
+          selectedPermissionMode: sessionPermissionMode(session, state.defaultPermissionMode),
+          selectedWorkMode: sessionWorkMode(session),
+          selectedEffort: sessionEffort(session),
           sessions:
-            view.session.status === "archived"
-              ? state.sessions.filter((session) => session.id !== view.session.id)
-              : upsertSession(state.sessions, view.session),
+            session.status === "archived"
+              ? state.sessions.filter((item) => item.id !== session.id)
+              : upsertSession(state.sessions, session),
           archivedSessions:
-            view.session.status === "archived"
-              ? upsertSession(state.archivedSessions, view.session)
+            session.status === "archived"
+              ? upsertSession(state.archivedSessions, session)
               : state.archivedSessions,
           sessionRuntimes: {
             ...state.sessionRuntimes,
@@ -414,8 +422,16 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       )
         return
       try {
+        const known = get().sessionView?.session ?? get().sessions.find(session => session.id === sessionId)
+        if (usesDirectSessionRead(known)) {
+          await context.readDirectSession?.(true)
+          if (get().activeSessionId === sessionId && get().sessionView?.session.id === sessionId)
+            await window.desktop.sessions.open(sessionId)
+          return
+        }
         const view = await window.desktop.sessions.open(sessionId)
-        if (get().activeSessionId === sessionId) get().applySessionUpdate(view)
+        if (get().activeSessionId !== sessionId) return
+        if (!usesDirectSessionRead(view.session)) get().applySessionUpdate(view)
       } catch (error) {
         // A resync is only a recovery read. It must not replace a user-owned open error.
         if (options?.throwOnError) throw error

@@ -1,6 +1,9 @@
 import { requireDesktopPluginAppService } from "../plugin-apps/service-runtime"
 import { stat } from "node:fs/promises"
 import { isAbsolute } from "node:path"
+import type { WebContents } from "electron"
+import { VykorApiError, VykorClient } from "@rzx/client"
+import { mainDocumentOrigin } from "../../core/ipc/trusted-sender"
 import { IpcChannels } from "../../../shared/ipc-channels"
 import type {
   CheckoutDesktopProjectBranchInput,
@@ -41,6 +44,8 @@ export const sessionIpcContribution: IpcContribution = {
   register(ctx) {
     // Includes local context preparation, before sendPrompt reaches daemon admission.
     const claimSessionAccess = rendererSessionAccess(ctx, desktopSessionService.connection, () => desktopSessionService.daemonTransport())
+    let temporarySessions = new WeakMap<WebContents, Set<string>>()
+    desktopSessionService.connection.onInvalidated(() => { temporarySessions = new WeakMap() })
     const promptSubmissions = new Map<string, Set<Promise<void>>>()
     return [
       {
@@ -75,7 +80,18 @@ export const sessionIpcContribution: IpcContribution = {
       },
       {
         channel: IpcChannels.sessionReadAccess,
-        handler: claimSessionAccess,
+        handler: async (event, renew) => {
+          try {
+            return await claimSessionAccess(event, renew)
+          } catch (error) {
+            if (renew !== true || !(error instanceof TypeError ||
+              (error instanceof VykorApiError && error.status === 401))) throw error
+            // An external daemon restart can leave Main's native connection stale.
+            // Discovery verifies the new instance before it can issue a new grant.
+            await desktopSessionService.connection.refreshClient()
+            return claimSessionAccess(event, true)
+          }
+        },
       },
       {
         channel: IpcChannels.sessionHostInfo,
@@ -210,13 +226,35 @@ export const sessionIpcContribution: IpcContribution = {
       },
       {
         channel: IpcChannels.sessionCreate,
-        handler: (_event, input) =>
-          desktopSessionService.createSession(input as CreateDesktopSessionInput),
+        handler: async (event, input) => {
+          const session = await desktopSessionService.createSession(input as CreateDesktopSessionInput)
+          if (session.storage === "memory") {
+            const owned = temporarySessions.get(event.sender) ?? new Set<string>()
+            owned.add(session.id)
+            temporarySessions.set(event.sender, owned)
+          }
+          return session
+        },
       },
       {
         channel: IpcChannels.sessionOpen,
-        handler: (event, sessionId) =>
-          desktopSessionService.openSession(event.sender, String(sessionId ?? "")),
+        handler: async (event, sessionId) => {
+          const origin = mainDocumentOrigin(ctx, event)
+          if (!origin) throw new Error("只有可信主窗口可以绑定主会话。")
+          const id = String(sessionId ?? "")
+          if (temporarySessions.get(event.sender)?.has(id))
+            return desktopSessionService.openOwnedTemporarySession(event.sender, id)
+          const credential = await claimSessionAccess(event, undefined)
+          const client = new VykorClient({
+            ...credential,
+            fetch: (url, init) => {
+              const headers = new Headers(init?.headers)
+              headers.set("origin", origin)
+              return fetch(url, { ...init, headers })
+            },
+          })
+          return desktopSessionService.openSession(event.sender, id, client)
+        },
       },
       {
         channel: IpcChannels.sessionAuxOpen,

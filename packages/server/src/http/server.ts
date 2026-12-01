@@ -331,6 +331,9 @@ export class VykorHttpServer {
     resolveRuntimeSettings: (cwd?: string) => Promise<Record<string, unknown>>,
   ): void {
     const access = new SessionAccess(() => this.application.projects.list({ includeArchived: true }));
+    const checkSessionRead = (request: Request, sessionId?: string) => access.isScoped(request)
+      ? access.checkTarget(request, sessionId ? this.application.queries.getSession(sessionId) : undefined)
+      : undefined;
     this.app.onError((error) =>
       errorResponse(
         500,
@@ -399,6 +402,9 @@ export class VykorHttpServer {
       if (bearer && SESSION_ACCESS_TOKEN_PATTERN.test(bearer)) {
         const denied = access.verify(c.req.raw, bearer, c.req.path);
         if (denied) return errorResponse(denied, denied === 401 ? "Session credential is invalid, expired or revoked" : "Session credential does not allow this request");
+        await next();
+        c.res.headers.set("cache-control", "no-store");
+        return;
       } else {
         if (!this.authorized(c) || (!this.token && c.req.header("origin") && isSessionReadPath(c.req.path)))
           return errorResponse(401, "Unauthorized");
@@ -426,6 +432,9 @@ export class VykorHttpServer {
     this.app.get("/session-sidebar/projects", c =>
       jsonResponse({ projects: access.scopedProjects(c.req.raw).filter(project =>
         !project.archivedAt && !isHiddenSidebarProject(project.path)) }));
+    this.app.get("/session-sidebar/library", c => this.token
+      ? c.json({ id: this.store.libraryId }, 200, { "cache-control": "no-store" })
+      : errorResponse(401, "Session library identity requires an authenticated connection"));
 
     this.app.route(
       "/",
@@ -557,8 +566,7 @@ export class VykorHttpServer {
       createTerminalRoutes(this.terminals, this.terminalEvents),
     );
     this.app.route("/projects", createProjectRoutes(this.application.projects));
-    this.app.route("/sessions", createSessionFileRoutes(this.application.files, (request, sessionId) =>
-      access.isScoped(request) ? access.checkTarget(request, this.application.queries.getSession(sessionId)) : undefined));
+    this.app.route("/sessions", createSessionFileRoutes(this.application.files, checkSessionRead));
     this.app.route(
       "/sessions",
       createSessionUtilityRoutes({
@@ -569,6 +577,7 @@ export class VykorHttpServer {
       "/sessions",
       createSessionRoutes({
         access,
+        checkSessionRead,
         queries: this.application.queries,
         commands: this.application.commands,
         interactions: this.application.interactions,
@@ -587,7 +596,10 @@ export class VykorHttpServer {
         traces: this.requestTraces,
       }),
     );
-    this.app.route("/events", this.eventHub.createRoutes());
+    this.app.route("/events", this.eventHub.createRoutes({
+      checkSessionRead,
+      streamSignal: request => access.streamSignal(request),
+    }));
   }
 
   private authorized(c: Context): boolean {

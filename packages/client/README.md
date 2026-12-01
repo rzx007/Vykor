@@ -41,6 +41,8 @@ const commands = await client.runtime.listCommands({ cwd: "/workspace" });
 | `jobs` | 查询、读取、等待、输入和取消后台任务及子任务 |
 | `events` | 查询历史事件和订阅 SSE（服务端持续推送的事件） |
 | `files` | 按会话读取目录、文件信息和 UTF-8 文本，查找文件名与内容 |
+| `session` | 普通会话列表、搜索、库身份、消息片段，以及从快照接续实时更新 |
+| `file` | 用对象参数读取会话目录和文本，复用 `files` |
 
 `files` 通过 daemon 的实际会话工作区执行只读操作，按项检查路径和权限；调用方不提供宿主目录。支持 `list`、`stat`、`readText`、`find`、`search`，读取和搜索有上限并返回 `truncated`；使用前检查 `sessionFiles` 能力。
 

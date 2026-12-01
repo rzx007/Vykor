@@ -29,8 +29,10 @@ export function TerminalActivityCard({
   const refreshRef = useRef(() => {})
   initialTerminalRef.current = terminal
   const terminalId = terminal.id
+  const terminalApi = typeof window === "undefined" ? undefined : window.desktop?.terminal
 
   useEffect(() => {
+    if (!terminalApi) return
     let disposed = false
     let revision = 0
     setCurrent(null)
@@ -38,7 +40,7 @@ export function TerminalActivityCard({
     setError(null)
     const refresh = () => {
       const requestRevision = ++revision
-      void window.desktop.terminal
+      void terminalApi
         .list()
         .then((records) => {
           if (disposed || requestRevision !== revision) return
@@ -53,7 +55,7 @@ export function TerminalActivityCard({
           setError(terminalErrorMessage(caught))
         })
     }
-    const unsubscribe = window.desktop.terminal.onEvent((event) => {
+    const unsubscribe = terminalApi.onEvent((event) => {
       if (event.terminalId !== terminalId || (event.type !== "exit" && event.type !== "status"))
         return
       revision += 1
@@ -79,7 +81,7 @@ export function TerminalActivityCard({
       unsubscribe()
       window.removeEventListener("focus", refresh)
     }
-  }, [terminalId])
+  }, [terminalId, terminalApi])
 
   const info = current ?? terminal
   const running = availability === "ready" && info.status === "running"
@@ -108,6 +110,10 @@ export function TerminalActivityCard({
     !active &&
     !error &&
     (info.status === "completed" || info.status === "killed")
+
+  if (!terminalApi) return <p className="text-ui-small text-ui-muted">
+    {info.name} · {terminalStatusLabel(info.status)}
+  </p>
 
   if (settled) {
     return (

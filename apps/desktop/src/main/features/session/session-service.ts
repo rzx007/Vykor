@@ -515,9 +515,22 @@ export class DesktopSessionService {
     return await toDesktopProject(project)
   }
 
-  async openSession(webContents: WebContents, sessionIdInput: string): Promise<DesktopSessionView> {
-    const client = await this.agentClient()
+  async openSession(webContents: WebContents, sessionIdInput: string, scopedClient?: VykorClient): Promise<DesktopSessionView> {
+    const client = scopedClient ?? await this.agentClient()
     return await this.subscriptions.openSession(client, webContents, sessionIdInput)
+  }
+
+  async openOwnedTemporarySession(webContents: WebContents, sessionId: string): Promise<DesktopSessionView> {
+    const client = await this.agentClient()
+    return this.subscriptions.openSession({
+      events: client.events,
+      sessions: { getState: async (id, options) => {
+        const snapshot = await client.sessions.getState(id, options)
+        if (snapshot.session.storage !== "memory" || snapshot.session.parentId)
+          throw new Error("临时会话绑定已失效。")
+        return snapshot
+      } },
+    }, webContents, sessionId)
   }
 
   async checkPromptAccepted(input: { sessionId: string; inputId: string }): Promise<boolean> {

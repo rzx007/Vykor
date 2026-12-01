@@ -29,6 +29,43 @@ it("drops an old session file response and keeps file denial in the active previ
   expect(reader.connection).toBe(connection)
 })
 
+it("drops a delayed snapshot when rapidly switching sessions and credentials", async () => {
+  const delayed = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+    const { pathname } = new URL(String(input))
+    if (pathname === "/capabilities") return capabilities({ scopedSessionReads: 2 })
+    const old = new Headers(init?.headers).get("authorization") === "Bearer " + credential.token
+    if (pathname === "/session-sidebar/library") return Response.json({ id: old ? "old-library" : "new-library" })
+    if (pathname === "/sessions/a/state") {
+      started.resolve()
+      await delayed.promise
+    }
+    return Response.json({
+      cursor: old ? 100 : 1,
+      session: { ...row(old ? "a" : "b", 1), title: old ? "old snapshot" : "new snapshot", model: "test", createdAt: 1 },
+      inputs: [], messages: [], parts: [], runs: [], attempts: [], permissions: [], tasks: [],
+    })
+  })
+  const reader = new SidebarQuery(fetch)
+  const abortA = new AbortController()
+  const observerA = reader.connect(credential).observe("a", abortA.signal)[Symbol.asyncIterator]()
+  const firstA = observerA.next()
+  await started.promise
+  abortA.abort()
+  const abortB = new AbortController()
+  const observerB = reader.connect({ ...credential, token: "vks1_" + "b".repeat(64) })
+    .observe("b", abortB.signal)[Symbol.asyncIterator]()
+  expect((await observerB.next()).value).toMatchObject({
+    libraryID: "new-library", cursor: 1, session: { id: "b", title: "new snapshot" },
+  })
+  delayed.resolve()
+  expect(await firstA).toEqual({ done: true, value: undefined })
+  abortB.abort()
+  expect(await observerB.next()).toEqual({ done: true, value: undefined })
+  expect(fetch.mock.calls.filter(([input]) => String(input).endsWith("/capabilities"))).toHaveLength(2)
+})
+
 it.each([
   { baseUrl: "http://127.0.0.1:4312", token: ("vks1_" + "a".repeat(64)) },
   { baseUrl: "http://127.0.0.1:4310", token: ("vks1_" + "b".repeat(64)) },

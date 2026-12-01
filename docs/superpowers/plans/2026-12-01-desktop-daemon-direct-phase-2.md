@@ -10,4 +10,55 @@ Web 选中会话后打开「会话文件」。Desktop 会话内在工具面板�
 
 ## 2B 会话读取
 
-接入已鉴权的库身份和单会话快照、事件、详情。SDK 复用已有的同步算法，Web 与 Desktop 使用共用会话视图转换。Desktop 保留 Main 的原生绑定及写操作。
+主页面取用当前连接和会话 ID，调用 `client.session.subscribe({ sessionID, signal })`。SDK 先核对库身份，使用只读快照作为起点，再接收该会话的事件。页面复用聊天记录和消息部件，合并连续文字刷新。输入受理、审批、断线和完成状态直接传给界面。关闭标签、切换会话或撤销授权会停止对应观察。
+
+daemon 鉴权后返回数据库文件身份的摘要。正常重启对应同一文件。同地址改用另一库时身份会变化。在文件系统无法提供稳定文件身份的情况下，每次重启采用新的身份。凭据在签发它的 daemon 中有效。SDK 恢复时重新校验，页面切换凭据后新建客户端。Web 清空旧选择，Desktop 同库恢复当前会话，换库要求重新选择会话。
+
+外部重启会清除先前已批准的桌面页面来源。这种情况下浏览器可能只看到网络错误。重连期间 Main 调用已有鉴权探针核实原实例，收到 401 后让页面停止使用旧凭据。用户点击重新授权时 Main 重新查找本机 daemon，再签发同范围的普通凭据。
+
+Desktop 把 SDK 视图和既有草稿恢复交给同一个会话 store。Main 核实顶层窗口并用同项目范围建立原生绑定。其主会话更新用于扩展、浏览器、电脑和工作流，状态通知以及辅助会话所需的投递确认继续保留。普通聊天正文由页面 SDK 更新。窗口创建的临时会话仍使用对应的 Main 入口。发送、审批、本机文件及宿主能力的原有入口继续使用。插件目录独立接收 Main 的全局变更通知，插件页面继续由宿主按挂载授权筛选字段。
+
+## 启动与复现
+
+1. 按[阶段一启动说明](./2026-12-01-desktop-daemon-direct-phase-1.md#从仓库启动)启动 daemon 和 Web，分别监听 `127.0.0.1:4310` 和 `127.0.0.1:4311`。从可信终端签发带项目范围和 Web 来源的普通凭据。
+2. 在两个浏览器标签页输入凭据，选中同一项目中的真实会话。确认已有历史记录，并从「会话文件」展开目录、打开文本。Desktop 开发版同样可打开该会话，在工具面板使用「会话文件」。
+3. 在与 daemon 共用用户数据根的终端运行 `node @vykorCli --tui`。在 TUI 输入 `/sessions open SESSION_ID`，把 `SESSION_ID` 换成当前会话 ID，随后输入提示词。页面应看到中途文字及最终回复。单独关闭一个浏览器标签，再发送一轮，剩下的观察者仍收到回复。
+4. 用阶段一的 CLI 命令撤销正在使用的普通凭据。已建立的事件流应关闭，页面提示重新授权。用新凭据连接同一库时，从新快照恢复历史。
+
+## 验证
+
+```powershell
+pnpm --filter @rzx/client build
+pnpm --filter @vykor/frontend build
+pnpm --filter @vykor/desktop web:build
+pnpm --filter @vykor/desktop exec electron-vite build
+node apps/desktop/scripts/session-sidebar-smoke.mjs web
+node apps/desktop/scripts/session-sidebar-smoke.mjs dev
+pnpm --filter @rzx/client test
+pnpm --filter @rzx/client check-types
+pnpm --filter @vykor/server check-types
+pnpm --filter @vykor/server exec vitest run src/http/__test__/session-access.test.ts src/http/__test__/session-observation.integration.test.ts src/http/routes/__test__/session-files.test.ts src/application/files/__test__/session-file-service.test.ts
+pnpm --filter @vykor/desktop exec vitest run src/renderer/src/stores/desktop-session src/main/features/session src/main/features/desktop-extensions src/main/features/business-data src/renderer/src/components/desktop/tools/files src/renderer/src/components/desktop/layout/main-layout/utility-panel src/renderer/src/components/desktop/conversation-page
+pnpm --filter @vykor/desktop typecheck
+pnpm check:client-api
+pnpm check:retired-ui
+pnpm check-docs
+```
+
+Web 和 Desktop 的 smoke 使用隔离数据库、真实 CLI 与 daemon、本机确定性模型，以及实际打开页面的 Chrome 或 Electron。脚本用 CLI 切换到已存在的会话并发消息，等待页面看到中途增量后才放行长回复。Chrome 双标签通过。关闭一个后另一标签继续收到回复。Electron 开发版验证了会话文件、CLI 实时回复，以及 daemon 外部重启后重新授权并恢复同库历史。Windows x64 解包产物通过 `packaged`、`offline`，包括旧草稿、未读状态和本机文件。Windows 上的终端测试依赖 `node-pty`，清理时可能输出 `AttachConsole failed`，以脚本退出码判断结果。
+
+SDK 238 项、Server 相关 62 项和 Desktop 相关 2,020 项测试通过。外部重启修复后复跑授权和输入恢复专项，27 项通过。上列类型与契约检查均通过。仓库测试覆盖跨项目拒读、权限过期、撤销已打开的流、同地址换库、安全文件读取、重连与重复事件、快速切换和阶段一输入恢复。设置 `VYKOR_TEST_WSL=1` 后运行下列测试，可在支持的 Windows WSL 环境核对真实 Git 工作树。已在本机和 Debian WSL（GNU coreutils 9.7）运行通过。
+
+```powershell
+$env:VYKOR_TEST_WSL = "1"
+pnpm --filter @vykor/desktop exec vitest run src/main/features/session/session-service.lifecycle.test.ts -t "real Desktop Git worktree"
+Remove-Item Env:VYKOR_TEST_WSL
+```
+
+手工安装升级和样式验收未执行，macOS 和 Linux 安装产物未运行。
+
+## 回退与限制
+
+会话文件读取失败时面板显示原因。Desktop 可显式选择「本机浏览」继续离线操作。要停用 2B 观察，关闭 Web 标签或离开 Desktop 中的会话。凭据或 daemon 版本无法满足限权读取时，页面暂停聊天读取并显示原因。重新授权或升级后从新快照进入，已经受理的执行继续由 daemon 管理。
+
+独立 Web 提供只读聊天、文本文件和消息详情。发送、处理审批、原生终端、附件预览以及完整插件宿主仍由现有支持这些能力的入口提供。文件正文和目录受[现有环境支持范围](../../client-sdk.md#会话工作区文件只读)约束。

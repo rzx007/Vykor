@@ -10,13 +10,23 @@ import {
   type SessionAccessGrant,
   type SessionRecord,
 } from "@vykor/protocol";
+import { errorResponse } from "../support.js";
 
-type Scope = Omit<SessionAccessGrant, "token"> & { origin?: string; digest: string };
-const sessionReadPaths = new Set(["/sessions", "/sessions/search", "/session-sidebar/projects"]);
-const fileReadPath = /^\/sessions\/[^/]+\/files(?:\/text)?$/;
+export function sessionReadDenied(status: 401 | 403 | undefined): Response | undefined {
+  if (status) return errorResponse(status, status === 401
+    ? "Session credential is invalid, expired or revoked"
+    : "Session is outside the credential scope");
+  return undefined;
+}
+
+type Scope = Omit<SessionAccessGrant, "token"> & { origin?: string; digest: string; revoked: AbortController };
+const sessionReadPaths = new Set([
+  "/sessions", "/sessions/search", "/session-sidebar/projects", "/session-sidebar/library", "/events", "/events/stream",
+]);
+const sessionReadPath = /^\/sessions\/[^/]+\/(?:files(?:\/text)?|state|messages\/[^/]+\/parts\/[^/]+)$/;
 
 export function isSessionReadPath(path: string): boolean {
-  return sessionReadPaths.has(path) || fileReadPath.test(path);
+  return sessionReadPaths.has(path) || sessionReadPath.test(path);
 }
 
 export function isHiddenSidebarProject(path: string): boolean {
@@ -67,7 +77,7 @@ export class SessionAccess {
       ...(allRegisteredProjects === true ? { allRegisteredProjects } : {}),
     };
     const { token: _, ...scopeData } = grant;
-    const scope: Scope = { ...scopeData, origin: origin as string | undefined, digest: digest(token) };
+    const scope: Scope = { ...scopeData, origin: origin as string | undefined, digest: digest(token), revoked: new AbortController() };
     this.byId.set(scope.id, scope);
     this.byDigest.set(scope.digest, scope);
     if (scope.origin) this.origins.add(scope.origin);
@@ -76,12 +86,22 @@ export class SessionAccess {
 
   revoke(id: string): void {
     const scope = this.byId.get(id);
-    if (scope) this.byDigest.delete(scope.digest);
+    if (scope) {
+      this.byDigest.delete(scope.digest);
+      scope.revoked.abort();
+    }
     this.byId.delete(id);
   }
 
   isScoped(request: Request): boolean {
     return this.authorized.has(request);
+  }
+
+  streamSignal(request: Request): AbortSignal {
+    const scope = this.authorized.get(request);
+    return scope ? AbortSignal.any([
+      request.signal, scope.revoked.signal, AbortSignal.timeout(Math.max(0, scope.expiresAt - Date.now())),
+    ]) : request.signal;
   }
 
   checkTarget(request: Request, session: SessionRecord | undefined): 401 | 403 | undefined {

@@ -25,11 +25,11 @@ export class VykorClient {
     this.protocol = new ProtocolClient(transport);
     this.runtime = new RuntimeResource(transport);
     this.sessions = new SessionResource(transport);
-    this.session = new SessionReadResource(this.sessions, transport);
     this.attachments = new AttachmentResource(transport);
     this.permissions = new PermissionResource(transport);
     this.jobs = new JobResource(transport);
     this.events = new EventResource(transport, sse);
+    this.session = new SessionReadResource(this.sessions, transport, this.events);
     this.files = new FilesResource(transport);
     this.file = new FileReadResource(this.files);
   }
