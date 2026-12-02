@@ -14,7 +14,7 @@
 
 `resolveApiKey` 先使用显式 `options.apiKey`；非命名自定义服务商可使用 settings.apiKey。指定 Codex 时读取外部文件；指定其他服务商时先查存储再查服务商环境变量，命名自定义服务商缺失时返回空串。之后才按模型/地址检测服务商并读取其存储或环境变量，最终回退到 ANTHROPIC_API_KEY、OPENAI_API_KEY。
 
-`CredentialStorage` 默认通过 `@vykor/host-config/paths` 取得所选用户根下的 `credentials.json`，并拥有实例缓存；修改前重读文件，写入临时文件后替换。Codex 数据只从 `$CODEX_HOME/auth.json`（默认 `~/.codex/auth.json`）读取，其登录和令牌更新归 Codex CLI。
+`CredentialStorage` 默认通过 `@vykor/host-config/paths` 取得所选用户根下的 `credentials.json`，并拥有实例缓存。写入者共用该文件的写锁，在锁内重读文件并通过临时文件替换。需要按用户确认清理凭据时，调用方传入文件版本，在同一把写锁内核对后清理。Codex 数据只从 `$CODEX_HOME/auth.json`（默认 `~/.codex/auth.json`）读取，其登录和令牌更新归 Codex CLI。
 
 ## 新增代码与测试
 

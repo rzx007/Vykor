@@ -1,4 +1,4 @@
-export { CredentialStorage } from "./credentials/credential-storage";
+export { CredentialConflictError, CredentialStorage } from "./credentials/credential-storage";
 export type { CredentialData } from "./credentials/credential-storage";
 export {
   CODEX_AUTH_SOURCE,
