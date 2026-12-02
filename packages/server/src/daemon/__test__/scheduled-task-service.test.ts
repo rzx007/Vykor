@@ -924,6 +924,41 @@ describe("ScheduledTaskService", () => {
     expect(service.status().executing).toBe(0);
   });
 
+  it("settles an accepted run waiting for authorization before shutdown returns", async () => {
+    const first = Promise.withResolvers<void>();
+    const checking = Promise.withResolvers<void>();
+    const authorization = Promise.withResolvers<boolean>();
+    const execute = vi.fn(async () => {
+      await first.promise;
+      return { runId: "scheduled-agent-run", summary: "done" };
+    });
+    const { service, store } = createHarness(execute);
+    const task = service.createTask({
+      name: "Shutdown during authorization", prompt: "Generate a report", recurrence: "FREQ=DAILY",
+      recurrenceFormat: "rrule", timezone: "UTC", destination: "standalone", overlapPolicy: "queue",
+    });
+    const running = service.trigger(task.id);
+    const queued = service.requestRun(task.id, "shutdown-while-authorizing", () => {
+      checking.resolve();
+      return authorization.promise;
+    });
+
+    first.resolve();
+    await running;
+    await checking.promise;
+    let closed = false;
+    const closing = service.shutdown().then(() => { closed = true; });
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(closed).toBe(false);
+    } finally {
+      authorization.resolve(true);
+      await closing;
+    }
+    expect(execute).toHaveBeenCalledOnce();
+    expect(store.schedules.getRun(queued.runId)).toMatchObject({ status: "skipped", finishedAt: expect.any(Number) });
+  });
+
   it("reinstalls an edited recurrence after a manual run finishes", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-20T10:00:00Z"));

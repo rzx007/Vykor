@@ -57,7 +57,8 @@ type ScheduledDispatchCheck = (task: ScheduledTaskRecord) => Promise<boolean>;
 export class ScheduledTaskService {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly active = new Map<string, Promise<ScheduledRunRecord>>();
-  private shuttingDown = false;
+  private readonly dispatches = new Set<Promise<unknown>>();
+  private closing?: Promise<void>;
   private started: boolean;
 
   constructor(private readonly options: ScheduledTaskServiceOptions) {
@@ -79,7 +80,7 @@ export class ScheduledTaskService {
   }
 
   start(): void {
-    if (this.started || this.shuttingDown) return;
+    if (this.started || this.closing) return;
     this.started = true;
     for (const task of this.options.schedules.listTasks()) this.install(task);
   }
@@ -224,7 +225,7 @@ export class ScheduledTaskService {
   async trigger(id: string): Promise<ScheduledRunRecord> {
     this.assertAvailable();
     const task = this.getTask(id);
-    return await this.startRun(task, "manual", Date.now());
+    return this.trackDispatch(this.startRun(task, "manual", Date.now()));
   }
 
   requestRun(taskId: string, requestId: string, checkQueuedDispatch?: ScheduledDispatchCheck): ScheduledRunRequestAccepted {
@@ -246,7 +247,7 @@ export class ScheduledTaskService {
         task.projectPaths[0] === latest.projectPaths[0] &&
         JSON.stringify(target) === JSON.stringify(latestTarget) && await checkQueuedDispatch(latest);
     });
-    void this.startRun(task, "manual", scheduledFor, run, checkDispatch).catch(error => {
+    const dispatch = this.startRun(task, "manual", scheduledFor, run, checkDispatch).catch(error => {
       const current = this.options.schedules.getManualRunRequest(taskId, requestId)?.run;
       if (current?.status === "queued" || current?.status === "running") {
         this.commitScheduleChange(() => this.options.schedules.updateRun(run.id, {
@@ -256,6 +257,7 @@ export class ScheduledTaskService {
     }).catch(() => {
       // If storage is unavailable, startup will mark the remaining queued or running record interrupted.
     });
+    void this.trackDispatch(dispatch);
     return { status: "accepted", runId: run.id, run };
   }
 
@@ -276,11 +278,17 @@ export class ScheduledTaskService {
     return value;
   }
 
-  async shutdown(): Promise<void> {
-    if (this.shuttingDown) return;
-    this.shuttingDown = true;
+  shutdown(): Promise<void> {
+    if (this.closing) return this.closing;
+    this.closing = Promise.allSettled(this.dispatches).then(() => undefined);
     for (const id of this.timers.keys()) this.clearTimer(id);
-    await Promise.allSettled(this.active.values());
+    return this.closing;
+  }
+
+  private trackDispatch<T>(dispatch: Promise<T>): Promise<T> {
+    const tracked = dispatch.finally(() => { this.dispatches.delete(tracked); });
+    this.dispatches.add(tracked);
+    return tracked;
   }
 
   private install(task: ScheduledTaskRecord): void {
@@ -289,7 +297,7 @@ export class ScheduledTaskService {
       !this.started ||
       task.status !== "active" ||
       task.nextRunAt === undefined ||
-      this.shuttingDown ||
+      this.closing ||
       this.active.has(task.id)
     )
       return;
@@ -306,7 +314,7 @@ export class ScheduledTaskService {
           this.install(latest);
           return;
         }
-        void this.startRun(latest, "scheduled", latest.nextRunAt!);
+        void this.trackDispatch(this.startRun(latest, "scheduled", latest.nextRunAt!));
       },
       Math.min(delay, MAX_TIMER_DELAY_MS),
     );
@@ -320,6 +328,9 @@ export class ScheduledTaskService {
     acceptedRun?: ScheduledRunRecord,
     checkQueuedDispatch?: ScheduledDispatchCheck,
   ): Promise<ScheduledRunRecord> {
+    if (this.closing) {
+      return this.skipRun(task, cause, scheduledFor, "Skipped because the scheduled task service is shutting down", acceptedRun);
+    }
     const existing = this.active.get(task.id);
     if (existing) {
       if (task.overlapPolicy === "queue") {
@@ -327,12 +338,12 @@ export class ScheduledTaskService {
           const latest = this.options.schedules.getTask(task.id);
           if (!latest)
             throw new Error(`Scheduled task not found: ${task.id}`);
-          if (this.shuttingDown || latest.status !== "active") {
+          if (this.closing || latest.status !== "active") {
             return this.skipRun(
               task,
               cause,
               scheduledFor,
-              this.shuttingDown
+              this.closing
                 ? "Skipped because the scheduled task service is shutting down"
                 : `Skipped because the scheduled task is ${latest.status}`,
               acceptedRun,
@@ -583,7 +594,7 @@ export class ScheduledTaskService {
   }
 
   private assertAvailable(): void {
-    if (this.shuttingDown)
+    if (this.closing)
       throw new Error("Scheduled task service is shutting down");
   }
 }

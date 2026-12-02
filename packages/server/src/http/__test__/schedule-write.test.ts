@@ -225,7 +225,8 @@ it("scopes scheduled targets and history before limiting a fixed-project Desktop
     const dispatched = await scoped("/schedules/tasks/own-worktree/run", "POST", { libraryID, requestId: "actual-worktree" });
     expect(dispatched.status).toBe(202);
     const { runId: worktreeRunId } = await dispatched.json() as { runId: string };
-    await vi.waitFor(() => expect(history.getRun(worktreeRunId)?.finishedAt).toEqual(expect.any(Number)), { timeout: 5_000 });
+    // This exercise creates and runs a real Git worktree, which can take more than five seconds on Windows.
+    await vi.waitFor(() => expect(history.getRun(worktreeRunId)?.finishedAt).toEqual(expect.any(Number)), { timeout: 15_000 });
     const worktreeSessionId = history.getRun(worktreeRunId)?.sessionId;
     expect(worktreeSessionId).toEqual(expect.any(String));
     expect(server.store.sessions.get(worktreeSessionId!)?.projectId).not.toBe(project.id);
@@ -262,7 +263,7 @@ it("scopes scheduled targets and history before limiting a fixed-project Desktop
     await server.close();
     rmSync(root, { recursive: true, force: true });
   }
-}, 20_000);
+}, 25_000);
 
 it("streams schedule state to two authorized windows and closes a revoked window independently", async () => {
   const root = mkdtempSync(join(tmpdir(), "vk-schedule-activity-"));
