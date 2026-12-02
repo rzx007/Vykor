@@ -20,7 +20,9 @@ function sidebarSession(session: SessionRecord, host?: DesktopSessionHostInfo): 
 export interface SidebarConnection {
   baseUrl: string
   signal: AbortSignal
+  attachments: Pick<VykorClient["attachments"], "uploadDraft" | "draftStatus" | "getScoped" | "downloadScoped" | "discardDraft">
   libraryID?: string
+  clientID?: string
   library: VykorClient["session"]["library"]
   writeAccess: VykorClient["session"]["writeAccess"]
   prompt: VykorClient["session"]["prompt"]
@@ -59,6 +61,7 @@ export interface SidebarConnection {
   listFiles(sessionID: string, path: string, signal: AbortSignal): ReturnType<VykorClient["file"]["list"]>
   readFile(sessionID: string, path: string, signal: AbortSignal): ReturnType<VykorClient["file"]["readText"]>
   readPart(input: Parameters<VykorClient["session"]["messagePart"]>[0], signal: AbortSignal): ReturnType<VykorClient["session"]["messagePart"]>
+  readPartImage(input: Parameters<VykorClient["session"]["messagePartImage"]>[0], signal: AbortSignal): ReturnType<VykorClient["session"]["messagePartImage"]>
   observeActivity: VykorClient["session"]["activity"]
   observe(sessionID: string, signal: AbortSignal, agent?: AgentSessionViewTarget): AsyncIterable<SessionSubscriptionView>
   list(host?: DesktopSessionHostInfo): Promise<{
@@ -99,8 +102,14 @@ export class SidebarQuery {
       throw new Error("请输入由 daemon 签发的普通会话凭据。")
     if (expiresAt <= Date.now()) throw new Error("会话凭据已过期，请重新授权。")
     const abort = new AbortController()
-    const client = new VykorClient({ baseUrl, token, fetch: this.fetchImpl, handshakeTimeoutMs: 15_000 })
+    const client = new VykorClient({ baseUrl, token, handshakeTimeoutMs: 15_000,
+      fetch: (input, init) => (this.fetchImpl ?? fetch)(input, {
+        ...init,
+        signal: init?.signal ? AbortSignal.any([abort.signal, init.signal]) : abort.signal,
+      }),
+    })
     let libraryID: string | undefined
+    let clientID: string | undefined
     const rememberLibrary = (id: string) => {
       if (libraryID !== undefined && libraryID !== id)
         throw new VykorApiError("会话库已变化，请重新连接。", 409, null)
@@ -129,11 +138,20 @@ export class SidebarQuery {
     const connection: SidebarConnection = {
       baseUrl,
       signal: abort.signal,
+      attachments: {
+        uploadDraft: (input, options) => client.attachments.uploadDraft(input, options),
+        draftStatus: (input, options) => client.attachments.draftStatus(input, options),
+        getScoped: (input, options) => client.attachments.getScoped(input, options),
+        downloadScoped: (input, options) => client.attachments.downloadScoped(input, options),
+        discardDraft: client.attachments.discardDraft.bind(client.attachments),
+      },
       get libraryID() { return libraryID },
+      get clientID() { return clientID },
       library: options => run(async signal => rememberLibrary(await client.session.library({ signal })), options?.signal, false),
       writeAccess: options => run(async signal => {
         const access = await client.session.writeAccess({ signal })
         if (access.libraryID) rememberLibrary(access.libraryID)
+        clientID = access.clientID
         return access
       }, options?.signal, false, true),
       prompt: (input, options) => run(signal => client.session.prompt(input, { signal }), options?.signal, false, true),
@@ -175,6 +193,7 @@ export class SidebarQuery {
         request => client.file.readText({ sessionID, path }, { signal: request }), signal, false),
       readPart: (input, signal) => run(
         request => client.session.messagePart(input, { signal: request }), signal, false),
+      readPartImage: (input, signal) => client.session.messagePartImage(input, { signal }),
       async *observe(sessionID, caller, agent) {
         const signal = AbortSignal.any([abort.signal, caller])
         try {

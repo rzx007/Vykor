@@ -73,6 +73,7 @@ import { useImageLeaveGuard, type ImageLeaveGuard } from "./use-image-leave-guar
 import { useUtilityPanelClose } from "./use-utility-panel-close"
 import { ImageViewerPanel } from "@renderer/components/desktop/image-viewer/image-viewer-panel"
 import {
+  imagePreviewKey,
   imageSourceAccess,
   imageSourceKey,
   type AttachmentSource,
@@ -190,7 +191,8 @@ export function UtilityPanel({
         )
           ? imageOpenRequest.gallery
           : undefined
-        const id = gallery ? `image-gallery:${gallery.id}` : imageSourceKey(source)
+        const id = gallery ? `image-gallery:${gallery.id}`
+          : source.kind === "tool-read" ? imagePreviewKey(source) : imageSourceKey(source)
         const imageTab: UtilityTab = {
           id,
           tool: "image",
@@ -299,6 +301,24 @@ export function UtilityPanel({
   const extensionTabs: UtilityTab[] = (extensions?.views ?? [])
     .filter(view => view.sessionId === activeSessionId && view.entry.placement === "tools.panel")
     .map(view => ({ id: "desktop-extension:" + view.id, tool: "desktop-extension", title: view.entry.title }))
+  useLayoutEffect(() => {
+    const readTabs = tabs.filter(tab => tab.imageSource?.kind === "tool-read")
+    if (!readTabs.length) return
+    const closeExpired = () => {
+      const expired = readTabs.filter(({ imageSource: source }) =>
+        source?.kind === "tool-read" && !source.access.isCurrent(source)
+      ).map(tab => tab.id)
+      if (expired.length) closeOrdinaryTabs({
+        type: "closeOrdinaryTabs", tabIds: expired, selectedProjectPath,
+        appTabIds: [...appTabs, ...extensionTabs].map(tab => tab.id),
+      })
+    }
+    const listeners = readTabs.map(({ imageSource: source }) =>
+      source?.kind === "tool-read" ? source.access.subscribe(closeExpired) : undefined
+    )
+    closeExpired()
+    return () => { for (const unsubscribe of listeners) unsubscribe?.() }
+  }, [tabs, selectedProjectPath, appTabs, extensionTabs, closeOrdinaryTabs])
   const panelOptions = extensions?.sessionId === activeSessionId && catalog?.online ? catalog.entries
     .filter(entry => entry.placement === "tools.panel")
     .map(entry => ({ id: JSON.stringify([entry.pluginId, entry.id]), title: entry.title, open: () => leaveImage(() => extensions!.open(entry)) })) : []

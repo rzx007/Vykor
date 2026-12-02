@@ -69,6 +69,8 @@
 
 ## 新会话创建流程
 
+`ordinary-temporary.ts` 共用临时会话创建、核对和销毁：每次携带原 `libraryID` / `clientID`，先从当前凭据核对 owner，再查原临时 ID；只有同 owner 下明确 `unknown` 的创建可重试。`ordinary-prompt.ts` 对临时输入在核对与提交前保留同一客户端身份，避免 daemon 重启后重放到新内存归属。
+
 入口是新会话页的 composer，调用 `startSession(content, options)`。
 
 1. **入口 → 创建。** `start-session-action.ts` 先登记 `create-session`。页面保存会话库 ID、创建 ID、首条输入 ID 和原始参数，再通过限权 SDK 创建。用工作区和导航版本确认此次点击仍属于当前选择。
@@ -84,16 +86,16 @@
 
 `addPastedTextAttachment` 为自动折叠的长文本保留 `pastedText` 原文，随附件卡片迁移和本机恢复；原文不作为额外字段传给上传接口。`showPastedTextAttachment` 在一次状态写入中把原文追加到结构化正文并移除卡片，随后复用附件取消或清理流程。重复点击和迟到上传事件不会恢复卡片，手动上传的文本文件没有此入口。
 
-1. **入口。** 文件选择、图片选择和拖放先由 preload 把文件交给 Electron Main；剪贴板图片以二进制交给 Main。Renderer 只收到安全展示名、大小、媒体类型、`draftId` 和一次性的 `sourceToken`，拿不到真实路径。文件夹入口保留在菜单里，但当前禁用。
-2. **状态位置。** `attachment-actions.ts` 把候选项写入 `composerDraftsByScope[scope].attachments`，随后生成 `taskId` 并开始上传。卡片顺序就是用户加入顺序；即使 daemon 对相同内容复用了同一个 asset，多个 UI 卡片也不会自动合并。
-3. **上传事件返回。** Main 持有文件流、并发队列和取消控制，通过 `attachments.onUploadEvent` 返回 progress/success/failed/cancelled。`store.ts` 只注册一份引用计数监听；事件必须同时匹配 `scope + draftId + 当前 taskId` 才能改状态，所以重试后的旧事件会被忽略。
+1. **入口。** Desktop 与 Web 都通过浏览器文件选择、拖放和粘贴取得 `File` / `Blob`，经原限权连接的 `attachments.uploadDraft` 上传字节。新会话无需先有 session ID。渲染进程不保存真实路径；文件夹入口继续禁用。
+2. **状态位置。** `attachment-actions.ts` 把卡片写入 `composerDraftsByScope[scope].attachments`。`attachment-upload.ts` 仅在当前进程保存原始文件、原连接和取消控制，使用 `draftId + taskId` 更新原卡片。卡片顺序就是用户加入顺序，相同资产的多个卡片不会自动合并。
+3. **结果核实。** 上传期间显示不确定进度，仅在 daemon 返回 ready 资产后显示已就绪。丢失回执先查 `draftStatus`；结果仍未知或上传中时留待核对，不自动重传。用户重试也先核对，明确 unknown 或 failed 才用保留的原文件重传。取消会先终结本地卡片并中止请求，再通过原连接为草稿登记取消，迟到结果不能恢复卡片。
 4. **发送快照。** 卡片均上传成功后，点击发送保存原顺序和 `draftId`、`assetId`、用途及展示名。daemon 核对当前凭据是否拥有每个草稿对应的资产。纯附件消息可以留空正文。
 5. **新会话迁移。** session 创建成功后，`new-conversation` 的文字和附件在一次 store 写入中迁移到 `session:<id>`。创建失败不迁移；打开或首条发送失败时草稿留在新 session scope，避免重新上传和双份卡片。
 6. **发送回执和 SSE 对账。** SDK 返回 daemon 已接受的输入 ID。消息快照或后续事件到达后清理本地占位，期间新增的文字和卡片保留。
 7. **历史展示。** 权威消息中的 `attachment`/`transformation` part 直接进入 transcript。安全位图缩略图从 daemon 副本读取，并校验媒体类型和真实文件头；SVG、HTML 或伪装内容只显示文件图标。打开和另存为都走专用附件 IPC，不生成 `file://` 或裸下载 URL。
 8. **编辑。** 最近一条用户消息可以只改文字。附件卡片只读，提交时从权威 input 重新取得原有 ordered refs，不从页面反推、不重新上传。
 
-草稿按 scope 保存在数据根 `data/desktop/composer-recovery.json` 中，输入变化延迟 250ms 异步保存，窗口关闭握手会等待保存回执；发送记录在 IPC 调用前等待原输入 ID、正文和有序附件快照写盘成功。重启不自动发送，上传完成的附件保留资产引用，上传未完成或已失败的卡片提示移除后重新选择文件。临时会话不写入；删除会话和切换数据目录时清理对应记录。草稿保存失败会提示复制重要内容；发送记录保存失败会停止提交，保留原 ID 和草稿，避免重启后以新 ID 重复执行。已经发送的附件由 daemon 资产和会话引用恢复。支持图片的模型直接接收原生图片；不支持或图片能力未知的模型收到受控附件资源提示，由主 Agent 按需调用 `ImageToText` 做纯本地 OCR。OCR 只能提取可见文字，不能描述图片。PDF/Word/文本提取、工具挂载、分片上传、文件夹遍历和 Blob GC 仍属于后续阶段。
+草稿按 scope 保存在数据根 `data/desktop/composer-recovery.json` 中，输入变化延迟 250ms 异步保存，窗口关闭握手会等待保存回执；发送记录在 IPC 调用前等待原输入 ID、正文和有序附件快照写盘成功。重启不自动发送；所有恢复的草稿附件都提示移除后重新选择文件，避免把旧凭据的草稿资产交给新授权。待核对提交中的原输入 ID、附件资产和顺序保持不变，继续核对原请求。临时会话不写入；删除会话和切换数据目录时清理对应记录。草稿保存失败会提示复制重要内容；发送记录保存失败会停止提交，保留原 ID 和草稿，避免重启后以新 ID 重复执行。已经发送的附件由 daemon 资产和会话引用恢复。支持图片的模型直接接收原生图片；不支持或图片能力未知的模型收到受控附件资源提示，由主 Agent 按需调用 `ImageToText` 做纯本地 OCR。OCR 只能提取可见文字，不能描述图片。PDF/Word/文本提取、工具挂载、分片上传、文件夹遍历和 Blob GC 仍属于后续阶段。
 
 ## 发送失败恢复
 
@@ -137,8 +139,10 @@
 
 1. 路由或侧边栏调用 `openSession(sessionId)`。页面登记当前会话和打开操作，取消旧的普通观察。同 ID 重开也重新读取。
 2. 普通和内存会话从 `SidebarConnection.observe` 取快照和事件。桌面同时请求 `bindHostSession`，由 Main 独立核实宿主可操作的会话。每个已读会话的已核实游标保留到连接结束。
-3. 普通订阅、手动刷新和换连接均核对当前会话。断线可保留已收到的文字，生成图片的读权随原观察失效。手动刷新得到的快照若落后于当前视图，页面保留历史和错误，终止本次观察并解除宿主绑定。再次刷新取得跟上当前视图的快照后，页面恢复图片读取。
+3. 普通订阅、手动刷新和换连接均核对当前会话。断线可保留已收到的文字，生成图片和 Read 图片的读权随原观察失效。手动刷新得到的快照若落后于当前视图，页面保留历史和错误，终止本次观察并解除宿主绑定。再次刷新取得跟上当前视图的快照后，页面恢复图片读取。
 4. 页面用当前观察、导航和打开操作核对回包归属。归档、删除、新建会话和切换连接后，旧读取和旧绑定均不能接管当前会话。
+
+`SidebarConnection.readPartImage` 将原会话、消息和片段 ID 交给 `session.messagePartImage`，沿用连接和调用方的取消信号。能力版本不足时由图片详情提示，已有聊天读取继续使用原连接。
 
 ## IPC/SSE 对账顺序
 
@@ -188,8 +192,8 @@ operation 的阶段是 `pending`、`acknowledged`、`failed`。
 10. renderer 不生成假的服务端 cursor，也不伪造权威 transcript。
 11. operation、submission 与 queued action 用稳定 ID 对账。
 12. 成功 operation 会清理；失败状态有明确可见 owner，不能无界积累。
-13. renderer 永远不保存附件真实路径；上传错误也不能包含路径、授权值、source token 或堆栈。
-14. production 构建在 daemon 声明附件能力时默认开放；`VYKOR_DESKTOP_ATTACHMENTS=0` 关闭时 picker、drop、paste 和附件发送入口都不能绕过，但纯文字发送保持原流程。
+13. renderer 永远不保存附件真实路径；上传错误也不能包含路径、授权值或堆栈。
+14. production 构建在 daemon 同时声明附件能力与草稿核对协议 `ordinarySessionPrompt >= 3` 时默认开放上传；旧版本的限权历史读取能力保持独立。`VYKOR_DESKTOP_ATTACHMENTS=0` 关闭时 picker、drop、paste 和附件发送入口都不能绕过，但纯文字发送保持原流程。
 
 ## 后台活动与通知
 
@@ -222,7 +226,7 @@ Web 与 Desktop 从公开 SDK 接收限权会话活动。 `store.ts` 把已核�
 
 ### 附件准备与失败反馈
 
-`attachment-actions.ts` 统一处理文件选择、拖放和 `addClipboardFiles` 的准备过程。`DesktopComposerDraft.attachmentPreparation` 仅保存本次运行中的准备数量与错误；稳定标识用于在草稿迁移后找到当前归属，草稿被删除后不重新创建。准备期间输入区阻止发送，正文保持独立。上传回调按 draftId 和 taskId 找到当前草稿，终态忽略迟到结果；重试会创建新的 taskId。图片预览失败只属于卡片本地状态，不改变上传状态。
+`attachment-actions.ts` 统一处理浏览器文件选择、拖放和 `addClipboardFiles`。`DesktopComposerDraft.attachmentPreparation` 仅保存本次运行中的准备数量与错误；稳定标识用于在草稿迁移后找到当前归属，草稿被删除后不重新创建。准备期间输入区阻止发送，正文保持独立。上传回调按 draftId 和 taskId 找到原草稿，即使新会话创建后发生迁移也沿用原归属；终态忽略迟到结果，重试创建新的 taskId。连接撤销会清空原文件来源并把草稿卡片标为需重新添加，不改写正文或待核对提交。图片预览失败只属于卡片本地状态，不改变上传状态。
 
 ## 停止与上下文读取反馈
 
@@ -243,4 +247,8 @@ Web 与 Desktop 从公开 SDK 接收限权会话活动。 `store.ts` 把已核�
 草稿恢复与打开会话可以并发。恢复的待发送项按输入 ID 并入当前运行状态，当前请求已有的状态优先。若当前快照已确认原输入受理或完成，沿用普通会话更新的核对流程处理。一次恢复中，已处理的输入不会因后续旧数据分类再次出现。主窗口开始初始化时补读迁移后的活动游标；实时活动已经到达时继续使用当前状态。
 普通发送经 [ordinary-prompt.ts](./ordinary-prompt.ts) 调用限权 SDK。Desktop 和 Web 用同一套提交及核对判定，Desktop 文件与 Web 本地存储复用草稿编解码。[ordinary-creation.ts](./ordinary-creation.ts) 用保存的请求核对并继续创建，创建与首条消息各有独立 ID。页面标记待核对并保存原请求，运行进度来自 SDK 快照和事件。
 
+`session-observation.ts` 为每路观察独立检查事件位置是否递增；同连接只保存该会话库已核实的最高位置，供后续重开核对旧快照。两路同时读取同一会话时，较慢一路的正常事件不会被较快一路误判为倒退。
+
 恢复先查询原 ID 的创建或受理结果。已核实成功时可以在关闭写权限后接回原会话；只有确需创建或发送时，共用提交函数才检查当前库和对应写权限。权限不足时保留原记录，不能借恢复入口重发。
+
+附件入口回归位于 `__test__/direct-attachment-upload.test.ts`，直接通过限权 SDK 核对无桌面桥、丢失回执、取消、切换聊天和草稿迁移。`__test__/attachment-actions.test.ts` 覆盖批注与能力开关；附件测试辅助文件同放在 `__test__/`。

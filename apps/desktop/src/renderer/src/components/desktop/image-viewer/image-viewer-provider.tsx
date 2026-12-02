@@ -12,15 +12,15 @@ import {
   imageSourceAccess,
   imageSourceKey,
   makeGeneratedImageSource,
+  readImagePartRevision,
   type ConversationImageAccess,
   type ConversationImageScopes,
   type ImageGallery,
   type ImageSource,
 } from "./image-source"
-import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import type { SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
 import { isSupersededModelPart } from "@rzx/client"
-import type { DesktopDaemonStatus, DesktopSessionPart } from "@shared/session-types"
+import type { DesktopSessionPart } from "@shared/session-types"
 
 type ImageViewerContextValue = { openImage: (source: ImageSource, gallery?: ImageGallery) => void }
 const ImageViewerContext = createContext<ImageViewerContextValue | null>(null)
@@ -30,19 +30,19 @@ export const useConversationImageAccess = (kind: keyof ConversationImageScopes) 
   useContext(ConversationImageAccessContext)?.[kind]
 let lastImageScopeId = 0
 
-function daemonImageScope(daemon: DesktopDaemonStatus): string | undefined {
-  return daemon.phase === "ready" ? JSON.stringify([daemon.url, daemon.updatedAt]) : undefined
-}
-
 function indexConversationImages(sessionId: string | undefined, parts: readonly DesktopSessionPart[]) {
   const attachments = new Set<string>()
   const generated = new Map<string, DesktopSessionPart>()
+  const readParts = new Map<string, DesktopSessionPart>()
   for (const part of parts) {
     if (part.sessionId !== sessionId || part.status !== "completed") continue
     if (part.type === "attachment" && !isSupersededModelPart(part)) attachments.add(part.assetId)
     else if (part.metadata.generatedImage === true) generated.set(part.id, part)
+    if ((part.type === "tool" || part.type === "tool_result") && part.toolName === "Read" &&
+        !part.isError && !isSupersededModelPart(part))
+      readParts.set(part.id, part)
   }
-  return { attachments, generated }
+  return { attachments, generated, readParts }
 }
 
 export function useConversationImageScope(
@@ -51,15 +51,9 @@ export function useConversationImageScope(
   guard?: () => boolean,
   ordinary?: SessionReadAccess | null
 ): ConversationImageScopes | undefined {
-  const connection = useDesktopSessionStore((state) => daemonImageScope(state.daemonStatus))
-  const rootId = useDesktopSessionStore((state) => state.activeSessionId)
   const images = useMemo(() => indexConversationImages(sessionId, parts), [sessionId, parts])
-  // Main owns ordinary attachment reads independently of the SDK event stream.
-  // Auxiliary views additionally need their exact parent/task observation.
-  const auxiliaryRead = ordinary?.agent || ordinary?.sideChatParentId ? ordinary : undefined
-  const native = useImageScope(sessionId, images, guard, undefined, connection, rootId, auxiliaryRead)
-  const direct = useImageScope(ordinary === undefined ? undefined : sessionId, images, guard, ordinary)
-  return useMemo(() => native && { attachment: native, generated: direct ?? native }, [native, direct])
+  const access = useImageScope(sessionId, images, guard, ordinary)
+  return useMemo(() => access && { attachment: access, generated: access, toolRead: access }, [access])
 }
 
 function useImageScope(
@@ -67,16 +61,12 @@ function useImageScope(
   images: ReturnType<typeof indexConversationImages>,
   guard: (() => boolean) | undefined,
   ordinary: SessionReadAccess | null | undefined,
-  connection?: string,
-  rootId?: string | null,
-  attachmentRead?: SessionReadAccess | null,
 ): ConversationImageAccess | undefined {
   const scope = useMemo(() => {
     if (!sessionId) return undefined
     const listeners = new Set<() => void>()
     const state = {
       mounted: false,
-      revoked: false,
       images: undefined as typeof images | undefined,
       guard: undefined as (() => boolean) | undefined,
     }
@@ -86,20 +76,20 @@ function useImageScope(
     const access: ConversationImageAccess = {
       id: String(++lastImageScopeId),
       sessionId,
-      generatedRead: ordinary,
-      agent: attachmentRead?.agent,
-      sideChatParentId: attachmentRead?.sideChatParentId,
+      sessionRead: ordinary,
+      attachmentRead: ordinary ?? undefined,
+      agent: ordinary?.agent,
+      sideChatParentId: ordinary?.sideChatParentId,
       isCurrent: (source) => {
         if (!state.mounted || !state.images || state.guard?.() === false) return false
-        if (ordinary === undefined) {
-          const current = useDesktopSessionStore.getState()
-          if (!window.desktop || state.revoked || attachmentRead === null || attachmentRead?.signal.aborted || !connection || current.activeSessionId !== rootId ||
-              daemonImageScope(current.daemonStatus) !== connection) return false
-        } else if (source.kind !== "generated" || ordinary?.sessionID !== sessionId || ordinary.signal.aborted) {
-          return false
-        }
+        if (ordinary?.sessionID !== sessionId || ordinary.signal.aborted || ordinary.connection.signal.aborted) return false
         if (source.kind === "attachment") {
           return source.sessionId === sessionId && state.images.attachments.has(source.assetId)
+        }
+        if (source.kind === "tool-read") {
+          const part = state.images.readParts.get(source.partId)
+          return source.sessionId === sessionId &&
+            part?.messageId === source.messageId && readImagePartRevision(part) === source.partRevision
         }
         if (source.kind !== "generated" || source.sessionId !== sessionId) return false
         const part = state.images.generated.get(source.partId)
@@ -121,18 +111,12 @@ function useImageScope(
       access,
       attach() {
         state.mounted = true
-        const unsubscribe = ordinary === undefined ? useDesktopSessionStore.subscribe(notify) : undefined
-        const read = ordinary ?? attachmentRead
-        read?.signal.addEventListener("abort", notify)
-        const stopWatchingOwner = ordinary === undefined && window.desktop?.sessions?.onImageAccessRevoked?.((revokedId) => {
-          if (revokedId !== sessionId) return
-          state.revoked = true
-          notify()
-        })
+        const notifyAborted = () => notify()
+        ordinary?.signal.addEventListener("abort", notifyAborted)
+        ordinary?.connection.signal.addEventListener("abort", notifyAborted)
         return () => {
-          unsubscribe?.()
-          read?.signal.removeEventListener("abort", notify)
-          if (stopWatchingOwner) stopWatchingOwner()
+          ordinary?.signal.removeEventListener("abort", notifyAborted)
+          ordinary?.connection.signal.removeEventListener("abort", notifyAborted)
           state.mounted = false
           state.images = undefined
           queueMicrotask(() => {
@@ -146,7 +130,7 @@ function useImageScope(
         notify()
       },
     }
-  }, [sessionId, rootId, connection, ordinary, attachmentRead])
+  }, [sessionId, ordinary])
   useLayoutEffect(() => scope?.attach(), [scope])
   useLayoutEffect(() => scope?.update(images, guard), [scope, images, guard])
   return scope?.access

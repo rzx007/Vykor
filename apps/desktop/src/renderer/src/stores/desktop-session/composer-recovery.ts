@@ -133,14 +133,13 @@ export function decodeComposerRecovery(raw: unknown): RecoveredComposer {
 }
 
 function restoredAttachment(value: z.infer<typeof attachment>): z.infer<typeof attachment> {
-  if (value.status === "ready" && value.assetId && value.mediaType) return value
   return {
     ...value,
     status: "failed",
     progress: null,
     error: {
-      code: "source_unavailable",
-      message: "上传未完成或本地文件已失效，请移除此附件后重新选择。",
+      code: "attachment_source_expired",
+      message: "附件来源已失效，请移除后重新添加。",
       retryable: false,
     },
   }

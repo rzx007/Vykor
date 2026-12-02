@@ -9,6 +9,8 @@ import {
   type ImageSource,
 } from "./image-source"
 import { isSupersededModelPart } from "@rzx/client"
+import { getDraftAttachmentRead } from "@renderer/stores/desktop-session/attachment-upload"
+import { makeDraftAttachmentImageSource } from "./image-source"
 
 /** Called on open: the loaded transcript data includes images outside the virtual DOM. */
 export function collectConversationImageGallery(
@@ -78,13 +80,9 @@ export function collectDraftImageGallery(
     )
       continue
     seen.add(attachment.assetId)
-    sources.push({
-      kind: "attachment",
-      assetId: attachment.assetId,
-      name: attachment.displayName,
-      draftId: attachment.draftId,
-      readOnly,
-    })
+    const read = getDraftAttachmentRead(attachment.draftId)
+    if (read) sources.push(makeDraftAttachmentImageSource(attachment.assetId, attachment.displayName,
+      attachment.draftId, read, () => getDraftAttachmentRead(attachment.draftId) === read, readOnly))
   }
   return { id: `draft:${composerScope}`, sources, composerScope, canFeedback }
 }

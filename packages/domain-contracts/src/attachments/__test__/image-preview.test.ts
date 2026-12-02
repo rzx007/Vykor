@@ -9,7 +9,7 @@ import {
   safeImageMediaTypeFromName,
   validateSafeImageBytes,
   type SafeImageMediaType,
-} from "./safe-image-preview"
+} from "../index.js"
 
 describe("safe image preview", () => {
   it.each([

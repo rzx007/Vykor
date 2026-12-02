@@ -52,7 +52,7 @@ function attachParent(parentId: string) {
   useDesktopSessionStore.setState({
     activeSessionId: parentId,
     sessionView: { ...parent, libraryID: "library" },
-    sessionReadAccess: { sessionID: parentId, connection, signal: activeSource.signal },
+    sessionReadAccess: { sessionID: parentId, clientID: "11111111-1111-4111-8111-111111111111", connection, signal: activeSource.signal },
     sessions: [parent.session],
     loadStatus: "ready",
   })
@@ -101,7 +101,7 @@ beforeEach(() => {
   configure.mockReset().mockImplementation(async ({ sessionID }) => snapshots.get(sessionID)!.session)
   const fixture = {
     signal: lifetime.signal, observe: subscribe,
-    writeAccess: async () => ({ libraryID: "library", operations: [...SESSION_WRITE_OPERATIONS] }),
+    writeAccess: async () => ({ libraryID: "library", clientID: "11111111-1111-4111-8111-111111111111", operations: [...SESSION_WRITE_OPERATIONS] }),
     forkSideChat: createBranch, temporaryStatus: status, destroyTemporary: destroy, prompt,
     composerCatalog: async () => ({ commands: [], plugins: [] }),
     reconcilePrompt: async () => ({ status: "not_admitted" }),

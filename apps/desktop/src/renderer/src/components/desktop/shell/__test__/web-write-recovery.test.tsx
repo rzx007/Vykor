@@ -3,9 +3,12 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
-import { readWebComposer, saveWebDraft, saveWebSubmission } from "@renderer/stores/desktop-session/web-composer-recovery"
+import { clearWebOperation, readWebComposer, readWebOperations, reserveWebOperation, saveWebDraft, saveWebSubmission, type WebSessionOperation } from "@renderer/stores/desktop-session/web-composer-recovery"
 import { WebPromptComposer } from "../web-prompt-composer"
 import { WebSessionCreation } from "../web-session-creation"
+import { getDraftAttachmentRead } from "@renderer/stores/desktop-session/attachment-upload"
+import { WebSessionControls } from "../web-session-controls"
+import type { DesktopSessionView } from "@shared/session-types"
 
 let roots: Root[]
 let containers: HTMLDivElement[]
@@ -66,6 +69,92 @@ function promptConnection() {
     prompt, reconcilePrompt, accepted,
   }
 }
+
+it("sends a browser attachment without text and reconciles its original ordered draft IDs", async () => {
+  const { connection, prompt, reconcilePrompt } = promptConnection()
+  Object.assign(connection, {
+    capabilities: async () => ({ features: { ordinarySessionPrompt: 3 }, attachments: { uploadModes: ["single"], limits: {} } }),
+    attachments: { uploadDraft: async () => ({ id: "asset-a", displayName: "notes.txt", mediaType: "text/plain", sizeBytes: 3, status: "ready" }) },
+  })
+  const container = await mount(<WebPromptComposer connection={connection} viewSignal={connection.signal} libraryID="library" sessionId="session" canSend canRecover />)
+  const input = container.querySelector<HTMLInputElement>('input[type="file"]')
+  expect(input).not.toBeNull()
+  Object.defineProperty(input, "files", { configurable: true, value: [new File(["abc"], "notes.txt", { type: "text/plain" })] })
+  await act(async () => { input!.dispatchEvent(new Event("change", { bubbles: true })) })
+  await submit(container)
+  expect(readWebComposer("library", "session").pending[0]).toMatchObject({
+    content: "", attachments: [{ assetId: "asset-a", displayName: "notes.txt" }], draftAttachmentIds: [expect.any(String)],
+  })
+  const original = readWebComposer("library", "session").pending[0]!
+  const read = getDraftAttachmentRead(original.draftAttachmentIds![0]!)!
+  expect(read.signal.aborted).toBe(false)
+  await submit(container)
+  expect(prompt).toHaveBeenCalledTimes(1)
+  expect(reconcilePrompt.mock.calls[0][0]).toMatchObject({ attachments: [{ assetId: "asset-a", intent: "auto", displayName: "notes.txt" }], attachmentDraftIDs: [expect.any(String)] })
+  expect(readWebComposer("library", "session").pending).toEqual([])
+  expect(read.signal.aborted).toBe(true)
+})
+
+it.each([false, true])("keeps the original Web file owner through A-B-A remount (uploadPending=%s)", async uploadPending => {
+  const { connection, prompt, reconcilePrompt } = promptConnection()
+  const ready = Promise.withResolvers<{ id: string; displayName: string; mediaType: string; sizeBytes: number; status: string }>()
+  const discardDraft = vi.fn(async () => ({ status: "discarded" }))
+  Object.assign(connection, {
+    capabilities: async () => ({ features: { ordinarySessionPrompt: 3 }, attachments: { uploadModes: ["single"], limits: {} } }),
+    attachments: { uploadDraft: () => ready.promise, discardDraft },
+  })
+  const element = <WebPromptComposer connection={connection} viewSignal={connection.signal} libraryID="library" sessionId="session-a" canSend canRecover />
+  const first = await mount(element)
+  const input = first.querySelector<HTMLInputElement>('input[type="file"]')!
+  Object.defineProperty(input, "files", { configurable: true, value: [new File(["abc"], "notes.txt", { type: "text/plain" })] })
+  await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })) })
+  if (!uploadPending) {
+    await act(async () => ready.resolve({ id: "asset-a", displayName: "notes.txt", mediaType: "text/plain", sizeBytes: 3, status: "ready" }))
+    await submit(first)
+  }
+  const original = readWebComposer("library", "session-a").pending[0]
+  await act(() => roots.shift()!.unmount())
+  await mount(<WebPromptComposer connection={connection} viewSignal={connection.signal} libraryID="library" sessionId="session-b" canSend canRecover />)
+  const restored = await mount(element)
+  if (uploadPending) await act(async () => ready.resolve({ id: "asset-a", displayName: "notes.txt", mediaType: "text/plain", sizeBytes: 3, status: "ready" }))
+  expect(restored.textContent).not.toContain("来源已失效")
+  expect(discardDraft).not.toHaveBeenCalled()
+  await submit(restored)
+  if (original) {
+    expect(prompt).toHaveBeenCalledTimes(1)
+    expect(reconcilePrompt.mock.calls[0][0]).toMatchObject({ inputID: original.id, attachmentDraftIDs: original.draftAttachmentIds,
+      attachments: [{ assetId: "asset-a" }] })
+  } else expect(prompt).toHaveBeenCalledOnce()
+})
+
+it("keeps first-message attachment IDs while recovering a lost Web creation receipt", async () => {
+  const { connection, prompt } = promptConnection()
+  let created: string | undefined
+  const create = vi.fn(async (input: { sessionID: string }) => { created = input.sessionID; throw new TypeError("response lost") })
+  const reconcileCreation = vi.fn(async (input: { sessionID: string }) => ({ status: "created", session: {
+    id: input.sessionID, title: "new", cwd: "/project", status: "idle", createdAt: 1, updatedAt: 1, metadata: {},
+  } }))
+  Object.assign(connection, { create, reconcileCreation,
+    writeAccess: async () => ({ libraryID: "library", operations: ["create", "create.reconcile", "prompt", "prompt.reconcile"] }),
+    models: async () => ({ model: "default", models: [] }),
+    capabilities: async () => ({ features: { ordinarySessionPrompt: 3 }, attachments: { uploadModes: ["single"], limits: {} } }),
+    attachments: { uploadDraft: async () => ({ id: "asset-a", displayName: "notes.txt", mediaType: "text/plain", sizeBytes: 3, status: "ready" }) },
+  })
+  const container = await mount(<WebSessionCreation connection={connection} projects={[]}
+    access={{ libraryID: "library", operations: ["create", "create.reconcile"], outsideProject: true } as never} onCreated={() => {}} />)
+  const input = container.querySelector<HTMLInputElement>('input[type="file"]')
+  expect(input).not.toBeNull()
+  Object.defineProperty(input, "files", { configurable: true, value: [new File(["abc"], "notes.txt", { type: "text/plain" })] })
+  await act(async () => { input!.dispatchEvent(new Event("change", { bubbles: true })) })
+  await submit(container)
+  expect(created).toBeDefined()
+  const first = readWebComposer("library", created!).pending[0]!
+  expect(first).toMatchObject({ attachments: [{ assetId: "asset-a" }], draftAttachmentIds: [expect.any(String)] })
+  const retry = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "核对原创建请求")!
+  await act(async () => retry.click())
+  expect(create).toHaveBeenCalledTimes(1)
+  expect(prompt.mock.calls[0][0]).toMatchObject({ inputID: first.id, attachmentDraftIDs: first.draftAttachmentIds, attachments: [{ assetId: "asset-a" }] })
+})
 
 it.each([false, true])("reuses the durable request in another already-open page (simultaneous=%s)", async simultaneous => {
   const { connection, prompt, reconcilePrompt, accepted } = promptConnection()
@@ -222,4 +311,34 @@ it("still reconciles an uncertain creation when another page removes an earlier 
     expect(create).not.toHaveBeenCalled()
     expect(reconcileCreation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionID: "target" }), expect.anything())
   } finally { read.mockRestore() }
+})
+
+it("only clears the confirmed edit ID when two pages hold different edits", async () => {
+  const first: WebSessionOperation = { kind: "edit", input: { libraryID: "library", sessionID: "session", id: "edit-A", sourceMessageId: "source-A",
+    items: [{ type: "text", text: "Page A original" }], attachments: [] } }
+  const second: WebSessionOperation = { kind: "edit", input: { ...first.input, id: "edit-B", sourceMessageId: "source-B", items: [{ type: "text", text: "Page B replacement" }] } }
+  await Promise.all([reserveWebOperation(first), reserveWebOperation(second)])
+  await clearWebOperation(second)
+  expect(readWebOperations("library", "session")).toEqual([first])
+  const retry = await reserveWebOperation({ kind: "edit", input: { ...first.input, id: "would-be-new-ID" } })
+  expect(retry).toEqual({ record: first, retry: true })
+})
+
+it("re-submits the original pending Goal payload so the daemon can resume dispatch", async () => {
+  const record: WebSessionOperation = { kind: "goal.action", input: { libraryID: "library", sessionID: "session", goalID: "goal",
+    requestId: "pending-dispatch", expectedRevision: 1, action: "resume" } }
+  await reserveWebOperation(record)
+  const sequence: string[] = []
+  const applyGoalAction = vi.fn(async () => { sequence.push("resubmit"); return { id: "goal", objective: "original", revision: 3, status: "active" } })
+  const goalRequest = vi.fn(async () => { sequence.push("reconcile"); return { status: "pending" } })
+  const connection = { signal: new AbortController().signal, goalRequest, applyGoalAction } as unknown as SidebarConnection
+  const view = { libraryID: "library", session: { id: "session", metadata: {} }, inputs: [] } as unknown as DesktopSessionView
+  const container = await mount(<WebSessionControls view={view} access={{ connection, signal: connection.signal, libraryID: "library", sessionID: "session" }}
+    can={() => false} recovery={{}} cancelEditing={() => {}} />)
+  await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "核对原目标请求")!.click())
+  expect(sequence).toEqual(["reconcile", "resubmit"])
+  expect(goalRequest).toHaveBeenCalledExactlyOnceWith({ sessionID: "session", requestID: "pending-dispatch" }, expect.anything())
+  expect(applyGoalAction).toHaveBeenCalledExactlyOnceWith(record.input, expect.anything())
+  expect(container.textContent).toContain("目标请求已核实")
+  expect(readWebOperations("library", "session")).toEqual([])
 })

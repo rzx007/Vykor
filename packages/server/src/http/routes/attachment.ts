@@ -1,5 +1,6 @@
-import type { AttachmentAssetRecord } from "@vykor/protocol";
-import { AttachmentError, decodeAttachmentFilename } from "@vykor/services";
+import { createHash } from "node:crypto";
+import type { AttachmentAssetRecord, AttachmentDraftStatus } from "@vykor/protocol";
+import { AttachmentError, decodeAttachmentFilename, isAttachmentError } from "@vykor/services";
 import { Hono } from "hono";
 
 import type { AttachmentService } from "../../application/attachments/attachment-service.js";
@@ -25,7 +26,7 @@ export function createAttachmentRoutes(
   attachments: AttachmentRouteService,
   drafts?: ReturnType<typeof ordinaryAttachmentDrafts>,
 ): Hono {
-  async function upload(request: Request, signal?: AbortSignal) {
+  function uploadInput(request: Request) {
     const encodedName = request.headers.get("x-vykor-filename");
     if (!encodedName) throw new AttachmentError("attachment_invalid_request", "x-vykor-filename is required");
     const contentLength = parseContentLength(request.headers.get("content-length") ?? undefined);
@@ -33,8 +34,8 @@ export function createAttachmentRoutes(
       throw new AttachmentError("attachment_too_large", `attachment exceeds the ${attachments.limits.maxBytesPerFile} byte limit`);
     }
     const declaredMediaType = parseDeclaredMediaType(request.headers.get("content-type") ?? undefined);
-    return attachments.import({ displayName: decodeAttachmentFilename(encodedName), declaredMediaType,
-      content: request.body ?? emptyByteStream(), signal: signal ?? request.signal });
+    return { displayName: decodeAttachmentFilename(encodedName), declaredMediaType,
+      content: request.body ?? emptyByteStream() };
   }
   return new Hono()
     .post("/drafts/:draftId", async (c) => {
@@ -43,14 +44,27 @@ export function createAttachmentRoutes(
       const draftId = c.req.param("draftId");
       if (!validDraftId(draftId)) return errorResponse(400, "Invalid attachment draft ID");
       try {
-        const asset = await upload(request, drafts.signal(request));
-        return drafts.remember(request, draftId, asset.id) ?? jsonResponse(asset, 201);
+        return await drafts.upload(request, draftId, attachments, uploadInput(request));
       } catch (error) {
         return drafts.denied(request) ?? attachmentErrorResponse(error);
       }
     })
+    .get("/drafts/:draftId", c => {
+      if (!drafts?.scope(c.req.raw)) return errorResponse(403, "An ordinary session credential is required");
+      if (!validDraftId(c.req.param("draftId"))) return errorResponse(400, "Invalid attachment draft ID");
+      try {
+        return drafts.denied(c.req.raw) ?? jsonResponse(drafts.status(c.req.raw, c.req.param("draftId"), attachments));
+      } catch (error) { return attachmentErrorResponse(error); }
+    })
+    .post("/drafts/:draftId/discard", c => {
+      if (!drafts?.scope(c.req.raw)) return errorResponse(403, "An ordinary session credential is required");
+      if (!validDraftId(c.req.param("draftId"))) return errorResponse(400, "Invalid attachment draft ID");
+      try {
+        return drafts.denied(c.req.raw) ?? jsonResponse(drafts.discard(c.req.raw, c.req.param("draftId"), attachments));
+      } catch (error) { return attachmentErrorResponse(error); }
+    })
     .post("/", async (c) => {
-      try { return jsonResponse(await upload(c.req.raw), 201); }
+      try { return jsonResponse(await attachments.import({ ...uploadInput(c.req.raw), signal: c.req.raw.signal }), 201); }
       catch (error) { return attachmentErrorResponse(error); }
     })
     .get("/drafts/assets/:id", (c) => {
@@ -64,7 +78,7 @@ export function createAttachmentRoutes(
     .post("/drafts/assets/:id/discard", (c) => {
       const id = c.req.param("id");
       if (!drafts?.ownsAsset(c.req.raw, id)) return errorResponse(404, "Attachment draft unavailable");
-      try { return jsonResponse(attachments.delete(id)); }
+      try { return jsonResponse(drafts.discardAsset(c.req.raw, id, attachments)); }
       catch (error) { return attachmentErrorResponse(error); }
     })
     .get("/:id/content", (c) => attachmentContent(attachments, c.req.raw, c.req.param("id")))
@@ -104,10 +118,10 @@ export function createSessionAttachmentRoutes(attachments: AttachmentRouteServic
     });
 }
 
-function attachmentMetadata(attachments: AttachmentRouteService, id: string): Response {
+function attachmentMetadata(attachments: AttachmentRouteService, id: string, status = 200): Response {
   try {
     const { chatSources: _sources, ...asset } = attachments.get(id);
-    return jsonResponse(asset);
+    return jsonResponse(asset, status);
   } catch (error) {
     return attachmentErrorResponse(error);
   }
@@ -171,31 +185,158 @@ async function attachmentContent(attachments: AttachmentRouteService, request: R
 }
 
 export function ordinaryAttachmentDrafts(access: SessionAccess) {
-  const uploaded = new WeakMap<AbortSignal, Map<string, string>>();
+  type Draft = {
+    status: "uploading" | "ready" | "failed" | "discarded";
+    metadata?: string;
+    assetId?: string;
+    pending?: Promise<void>;
+    stop: AbortController;
+  };
+  const uploaded = new WeakMap<AbortSignal, Map<string, Draft>>();
+  const scopeOf = (request: Request) => access.scopeSignal(request);
+  function records(request: Request, attachments: AttachmentRouteService): Map<string, Draft> {
+    const scope = scopeOf(request)!;
+    let records = uploaded.get(scope);
+    if (!records) {
+      records = new Map();
+      uploaded.set(scope, records);
+      const ownedRecords = records;
+      scope.addEventListener("abort", () => {
+        for (const draft of ownedRecords.values()) {
+          draft.status = "discarded";
+          draft.stop.abort();
+          if (draft.assetId) cleanupAsset(attachments, draft.assetId);
+        }
+        ownedRecords.clear();
+      }, { once: true });
+    }
+    return records;
+  }
+  function find(request: Request, draftId: string) {
+    const scope = scopeOf(request);
+    return scope && uploaded.get(scope)?.get(draftId);
+  }
+  function status(request: Request, draftId: string, attachments: AttachmentRouteService): AttachmentDraftStatus {
+    const draft = find(request, draftId);
+    if (!draft) return { status: "unknown" };
+    if (draft.status === "ready" && draft.assetId) {
+      try {
+        const { chatSources: _sources, ...asset } = attachments.get(draft.assetId);
+        if (asset.status === "ready") return { status: "ready", asset };
+        draft.status = asset.status === "deleted" ? "discarded" : "failed";
+      } catch (error) {
+        if (!isAttachmentError(error) || error.code !== "attachment_not_found") throw error;
+        draft.status = "discarded";
+      }
+    }
+    return { status: draft.status === "ready" ? "failed" : draft.status };
+  }
+  function discard(request: Request, draftId: string, attachments: AttachmentRouteService): AttachmentDraftStatus {
+    const entries = records(request, attachments);
+    const draft = entries.get(draftId) ?? { status: "discarded", stop: new AbortController() };
+    if (draft.status === "ready" && draft.assetId) attachments.delete(draft.assetId);
+    draft.status = "discarded";
+    draft.stop.abort();
+    entries.set(draftId, draft);
+    return { status: "discarded" };
+  }
   return {
-    scope: (request: Request) => access.scopeSignal(request),
+    scope: scopeOf,
     signal: (request: Request) => access.streamSignal(request),
     denied: (request: Request) => access.checkLifetime(request),
-    remember(request: Request, draftId: string, assetId: string) {
+    status,
+    discard,
+    async upload(request: Request, draftId: string, attachments: AttachmentRouteService,
+      input: { displayName: string; declaredMediaType?: string; content: ReadableStream<Uint8Array> }): Promise<Response> {
       const denied = access.checkLifetime(request);
       if (denied) return denied;
-      const scope = access.scopeSignal(request);
+      const scope = scopeOf(request);
       if (!scope) return errorResponse(403, "An ordinary session credential is required");
       request.signal.throwIfAborted();
-      const drafts = uploaded.get(scope) ?? new Map<string, string>();
-      drafts.set(draftId, assetId);
-      uploaded.set(scope, drafts);
+      const entries = records(request, attachments);
+      const metadata = JSON.stringify([input.displayName, input.declaredMediaType ?? null]);
+      let draft = entries.get(draftId);
+      if (draft?.status === "discarded") return errorResponse(409, "Attachment draft was discarded");
+      if (draft && draft.metadata !== metadata) return errorResponse(409, "Attachment draft metadata conflicts with the original upload");
+      if (draft?.status === "uploading" || draft?.status === "ready") {
+        const signal = AbortSignal.any([access.streamSignal(request), draft.stop.signal]);
+        const sha256 = await hashUpload(input.content, attachments.limits.maxBytesPerFile, signal);
+        if (draft.pending) await waitForDraft(draft.pending, signal);
+        const denied = access.checkLifetime(request);
+        if (denied) return denied;
+        if (draft.status !== "ready" || !draft.assetId) return errorResponse(409, "Original attachment upload is not ready");
+        const asset = attachments.get(draft.assetId);
+        if (asset.status !== "ready" || asset.sha256 !== sha256) return errorResponse(409, "Attachment draft content conflicts with the original upload");
+        return attachmentMetadata(attachments, draft.assetId, 201);
+      }
+      // A verified failure has no ready asset. Preserve its metadata, but allow an explicit retry.
+      draft = { status: "uploading", metadata, stop: new AbortController() };
+      entries.set(draftId, draft);
+      const current = draft;
+      let failure: unknown;
+      current.pending = attachments.import({ ...input, signal: AbortSignal.any([access.streamSignal(request), current.stop.signal]) })
+        .then(asset => {
+          current.assetId = asset.id;
+          if (current.status === "discarded" || scope.aborted || access.checkLifetime(request)) {
+            current.status = "discarded";
+            cleanupAsset(attachments, asset.id);
+          } else current.status = "ready";
+        }, error => {
+          failure = error;
+          if (current.status !== "discarded") current.status = "failed";
+        });
+      await current.pending;
+      const expired = access.checkLifetime(request);
+      if (expired) return expired;
+      if (current.status === "discarded") return errorResponse(409, "Attachment draft was discarded");
+      if (failure) throw failure;
+      return attachmentMetadata(attachments, current.assetId!, 201);
+    },
+    discardAsset(request: Request, assetId: string, attachments: AttachmentRouteService) {
+      const scope = scopeOf(request)!;
+      const draft = [...uploaded.get(scope)!.values()].find(draft => draft.status === "ready" && draft.assetId === assetId)!;
+      const asset = attachments.delete(assetId);
+      draft.status = "discarded";
+      draft.stop.abort();
+      return asset;
     },
     owns(request: Request, draftId: string, assetId: string) {
-      const scope = access.scopeSignal(request);
-      return !!scope && !scope.aborted && uploaded.get(scope)?.get(draftId) === assetId;
+      const scope = scopeOf(request);
+      const draft = scope && uploaded.get(scope)?.get(draftId);
+      return !!scope && !scope.aborted && !access.checkLifetime(request) && draft?.status === "ready" && draft.assetId === assetId;
     },
     ownsAsset(request: Request, assetId: string) {
-      const scope = access.scopeSignal(request);
+      const scope = scopeOf(request);
       return !!scope && !scope.aborted && !access.checkLifetime(request) &&
-        [...(uploaded.get(scope)?.values() ?? [])].includes(assetId);
+        [...(uploaded.get(scope)?.values() ?? [])].some(draft => draft.status === "ready" && draft.assetId === assetId);
     },
   };
+}
+
+function cleanupAsset(attachments: AttachmentRouteService, id: string): void {
+  try { attachments.delete(id); } catch { /* Referenced history remains owned by its session. */ }
+}
+
+async function hashUpload(content: ReadableStream<Uint8Array>, maxBytes: number, signal: AbortSignal): Promise<string> {
+  const hash = createHash("sha256");
+  let size = 0;
+  await content.pipeTo(new WritableStream<Uint8Array>({ write(chunk) {
+    size += chunk.byteLength;
+    if (size > maxBytes) throw new AttachmentError("attachment_too_large", `attachment exceeds the ${maxBytes} byte limit`);
+    hash.update(chunk);
+  } }), { signal });
+  return hash.digest("hex");
+}
+
+async function waitForDraft(pending: Promise<void>, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  let abort!: () => void;
+  try {
+    await Promise.race([pending, new Promise<never>((_resolve, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+    })]);
+  } finally { signal.removeEventListener("abort", abort); }
 }
 
 export function validDraftId(id: unknown): id is string {

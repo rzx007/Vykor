@@ -10,7 +10,7 @@ import type {
   AttachmentImageReader,
   AttachmentTextReader,
 } from "./attachment-access.js";
-import { isAttachmentUri, parseAttachmentUri } from "./attachment-uri.js";
+import { attachmentResourceUri, isAttachmentUri, parseAttachmentUri } from "./attachment-uri.js";
 import { officeTextLines } from "./attachment-access.js";
 
 export function createAttachmentReadTool(options: {
@@ -183,7 +183,8 @@ export function createAttachmentReadTool(options: {
           return {
             content: [{ type: "image", source: { type: "file", path: image.path, mediaType: image.mediaType, sizeBytes: image.bytes.byteLength } }],
             executionState: "completed",
-            compactSummary: `Read completed: ${path}; image`,
+            compactSummary: `Read completed: ${attachmentResourceUri(image.assetId, image.displayName)}; image`,
+            metadata: { attachmentReadImage: { assetId: image.assetId, displayName: image.displayName } },
           };
         }
         const slice = await options.attachmentReader.readText({

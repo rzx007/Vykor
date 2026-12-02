@@ -4,14 +4,14 @@ import type { DesktopSessionRecord } from "@shared/session-types"
 import type { SidebarConnection } from "./sidebar-query"
 
 export function usesDirectSessionRead(session?: DesktopSessionRecord): boolean {
-  return typeof window !== "undefined" && typeof window.desktop?.sessions?.readAccess === "function" &&
-    (!session || isOrdinarySessionReadTarget(session) || (session.storage === "memory" &&
-      session.metadata.childId === undefined && session.metadata.origin !== "child_session"))
+  return !session || isOrdinarySessionReadTarget(session) || (session.storage === "memory" &&
+    session.metadata.childId === undefined && session.metadata.origin !== "child_session")
 }
 
 export interface SessionReadAccess {
   sessionID: string
   libraryID?: string
+  clientID?: string
   connection: SidebarConnection
   signal: AbortSignal
   agent?: AgentSessionViewTarget
@@ -39,6 +39,7 @@ export function observeSession(
   const viewKey = JSON.stringify([sessionID, agent?.parentSessionID, agent?.taskID, sideChatParentId])
   const positions = lastObserved.get(connection) ?? new Map<string, ObservedPosition>()
   lastObserved.set(connection, positions)
+  let previous = positions.get(viewKey)
   const current = AbortSignal.any([connection.signal, signal])
   let connected: AbortController | undefined
   let access: SessionReadAccess | undefined
@@ -54,18 +55,19 @@ export function observeSession(
     try {
       for await (const view of connection.observe(sessionID, current, agent)) {
         if (current.aborted) return
-        const previous = positions.get(viewKey)
         if (previous?.libraryID === view.libraryID && view.cursor < previous.cursor) {
           throw new StaleSessionSnapshotError()
         }
-        positions.set(viewKey, { libraryID: view.libraryID, cursor: view.cursor })
+        previous = { libraryID: view.libraryID, cursor: view.cursor }
+        const highest = positions.get(viewKey)
+        if (highest?.libraryID !== view.libraryID || highest.cursor < view.cursor) positions.set(viewKey, previous)
         if (view.status === "reconnecting") {
           connected?.abort()
           connected = undefined
           access = undefined
         } else if (!connected) {
           connected = new AbortController()
-          access = { sessionID, libraryID: view.libraryID, connection, signal: AbortSignal.any([current, connected.signal]), agent, sideChatParentId }
+          access = { sessionID, libraryID: view.libraryID, clientID: connection.clientID, connection, signal: AbortSignal.any([current, connected.signal]), agent, sideChatParentId }
         }
         if (view.event?.type === "session.message.part.delta") {
           pending = view

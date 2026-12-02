@@ -69,7 +69,8 @@ afterEach(async () => {
 async function showImage(
   imageBytes = bytes,
   onFeedback = vi.fn(async () => {}),
-  name = "screen.png"
+  name = "screen.png",
+  isCurrent?: () => boolean
 ) {
   await act(async () =>
     root.render(
@@ -80,6 +81,7 @@ async function showImage(
         name={name}
         onClose={() => {}}
         onFeedback={onFeedback}
+        {...{ isCurrent }}
         navigationGuardRef={navigationGuard}
       />
     )
@@ -95,13 +97,13 @@ async function showImage(
   await act(async () => vi.advanceTimersByTimeAsync(100))
 }
 
-async function mount(onFeedback = vi.fn(async () => {}), openComments = true) {
+async function mount(onFeedback = vi.fn(async () => {}), openComments = true, isCurrent?: () => boolean) {
   const key = await imageAnnotationKey(bytes)
   localStorage.setItem(
     key,
     JSON.stringify([{ id: "one", x: 20, y: 10, width: 40, height: 30, comment: "增加间距" }])
   )
-  await showImage(bytes, onFeedback)
+  await showImage(bytes, onFeedback, "screen.png", isCurrent)
   if (openComments)
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="批注"]')!.click())
   return key
@@ -136,6 +138,38 @@ it("waits for asynchronous annotation initialization before enabling image tools
   await showImage()
   expect(host.querySelector<HTMLButtonElement>('[aria-label="添加批注"]')!.disabled).toBe(false)
   expect(resizeCallbacks.has(host.querySelector('[aria-label="图片画布"]')!)).toBe(true)
+})
+
+it("loads, zooms and downloads an ordinary Web image without Desktop storage or annotation controls", async () => {
+  vi.stubGlobal("desktop", undefined)
+  const feedback = vi.fn()
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+  const objectUrl = vi.fn(() => "blob:web-download")
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: objectUrl })
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() })
+  await act(async () => root.render(<ImageViewer bytes={bytes} url="blob:authorized" name="web.png" onFeedback={feedback} />))
+  const image = host.querySelector("img")!
+  Object.defineProperties(image, { naturalWidth: { value: 200 }, naturalHeight: { value: 100 } })
+  await act(async () => {
+    image.dispatchEvent(new Event("load"))
+    await vi.waitFor(() => expect(image.style.width).toBe("200px"))
+  })
+  expect(host.querySelector<HTMLButtonElement>('[aria-label="下载原图"]')!.disabled).toBe(false)
+  expect(host.querySelector('[aria-label="图片批注工具"]')).toBeNull()
+  expect(host.querySelector("svg.a9s-annotationlayer")).toBeNull()
+  expect(host.querySelector('[role="status"]')).toBeNull()
+  const viewport = host.querySelector<HTMLElement>('[aria-label="图片画布"]')!
+  viewport.getBoundingClientRect = () => ({ left: 40, top: 20, width: 300, height: 300 }) as DOMRect
+  await act(async () => resizeCallbacks.get(viewport)!([], {} as ResizeObserver))
+  const scale = imageTransform().scale
+  await act(async () => { wheelImage({ deltaY: 100 }) })
+  expect(imageTransform().scale).toBeLessThan(scale)
+  await act(async () => viewport.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true })))
+  expect(host.querySelector('[data-image-mode="annotate"]')).toBeNull()
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="下载原图"]')!.click())
+  expect(click).toHaveBeenCalledOnce()
+  expect(objectUrl).toHaveBeenCalledWith(expect.objectContaining({ size: bytes.byteLength, type: "image/png" }))
+  expect(feedback).not.toHaveBeenCalled()
 })
 
 it.each([
@@ -315,6 +349,59 @@ it("rejects immediate navigation and repeated actions while feedback is being ex
   await act(async () => finish())
   expect(await canNavigate()).toBe(true)
   expect(host.textContent).not.toContain("正在处理图片")
+})
+
+it.each([
+  ["复制原图", "revoked"], ["下载批注图", "revoked"],
+  ["复制原图", "unmounted"], ["下载批注图", "unmounted"],
+  ["复制原图", "replaced"], ["下载批注图", "replaced"],
+  ["复制原图", "current"], ["下载批注图", "current"],
+  ["复制原图", "clipboard-resolved-after-revoke"], ["复制原图", "clipboard-rejected-after-revoke"],
+] as const)("%s checks its source and viewer after encoding (%s)", async (action, lifetime) => {
+  const clipboardPending = lifetime === "clipboard-resolved-after-revoke" || lifetime === "clipboard-rejected-after-revoke"
+  let finishWrite!: (error?: Error) => void
+  const write = vi.fn(async () => {
+    if (clipboardPending) await new Promise<void>((resolve, reject) => {
+      finishWrite = error => { if (error) reject(error); else resolve() }
+    })
+  })
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard")
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write } })
+  vi.stubGlobal("ClipboardItem", class {})
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL = vi.fn(() => "blob:export")
+    static revokeObjectURL = vi.fn()
+  })
+  const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+  const context = { drawImage: vi.fn(), strokeRect: vi.fn(), fillRect: vi.fn(), fillText: vi.fn() }
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as CanvasRenderingContext2D)
+  let finish!: BlobCallback
+  const encode = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(callback => { finish = callback })
+  let current = true
+  try {
+    await mount(undefined, false, () => current)
+    const button = host.querySelector<HTMLButtonElement>(`[aria-label="${action}"]`)!
+    await act(async () => button.click())
+    expect(encode).toHaveBeenCalledOnce()
+    expect(write).not.toHaveBeenCalled()
+    expect(download).not.toHaveBeenCalled()
+    if (lifetime === "revoked") current = false
+    if (lifetime === "unmounted") await act(async () => root.render(null))
+    if (lifetime === "replaced") host.querySelector("img")!.src = "blob:replacement"
+    await act(async () => finish(new Blob(["png"], { type: "image/png" })))
+    expect(write).toHaveBeenCalledTimes((lifetime === "current" && action === "复制原图") || clipboardPending ? 1 : 0)
+    expect(download).toHaveBeenCalledTimes(lifetime === "current" && action === "下载批注图" ? 1 : 0)
+    if (clipboardPending) {
+      current = false
+      await act(async () => finishWrite(lifetime === "clipboard-rejected-after-revoke" ? new Error("迟到的剪贴板错误") : undefined))
+      expect(host.textContent).not.toContain("已复制原图")
+      expect(host.textContent).not.toContain("迟到的剪贴板错误")
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(1000))
+  } finally {
+    if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard)
+    else Reflect.deleteProperty(navigator, "clipboard")
+  }
 })
 
 it("leaves editing and drawing arrow keys alone while button navigation can finish the draft", async () => {

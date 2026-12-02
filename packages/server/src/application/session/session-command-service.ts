@@ -73,6 +73,10 @@ export interface SessionCommandRuntimeControl {
 
 export interface SessionCommandOperationGate {
   waitForBarrier?(target: { kind: "session"; sessionId: string; cwd: string }): Promise<void>;
+  tryEnterClosingBarrier(
+    target: { kind: "session"; sessionId: string; cwd: string },
+    descriptor: { operationId: string; operationName: string; startedAt: number },
+  ): { release(): void; waitForShared(): Promise<void> } | null | undefined;
   tryEnterBarrier(
     target: { kind: "session"; sessionId: string; cwd: string },
     predicate: () => boolean,
@@ -601,7 +605,7 @@ export class SessionCommandService {
   private async deleteTree(sessionId: string, guard: (() => void) | undefined, documentClosed: boolean): Promise<string[]> {
     this.assertReady();
     guard?.();
-    const leases: Array<{ release(): void }> = [];
+    const leases: Array<{ release(): void; waitForShared(): Promise<void> }> = [];
     const release = () => { for (const lease of leases.splice(0).reverse()) lease.release(); };
     const interruptedRuns = new Map<string, string[]>();
     const stop = async (id: string) => {
@@ -611,14 +615,6 @@ export class SessionCommandService {
       await this.options.runtimeControl.interruptLiveChild(id, "Session deleted");
       interruptedRuns.set(id, [interrupted.activeRunId, ...interrupted.queuedRunIds].filter((runId): runId is string => !!runId));
     };
-    if (documentClosed) {
-      // An App tool can hold a shared lease until its Run is interrupted. Stop new
-      // admissions and signal existing work before waiting for an exclusive lease.
-      const checkpoint = this.options.events.checkpoint();
-      const ids = this.visitDeletionTree(sessionId, session => this.options.sessions.beginArchive(session.id));
-      this.options.events.publishSince(checkpoint);
-      for (const id of ids) await stop(id);
-    }
     try {
       let sessionIds: string[];
       for (;;) {
@@ -632,7 +628,15 @@ export class SessionCommandService {
           await this.options.operationGate.waitForBarrier(error.target);
         }
       }
+      guard?.();
+      const beforeClosing = this.options.events.checkpoint();
+      for (const id of sessionIds) this.options.sessions.beginArchive(id);
+      this.options.events.publishSince(beforeClosing);
       for (const id of sessionIds) await stop(id);
+      for (const lease of leases) {
+        await lease.waitForShared();
+        guard?.();
+      }
       for (const id of [...sessionIds].reverse()) {
         await this.options.runtimeControl.waitForRuns(interruptedRuns.get(id) ?? []);
         guard?.();
@@ -657,11 +661,10 @@ export class SessionCommandService {
     return [sessionId, ...children.flatMap(child => this.visitDeletionTree(child.id, visit))];
   }
 
-  private acquireDeletionBarrier(session: SessionRecord): { release(): void } {
+  private acquireDeletionBarrier(session: SessionRecord): { release(): void; waitForShared(): Promise<void> } {
     const target = { kind: "session" as const, sessionId: session.id, cwd: session.cwd };
-    const lease = this.options.operationGate.tryEnterBarrier(
+    const lease = this.options.operationGate.tryEnterClosingBarrier(
       target,
-      () => true,
       {
         operationId: randomUUID(),
         operationName: "删除会话",
@@ -677,9 +680,8 @@ export class SessionCommandService {
     const current = this.options.sessions.getSession(sessionId);
     if (!current) throw new SessionApplicationError(404, `Session not found: ${sessionId}`);
     if (current.status === "archived") return current;
-    const lease = this.options.operationGate.tryEnterBarrier(
+    const lease = this.options.operationGate.tryEnterClosingBarrier(
       { kind: "session", sessionId, cwd: current.cwd },
-      () => true,
       {
         operationId: randomUUID(),
         operationName: "归档会话",
@@ -699,6 +701,7 @@ export class SessionCommandService {
 
       const children = this.options.sessions.listChildSessions(sessionId);
       await liveInterrupt;
+      await lease.waitForShared();
       // Once marked closing, finish the accepted archive. Recheck its relations
       // before affecting any descendant after an asynchronous stop.
       checkRelations?.();

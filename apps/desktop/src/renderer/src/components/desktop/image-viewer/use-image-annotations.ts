@@ -9,7 +9,7 @@ import {
   type Rectangle,
 } from "@annotorious/annotorious"
 import { imageAnnotationKey, parseImageRegions, type ImageRegion } from "./image-annotations"
-import { isSafeImagePreviewLayout } from "@shared/safe-image-preview"
+import { isSafeImagePreviewLayout } from "@vykor/protocol"
 
 const DRAFT_SAVE_ERROR = "批注草稿未能保存，关闭窗口前请先加入聊天"
 
@@ -54,6 +54,7 @@ export function useImageAnnotations(
   drawing: boolean,
   mediaType: string
 ) {
+  const canAnnotate = typeof window.desktop?.businessData !== "undefined"
   const hostRef = useRef<HTMLDivElement>(null)
   const imageRef = useRef<HTMLImageElement | null>(null)
   const annotatorRef = useRef<ImageAnnotator | null>(null)
@@ -83,7 +84,7 @@ export function useImageAnnotations(
       image.onerror = () => reject(new Error("无法显示这张图片"))
       image.src = objectUrl
     })
-    void Promise.all([load, imageAnnotationKey(bytes)])
+    void Promise.all([load, canAnnotate ? imageAnnotationKey(bytes) : Promise.resolve("")])
       .then(async ([, key]) => {
         if (disposed) return
         const width = image.naturalWidth,
@@ -93,6 +94,10 @@ export function useImageAnnotations(
         image.style.width = `${width}px`
         image.style.height = `${height}px`
         setDimensions({ width, height })
+        if (!canAnnotate) {
+          setReady(true)
+          return
+        }
         annotator = createImageAnnotator(image, { autoSave: true, drawingEnabled: false })
         annotator.setDrawingTool("rectangle")
         annotatorRef.current = annotator
@@ -203,7 +208,7 @@ export function useImageAnnotations(
       host.replaceChildren()
       if (!url) URL.revokeObjectURL(objectUrl)
     }
-  }, [bytes, url, name, mediaType])
+  }, [bytes, url, name, mediaType, canAnnotate])
 
   useEffect(() => {
     const annotator = annotatorRef.current
@@ -218,6 +223,7 @@ export function useImageAnnotations(
     imageRef,
     regions,
     dimensions,
+    canAnnotate,
     ready,
     error,
     history,

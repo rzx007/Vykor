@@ -198,6 +198,7 @@ export class VykorHttpServer {
   private listener?: Listener;
   private listenResult?: ListenResult;
   private closePromise?: Promise<void>;
+  private sessionAccess?: SessionAccess;
   private restartPreparedHealth?: VykorServerHealth & { ready: false; accepting: false; restartPrepared: true };
 
   constructor(options: VykorServerOptions = {}) {
@@ -305,10 +306,15 @@ export class VykorHttpServer {
 
   private async closeWork(): Promise<void> {
     this.closeDesktopBridges();
+    const failures: unknown[] = [];
+    try {
+      await this.sessionAccess?.dispose();
+    } catch (error) {
+      failures.push(error);
+    }
     const shutdown = this.ownsApplication
       ? this.application.close()
       : Promise.resolve();
-    const failures: unknown[] = [];
     try {
       this.eventHub.closeClients();
     } catch (error) {
@@ -342,15 +348,22 @@ export class VykorHttpServer {
     outsideRoot: string,
     resolveRuntimeSettings: (cwd?: string) => Promise<Record<string, unknown>>,
   ): void {
+    const dataRoot = getDataRoot();
     const access = new SessionAccess(
       () => this.application.projects.list({ includeArchived: true }),
       sessionId => this.application.queries.getSession(sessionId),
       outsideRoot,
       new Set(process.env.VYKOR_DISABLE_ORDINARY_SESSION_BATCHES?.split(",").map(value => value.trim().toUpperCase())),
       id => this.store.runs.getSessionTask(id),
+      {
+        children: id => this.store.sessions.listChildren(id, { includeArchived: true }),
+        remove: (id, guard) => this.application.commands.deleteReleasedTemporaryTree(id, guard),
+        failed: error => this.log({ level: "warn", event: "session-client.cleanup.failed", error: String(error) }),
+      },
     );
+    this.sessionAccess = access;
     const ordinaryCreation = ordinarySessionCreation({
-      access, libraryId: this.store.libraryId, commands: this.application.commands, outsideRoot, dataRoot: getDataRoot(),
+      access, libraryId: this.store.libraryId, commands: this.application.commands, outsideRoot, dataRoot,
       session: id => this.store.sessions.get(id),
       plan: id => this.store.sessions.getOrdinaryCreation(id),
       reserve: plan => this.store.sessions.reserveOrdinaryCreation(plan),
@@ -427,7 +440,8 @@ export class VykorHttpServer {
         const denied = access.verify(c.req.raw, bearer, c.req.path);
         if (denied) return errorResponse(denied, denied === 401 ? "Session credential is invalid, expired or revoked" : "Session credential does not allow this request");
         await next();
-        c.res.headers.set("cache-control", "no-store");
+        if (c.res.headers.get("cache-control") !== "private, no-store")
+          c.res.headers.set("cache-control", "no-store");
         return;
       } else {
         if (!this.authorized(c) || (!this.token && c.req.header("origin") &&
@@ -446,19 +460,23 @@ export class VykorHttpServer {
         const grant = access.issue(await readJson(c));
         return c.json(grant, 201, { "cache-control": "no-store" });
       } catch (error) {
-        return errorResponse(400, error instanceof Error ? error.message : "Invalid session grant");
+        return error instanceof SessionAccessDenied ? error.response
+          : errorResponse(400, error instanceof Error ? error.message : "Invalid session grant");
       }
     });
-    this.app.delete("/session-access/:id", c => {
-      if (!this.token || c.req.header("origin")) return errorResponse(403, "Session grants require a trusted native client");
-      access.revoke(c.req.param("id"));
-      return c.body(null, 204);
-    });
-    this.app.delete("/session-access/documents/:id", async c => {
+    this.app.delete("/session-access/:id", async c => {
       if (!this.token || c.req.header("origin")) return errorResponse(403, "Session grants require a trusted native client");
       try {
-        await access.closeDocument(c.req.param("id"), id => this.store.sessions.listChildren(id, { includeArchived: true }),
-          (id, guard) => this.application.commands.deleteReleasedTemporaryTree(id, guard));
+        await access.revoke(c.req.param("id"));
+        return c.body(null, 204);
+      } catch (error) {
+        return error instanceof SessionAccessDenied ? error.response : applicationErrorResponse(error, 409);
+      }
+    });
+    this.app.delete("/session-access/clients/:id", async c => {
+      if (!this.token || c.req.header("origin")) return errorResponse(403, "Session grants require a trusted native client");
+      try {
+        await access.closeClient(c.req.param("id"));
         return c.body(null, 204);
       } catch (error) {
         return error instanceof SessionAccessDenied ? error.response : applicationErrorResponse(error, 409);
@@ -471,7 +489,7 @@ export class VykorHttpServer {
       ? c.json({ id: this.store.libraryId }, 200, { "cache-control": "no-store" })
       : errorResponse(401, "Session library identity requires an authenticated connection"));
     this.app.get("/session-sidebar/write-access", c => access.isScoped(c.req.raw) ? c.json({
-      libraryID: this.store.libraryId, operations: access.writeOperations(c.req.raw),
+      libraryID: this.store.libraryId, clientID: access.clientID(c.req.raw), operations: access.writeOperations(c.req.raw),
       outsideProject: access.canCreateOutsideProject(c.req.raw),
     }, 200, { "cache-control": "no-store" }) : errorResponse(403, "An ordinary session credential is required"));
     this.app.get("/session-sidebar/models", c => ordinaryCreation.models(c.req.raw, c.req.query("projectId"), c.req.query("sessionId")));
@@ -567,6 +585,7 @@ export class VykorHttpServer {
     );
     this.app.route("/", createMaintenanceRoutes({ registeredDaemon, maintenance: this.application.createMaintenanceService?.({ settings: this.services.settings, logs: () => this.maintenanceLogs,
       beforeClose: () => {
+        access.retireForApplicationClose();
         this.closeDesktopBridges();
         this.restartPreparedHealth = { ok: true, ...(this.version ? { version: this.version } : {}),
           ...this.application.control.healthSnapshot(),
@@ -717,6 +736,7 @@ export class VykorHttpServer {
       "/sessions",
       createSessionRoutes({
         access,
+        dataRoot,
         ordinaryCreation,
         queries: this.application.queries,
         commands: this.application.commands,

@@ -99,9 +99,9 @@ export function createStartSessionAction(
     if (!connection) throw new Error("请连接普通会话库，原草稿已保留。")
     const originalLibrary = connection.library().catch(() => undefined)
     const computerEnabled = !saved &&
-      (await window.desktop.computer?.getSettings?.())?.enabled === true
+      (await window.desktop?.computer?.getSettings?.())?.enabled === true
     const interactiveUiEnabled = !saved &&
-      (await window.desktop.settings?.getInteractiveUiEnabled?.().catch(() => false)) === true
+      (await window.desktop?.settings?.getInteractiveUiEnabled?.().catch(() => false)) === true
     let recovered = saved
     await get().restoreComposerRecovery()
     if (!get().composerRecoveryReady) throw new Error("草稿恢复尚未完成，本次未提交。")
@@ -160,7 +160,7 @@ export function createStartSessionAction(
         sessionID: "ordinary-" + globalThis.crypto.randomUUID(),
         projectId: project?.id,
         location: project ? options?.taskLocation ??
-          (await window.desktop.gitSettings?.readPreferences?.())?.defaultTaskLocation ?? "current" : "current",
+          (await window.desktop?.gitSettings?.readPreferences?.())?.defaultTaskLocation ?? "current" : "current",
         ...runtime,
       }
       const requireComputer = !recovered && computerEnabled &&

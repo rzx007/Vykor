@@ -12,6 +12,10 @@ export interface DaemonOperationLease {
   release(): void;
 }
 
+export interface DaemonClosingLease extends DaemonOperationLease {
+  waitForShared(): Promise<void>;
+}
+
 export interface DaemonMaintenanceInfo {
   operationId: string;
   operationName: string;
@@ -78,6 +82,25 @@ export class DaemonOperationGate {
     const token = Symbol(`daemon-${barrier.kind}-barrier`);
     this.barriers.set(token, { token, ...barrier, maintenance });
     return this.lease(() => this.barriers.delete(token));
+  }
+
+  /** Reserve a session close before asking its existing runtime users to stop. */
+  tryEnterClosingBarrier(
+    barrier: Extract<DaemonOperationBarrier, { kind: "session" }>,
+    maintenance: DaemonMaintenanceInfo = {
+      operationId: randomUUID(), operationName: "关闭会话", startedAt: Date.now(),
+    },
+  ): DaemonClosingLease | undefined {
+    if (this.phase !== "open" || [...this.barriers.values()].some(active => barriersConflict(barrier, active))) return;
+    const token = Symbol("daemon-session-close");
+    this.barriers.set(token, { token, ...barrier, maintenance });
+    return {
+      ...this.lease(() => this.barriers.delete(token)),
+      waitForShared: async () => {
+        while (this.barriers.has(token) && [...this.shared.values()].some(scope => conflictsWithScope(barrier, scope)))
+          await new Promise<void>(resolve => this.barrierWaiters.add(resolve));
+      },
+    };
   }
 
   async waitForBarrier(barrier: DaemonOperationBarrier): Promise<void> {

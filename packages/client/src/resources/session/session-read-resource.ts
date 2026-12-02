@@ -45,6 +45,7 @@ import type { SessionEventRecord, SessionRecord } from "../../types/index.js";
 type RequestOptions = { signal?: AbortSignal };
 type SessionTarget = { sessionID: string };
 type SessionWriteTarget = SessionTarget & { libraryID: string };
+type TemporarySessionTarget = SessionWriteTarget & { clientID: string };
 type WorkspaceTarget = { projectId?: string; sessionID?: string };
 
 export type OrdinaryPromptInput = {
@@ -147,7 +148,7 @@ export class SessionReadResource {
   }
 
   async writeAccess(options: RequestOptions = {}): Promise<{
-    libraryID?: string; operations: SessionWriteOperation[]; outsideProject?: boolean;
+    libraryID?: string; clientID?: string; operations: SessionWriteOperation[]; outsideProject?: boolean;
   }> {
     const capabilities = await this.transport.ensureProtocol(options.signal);
     if (!capabilities.features[ORDINARY_PROMPT_FEATURE]) return { operations: [] };
@@ -278,31 +279,31 @@ export class SessionReadResource {
       { ...options, method: "POST", body: { ...input, id: sessionID } });
   }
 
-  async createTemporary({ sessionID, libraryID, projectId }: SessionWriteTarget & { projectId: string }, options: RequestOptions = {}): Promise<OrdinarySessionCreation> {
-    await this.requireOrdinaryFeature(AUXILIARY_SESSION_FEATURE, options.signal);
+  async createTemporary({ sessionID, libraryID, clientID, projectId }: TemporarySessionTarget & { projectId: string }, options: RequestOptions = {}): Promise<OrdinarySessionCreation> {
+    await this.requireOrdinaryFeature(AUXILIARY_SESSION_FEATURE, options.signal, 2);
     return this.transport.request("/sessions/temporary", {
-      ...options, method: "POST", body: { id: sessionID, libraryID, projectId },
+      ...options, method: "POST", body: { id: sessionID, libraryID, clientID, projectId },
     });
   }
 
-  async forkSideChat({ parentSessionID, sessionID, libraryID }: SessionWriteTarget & { parentSessionID: string }, options: RequestOptions = {}): Promise<OrdinarySessionCreation> {
-    await this.requireOrdinaryFeature(AUXILIARY_SESSION_FEATURE, options.signal);
+  async forkSideChat({ parentSessionID, sessionID, libraryID, clientID }: TemporarySessionTarget & { parentSessionID: string }, options: RequestOptions = {}): Promise<OrdinarySessionCreation> {
+    await this.requireOrdinaryFeature(AUXILIARY_SESSION_FEATURE, options.signal, 2);
     return this.transport.request(`/sessions/${encodeURIComponent(parentSessionID)}/side-chat`, {
-      ...options, method: "POST", body: { id: sessionID, libraryID },
+      ...options, method: "POST", body: { id: sessionID, libraryID, clientID },
     });
   }
 
-  async temporaryStatus({ sessionID, libraryID, parentSessionID }: SessionWriteTarget & { parentSessionID?: string }, options: RequestOptions = {}): Promise<TemporarySessionStatus> {
-    await this.requireOrdinaryFeature(AUXILIARY_SESSION_FEATURE, options.signal);
+  async temporaryStatus({ sessionID, libraryID, clientID, parentSessionID }: TemporarySessionTarget & { parentSessionID?: string }, options: RequestOptions = {}): Promise<TemporarySessionStatus> {
+    await this.requireOrdinaryFeature(AUXILIARY_SESSION_FEATURE, options.signal, 2);
     return this.transport.request(`/sessions/${encodeURIComponent(sessionID)}/temporary/status`, {
-      ...options, query: { libraryID, parentId: parentSessionID },
+      ...options, query: { libraryID, clientID, parentId: parentSessionID },
     });
   }
 
-  async destroyTemporary({ sessionID, libraryID, parentSessionID }: SessionWriteTarget & { parentSessionID?: string }, options: RequestOptions = {}): Promise<{ status: "destroyed" }> {
-    await this.requireOrdinaryFeature(AUXILIARY_SESSION_FEATURE, options.signal);
+  async destroyTemporary({ sessionID, libraryID, clientID, parentSessionID }: TemporarySessionTarget & { parentSessionID?: string }, options: RequestOptions = {}): Promise<{ status: "destroyed" }> {
+    await this.requireOrdinaryFeature(AUXILIARY_SESSION_FEATURE, options.signal, 2);
     return this.transport.request(`/sessions/${encodeURIComponent(sessionID)}/temporary/destroy`, {
-      ...options, method: "POST", body: { libraryID, parentId: parentSessionID },
+      ...options, method: "POST", body: { libraryID, clientID, parentId: parentSessionID },
     });
   }
 
@@ -381,6 +382,17 @@ export class SessionReadResource {
   }, options: RequestOptions = {}) {
     if (agent) await this.requireOrdinaryFeature(AUXILIARY_SESSION_FEATURE, options.signal);
     return this.sessions.getMessagePart(sessionID, messageID, partID, { ...options, ...agentQuery(agent) });
+  }
+
+  /** Read the image bytes of a successful saved Read tool call. */
+  async messagePartImage({ sessionID, messageID, partID, agent }: {
+    sessionID: string; messageID: string; partID: string; agent?: AgentSessionViewTarget;
+  }, options: RequestOptions = {}): Promise<Response> {
+    await this.requireOrdinaryFeature(SESSION_ACCESS_FEATURE, options.signal, 3);
+    return this.transport.requestResponse(
+      `/sessions/${encodeURIComponent(sessionID)}/messages/${encodeURIComponent(messageID)}/parts/${encodeURIComponent(partID)}/image`,
+      { signal: options.signal, query: agentQuery(agent) },
+    );
   }
 
   /** Snapshot first, then authorised events for exactly one session. */

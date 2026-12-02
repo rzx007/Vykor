@@ -14,10 +14,13 @@ const exec = promisify(execFile)
 const repo = process.cwd()
 const desktop = resolve("apps/desktop")
 const mode = process.argv[2] ?? "web"
-assert.ok(["web", "web-write", "web-extensions", "dev", "dev-projects", "packaged", "offline"].includes(mode), "Unknown smoke mode")
+assert.ok(["web", "web-write", "web-auxiliary", "web-attachments", "web-read-images", "web-extensions", "dev", "dev-projects", "packaged", "offline"].includes(mode), "Unknown smoke mode")
 const writingWeb = mode === "web-write"
+const auxiliaryWeb = mode === "web-auxiliary"
+const attachmentWeb = mode === "web-attachments"
+const readImageWeb = mode === "web-read-images"
 const extensionWeb = mode === "web-extensions"
-const web = mode === "web" || writingWeb || extensionWeb
+const web = mode === "web" || writingWeb || auxiliaryWeb || attachmentWeb || readImageWeb || extensionWeb
 const newProjectTest = mode === "dev-projects"
 const development = mode === "dev" || newProjectTest
 const profile = await mkdtemp(join(tmpdir(), "vykor-sidebar-smoke-"))
@@ -121,22 +124,232 @@ async function checkGeneratedImage(page, daemonUrl) {
     call.url === daemonUrl + "/sessions/alpha-active/messages/alpha-image-message/parts/alpha-image"))
 }
 
-function clickText(page, label) {
+async function clickText(page, label) {
+  await until(() => page.evaluate(`[...document.querySelectorAll('button')].some(b => b.textContent.trim() === ${JSON.stringify(label)} && !b.disabled)`),
+    "No enabled button: " + label, 20000)
   return page.evaluate(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(label)})?.click()`)
+}
+
+async function checkAuxiliaryWeb(page, { project, webUrl, daemonUrl, registryPath, startDaemon }) {
+  const { CURRENT_PROTOCOL_VERSION } = await import("@rzx/client")
+  const operations = ["create", "create.reconcile", "prompt", "prompt.reconcile", "auxiliary.destroy", "prompt.edit",
+    "session.fork", "session.rename", "session.pin", "session.configure", "session.archive", "session.delete"]
+  const alias = crypto.randomUUID()
+  const admin = async (path, body, method = body === undefined ? "GET" : "POST") => {
+    const { token } = JSON.parse(await readFile(registryPath, "utf8"))
+    return fetch(daemonUrl + path, { method, headers: { authorization: "Bearer " + token,
+      "x-vykor-protocol-version": String(CURRENT_PROTOCOL_VERSION), "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+  }
+  const issue = async (clientId) => {
+    const response = await admin("/session-access", { projectIds: [project], operations,
+      origin: webUrl, ...(clientId ? { clientId } : {}) })
+    assert.equal(response.status, 201, await response.clone().text())
+    return response.json()
+  }
+  const see = async (tab, text) => until(() => tab.evaluate(`document.body.innerText.includes(${JSON.stringify(text)})`),
+    "Auxiliary Web did not display " + text, 20000)
+  const connectGrant = async (tab, grant) => {
+    await tab.evaluate(setInput("input[type=password]", grant.token))
+    await tab.evaluate("document.querySelector('input[type=password]').form.requestSubmit()")
+    await see(tab, "已连接")
+  }
+  const instrument = async tab => tab.evaluate(`{
+    window.fixtureAuxRequests=[];
+    const original=window.fetch.bind(window);
+    window.fetch=async (url, options)=>{
+      const path=new URL(String(url)).pathname;
+      if(options?.method==='POST') window.fixtureAuxRequests.push({path,body:JSON.parse(options.body)});
+      const response=await original(url,options);
+      if(response.ok && path===window.fixtureAuxDrop){window.fixtureAuxDrop=undefined;throw new TypeError('Fixture lost success response');}
+      return response;
+    };
+  }`)
+  const latestCreate = tab => tab.evaluate("window.fixtureAuxRequests.filter(r=>r.path==='/sessions/temporary').at(-1).body")
+  const panelReady = (tab, label) => until(() => tab.evaluate(`Boolean(document.querySelector('aside[aria-label="${label}"] textarea'))`),
+    label + " composer did not open", 20000)
+  const write = async (tab, label, text) => {
+    await tab.evaluate(`{const section=document.querySelector('aside[aria-label="${label}"]'); const input=section.querySelector('textarea[aria-label="消息"]');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,${JSON.stringify(text)});input.dispatchEvent(new Event('input',{bubbles:true}));}`)
+    await tab.evaluate(`document.querySelector('aside[aria-label="${label}"] form[aria-label="消息草稿"]').requestSubmit()`)
+    await see(tab, "消息已受理")
+  }
+  const closeEntry = (tab, id) => tab.evaluate(`document.querySelector('[data-temporary-id="${id}"] button:last-of-type').click()`)
+  const readState = async id => {
+    const response = await admin(`/sessions/${id}/state`)
+    assert.equal(response.status, 200, await response.clone().text())
+    return response.json()
+  }
+  let grant = await issue(alias)
+  await instrument(page)
+  await connectGrant(page, grant)
+  await page.evaluate("window.fixtureAuxDrop='/sessions/temporary'")
+  await clickText(page, "临时聊天")
+  await see(page, "创建结果待核对")
+  const first = await latestCreate(page)
+  await clickText(page, "核对临时创建")
+  await panelReady(page, "临时聊天")
+  assert.equal(await page.evaluate("window.fixtureAuxRequests.filter(r=>r.path==='/sessions/temporary').length"), 1)
+  await write(page, "临时聊天", "auxiliary-first-input")
+  assert.equal((await readState(first.id)).inputs.filter(input => input.content === "auxiliary-first-input").length, 1)
+  assert.equal(await page.evaluate("Object.values(localStorage).join(' ').includes('auxiliary-first-input')"), false)
+  await until(async () => {
+    const state = await readState(first.id)
+    return state.session.status === "idle" && state.runs.length > 0 && state.runs.every(run => !["pending", "running"].includes(run.status))
+  }, "The original run did not finish before editing", 20000)
+  await until(() => page.evaluate("Boolean(document.querySelector('aside[aria-label=\"临时聊天\"] button[aria-label=\"重新编辑\"]:enabled'))"),
+    "Temporary latest message could not be edited", 20000)
+  await page.evaluate("document.querySelector('aside[aria-label=\"临时聊天\"] button[aria-label=\"重新编辑\"]').click()")
+  await page.evaluate(`{const editor=document.getElementById('latest-message-editor');editor.focus();
+    const range=document.createRange();range.selectNodeContents(editor);const selected=window.getSelection();selected.removeAllRanges();selected.addRange(range);}`)
+  await page.call("Input.insertText", { text: "auxiliary-edited-input" })
+  await until(() => page.evaluate("document.getElementById('latest-message-editor')?.textContent==='auxiliary-edited-input'"),
+    "Rich editor did not apply the typed replacement")
+  await page.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+  await page.evaluate("document.getElementById('latest-message-editor').closest('form').requestSubmit()")
+  try {
+    await until(async () => {
+      if ((await readState(first.id)).inputs.some(input => input.content === "auxiliary-edited-input")) return true
+      // The terminal event can precede the runtime releasing its active lane.
+      if (await page.evaluate("document.body.innerText.includes('Wait for the active session run')"))
+        await clickText(page, "核对原编辑")
+      return false
+    }, "Web transcript edit never reached the real ordinary edit route", 20000)
+  } catch (error) {
+    error.message += await page.evaluate("JSON.stringify({text:document.body.innerText,requests:window.fixtureAuxRequests})")
+    throw error
+  }
+  const editRequest = await page.evaluate(`window.fixtureAuxRequests.find(r=>r.path==='/sessions/${first.id}/prompts/latest/edit')`)
+  assert.ok(editRequest?.body.id)
+  assert.equal((await readState(first.id)).inputs.filter(input => input.id === editRequest.body.id).length, 1)
+  const renewal = await issue(alias)
+  await connectGrant(page, renewal)
+  assert.equal((await admin("/session-access/" + grant.id, undefined, "DELETE")).status, 204)
+  grant = renewal
+  await page.evaluate(`document.querySelector('[data-temporary-id="${first.id}"] button').click()`)
+  await panelReady(page, "临时聊天")
+  assert.equal((await readState(first.id)).session.id, first.id)
+  await page.call("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
+  await until(() => page.evaluate("!document.querySelector('aside[aria-label=\"临时聊天\"] form[aria-label=\"消息草稿\"] button[type=submit]:enabled')"),
+    "Offline temporary composer retained stale access", 20000)
+  await page.call("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
+  await panelReady(page, "临时聊天")
+  await page.evaluate(`window.fixtureAuxDrop='/sessions/${first.id}/temporary/destroy'`)
+  await closeEntry(page, first.id)
+  await see(page, "关闭结果待核对")
+  await closeEntry(page, first.id)
+  await until(() => page.evaluate(`!document.querySelector('[data-temporary-id="${first.id}"]')`), "Closed temporary entry was not removed")
+  assert.equal(await page.evaluate(`window.fixtureAuxRequests.filter(r=>r.path==='/sessions/${first.id}/temporary/destroy').length`), 1)
+
+  await clickText(page, "Alpha visible")
+  await see(page, "查看 Agent · Review child")
+  await clickText(page, "查看 Agent · Review child")
+  await see(page, "Real Agent child fixture history")
+  assert.ok(page.calls.some(call => call.url.includes("/sessions/fixture-agent-child/state?") && call.url.includes("agentTaskId=fixture-agent-task")))
+  await clickText(page, "关闭 Agent 详情")
+  await clickText(page, "分支会话")
+  const persistentFork = await until(() => page.evaluate("window.fixtureAuxRequests.find(r=>r.path==='/sessions/alpha-active/fork-persistent')?.body.forkID"),
+    "Persistent fork UI never submitted")
+  await until(() => page.evaluate(`Boolean(document.querySelector('section[data-session-id="${persistentFork}"] input[aria-label="会话名称"]'))`),
+    "Persistent fork never opened", 20000)
+  await page.evaluate(setInput('section[data-session-id="' + persistentFork + '"] input[aria-label="会话名称"]', "Auxiliary fork renamed"))
+  await clickText(page, "重命名")
+  await until(async () => (await readState(persistentFork)).session.title === "Auxiliary fork renamed", "Web rename was not persisted")
+  await clickText(page, "置顶会话")
+  await until(async () => (await readState(persistentFork)).session.metadata.desktop?.pinnedAt > 0, "Web pin was not persisted")
+  await page.evaluate(`document.querySelector('section[data-session-id="${persistentFork}"] select[aria-label="工作模式"]').closest('details').querySelector('summary').click()`)
+  await page.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+  await until(() => page.evaluate(`Boolean(document.querySelector('section[data-session-id="${persistentFork}"] select[aria-label="工作模式"]:enabled'))`),
+    "Execution settings were not ready", 20000)
+  await page.evaluate(`{const select=document.querySelector('section[data-session-id="${persistentFork}"] select[aria-label="工作模式"]');select.value='plan';select.dispatchEvent(new Event('change',{bubbles:true}));}`)
+  await until(async () => (await readState(persistentFork)).session.metadata.runtime?.workMode === "plan", "Web configuration was not persisted")
+  await clickText(page, "归档会话")
+  await until(async () => (await readState(persistentFork)).session.status === "archived", "Web archive was not persisted")
+  await clickText(page, "删除会话")
+  await until(async () => (await admin(`/sessions/${persistentFork}/state`)).status === 404, "Web delete did not remove the fork")
+  assert.equal((await readState("alpha-active")).session.title, "Alpha visible")
+  await clickText(page, "Alpha visible")
+  await until(() => page.evaluate("[...document.querySelectorAll('button')].some(b=>b.textContent==='侧边聊天'&&!b.disabled)"), "Parent access after fork operations did not recover")
+  await clickText(page, "侧边聊天")
+  await panelReady(page, "侧边聊天")
+  const fork = await page.evaluate("window.fixtureAuxRequests.find(r=>r.path==='/sessions/alpha-active/side-chat').body")
+  await write(page, "侧边聊天", "auxiliary-side-input")
+  assert.equal((await readState(fork.id)).session.parentId, "alpha-active")
+  await clickText(page, "Alpha other")
+  assert.equal(await page.evaluate("Boolean(document.querySelector('aside[aria-label=\"侧边聊天\"]'))"), false)
+  await clickText(page, "Alpha visible")
+  await until(() => page.evaluate("[...document.querySelectorAll('button')].some(b=>b.textContent==='侧边聊天'&&!b.disabled)"), "Parent access did not recover")
+  await clickText(page, "侧边聊天")
+  await panelReady(page, "侧边聊天")
+  assert.equal(await page.evaluate("window.fixtureAuxRequests.filter(r=>r.path==='/sessions/alpha-active/side-chat').length"), 1)
+
+  await page.evaluate("window.fixtureAuxDrop='/sessions/temporary'")
+  await clickText(page, "临时聊天")
+  await see(page, "创建结果待核对")
+  const old = await latestCreate(page)
+  const other = await issue()
+  await connectGrant(page, other)
+  const count = await page.evaluate("window.fixtureAuxRequests.filter(r=>r.path==='/sessions/temporary').length")
+  await clickText(page, "核对临时创建")
+  await see(page, "客户端身份已变化")
+  assert.equal(await page.evaluate("window.fixtureAuxRequests.filter(r=>r.path==='/sessions/temporary').length"), count)
+  assert.equal((await readState(old.id)).session.id, old.id)
+
+  await clickText(page, "临时聊天")
+  await panelReady(page, "临时聊天")
+  const ownedHere = await latestCreate(page)
+  const secondUrl = webUrl + "/?auxiliary=second"
+  await page.call("Target.createTarget", { url: secondUrl })
+  secondBrowser = await connect(9431, url => url === secondUrl)
+  await until(() => secondBrowser.evaluate("Boolean(document.querySelector('input[type=password]'))"), "Second page unavailable")
+  await instrument(secondBrowser)
+  await connectGrant(secondBrowser, other)
+  await clickText(secondBrowser, "临时聊天")
+  await panelReady(secondBrowser, "临时聊天")
+  const ownedThere = await latestCreate(secondBrowser)
+  assert.notEqual(ownedHere.id, ownedThere.id)
+  await closeEntry(page, ownedHere.id)
+  await until(() => page.evaluate(`!document.querySelector('[data-temporary-id="${ownedHere.id}"]')`), "Page-owned close did not finish")
+  assert.equal((await readState(ownedThere.id)).session.id, ownedThere.id)
+  assert.equal((await admin("/session-access/" + other.id, undefined, "DELETE")).status, 204)
+  await until(() => secondBrowser.evaluate("!document.querySelector('aside[aria-label=\"临时聊天\"] textarea')"), "Revoked temporary view remained active", 20000)
+  secondBrowser.close()
+  secondBrowser = undefined
+
+  const restartAlias = crypto.randomUUID()
+  grant = await issue(restartAlias)
+  await connectGrant(page, grant)
+  await page.evaluate("window.fixtureAuxDrop='/sessions/temporary'")
+  await clickText(page, "临时聊天")
+  await see(page, "创建结果待核对")
+  const beforeRestart = await latestCreate(page)
+  const previous = daemonProcess
+  previous.kill()
+  if (previous.exitCode === null && previous.signalCode === null) await once(previous, "exit")
+  await startDaemon()
+  const afterRestart = await issue(restartAlias)
+  await connectGrant(page, afterRestart)
+  const posts = await page.evaluate("window.fixtureAuxRequests.filter(r=>r.path==='/sessions/temporary').length")
+  await page.evaluate(`document.querySelector('[data-temporary-id="${beforeRestart.id}"] button').click()`)
+  await see(page, "客户端身份已变化")
+  assert.equal(await page.evaluate("window.fixtureAuxRequests.filter(r=>r.path==='/sessions/temporary').length"), posts)
+  assert.equal(await page.evaluate("typeof window.desktop"), "undefined")
+  assert.equal((await readState("alpha-active")).session.id, "alpha-active")
+  console.log("web-auxiliary: real temporary/side-chat sends, Agent details, lost replies, source/owner changes, offline reconnect, restart, revoke and page-owned close passed")
 }
 
 async function startFixtureModel(projectPath) {
   let replyCount = 0
   modelServer = createServer(async (request, response) => {
     let body = ""
-    for await (const chunk of request) if (writingWeb) body += chunk
+    for await (const chunk of request) if (writingWeb || auxiliaryWeb || attachmentWeb) body += chunk
     if (request.url !== "/v1/chat/completions") { response.writeHead(404).end(); return }
     response.writeHead(200, { "content-type": "text/event-stream" })
     const frame = (delta, finish = null) => "data: " + JSON.stringify({
       id: "chatcmpl-sidebar-fixture", object: "chat.completion.chunk", created: 0, model,
       choices: [{ index: 0, delta, finish_reason: finish }],
     }) + "\n\n"
-    if (writingWeb) {
+    if (writingWeb || auxiliaryWeb || attachmentWeb) {
       const messages = JSON.parse(body).messages
       const last = messages.at(-1)
       const lastUser = JSON.stringify(messages.findLast(message => message.role === "user")?.content)
@@ -376,6 +589,242 @@ async function checkOrdinaryWeb(page, { project, webUrl, daemonUrl, registryPath
   console.log("web-write: daemon restart, dropped creation/send replies, original request recovery, queue, stop and ordinary approval passed")
 }
 
+
+function attachmentPdfFixture() {
+  const content = "BT /F1 16 Tf 20 100 Td (attachment-preview-fixture) Tj ET";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+  objects.forEach((body, index) => { offsets.push(Buffer.byteLength(pdf)); pdf += `${index + 1} 0 obj\n${body}\nendobj\n`; });
+  const xref = Buffer.byteLength(pdf);
+  pdf += "xref\n0 6\n0000000000 65535 f \n" + offsets.slice(1).map(offset => String(offset).padStart(10, "0") + " 00000 n \n").join("");
+  return Buffer.from(pdf + `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+}
+
+async function checkAttachmentWeb(page, { project, webUrl, daemonUrl, registryPath, startDaemon }) {
+  const { CURRENT_PROTOCOL_VERSION } = await import("@rzx/client");
+  let { token: instanceToken } = JSON.parse(await readFile(registryPath, "utf8"));
+  const admin = async (path, init = {}) => {
+    const response = await fetch(daemonUrl + path, { ...init, headers: {
+      authorization: "Bearer " + instanceToken, "x-vykor-protocol-version": String(CURRENT_PROTOCOL_VERSION), ...init.headers,
+    } });
+    assert.ok(response.ok, `Fixture administration ${path}: HTTP ${response.status}`);
+    return response;
+  };
+  const pdf = attachmentPdfFixture();
+  const fixtures = [];
+  for (const [displayName, mediaType, bytes] of [
+    ["history-photo.png", "image/png", Buffer.from(imageFixture, "base64")], ["history.pdf", "application/pdf", pdf],
+  ]) {
+    const response = await admin("/attachments", { method: "POST", headers: {
+      "x-vykor-filename": encodeURIComponent(displayName), "content-type": mediaType,
+    }, body: bytes });
+    assert.equal(response.status, 201, await response.clone().text());
+    fixtures.push(await response.json());
+  }
+  // Prepare durable history before the daemon reloads its session state. UI admission below is real.
+  const previous = daemonProcess;
+  previous.kill();
+  if (previous.exitCode === null && previous.signalCode === null) await once(previous, "exit");
+  await exec(process.execPath, [...args, "--input-type=module", "-e", `
+    import {join} from 'node:path'; import {SessionStore} from '@vykor/services';
+    const store=new SessionStore({path:join(process.env.SIDEBAR_SMOKE_ROOT,'data/session-runtime/sessions.db')});
+    const message=store.conversations.createMessage({id:'attachment-history',sessionId:'alpha-active',role:'user'});
+    for(const asset of JSON.parse(process.env.SIDEBAR_ATTACHMENT_ASSETS))
+      store.conversations.upsertMessagePart({id:'part-'+asset.id,sessionId:'alpha-active',messageId:message.id,
+        type:'attachment',status:'completed',assetId:asset.id,displayName:asset.displayName,mediaType:asset.mediaType,
+        sizeBytes:asset.sizeBytes,intent:'auto'});
+    store.close();
+  `], { cwd: repo, env: { ...env, SIDEBAR_SMOKE_ROOT: root, SIDEBAR_ATTACHMENT_ASSETS: JSON.stringify(fixtures) } });
+  await startDaemon();
+  ({ token: instanceToken } = JSON.parse(await readFile(registryPath, "utf8")));
+  let grant = JSON.parse((await exec(process.execPath, [...cli, "daemon", "session-access", "issue",
+    "--project", project, "--origin", webUrl, "--prompt", "--create"], { env, cwd: repo })).stdout);
+  await page.evaluate(setInput("input[type=password]", grant.token));
+  await page.evaluate("document.querySelector('form').requestSubmit()");
+  await until(() => page.evaluate("document.body.innerText.includes('Alpha visible')"), "Attachment list unavailable");
+  await clickText(page, "Alpha visible");
+  await until(() => page.evaluate("document.querySelector('img[alt=\"history-photo.png\"]')?.naturalWidth === 2"), "Web history image did not load");
+  const downloadPath = join(profile, "downloads");
+  await mkdir(downloadPath, { recursive: true });
+  await page.call("Browser.setDownloadBehavior", { behavior: "allow", downloadPath });
+  await page.evaluate("document.querySelector('button[aria-label=\"查看图片 history-photo.png\"]').click()");
+  await until(() => page.evaluate("document.querySelector('button[aria-label=\"下载原图\"]')?.disabled === false"), "Web image viewer did not become ready without a host");
+  assert.equal(await page.evaluate("Boolean(document.querySelector('button[aria-label=\"添加批注\"]'))"), false);
+  const originalZoom = await page.evaluate("document.querySelector('[aria-label=图片缩放]').textContent");
+  await page.evaluate("document.querySelector('[aria-label=图片缩放]').click()");
+  await page.evaluate("document.querySelector('[aria-label=\"放大（+）\"]').click()");
+  await until(() => page.evaluate(`document.querySelector('[aria-label=图片缩放]').textContent !== ${JSON.stringify(originalZoom)}`), "Web image zoom did not change");
+  await page.evaluate("document.querySelector('button[aria-label=\"下载原图\"]').click()");
+  await until(async () => (await readFile(join(downloadPath, "history-photo.png"))).equals(Buffer.from(imageFixture, "base64")), "Image viewer download did not preserve the original bytes");
+  await clickText(page, "关闭预览");
+  await page.evaluate(`window.fixtureDocumentEvents=[];window.addEventListener('message',event=>{
+    if(event.source===document.querySelector('iframe')?.contentWindow) window.fixtureDocumentEvents.push(event.data?.type);
+  });`);
+  await clickText(page, "history.pdf");
+  await until(() => page.evaluate("window.fixtureDocumentEvents.includes('document:loaded')"), "Real isolated PDF viewer did not load");
+  assert.equal(await page.evaluate("document.querySelector('iframe').getAttribute('sandbox')"), "allow-scripts");
+  assert.ok((await page.evaluate("document.querySelector('iframe').src")).startsWith(webUrl + "/document-preview/"));
+  assert.equal(await page.evaluate("(() => { try { return document.querySelector('iframe').contentWindow.document.title } catch (error) { return error.name } })()"), "SecurityError");
+  await page.evaluate("document.querySelector('button[aria-label=\"另存为 history.pdf\"]').click()");
+  await until(async () => (await readFile(join(downloadPath, "history.pdf"))).equals(pdf), "Web download bytes differ from the daemon asset");
+  await clickText(page, "关闭预览");
+  await page.evaluate("document.querySelector('details').open=true");
+  const pngPath = join(profile, "selected-photo.png"), textPath = join(profile, "selected-text.txt");
+  await writeFile(pngPath, Buffer.from(imageFixture, "base64"));
+  await writeFile(textPath, "attachment-only-first-prompt");
+  async function choose(path) {
+    const { root: document } = await page.call("DOM.getDocument");
+    const { nodeId } = await page.call("DOM.querySelector", { nodeId: document.nodeId, selector: "details input[type=file]" });
+    await page.call("DOM.setFileInputFiles", { nodeId, files: [path] });
+  }
+  await choose(pngPath);
+  await until(() => page.evaluate("document.querySelector('details img[alt=\"selected-photo.png\"]')?.naturalWidth===2"), "SDK draft image did not preview");
+  await rm(pngPath);
+  await page.evaluate("document.querySelector('details button[aria-label=\"移除附件 selected-photo.png\"]').click()");
+  // Both successful upload and the first status reply are lost. The explicit retry must query the original draft.
+  await page.evaluate(`{const original=window.fetch.bind(window);window.fixtureLostUpload=false;window.fixtureLostStatus=false;
+    window.fetch=async(input,options)=>{const response=await original(input,options);const path=new URL(String(input)).pathname;
+      if(response.ok&&/^\\/attachments\\/drafts\\/[^/]+$/.test(path)) {
+        if(options?.method==='POST'&&!window.fixtureLostUpload){window.fixtureLostUpload=true;throw new TypeError('lost upload response')}
+        if((!options?.method||options.method==='GET')&&!window.fixtureLostStatus){window.fixtureLostStatus=true;throw new TypeError('lost status response')}
+      }return response;};}`);
+  await choose(textPath);
+  await until(() => page.evaluate("Boolean(document.querySelector('details button[aria-label=\"重试上传 selected-text.txt\"]'))"), "Lost upload did not retain a retryable original draft");
+  const uploads = page.calls.filter(call => call.method === "POST" && /\/attachments\/drafts\/[^/]+$/.test(new URL(call.url).pathname));
+  await page.evaluate("document.querySelector('details button[aria-label=\"重试上传 selected-text.txt\"]').click()");
+  await until(() => page.evaluate("document.querySelector('details').innerText.includes('已就绪')"), "Upload receipt was not recovered");
+  assert.equal(page.calls.filter(call => call.method === "POST" && /\/attachments\/drafts\/[^/]+$/.test(new URL(call.url).pathname)).length, uploads.length);
+  await page.evaluate(`{const original=window.fetch.bind(window);window.fetch=async(input,options)=>{
+    const response=await original(input,options);if(response.ok&&options?.method==='POST'&&/\\/sessions\\/[^/]+\\/prompts$/.test(new URL(String(input)).pathname)&&!window.fixtureLostPrompt){
+      window.fixtureLostPrompt=true;throw new TypeError('lost first attachment prompt response');}return response;};}`);
+  const before = (await (await admin("/sessions")).json()).sessions.map(session => session.id);
+  await page.evaluate("document.querySelector('details form').requestSubmit()");
+  await until(() => page.evaluate("window.fixtureLostPrompt === true && [...document.querySelectorAll('button')].some(button => button.textContent.trim()==='核对原创建请求' && !button.disabled)"), "Lost attachment-only creation did not retain its original request");
+  const admitted = (await (await admin("/sessions")).json()).sessions.filter(session => !before.includes(session.id));
+  assert.equal(admitted.length, 1);
+  await until(async () => {
+    const view = await (await admin(`/sessions/${admitted[0].id}/state`)).json();
+    return view.parts.some(part => part.text?.includes("浏览器发送后的回复"));
+  }, "Fixture reply was not committed before restart");
+  const beforeRestart = daemonProcess;
+  beforeRestart.kill();
+  if (beforeRestart.exitCode === null && beforeRestart.signalCode === null) await once(beforeRestart, "exit");
+  await startDaemon();
+  ({ token: instanceToken } = JSON.parse(await readFile(registryPath, "utf8")));
+  grant = JSON.parse((await exec(process.execPath, [...cli, "daemon", "session-access", "issue",
+    "--project", project, "--origin", webUrl, "--prompt", "--create"], { env, cwd: repo })).stdout);
+  await page.call("Page.reload");
+  await until(() => page.evaluate("Boolean(document.querySelector('input[type=password]'))"), "Web page did not reload");
+  await page.evaluate(setInput("input[type=password]", grant.token));
+  await page.evaluate("document.querySelector('form').requestSubmit()");
+  await until(() => page.evaluate("document.body.innerText.includes('Alpha visible')"), "New credential did not connect after restart");
+  await page.evaluate("document.querySelector('details').open=true");
+  await until(() => page.evaluate("[...document.querySelectorAll('button')].some(button => button.textContent.trim()==='核对原创建请求' && !button.disabled)"), "Original creation was not recoverable after restart");
+  await clickText(page, "核对原创建请求");
+  await until(() => page.evaluate("document.body.innerText.includes('浏览器发送后的回复')"), "Attachment-only first prompt did not recover");
+  const created = (await (await admin("/sessions")).json()).sessions.filter(session => !before.includes(session.id));
+  assert.equal(created.length, 1);
+  const snapshot = await (await admin(`/sessions/${created[0].id}/state`)).json();
+  assert.equal(snapshot.inputs.length, 1);
+  assert.equal(snapshot.inputs[0].attachments.length, 1);
+  assert.equal(snapshot.inputs[0].attachments[0].displayName, "selected-text.txt");
+  const submits = page.calls.filter(call => call.method === "POST" && new URL(call.url).pathname === `/sessions/${created[0].id}/prompts`);
+  assert.equal(submits.length, 1);
+  assert.equal(await page.evaluate("typeof window.desktop"), "undefined");
+  assert.ok(page.calls.some(call => call.method === "GET" && call.url.includes(`/sessions/alpha-active/attachments/${fixtures[0].id}/content`)));
+  await exec(process.execPath, [...cli, "daemon", "session-access", "revoke", grant.id], { env, cwd: repo });
+  await until(() => page.evaluate("!document.querySelector('main section h2')"), "Revoked attachment view remained active");
+  assert.deepEqual(page.exceptions, []);
+  console.log("web-attachments: real File inputs, scoped image zoom/download, isolated PDF, lost upload/status recovery, attachment-only first prompt reconciliation after daemon restart and revoke passed");
+}
+
+async function checkReadImageWeb(page, { project, webUrl, daemonUrl, startDaemon }, grant) {
+  const initialToken = grant.token
+  const name = "read-preview.png"
+  const previewSelector = 'aside[aria-label="附件预览"]'
+  const toolRow = `[...document.querySelectorAll('section[aria-label="工具活动组"] button[aria-expanded]')]
+    .find(button => button.textContent.startsWith('读取文件'))`
+  const ready = 'button[aria-label="下载原图"]'
+  const endpoint = daemonUrl + "/sessions/alpha-active/messages/alpha-read-message/parts/alpha-read-part/image"
+  const requests = () => page.calls.filter(call => call.method === "GET" && call.url === endpoint).length
+  const connectGrant = async token => {
+    await page.evaluate(setInput("input[type=password]", token))
+    await page.evaluate("document.querySelector('form').requestSubmit()")
+    await until(() => page.evaluate("document.querySelector('[aria-label=会话侧栏]').innerText.includes('Alpha visible')"), "Read image sidebar did not connect")
+  }
+  const choose = async title => {
+    await clickText(page, title)
+    await until(() => page.evaluate(`document.querySelector('main section h2')?.textContent === ${JSON.stringify(title)}`), "Session did not open: " + title)
+  }
+  const assertGone = async url => {
+    await until(() => page.evaluate(`!document.querySelector(${JSON.stringify(previewSelector)}) &&
+      fetch(${JSON.stringify(url)}).then(() => false, () => true)`), "Stale Read preview or its Blob URL survived revocation", 25000)
+  }
+  const toggleTool = () => page.evaluate(`(${toolRow}).click()`)
+  const openImage = async () => {
+    await until(() => page.evaluate(`Boolean(${toolRow})`), "Read history did not appear", 15000)
+    const before = requests()
+    await toggleTool()
+    await until(() => page.evaluate(`document.querySelector('img[alt="${name}"]')?.naturalWidth === 2`), "Read thumbnail did not load through SDK", 15000)
+    await page.evaluate(`document.querySelector('button[aria-label="查看图片 ${name}"]').click()`)
+    await until(() => page.evaluate(`document.querySelector('${ready}')?.disabled === false`), "Read viewer did not display the image", 15000)
+    assert.equal(requests(), before + 1, "Thumbnail and viewer must share one SDK request")
+    assert.equal(await page.evaluate("typeof window.desktop"), "undefined")
+    assert.equal(await page.evaluate("Boolean(document.querySelector('button[aria-label=\"添加批注\"]'))"), false)
+    return page.evaluate("document.querySelector('[data-image-sheet] img').src")
+  }
+  await connectGrant(grant.token)
+  await choose("Alpha visible")
+  const first = await openImage()
+  const zoom = await page.evaluate("document.querySelector('[aria-label=图片缩放]').textContent")
+  await page.evaluate("document.querySelector('[aria-label=图片缩放]').click()")
+  await page.evaluate("document.querySelector('[aria-label=\"放大（+）\"]').click()")
+  await until(() => page.evaluate(`document.querySelector('[aria-label=图片缩放]').textContent !== ${JSON.stringify(zoom)}`), "Read image zoom did not change")
+  const downloadPath = join(profile, "downloads")
+  await mkdir(downloadPath, { recursive: true })
+  await page.call("Browser.setDownloadBehavior", { behavior: "allow", downloadPath })
+  await page.evaluate(`document.querySelector('${ready}').click()`)
+  await until(async () => (await readFile(join(downloadPath, name))).equals(Buffer.from(imageFixture, "base64")), "Read image download did not preserve the original bytes")
+  await toggleTool()
+  assert.equal(await page.evaluate(`Boolean(document.querySelector('button[aria-label="查看图片 ${name}"]'))`), false)
+  assert.equal(await page.evaluate("document.querySelector('[data-image-sheet] img').src"), first)
+  assert.equal(requests(), 1)
+
+  await choose("Alpha other")
+  await assertGone(first)
+  await choose("Alpha visible")
+  const returned = await openImage()
+  assert.notEqual(returned, first)
+  await choose("Alpha visible")
+  await assertGone(returned)
+  const beforeRestart = await openImage()
+
+  const previous = daemonProcess
+  previous.kill()
+  if (previous.exitCode === null && previous.signalCode === null) await once(previous, "exit")
+  await assertGone(beforeRestart)
+  await startDaemon()
+  grant = JSON.parse((await exec(process.execPath, [...cli, "daemon", "session-access", "issue",
+    "--project", project, "--origin", webUrl], { env, cwd: repo })).stdout)
+  await connectGrant(grant.token)
+  await choose("Alpha visible")
+  const current = await openImage()
+  assert.notEqual(current, beforeRestart)
+  await exec(process.execPath, [...cli, "daemon", "session-access", "revoke", grant.id], { env, cwd: repo })
+  await assertGone(current)
+  await until(() => page.evaluate("!document.querySelector('main section h2')"), "Revoked session remained visible")
+  assert.ok(page.calls.every(call => !call.url.includes(initialToken) && !call.url.includes(grant.token)))
+  assert.deepEqual(page.exceptions, [])
+  console.log("web-read-images: scoped history, shared thumbnail and viewer, zoom, byte-identical download, A→B→A and reopen, daemon restart, reauthorization and revoke passed")
+}
+
 try {
   await mkdir(profile, { recursive: true })
   await mkdir(join(profile, "Documents"), { recursive: true })
@@ -408,6 +857,26 @@ try {
       for(let i=0;i<398;i++) store.sessions.create({id:'alpha-sidebar-'+i,title:'Alpha sidebar fixture',cwd:a,model:'fixture'});
     }
     const alpha=make('alpha-active','Alpha visible',a);
+    if(process.env.SIDEBAR_SMOKE_MODE==='web-auxiliary'){
+      const child=store.sessions.create({id:'fixture-agent-child',parentId:alpha.id,cwd:a,projectId:alpha.projectId,
+        title:'Agent child history',model:${JSON.stringify(model)},metadata:{childId:'fixture-agent-task'}});
+      store.runs.createSessionTask({id:'fixture-agent-task',sessionId:alpha.id,childSessionId:child.id,
+        type:'agent',description:'Review child',cwd:a});
+      const message=store.conversations.createMessage({sessionId:child.id,role:'assistant'});
+      store.conversations.upsertMessagePart({id:'agent-child-text',sessionId:child.id,messageId:message.id,
+        type:'text',status:'completed',text:'Real Agent child fixture history'});
+      make('alpha-other','Alpha other',a);
+    }
+    if(process.env.SIDEBAR_SMOKE_MODE==='web-read-images'){
+      const image=Buffer.from(${JSON.stringify(imageFixture)},'base64');
+      const path=join(a,'read-preview.png');
+      await writeFile(path,image);
+      const message=store.conversations.createMessage({id:'alpha-read-message',sessionId:alpha.id,role:'assistant'});
+      store.conversations.upsertMessagePart({id:'alpha-read-part',sessionId:alpha.id,messageId:message.id,
+        type:'tool',toolUseId:'alpha-read-call',toolName:'Read',status:'completed',input:{file_path:path},
+        output:{content:[{type:'image',source:{type:'file',path,mediaType:'image/png',sizeBytes:image.length}}]}});
+      make('alpha-other','Alpha other',a);
+    }
     if(['web','dev'].includes(process.env.SIDEBAR_SMOKE_MODE)){
       const output=${JSON.stringify(imageFixture)};
       const message=store.conversations.createMessage({id:'alpha-image-message',sessionId:alpha.id,role:'assistant'});
@@ -425,7 +894,7 @@ try {
     process.stdout.write(JSON.stringify({project:alpha.projectId,a}));
   `], { cwd: repo, env: { ...env, SIDEBAR_SMOKE_ROOT: root, SIDEBAR_SMOKE_MODE: mode } })
   const { project, a } = JSON.parse(seed.stdout)
-  if ((web && !extensionWeb) || mode === "dev") await startFixtureModel(a)
+  if ((web && !extensionWeb && !readImageWeb) || mode === "dev") await startFixtureModel(a)
   const daemonPort = web ? "4310" : newProjectTest ? "4315" : mode === "dev" ? "4312" : mode === "offline" ? "4314" : "4313"
   const daemonUrl = "http://127.0.0.1:" + daemonPort
   const webUrl = "http://127.0.0.1:4311"
@@ -434,7 +903,8 @@ try {
   const startDaemon = async () => {
     daemonProcess = run(process.execPath, [...cli, "serve", "--register", "--port", daemonPort, "--allow-origin", webUrl])
     await until(async () => {
-      await readFile(registryPath)
+      const registered = JSON.parse(await readFile(registryPath, "utf8"))
+      if (registered.pid !== daemonProcess.pid) return false
       const health = await fetch(daemonUrl + "/health").then(r => r.json())
       return health.ok && health.ready !== false
     }, "Daemon did not start", 90000)
@@ -497,7 +967,13 @@ try {
     browser = await openChrome(webUrl)
     await until(() => browser.evaluate("Boolean(document.querySelector('input[type=password]'))"), "Web form did not render")
     assert.equal(await browser.evaluate("typeof window.desktop"), "undefined")
-    if (writingWeb) {
+    if (auxiliaryWeb) {
+      await checkAuxiliaryWeb(browser, { project, webUrl, daemonUrl, registryPath, startDaemon })
+    } else if (readImageWeb) {
+      await checkReadImageWeb(browser, { project, webUrl, daemonUrl, startDaemon }, grant)
+    } else if (attachmentWeb) {
+      await checkAttachmentWeb(browser, { project, webUrl, daemonUrl, registryPath, startDaemon })
+    } else if (writingWeb) {
       await checkOrdinaryWeb(browser, { project, webUrl, daemonUrl, registryPath, cwd: a, startDaemon })
     } else {
     await browser.evaluate(setInput("input[type=password]", grant.token))
@@ -738,6 +1214,7 @@ try {
     }
   }
 } catch (error) {
+  if (attachmentWeb) console.error("Attachment page errors:", browser?.exceptions);
   console.error(output.slice(-35).join("").replace(/vks1_[a-f0-9]+/g, "[redacted]"))
   throw error
 } finally {

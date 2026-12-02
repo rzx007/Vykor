@@ -6,7 +6,7 @@ import { evaluateInspectedImagePreview } from "../image-preview/inspect-safe-ima
 import {
   maxImagePreviewPixels,
   safeImageMediaTypeFromName,
-} from "../../../shared/safe-image-preview"
+} from "@vykor/protocol"
 import { atomicSave, type LocalAsset } from "./preferences"
 
 const byteLimit = 16 * 1024 * 1024

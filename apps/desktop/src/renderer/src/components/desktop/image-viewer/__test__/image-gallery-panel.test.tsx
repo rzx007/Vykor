@@ -18,7 +18,7 @@ import type {
 import { resetDesktopSessionStore } from "@renderer/stores/desktop-session/store-test-fixtures"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import type { SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
-import { SidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
+import { sidebarQuery, SidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 
 const editor = vi.hoisted(() => ({
   props: null as ComponentProps<typeof ImageViewer> | null,
@@ -43,7 +43,11 @@ vi.mock("../image-viewer", async () => {
 import { ImageViewerPanel } from "../image-viewer-panel"
 
 let root: Root, host: HTMLDivElement
-const readPreview = vi.fn()
+const { readPreview } = vi.hoisted(() => ({ readPreview: vi.fn() }))
+vi.mock("../image-source", async importOriginal => {
+  const actual = await importOriginal<typeof import("../image-source")>()
+  return { ...actual, readImageSource: (source: ImageSource, signal?: AbortSignal) => source.kind === "attachment" ? readPreview(actual.attachmentHostInput(source)) : actual.readImageSource(source, signal) }
+})
 const openAttachment = vi.fn(async () => {})
 const baseUrl = "http://127.0.0.1:4310"
 const token = "vks1_" + "a".repeat(64)
@@ -75,6 +79,12 @@ const gallery: ImageGallery = { id: "conversation:one", composerScope: "session:
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   resetDesktopSessionStore()
+  const uploadDraft = vi.fn(async ({ displayName, mediaType }: { displayName: string; mediaType: string }) => ({
+    id: `asset-${displayName}`, displayName, mediaType, sizeBytes: 1, status: "ready",
+  }))
+  vi.spyOn(sidebarQuery, "connection", "get").mockReturnValue({ signal: new AbortController().signal,
+    attachments: { uploadDraft },
+  } as never)
   useDesktopSessionStore.setState({
     activeSessionId: "one",
     attachmentSupport: { interactionEnabled: true } as never,
@@ -96,6 +106,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 async function mount() {
@@ -265,7 +276,7 @@ it("uses the gallery's composer scope and rejects a retired caller before adding
   valid = false
   finish(new ArrayBuffer(2))
   await expect(pending).rejects.toThrow("聊天已变化")
-  expect(window.desktop.attachments.uploadClipboardImage).toHaveBeenCalledTimes(2)
+  expect(sidebarQuery.connection?.attachments.uploadDraft).toHaveBeenCalledTimes(2)
 })
 
 it("cannot display a late generated child image after its view was revoked", async () => {
@@ -313,7 +324,7 @@ it("retries a generated image read and rejects a detail from a different message
   expect(editor.props?.onFeedback).toBeUndefined()
 })
 
-it.each(["host", "ordinary"])("rejects a child attachment when its %s grant expires", async grantKind => {
+it("rejects a child attachment when its SDK grant expires", async () => {
   const part: DesktopAttachmentSessionPart = {
     id: "attachment",
     sessionId: "child",
@@ -353,8 +364,7 @@ it.each(["host", "ordinary"])("rejects a child attachment when its %s grant expi
   })
   expect(host.querySelector("textarea")).not.toBeNull()
   await act(async () => {
-    if (grantKind === "ordinary") revoke()
-    else onImageAccessRevoked("child")
+    revoke()
   })
   expect(host.querySelector("textarea")).toBeNull()
   expect(host.textContent).toContain("图片来源已失效")

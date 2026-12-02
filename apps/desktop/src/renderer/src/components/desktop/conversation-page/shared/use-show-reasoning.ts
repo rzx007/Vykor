@@ -6,7 +6,9 @@ export function useShowReasoning(): boolean {
 
   useEffect(() => {
     let cancelled = false
-    void window.desktop.settings
+    const settings = window.desktop?.settings
+    if (!settings) return
+    void settings
       .snapshot()
       .then((snapshot) => {
         if (!cancelled) setShowReasoning(snapshot.showReasoning)

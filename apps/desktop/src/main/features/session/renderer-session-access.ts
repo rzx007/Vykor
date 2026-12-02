@@ -19,12 +19,12 @@ interface RendererSessionGrant {
   signal: AbortSignal
 }
 
-async function closeDocument(resource: SessionAccessResource, id: string): Promise<void> {
+async function closeClient(resource: SessionAccessResource, id: string): Promise<void> {
   try {
-    await resource.closeDocument(id, AbortSignal.timeout(5_000))
+    await resource.closeClient(id, AbortSignal.timeout(5_000))
   } catch {
     await delay(250, undefined, { ref: false })
-    await resource.closeDocument(id, AbortSignal.timeout(5_000))
+    await resource.closeClient(id, AbortSignal.timeout(5_000))
   }
 }
 
@@ -34,7 +34,7 @@ export function rendererSessionAccess(
   getTransport: (client: VykorClient) => Promise<HttpTransport>,
   documentSignal: (owner: WebContents) => AbortSignal
 ) {
-  const grants = new Map<WebContents, { release: () => void; result: Promise<RendererSessionGrant> }>()
+  const grants = new Map<WebContents, { release: () => void; result: Promise<RendererSessionGrant>; signal: AbortSignal; pending: boolean }>()
   const documents = new WeakMap<AbortSignal, { id: string; resource?: SessionAccessResource }>()
   connection.onInvalidated(() => {
     for (const grant of grants.values()) grant.release()
@@ -51,14 +51,14 @@ export function rendererSessionAccess(
       const entry = { id: randomUUID(), resource: undefined as SessionAccessResource | undefined }
       documents.set(document, entry)
       document.addEventListener("abort", () => {
-        if (entry.resource) void closeDocument(entry.resource, entry.id).catch(error =>
+        if (entry.resource) void closeClient(entry.resource, entry.id).catch(error =>
           console.warn("未能确认原桌面文档的临时会话已清理。", error))
       }, { once: true })
       desktopDocument = entry
     }
     const currentDocument = desktopDocument
     const current = grants.get(owner)
-    if (current && renew !== true) {
+    if (current && (renew !== true || current.pending)) {
       if (renew !== false) return current.result
       return current.result.then(async grant => {
         try {
@@ -74,19 +74,27 @@ export function rendererSessionAccess(
         return grant
       })
     }
-    current?.release()
+    let previous = current
     const lifetime = new AbortController()
+    let released = false
     let revoke: (() => void) | undefined
     let expiration: ReturnType<typeof setTimeout> | undefined
-    const release = (): void => {
-      if (grants.get(owner)?.release !== release) return
-      grants.delete(owner)
+    const dispose = (releasePrevious: boolean): void => {
+      if (released) return
+      released = true
+      if (grants.get(owner)?.release === release) {
+        grants.delete(owner)
+        setRendererConnection(owner, origin)
+      }
       lifetime.abort()
       clearTimeout(expiration)
       document.removeEventListener("abort", release)
-      setRendererConnection(owner, origin)
       revoke?.()
+      const prior = previous
+      previous = undefined
+      if (releasePrevious) prior?.release()
     }
+    const release = () => dispose(true)
     document.addEventListener("abort", release, { once: true })
     const result = (async () => {
       const client = await connection.getClient()
@@ -105,7 +113,7 @@ export function rendererSessionAccess(
       const grant = await resource.issue(
         {
           origin,
-          desktopDocumentId: currentDocument.id,
+          clientId: currentDocument.id,
           readDesktopExtensions: true,
           operations: [...SESSION_WRITE_OPERATIONS],
           ...(projectIds === undefined ? { allRegisteredProjects: true, includeUnassigned: true, allowManagedOutsideProject: true } : { projectIds }),
@@ -113,12 +121,17 @@ export function rendererSessionAccess(
         AbortSignal.timeout(15_000)
       )
       revoke = () => {
+        revoke = undefined
         void resource.revoke(grant.id, AbortSignal.timeout(5_000)).catch(() => undefined)
       }
       if (grants.get(owner)?.release !== release || mainDocumentOrigin(ctx, event) !== origin) {
         revoke()
         throw new Error("主窗口页面已切换，请从当前页面重新连接。")
       }
+      // The daemon keeps temporary ownership while at least one grant remains valid.
+      // Complete the replacement before revoking the previous grant.
+      previous?.release()
+      previous = undefined
       expiration = setTimeout(release, Math.max(0, grant.expiresAt - Date.now()))
       expiration.unref()
       setRendererConnection(owner, origin, new URL(transport.baseUrl).origin)
@@ -137,11 +150,19 @@ export function rendererSessionAccess(
           },
         }),
       }
-    })().catch((error) => {
-      release()
+    })().then(grant => {
+      const entry = grants.get(owner)
+      if (entry?.release === release) entry.pending = false
+      return grant
+    }).catch((error) => {
+      if (previous && !previous.signal.aborted && !document.aborted &&
+          grants.get(owner)?.release === release && mainDocumentOrigin(ctx, event) === origin) {
+        grants.set(owner, previous)
+        dispose(false)
+      } else release()
       throw error
     })
-    grants.set(owner, { release, result })
+    grants.set(owner, { release, result, signal: lifetime.signal, pending: true })
     return result
   }
 }

@@ -10,6 +10,8 @@
 
 转换结果属于当前响应，业务事实仍由应用服务和存储管理。
 
+`publicSessionRecord` 从完整会话中移除只供 daemon 核验 memory 记录身份的私有标记。状态、历史与实时事件响应共用这个转换；侧栏原有的元数据白名单也不交付该标记。
+
 ## 主要文件
 
 | 文件 | 主要接口或用途 |
@@ -19,7 +21,7 @@
 | [marketplace.ts](./marketplace.ts) | `marketplaceSourcesDto`、`marketplaceCatalogDto`、`marketplacePreviewDto`、`marketplaceOperationDto` |
 | [part-wire-view.ts](./part-wire-view.ts) | `publicPart`、`summarizePart`、`publicPartEvent`、`summarizePartEvent` |
 | [plugin-apps.ts](./plugin-apps.ts) | `pluginAppToolInput`、`pluginAppConversationInput` |
-| [session.ts](./session.ts) | `sessionCreateInput`、`sessionForkInput`、`sessionUpdateInput`、`sessionClearWorktreeInput` |
+| [session.ts](./session.ts) | `publicSessionRecord`、`sessionCreateInput`、`sessionForkInput`、`sessionUpdateInput`、`sessionClearWorktreeInput` |
 
 ## 测试与维护
 

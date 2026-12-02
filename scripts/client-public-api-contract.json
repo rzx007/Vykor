@@ -2,7 +2,7 @@
   "$schema": "./client-public-api-contract.schema.json",
   "version": 1,
   "resourceMethods": {
-    "attachments": ["delete", "discardDraft", "download", "downloadScoped", "get", "getScoped", "upload", "uploadDraft"],
+    "attachments": ["delete", "discardDraft", "download", "downloadScoped", "draftStatus", "get", "getScoped", "upload", "uploadDraft"],
     "desktopExtensions": ["catalog", "readResource", "subscribe"],
     "events": ["list", "stream"],
     "file": ["list", "readText"],
@@ -15,7 +15,7 @@
       "activity", "agentStatus", "applyGoalAction", "archive", "cancelQueuedPrompt", "cancelWorkflow",
       "compact", "composerCatalog", "configure", "contextUsage", "create", "createGoal",
       "createTemporary", "delete", "destroyTemporary", "editLatestPrompt", "fork", "forkSideChat",
-      "goal", "goalRequest", "interrupt", "library", "list", "listWorkflows", "messagePart",
+      "goal", "goalRequest", "interrupt", "library", "list", "listWorkflows", "messagePart", "messagePartImage",
       "models", "observeAgentStatus", "pin", "projects", "promoteQueuedPrompt", "prompt", "readWorkflow",
       "reconcileCreation", "reconcilePrompt", "rename", "replyPermission", "search", "subscribe",
       "temporaryStatus", "updateGoal", "usage", "writeAccess"
@@ -28,6 +28,7 @@
     ]
   },
   "entries": [
+    { "name": "AttachmentDraftStatus", "kind": "type-export" },
     { "name": "AgentSessionViewTarget", "kind": "type-export" },
     { "name": "SessionActivityState", "kind": "type-export" },
     { "name": "SessionActivitySummary", "kind": "type-export" },

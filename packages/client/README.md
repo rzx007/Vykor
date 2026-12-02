@@ -45,6 +45,8 @@ const commands = await client.runtime.listCommands({ cwd: "/workspace" });
 | `file` | 用对象参数读取会话目录和文本，复用 `files` |
 | `desktopExtensions` | 用限权凭据读取获准扩展目录、资源及目录修订 |
 
+普通会话客户端可用 `session.messagePartImage({ sessionID, messageID, partID }, { signal })` 读取成功的 Read 工具结果中的图片。此方法要求限权凭据和 `scopedSessionReads` 能力版本 3。返回原始 `Response`，界面可用 `response.blob()` 取得图片。
+
 `desktopExtensions.catalog({ signal })` 返回带修订号的获准目录。`readResource({ pluginId, scope, resourceId, expectedPackageDigest, revision }, { signal })` 返回资源描述和 `Uint8Array` 字节。`subscribe({ signal })` 第一次报告当前修订，之后报告变更。断开即暂停旧目录授权，建立新订阅后重新读取目录。由可信 Main 或 CLI 明确签发扩展读权，凭据留在可信页面。
 
 `files` 通过 daemon 的实际会话工作区执行只读操作，按项检查路径和权限；调用方不提供宿主目录。支持 `list`、`stat`、`readText`、`find`、`search`，读取和搜索有上限并返回 `truncated`；使用前检查 `sessionFiles` 能力。

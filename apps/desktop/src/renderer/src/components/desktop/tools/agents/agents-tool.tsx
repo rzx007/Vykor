@@ -255,7 +255,7 @@ function AgentDetails({
     const signal = AbortSignal.any([controller.signal, root.signal])
     const agent = { parentSessionID: rootSessionId, taskID: taskId }
     const bindingId = String(++nextAgentBindingId)
-    void window.desktop.sessions.bindHostAgent?.({
+    void window.desktop?.sessions?.bindHostAgent?.({
       bindingId, sessionId: childSessionId, parentSessionId: rootSessionId, taskId,
     }).catch(() => undefined)
     void observeSession(connection, childSessionId, (snapshot, access) => {
@@ -270,7 +270,7 @@ function AgentDetails({
     }, signal, agent)
     return () => {
       controller.abort()
-      void window.desktop.sessions.unbindHostAgent?.(bindingId).catch(() => undefined)
+      void window.desktop?.sessions?.unbindHostAgent?.(bindingId).catch(() => undefined)
     }
   }, [childSessionId, connection, rootSessionId, root, taskId])
 

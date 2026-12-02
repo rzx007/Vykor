@@ -35,11 +35,17 @@ Session、Input、Run、Message、Goal、附件和事件游标由 daemon 保存�
 
 `client.session.subscribe({ sessionID, signal })` 用已鉴权的库 ID 跟踪同一会话库，委托 [sync.ts](../../state/sync.ts) 核对原始快照、合并实时事件和处理断流。错误会话或游标落后的恢复快照会维持 `reconnecting`，收到有效快照才报告 `connected`。返回视图包含消息、片段、输入、执行和审批状态。片段详情和已提交生成图片的原文通过 `client.session.messagePart({ sessionID, messageID, partID }, { signal })` 按需读取。
 
+`client.session.messagePartImage({ sessionID, messageID, partID, agent? }, { signal })` 按三个已保存的 ID 读取成功 Read 工具结果中的图片，返回含图片类型和长度的原始 `Response`。此方法需要普通限权凭据和 `scopedSessionReads` 能力版本 3，版本不足时返回 426。Agent 子会话需传入 `agent: { parentSessionID, taskID }`，daemon 核对父会话、任务和子会话的关系。
+
 目标删除事件移除会话后，订阅抛出状态为 404 的 `VykorApiError`，调用方清除旧视图；主动取消仍正常结束。首次读取失败由调用方提供重试入口，已经开始的断线恢复继续沿用同步模块。
 普通会话对象式入口放在 [session-read-resource.ts](./session-read-resource.ts)。它复用传输和会话订阅，提交和创建返回后台回执。队列、停止及审批委托现有资源。页面持有持久请求和草稿。
+
+`writeAccess()` 返回的 `clientID` 是 daemon 当前临时会话归属的标识。`createTemporary`、`forkSideChat`、`temporaryStatus`、`destroyTemporary` 使用原 `clientID`、`libraryID` 和 `sessionID`，需要 `auxiliarySessions` 版本 2。创建回包丢失先查原请求的状态；归属或库改变后不将旧 `unknown` 请求重建为新会话。Agent 状态和详情读取沿原父会话与任务关系，不要求 Electron。旧 daemon 缺少 `clientID` 时仅停用临时入口，持久会话仍可使用。
 
 `client.session.create(input, { signal })` 允许传项目 ID、工作位置、模型、推理强度和会话模式。daemon 由获准项目解析工作目录，并检查显式模式是否超过工作区策略。`client.session.prompt(input, { signal })` 接收结构化 `items`、附件草稿、交互呈现和宿主确认的 App 上下文引用。带这些新增字段的创建、发送和核对需要同名能力版本 2。纯文本发送和默认创建仍可与版本 1 配合。
 
 `client.attachments.uploadDraft({ draftID, displayName, body }, { signal })` 把上传资产绑定到调用凭据下的草稿。发送传入按附件顺序排列的 `attachmentDraftIDs`。`getScoped` 和 `downloadScoped` 读取当前凭据的草稿附件或指定会话里的可见附件。带 Agent 目标时另核对父会话、任务和子会话。`discardDraft` 只清理当前凭据的未引用草稿资产。
+
+上传响应丢失时，调用 `draftStatus({ draftID }, { signal })` 核对原上传。它返回 `unknown`、`uploading`、`failed`、`discarded` 或携带 `asset` 的 `ready`。查询和 `discardDraft({ draftID }, { signal })` 需要 `ordinarySessionPrompt` 能力版本 3；旧的 `discardDraft({ assetID })` 仍返回被删除的资产。同一草稿的并发或重复上传只保留一个 ready 资产，daemon 按原文件名、声明类型和完整字节摘要核对重传；冲突返回 409。`failed` 可显式重试，`discarded` 不可复活。凭据更换、到期、撤销或 daemon 重启后不继承旧草稿；调用方保留原凭据和本地文件，结果未核实时先查询再决定是否重传。
 
 `client.session.activity({ signal })` 先报告当前凭据获准的会话摘要，再报告运行、目标、审批和会话目录的变化。连接中断后重新读取基线。每次更新包含已核实的会话库 ID 和游标。调用方切换凭据或关闭窗口时取消原请求，收到新基线后更新侧栏状态。

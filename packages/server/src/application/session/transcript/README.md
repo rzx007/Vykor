@@ -14,6 +14,8 @@
 
 Codex 原生生图按会话、执行和模型尝试保存消息部件。生成开始时写入等待状态，收到模型确认的完整图片后写入原图。消息列表和事件只发送状态，原图校验通过后由消息部件详情返回。
 
+Read 图片读取从已查询的成功工具结果取得宿主文件引用，使用当前 daemon 的数据根重定位历史路径。读取从同一已打开文件完成，检查实际字节、尺寸和帧数，字节最多读取 10 MiB 加一个探针。会话记录保存路径、媒体类型及可选字节长度。预览返回当次核实的文件字节，请求前发生的同长度替换需要原始摘要或存档才能核实。
+
 ## 主要文件
 
 | 文件 | 主要接口或用途 |
@@ -23,6 +25,7 @@ Codex 原生生图按会话、执行和模型尝试保存消息部件。生成�
 | [session-execution-projector.ts](./session-execution-projector.ts) | `SessionExecutionProjector`，保存真实进程事实；`ExecutionInfo`、`DetachedProcessRuntime` |
 | [transcript-image-metadata.ts](./transcript-image-metadata.ts) | `recordValue`、`generatedImageAssets` |
 | [native-generated-image.ts](./native-generated-image.ts) | 校验已完成且未被替代的原生生成图片 |
+| [read-tool-image.ts](./read-tool-image.ts) | 核对 Read 图片来源并限量读取文件 |
 | [transcript-projection.ts](./transcript-projection.ts) | `ActiveTranscriptProjectionState`、`AppliedTranscriptStreamEvent`、`SessionTranscriptProjection` |
 
 ## 测试与维护

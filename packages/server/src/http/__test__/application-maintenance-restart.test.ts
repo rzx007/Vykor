@@ -20,6 +20,35 @@ function fixture(tasks: Array<{ status: string }> = [], terminals: Array<{ statu
   return { app, gate, closeApplication };
 }
 describe("resident daemon safe restart preparation", () => {
+  it("revokes ordinary temporary clients before maintenance closes the application behind its HTTP host", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "maintenance-client-retirement-"));
+    const server = new VykorHttpServer({ storePath: join(directory, "sessions.db"), token: "daemon-token", logger: () => {},
+      getSettingsForCwd: async () => ({ model: "test" }) as never });
+    const request = (path: string, token: string, body?: object) => server.app.request(path, {
+      method: body ? "POST" : "GET", body: body && JSON.stringify(body), headers: {
+        authorization: `Bearer ${token}`, "x-vykor-protocol-version": String(CURRENT_PROTOCOL_VERSION),
+      },
+    });
+    try {
+      await server.application.ready();
+      const project = await server.application.projects.inspect(directory);
+      const { token } = await (await request("/session-access", "daemon-token", {
+        projectIds: [project.id], operations: ["create"],
+      })).json();
+      const { libraryID, clientID } = await (await request("/session-sidebar/write-access", token)).json();
+      expect((await request("/sessions/temporary", token, {
+        id: "temporary-12345678-1234-1234-1234-123456789abc", projectId: project.id, libraryID, clientID,
+      })).status).toBe(201);
+      await expect.poll(async () => (await request("/maintenance/prepare-restart", "daemon-token", {})).status).toBe(200);
+      expect(server.application.diagnosticState.phase).toBe("closed");
+      expect((await request("/session-sidebar/write-access", token)).status).toBe(401);
+      await expect(server.close()).resolves.toBeUndefined();
+    } finally {
+      await server.close().catch(() => undefined);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("blocks root migration until an open temporary chat is handled without persisting its body", async () => {
     const directory = mkdtempSync(join(tmpdir(), "migration-temporary-"));
     vi.stubEnv("VYKOR_CONFIG_DIR", directory); vi.stubEnv("VYKOR_DATA_DIR", join(directory, "data"));

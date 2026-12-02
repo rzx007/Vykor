@@ -7,6 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { DesktopAttachmentSessionPart, DesktopSessionPart } from "@shared/session-types"
 import { buildAssistantContent } from "../../models/message-render-model"
 import { GeneratedImageMessage } from "../image-generation-message"
+import { ImageGalleryProvider } from "@renderer/components/desktop/image-viewer/image-viewer-provider"
+import type { ConversationImageAccess } from "@renderer/components/desktop/image-viewer/image-source"
+import type { SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
+
+let imageAccess: ConversationImageAccess
 
 const animation = vi.hoisted(() => ({
   reducedMotion: false,
@@ -41,20 +46,20 @@ describe("GeneratedImageMessage", () => {
     container = document.createElement("div")
     document.body.append(container)
     root = createRoot(container)
-    Object.defineProperty(window, "desktop", {
-      configurable: true,
-      value: {
-        attachments: {
-          readPreview: vi.fn(async ({ assetId }: { assetId: string }) => ({
-            bytes: new Uint8Array([1, 2, 3]).buffer,
-            mediaType: "image/png",
-            assetId,
-          })),
-          open: vi.fn(async () => undefined),
-          saveAs: vi.fn(async () => undefined),
-        },
-      },
-    })
+    const bytes = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="), c => c.charCodeAt(0)).buffer
+    const signal = new AbortController().signal
+    const connection = { signal, attachments: {
+      getScoped: vi.fn(async ({ assetID }: { assetID: string }) => ({
+        id: assetID, displayName: "image.png", status: "ready", mediaType: "image/png", sizeBytes: bytes.byteLength,
+      })),
+      downloadScoped: vi.fn(async () => new Response(bytes)),
+    } } as unknown as SidebarConnection
+    imageAccess = { id: "image-scope", sessionId: "session-1", attachmentRead: { connection, signal },
+      isCurrent: () => !signal.aborted, subscribe: () => () => {},
+    }
+    Object.defineProperty(window, "desktop", { configurable: true, value: { attachments: {
+      open: vi.fn(async () => undefined), saveAs: vi.fn(async () => undefined),
+    } } })
     Object.defineProperty(URL, "createObjectURL", {
       configurable: true,
       value: vi.fn((blob: Blob) => `blob:${blob.size}`),
@@ -87,15 +92,15 @@ describe("GeneratedImageMessage", () => {
     await act(async () => { await vi.dynamicImportSettled() })
     const image = container.querySelector("img")
     const overlay = container.querySelector("[data-effect-canvas]")?.parentElement
-    expect(image?.getAttribute("src")).toBe("blob:3")
+    expect(image?.getAttribute("src")).toBe("blob:68")
     expect(image?.classList.contains("object-contain")).toBe(true)
-    expect(animation.render).toHaveBeenCalledWith(["blob:3"])
+    expect(animation.render).toHaveBeenCalledWith(["blob:68"])
     expect(overlay?.classList).toContain("opacity-0")
     act(() => animation.cycle?.({ phase: "reveal", src: "blob:previous" }))
     expect(overlay?.classList).toContain("opacity-0")
-    act(() => animation.cycle?.({ phase: "reveal", src: "blob:3" }))
+    act(() => animation.cycle?.({ phase: "reveal", src: "blob:68" }))
     expect(overlay?.classList).not.toContain("opacity-0")
-    act(() => animation.cycle?.({ phase: "visible", src: "blob:3" }))
+    act(() => animation.cycle?.({ phase: "visible", src: "blob:68" }))
     expect(container.querySelector("[data-effect-canvas]")).toBeNull()
     expect(container.querySelector("img")).toBe(image)
   })
@@ -109,13 +114,13 @@ describe("GeneratedImageMessage", () => {
         parts: imageAttachments(1), animate: mode !== "history",
       })))
       await act(async () => { await vi.dynamicImportSettled() })
-      expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:3")
+      expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:68")
       if (mode === "effect timeout") {
         expect(animation.render).toHaveBeenCalled()
         act(() => vi.advanceTimersByTime(4_000))
       } else expect(animation.render).not.toHaveBeenCalled()
       expect(container.querySelector("[data-effect-canvas]")).toBeNull()
-      expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:3")
+      expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:68")
     }
   )
 
@@ -276,15 +281,15 @@ describe("GeneratedImageMessage", () => {
     expect(container.textContent).toContain("正在整理生成结果")
 
     await act(async () => root.render(toolImage(completed, { parts: imageAttachments(1), streaming: true })))
-    expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:3")
+    expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:68")
     expect(container.textContent).not.toContain("正在整理生成结果")
 
     await act(async () => {
       container.querySelector<HTMLButtonElement>('button[aria-label="打开 image-1.png"]')!.click()
       container.querySelector<HTMLButtonElement>('button[aria-label="另存为 image-1.png"]')!.click()
     })
-    expect(window.desktop.attachments.open).toHaveBeenCalledExactlyOnceWith({ assetId: "asset-1" })
-    expect(window.desktop.attachments.saveAs).toHaveBeenCalledExactlyOnceWith({ assetId: "asset-1" })
+    expect(window.desktop.attachments.open).toHaveBeenCalledExactlyOnceWith({ assetId: "asset-1", sessionId: "session-1" })
+    expect(window.desktop.attachments.saveAs).toHaveBeenCalledExactlyOnceWith({ assetId: "asset-1", sessionId: "session-1" })
   })
 
   it.each([
@@ -358,7 +363,10 @@ function toolImage(call: DesktopSessionPart, {
 }: { parts?: DesktopAttachmentSessionPart[]; streaming?: boolean; animate?: boolean } = {}) {
   const unit = buildAssistantContent([call, ...parts])[0]
   if (unit?.type !== "image_generation") throw new Error("Expected a generated image card")
-  return createElement(GeneratedImageMessage, { unit, streaming, animate })
+  return createElement(ImageGalleryProvider, {
+    access: { attachment: imageAccess, generated: imageAccess, toolRead: imageAccess }, getGallery: () => undefined,
+    children: createElement(GeneratedImageMessage, { unit, streaming, animate }),
+  })
 }
 
 function imageCall(options: {

@@ -1,7 +1,8 @@
+import { sendOrdinaryFixtureMessage, stubOrdinaryPromptWindow } from "./store-test-fixtures"
 import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { emptySessionView, resetDesktopSessionStore } from "./store-test-fixtures"
+import { ordinarySessionView as emptySessionView, resetDesktopSessionStore } from "./store-test-fixtures"
 import { attachDesktopSessionEvents, useDesktopSessionStore } from "./store"
 import { createActivityState } from "./activity-state"
 beforeEach(() => {
@@ -67,11 +68,10 @@ describe("desktop session store event lifecycle", () => {
     expect(listeners.size).toBe(0)
   })
 
-  it("shares daemon and attachment listeners until final cleanup", () => {
+  it("shares daemon listeners until final cleanup without subscribing to upload IPC", () => {
     const unsubscribeDaemon = vi.fn()
-    const unsubscribeAttachment = vi.fn()
     const onDaemonStatusChanged = vi.fn(() => unsubscribeDaemon)
-    const onUploadEvent = vi.fn(() => unsubscribeAttachment)
+    const onUploadEvent = vi.fn()
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: { onDaemonStatusChanged, onDataDirectoryChanged: () => () => {}, onDaemonRestarted: () => () => {} },
@@ -81,17 +81,15 @@ describe("desktop session store event lifecycle", () => {
     const first = attachDesktopSessionEvents()
     const second = attachDesktopSessionEvents()
     expect(onDaemonStatusChanged).toHaveBeenCalledOnce()
-    expect(onUploadEvent).toHaveBeenCalledOnce()
+    expect(onUploadEvent).not.toHaveBeenCalled()
     first()
     first()
     expect(unsubscribeDaemon).not.toHaveBeenCalled()
-    expect(unsubscribeAttachment).not.toHaveBeenCalled()
     second()
     expect(unsubscribeDaemon).toHaveBeenCalledOnce()
-    expect(unsubscribeAttachment).toHaveBeenCalledOnce()
     attachDesktopSessionEvents()()
     expect(onDaemonStatusChanged).toHaveBeenCalledTimes(2)
-    expect(onUploadEvent).toHaveBeenCalledTimes(2)
+    expect(onUploadEvent).not.toHaveBeenCalled()
   })
 })
 describe("desktop session store integration races", () => {
@@ -99,14 +97,14 @@ describe("desktop session store integration races", () => {
     const sendPrompt = vi.fn<
       (input: { id: string; sessionId: string; content: string }) => Promise<void>
     >(async () => undefined)
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
       sessionView: emptySessionView("session-1"),
     })
 
-    await useDesktopSessionStore.getState().sendMessage("first")
-    await useDesktopSessionStore.getState().sendMessage("second")
+    await sendOrdinaryFixtureMessage("first")
+    await sendOrdinaryFixtureMessage("second")
 
     const [firstCall, secondCall] = sendPrompt.mock.calls
     const submissions =
@@ -115,7 +113,7 @@ describe("desktop session store integration races", () => {
     expect(submissions?.[secondCall![0].id]).toMatchObject({ placement: "queue" })
   })
 
-  it("keeps an SSE-confirmed send successful when its IPC response arrives as an error", async () => {
+  it("keeps an SSE-confirmed send successful when its SDK response arrives as an error", async () => {
     let rejectSend!: (error: Error) => void
     const sendPrompt = vi.fn<
       (input: { id: string; sessionId: string; content: string }) => Promise<void>
@@ -125,13 +123,13 @@ describe("desktop session store integration races", () => {
           rejectSend = reject
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({
       activeSessionId: "session-1",
       sessionView: emptySessionView("session-1"),
     })
 
-    const request = useDesktopSessionStore.getState().sendMessage("confirmed")
+    const request = sendOrdinaryFixtureMessage("confirmed")
     await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalled())
     const inputId = sendPrompt.mock.calls[0]![0].id
     const confirmedView = emptySessionView("session-1", 1)
@@ -168,21 +166,21 @@ describe("desktop session store integration races", () => {
           rejectSend = reject
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({ activeSessionId: "session-old" })
 
-    const request = useDesktopSessionStore.getState().sendMessage("old request")
+    const request = sendOrdinaryFixtureMessage("old request")
     useDesktopSessionStore.setState({ activeSessionId: "session-new" })
     await vi.waitFor(() => expect(rejectSend).toBeTypeOf("function"))
     rejectSend(new Error("old request failed"))
 
-    await expect(request).rejects.toThrow("old request failed")
+    await expect(request).rejects.toThrow("发送结果待核对")
     expect(
       Object.values(
         useDesktopSessionStore.getState().sessionRuntimes["session-old"]
           ?.pendingPromptSubmissions ?? {}
       )
-    ).toContainEqual(expect.objectContaining({ phase: "failed", error: "old request failed" }))
+    ).toContainEqual(expect.objectContaining({ phase: "failed", error: "发送结果待核对。" }))
     expect(useDesktopSessionStore.getState().sessionRuntimes["session-new"]).toBeUndefined()
   })
 })

@@ -46,7 +46,6 @@ const goalRefreshScheduler = createGoalRefreshScheduler(
 let desktopSessionEventSubscriptionCount = 0
 let directObservation: ReturnType<typeof attachDirectSessionObservation> | undefined
 let detachDesktopDaemonStatus: (() => void) | null = null
-let detachDesktopAttachmentUploads: (() => void) | null = null
 let detachDesktopActivity: (() => void) | null = null
 let detachScopedActivity: (() => void) | null = null
 let refreshSidebarTimer: ReturnType<typeof setTimeout> | undefined
@@ -263,14 +262,14 @@ function attachDirectSessionObservation() {
     active = { sessionId, connection, controller, ready }
     controller.signal.addEventListener("abort", () => fail(controller.signal.reason), { once: true })
     if (!connection) {
-      void window.desktop.sessions.unbindHostSession?.().catch(() => undefined)
+      void window.desktop?.sessions?.unbindHostSession?.().catch(() => undefined)
       setState({ sessionView: null, sessionReadAccess: undefined, sessionReadError: sidebarQuery.reason })
       fail(new Error(sidebarQuery.reason))
       return ready
     }
     const replacedConnection = previous?.connection !== connection
     if (replacedConnection) setState({ sessionView: null, sessionReadAccess: undefined, sessionReadError: undefined })
-    void window.desktop.sessions.bindHostSession?.(sessionId).catch(() => undefined)
+    void window.desktop?.sessions?.bindHostSession?.(sessionId).catch(() => undefined)
     let checkingAccess = false
     void observeSession(connection, sessionId, (view, access) => {
       const latest = getState()
@@ -279,7 +278,7 @@ function attachDirectSessionObservation() {
         libraryId = view.libraryID
         clearPersistedActiveSessionId()
         setState({ activeSessionId: null, sessionView: null, sessionReadAccess: undefined, sessionReadError: undefined })
-        void window.desktop.sessions.unbindHostSession?.().catch(() => undefined)
+        void window.desktop?.sessions?.unbindHostSession?.().catch(() => undefined)
         sidebarQuery.disconnect("会话库已变化，请重新授权并选择会话。")
         return
       }
@@ -288,7 +287,7 @@ function attachDirectSessionObservation() {
       // the registered instance without broadening the renderer's origin access.
       if (view.status === "reconnecting" && !checkingAccess) {
         checkingAccess = true
-        void window.desktop.sessions.readAccess(false).catch(error => {
+        void window.desktop?.sessions?.readAccess?.(false).catch(error => {
           if (!controller.signal.aborted && sidebarQuery.connection === connection &&
             error instanceof Error && error.message.includes(sessionAccessReauthorizeMessage)) {
             sidebarQuery.disconnect(sessionAccessReauthorizeMessage)
@@ -313,7 +312,7 @@ function attachDirectSessionObservation() {
       settle()
     }, error => {
       if (getState().activeSessionId === sessionId) {
-        void window.desktop.sessions.unbindHostSession?.().catch(() => undefined)
+        void window.desktop?.sessions?.unbindHostSession?.().catch(() => undefined)
         const current = getState().sessionView
         setState({
           sessionView: error instanceof StaleSessionSnapshotError && current?.session.id === sessionId
@@ -442,11 +441,7 @@ export function attachDesktopSessionEvents(): () => void {
         })
         .catch(() => undefined)
     }
-    if (typeof window.desktop.attachments?.onUploadEvent === "function") {
-      detachDesktopAttachmentUploads = window.desktop.attachments.onUploadEvent((event) => {
-        useDesktopSessionStore.getState().applyAttachmentUploadEvent(event)
-      })
-    }
+
   }
   desktopSessionEventSubscriptionCount += 1
 
@@ -460,12 +455,10 @@ export function attachDesktopSessionEvents(): () => void {
     directObservation?.dispose()
     directObservation = undefined
     detachDesktopDaemonStatus?.()
-    detachDesktopAttachmentUploads?.()
     detachDesktopActivity?.()
     detachScopedActivity?.()
     activityAttachGeneration += 1
     detachDesktopDaemonStatus = null
-    detachDesktopAttachmentUploads = null
     detachDesktopActivity = null
     detachScopedActivity = null
     selectedProjectGitRefreshScheduler.reset()

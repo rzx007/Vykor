@@ -1,4 +1,4 @@
-import type { SafeImageMediaType } from "./safe-image-preview"
+import type { SafeImageMediaType } from "@vykor/protocol"
 import type { LocalDocumentPreview } from "./document-preview"
 
 export interface WorkspaceListFilesInput {

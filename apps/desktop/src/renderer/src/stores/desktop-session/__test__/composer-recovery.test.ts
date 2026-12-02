@@ -1,3 +1,4 @@
+import { sendOrdinaryFixtureMessage, stubOrdinaryPromptWindow, ordinaryFixtureReadAccess } from "../store-test-fixtures"
 import { connectSessionCreationFixture } from "../store-test-fixtures"
 import { businessDataSnapshot } from "@renderer/lib/__test__/business-data-fixture"
 import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
@@ -7,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { pluginAppModelContexts } from "@renderer/components/desktop/shell/plugin-apps/plugin-app-model-context"
 import { composerDocument } from "../composer-document"
 import { createInitialRuntimeState } from "../initial-state"
-import { emptySessionView, resetDesktopSessionStore } from "../store-test-fixtures"
+import { ordinarySessionView as emptySessionView, resetDesktopSessionStore } from "../store-test-fixtures"
 import { useDesktopSessionStore } from "../store"
 import {
   markComposerSessionTransient,
@@ -21,14 +22,14 @@ describe("composer recovery", () => {
   it("retries a restored prompt with its original interactive UI choice", async () => {
     let enabled = true
     const sendPrompt = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined)
-    vi.stubGlobal("window", { desktop: {
+    stubOrdinaryPromptWindow({ desktop: {
       businessData: businessDataFixture,
       settings: { getInteractiveUiEnabled: async () => enabled },
       sessions: { sendPrompt, checkPromptAccepted: async () => false },
     } })
     const store = useDesktopSessionStore.getState
     useDesktopSessionStore.setState({ activeSessionId: "s", sessionView: emptySessionView("s") })
-    await expect(store().sendMessage("做成可筛选的表格")).rejects.toThrow("offline")
+    await expect(sendOrdinaryFixtureMessage("做成可筛选的表格")).rejects.toMatchObject({ message: "发送结果待核对。", cause: { message: "offline" } })
     const original = sendPrompt.mock.calls[0]![0]
     expect(original.interactiveUiEnabled).toBe(true)
     enabled = false
@@ -40,18 +41,18 @@ describe("composer recovery", () => {
   it("uses ordinary chat to retry a recovered prompt from the prior automatic Computer path", async () => {
     const sendPrompt = vi.fn()
     const checkPromptAccepted = vi.fn().mockResolvedValue(false)
-    vi.stubGlobal("window", { desktop: {
+    stubOrdinaryPromptWindow({ desktop: {
       businessData: businessDataFixture,
       sessions: { sendPrompt, checkPromptAccepted },
     } })
     const recovered = decodeComposerRecovery({ version: 1, drafts: {}, submissions: [{
-      id: "original-auto", sessionId: "s", computer: "auto", createdAt: 1,
+      id: "original-auto", libraryID: "fixture-library", sessionId: "s", computer: "auto", createdAt: 1,
       items: [{ type: "text", text: "打开计算器" }], attachments: [], placement: "transcript",
     }] })
     useDesktopSessionStore.setState({
-      activeSessionId: "s", sessionView: emptySessionView("s"), sessionRuntimes: recovered.sessionRuntimes,
+      activeSessionId: "s", sessionView: emptySessionView("s"), sessionReadAccess: ordinaryFixtureReadAccess("s"), sessionRuntimes: recovered.sessionRuntimes,
     })
-    await useDesktopSessionStore.getState().retryPromptSubmission("original-auto")
+    await useDesktopSessionStore.getState().retryPromptSubmission("original-auto", "s", ordinaryFixtureReadAccess("s"))
     expect(checkPromptAccepted).toHaveBeenCalledExactlyOnceWith({ sessionId: "s", inputId: "original-auto" })
     expect(sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "original-auto" }))
   })
@@ -69,18 +70,18 @@ describe("composer recovery", () => {
   it.each([false, true])("checks a legacy Computer submission before retrying through chat (accepted=%s)", async (accepted) => {
     const sendPrompt = vi.fn().mockResolvedValue(undefined)
     const checkPromptAccepted = vi.fn().mockResolvedValue(accepted)
-    vi.stubGlobal("window", { desktop: {
+    stubOrdinaryPromptWindow({ desktop: {
       businessData: businessDataFixture,
       sessions: { sendPrompt, checkPromptAccepted },
     } })
     const recovered = decodeComposerRecovery({ version: 1, drafts: {}, submissions: [{
-      id: "original-computer", sessionId: "s", computer: true, createdAt: 1,
+      id: "original-computer", libraryID: "fixture-library", sessionId: "s", computer: true, createdAt: 1,
       items: [{ type: "text", text: "打开计算器" }], attachments: [], placement: "transcript",
     }] })
     useDesktopSessionStore.setState({
-      activeSessionId: "s", sessionView: emptySessionView("s"), sessionRuntimes: recovered.sessionRuntimes,
+      activeSessionId: "s", sessionView: emptySessionView("s"), sessionReadAccess: ordinaryFixtureReadAccess("s"), sessionRuntimes: recovered.sessionRuntimes,
     })
-    await useDesktopSessionStore.getState().retryPromptSubmission("original-computer")
+    await useDesktopSessionStore.getState().retryPromptSubmission("original-computer", "s", ordinaryFixtureReadAccess("s"))
     expect(checkPromptAccepted).toHaveBeenCalledExactlyOnceWith({ sessionId: "s", inputId: "original-computer" })
     if (accepted) expect(sendPrompt).not.toHaveBeenCalled()
     else expect(sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "original-computer" }))
@@ -89,7 +90,7 @@ describe("composer recovery", () => {
   it("does not revive a new session deleted while its initial snapshot is pending", async () => {
     let resolveOpen!: (view: ReturnType<typeof emptySessionView>) => void
     const sendPrompt = vi.fn()
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: {
+    stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions: {
       create: vi.fn(async () => emptySessionView("deleted-first").session),
       openTemporary: vi.fn(() => new Promise(resolve => { resolveOpen = resolve })), sendPrompt,
     } } })
@@ -111,7 +112,7 @@ describe("composer recovery", () => {
     let resolveOpen!: (view: ReturnType<typeof emptySessionView>) => void
     const openTemporary = vi.fn((id: string) => Promise.resolve(emptySessionView(id, 5)))
       .mockImplementationOnce(() => new Promise(resolve => { resolveOpen = resolve }))
-    vi.stubGlobal("window", { desktop: {
+    stubOrdinaryPromptWindow({ desktop: {
       businessData: businessDataFixture,
       sessions: { create: vi.fn(async () => emptySessionView(sessionId).session), openTemporary, sendPrompt },
     } })
@@ -144,7 +145,7 @@ describe("composer recovery", () => {
     "does not send the %s prompt if its identity cannot be saved",
     async (kind) => {
       const sendPrompt = vi.fn()
-      vi.stubGlobal("window", {
+      stubOrdinaryPromptWindow({
         desktop: { businessData: businessDataFixture,
           sessions: {
             sendPrompt,
@@ -168,7 +169,7 @@ describe("composer recovery", () => {
       const action =
         kind === "first"
           ? useDesktopSessionStore.getState().startSession("retained")
-          : useDesktopSessionStore.getState().sendMessage("retained")
+          : sendOrdinaryFixtureMessage("retained")
       await expect(action).rejects.toThrow(/保存/)
       expect(sendPrompt).not.toHaveBeenCalled()
       expect(
@@ -180,9 +181,9 @@ describe("composer recovery", () => {
   it("does not retry an unaccepted input while storage is unavailable", async () => {
     const sendPrompt = vi.fn().mockRejectedValueOnce(new Error("offline"))
     const checkPromptAccepted = vi.fn().mockResolvedValue(false)
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt, checkPromptAccepted } } })
+    stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt, checkPromptAccepted } } })
     useDesktopSessionStore.setState({ activeSessionId: "s", sessionView: emptySessionView("s") })
-    await expect(useDesktopSessionStore.getState().sendMessage("hello")).rejects.toThrow("offline")
+    await expect(sendOrdinaryFixtureMessage("hello")).rejects.toMatchObject({ message: "发送结果待核对。", cause: { message: "offline" } })
     const id = sendPrompt.mock.calls[0]![0].id
     vi.spyOn(businessDataFixture, "write").mockImplementation(async () => {
       throw new Error("quota")
@@ -199,13 +200,13 @@ describe("composer recovery", () => {
       .mockRejectedValueOnce(new Error("offline"))
       .mockResolvedValue(undefined)
     const checkPromptAccepted = vi.fn().mockResolvedValue(false)
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt, checkPromptAccepted } } })
+    stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt, checkPromptAccepted } } })
     useDesktopSessionStore.setState({ activeSessionId: "s", sessionView: emptySessionView("s") })
     pluginAppModelContexts.put({ id: "ctx", source: { sessionId: "s", appId: "app" } } as never)
-    await expect(useDesktopSessionStore.getState().sendMessage("hello")).rejects.toThrow()
+    await expect(sendOrdinaryFixtureMessage("hello")).rejects.toThrow()
     const original = sendPrompt.mock.calls[0]![0]
     pluginAppModelContexts.remove("ctx")
-    await useDesktopSessionStore.getState().sendMessage("hello")
+    await sendOrdinaryFixtureMessage("hello")
     expect(sendPrompt.mock.calls[1]![0].pluginAppContextIds).toBeUndefined()
     expect(sendPrompt.mock.calls[1]![0].id).not.toBe(original.id)
     await useDesktopSessionStore.getState().retryPromptSubmission(original.id)
@@ -213,12 +214,12 @@ describe("composer recovery", () => {
   })
 
   it("restores the actual empty draft without resurrecting dismissed submissions", async () => {
-    vi.stubGlobal("window", {
+    stubOrdinaryPromptWindow({
       desktop: { businessData: businessDataFixture, sessions: { sendPrompt: vi.fn().mockRejectedValue(new Error("offline")) } },
     })
     useDesktopSessionStore.setState({ activeSessionId: "s", sessionView: emptySessionView("s") })
     useDesktopSessionStore.getState().setComposerDraftText("session:s", "obsolete")
-    await expect(useDesktopSessionStore.getState().sendMessage("obsolete")).rejects.toThrow()
+    await expect(sendOrdinaryFixtureMessage("obsolete")).rejects.toThrow()
     const id = Object.keys(
       useDesktopSessionStore.getState().sessionRuntimes.s!.pendingPromptSubmissions
     )[0]!
@@ -234,11 +235,11 @@ describe("composer recovery", () => {
   })
 
   it("stores submission text once and derives display content when reading", async () => {
-    vi.stubGlobal("window", {
+    stubOrdinaryPromptWindow({
       desktop: { businessData: businessDataFixture, sessions: { sendPrompt: vi.fn().mockRejectedValue(new Error("offline")) } },
     })
     useDesktopSessionStore.setState({ activeSessionId: "s", sessionView: emptySessionView("s") })
-    await expect(useDesktopSessionStore.getState().sendMessage("one copy")).rejects.toThrow()
+    await expect(sendOrdinaryFixtureMessage("one copy")).rejects.toThrow()
     await saveComposerRecovery(useDesktopSessionStore.getState())
     const saved = businessDataSnapshot({ kind: "composer" })
       .submissions[0]
@@ -293,6 +294,32 @@ describe("composer recovery", () => {
     )
     expect(result.composerDraftsByScope["session:s"]?.attachments).toEqual([attachment])
   })
+  it.each([false, true, "another-submitted"] as const)("clears only the original expired card after confirmed recovery (assetChanged=%s)", async assetChanged => {
+    const original = { draftId: "original-card", taskId: "task", displayName: "a.txt", declaredMediaType: "text/plain",
+      mediaType: "text/plain", sizeBytes: 1, bytesUploaded: 1, progress: 1, status: "ready" as const, assetId: "canonical-asset" }
+    await saveComposerRecovery({ composerDraftsByScope: { "session:s": {
+      document: composerDocument([{ type: "text", text: "original" }]), attachments: [original],
+    } }, ...createInitialRuntimeState() })
+    const restored = (await readComposerRecovery()).composerDraftsByScope["session:s"]!
+    expect(restored.attachments[0]).toMatchObject({ status: "failed", error: { code: "attachment_source_expired" } })
+    const oldCard = { ...restored.attachments[0]!, ...(assetChanged ? { assetId: assetChanged === true ? "replacement-asset" : "other-submitted-asset" } : {}) }
+    const newer = { ...original, draftId: "new-card" }
+    const editedDocument = composerDocument([{ type: "text", text: "new draft" }])
+    const pending = { id: "input", sessionId: "s", content: "original", items: [{ type: "text" as const, text: "original" }],
+      createdAt: 1, phase: "failed" as const, placement: "transcript" as const, draftAttachmentIds: ["original-card"],
+      attachments: [{ assetId: "canonical-asset", displayName: "a.txt", intent: "auto" as const, mediaType: "text/plain", sizeBytes: 1 }] }
+    if (assetChanged === "another-submitted") {
+      pending.draftAttachmentIds.push("second-card")
+      pending.attachments.push({ ...pending.attachments[0]!, assetId: "other-submitted-asset" })
+    }
+    const before = JSON.stringify(pending)
+    const result = clearSubmittedDraft({ composerDraftsByScope: { "session:s": {
+      document: editedDocument, attachments: [oldCard, newer],
+    } } }, pending)
+    expect(result.composerDraftsByScope["session:s"]!.attachments).toEqual(assetChanged ? [oldCard, newer] : [newer])
+    expect(result.composerDraftsByScope["session:s"]!.document).toEqual(editedDocument)
+    expect(JSON.stringify(pending)).toBe(before)
+  })
   beforeEach(() => {
     localStorage.clear()
     resetDesktopSessionStore()
@@ -305,7 +332,7 @@ describe("composer recovery", () => {
 
   it("reports an explicit status-refresh failure without sending a message", async () => {
     const sendPrompt = vi.fn()
-    vi.stubGlobal("window", {
+    stubOrdinaryPromptWindow({
       desktop: { businessData: businessDataFixture, sessions: { sendPrompt, openTemporary: vi.fn().mockRejectedValue(new Error("offline")) } },
     })
     useDesktopSessionStore.setState({ activeSessionId: "s", sessionView: emptySessionView("s") })
@@ -316,15 +343,15 @@ describe("composer recovery", () => {
     expect(sendPrompt).not.toHaveBeenCalled()
   })
 
-  it("writes the original send identity before invoking IPC", async () => {
+  it("writes the original send identity before invoking the SDK", async () => {
     const sendPrompt = vi.fn(async (input: { id: string }) => {
       expect(
         businessDataSnapshot({ kind: "composer" }).submissions[0].id
       ).toBe(input.id)
     })
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({ activeSessionId: "s", sessionView: emptySessionView("s") })
-    await useDesktopSessionStore.getState().sendMessage("hello")
+    await sendOrdinaryFixtureMessage("hello")
     expect(sendPrompt).toHaveBeenCalledTimes(1)
   })
 
@@ -357,9 +384,9 @@ describe("composer recovery", () => {
           release = resolve
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt, checkPromptAccepted } } })
+    stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt, checkPromptAccepted } } })
     useDesktopSessionStore.setState({ activeSessionId: "s", sessionView: emptySessionView("s") })
-    await expect(useDesktopSessionStore.getState().sendMessage("hello")).rejects.toThrow()
+    await expect(sendOrdinaryFixtureMessage("hello")).rejects.toThrow()
     const id = sendPrompt.mock.calls[0]![0].id
     const retry = useDesktopSessionStore.getState().retryPromptSubmission(id)
     const secondRetry = useDesktopSessionStore.getState().retryPromptSubmission(id)
@@ -374,14 +401,14 @@ describe("composer recovery", () => {
   it("preserves the identity even after closing the failure notice", async () => {
     const sendPrompt = vi.fn().mockRejectedValue(new Error("offline"))
     const checkPromptAccepted = vi.fn().mockRejectedValue(new Error("still offline"))
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt, checkPromptAccepted } } })
+    stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt, checkPromptAccepted } } })
     useDesktopSessionStore.setState({ activeSessionId: "s", sessionView: emptySessionView("s") })
-    await expect(useDesktopSessionStore.getState().sendMessage("hello")).rejects.toThrow()
+    await expect(sendOrdinaryFixtureMessage("hello")).rejects.toThrow()
     const id = sendPrompt.mock.calls[0]![0].id
     useDesktopSessionStore.getState().dismissPromptSubmission(id)
-    await expect(useDesktopSessionStore.getState().sendMessage("hello")).rejects.toThrow(
-      "still offline"
-    )
+    await expect(sendOrdinaryFixtureMessage("hello")).rejects.toMatchObject({
+      message: "发送结果仍待核对，请连接原会话库后重试。", cause: { message: "still offline" },
+    })
     expect(sendPrompt).toHaveBeenCalledTimes(1)
     expect(
       useDesktopSessionStore.getState().sessionRuntimes.s!.pendingPromptSubmissions[id]
@@ -390,10 +417,10 @@ describe("composer recovery", () => {
 
   it("clears recovered text when an authoritative snapshot confirms the original input", async () => {
     const sendPrompt = vi.fn().mockRejectedValue(new Error("response lost"))
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({ activeSessionId: "s", sessionView: emptySessionView("s") })
     useDesktopSessionStore.getState().setComposerDraftText("session:s", "hello")
-    await expect(useDesktopSessionStore.getState().sendMessage("hello")).rejects.toThrow()
+    await expect(sendOrdinaryFixtureMessage("hello")).rejects.toThrow()
     const id = sendPrompt.mock.calls[0]![0].id
     const state = useDesktopSessionStore.getState()
     await saveComposerRecovery(state)
@@ -419,7 +446,7 @@ describe("composer recovery", () => {
     expect(sendPrompt).toHaveBeenCalledTimes(1)
   })
 
-  it("restores structured drafts and ready assets but marks interrupted uploads for reselection", async () => {
+  it("restores structured drafts and marks all prior credential assets for reselection", async () => {
     const document = composerDocument([
       { type: "text", text: "尚未发送" },
       { type: "mention", name: "file", path: "D:/file" },
@@ -447,13 +474,13 @@ describe("composer recovery", () => {
     })
     const restored = (await readComposerRecovery()).composerDraftsByScope["session:s"]!
     expect(restored.document).toEqual(document)
-    expect(restored.attachments[0]).toEqual(asset)
+    expect(restored.attachments[0]).toMatchObject({ assetId: "asset", status: "failed", error: { retryable: false } })
     expect(restored.attachments[1]).toMatchObject({ status: "failed", error: { retryable: false } })
   })
 
   it("restores an in-flight send as uncertain with its original id and never sends automatically", async () => {
     const sendPrompt = vi.fn()
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     const submission = {
       id: "same-id",
       sessionId: "s",
@@ -508,13 +535,11 @@ describe("composer recovery", () => {
           finish = resolve
         })
     )
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+    stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
     useDesktopSessionStore.setState({ activeSessionId: "s", sessionView: emptySessionView("s") })
-    const first = useDesktopSessionStore.getState().sendMessage("hello")
+    const first = sendOrdinaryFixtureMessage("hello")
     let secondFinished = false
-    const second = useDesktopSessionStore
-      .getState()
-      .sendMessage("hello")
+    const second = sendOrdinaryFixtureMessage("hello")
       .then(() => {
         secondFinished = true
       })
@@ -529,9 +554,9 @@ describe("composer recovery", () => {
   it("checks acceptance before retrying and keeps a newer draft intact", async () => {
     const sendPrompt = vi.fn().mockRejectedValueOnce(new Error("response lost"))
     const checkPromptAccepted = vi.fn().mockResolvedValue(true)
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt, checkPromptAccepted } } })
+    stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt, checkPromptAccepted } } })
     useDesktopSessionStore.setState({ activeSessionId: "s", sessionView: emptySessionView("s") })
-    await expect(useDesktopSessionStore.getState().sendMessage("hello")).rejects.toThrow()
+    await expect(sendOrdinaryFixtureMessage("hello")).rejects.toThrow()
     const id = Object.keys(
       useDesktopSessionStore.getState().sessionRuntimes.s!.pendingPromptSubmissions
     )[0]!

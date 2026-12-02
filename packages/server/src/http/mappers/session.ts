@@ -1,6 +1,12 @@
 import type * as Wire from "@vykor/protocol";
 import type * as App from "../../application/session/inputs.js";
 
+/** Creation identity stays in daemon memory and never becomes client metadata. */
+export function publicSessionRecord(session: Wire.SessionRecord): Wire.SessionRecord {
+  const { memorySessionNonce: _, ...metadata } = session.metadata;
+  return { ...session, metadata };
+}
+
 /** Network fields are selected explicitly before entering the application. */
 export function sessionCreateInput(input: Wire.CreateSessionInput): App.CreateSessionInput {
   return { cwd: input.cwd, model: input.model,

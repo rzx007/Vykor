@@ -47,6 +47,8 @@ export interface PendingPromptAttachmentSnapshot extends DesktopPromptAttachment
 
 export interface PendingPromptSubmission {
   libraryID?: string
+  /** Temporary submissions stay with the original daemon memory owner. */
+  clientID?: string
   creation?: import("@rzx/client").OrdinarySessionCreateInput
   interactiveUiEnabled?: true
   requireComputer?: true

@@ -8,6 +8,24 @@ import { SessionStore } from "../../session-runtime/store.js";
 import { SessionRepository } from "../session-repository.js";
 
 describe("SessionRepository read operations", () => {
+  it("assigns each memory record its own immutable instance identity, including inherited storage and history forks", () => {
+    const directory = mkdtempSync(join(tmpdir(), "vk-memory-identity-"));
+    const store = new SessionStore({ path: join(directory, "store.db") });
+    try {
+      const parent = store.sessions.create({ cwd: directory, model: "m", storage: "memory", metadata: { memorySessionNonce: "supplied" } });
+      expect(parent.metadata.memorySessionNonce).toEqual(expect.stringMatching(/^[0-9a-f-]{36}$/));
+      const child = store.sessions.create({ parentId: parent.id, cwd: directory, model: "m", metadata: parent.metadata });
+      const fork = store.conversationTransactions.forkSessionWithHistory({ sourceSessionId: parent.id,
+        session: { cwd: directory, model: "m", metadata: parent.metadata } });
+      expect(new Set([parent, child, fork].map(session => session.metadata.memorySessionNonce)).size).toBe(3);
+      const updated = store.sessions.update(parent.id, { metadata: { custom: true, memorySessionNonce: "replacement" } });
+      expect(updated.metadata.memorySessionNonce).toBe(parent.metadata.memorySessionNonce);
+      expect(updated.metadata.custom).toBe(true);
+      const persistent = store.sessions.create({ cwd: directory, model: "m", metadata: parent.metadata });
+      expect(persistent.metadata).not.toHaveProperty("memorySessionNonce");
+    } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+  });
+
   it("rejects a top-level cwd outside the explicit project while permitting child worktrees", () => {
     const directory = mkdtempSync(join(tmpdir(), "vk-session-project-boundary-"));
     const store = new SessionStore({ path: join(directory, "store.db") });

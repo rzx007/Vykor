@@ -14,7 +14,7 @@
 
 `chooseProject` 通过系统弹窗选择目录，`readLocalProjectDirectory` 读取本机 Git 分支，这些操作可在后台离线时使用。新增目录由页面用 `inspectProject` 获取 daemon 的项目 ID，再通过限权 SDK 创建会话。设置和后台维护使用各自的具名管理入口。
 
-`read-tool-image-preview.ts` 只预览 daemon 确认的成功 Read 结果。Main 先核对当前宿主绑定和该片段的会话归属，再从受管历史路径读取图像并验证格式和大小。生成图的原始内容随界面的 SDK 读取范围失效。桌面附件使用独立的上传草稿或会话资产授权。
+普通 Read 工具图片由 renderer 按会话、消息和片段 ID 通过 SDK 请求。daemon 核对原记录并从其保存的来源读取图片。图片随界面的 SDK 读取范围失效。桌面附件使用独立的上传草稿或会话资产授权。
 
 ## 文件和测试
 

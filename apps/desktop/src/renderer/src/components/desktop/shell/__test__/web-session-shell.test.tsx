@@ -104,6 +104,24 @@ function conversation(): HTMLElement {
   return container.querySelector("main > div > section")!
 }
 
+it("offers a side chat from a writable ordinary conversation without a preload", async () => {
+  const warnings = vi.spyOn(console, "error")
+  serve((url, signal) => {
+    if (url.pathname === "/session-sidebar/write-access") return Response.json({
+      libraryID: "same-library", clientID: "11111111-1111-4111-8111-111111111111",
+      operations: ["create", "prompt", "prompt.reconcile", "auxiliary.destroy"],
+    })
+    if (url.pathname === "/session-sidebar/library") return Response.json({ id: "same-library" })
+    if (url.pathname.endsWith("/state")) return snapshot(session.title)
+    if (url.pathname === "/events/stream") return stream(signal)
+    throw new Error("Unexpected request: " + url.pathname)
+  }, true)
+  await mountAndConnect()
+  await openSaved()
+  expect([...conversation().querySelectorAll("button")].find(button => button.textContent === "侧边聊天")).toBeDefined()
+  expect(warnings.mock.calls.some(call => String(call[0]).includes("same key"))).toBe(false)
+})
+
 it("removes the selected conversation when the refreshed activity baseline omits it", async () => {
   let activityStreams = 0
   let closeActivity!: () => void

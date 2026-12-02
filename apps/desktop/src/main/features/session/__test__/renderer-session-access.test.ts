@@ -5,7 +5,7 @@ import { SESSION_WRITE_OPERATIONS } from "@vykor/protocol"
 import { WindowSessionBindings } from "../window-session-bindings"
 import { rendererSessionAccess } from "../renderer-session-access"
 
-function claimFixture(request: (path: string, options: { body: { desktopDocumentId: string } }) => Promise<unknown>) {
+function claimFixture(request: (path: string, options: { body: { clientId: string } }) => Promise<unknown>) {
   const mainFrame = { url: "vykor-desktop://app/index.html#/" }
   const owner = Object.assign(new EventEmitter(), { id: 77, mainFrame, isDestroyed: () => false })
   let primary = owner
@@ -30,7 +30,7 @@ function claimFixture(request: (path: string, options: { body: { desktopDocument
 
 it("keeps window grants independent and revokes only the document that navigates", async () => {
   let index = 0
-  const request = vi.fn(async (_path: string, _options: { body: { desktopDocumentId: string } }) => {
+  const request = vi.fn(async (_path: string, _options: { body: { clientId: string } }) => {
     const id = String(++index)
     return { id, token: "token-" + id, expiresAt: Date.now() + 60_000 }
   })
@@ -46,11 +46,11 @@ it("keeps window grants independent and revokes only the document that navigates
   owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false })
   expect(first.signal.aborted).toBe(true)
   expect(second.signal.aborted).toBe(false)
-  const firstDocument = request.mock.calls[0]![1].body.desktopDocumentId
-  const secondDocument = request.mock.calls[1]![1].body.desktopDocumentId
+  const firstDocument = request.mock.calls[0]![1].body.clientId
+  const secondDocument = request.mock.calls[1]![1].body.clientId
   expect(firstDocument).not.toBe(secondDocument)
   expect(revoke.mock.calls.map(([path]) => path)).toEqual([
-    `/session-access/documents/${firstDocument}`, "/session-access/1",
+    `/session-access/clients/${firstDocument}`, "/session-access/1",
   ])
 })
 
@@ -68,12 +68,12 @@ it("revokes a late grant after the verified top document navigates", async () =>
 })
 
 it("retries failed document cleanup on its original transport after the new document opens", async () => {
-  const request = vi.fn(async (_path: string, { body }: { body: { desktopDocumentId: string } }) => ({
-    id: body.desktopDocumentId, token: "fixture", expiresAt: Date.now() + 60_000,
+  const request = vi.fn(async (_path: string, { body }: { body: { clientId: string } }) => ({
+    id: body.clientId, token: "fixture", expiresAt: Date.now() + 60_000,
   }))
   const { claim, event, owner, revoke, getTransport } = claimFixture(request)
   await claim(event)
-  const original = request.mock.calls[0]![1].body.desktopDocumentId
+  const original = request.mock.calls[0]![1].body.clientId
   const cleanup = Promise.withResolvers<Response>()
   revoke.mockReturnValueOnce(cleanup.promise)
   owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false })
@@ -82,10 +82,10 @@ it("retries failed document cleanup on its original transport after the new docu
   const replacement = await getTransport.mock.results[0]!.value
   getTransport.mockResolvedValueOnce({ ...replacement, requestResponse: nextTransport })
   const next = await claim(event)
-  expect(request.mock.calls[1]![1].body.desktopDocumentId).not.toBe(original)
+  expect(request.mock.calls[1]![1].body.clientId).not.toBe(original)
   cleanup.reject(new TypeError("connection reset"))
   await vi.waitFor(() => expect(revoke.mock.calls.map(([path]) => path)).toEqual([
-    `/session-access/documents/${original}`, `/session-access/${original}`, `/session-access/documents/${original}`,
+    `/session-access/clients/${original}`, `/session-access/${original}`, `/session-access/clients/${original}`,
   ]))
   expect(nextTransport).not.toHaveBeenCalled()
   expect(getTransport).toHaveBeenCalledTimes(2)
@@ -103,7 +103,7 @@ it.each([
     await claim(event, false)
     expect(request).toHaveBeenCalledWith("/session-access", expect.objectContaining({
       body: { origin: "vykor-desktop://app", readDesktopExtensions: true, ...scope,
-        desktopDocumentId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        clientId: expect.stringMatching(/^[0-9a-f-]{36}$/),
         operations: [...SESSION_WRITE_OPERATIONS] },
     }))
   } finally {
@@ -111,31 +111,22 @@ it.each([
   }
 })
 
-it("keeps a new claim active when the superseded claim finishes first", async () => {
-  let finishOld!: (value: unknown) => void
-  let finishNew!: (value: unknown) => void
-  const request = vi.fn<(path: string, options: { body: { desktopDocumentId: string } }) => Promise<unknown>>()
-    .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
-    .mockImplementationOnce(() => new Promise(resolve => { finishNew = resolve }))
+it("shares an in-flight first claim with another authorization click", async () => {
+  const pending = Promise.withResolvers<unknown>()
+  const request = vi.fn().mockReturnValue(pending.promise)
   const { claim, event, owner, revoke } = claimFixture(request)
-  const oldResult = expect(claim(event, false)).rejects.toThrow(/已切换/)
+  const first = claim(event, false)
   await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
-  const newResult = claim(event, true)
-  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2))
-  expect(request.mock.calls[1]![1].body.desktopDocumentId).toBe(request.mock.calls[0]![1].body.desktopDocumentId)
-
+  const second = claim(event, true)
+  expect(second).toBe(first)
   const expiresAt = Date.now() + 60_000
-  finishOld({ id: "old-id", token: "old-fixture", expiresAt })
-  await oldResult
-  expect(owner.listenerCount("did-start-navigation")).toBe(1)
-  expect(claim(event, undefined)).toBe(newResult)
-
-  finishNew({ id: "new-id", token: "new-fixture", expiresAt })
-  await expect(newResult).resolves.toMatchObject({
+  pending.resolve({ id: "new-id", token: "new-fixture", expiresAt })
+  await expect(second).resolves.toMatchObject({
     credential: { baseUrl: "http://127.0.0.1:4310", token: "new-fixture", expiresAt },
   })
-  expect(revoke).toHaveBeenCalledOnce()
-  expect(revoke).toHaveBeenCalledWith("/session-access/old-id", expect.objectContaining({ method: "DELETE" }))
+  expect(owner.listenerCount("did-start-navigation")).toBe(1)
+  expect(revoke).not.toHaveBeenCalled()
+  expect(request).toHaveBeenCalledOnce()
 })
 
 it("invalidates a cached document grant when the registered daemon rejects its native connection", async () => {
@@ -148,4 +139,55 @@ it("invalidates a cached document grant when the registered daemon rejects its n
   expect(revoke).toHaveBeenCalledWith("/session-access/old-grant", expect.objectContaining({ method: "DELETE" }))
   expect(owner.listenerCount("did-start-navigation")).toBe(1)
   expect(request).toHaveBeenCalledOnce()
+})
+
+it("keeps the original grant valid until its replacement has been issued", async () => {
+  const replacement = Promise.withResolvers<unknown>()
+  const request = vi.fn().mockResolvedValueOnce({
+    id: "original", token: "original-token", expiresAt: Date.now() + 60_000,
+  }).mockReturnValueOnce(replacement.promise)
+  const { claim, event, revoke } = claimFixture(request)
+  const original = await claim(event)
+  const renewing = claim(event, true)
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+  expect(original.signal.aborted).toBe(false)
+  expect(revoke).not.toHaveBeenCalled()
+  replacement.resolve({ id: "replacement", token: "replacement-token", expiresAt: Date.now() + 60_000 })
+  const current = await renewing
+  expect(original.signal.aborted).toBe(true)
+  expect(current.signal.aborted).toBe(false)
+  expect(revoke).toHaveBeenCalledWith("/session-access/original", expect.objectContaining({ method: "DELETE" }))
+})
+
+it("retains a still-valid grant if renewal fails", async () => {
+  const request = vi.fn().mockResolvedValueOnce({
+    id: "original", token: "original-token", expiresAt: Date.now() + 60_000,
+  }).mockRejectedValueOnce(new TypeError("temporary connection failure"))
+  const { claim, event, revoke } = claimFixture(request)
+  const original = await claim(event)
+  await expect(claim(event, true)).rejects.toThrow("temporary connection failure")
+  expect(original.signal.aborted).toBe(false)
+  expect(await claim(event)).toBe(original)
+  expect(revoke).not.toHaveBeenCalled()
+})
+
+it("shares overlapping renewal work without revoking the last valid grant", async () => {
+  const replacement = Promise.withResolvers<unknown>()
+  const request = vi.fn().mockResolvedValueOnce({
+    id: "original", token: "original-token", expiresAt: Date.now() + 60_000,
+  }).mockReturnValue(replacement.promise)
+  const { claim, event, revoke } = claimFixture(request)
+  const original = await claim(event)
+  const first = claim(event, true)
+  const second = claim(event, true)
+  const settling = Promise.allSettled([first, second])
+  try {
+    expect(second).toBe(first)
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+    expect(original.signal.aborted).toBe(false)
+    expect(revoke).not.toHaveBeenCalled()
+  } finally {
+    replacement.resolve({ id: "replacement", token: "replacement-token", expiresAt: Date.now() + 60_000 })
+    await settling
+  }
 })

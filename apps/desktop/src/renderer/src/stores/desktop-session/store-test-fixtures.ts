@@ -9,7 +9,7 @@ import { createEmptySessionRuntime } from "./operation-state"
 import { createBootstrapActions } from "./bootstrap-actions"
 import { createProjectDetailsCoordinator } from "./project-details-coordinator"
 import { attachDesktopSessionEvents, useDesktopSessionStore } from "./store"
-import type { DesktopSessionRuntime } from "./types"
+import type { DesktopSessionRuntime, PromptActions } from "./types"
 import type { CreateDesktopSessionInput, DesktopSessionRecord, SendDesktopPromptInput } from "@shared/session-types"
 
 export type TestProject = {
@@ -238,6 +238,67 @@ export function connectSessionCreationFixture(): void {
     detach()
     sidebarQuery.disconnect("fixture finished")
   })
+}
+
+/** Keep controlled replies at the SDK boundary; the native send IPC is absent in this fixture. */
+export function stubOrdinaryPromptWindow(windowValue: Parameters<typeof stubSessionOperationWindow>[0]): void {
+  const sessions = windowValue.desktop.sessions as (Partial<Window["desktop"]["sessions"]> & {
+    openTemporary?: (id: string) => Promise<DesktopSessionView>
+  }) | undefined
+  const { sendPrompt, checkPromptAccepted, openTemporary, ...native } = sessions ?? {}
+  stubSessionOperationWindow({ ...windowValue, desktop: { ...windowValue.desktop, sessions: native } })
+  if (sessions && "create" in sessions && typeof sessions.create === "function") connectSessionCreationFixture()
+  const connection = sidebarQuery.connection ?? sidebarQuery.connect({ baseUrl: "http://127.0.0.1:4310", token: "vks1_" + "a".repeat(64) })
+  Object.defineProperty(connection, "libraryID", { value: "fixture-library", configurable: true })
+  const admitted = new Set<string>()
+  Object.assign(connection, {
+    writeAccess: async () => ({ libraryID: "fixture-library", outsideProject: true, operations: ["create", "create.reconcile", "prompt", "prompt.reconcile", "prompt.edit"] }),
+    async prompt({ sessionID, inputID, items, attachments = [], delivery, expectedActiveRunId, interactiveUiEnabled, appContextIDs }) {
+      if (!inputID) throw new Error("The fixture requires the original input ID")
+      await sendPrompt?.({ sessionId: sessionID, id: inputID, items: items ?? [],
+        attachments: attachments.map(item => ({ ...item, intent: item.intent ?? "auto", displayName: item.displayName ?? "" })),
+        ...(delivery === undefined ? {} : { delivery }), ...(expectedActiveRunId === undefined ? {} : { expectedActiveRunId }),
+        ...(interactiveUiEnabled === undefined ? {} : { interactiveUiEnabled }), ...(appContextIDs?.length ? { pluginAppContextIds: appContextIDs } : {}) })
+      admitted.add(inputID)
+      return { status: "admitted", sessionID, inputID }
+    },
+    async reconcilePrompt({ sessionID, inputID }) {
+      const accepted = checkPromptAccepted ? await checkPromptAccepted({ sessionId: sessionID, inputId: inputID }) : admitted.has(inputID)
+      return accepted ? { status: "admitted", sessionID, inputID } : { status: "not_admitted" }
+    },
+    async *observe(sessionID, signal) {
+      const current = useDesktopSessionStore.getState().sessionView
+      const view = openTemporary ? await openTemporary(sessionID)
+        : current?.session.id === sessionID ? current : ordinarySessionView(sessionID)
+      yield { ...view, libraryID: "fixture-library", status: "connected" as const }
+      if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }))
+    },
+  } satisfies Partial<typeof connection>)
+  window.desktop.pluginApps ??= { preparePromptContexts: vi.fn(async () => "fixture-app-capture") } as typeof window.desktop.pluginApps
+}
+
+export function ordinarySessionView(sessionID: string, cursor = 0): DesktopSessionView {
+  return { ...emptySessionView(sessionID, cursor), libraryID: "fixture-library" }
+}
+
+export function ordinaryFixtureReadAccess(sessionID: string) {
+  const connection = sidebarQuery.connection
+  if (!connection) throw new Error("Ordinary SDK fixture is not connected")
+  return { sessionID, libraryID: "fixture-library", connection, signal: connection.signal }
+}
+
+/** Prepare the read selection each old intent test assumes before invoking the production action. */
+export function sendOrdinaryFixtureMessage(...[content, options]: Parameters<PromptActions["sendMessage"]>): Promise<void> {
+  const state = useDesktopSessionStore.getState()
+  const sessionID = options?.target?.sessionId ?? state.activeSessionId
+  const connection = sidebarQuery.connection
+  if (!sessionID || !connection) return state.sendMessage(content, options)
+  const view = options?.target ? options.target.view ?? ordinarySessionView(sessionID)
+    : state.sessionView?.session.id === sessionID ? state.sessionView : ordinarySessionView(sessionID)
+  view.libraryID = "fixture-library"
+  const access = ordinaryFixtureReadAccess(sessionID)
+  if (!options?.target) useDesktopSessionStore.setState({ sessionView: view, sessionReadAccess: access })
+  return state.sendMessage(content, options?.target ? { ...options, target: { ...options.target, view, access } } : options)
 }
 
 const initialState = useDesktopSessionStore.getState()

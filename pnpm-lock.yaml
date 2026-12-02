@@ -74,6 +74,9 @@ patchedDependencies:
   mdast-util-to-hast@13.2.1:
     hash: b9c55e7e843ad5998eb5629c59e64c613f8f4de4c554e5f61a7f90631f92b914
     path: patches/mdast-util-to-hast@13.2.1.patch
+  node-pty@1.1.0:
+    hash: 1b803746df10036d1b8bcfa257f8e3c8ccae7479052a38861d2f881099d22cbb
+    path: patches/node-pty@1.1.0.patch
   rehype-harden@1.1.8:
     hash: 65e0e132f1385700727a642ec456c9dc9f78f61c0dcddd37bfc0f8e03d3f637c
     path: patches/rehype-harden@1.1.8.patch
@@ -192,7 +195,7 @@ importers:
         version: 7.0.0
       node-pty:
         specifier: ^1.0.0
-        version: 1.1.0
+        version: 1.1.0(patch_hash=1b803746df10036d1b8bcfa257f8e3c8ccae7479052a38861d2f881099d22cbb)
       qrcode-terminal:
         specifier: ^0.12.0
         version: 0.12.0
@@ -368,7 +371,7 @@ importers:
         version: 6.8.9
       node-pty:
         specifier: ^1.0.0
-        version: 1.1.0
+        version: 1.1.0(patch_hash=1b803746df10036d1b8bcfa257f8e3c8ccae7479052a38861d2f881099d22cbb)
       qrcode:
         specifier: ^1.5.4
         version: 1.5.4
@@ -773,7 +776,7 @@ importers:
         version: link:../tools
       node-pty:
         specifier: ^1.0.0
-        version: 1.1.0
+        version: 1.1.0(patch_hash=1b803746df10036d1b8bcfa257f8e3c8ccae7479052a38861d2f881099d22cbb)
       sharp:
         specifier: 0.34.4
         version: 0.34.4
@@ -1552,7 +1555,7 @@ importers:
         version: link:../terminal
       node-pty:
         specifier: ^1.0.0
-        version: 1.1.0
+        version: 1.1.0(patch_hash=1b803746df10036d1b8bcfa257f8e3c8ccae7479052a38861d2f881099d22cbb)
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -19503,7 +19506,7 @@ snapshots:
 
   node-mock-http@1.0.5: {}
 
-  node-pty@1.1.0:
+  node-pty@1.1.0(patch_hash=1b803746df10036d1b8bcfa257f8e3c8ccae7479052a38861d2f881099d22cbb):
     dependencies:
       node-addon-api: 7.1.1
 

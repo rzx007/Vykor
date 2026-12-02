@@ -165,21 +165,29 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
           (!options?.target && current.activeSessionId === sessionId && view?.session.id !== sessionId)))
         throw new Error(current.sessionReadError ?? "请先读取当前会话。")
       const interactiveUiEnabled = ordinary && delivery !== "steer" &&
-        (await window.desktop.settings?.getInteractiveUiEnabled?.().catch(() => false)) === true
+        (await window.desktop?.settings?.getInteractiveUiEnabled?.().catch(() => false)) === true
       const requireComputer = ordinary && session && isComputerPromptSession(session) &&
         !appContexts.length && delivery !== "steer" && expectedActiveRunId === undefined &&
-        (await window.desktop.computer?.getSettings?.())?.enabled === true
+        (await window.desktop?.computer?.getSettings?.())?.enabled === true
       const direct = ordinary && !requireComputer
       let libraryID = ordinary && view?.session.id === sessionId ? view.libraryID : undefined
+      let clientID: string | undefined
       if (direct) {
         const connection = originalAccess?.connection ?? sidebarQuery.connection
         libraryID = view?.libraryID ?? (await connection?.writeAccess())?.libraryID
         if (!libraryID) throw new Error("请连接普通会话以核对原会话库。")
+        if (session?.storage === "memory") {
+          const access = await connection?.writeAccess({ signal: originalAccess?.signal })
+          clientID = originalAccess?.clientID ?? access?.clientID
+          if (!clientID || access?.clientID !== clientID || access.libraryID !== libraryID)
+            throw new Error("原临时聊天的客户端身份已变化，请重新打开核对。")
+        }
       }
       const concurrent = findMatching()
       if (concurrent) return retryMatching(concurrent)
       const submission: PendingPromptSubmission = {
         ...(libraryID ? { libraryID } : {}),
+        ...(clientID ? { clientID } : {}),
         ...(interactiveUiEnabled ? { interactiveUiEnabled } : {}),
         ...(requireComputer ? { requireComputer } : {}),
         browserAnnotationContext,

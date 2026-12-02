@@ -17,6 +17,18 @@ import type { MarketplaceCatalog } from "@rzx/client";
 // @ts-expect-error plugin application UI is private
 import type { PluginAppConversationRequest } from "@rzx/client";
 
+export async function consumeOrdinaryTemporaryApi(client: VykorClient, signal: AbortSignal): Promise<void> {
+  const access = await client.session.writeAccess({ signal });
+  if (!access.libraryID || !access.clientID) return;
+  const target = { sessionID: "temporary-original", libraryID: access.libraryID, clientID: access.clientID };
+  await client.session.createTemporary({ ...target, projectId: "project" }, { signal });
+  await client.session.temporaryStatus(target, { signal });
+  await client.session.forkSideChat({ ...target, sessionID: "temporary-side", parentSessionID: target.sessionID }, { signal });
+  await client.session.destroyTemporary(target, { signal });
+  // @ts-expect-error the original temporary client identity is required for recovery
+  await client.session.temporaryStatus({ sessionID: target.sessionID, libraryID: target.libraryID }, { signal });
+}
+
 export async function consumePublicApi(client: VykorClient, signal: AbortSignal): Promise<void> {
   const capabilities = await client.protocol.capabilities({ signal });
   const compatible = checkProtocolCompatibility(capabilities, { version: CURRENT_PROTOCOL_VERSION });
@@ -48,6 +60,12 @@ export async function consumePublicApi(client: VykorClient, signal: AbortSignal)
   const asset = await client.attachments.upload(upload);
   await client.attachments.get(asset.id, { signal });
   await client.attachments.download(asset.id, { signal, range: { start: 0, end: 20 } });
+  const draft = await client.attachments.draftStatus({ draftID: "draft" }, { signal });
+  if (draft.status === "ready") await client.attachments.getScoped({ assetID: draft.asset.id }, { signal });
+  const discardedAsset = await client.attachments.discardDraft({ assetID: asset.id }, { signal });
+  discardedAsset.id satisfies string;
+  const discardedDraft = await client.attachments.discardDraft({ draftID: "draft" }, { signal });
+  discardedDraft.status satisfies "unknown" | "uploading" | "failed" | "discarded" | "ready";
   const prompt: AdmitClientPromptInput = { id: "stable-input", items: [{ type: "text", text: "Inspect the project" }] };
   selectFirstPendingPermission(createInitialClientState(), session.id);
   const snapshot = await client.sessions.getState(session.id, { signal });
@@ -126,6 +144,13 @@ export async function consumeOrdinarySessionOperations(client: VykorClient, sess
   await client.session.configure({ ...target, metadata: { arbitrary: true } }, { signal });
   // @ts-expect-error ordinary workspace settings cannot read arbitrary paths
   await client.session.composerCatalog({ cwd: "/unrelated" }, { signal });
+}
+
+export async function consumeReadImage(
+  client: VykorClient, sessionID: string, messageID: string, partID: string, signal: AbortSignal,
+): Promise<Blob> {
+  const response: Response = await client.session.messagePartImage({ sessionID, messageID, partID }, { signal });
+  return response.blob();
 }
 
 export function rejectApplicationApi(client: VykorClient): void {

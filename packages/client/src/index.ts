@@ -23,6 +23,7 @@ export type {
   SearchSessionsOptions, SessionSearchResult, JsonValue,
   JobCapabilities, JobTarget, JobInputReceipt, JobListResult, JobKind, JobReadResult, JobStatus, JobWaitResult,
   OrdinaryPromptReceipt, OrdinaryPromptReconciliation,
+  AttachmentDraftStatus,
   OrdinarySessionCreateInput, OrdinarySessionCreation, OrdinarySessionCreationReconciliation, OrdinarySessionModels,
   SessionActivityUpdate, SessionActivitySummary, SessionActivityState,
   ApprovedDesktopCatalog, ApprovedDesktopResourceRequest, DesktopContributionEntry, DesktopContributionResource,

@@ -34,6 +34,7 @@ it("keeps ordinary archive edits forbidden while clearing only a removed worktre
         hasActiveWorkForSession: () => false,
       } as any,
       operationGate: {
+        tryEnterClosingBarrier: () => { throw new Error("This fixture only clears worktree bindings"); },
         tryEnterBarrier: (_target, predicate) =>
           predicate() ? { release() {} } : null,
       },

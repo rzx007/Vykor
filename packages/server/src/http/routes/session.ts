@@ -1,7 +1,8 @@
 import { Hono } from "hono";
-import { sessionCreateInput, sessionForkInput, sessionUpdateInput, sessionClearWorktreeInput } from "../mappers/session.js";
+import { publicSessionRecord, sessionCreateInput, sessionForkInput, sessionUpdateInput, sessionClearWorktreeInput } from "../mappers/session.js";
 import { publicPart, summarizePart } from "../mappers/part-wire-view.js";
 import { readGeneratedImage } from "../../application/session/transcript/native-generated-image.js";
+import { readToolImage, readToolImageSource } from "../../application/session/transcript/read-tool-image.js";
 import { parseCreateSessionRequest, parseForkSessionRequest, parseUpdateSessionRequest, parseClearSessionWorktreeBindingRequest } from "@vykor/protocol";
 
 import {
@@ -43,6 +44,7 @@ export interface SessionRoutesContext {
   interactions: Pick<SessionInteractionService, "warmSession">;
   traces: Pick<RequestTraceRegistry, "get">;
   access?: SessionAccess;
+  dataRoot?: string;
   ordinaryCreation?: ReturnType<typeof import("./ordinary-session-creation.js").ordinarySessionCreation>;
 }
 
@@ -56,7 +58,7 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
         includeChildren: c.req.query("includeChildren") === "true",
         limit: filter ? Math.min(400, readLimit(c.req.query("limit")) ?? 400) : readLimit(c.req.query("limit")),
       }, filter);
-      return jsonResponse({ sessions: filter ? sessions.map(sessionSidebarRecord) : sessions });
+      return jsonResponse({ sessions: sessions.map(filter ? sessionSidebarRecord : publicSessionRecord) });
     })
     .get("/search", (c) => {
       const query = c.req.query("query") ?? "";
@@ -69,7 +71,7 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
       }, filter);
       return jsonResponse({ results: filter
         ? results.map(result => ({ ...result, session: sessionSidebarRecord(result.session) }))
-        : results });
+        : results.map(result => ({ ...result, session: publicSessionRecord(result.session) })) });
     })
     .post("/", async (c) => {
       let input;
@@ -82,7 +84,7 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
         return protocolValidationErrorResponse(error);
       }
       const session = context.commands.createSession(sessionCreateInput(input));
-      return jsonResponse({ session }, 201);
+      return jsonResponse({ session: publicSessionRecord(session) }, 201);
     })
     .post("/:sessionId/creation/reconcile", async (c) => {
       if (!context.access?.isScoped(c.req.raw) || !context.ordinaryCreation)
@@ -98,7 +100,7 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
       if (!sessionId) return errorResponse(400, "sessionId is required");
       const session = await context.interactions.warmSession(sessionId);
       if (!session) return errorResponse(404, "Session not found");
-      return jsonResponse({ session });
+      return jsonResponse({ session: publicSessionRecord(session) });
     })
     .post("/:sessionId/fork", async (c) => {
       const sessionId = c.req.param("sessionId");
@@ -111,7 +113,7 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
       }
       try {
         const session = context.commands.forkSession(sessionId, sessionForkInput(input));
-        return jsonResponse({ session }, 201);
+        return jsonResponse({ session: publicSessionRecord(session) }, 201);
       } catch (error) {
         return applicationErrorResponse(error, 404);
       }
@@ -127,7 +129,7 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
       }
       try {
         const session = await context.commands.updateSession(sessionId, sessionUpdateInput(input));
-        return jsonResponse({ session });
+        return jsonResponse({ session: publicSessionRecord(session) });
       } catch (error) {
         return applicationErrorResponse(
           error,
@@ -139,7 +141,7 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
       let input;
       try { input = parseClearSessionWorktreeBindingRequest(await readJson(c)); }
       catch (error) { return protocolValidationErrorResponse(error); }
-      try { return jsonResponse({ session: await context.commands.clearWorktreeBinding(c.req.param("sessionId"), sessionClearWorktreeInput(input)) }); }
+      try { return jsonResponse({ session: publicSessionRecord(await context.commands.clearWorktreeBinding(c.req.param("sessionId"), sessionClearWorktreeInput(input))) }); }
       catch (error) { return applicationErrorResponse(error, sessionMutationErrorStatus(error)); }
     })
     .get("/:sessionId/state", (c) => {
@@ -149,7 +151,7 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
       if (denied) return denied;
       try {
         const snapshot = context.queries.getSessionState(sessionId);
-        return jsonResponse({ ...snapshot, parts: snapshot.parts.map(c.req.query("partView") === "summary" ? summarizePart : publicPart) });
+        return jsonResponse({ ...snapshot, session: publicSessionRecord(snapshot.session), parts: snapshot.parts.map(c.req.query("partView") === "summary" ? summarizePart : publicPart) });
       } catch (error) {
         return errorResponse(
           sessionMutationErrorStatus(error),
@@ -162,7 +164,7 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
       if (!sessionId) return errorResponse(400, "sessionId is required");
       try {
         const session = await context.commands.archiveSessionTree(sessionId);
-        return jsonResponse({ session });
+        return jsonResponse({ session: publicSessionRecord(session) });
       } catch (error) {
         return applicationErrorResponse(error, 404);
       }
@@ -209,6 +211,47 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
           404,
           error instanceof Error ? error.message : String(error),
         );
+      }
+    })
+    .get("/:sessionId/messages/:messageId/parts/:partId/image", async (c) => {
+      const { access, dataRoot } = context;
+      const request = c.req.raw;
+      if (!access?.isScoped(request) || !dataRoot) return errorResponse(403, "An ordinary session credential is required");
+      for (const field of new URL(request.url).searchParams.keys()) {
+        if (field !== "agentParentId" && field !== "agentTaskId") return errorResponse(400, "Unsupported image query parameter");
+      }
+      const { sessionId, messageId, partId } = c.req.param();
+      const unavailable = () => errorResponse(404, "Read image unavailable");
+      const viewDenied = () => access.checkViewTarget(request, sessionId);
+      const lookupPart = () => {
+        const part = context.queries.getMessagePart(sessionId, messageId, partId);
+        if (part?.sessionId === sessionId && part.messageId === messageId && part.id === partId) return part;
+      };
+      try {
+        const denied = viewDenied() ?? access.checkAdmission(request);
+        if (denied) return denied;
+        const part = lookupPart();
+        const source = part && readToolImageSource(part);
+        if (!part || !source) return unavailable();
+        const signal = access.streamSignal(request);
+        const image = await readToolImage(part, signal, dataRoot).catch(() => undefined);
+        const deniedAfterRead = viewDenied();
+        if (deniedAfterRead) return deniedAfterRead;
+        if (signal.aborted) return errorResponse(499, "Read image request was cancelled");
+        const current = lookupPart();
+        const currentSource = current && readToolImageSource(current);
+        if (currentSource?.path !== source.path || currentSource.mediaType !== source.mediaType ||
+            currentSource.sizeBytes !== source.sizeBytes) return unavailable();
+        if (!image || (!image.ok && image.status === 404)) return unavailable();
+        if (!image.ok) return errorResponse(image.status, image.status === 413 ? "Read image exceeds preview limits" : "Read image format is unsupported");
+        return new Response(image.bytes, { headers: {
+          "content-type": image.mediaType,
+          "content-length": String(image.bytes.byteLength),
+          "cache-control": "private, no-store",
+          "x-content-type-options": "nosniff",
+        } });
+      } catch {
+        return unavailable();
       }
     })
     .get("/:sessionId/messages/:messageId/parts/:partId", (c) => {

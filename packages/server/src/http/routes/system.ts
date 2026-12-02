@@ -110,8 +110,8 @@ export function createSystemRoutes(context: SystemRoutesContext): Hono {
               executionObservability: 1,
               structuredDelivery: 1,
               ...(context.scopedSessionReadsReady ? {
-                scopedSessionReads: 2, ordinarySessionPrompt: 2, ordinarySessionCreate: 2, ordinarySessionControl: 1,
-                auxiliarySessions: 1,
+                scopedSessionReads: 3, ordinarySessionPrompt: 3, ordinarySessionCreate: 2, ordinarySessionControl: 1,
+                auxiliarySessions: 2,
                 scopedSessionActivity: 1,
                 ordinarySessionOperations: 1,
               } : {}),

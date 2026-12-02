@@ -18,20 +18,25 @@ function detailIdentity(part?: DesktopSessionPart): string {
     part.output !== undefined,
     part.bodyView?.input,
     part.bodyView?.output,
+    part.toolName === "Read" && part.bodyView?.output === "preview" ? part.output : undefined,
     part.metadata.executionState,
     part.metadata.failureKind,
   ])
 }
 
 function withBodies(current: DesktopSessionPart, full?: DesktopSessionPart): DesktopSessionPart {
-  if (!full) return current
+  const view = current.bodyView
+  if (!full || (view?.input !== "preview" && view?.output !== "preview")) return current
+  // The expanded detail may predate a complete field in the current transcript.
+  const input = view.input === "preview" || current.input === undefined ? full.input : current.input
+  const output = view.output === "preview" || current.output === undefined ? full.output : current.output
   return {
     ...current,
-    input: full.input,
-    output: full.output,
+    input,
+    output,
     bodyView: {
-      input: full.input === undefined ? "unavailable" : "full",
-      output: full.output === undefined ? "unavailable" : "full",
+      input: input === undefined ? "unavailable" : "full",
+      output: output === undefined ? "unavailable" : "full",
     },
   }
 }

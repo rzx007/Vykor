@@ -2,13 +2,25 @@
 
 > 普通会话全面直连、支持独立 Web、SDK 采用 OpenCode API 风格的方向已确认。实施范围见[侧栏](../plans/2026-12-01-desktop-daemon-direct-phase-1.md)、[会话读取](../plans/2026-12-01-desktop-daemon-direct-phase-2.md)和[普通会话写入](../plans/2026-12-01-desktop-daemon-direct-phase-3.md)。[阶段 4A](../plans/2026-12-01-desktop-daemon-direct-phase-4a.md)拆分可信窗口绑定，[阶段 4B](../plans/2026-12-01-desktop-daemon-direct-phase-4b.md)迁移获准扩展的目录、资源和修订通知，[阶段 4C](../plans/2026-12-01-desktop-daemon-direct-phase-4c.md)把普通聊天加载、恢复和生成图片交给限权 SDK。[阶段 4D](../plans/2026-12-01-desktop-daemon-direct-phase-4d.md)记录剩余普通操作、活动摘要、辅助读取与旧 IPC 退役。
 
+**2026-12-02 收口完成。** 普通附件的上传、草稿结果核对、图片及文档预览已接入页面的限权 SDK；Main 保留系统打开、另存、临时落盘及显式存储管理。旧普通附件 IPC、preload 方法和上传事件中继已移除，验收与限制见 [附件直连记录](../plans/2026-12-02-attachment-direct.md)。Read 工具图片已接入同一限权 SDK，对应 Main 文件代理、IPC、preload 和合约已退役，见 [Read 图片直连记录](../plans/2026-12-02-read-tool-image-direct.md)。临时会话、侧聊、Agent 详情和其余普通操作的独立 Web 实现及最终验收统一记录在[普通会话最终收口](../plans/2026-12-02-ordinary-session-completion.md)。
+
+**当前调用链。** Web 与 Desktop 的普通会话均由页面经 `@rzx/client` 请求 daemon，包括列表、会话文件、创建、消息及编辑、实时订阅、排队、停止、普通审批、附件、图片、分支、配置、目标和工作流。主聊天、临时聊天和侧聊复用普通正文；Agent 详情携带真实父会话和任务 ID，只读。Main 的会话绑定只供原生宿主核实当前文档与会话，绑定失败不接管普通数据请求。
+
+**临时会话与恢复。** 普通写权限描述提供库身份 `libraryID` 和当前内存归属 `clientID`。临时创建、状态和销毁必须携带原身份与原 ID；daemon 重启或原归属结束后，旧请求不能在新归属里重新建一个空会话。同一客户端先签新凭据再撤旧；最后有效凭据撤销或到期才清理临时树，断网不销毁。临时草稿与待核对请求只在本页内存，同 token 多页共享服务端授权客户端；显式关闭仅处理本页持有的 ID。持久副作用请求在发出前保存原 ID 和内容，结果不明先核对，不能改成新 ID 自动重试。
+
+**Read 图片调用链。** 页面从原会话视图取得读取范围，以会话、消息、片段三个 ID 调用 `client.session.messagePartImage(...)`。daemon 先核对普通凭据与 Agent／侧聊归属，再查询实际成功的 Read 记录，从记录保存的宿主路径读取并检查图片；返回前复核授权、记录和当前路径所指的文件。展示路径不成为读取参数，也不开放任意文件接口。来源可能是 Agent 工作区或已授权附件缓存，均由 daemon 的实际记录决定。
+
+缩略图和大图共用现有缓存，生命周期属于原会话视图。折叠工具详情不关闭仍有效的大图；切换、重开、断流、换连接和撤权使旧来源、迟到回包及临时 URL 失效。普通 Web 可查看、缩放和下载；Desktop 批注继续核对原聊天归属。旧版 daemon 仅停用不支持的图片操作，不影响已有会话读取，也不回退 Main。Read 记录未保存原始图片摘要，因此只能核实当前文件与读取期间的变化，不能证明请求前的同长度文件替换。
+
+附件图片的用户名称取自 daemon 已核实的附件引用。旧结果按原读取范围查询已有元信息，并核对类型、长度、缓存路径摘要和实际字节摘要；不能核实时使用中性名称。名称只属于当次读取，不写回保留的来源作为下次默认值，内部缓存路径不进入批注草稿。元信息的明确 401 会使本次读取失败。图片异步编码后、复制或下载派发前再核对原查看器、图片和读权；已经派发给系统的动作不能撤回，迟到提示不进入新视图。
+
 最终交付是同一套聊天界面在普通浏览器和 Desktop 中运行。只启动 daemon（运行 Agent 并保存会话的后台进程），用户就能新建或继续会话、发送消息、看流式回复、处理普通审批、停止运行并查看会话文件。打开 Electron 后，同一会话可以使用用户授权的嵌入浏览器、电脑控制和本机文件操作。
 
 **首个里程碑覆盖阶段 1 和 2。** 不启动 Electron，在浏览器打开现有侧栏，选择一个真实会话，预览该会话工作区的文件，并实时看到 CLI 在该会话发消息产生的回复。用这个场景先验证会话身份、读权限和断线恢复，再迁移有副作用的写入。
 
 ## 迁移基线与目标分工
 
-今天 Desktop 的聊天请求从渲染页面经 preload（向页面提供桌面方法的预加载脚本）和 IPC（进程间通信）进入 Electron Main。Main 发现或启动 daemon，核对协议和数据目录，持有实例凭据，使用公开 SDK 请求 daemon。CLI 和 TUI 已直接使用这套 SDK。[Desktop 连接服务](../../../apps/desktop/src/main/features/session/daemon-connection-service.ts) · [CLI 入口](../../../apps/cli/src/print-session.ts) · [TUI 入口](../../../apps/frontend/src/hooks/useServerSync.ts)
+迁移前，Desktop 的聊天请求从渲染页面经 preload（向页面提供桌面方法的预加载脚本）和 IPC（进程间通信）进入 Electron Main。Main 发现或启动 daemon，核对协议和数据目录，持有实例凭据，使用公开 SDK 请求 daemon。CLI 和 TUI 已直接使用这套 SDK。[Desktop 连接服务](../../../apps/desktop/src/main/features/session/daemon-connection-service.ts) · [CLI 入口](../../../apps/cli/src/print-session.ts) · [TUI 入口](../../../apps/frontend/src/hooks/useServerSync.ts)
 
 | 能力 | 今天的关键工作 | 目标调用链与状态归属 |
 | --- | --- | --- |
@@ -34,7 +46,8 @@
 import { VykorClient } from "@rzx/client"
 
 const client = new VykorClient({ baseUrl, token })
-composer.onSubmit(({ inputID, text }) => client.session.prompt({ sessionID, inputID, text }))
+const libraryID = await client.session.library()
+composer.onSubmit(({ inputID, text }) => client.session.prompt({ libraryID, sessionID, inputID, text }))
 for await (const view of client.session.subscribe({ sessionID, signal })) {
   renderConversation(view.messages)
 }
@@ -50,7 +63,7 @@ for await (const view of client.session.subscribe({ sessionID, signal })) {
 
 OpenCode 在指定提交中只向页面交付本机后台 URL。Electron 对来自可信顶层页面、发往当前后台精确来源且尚无鉴权头的请求补 Basic 凭据。子页面、没有 frame 的请求及其他端口均不获补头。这能在 Desktop 隐藏凭据；独立 Web 仍需要授权，普通与管理操作也需要后台逐项区分。Vykor 统一由 daemon 签发和核验普通凭据。[OpenCode 端点与凭据](https://github.com/anomalyco/opencode/blob/797fa27bc5227867fc32273fc0547d7d268a3136/packages/desktop/src/main/service/sidecar-credentials.ts#L21-L38) · [主进程请求筛选](https://github.com/anomalyco/opencode/blob/797fa27bc5227867fc32273fc0547d7d268a3136/packages/desktop/src/main/windows/security.ts#L95-L126)
 
-- **今天的边界。** 健康和能力探测可匿名。配置实例 Bearer 令牌后，多种管理接口与会话接口接受同一令牌；未配置令牌时，本机普通 HTTP 鉴权会放行。浏览器跨域访问受 CORS（服务端允许的网页来源）限制，默认列表为空，仅接受明确列出的 HTTP(S) 来源。桌面正式页通过本地文件加载，其 CSP（页面安全策略）默认只允许连接自身。[daemon 鉴权](../../../packages/server/src/http/server.ts) · [来源校验](../../../packages/server/src/http/support.ts) · [页面策略](../../../apps/desktop/src/renderer/index.html)
+- **迁移前的边界。** 健康和能力探测可匿名。配置实例 Bearer 令牌后，多种管理接口与会话接口接受同一令牌；未配置令牌时，本机普通 HTTP 鉴权会放行。浏览器跨域访问受 CORS（服务端允许的网页来源）限制，默认列表为空，仅接受明确列出的 HTTP(S) 来源。桌面正式页通过本地文件加载，其 CSP（页面安全策略）默认只允许连接自身。[daemon 鉴权](../../../packages/server/src/http/server.ts) · [来源校验](../../../packages/server/src/http/support.ts) · [页面策略](../../../apps/desktop/src/renderer/index.html)
 - **取得普通凭据。** 建议首版由可信 CLI 向 daemon 申领短期凭据，用户在可信 Web 页输入地址和凭据。Desktop 由 Main 向核实过的主窗口顶层文档交付同类凭据。SDK 复用现有 `fetch` 鉴权头发 HTTP 请求和订阅事件。令牌只放内存，过期或刷新后重新授权。一次性配对码可等需要免手工输入时再加。[已有浏览器连接示例](../../../apps/client-docs/examples/browser/connect.ts) · [连接参数约定](../../remote-attach.md)
 - **授权范围。** 首批凭据只读获准项目中的会话。daemon 校验操作、会话及所属的文件、图片、附件和事件，到期或撤权就关闭已有流。阶段 3 才开放普通写入和审批，创建或派生会话也须核对工作目录。全局设置、实例凭据、维护和授予新目录留给可信管理入口。Desktop 按实际窗口、顶层文档及来源核验凭据和管理 IPC 的调用者。插件与网页预览沿用隔离来源和沙箱，子页面及宠物窗口无权取得主页面凭据或调用管理接口。[管理包](../../../packages/daemon-admin/README.md) · [preload](../../../apps/desktop/src/preload/index.ts) · [插件文档隔离](../../../apps/desktop/src/main/features/plugin-apps/document-security.ts)
 - **重连与切换。** daemon 需在已鉴权的连接上提供可跨重启核实的会话库身份。现有 SDK 会缓存握手结果，地址及令牌也固定在客户端实例上。端点或令牌变更、daemon 重启或无法确认原实例时，结束旧订阅，重新建客户端并握手。同库才可核对原输入，订阅用新快照恢复。每个窗口独立丢弃旧视图的迟到回包，导航或销毁时撤销文档授权。[HTTP 握手](../../../packages/client/src/transport/http-transport.ts) · [订阅的取消与代次](../../../packages/client/src/state/session-sync-controller.ts)

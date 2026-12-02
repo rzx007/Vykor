@@ -12,10 +12,14 @@ it("interrupts an accepted temporary App action before waiting for its operation
   const documentId = randomUUID();
   const sessionID = "temporary-" + randomUUID();
   try {
-    const grant = await h.raw("/session-access", { desktopDocumentId: documentId, projectIds: [h.session.projectId], operations: ["create"] });
+    const grant = await h.raw("/session-access", { clientId: documentId, projectIds: [h.session.projectId], operations: ["create"] });
     const { token } = await grant.json();
+    const ordinaryAccess = await h.server().app.request('/session-sidebar/write-access', {
+      headers: { authorization: 'Bearer ' + token, [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION) },
+    });
+    const { clientID } = await ordinaryAccess.json();
     const created = await h.server().app.request("/sessions/" + h.session.id + "/side-chat", {
-      method: "POST", body: JSON.stringify({ id: sessionID, libraryID: h.store().libraryId }),
+      method: "POST", body: JSON.stringify({ id: sessionID, libraryID: h.store().libraryId, clientID }),
       headers: { authorization: "Bearer " + token, [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION) },
     });
     expect(created.status).toBe(201);
@@ -24,7 +28,7 @@ it("interrupts an accepted temporary App action before waiting for its operation
       args: { value: "accepted", wait: true } };
     const { receipt } = await h.pluginApps.invoke(request);
     await expect.poll(h.effects, { timeout: 5_000 }).toBe(1);
-    const closing = h.server().app.request("/session-access/documents/" + documentId, {
+    const closing = h.server().app.request("/session-access/clients/" + documentId, {
       method: "DELETE", headers: { authorization: "Bearer app-token", [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION) },
     });
     try {
@@ -98,9 +102,9 @@ it("authorizes an Agent view only through its real parent and task on state, eve
     await statusReader.cancel();
 
     const documentId = randomUUID();
-    const documentGrant = async (desktopDocumentId: string) => {
+    const documentGrant = async (clientId: string) => {
       const response = await call("/session-access", "instance", {
-        projectIds: [server.store.sessions.get("parent")!.projectId], desktopDocumentId,
+        projectIds: [server.store.sessions.get("parent")!.projectId], clientId,
         operations: ["create", "auxiliary.destroy"],
       });
       expect(response.status).toBe(201);
@@ -108,7 +112,8 @@ it("authorizes an Agent view only through its real parent and task on state, eve
     };
     const owner = await documentGrant(documentId);
     const otherDocument = await documentGrant(randomUUID());
-    const { id: libraryID } = await (await call("/session-sidebar/library", owner)).json() as { id: string };
+    const { libraryID, clientID } = await (await call("/session-sidebar/write-access", owner)).json() as { libraryID: string; clientID: string };
+    const { clientID: otherClientID } = await (await call("/session-sidebar/write-access", otherDocument)).json() as { clientID: string };
     const rename = await server.app.request("/sessions/parent/rename", {
       method: "POST", signal: AbortSignal.abort(),
       headers: { [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION),
@@ -117,7 +122,7 @@ it("authorizes an Agent view only through its real parent and task on state, eve
     });
     expect(rename.status).toBe(499);
     expect(server.store.sessions.get("parent")?.title).not.toBe("Cancelled before admission");
-    expect((await call("/sessions/parent/side-chat", token, { id: "temporary-" + randomUUID(), libraryID })).status).toBe(403);
+    expect((await call("/sessions/parent/side-chat", token, { id: "temporary-" + randomUUID(), libraryID })).status).toBe(409);
     const projectId = server.store.sessions.get("parent")!.projectId;
     server.store.sessions.create({ id: "workflow-parent", cwd, projectId, model: "test" });
     server.store.sessions.create({ id: "workflow-child", parentId: "workflow-parent", cwd, projectId, model: "test",
@@ -127,28 +132,28 @@ it("authorizes an Agent view only through its real parent and task on state, eve
     expect((await call("/sessions/workflow-parent/archive", token, { libraryID })).status).toBe(403);
     expect(server.store.sessions.get("workflow-child")?.status).toBe("idle");
     const id = "temporary-" + randomUUID();
-    const fork = await call("/sessions/parent/side-chat", owner, { id, libraryID });
+    const fork = await call("/sessions/parent/side-chat", owner, { id, libraryID, clientID });
     expect(fork.status, await fork.clone().text()).toBe(201);
     expect(await fork.json()).toMatchObject({ session: { id, parentId: "parent", storage: "memory" } });
-    expect((await call("/sessions/parent/side-chat", owner, { id, libraryID })).status).toBe(201);
+    expect((await call("/sessions/parent/side-chat", owner, { id, libraryID, clientID })).status).toBe(201);
     const renewed = await documentGrant(documentId);
     expect((await call(`/sessions/${id}/state`, renewed)).status).toBe(200);
     expect((await call(`/events?sessionId=${id}`, renewed)).status).toBe(200);
     expect((await call(`/sessions/${id}/state`, otherDocument)).status).toBe(403);
-    expect((await call(`/sessions/${id}/temporary/destroy`, otherDocument, { libraryID, parentId: "parent" })).status).toBe(403);
-    expect((await call(`/sessions/${id}/temporary/destroy`, renewed, { libraryID, parentId: "parent" })).status).toBe(200);
-    expect(await (await call(`/sessions/${id}/temporary/status?parentId=parent&libraryID=${libraryID}`, renewed)).json())
+    expect((await call(`/sessions/${id}/temporary/destroy`, otherDocument, { libraryID, clientID: otherClientID, parentId: "parent" })).status).toBe(403);
+    expect((await call(`/sessions/${id}/temporary/destroy`, renewed, { libraryID, clientID, parentId: "parent" })).status).toBe(200);
+    expect(await (await call(`/sessions/${id}/temporary/status?parentId=parent&libraryID=${libraryID}&clientID=${clientID}`, renewed)).json())
       .toEqual({ status: "destroyed" });
     expect((await call(`/sessions/${id}/state`, renewed)).status).toBe(403);
-    expect((await call("/sessions/parent/side-chat", owner, { id, libraryID })).status).toBe(409);
+    expect((await call("/sessions/parent/side-chat", owner, { id, libraryID, clientID })).status).toBe(409);
 
     const topId = "temporary-" + randomUUID();
-    const top = await call("/sessions/temporary", renewed, { id: topId, libraryID, projectId });
+    const top = await call("/sessions/temporary", renewed, { id: topId, libraryID, clientID, projectId });
     expect(top.status, await top.clone().text()).toBe(201);
     expect(await top.json()).toMatchObject({ session: { id: topId, storage: "memory", projectId } });
     expect((await call(`/sessions/${topId}/state`, owner)).status).toBe(200);
     expect((await call(`/sessions/${topId}/state`, otherDocument)).status).toBe(403);
-    const closed = await fetch(`${url}/session-access/documents/${documentId}`, {
+    const closed = await fetch(`${url}/session-access/clients/${documentId}`, {
       method: "DELETE",
       headers: { [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), authorization: "Bearer instance" },
     });

@@ -1,6 +1,7 @@
 import type { SessionEventRecord, SessionMessagePartRecord } from "@vykor/protocol";
 import { publicToolResult } from "@vykor/agent-contracts";
 import { withoutGeneratedImageOutput } from "@vykor/domain-contracts/sessions";
+import { publicSessionRecord } from "./session.js";
 
 const fullBodyByteLimit = 4096;
 const previewChars = 512;
@@ -118,6 +119,9 @@ export function summarizePart(part: SessionMessagePartRecord): SessionMessagePar
 }
 
 export function publicPartEvent(event: SessionEventRecord, summarize = false): SessionEventRecord {
+  const session = event.payload.session;
+  if (session && typeof session === "object" && !Array.isArray(session) && "metadata" in session)
+    event = { ...event, payload: { ...event.payload, session: publicSessionRecord(session as import("@vykor/protocol").SessionRecord) } };
   const view = summarize ? summarizePart : publicPart;
   if (event.type === "session.message.part.updated") {
     return { ...event, payload: { ...event.payload, part: view(event.payload.part as SessionMessagePartRecord) } };

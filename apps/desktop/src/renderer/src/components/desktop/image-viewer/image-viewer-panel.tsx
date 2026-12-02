@@ -51,7 +51,13 @@ export function ImageViewerPanel({
   const support = useDesktopSessionStore(
     (state) => state.attachmentSupport?.interactionEnabled ?? false
   )
+  const readImageOwner = useDesktopSessionStore(
+    state => source.kind !== "tool-read" || (
+      !source.access.agent && !source.access.sideChatParentId && state.activeSessionId === source.sessionId
+    )
+  )
   const { preview, error, isCurrent, retry } = useImagePreview(source, { scopeId })
+  const name = preview?.displayName ?? source.name
   const unavailable = error instanceof ImagePreviewUnavailableError
   const readError = unavailable ? error.message : error ? "无法读取图片，请重新读取。" : undefined
   return (
@@ -150,9 +156,10 @@ export function ImageViewerPanel({
               navigationGuardRef={guardRef}
               bytes={preview.bytes}
               mediaType={preview.mediaType}
-              name={source.name}
+              name={name}
+              isCurrent={isCurrent}
               onOpenOriginal={
-                source.kind === "attachment"
+                source.kind === "attachment" && typeof window.desktop?.attachments?.open === "function"
                   ? async () => {
                       if (isCurrent?.())
                         return window.desktop.attachments.open(attachmentHostInput(source))
@@ -162,12 +169,14 @@ export function ImageViewerPanel({
               onFeedback={
                 source.kind !== "generated" &&
                 !source.readOnly &&
+                readImageOwner &&
                 support &&
                 (!gallery || !!gallery.composerScope)
                   ? async (marked, regions, width, height) => {
                       if (!isCurrent?.()) return
                       const state = useDesktopSessionStore.getState()
                       const sessionId = state.activeSessionId
+                      if (source.kind === "tool-read" && source.sessionId !== sessionId) return
                       const ownsSession = sessionId
                         ? scopeId === sessionComposerScope(sessionId)
                         : scopeId.startsWith("draft:")
@@ -195,16 +204,16 @@ export function ImageViewerPanel({
                         original: {
                           bytes: preview.bytes,
                           mediaType: preview.mediaType,
-                          displayName: source.name,
+                          displayName: name,
                         },
                         marked: {
                           bytes,
                           mediaType: "image/png",
-                          displayName: `${source.name.replace(/\.[^.]+$/, "")}-批注.png`,
+                          displayName: `${name.replace(/\.[^.]+$/, "")}-批注.png`,
                         },
                         originalAssetId: source.kind === "attachment" ? source.assetId : undefined,
                         text: imageFeedbackText(
-                          source.kind === "file" ? source.path : source.name,
+                          source.kind === "file" ? source.path : source.kind === "tool-read" ? source.displayPath ?? name : name,
                           regions,
                           width,
                           height

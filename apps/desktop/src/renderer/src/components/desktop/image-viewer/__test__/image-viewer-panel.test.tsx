@@ -1,12 +1,20 @@
 // @vitest-environment jsdom
-import { act, type ComponentProps } from "react"
+import { createHash } from "node:crypto"
+import { act, useState, type ComponentProps } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { ImageViewer } from "../image-viewer"
-import type { ImageSource } from "../image-source"
+import { ImagePreviewUnavailableError, storedReadImageDisplay, type ImageSource } from "../image-source"
 import type { DesktopAttachmentPreview } from "@shared/attachment-types"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
+import type { SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
+import type { SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
 import { resetDesktopSessionStore } from "@renderer/stores/desktop-session/store-test-fixtures"
+import { ReadImagePreview } from "../../conversation-page/message/attachments/read-image-preview"
+import { TranscriptAccess } from "../../conversation-page/transcript/transcript-access"
+import { ImageGalleryProvider, ImageViewerProvider, useConversationImageScope } from "../image-viewer-provider"
+import type { DesktopSessionPart } from "@shared/session-types"
 
 // 原生图片编辑器已在 image-viewer.test.tsx 测试。这里只驱动它交给面板的导出回调。
 const editor = vi.hoisted(() => ({ props: null as ComponentProps<typeof ImageViewer> | null }))
@@ -20,11 +28,21 @@ import { ImageViewerPanel } from "../image-viewer-panel"
 
 let root: Root
 let host: HTMLDivElement
-const readPreview = vi.fn<(input: { assetId: string }) => Promise<DesktopAttachmentPreview>>()
+const { readPreview } = vi.hoisted(() => ({ readPreview: vi.fn<(input: { assetId: string }) => Promise<DesktopAttachmentPreview>>() }))
+vi.mock("../image-source", async importOriginal => {
+  const actual = await importOriginal<typeof import("../image-source")>()
+  return { ...actual, readImageSource: (source: ImageSource, signal?: AbortSignal) => source.kind === "attachment" ? readPreview({ assetId: source.assetId }) : actual.readImageSource(source, signal) }
+})
 const openOriginal = vi.fn(async () => {})
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   resetDesktopSessionStore()
+  const uploadDraft = vi.fn(async ({ displayName, mediaType }: { displayName: string; mediaType: string }) => ({
+    id: `asset-${displayName}`, displayName, mediaType, sizeBytes: 1, status: "ready",
+  }))
+  vi.spyOn(sidebarQuery, "connection", "get").mockReturnValue({ signal: new AbortController().signal,
+    attachments: { uploadDraft },
+  } as never)
   useDesktopSessionStore.setState({
     activeSessionId: "one",
     attachmentSupport: {
@@ -48,6 +66,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => root.unmount())
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -106,7 +125,7 @@ it("retries an attachment read failure without exposing internal details and kee
 })
 
 it("explains unsupported image formats without offering a read retry", async () => {
-  readPreview.mockResolvedValue({ bytes: preview.bytes, mediaType: "image/svg+xml" })
+  readPreview.mockRejectedValue(new ImagePreviewUnavailableError("format"))
   await act(async () => root.render(<ImageViewerPanel scopeId="session:one" source={attachment} />))
   expect(host.textContent).toContain("暂不支持预览这种图片格式")
   expect(host.querySelector("button")).toBeNull()
@@ -114,24 +133,14 @@ it("explains unsupported image formats without offering a read retry", async () 
   expect(editor.props).toBeNull()
 })
 
-it.each([
-  ["DesktopAttachmentServiceError: 这种文件不能直接预览。", "暂不支持预览这种图片格式"],
-  ["Error: 图片太大，无法直接预览。", "图片太大，无法直接预览。"],
-])(
-  "does not retry a host preview restriction after IPC serializes its error: %s",
-  async (reason, message) => {
-    readPreview.mockRejectedValue(
-      new Error(`Error invoking remote method 'attachment:read-preview': ${reason}`)
-    )
-    await act(async () =>
-      root.render(<ImageViewerPanel scopeId="session:one" source={attachment} />)
-    )
-    expect(host.textContent).toContain(message)
-    expect(host.textContent).not.toContain("Error invoking remote method")
-    expect(host.querySelector("button")).toBeNull()
-    expect(readPreview).toHaveBeenCalledTimes(1)
-  }
-)
+it.each(["format", "size"] as const)("does not retry a permanent preview restriction: %s", async reason => {
+  const error = new ImagePreviewUnavailableError(reason)
+  readPreview.mockRejectedValue(error)
+  await act(async () => root.render(<ImageViewerPanel scopeId="session:one" source={attachment} />))
+  expect(host.textContent).toContain(error.message)
+  expect(host.querySelector("button")).toBeNull()
+  expect(readPreview).toHaveBeenCalledTimes(1)
+})
 
 it("starts only one request for repeated retry clicks and clears the previous error while reading", async () => {
   const pending = deferredPreview()
@@ -217,6 +226,136 @@ it("keeps the project file path in feedback and adds it to the current chat draf
   expect(draft.document.items).toEqual([
     { type: "text", text: expect.stringContaining("D:/project/design.png") },
   ])
+})
+
+const readPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAADklEQVR4nGP4DwYMEAoAU7oL9ZisIGcAAAAASUVORK5CYII=", "base64")
+
+function readImageSource(
+  target: Pick<SessionReadAccess, "agent" | "sideChatParentId"> = {},
+  attachments?: SidebarConnection["attachments"]
+): Extract<ImageSource, { kind: "tool-read" }> {
+  const sessionId = target.agent || target.sideChatParentId ? "child" : "one"
+  const signal = new AbortController().signal
+  const readPartImage = async () => new Response(readPng, {
+    headers: { "Content-Type": "image/png", "Content-Length": String(readPng.length) },
+  })
+  const connection = { signal, readPartImage, attachments } as unknown as SidebarConnection
+  return {
+    kind: "tool-read", sessionId, messageId: "message", partId: "read", partRevision: "1",
+    name: "design.png", displayPath: "D:/project/design.png",
+    access: { id: "read-test", sessionId, ...target, sessionRead: { sessionID: sessionId, signal, connection, ...target },
+      isCurrent: () => !signal.aborted, subscribe: () => () => {} },
+  }
+}
+
+it("returns Desktop Read annotations to the original main conversation draft", async () => {
+  await mount(readImageSource())
+  await act(async () => editor.props!.onFeedback!(marked, regions, 200, 100))
+  const draft = useDesktopSessionStore.getState().composerDraftsByScope["session:one"]!
+  expect(draft.attachments.map(a => a.displayName)).toEqual(["design.png", "design-批注.png"])
+  expect(draft.document.items).toEqual([{ type: "text", text: expect.stringContaining("D:/project/design.png") }])
+})
+
+it.each([
+  [true, "结构图.png", "结构图-批注.png"], [false, "图片.png", "图片-批注.png"],
+] as const)("uses only the safe attachment Read name in feedback (verified=%s)", async (verified, name, markedName) => {
+  const sha256 = createHash("sha256").update(readPng).digest("hex")
+  const getScoped = vi.fn(async () => {
+    if (!verified) throw new Error("The daemon no longer has this asset")
+    return { id: "att_image", displayName: "结构图.png", sha256, status: "ready",
+      mediaType: "image/png", sizeBytes: readPng.length }
+  })
+  const source = readImageSource({}, { getScoped } as unknown as SidebarConnection["attachments"])
+  const path = `D:/private/attachments/blobs/${sha256.slice(0, 2)}/${sha256}`
+  const display = storedReadImageDisplay({
+    id: "read", type: "tool", toolName: "Read", status: "completed", sessionId: "one", messageId: "message",
+    seq: 1, createdAt: 1, updatedAt: 1, metadata: {},
+    output: { content: [{ type: "image", source: { type: "file", path, mediaType: "image/png" } }] },
+  }, "attachment://att_image/misleading.txt")!
+  await import("../image-viewer")
+  const digest = vi.spyOn(crypto.subtle, "digest")
+  try {
+    await act(async () => {
+      root.render(<ImageViewerPanel scopeId="session:one" source={{ ...source, displayPath: undefined, ...display }} />)
+    })
+    if (verified) await act(async () => {
+      await vi.waitFor(() => expect(digest).toHaveBeenCalledOnce())
+      await digest.mock.results[0]?.value
+    })
+  } finally {
+    digest.mockRestore()
+  }
+  expect(editor.props?.name).toBe(name)
+  await act(async () => editor.props!.onFeedback!(marked, regions, 200, 100))
+  const draft = useDesktopSessionStore.getState().composerDraftsByScope["session:one"]!
+  expect(draft.attachments.map(a => a.displayName)).toEqual([name, markedName])
+  expect(draft.document.items).toEqual([{ type: "text", text: expect.stringContaining(`「${name}」`) }])
+  expect(JSON.stringify(draft.document)).not.toContain(sha256)
+  expect(JSON.stringify(draft.document)).not.toContain("D:/private")
+})
+
+it("uses the fallback name in the draft after remounting a retained historical Read", async () => {
+  const sha256 = createHash("sha256").update(readPng).digest("hex")
+  const getScoped = vi.fn().mockResolvedValueOnce({ id: "att_image", displayName: "结构图.png", sha256,
+    status: "ready", mediaType: "image/png", sizeBytes: readPng.length }).mockRejectedValue(new Error("metadata missing"))
+  const source = readImageSource({}, { getScoped } as unknown as SidebarConnection["attachments"])
+  const access = source.access.sessionRead!
+  const part = {
+    id: "read", type: "tool", toolName: "Read", status: "completed", sessionId: "one", messageId: "message",
+    seq: 1, createdAt: 1, updatedAt: 1, metadata: {},
+    output: { content: [{ type: "image", source: {
+      type: "file", path: `D:/private/attachments/blobs/${sha256.slice(0, 2)}/${sha256}`, mediaType: "image/png",
+    } }] },
+  } satisfies DesktopSessionPart
+  const parts = [part]
+  const display = storedReadImageDisplay(part, "attachment://att_image/misleading.txt")!
+  function View({ stage }: { stage: "thumbnail" | "image" | "hidden" }) {
+    const scope = useConversationImageScope("one", parts, undefined, access)
+    const [opened, setOpened] = useState<ImageSource>()
+    return <TranscriptAccess.Provider value={access}>
+      <ImageViewerProvider onOpenImage={setOpened}>
+        <ImageGalleryProvider access={scope} getGallery={() => undefined}>
+          {stage === "thumbnail" && <ReadImagePreview part={part} calling={false} {...display} />}
+        </ImageGalleryProvider>
+      </ImageViewerProvider>
+      {opened && stage !== "hidden" && <ImageViewerPanel scopeId="session:one" source={opened} />}
+    </TranscriptAccess.Provider>
+  }
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL = vi.fn(() => "blob:legacy")
+    static revokeObjectURL = vi.fn()
+  })
+  await import("../image-viewer")
+  const digest = vi.spyOn(crypto.subtle, "digest")
+  try {
+    await act(async () => {
+      root.render(<View stage="thumbnail" />)
+    })
+    await act(async () => {
+      await vi.waitFor(() => expect(digest).toHaveBeenCalledOnce())
+      await digest.mock.results[0]?.value
+    })
+  } finally {
+    digest.mockRestore()
+  }
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="查看图片 结构图.png"]')!.click())
+  expect(editor.props?.name).toBe("结构图.png")
+  expect(getScoped).toHaveBeenCalledOnce()
+  await act(async () => root.render(<View stage="hidden" />))
+  await act(async () => root.render(<View stage="image" />))
+  expect(getScoped).toHaveBeenCalledTimes(2)
+  await act(async () => editor.props!.onFeedback!(marked, regions, 200, 100))
+  const draft = useDesktopSessionStore.getState().composerDraftsByScope["session:one"]!
+  expect(draft.attachments.map(a => a.displayName)).toEqual(["图片.png", "图片-批注.png"])
+  expect(draft.document.items).toEqual([{ type: "text", text: expect.stringContaining("「图片.png」") }])
+})
+
+it.each([
+  { agent: { parentSessionID: "one", taskID: "task" } }, { sideChatParentId: "one" },
+])("keeps the parent draft unavailable to auxiliary Read previews", async target => {
+  await mount(readImageSource(target))
+  expect(editor.props?.onFeedback).toBeUndefined()
+  expect(useDesktopSessionStore.getState().composerDraftsByScope).toEqual({})
 })
 
 it("puts exported screenshot feedback into the left composer and keeps the image open", async () => {

@@ -35,6 +35,8 @@ import {
 import { defaultUtilityPanelRuntimeState } from "../use-utility-panel-runtime"
 import { useCodePreviewDrafts } from "@renderer/components/desktop/tools/editor/code-preview-drafts"
 import { imageSourceKey } from "@renderer/components/desktop/image-viewer/image-source"
+import type { AttachmentSource, ConversationImageAccess } from "@renderer/components/desktop/image-viewer/image-source"
+import type { SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 
 // 图片编辑器自身另有集成测试；这里验证真实 panel 的标签和会话缓存。
 type ImagePanelProps = React.ComponentProps<typeof import("@renderer/components/desktop/image-viewer/image-viewer-panel").ImageViewerPanel>
@@ -227,6 +229,29 @@ function useLocalDirectory(): void {
       localOnly: true, available: true, lastOpenedAt: 0,
     },
   })
+}
+
+function scopedDocumentFixture(sessionId: string, target: Pick<ConversationImageAccess, "agent" | "sideChatParentId"> = {}) {
+  const controller = new AbortController()
+  let current = true
+  const listeners = new Set<() => void>()
+  const getScoped = vi.fn(async () => ({ id: "report-id", displayName: "report.pdf", mediaType: "application/pdf",
+    sizeBytes: 4, status: "ready", sha256: "a".repeat(64), createdAt: 1, updatedAt: 1 }))
+  const downloadScoped = vi.fn(async () => new Response(new ArrayBuffer(4)))
+  const connection = { signal: controller.signal, attachments: { getScoped, downloadScoped } } as unknown as SidebarConnection
+  const source: AttachmentSource = {
+    kind: "attachment", assetId: "report-id", name: "report.pdf", sessionId,
+    access: { ...target, id: "scope:" + sessionId, sessionId,
+      attachmentRead: { connection, signal: controller.signal },
+      isCurrent: () => current && !controller.signal.aborted,
+      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
+    },
+  }
+  return { source, getScoped, downloadScoped, revoke() {
+    current = false
+    controller.abort()
+    for (const notify of listeners) notify()
+  } }
 }
 
 async function settle(): Promise<void> {
@@ -454,23 +479,18 @@ describe("UtilityPanel review tool access", () => {
   it.each([{ agent: { parentSessionID: "parent", taskID: "agent" } }, { sideChatParentId: "parent" }])(
     "reads an auxiliary document in its original view and removes it on revocation (%j)", async target => {
       installProbe(async () => ({ isRepository: false, rootPath: null }))
-      const readDocumentPreview = vi.fn(async () => ({ format: "pdf", bytes: new ArrayBuffer(4), name: "report.pdf" }))
-      Object.assign(window.desktop, { attachments: { readDocumentPreview } })
       useDesktopSessionStore.setState({ activeSessionId: "parent" })
-      let current = true
-      const listeners = new Set<() => void>()
-      const source = { kind: "attachment" as const, assetId: "report-id", name: "report.pdf", sessionId: "child",
-        access: { ...target, id: "scope", sessionId: "child", isCurrent: () => current,
-          subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) } },
-      }
+      const { source, getScoped, downloadScoped, revoke } = scopedDocumentFixture("child", target)
       const container = mountPanel("session:parent-" + ("agent" in target ? "agent" : "side-chat"), {
         fileOpenRequest: { id: 1, path: source.name, attachment: source },
       })
       await settle()
       await settle()
-      expect(readDocumentPreview).toHaveBeenCalledWith({ assetId: "report-id", sessionId: "child", ...target })
+      const expected = { assetID: "report-id", sessionID: "child", ...("agent" in target ? { agent: target.agent } : {}) }
+      expect(getScoped).toHaveBeenCalledExactlyOnceWith(expected, { signal: expect.any(AbortSignal) })
+      expect(downloadScoped).toHaveBeenCalledExactlyOnceWith(expected, { signal: expect.any(AbortSignal) })
       expect(container.querySelector('iframe[title="report.pdf 文档内容"]')).not.toBeNull()
-      await act(async () => { current = false; for (const notify of listeners) notify() })
+      await act(async () => revoke())
       expect(container.querySelector('iframe[title="report.pdf 文档内容"]')).toBeNull()
     })
 
@@ -484,20 +504,18 @@ describe("UtilityPanel review tool access", () => {
     })
     const listFiles = vi.fn(async () => { throw new Error("目录已移动") })
     const readFile = vi.fn()
-    const readDocumentPreview = vi.fn(async () => ({
-      format: "pdf", bytes: new ArrayBuffer(4), name: "report.pdf",
-    }))
+    const { source, getScoped, downloadScoped } = scopedDocumentFixture(sessionId)
     Object.assign(window.desktop, {
       workspace: { listFiles, readFile },
-      attachments: { readDocumentPreview },
     })
     const container = mountPanel(`session:${sessionId}`, {
-      fileOpenRequest: { id: 1, path: "attachment://report-id/report.pdf" },
+      fileOpenRequest: { id: 1, path: "attachment://report-id/report.pdf", attachment: source },
     })
     await settle()
     await settle()
 
-    expect(readDocumentPreview).toHaveBeenCalledWith({ assetId: "report-id" })
+    expect(getScoped).toHaveBeenCalledExactlyOnceWith({ assetID: "report-id", sessionID: sessionId }, { signal: expect.any(AbortSignal) })
+    expect(downloadScoped).toHaveBeenCalledOnce()
     expect(container.querySelector('iframe[title="report.pdf 文档内容"]')).not.toBeNull()
     expect(listFiles).not.toHaveBeenCalled()
     expect(readFile).not.toHaveBeenCalled()

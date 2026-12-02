@@ -25,6 +25,11 @@ export async function submitOrdinaryPrompt(
 ): Promise<OrdinaryPromptReceipt> {
   const input = ordinaryPromptInput(pending)
   const request = { signal: options.signal }
+  if (pending.clientID) {
+    const access = await connection.writeAccess(request)
+    if (access.clientID !== pending.clientID || access.libraryID !== pending.libraryID)
+      throw new Error("原临时聊天的客户端身份已变化，原输入已保留，不会自动重放。")
+  }
   if (options.retry) {
     try {
       const result = await connection.reconcilePrompt(input, request)

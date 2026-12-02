@@ -163,7 +163,7 @@ Attachment 当前按层各保留一个领域入口：
 - Services：`packages/services/src/attachments/` 是唯一根。`attachment-policy.ts` 是 `DEFAULT_ATTACHMENT_LIMITS` 的单一来源，独立 Services 可以直接使用，Server 引用同一默认值；domain-contracts 只定义限额形状和校验。`persistence/` 放 SQLite 记录、Repository 和原子事务；`storage/` 放内容寻址 Blob、文件名/媒体类型、完整性检查和存储操作互斥；`processing/` 放 OCR 和图片标准化；`content/` 放不依赖存储的内容分类与文本解码。稳定错误放在该根目录。
 - Server：`packages/server/src/application/attachments/attachment-service.ts` 是 daemon 应用用例入口，负责组合事务、Blob Store、限制和存储操作 gate。routing、resources、tools 收在同一根下的子目录。远程图片导入属于 visual tools，不在 Attachment processing。
 - Client：`packages/client/src/resources/session/attachment-resource.ts` 保持远程 Resource。
-- Desktop：`apps/desktop/src/main/features/attachment/` 继续负责本机交互；上传生命周期与本地文件操作分别在 `attachment-upload-service.ts` 和 `attachment-file-service.ts`，门面只做委派。
+- Desktop：`apps/desktop/src/main/features/attachment/` 只负责系统打开、另存、临时文件清理与显式存储管理。普通上传生命周期在 Renderer 的 [attachment-upload.ts](../apps/desktop/src/renderer/src/stores/desktop-session/attachment-upload.ts)，图片与文档通过 [attachment-read.ts](../apps/desktop/src/renderer/src/components/desktop/image-viewer/attachment-read.ts) 使用限权 SDK 读取；Main 的 `attachment-file-service.ts` 只为本机打开和另存消费已核实的读取能力。职责及验收进度见 [附件直连记录](./superpowers/plans/2026-12-02-attachment-direct.md)。
 
 特别禁止：
 

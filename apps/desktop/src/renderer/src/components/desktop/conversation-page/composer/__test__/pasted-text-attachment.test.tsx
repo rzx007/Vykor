@@ -7,12 +7,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session/store"
 import { resetDesktopSessionStore } from "@renderer/stores/desktop-session/store-test-fixtures"
 import { emptyComposerDocument } from "@renderer/stores/desktop-session/composer-document"
+import { attachmentConnectionFixture } from "@renderer/stores/desktop-session/__test__/attachment-connection-fixture"
 import { Composer } from "../composer"
 
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }))
 
 let container: HTMLDivElement
 let root: Root
+let attachmentConnection: ReturnType<typeof attachmentConnectionFixture>
 const scope = "session:pasted"
 const text = "  一段长文本\n".repeat(800)
 
@@ -60,6 +62,7 @@ beforeEach(() => {
       },
     },
   })
+  attachmentConnection = attachmentConnectionFixture()
   useDesktopSessionStore.setState({ attachmentSupport: { interactionEnabled: true } as never })
   container = document.createElement("div")
   document.body.append(container)
@@ -69,6 +72,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
+  vi.restoreAllMocks()
   Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT")
 })
 
@@ -98,7 +102,7 @@ it("shows pasted text in the editable composer and focuses it without creating a
   expect(document.activeElement).toBe(textbox)
   expect(container.querySelector('[data-display="file-card"]')).toBeNull()
   expect(useDesktopSessionStore.getState().composerDraftsByScope[scope]!.attachments).toEqual([])
-  expect(window.desktop.attachments.uploadClipboardImage).toHaveBeenCalledOnce()
+  expect(attachmentConnection.uploadDraft).toHaveBeenCalledOnce()
 })
 
 it.each([

@@ -133,17 +133,7 @@ import type {
   UpdateDesktopMemorySettingsInput,
   UpdateDesktopReasoningVisibilityInput,
 } from "./settings-types"
-import type {
-  CancelDesktopAttachmentUploadInput,
-  DesktopAttachmentAssetInput,
-  DesktopAttachmentCandidate,
-  DesktopAttachmentPreview,
-  DesktopAttachmentUploadEvent,
-  DiscardDesktopAttachmentDraftInput,
-  RetryDesktopAttachmentUploadInput,
-  StartDesktopAttachmentUploadInput,
-  UploadDesktopAttachmentMemoryInput,
-} from "./attachment-types"
+import type { DesktopAttachmentAssetInput } from "./attachment-types"
 import type {
   AttachmentStorageGcResult,
   AttachmentStorageRepairResult,
@@ -275,25 +265,11 @@ export type DesktopAPI = {
     showTextMenu: (input: DesktopTextMenuInput) => Promise<DesktopTextMenuAction>
   }
   attachments: {
-    pickFiles: () => Promise<DesktopAttachmentCandidate[]>
-    pickImages: () => Promise<DesktopAttachmentCandidate[]>
-    stageDroppedFiles: (files: readonly File[]) => Promise<DesktopAttachmentCandidate[]>
-    uploadClipboardImage: (input: UploadDesktopAttachmentMemoryInput) => Promise<{ taskId: string }>
-    startUpload: (input: StartDesktopAttachmentUploadInput) => Promise<{ taskId: string }>
-    cancelUpload: (input: CancelDesktopAttachmentUploadInput) => Promise<void>
-    retryUpload: (input: RetryDesktopAttachmentUploadInput) => Promise<{ taskId: string }>
-    discardDraft: (input: DiscardDesktopAttachmentDraftInput) => Promise<void>
-    deleteUnreferenced: (
-      input: DesktopAttachmentAssetInput
-    ) => Promise<{ deleted: boolean; inUse: boolean }>
-    readPreview: (input: DesktopAttachmentAssetInput) => Promise<DesktopAttachmentPreview>
-    readDocumentPreview: (input: DesktopAttachmentAssetInput) => Promise<import("./document-preview").AttachmentDocumentPreview>
     open: (input: DesktopAttachmentAssetInput) => Promise<void>
     saveAs: (input: DesktopAttachmentAssetInput) => Promise<{ saved: boolean }>
     scanStorage: () => Promise<AttachmentStorageReport>
     repairStorage: () => Promise<AttachmentStorageRepairResult>
     gcStorage: () => Promise<AttachmentStorageGcResult>
-    onUploadEvent: (listener: (event: DesktopAttachmentUploadEvent) => void) => () => void
   }
   terminal: {
     create: (input: DesktopTerminalCreateInput) => Promise<DesktopTerminalRecord>
@@ -488,9 +464,6 @@ export type DesktopAPI = {
     chooseProject: () => Promise<DesktopProjectDirectory | null>
     readLocalProjectDirectory: (path: string) => Promise<DesktopProjectDirectory>
     inspectProject: (path: string) => Promise<DesktopProjectDetails>
-    readToolImagePreview: (
-      input: import("./session-types").GetDesktopMessagePartInput
-    ) => Promise<import("./attachment-types").DesktopAttachmentPreview>
     renameProject: (input: RenameDesktopProjectInput) => Promise<DesktopProjectDetails["project"]>
     setProjectPinned: (input: PinDesktopProjectInput) => Promise<DesktopProjectDetails["project"]>
     setProjectDefaultShell: (

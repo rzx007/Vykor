@@ -1,10 +1,10 @@
-import { clearSubmittedDraft } from "./composer-draft-state"
+import { clearSubmittedDraft, selectDraftAttachments, sessionComposerScope } from "./composer-draft-state"
+import { releaseSubmittedAttachmentDrafts } from "./attachment-upload"
 import { pluginAppModelContexts } from "@renderer/components/desktop/shell/plugin-apps/plugin-app-model-context"
 import { isTransientComposerSession, saveComposerRecovery } from "./composer-recovery"
 import { errorMessage } from "./error-state"
 import { submitOrdinaryPrompt } from "./ordinary-prompt"
 import { sidebarQuery } from "./sidebar-query"
-import { usesDirectSessionRead } from "./session-observation"
 import {
   acknowledgeOperation,
   beginOperation,
@@ -89,7 +89,7 @@ export function createPromptSubmissionSender(
                 throw new Error("原会话选择已切换或撤权，原发送记录已保留。请核对后重试。")
             },
             prepareAppContexts: pending.pluginAppContextIds?.length ? async () => {
-              if (!window.desktop.pluginApps?.preparePromptContexts) throw new Error("插件上下文缺少宿主授权。")
+              if (!window.desktop?.pluginApps?.preparePromptContexts) throw new Error("插件上下文缺少宿主授权。")
               return window.desktop.pluginApps.preparePromptContexts({ sessionID: pending.sessionId,
                 libraryID: pending.libraryID!, inputID: pending.id, contextIDs: pending.pluginAppContextIds!,
               })
@@ -109,10 +109,9 @@ export function createPromptSubmissionSender(
           }
           return
         }
-        const known = get().sessionView?.session.id === pending.sessionId ? get().sessionView?.session
-          : get().sessions.find(session => session.id === pending.sessionId)
-        if (!pending.requireComputer && usesDirectSessionRead(known))
+        if (!pending.requireComputer)
           throw new Error("旧发送记录缺少普通会话库身份。请核对历史记录，原草稿已保留。")
+        if (!window.desktop?.sessions) throw new Error("当前页面没有电脑操作宿主，请核对原请求。")
         const assertComputerSelection = () => {
           if (!computerAccess || computerAccess.signal.aborted ||
               computerAccess.sessionID !== pending.sessionId || get().sessionReadAccess !== computerAccess)
@@ -218,6 +217,8 @@ export function settlePromptSubmission(
   error?: string
 ): boolean {
   const { get, set } = context
+  const scope = sessionComposerScope(pending.sessionId)
+  const previousAttachments = selectDraftAttachments(get(), scope)
   const runtime = get().sessionRuntimes[pending.sessionId]
   if (!runtime) return error === undefined
   const current = runtime.pendingPromptSubmissions[pending.id]
@@ -272,5 +273,6 @@ export function settlePromptSubmission(
       sessionRuntimes: { ...state.sessionRuntimes, [pending.sessionId]: next },
     }
   })
+  if (accepted) releaseSubmittedAttachmentDrafts(previousAttachments, selectDraftAttachments(get(), scope))
   return accepted
 }

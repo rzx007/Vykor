@@ -11,7 +11,7 @@
     "web:start": "vite preview --config vite.web.config.ts",
     "format": "prettier --write .",
     "lint": "eslint --cache .",
-    "test": "vitest run && node --test scripts/verify-migration-artifact.test.mjs && node scripts/verify-update-packaging.mjs && node --test scripts/__test__/workspace-boundaries.test.mjs",
+    "test": "vitest run && node --test scripts/verify-migration-artifact.test.mjs && node scripts/verify-update-packaging.mjs && node --test scripts/__test__/workspace-boundaries.test.mjs scripts/__test__/pty-cleanup.windows.test.mjs",
     "test:conversation-performance": "electron-vite build --config tests/conversation-performance/electron.vite.config.ts && node scripts/test-conversation-performance.mjs",
     "test:plugin-apps-electron": "pnpm --filter @rzx/client build && node scripts/build-plugin-apps-backend.mjs && electron-vite build --config tests/plugin-apps-electron/electron.vite.config.ts && node scripts/test-plugin-apps-electron.mjs && node scripts/test-desktop-extensions-electron.mjs",
     "test:desktop-extensions-electron": "pnpm --filter @rzx/client build && node scripts/test-desktop-extensions-electron.mjs",

@@ -145,14 +145,7 @@ import type {
   UpdateDesktopReasoningVisibilityInput,
 } from "./settings-types"
 import type {
-  CancelDesktopAttachmentUploadInput,
   DesktopAttachmentAssetInput,
-  DesktopAttachmentCandidate,
-  DesktopAttachmentPreview,
-  DiscardDesktopAttachmentDraftInput,
-  RetryDesktopAttachmentUploadInput,
-  StartDesktopAttachmentUploadInput,
-  UploadDesktopAttachmentMemoryInput,
 } from "./attachment-types"
 import type {
   AttachmentStorageGcResult,
@@ -259,7 +252,6 @@ export const IpcChannels = {
   sessionChooseProject: "session:choose-project",
   sessionReadLocalProjectDirectory: "session:read-local-project-directory",
   sessionInspectProject: "session:inspect-project",
-  sessionToolImagePreview: "session:tool-image:preview",
   projectRename: "project:rename",
   projectSetPinned: "project:set-pinned",
   projectSetDefaultShell: "project:set-default-shell",
@@ -287,17 +279,6 @@ export const IpcChannels = {
   sessionSetDefaultModel: "session:set-default-model",
   sessionSetDefaultPermissionMode: "session:set-default-permission-mode",
 
-  attachmentPickFiles: "attachment:pick-files",
-  attachmentPickImages: "attachment:pick-images",
-  attachmentStageDropped: "attachment:stage-dropped",
-  attachmentUploadMemory: "attachment:upload-memory",
-  attachmentStartUpload: "attachment:start-upload",
-  attachmentCancelUpload: "attachment:cancel-upload",
-  attachmentRetryUpload: "attachment:retry-upload",
-  attachmentDiscardDraft: "attachment:discard-draft",
-  attachmentDeleteUnreferenced: "attachment:delete-unreferenced",
-  attachmentReadPreview: "attachment:read-preview",
-  attachmentReadDocumentPreview: "attachment:read-document-preview",
   attachmentOpen: "attachment:open",
   attachmentSaveAs: "attachment:save-as",
   attachmentStorageScan: "attachment:storage-scan",
@@ -443,7 +424,6 @@ export const IpcEvents = {
   sessionDaemonStatusChanged: "session:daemon-status-changed",
   sessionDataDirectoryChanged: "session:data-directory-changed",
   sessionDaemonRestarted: "session:daemon-restarted",
-  attachmentUploadEvent: "attachment:upload-event",
   terminalData: "terminal:data",
   terminalStatus: "terminal:status",
   terminalExit: "terminal:exit",
@@ -752,10 +732,6 @@ export interface IpcInvokeMap
     args: [path: string]
     result: DesktopProjectDetails
   }
-  [IpcChannels.sessionToolImagePreview]: {
-    args: [input: import("./session-types").GetDesktopMessagePartInput]
-    result: import("./attachment-types").DesktopAttachmentPreview
-  }
   [IpcChannels.projectRename]: {
     args: [input: RenameDesktopProjectInput]
     result: DesktopProjectDetails["project"]
@@ -811,44 +787,6 @@ export interface IpcInvokeMap
     result: DesktopRuntimeBootstrap
   }
 
-  [IpcChannels.attachmentPickFiles]: { args: []; result: DesktopAttachmentCandidate[] }
-  [IpcChannels.attachmentPickImages]: { args: []; result: DesktopAttachmentCandidate[] }
-  [IpcChannels.attachmentStageDropped]: {
-    args: [paths: string[]]
-    result: DesktopAttachmentCandidate[]
-  }
-  [IpcChannels.attachmentUploadMemory]: {
-    args: [input: UploadDesktopAttachmentMemoryInput]
-    result: { taskId: string }
-  }
-  [IpcChannels.attachmentStartUpload]: {
-    args: [input: StartDesktopAttachmentUploadInput]
-    result: { taskId: string }
-  }
-  [IpcChannels.attachmentCancelUpload]: {
-    args: [input: CancelDesktopAttachmentUploadInput]
-    result: void
-  }
-  [IpcChannels.attachmentRetryUpload]: {
-    args: [input: RetryDesktopAttachmentUploadInput]
-    result: { taskId: string }
-  }
-  [IpcChannels.attachmentDiscardDraft]: {
-    args: [input: DiscardDesktopAttachmentDraftInput]
-    result: void
-  }
-  [IpcChannels.attachmentDeleteUnreferenced]: {
-    args: [input: DesktopAttachmentAssetInput]
-    result: { deleted: boolean; inUse: boolean }
-  }
-  [IpcChannels.attachmentReadPreview]: {
-    args: [input: DesktopAttachmentAssetInput]
-    result: DesktopAttachmentPreview
-  }
-  [IpcChannels.attachmentReadDocumentPreview]: {
-    args: [input: DesktopAttachmentAssetInput]
-    result: import("./document-preview").AttachmentDocumentPreview
-  }
   [IpcChannels.attachmentOpen]: {
     args: [input: DesktopAttachmentAssetInput]
     result: void

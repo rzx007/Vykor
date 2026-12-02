@@ -1,5 +1,5 @@
-import type { AttachmentAssetRecord } from "@vykor/protocol";
-import { ORDINARY_PROMPT_FEATURE, parseAttachmentAssetRecord } from "@vykor/protocol";
+import type { AttachmentAssetRecord, AttachmentDraftStatus } from "@vykor/protocol";
+import { ORDINARY_PROMPT_FEATURE, parseAttachmentAssetRecord, parseAttachmentDraftStatus } from "@vykor/protocol";
 import type { HttpTransport } from "../../transport/http-transport.js";
 import { attachmentRangeHeader, VykorApiError } from "../../transport/http-transport.js";
 import type { AgentSessionViewTarget } from "./session-read-resource.js";
@@ -23,6 +23,12 @@ export class AttachmentResource {
     options: { signal?: AbortSignal } = {}): Promise<AttachmentAssetRecord> {
     await this.requireScopedAttachments(options.signal);
     return this.uploadTo(`/attachments/drafts/${encodeURIComponent(draftID)}`, input, options.signal);
+  }
+
+  /** Resolve an interrupted upload using the same ordinary credential that began it. */
+  async draftStatus({ draftID }: { draftID: string }, options: { signal?: AbortSignal } = {}): Promise<AttachmentDraftStatus> {
+    await this.requireScopedAttachments(options.signal, 3);
+    return parseAttachmentDraftStatus(await this.transport.request<unknown>(`/attachments/drafts/${encodeURIComponent(draftID)}`, options));
   }
 
   private async uploadTo(path: string, input: UploadAttachmentInput, signal?: AbortSignal): Promise<AttachmentAssetRecord> {
@@ -55,15 +61,19 @@ export class AttachmentResource {
     });
   }
 
-  async discardDraft({ assetID }: { assetID: string }, options: { signal?: AbortSignal } = {}): Promise<AttachmentAssetRecord> {
-    await this.requireScopedAttachments(options.signal);
-    const value = await this.transport.request<unknown>(`${attachmentScopePath(assetID)}/discard`, { ...options, method: "POST" });
-    return parseAttachmentAssetRecord(value);
+  async discardDraft(input: { assetID: string }, options?: { signal?: AbortSignal }): Promise<AttachmentAssetRecord>;
+  async discardDraft(input: { draftID: string }, options?: { signal?: AbortSignal }): Promise<AttachmentDraftStatus>;
+  async discardDraft(input: { assetID: string } | { draftID: string }, options: { signal?: AbortSignal } = {}): Promise<AttachmentAssetRecord | AttachmentDraftStatus> {
+    const byDraft = "draftID" in input;
+    await this.requireScopedAttachments(options.signal, byDraft ? 3 : 2);
+    const path = byDraft ? `/attachments/drafts/${encodeURIComponent(input.draftID)}` : attachmentScopePath(input.assetID);
+    const value = await this.transport.request<unknown>(`${path}/discard`, { ...options, method: "POST" });
+    return byDraft ? parseAttachmentDraftStatus(value) : parseAttachmentAssetRecord(value);
   }
 
-  private async requireScopedAttachments(signal?: AbortSignal): Promise<void> {
+  private async requireScopedAttachments(signal?: AbortSignal, minimumVersion = 2): Promise<void> {
     const capabilities = await this.transport.ensureProtocol(signal);
-    if ((capabilities.features[ORDINARY_PROMPT_FEATURE] ?? 0) < 2)
+    if ((capabilities.features[ORDINARY_PROMPT_FEATURE] ?? 0) < minimumVersion)
       throw new VykorApiError("当前 daemon 版本不支持限权附件。请更新 daemon。", 426, null);
   }
 

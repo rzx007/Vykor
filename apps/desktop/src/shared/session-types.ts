@@ -21,13 +21,6 @@ export interface DesktopAgentActivity {
   runId: string
   model?: { startedAt: number; lastStreamAt?: number; lastProgressAt?: number }
 }
-export interface GetDesktopMessagePartInput {
-  sessionId: string
-  messageId: string
-  partId: string
-  agent?: import("@rzx/client").AgentSessionViewTarget
-  sideChatParentId?: string
-}
 export interface CreateDesktopSessionGoalInput extends CreateSessionGoalInput {
   sessionId: string
 }

@@ -1,7 +1,12 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import type { DesktopAttachmentDraft } from "@shared/attachment-types"
 import type { DesktopAttachmentSessionPart, DesktopSessionMessage } from "@shared/session-types"
 import { collectConversationImageGallery, collectDraftImageGallery } from "../image-gallery"
+
+vi.mock("@renderer/stores/desktop-session/attachment-upload", () => ({
+  getDraftAttachmentRead: () => ({ signal: new AbortController().signal,
+    connection: { signal: new AbortController().signal } }),
+}))
 
 const message = (id: string, seq: number, sessionId = "side-real"): DesktopSessionMessage => ({
   id,
@@ -120,21 +125,11 @@ describe("draft image snapshots", () => {
     )!
     expect(gallery.id).toBe("draft:linked-chat:source")
     expect(gallery.composerScope).toBe("linked-chat:source")
-    expect(gallery.sources).toEqual([
-      {
-        kind: "attachment",
-        assetId: "first",
-        name: "first.png",
-        draftId: "draft-first",
-        readOnly: false,
-      },
-      {
-        kind: "attachment",
-        assetId: "last",
-        name: "last.png",
-        draftId: "draft-last",
-        readOnly: false,
-      },
+    expect(gallery.sources).toMatchObject([
+      { kind: "attachment", assetId: "first", name: "first.png", draftId: "draft-first", readOnly: false,
+        access: { attachmentRead: { signal: expect.any(AbortSignal) } } },
+      { kind: "attachment", assetId: "last", name: "last.png", draftId: "draft-last", readOnly: false,
+        access: { attachmentRead: { signal: expect.any(AbortSignal) } } },
     ])
     expect(collectDraftImageGallery([draft("other")], "session:other")?.id).toBe(
       "draft:session:other"

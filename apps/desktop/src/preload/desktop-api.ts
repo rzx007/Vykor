@@ -1,5 +1,5 @@
 import { BusinessDataChannels, type BusinessDataKey } from "../shared/business-data-types"
-import { ipcRenderer, webUtils } from "electron"
+import { ipcRenderer } from "electron"
 import type { DesktopWindowThemeSource } from "../shared/window-theme-types"
 import type {
   DesktopComputerActivityUpdate,
@@ -38,7 +38,6 @@ import {
   type DesktopExtensionSnapshot,
   type DesktopExtensionsAPI,
 } from "../shared/desktop-extension-types"
-import type { DesktopAttachmentUploadEvent } from "../shared/attachment-types"
 import type { DesktopUpdateState } from "../shared/update-types"
 import type { DesktopScheduledActivityUpdate } from "../shared/activity-types"
 import {
@@ -335,55 +334,11 @@ export const desktopAPI = {
       invoke(IpcChannels.clipboardShowTextMenu, input),
   },
   attachments: {
-    pickFiles: () => invoke(IpcChannels.attachmentPickFiles),
-    pickImages: () => invoke(IpcChannels.attachmentPickImages),
-    stageDroppedFiles: (files: readonly File[]) =>
-      invoke(
-        IpcChannels.attachmentStageDropped,
-        files
-          .map((file) => {
-            try {
-              return webUtils.getPathForFile(file)
-            } catch {
-              return ""
-            }
-          })
-          .filter((path): path is string => Boolean(path))
-      ),
-    uploadClipboardImage: (
-      input: IpcInvokeMap[typeof IpcChannels.attachmentUploadMemory]["args"][0]
-    ) => invoke(IpcChannels.attachmentUploadMemory, input),
-    startUpload: (input: IpcInvokeMap[typeof IpcChannels.attachmentStartUpload]["args"][0]) =>
-      invoke(IpcChannels.attachmentStartUpload, input),
-    cancelUpload: (input: IpcInvokeMap[typeof IpcChannels.attachmentCancelUpload]["args"][0]) =>
-      invoke(IpcChannels.attachmentCancelUpload, input),
-    retryUpload: (input: IpcInvokeMap[typeof IpcChannels.attachmentRetryUpload]["args"][0]) =>
-      invoke(IpcChannels.attachmentRetryUpload, input),
-    discardDraft: (input: IpcInvokeMap[typeof IpcChannels.attachmentDiscardDraft]["args"][0]) =>
-      invoke(IpcChannels.attachmentDiscardDraft, input),
-    deleteUnreferenced: (
-      input: IpcInvokeMap[typeof IpcChannels.attachmentDeleteUnreferenced]["args"][0]
-    ) => invoke(IpcChannels.attachmentDeleteUnreferenced, input),
-    readPreview: (input: IpcInvokeMap[typeof IpcChannels.attachmentReadPreview]["args"][0]) =>
-      invoke(IpcChannels.attachmentReadPreview, input),
-    readDocumentPreview: (
-      input: IpcInvokeMap[typeof IpcChannels.attachmentReadDocumentPreview]["args"][0]
-    ) => invoke(IpcChannels.attachmentReadDocumentPreview, input),
-    open: (input: IpcInvokeMap[typeof IpcChannels.attachmentOpen]["args"][0]) =>
-      invoke(IpcChannels.attachmentOpen, input),
-    saveAs: (input: IpcInvokeMap[typeof IpcChannels.attachmentSaveAs]["args"][0]) =>
-      invoke(IpcChannels.attachmentSaveAs, input),
+    open: (input: IpcInvokeMap[typeof IpcChannels.attachmentOpen]["args"][0]) => invoke(IpcChannels.attachmentOpen, input),
+    saveAs: (input: IpcInvokeMap[typeof IpcChannels.attachmentSaveAs]["args"][0]) => invoke(IpcChannels.attachmentSaveAs, input),
     scanStorage: () => invoke(IpcChannels.attachmentStorageScan),
     repairStorage: () => invoke(IpcChannels.attachmentStorageRepair),
     gcStorage: () => invoke(IpcChannels.attachmentStorageGc),
-    onUploadEvent: (listener: (event: DesktopAttachmentUploadEvent) => void): (() => void) => {
-      const wrapped = (
-        _event: Electron.IpcRendererEvent,
-        value: DesktopAttachmentUploadEvent
-      ): void => listener(value)
-      ipcRenderer.on(IpcEvents.attachmentUploadEvent, wrapped)
-      return () => ipcRenderer.removeListener(IpcEvents.attachmentUploadEvent, wrapped)
-    },
   },
   terminal: {
     create: (input: IpcInvokeMap[typeof IpcChannels.terminalCreate]["args"][0]) =>
@@ -746,9 +701,6 @@ export const desktopAPI = {
     readLocalProjectDirectory: (path: string) =>
       invoke(IpcChannels.sessionReadLocalProjectDirectory, path),
     inspectProject: (path: string) => invoke(IpcChannels.sessionInspectProject, path),
-    readToolImagePreview: (
-      input: IpcInvokeMap[typeof IpcChannels.sessionToolImagePreview]["args"][0]
-    ) => invoke(IpcChannels.sessionToolImagePreview, input),
     renameProject: (input: IpcInvokeMap[typeof IpcChannels.projectRename]["args"][0]) =>
       invoke(IpcChannels.projectRename, input),
     setProjectPinned: (input: IpcInvokeMap[typeof IpcChannels.projectSetPinned]["args"][0]) =>

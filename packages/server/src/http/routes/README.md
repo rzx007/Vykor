@@ -8,11 +8,15 @@
 
 `GET /runtime/defaults` 读取全局或指定工作目录的运行默认值。响应包括模型、提供商、审批与工作模式、轮数上限、推理展示和插件开关。`GET /commands` 返回指定目录的命令说明及可引用的技能模板。
 
+`GET /sessions/:sessionId/messages/:messageId/parts/:partId/image` 用普通限权凭据读取已保存的成功 Read 图片。daemon 按三个 ID 查询片段，读取前后核对会话查看权限并检查图片引用是否仍相同。查询参数仅接受 Agent 的父会话 ID 与任务 ID。成功时返回图片字节、媒体类型和长度，响应禁止缓存。记录或文件不可用时返回 404，超过预览预算时返回 413，格式不受支持时返回 415。
+
 ## 状态归属
 
 `ordinary-prompt.ts` 从已授权项目或会话受理普通文本，按原输入和内容指纹核对持久回执。`ordinary-session-creation.ts` 负责确认原项目、持有创建期间的并发锁并调用目录准备，创建事实由 SessionRepository 随会话提交。运行控制和审批仍走原有路由，限权入口在派发前检查会话及实际目标。
 
 请求数据属于当前调用；会话和运行状态由应用服务维护，路由不直接接管存储。
+
+`auxiliary-sessions.ts` 通过普通凭据创建、核对和销毁临时聊天及侧聊，不要求 Desktop 字段。`auxiliarySessions` 能力版本 2 要求四个临时入口携带原 `clientID` 和 `libraryID`，避免换凭据、重启或关闭后的旧请求创建新空聊天。客户端身份由 daemon 从凭据核实，页面传入的字段只用于核对原目标。临时树删除与客户端过期清理共用原记录和真实 Agent 关系检查；私有创建标记不会进入会话快照或事件响应。
 
 `ordinary-session-operations.ts` 为普通凭据提供输入目录、上下文用量、改名、置顶、会话配置、持久分支、归档和删除。请求指明会话或已获准的项目，daemon 用保存的会话和项目解析工作目录。写入核对库身份，仅接受各动作定义的字段。归档或删除前读取真实子会话关系，结果只返回调用者有权看到的记录。工作流路由还核对编排和原执行的归属。Goal、最新消息编辑和压缩沿用原领域服务，限权入口在派发前重新检查凭据。
 
@@ -28,6 +32,7 @@
 | --- | --- |
 | [attachment.ts](./attachment.ts) | `AttachmentRouteService`、`createAttachmentRoutes`、`contentDisposition` |
 | [auth.ts](./auth.ts) | `AuthRoutesContext`、`createAuthRoutes` |
+| [auxiliary-sessions.ts](./auxiliary-sessions.ts) | 普通临时聊天和侧聊的创建、核对与销毁 |
 | [background-shell.ts](./background-shell.ts) | `BackgroundShellRoutesContext`、`createBackgroundShellRoutes` |
 | [browser-host.ts](./browser-host.ts) | 注册本机桌面浏览器流，转交操作审批与结果 |
 | [computer-host.ts](./computer-host.ts) | 本机 Computer 桥认证，接收可信输入、真人审批、派发复核和限额内的操作结果 |
@@ -66,3 +71,5 @@
 新接口放入对应资源文件，复杂业务放到 application，响应形状转换放到 mappers。
 
 测试放在本分类同层的 `__test__/`；覆盖多个子分类的测试放在共同上层的 `__test__/`。迁移文件时同步导入、公开入口和文档链接。
+
+附件草稿从 `POST /attachments/drafts/:draftId` 进入。`ordinaryAttachmentDrafts` 在当前普通凭据的内存范围内记录上传中、成功、失败和丢弃状态；`GET` 同一路径核对结果，`POST .../discard` 可在资产 ID 尚未知时取消并留下丢弃记录。并发重传等待原导入并流式计算 SHA-256（用于核对完整字节是否相同），只返回原 ready 资产。失败后的显式重试保留原元信息，已丢弃的 ID 不再受理。撤权和取消会中止读取，取消后迟到的成功资产会被清理。历史资产仍由会话引用约束删除，长下载继续绑定凭据和请求的取消信号。跨 SDK 与 daemon 的回归放在 [附件验收](../../../../../tests/server-client/__test__/README.md)。

@@ -46,7 +46,7 @@ export default defineConfig({
       ],
     },
     plugins: [
-      { name: "build-document-preview", buildStart: buildDocumentPreview },
+      { name: "build-document-preview", buildStart: () => buildDocumentPreview() },
       copyRuntimeResources(), browserAnnotationSelectorPlugin(),
     ],
     build: {

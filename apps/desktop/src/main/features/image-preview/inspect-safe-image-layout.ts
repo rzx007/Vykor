@@ -6,7 +6,7 @@ import {
   type SafeImageLayout,
   type SafeImageMediaType,
   type SafeImagePreviewDecision,
-} from "@shared/safe-image-preview"
+} from "@vykor/protocol"
 
 const sharpFormatByMediaType: Partial<Record<SafeImageMediaType, string>> = {
   "image/avif": "heif",

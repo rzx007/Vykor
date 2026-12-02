@@ -20,6 +20,8 @@
 
 [session-files.tsx](session-files.tsx) 是 Web 和 Desktop 的会话工作区入口。它用限权连接在展开目录、打开文件时调用 SDK，只传会话 ID 和相对路径。目录结果和文件标签保存在当前连接及会话的组件中，切换时取消读取。Desktop 的「本机浏览」按钮显式切回原文件工具，保留离线、编辑和系统打开能力。会话预览显示 daemon 返回的错误及截断状态。
 
+[local-document-preview.tsx](local-document-preview.tsx) 只把已有字节发给无同源权限的文档 iframe。Desktop 使用离线本机协议，Web 使用构建产物中的独立静态入口；PDF、EPUB 和 Office 继续共用原预览器及本地 PDF 资源。
+
 ## 维护约定
 
 新增独立子功能时同步补充 README 和父级导航。移动文件时更新导入、动态导入与测试 mock，不保留旧路径转发文件。完整规则见 [Desktop 协作约定](../../AGENTS.md)。

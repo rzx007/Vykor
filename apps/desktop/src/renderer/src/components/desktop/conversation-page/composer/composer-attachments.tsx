@@ -1,5 +1,8 @@
 import { ChevronRight, CircleAlert, CircleCheck, RotateCcw, X } from "lucide-react"
-import { createElement, useEffect, useState } from "react"
+import { createElement, useState } from "react"
+import { getDraftAttachmentRead } from "@renderer/stores/desktop-session/attachment-upload"
+import { makeDraftAttachmentImageSource } from "@renderer/components/desktop/image-viewer/image-source"
+import { useImagePreview } from "@renderer/components/desktop/image-viewer/use-chat-image-preview"
 import { getFileIcon } from "@renderer/components/desktop/tools/files/file-icons"
 
 import {
@@ -145,14 +148,7 @@ function ComposerAttachmentCard({
         statusIndicator={statusIndicator}
         onOpen={
           viewer && attachment.assetId
-            ? () =>
-                viewer.openImage({
-                  kind: "attachment",
-                  assetId: attachment.assetId!,
-                  name: attachment.displayName,
-                  draftId: attachment.draftId,
-                  readOnly,
-                })
+            ? () => preview.source && viewer.openImage({ ...preview.source, readOnly })
             : undefined
         }
         onError={() => setFailedPreviewUrl(visiblePreviewUrl)}
@@ -309,51 +305,28 @@ function isImageAttachment(attachment: DesktopAttachmentDraft): boolean {
 }
 
 function useAttachmentPreviewUrl(attachment: DesktopAttachmentDraft) {
-  const [attempt, setAttempt] = useState(0)
-  const [preview, setPreview] = useState<{
-    assetId: string
-    attempt: number
-    url: string | null
-    failed?: boolean
-  } | null>(null)
-  const mediaType = attachment.mediaType ?? attachment.declaredMediaType
+  const read = getDraftAttachmentRead(attachment.draftId)
   const previewable =
-    attachment.status === "ready" && Boolean(attachment.assetId) && mediaType.startsWith("image/")
-
-  useEffect(() => {
-    if (!previewable || !attachment.assetId) {
-      return
-    }
-
-    let disposed = false
-    let objectUrl: string | null = null
-    void window.desktop.attachments
-      .readPreview({ assetId: attachment.assetId })
-      .then((preview) => {
-        if (disposed) return
-        objectUrl = URL.createObjectURL(new Blob([preview.bytes], { type: preview.mediaType }))
-        setPreview({ assetId: attachment.assetId!, attempt, url: objectUrl })
-      })
-      .catch(() => {
-        if (!disposed)
-          setPreview({ assetId: attachment.assetId!, attempt, url: null, failed: true })
-      })
-
-    return () => {
-      disposed = true
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
-    }
-  }, [attachment.assetId, previewable, attempt])
-
-  const current =
-    previewable && preview && preview.assetId === attachment.assetId && preview.attempt === attempt
-      ? preview
-      : null
+    attachment.status === "ready" &&
+    attachment.assetId &&
+    (attachment.mediaType ?? attachment.declaredMediaType).startsWith("image/")
+  const source =
+    previewable && read
+      ? makeDraftAttachmentImageSource(
+          attachment.assetId!,
+          attachment.displayName,
+          attachment.draftId,
+          read,
+          () => getDraftAttachmentRead(attachment.draftId) === read
+        )
+      : undefined
+  const preview = useImagePreview(source, { thumbnail: true })
   return {
-    url: current?.url ?? null,
-    loading: previewable && !current,
-    failed: Boolean(current?.failed),
-    retry: () => setAttempt((value) => value + 1),
+    source,
+    url: preview.url ?? null,
+    loading: Boolean(source && !preview.url && !preview.error),
+    failed: Boolean(source && preview.error),
+    retry: preview.retry,
   }
 }
 

@@ -111,6 +111,8 @@ export class SessionRepository {
         throw new Error("A temporary chat cannot own a persistent child chat");
       }
       const storage = input.storage ?? parent?.storage ?? "sqlite";
+      const { memorySessionNonce: _, ...metadata } = input.metadata ?? {};
+      if (storage === "memory") metadata.memorySessionNonce = randomUUID();
       const projectId =
         input.projectId ??
         (input.parentId
@@ -141,7 +143,7 @@ export class SessionRepository {
         ...(input.agent ? { agent: input.agent } : {}),
         status: "idle",
         ...(storage === "memory" ? { storage: "memory" as const } : {}),
-        metadata: input.metadata ?? {},
+        metadata,
         createdAt: timestamp,
         updatedAt: timestamp,
       };
@@ -172,7 +174,11 @@ export class SessionRepository {
         if (input.agent === null) delete session.agent;
         else session.agent = input.agent;
       }
-      if (input.metadata !== undefined) session.metadata = input.metadata;
+      if (input.metadata !== undefined) {
+        const { memorySessionNonce: _, ...metadata } = input.metadata;
+        if (session.storage === "memory") metadata.memorySessionNonce = session.metadata.memorySessionNonce;
+        session.metadata = metadata;
+      }
       session.updatedAt = timestamp;
       this.storage.mutations.sessions.add(sessionId);
       this.appendEvent?.({

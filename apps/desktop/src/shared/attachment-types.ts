@@ -1,5 +1,5 @@
 import type { ServerCapabilities } from "@rzx/client"
-import { officeFormat } from "@vykor/protocol"
+import { officeFormat, ORDINARY_PROMPT_FEATURE } from "@vykor/protocol"
 
 type DesktopAttachmentLimits = NonNullable<ServerCapabilities["attachments"]>["limits"]
 
@@ -28,14 +28,6 @@ export interface DesktopAttachmentError {
   code: string
   message: string
   retryable: boolean
-}
-
-export interface DesktopAttachmentCandidate {
-  draftId: string
-  sourceToken: string
-  displayName: string
-  declaredMediaType: string
-  sizeBytes: number
 }
 
 export interface DesktopAttachmentDraft {
@@ -131,31 +123,12 @@ export interface DesktopPromptAttachmentInput {
 export type DesktopAttachmentIntent =
   "auto" | "vision" | "ocr" | "document" | "tool_resource" | "workspace_reference"
 
-export interface StartDesktopAttachmentUploadInput {
-  draftId: string
-  taskId: string
-  sourceToken: string
-}
-
 export interface UploadDesktopAttachmentMemoryInput {
   draftId: string
   taskId: string
   bytes: ArrayBuffer
   displayName: string
   mediaType: string
-}
-
-export interface RetryDesktopAttachmentUploadInput {
-  draftId: string
-  taskId: string
-}
-
-export interface DiscardDesktopAttachmentDraftInput {
-  draftId: string
-}
-
-export interface CancelDesktopAttachmentUploadInput {
-  taskId: string
 }
 
 export interface DesktopAttachmentAssetInput {
@@ -205,7 +178,7 @@ export function resolveDesktopAttachmentSupport(
   if (daemonSupported && capabilities.attachments) {
     return {
       daemonSupported: true,
-      interactionEnabled: !environment.forceDisable,
+      interactionEnabled: !environment.forceDisable && (capabilities.features[ORDINARY_PROMPT_FEATURE] ?? 0) >= 3,
       uploadModes: capabilities.attachments.uploadModes,
       limits: capabilities.attachments.limits,
     }

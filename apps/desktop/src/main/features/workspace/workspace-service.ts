@@ -30,7 +30,7 @@ import type {
 import {
   safeImageMediaTypeFromName,
   type SafeImageMediaType,
-} from "../../../shared/safe-image-preview"
+} from "@vykor/protocol"
 import { evaluateInspectedImagePreview } from "../image-preview/inspect-safe-image-layout"
 
 import {

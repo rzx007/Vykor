@@ -3,7 +3,7 @@
 import { DEFAULT_THEMES, type FileContents } from "@pierre/diffs"
 import { File as PierreFile, type FileOptions } from "@pierre/diffs/react"
 import { Check, CodeXml, Copy } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useAppearance } from "@renderer/components/appearance/appearance-provider"
 import { cn } from "@renderer/lib/utils"
 import { CodeHighlightingProvider } from "./code-highlighting-provider"
@@ -47,12 +47,28 @@ interface CodeBlockProps {
 
 function CopyBtn({ code }: { code: string }): React.JSX.Element {
   const [copied, setCopied] = useState(false)
+  const mounted = useRef(false)
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      if (resetTimer.current !== null) clearTimeout(resetTimer.current)
+    }
+  }, [])
   const copy = (): void => {
     if (typeof window === "undefined" || !navigator?.clipboard) return
-    navigator.clipboard.writeText(code).then(() => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1600)
-    })
+    void navigator.clipboard.writeText(code).then(
+      () => {
+        if (!mounted.current) return
+        setCopied(true)
+        if (resetTimer.current !== null) clearTimeout(resetTimer.current)
+        resetTimer.current = setTimeout(() => setCopied(false), 1600)
+      },
+      () => {
+        // 剪贴板拒绝访问时保留原按钮状态。
+      }
+    )
   }
   return (
     <button

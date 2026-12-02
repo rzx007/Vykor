@@ -1,6 +1,7 @@
 import { shallow } from "zustand/shallow"
 import { markComposerSessionTransient } from "./composer-recovery"
-import { reconcileSubmittedDrafts } from "./composer-draft-state"
+import { reconcileSubmittedDrafts, selectDraftAttachments, sessionComposerScope } from "./composer-draft-state"
+import { releaseSubmittedAttachmentDrafts } from "./attachment-upload"
 
 import {
   isPlaceholderTitle,
@@ -33,6 +34,8 @@ export function createApplySessionUpdate(
   return (view) => {
     if (view.session.storage === "memory") markComposerSessionTransient(view.session.id)
     const current = get().sessionView
+    const scope = sessionComposerScope(view.session.id)
+    const previousAttachments = selectDraftAttachments(get(), scope)
 
     if (get().activeSessionId !== view.session.id) {
       set((state) => ({
@@ -45,6 +48,7 @@ export function createApplySessionUpdate(
           ),
         },
       }))
+      releaseSubmittedAttachmentDrafts(previousAttachments, selectDraftAttachments(get(), scope))
       return
     }
 
@@ -99,6 +103,8 @@ export function createApplySessionUpdate(
             : state.archivedSessions,
       }
     })
+
+    releaseSubmittedAttachmentDrafts(previousAttachments, selectDraftAttachments(get(), scope))
 
     context.scheduleSelectedProjectGitRefresh(true)
 

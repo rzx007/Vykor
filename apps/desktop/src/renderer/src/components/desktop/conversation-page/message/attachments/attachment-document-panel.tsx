@@ -3,25 +3,31 @@ import { FileText } from "lucide-react"
 import { DesktopEmptyState } from "@renderer/components/desktop/shared/desktop-empty-state"
 import { LocalDocumentPreview } from "@renderer/components/desktop/tools/files/local-document-preview"
 import { Spinner } from "@renderer/components/ui/spinner"
-import type { AttachmentDocumentPreview } from "@shared/document-preview"
+import { documentFormat, MAX_DOCUMENT_PREVIEW_BYTES, type AttachmentDocumentPreview } from "@shared/document-preview"
 
-import { attachmentHostInput, type AttachmentSource } from "@renderer/components/desktop/image-viewer/image-source"
+import type { AttachmentSource } from "@renderer/components/desktop/image-viewer/image-source"
+import { readAttachmentBytes } from "@renderer/components/desktop/image-viewer/attachment-read"
 
 export function AttachmentDocumentPanel({ source }: { source: AttachmentSource }): React.JSX.Element {
-  const [result, setResult] = useState<AttachmentDocumentPreview | Error | null>(null)
+  const [loaded, setLoaded] = useState<{ source: AttachmentSource; result: AttachmentDocumentPreview | Error | null }>()
+  const result = loaded?.source === source ? loaded.result : null
   useEffect(() => {
+    const setResult = (result: AttachmentDocumentPreview | Error | null) => setLoaded({ source, result })
+    const controller = new AbortController()
     let cancelled = false
     const invalidate = () => {
       if (cancelled || source.access?.isCurrent(source) !== false) return
       cancelled = true
+      controller.abort()
       setResult(new Error("附件所属会话已失效。"))
     }
     const unsubscribe = source.access?.subscribe(invalidate)
     invalidate()
-    if (!cancelled) void window.desktop.attachments.readDocumentPreview(attachmentHostInput(source)).then(
-      (preview) => {
+    if (!cancelled) void readAttachmentBytes(source, MAX_DOCUMENT_PREVIEW_BYTES, controller.signal).then(
+      ({ asset, bytes }) => {
         invalidate()
-        if (!cancelled) setResult(preview)
+        const format = documentFormat(asset.displayName)
+        if (!cancelled) setResult(format ? { name: asset.displayName, format, bytes } : new Error("暂不支持预览这种文档格式。"))
       },
       (error: unknown) => {
         if (!cancelled) setResult(error instanceof Error ? error : new Error(String(error)))
@@ -29,6 +35,7 @@ export function AttachmentDocumentPanel({ source }: { source: AttachmentSource }
     )
     return () => {
       cancelled = true
+      controller.abort()
       unsubscribe?.()
     }
   }, [source])

@@ -19,8 +19,8 @@ export const SESSION_WRITE_OPERATIONS = [
 export type SessionWriteOperation = (typeof SESSION_WRITE_OPERATIONS)[number];
 
 export interface SessionAccessInput {
-  /** Native Desktop document identity used only to retain owned memory sessions across grant renewal. */
-  desktopDocumentId?: string;
+  /** Trusted issuer's client identity, retained when overlapping grants renew the same client. */
+  clientId?: string;
   /** Omit to snapshot the current project IDs unless allRegisteredProjects is set. */
   projectIds?: string[];
   /** Allow current and future registered projects. Cannot be combined with projectIds. */

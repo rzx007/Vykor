@@ -64,6 +64,9 @@ function createService(overrides: {
   };
   let barrierReleased = false;
   const operationGate = {
+    tryEnterClosingBarrier: vi.fn(() => overrides.barrierBlocked ? null : {
+      release: () => { barrierReleased = true; }, waitForShared: async () => {},
+    }),
     tryEnterBarrier: vi.fn((_target, predicate) => {
       if (overrides.barrierBlocked) return null;
       if (predicate && !predicate()) return null;
@@ -543,11 +546,12 @@ describe("SessionCommandService", () => {
       expect(sessions.deleteSessionTree).toHaveBeenCalledWith("s1");
       expect(sessions.deleteSessionTree).toHaveBeenCalledTimes(1);
       expect(events.publishSince).toHaveBeenCalledWith(42);
-      expect(sessions.beginArchive).not.toHaveBeenCalled();
+      expect(sessions.beginArchive).toHaveBeenCalledWith("s1");
+      expect(sessions.beginArchive).toHaveBeenCalledWith("child-1");
       expect(isBarrierReleased()).toBe(true);
     });
 
-    it("releases the deletion barrier without leaving sessions closing when persistence fails", async () => {
+    it("releases the deletion barrier and leaves accepted closing state for reconciliation when persistence fails", async () => {
       const { service, sessions, isBarrierReleased } = createService();
       sessions.deleteSessionTree.mockImplementation(() => {
         throw new Error("delete failed");
@@ -555,7 +559,7 @@ describe("SessionCommandService", () => {
 
       await expect(service.deleteSessionTree("s1")).rejects.toThrow("delete failed");
 
-      expect(sessions.beginArchive).not.toHaveBeenCalled();
+      expect(sessions.beginArchive).toHaveBeenCalledWith("s1");
       expect(isBarrierReleased()).toBe(true);
     });
   });

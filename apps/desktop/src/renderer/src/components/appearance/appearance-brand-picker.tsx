@@ -1,5 +1,5 @@
 import { useRef, useState } from "react"
-import { safeImageMediaTypeFromName, validateSafeImageBytes } from "@shared/safe-image-preview"
+import { safeImageMediaTypeFromName, validateSafeImageBytes } from "@vykor/protocol"
 import { ImagePlus, Plus } from "lucide-react"
 import { Button } from "@renderer/components/ui/button"
 import {

@@ -5,12 +5,25 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { DesktopAttachmentDraft } from "@shared/attachment-types"
+import { getDraftAttachmentRead } from "@renderer/stores/desktop-session/attachment-upload"
+import type { SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { ComposerAttachments } from "../composer-attachments"
 import { ImageViewerProvider } from "@renderer/components/desktop/image-viewer/image-viewer-provider"
 
+vi.mock("@renderer/stores/desktop-session/attachment-upload", () => ({ getDraftAttachmentRead: vi.fn() }))
+function png() {
+  const bytes = new Uint8Array(45)
+  bytes.set([137, 80, 78, 71, 13, 10, 26, 10])
+  const view = new DataView(bytes.buffer)
+  view.setUint32(8, 13); bytes.set([73, 72, 68, 82], 12)
+  view.setUint32(16, 1); view.setUint32(20, 1)
+  bytes.set([73, 69, 78, 68], 37)
+  return bytes
+}
 describe("ComposerAttachments preview", () => {
   let container: HTMLDivElement
   let root: Root
+  let read: ReturnType<typeof vi.fn>
 
   beforeEach(() => {
     ;(
@@ -19,17 +32,14 @@ describe("ComposerAttachments preview", () => {
     container = document.createElement("div")
     document.body.append(container)
     root = createRoot(container)
-    Object.defineProperty(window, "desktop", {
-      configurable: true,
-      value: {
-        attachments: {
-          readPreview: vi.fn(async () => ({
-            bytes: new Uint8Array([0xff, 0xd8, 0xff]).buffer,
-            mediaType: "image/jpeg",
-          })),
-        },
-      },
-    })
+    const controller = new AbortController()
+    read = vi.fn(async () => new Response(png().buffer))
+    const connection = { signal: controller.signal, attachments: {
+      getScoped: async ({ assetID }: { assetID: string }) => ({ id: assetID, status: "ready", mediaType: "image/png",
+        displayName: assetID === "second-image" ? "second.png" : "runtime-map.png", sizeBytes: 45 }),
+      downloadScoped: read,
+    } } as unknown as SidebarConnection
+    vi.mocked(getDraftAttachmentRead).mockReturnValue({ connection, signal: controller.signal })
     Object.defineProperty(URL, "createObjectURL", {
       configurable: true,
       value: vi.fn((blob: Blob) => `blob:${blob.type}:${blob.size}`),
@@ -61,7 +71,7 @@ describe("ComposerAttachments preview", () => {
     )
 
     const image = container.querySelector("img")
-    expect(image?.getAttribute("src")).toBe("blob:image/jpeg:3")
+    expect(image?.getAttribute("src")).toBe("blob:image/png:45")
     await act(async () => image?.dispatchEvent(new Event("error")))
 
     expect(container.querySelector("img")).toBeNull()
@@ -76,7 +86,7 @@ describe("ComposerAttachments preview", () => {
         ...readyImage,
         assetId: "second-image",
         draftId: "second-draft",
-        displayName: "second.jpeg",
+        displayName: "second.png",
       }
       await act(async () =>
         root.render(
@@ -95,7 +105,7 @@ describe("ComposerAttachments preview", () => {
       )
       await act(async () =>
         container
-          .querySelector<HTMLButtonElement>('[aria-label="查看图片 runtime-map.jpeg"]')!
+          .querySelector<HTMLButtonElement>('[aria-label="查看图片 runtime-map.png"]')!
           .click()
       )
       const [source, gallery, scope] = onOpenImage.mock.calls[0]!
@@ -125,7 +135,7 @@ describe("ComposerAttachments preview", () => {
         )
       )
       await act(async () =>
-        container.querySelector<HTMLButtonElement>('[aria-label="查看图片 second.jpeg"]')!.click()
+        container.querySelector<HTMLButtonElement>('[aria-label="查看图片 second.png"]')!.click()
       )
       expect(onOpenImage.mock.lastCall?.[1].id).toBe("draft:session:main")
       if (gallery) expect(gallery.sources).toHaveLength(2)
@@ -133,11 +143,10 @@ describe("ComposerAttachments preview", () => {
   )
 
   it("reports a preview failure separately and retries only the preview read", async () => {
-    const read = vi.mocked(window.desktop.attachments.readPreview)
     read.mockRejectedValueOnce(new Error("read failed"))
     await act(async () => root.render(createElement(ComposerAttachments, { attachments:[readyImage], onCancel:vi.fn(), onRetry:vi.fn(), onRemove:vi.fn() })))
     expect(container.textContent).toContain("预览读取失败")
-    const retry=container.querySelector<HTMLButtonElement>('[aria-label="重试预览 runtime-map.jpeg"]')
+    const retry=container.querySelector<HTMLButtonElement>('[aria-label="重试预览 runtime-map.png"]')
     expect(retry).not.toBeNull()
     await act(async () => retry!.click())
     expect(read).toHaveBeenCalledTimes(2)
@@ -161,11 +170,11 @@ describe("ComposerAttachments preview", () => {
     expect(imageAttachment?.className).toContain("border-border/50")
     expect(imageAttachment?.textContent).not.toContain(readyImage.displayName)
     expect(
-      imageAttachment?.querySelector('[aria-label="runtime-map.jpeg：已就绪"]')
+      imageAttachment?.querySelector('[aria-label="runtime-map.png：已就绪"]')
     ).not.toBeNull()
     expect(container.textContent).not.toContain("个附件已就绪")
     expect(
-      imageAttachment?.querySelector('[aria-label="移除附件 runtime-map.jpeg"]')
+      imageAttachment?.querySelector('[aria-label="移除附件 runtime-map.png"]')
     ).not.toBeNull()
   })
 
@@ -191,14 +200,14 @@ describe("ComposerAttachments preview", () => {
 const readyImage: DesktopAttachmentDraft = {
   draftId: "draft-image",
   taskId: "task-image",
-  displayName: "runtime-map.jpeg",
-  declaredMediaType: "image/jpeg",
+  displayName: "runtime-map.png",
+  declaredMediaType: "image/png",
   sizeBytes: 648_400,
   status: "ready",
   bytesUploaded: 648_400,
   progress: 1,
   assetId: "asset-image",
-  mediaType: "image/jpeg",
+  mediaType: "image/png",
 }
 
 const readyDocument: DesktopAttachmentDraft = {

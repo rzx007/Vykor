@@ -3,6 +3,38 @@ import { describe, expect, it } from "vitest";
 import { DaemonOperationGate, DaemonOperationUnavailableError } from "../daemon-operation-gate.js";
 
 describe("DaemonOperationGate", () => {
+  it("reserves closing while existing readers drain without admitting new users or blocking other sessions", async () => {
+    const gate = new DaemonOperationGate();
+    const first = gate.enter({ sessionId: "s1", cwd: "/repo" });
+    const second = gate.enter({ sessionId: "s1", cwd: "/repo" });
+    const closing = gate.tryEnterClosingBarrier({ kind: "session", sessionId: "s1", cwd: "/repo" })!;
+    expect(closing).toBeDefined();
+    let drained = false;
+    const waiting = closing.waitForShared().then(() => { drained = true; });
+    expect(() => gate.enter({ sessionId: "s1", cwd: "/repo" })).toThrow(DaemonOperationUnavailableError);
+    const unrelated = gate.enter({ sessionId: "s2", cwd: "/repo" });
+    expect(gate.tryEnterBarrier({ kind: "session", sessionId: "s1", cwd: "/repo" }, () => true)).toBeUndefined();
+    first.release();
+    await Promise.resolve();
+    expect(drained).toBe(false);
+    second.release();
+    await waiting;
+    expect(drained).toBe(true);
+    unrelated.release();
+    closing.release();
+    expect(() => gate.enter({ sessionId: "s1", cwd: "/repo" }).release()).not.toThrow();
+  });
+
+  it("rejects closing when an existing mutation owns the same session or workspace", () => {
+    const gate = new DaemonOperationGate();
+    const mutation = gate.tryEnterBarrier({ kind: "cwd", cwd: "/repo" }, () => true)!;
+    expect(gate.tryEnterClosingBarrier({ kind: "session", sessionId: "s1", cwd: "/repo" })).toBeUndefined();
+    const unrelated = gate.tryEnterClosingBarrier({ kind: "session", sessionId: "s2", cwd: "/elsewhere" })!;
+    expect(unrelated).toBeDefined();
+    unrelated.release();
+    mutation.release();
+  });
+
   it("linearizes shared runtime access with scoped and global barriers", () => {
     const gate = new DaemonOperationGate();
     const shared = gate.enter({ sessionId: "s1", cwd: "/repo" });

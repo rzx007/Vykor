@@ -1,8 +1,9 @@
+import { sendOrdinaryFixtureMessage, stubOrdinaryPromptWindow } from "./store-test-fixtures"
 import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
 import type { SendDesktopPromptInput } from "@shared/session-types"
 import { afterEach, expect, it, vi } from "vitest"
 import { pluginAppModelContexts } from "@renderer/components/desktop/shell/plugin-apps/plugin-app-model-context"
-import { emptySessionView, resetDesktopSessionStore } from "./store-test-fixtures"
+import { ordinarySessionView as emptySessionView, resetDesktopSessionStore } from "./store-test-fixtures"
 import { useDesktopSessionStore } from "./store"
 import { composerDocument } from "./composer-document"
 afterEach(() => {
@@ -21,18 +22,21 @@ it("keeps draft and visible selection on rejected source; removing it restores o
     text: "selected",
     data: null,
   })
-  const sendPrompt = vi.fn<(input: SendDesktopPromptInput) => Promise<void>>(async () => {
+  const preparePromptContexts = vi.fn(async () => {
     throw new Error("plugin_app_context_expired")
   })
-  vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+  const sendPrompt = vi.fn<(input: SendDesktopPromptInput) => Promise<void>>(async () => undefined)
+  stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt }, pluginApps: { preparePromptContexts } } })
   await expect(
-    useDesktopSessionStore.getState().sendMessage("already typed", { document: draft })
+    sendOrdinaryFixtureMessage("already typed", { document: draft })
   ).rejects.toThrow("context_expired")
   expect(draft.items).toEqual([{ type: "text", text: "already typed" }])
   expect(pluginAppModelContexts.forSession("session")).toHaveLength(1)
-  expect(sendPrompt.mock.calls[0]?.[0]).toMatchObject({ pluginAppContextIds: ["selection"] })
+  expect(preparePromptContexts).toHaveBeenCalledExactlyOnceWith({ sessionID: "session", libraryID: "fixture-library", inputID: expect.any(String), contextIDs: ["selection"] })
+  expect(sendPrompt).not.toHaveBeenCalled()
   pluginAppModelContexts.remove("selection")
   sendPrompt.mockImplementation(async () => undefined)
-  await useDesktopSessionStore.getState().sendMessage("already typed", { document: draft })
-  expect(sendPrompt.mock.calls[1]?.[0]).not.toHaveProperty("pluginAppContextIds")
+  await sendOrdinaryFixtureMessage("already typed", { document: draft })
+  expect(sendPrompt).toHaveBeenCalledOnce()
+  expect(sendPrompt.mock.calls[0]?.[0]).not.toHaveProperty("pluginAppContextIds")
 })

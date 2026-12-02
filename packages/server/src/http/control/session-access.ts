@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
+import { clearTimeout, setTimeout } from "node:timers";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { isHiddenManagedProjectPath } from "@vykor/host-config/paths";
 import {
@@ -16,10 +17,18 @@ import {
 } from "@vykor/protocol";
 import { errorResponse } from "../support.js";
 
-type Scope = Omit<SessionAccessGrant, "token"> & { origin?: string; desktopDocumentId?: string; digest: string; revoked: AbortController };
-type TemporarySessionOwner = { parentId?: string; projectId?: string; createdAt: number };
-type DocumentSessions = { sessions: Map<string, TemporarySessionOwner>; closed: boolean; cleanup?: Promise<void> };
-const desktopDocumentIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+type Scope = Omit<SessionAccessGrant, "token"> & {
+  origin?: string; client: ClientSessions; digest: string; revoked: AbortController;
+  expiration?: ReturnType<typeof setTimeout>;
+};
+type TemporarySessionOwner = { parentId?: string; projectId?: string; nonce: string };
+type ClientSessions = { key: string; id: string; sessions: Map<string, TemporarySessionOwner>; closed: boolean; cleanup?: Promise<void> };
+type TemporaryCleanup = {
+  children(id: string): SessionRecord[];
+  remove(id: string, guard: () => void): Promise<string[]>;
+  failed?(error: unknown): void;
+};
+const clientIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const sessionReadPaths = new Set([
   "/session-sidebar/activity",
   "/sessions", "/sessions/search", "/session-sidebar/projects", "/session-sidebar/library", "/session-sidebar/write-access", "/events", "/events/stream",
@@ -27,7 +36,7 @@ const sessionReadPaths = new Set([
   "/session-sidebar/composer-catalog", "/session-sidebar/context-usage",
 ]);
 const ordinaryOperationReadPath = /^\/sessions\/[^/]+\/(?:usage|goal|goal-requests\/[^/]+|workflows(?:\/[^/]+)?)$/;
-const sessionReadPath = /^(?:\/sessions\/[^/]+\/(?:files(?:\/text)?|state|messages\/[^/]+\/parts\/[^/]+|attachments\/[^/]+(?:\/content)?)|\/attachments\/drafts\/assets\/[^/]+(?:\/content)?)$/;
+const sessionReadPath = /^(?:\/sessions\/[^/]+\/(?:files(?:\/text)?|state|messages\/[^/]+\/parts\/[^/]+(?:\/image)?|attachments\/[^/]+(?:\/content)?)|\/attachments\/drafts\/(?:[^/]+|assets\/[^/]+(?:\/content)?))$/;
 const temporaryStatusPath = /^\/sessions\/[^/]+\/temporary\/status$/;
 const agentStatusPath = /^\/sessions\/[^/]+\/agent-status(?:\/stream)?$/;
 export function isDesktopExtensionReadPath(path: string): boolean {
@@ -38,6 +47,7 @@ const sessionWritePaths: readonly [RegExp, SessionWriteOperation][] = [
   [/^\/sessions\/(?:temporary|[^/]+\/side-chat)$/, "create"],
   [/^\/sessions\/[^/]+\/temporary\/destroy$/, "auxiliary.destroy"],
   [/^\/attachments\/drafts\/[^/]+$/, "prompt"],
+  [/^\/attachments\/drafts\/[^/]+\/discard$/, "prompt"],
   [/^\/attachments\/drafts\/assets\/[^/]+\/discard$/, "prompt"],
   [/^\/sessions\/[^/]+\/prompts$/, "prompt"],
   [/^\/sessions\/[^/]+\/prompts\/[^/]+\/reconcile$/, "prompt.reconcile"],
@@ -95,7 +105,8 @@ export class SessionAccess {
   private readonly byDigest = new Map<string, Scope>();
   private readonly authorized = new WeakMap<Request, Scope>();
   private readonly origins = new Set<string>();
-  private readonly temporary = new Map<string, DocumentSessions>();
+  private readonly clients = new Map<string, ClientSessions>();
+  private disposed = false;
 
   constructor(
     private readonly projects: () => ProjectRecord[],
@@ -103,14 +114,17 @@ export class SessionAccess {
     private readonly managedOutsideRoot?: string,
     private readonly disabledWrites: ReadonlySet<string> = new Set(),
     private readonly getAgentTask?: (id: string) => SessionExecutionRecord | undefined,
+    private readonly temporaryCleanup?: TemporaryCleanup,
   ) {}
 
   issue(input: Record<string, unknown>): SessionAccessGrant {
+    if (this.disposed) throw new SessionAccessDenied(errorResponse(503, "Session access is shutting down"));
     const { projectIds, allRegisteredProjects, includeUnassigned, allowManagedOutsideProject, ttlSeconds = 900, origin, operations, readDesktopExtensions } = input;
-    const { desktopDocumentId } = input;
-    if (desktopDocumentId !== undefined && (typeof desktopDocumentId !== "string" ||
-      !desktopDocumentIdPattern.test(desktopDocumentId)))
-      throw new Error("Invalid Desktop document identity");
+    const { clientId } = input;
+    if (input.desktopDocumentId !== undefined)
+      throw new Error("Use clientId to identify an ordinary client");
+    if (clientId !== undefined && (typeof clientId !== "string" || !clientIdPattern.test(clientId)))
+      throw new Error("Invalid ordinary client identity");
     if (readDesktopExtensions !== undefined && typeof readDesktopExtensions !== "boolean")
       throw new Error("readDesktopExtensions must be a boolean");
     if (operations !== undefined && (!Array.isArray(operations)
@@ -133,7 +147,7 @@ export class SessionAccess {
     const ids = [...new Set<string>((projectIds as string[] | undefined) ?? known)];
     if (ids.some(id => !known.has(id))) throw new Error("Unknown project ID");
     for (const scope of this.byId.values()) {
-      if (scope.expiresAt <= Date.now()) this.revoke(scope.id);
+      if (scope.expiresAt <= Date.now()) this.expire(scope.id);
     }
     const token = SESSION_ACCESS_TOKEN_PREFIX + randomBytes(32).toString("hex");
     const grant: SessionAccessGrant = {
@@ -144,76 +158,165 @@ export class SessionAccess {
       ...(allowManagedOutsideProject === true ? { allowManagedOutsideProject: true } : {}),
       ...(readDesktopExtensions === true ? { readDesktopExtensions: true } : {}),
     };
+    const key = typeof clientId === "string" ? clientId : grant.id;
+    const client = this.clients.get(key) ?? { key, id: randomUUID(), sessions: new Map(), closed: false };
+    if (client.closed) throw new SessionAccessDenied(errorResponse(409, "The original client cleanup is still pending"));
+    this.clients.set(key, client);
     const { token: _, ...scopeData } = grant;
-    const scope: Scope = { ...scopeData, origin: origin as string | undefined, desktopDocumentId,
+    const scope: Scope = { ...scopeData, origin: origin as string | undefined, client,
       digest: digest(token), revoked: new AbortController() };
     this.byId.set(scope.id, scope);
     this.byDigest.set(scope.digest, scope);
+    scope.expiration = setTimeout(() => this.expire(scope.id), Math.max(0, scope.expiresAt - Date.now()));
+    scope.expiration.unref();
     if (scope.origin) this.origins.add(scope.origin);
     return grant;
   }
 
-  revoke(id: string): void {
+  async revoke(id: string): Promise<void> {
     const scope = this.byId.get(id);
-    if (scope) {
-      this.byDigest.delete(scope.digest);
-      scope.revoked.abort();
-    }
-    this.byId.delete(id);
+    if (!scope) return;
+    this.revokeScope(scope);
+    if (![...this.byId.values()].some(other => other.client === scope.client && other.expiresAt > Date.now()))
+      await this.closeClientOwner(scope.client);
   }
 
-  async closeDocument(id: string, children: (id: string) => SessionRecord[],
-    remove: (id: string, guard: () => void) => Promise<string[]>): Promise<void> {
+  private revokeScope(scope: Scope): void {
+    clearTimeout(scope.expiration);
+    this.byDigest.delete(scope.digest);
+    this.byId.delete(scope.id);
+    scope.revoked.abort();
+  }
+
+  private expire(id: string): void {
+    void this.revoke(id).catch(error => this.temporaryCleanup?.failed?.(error));
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    for (const scope of this.byId.values()) this.revokeScope(scope);
+    const results = await Promise.allSettled([...this.clients.values()].map(client => this.closeClientOwner(client)));
+    const failures: unknown[] = [];
+    for (const result of results)
+      if (result.status === "rejected") {
+        failures.push(result.reason);
+        this.temporaryCleanup?.failed?.(result.reason);
+      }
+    this.clients.clear();
+    if (failures.length) throw new AggregateError(failures, "Temporary client cleanup failed");
+  }
+
+  /** Maintenance already holds a global barrier and is closing the whole app. */
+  retireForApplicationClose(): void {
+    this.disposed = true;
+    for (const scope of this.byId.values()) this.revokeScope(scope);
+    for (const client of this.clients.values()) {
+      client.closed = true;
+      client.sessions.clear();
+    }
+    this.clients.clear();
+  }
+
+  async closeClient(id: string): Promise<void> {
+    const client = this.clients.get(id);
+    if (client) await this.closeClientOwner(client);
+  }
+
+  private async closeClientOwner(client: ClientSessions): Promise<void> {
+    client.closed = true;
     for (const scope of this.byId.values())
-      if (scope.desktopDocumentId === id) this.revoke(scope.id);
-    const document = this.temporary.get(id);
-    if (!document) return;
-    document.closed = true;
-    if (document.cleanup) return document.cleanup;
-    const owned = (session: SessionRecord) => matchesTemporaryOwner(session, document.sessions.get(session.id));
-    const validChildren = (parent: string): boolean => children(parent).every(child =>
-      child.parentId === parent && (owned(child) || this.ownsAgentChild(parent, child)) && validChildren(child.id));
+      if (scope.client === client) this.revokeScope(scope);
+    if (client.cleanup) return client.cleanup;
     const cleanup = async () => {
       let failure: unknown;
-      for (const sessionId of document.sessions.keys()) {
+      for (const sessionId of client.sessions.keys()) {
         try {
-          const current = this.getSession(sessionId);
-          if (current && owned(current)) {
-            const guard = () => {
-              const target = this.getSession(sessionId);
-              if (!target || !owned(target) || !validChildren(sessionId))
-                throw new SessionAccessDenied(errorResponse(409, "Temporary session ownership has changed"));
-            };
-            await remove(sessionId, guard);
+          if (this.getSession(sessionId)) {
+            if (!this.temporaryCleanup) throw new Error("Temporary session cleanup is unavailable");
+            const guard = this.clientTreeGuard(client, sessionId);
+            guard();
+            await this.temporaryCleanup.remove(sessionId, guard);
           }
-          document.sessions.delete(sessionId);
+          client.sessions.delete(sessionId);
         } catch (error) { failure = error; }
       }
       if (failure) throw failure;
-      this.temporary.delete(id);
+      if (this.clients.get(client.key) === client) this.clients.delete(client.key);
     };
     // Revocation is immediate. Keep failed ownership records for a retry by the original host.
-    document.cleanup = cleanup().finally(() => { document.cleanup = undefined; });
-    return document.cleanup;
+    client.cleanup = cleanup().finally(() => { client.cleanup = undefined; });
+    return client.cleanup;
   }
 
-  hasDesktopDocument(request: Request): boolean {
-    const id = this.authorized.get(request)?.desktopDocumentId;
-    return !!id && !this.temporary.get(id)?.closed;
+  clientID(request: Request): string | undefined {
+    return this.authorized.get(request)?.client.id;
+  }
+
+  checkClient(request: Request, expected: unknown): Response | undefined {
+    const scope = this.authorized.get(request);
+    return this.checkLifetime(request) ?? (!scope ? errorResponse(403, "An ordinary session credential is required") :
+      scope.client.closed || expected !== scope.client.id ? errorResponse(409, "The original temporary client is no longer available") : undefined);
   }
 
   temporaryOwner(request: Request, id: string): TemporarySessionOwner | undefined {
-    const owner = this.authorized.get(request)?.desktopDocumentId;
-    const document = owner && this.temporary.get(owner);
-    return document && !document.closed ? document.sessions.get(id) : undefined;
+    const client = this.authorized.get(request)?.client;
+    return client && !client.closed ? client.sessions.get(id) : undefined;
   }
 
   rememberTemporary(request: Request, session: SessionRecord): void {
-    const owner = this.authorized.get(request)?.desktopDocumentId;
-    if (!owner) throw new SessionAccessDenied(errorResponse(403, "Temporary sessions require an authorized Desktop document"));
-    const document = this.temporary.get(owner) ?? { closed: false, sessions: new Map() };
-    document.sessions.set(session.id, { parentId: session.parentId, projectId: session.projectId, createdAt: session.createdAt });
-    this.temporary.set(owner, document);
+    const client = this.authorized.get(request)?.client;
+    const denied = this.checkClient(request, client?.id);
+    if (denied) throw new SessionAccessDenied(denied);
+    const nonce = session.metadata.memorySessionNonce;
+    if (typeof nonce !== "string")
+      throw new SessionAccessDenied(errorResponse(409, "Temporary session identity is unavailable"));
+    const owner = { parentId: session.parentId, projectId: session.projectId, nonce };
+    if (!matchesTemporaryOwner(session, owner))
+      throw new SessionAccessDenied(errorResponse(409, "Temporary session identity is unavailable"));
+    client!.sessions.set(session.id, owner);
+  }
+
+  checkTemporaryTarget(request: Request, id: string): Response | undefined {
+    const owner = this.temporaryOwner(request, id);
+    const session = this.getSession(id);
+    if (!owner) return errorResponse(403, "Temporary session is outside the credential scope");
+    if (!session || !matchesTemporaryOwner(session, owner))
+      return errorResponse(409, "The original temporary session is no longer available");
+    return this.checkTarget(request, id);
+  }
+
+  temporaryTreeGuard(request: Request, id: string): () => void {
+    const denied = this.checkTemporaryTarget(request, id);
+    if (denied) throw new SessionAccessDenied(denied);
+    const check = this.clientTreeGuard(this.authorized.get(request)!.client, id);
+    return () => {
+      const denied = this.checkLifetime(request) ?? this.checkTemporaryTarget(request, id);
+      if (denied) throw new SessionAccessDenied(denied);
+      check();
+    };
+  }
+
+  private clientTreeGuard(client: ClientSessions, id: string): () => void {
+    let original: Map<string, string> | undefined;
+    return () => {
+      if (!client.sessions.has(id))
+        throw new SessionAccessDenied(errorResponse(409, "The original temporary client has been released"));
+      const seen = new Map<string, string>();
+      const visit = (session: SessionRecord, parent?: string): boolean => {
+        const nonce = session.metadata.memorySessionNonce;
+        if (seen.has(session.id) || session.storage !== "memory" || typeof nonce !== "string" ||
+          parent !== undefined && session.parentId !== parent ||
+          !(matchesTemporaryOwner(session, client.sessions.get(session.id)) ||
+            parent !== undefined && this.ownsAgentChild(parent, session)) ||
+          original && original.get(session.id) !== nonce) return false;
+        seen.set(session.id, nonce);
+        return (this.temporaryCleanup?.children(session.id) ?? []).every(child => visit(child, session.id));
+      };
+      const root = this.getSession(id);
+      if (!root || !matchesTemporaryOwner(root, client.sessions.get(id)) || !visit(root) || original && original.size !== seen.size)
+        throw new SessionAccessDenied(errorResponse(409, "Temporary session ownership has changed"));
+      original ??= seen;
+    };
   }
 
   streamSignal(request: Request): AbortSignal {
@@ -243,7 +346,7 @@ export class SessionAccess {
       parent.parentId === undefined && this.ownsTemporaryTarget(request, parent);
   }
 
-  /** Agent data is available only on the three view endpoints, with explicit relationship checks. */
+  /** Agent data is available only on view routes that explicitly verify the relationship. */
   checkViewTarget(request: Request, sessionId?: string): Response | undefined {
     if (!this.isScoped(request)) return;
     const { searchParams } = new URL(request.url);
@@ -366,7 +469,7 @@ export class SessionAccess {
 function matchesTemporaryOwner(session: SessionRecord, owner: TemporarySessionOwner | undefined): boolean {
   return !!owner && session.storage === "memory" && session.metadata.childId === undefined &&
     session.metadata.origin !== "child_session" && owner.parentId === session.parentId &&
-    owner.projectId === session.projectId && owner.createdAt === session.createdAt &&
+    owner.projectId === session.projectId && owner.nonce === session.metadata.memorySessionNonce &&
     (!session.parentId || record(session.metadata.fork).sourceSessionId === session.parentId);
 }
 

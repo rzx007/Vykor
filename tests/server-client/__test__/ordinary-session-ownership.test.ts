@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { CURRENT_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "@vykor/protocol";
 import { VykorHttpServer } from "../../../packages/server/src/http/server.js";
-import { VykorClient } from "@rzx/client";
+import { VykorApiError, VykorClient } from "@rzx/client";
 
 async function temporaryFixture(getSettingsForCwd = async () => ({ model: "test" })) {
   const root = mkdtempSync(join(tmpdir(), "vykor-document-temporary-"));
@@ -20,10 +20,14 @@ async function temporaryFixture(getSettingsForCwd = async () => ({ model: "test"
   });
   const issue = async (id: string) => {
     const response = await request("/session-access", "instance", {
-      desktopDocumentId: id, projectIds: [project.id], operations: ["create", "auxiliary.destroy", "session.archive", "session.delete"],
+      clientId: id, projectIds: [project.id], operations: ["create", "auxiliary.destroy", "session.archive", "session.delete"],
     });
+    if (!response.ok) throw new VykorApiError(await response.text(), response.status, null);
     const { token } = await response.json();
-    return { token, client: new VykorClient({ baseUrl: url, token }).session };
+    const client = new VykorClient({ baseUrl: url, token }).session;
+    const { clientID } = await client.writeAccess();
+    expect(clientID).toEqual(expect.any(String));
+    return { token, client, clientID: clientID! };
   };
   const close = async () => { await server.close(); rmSync(root, { recursive: true, force: true }); };
   return { server, parent, request, issue, close, libraryID: server.store.libraryId, projectId: project.id };
@@ -36,20 +40,20 @@ it("releases only the closing document's temporary sessions and leaves its durab
     const owner = await f.issue(documentId);
     const next = await f.issue(randomUUID());
     const libraryID = f.libraryID;
-    const side = await owner.client.forkSideChat({ sessionID: "temporary-" + randomUUID(), parentSessionID: f.parent.id, libraryID });
-    const top = await owner.client.createTemporary({ sessionID: "temporary-" + randomUUID(), projectId: f.projectId, libraryID });
-    const foreign = await next.client.createTemporary({ sessionID: "temporary-" + randomUUID(), projectId: f.projectId, libraryID });
+    const side = await owner.client.forkSideChat({ sessionID: "temporary-" + randomUUID(), parentSessionID: f.parent.id, libraryID, clientID: owner.clientID });
+    const top = await owner.client.createTemporary({ sessionID: "temporary-" + randomUUID(), projectId: f.projectId, libraryID, clientID: owner.clientID });
+    const foreign = await next.client.createTemporary({ sessionID: "temporary-" + randomUUID(), projectId: f.projectId, libraryID, clientID: next.clientID });
     const read = f.server.application.control.acquireComposerCatalogUsage(side.session.id, side.session.cwd)!;
-    const closing = f.request("/session-access/documents/" + documentId, "instance");
+    const closing = f.request("/session-access/clients/" + documentId, "instance");
     try {
-      await expect(owner.client.temporaryStatus({ sessionID: top.session.id, libraryID })).rejects.toMatchObject({ status: 401 });
+      await expect(owner.client.temporaryStatus({ sessionID: top.session.id, libraryID, clientID: owner.clientID })).rejects.toMatchObject({ status: 401 });
       expect(f.server.store.sessions.get(side.session.id)).toBeDefined();
     } finally { read.release(); }
     const closed = await closing;
     expect(closed.status, await closed.text()).toBe(204);
     expect(f.server.store.sessions.get(side.session.id)).toBeUndefined();
     expect(f.server.store.sessions.get(top.session.id)).toBeUndefined();
-    expect(await next.client.temporaryStatus({ sessionID: foreign.session.id, libraryID })).toMatchObject({ status: "created" });
+    expect(await next.client.temporaryStatus({ sessionID: foreign.session.id, libraryID, clientID: next.clientID })).toMatchObject({ status: "created" });
     expect((await next.client.archive({ sessionID: f.parent.id, libraryID })).status).toBe("archived");
     expect(await next.client.delete({ sessionID: f.parent.id, libraryID })).toEqual([f.parent.id]);
   } finally { await f.close(); }
@@ -62,16 +66,16 @@ it("cancels auxiliary mutations before dispatch, including while a temporary wor
     const owner = await f.issue(randomUUID());
     const id = "temporary-" + randomUUID();
     const { libraryID, projectId } = f;
-    const top = await f.request("/sessions/temporary", owner.token, { id, projectId, libraryID }, controller.signal);
+    const top = await f.request("/sessions/temporary", owner.token, { id, projectId, libraryID, clientID: owner.clientID }, controller.signal);
     expect.soft(top.status).toBe(499);
     expect.soft(f.server.store.sessions.get(id)).toBeUndefined();
     const sideId = "temporary-" + randomUUID();
-    const side = await f.request("/sessions/parent/side-chat", owner.token, { id: sideId, libraryID }, AbortSignal.abort());
+    const side = await f.request("/sessions/parent/side-chat", owner.token, { id: sideId, libraryID, clientID: owner.clientID }, AbortSignal.abort());
     expect.soft(side.status).toBe(499);
     expect.soft(f.server.store.sessions.get(sideId)).toBeUndefined();
-    const original = await owner.client.forkSideChat({ parentSessionID: f.parent.id, sessionID: "temporary-" + randomUUID(), libraryID });
+    const original = await owner.client.forkSideChat({ parentSessionID: f.parent.id, sessionID: "temporary-" + randomUUID(), libraryID, clientID: owner.clientID });
     const destroy = await f.request("/sessions/" + original.session.id + "/temporary/destroy", owner.token,
-      { parentId: f.parent.id, libraryID }, AbortSignal.abort());
+      { parentId: f.parent.id, libraryID, clientID: owner.clientID }, AbortSignal.abort());
     expect.soft(destroy.status).toBe(499);
     expect(f.server.store.sessions.get(original.session.id)).toBeDefined();
   } finally { await f.close(); }
@@ -81,16 +85,16 @@ it("retains failed document cleanup for the original host without restoring docu
   const f = await temporaryFixture();
   try {
     const documentId = randomUUID();
-    const { client } = await f.issue(documentId);
+    const { client, clientID } = await f.issue(documentId);
     const sessionID = "temporary-" + randomUUID();
     const { libraryID, projectId } = f;
-    const { session } = await client.createTemporary({ sessionID, projectId, libraryID });
+    const { session } = await client.createTemporary({ sessionID, projectId, libraryID, clientID });
     const foreign = f.server.store.sessions.create({ id: "foreign-child", parentId: sessionID, cwd: session.cwd, model: "test" });
-    const closePath = "/session-access/documents/" + documentId;
+    const closePath = "/session-access/clients/" + documentId;
     expect((await f.request(closePath, "instance")).status).toBe(409);
     expect(f.server.store.sessions.get(foreign.id)).toBeDefined();
-    await expect(client.temporaryStatus({ sessionID, libraryID })).rejects.toMatchObject({ status: 401 });
-    await expect((await f.issue(documentId)).client.temporaryStatus({ sessionID, libraryID })).rejects.toMatchObject({ status: 403 });
+    await expect(client.temporaryStatus({ sessionID, libraryID, clientID })).rejects.toMatchObject({ status: 401 });
+    await expect(f.issue(documentId)).rejects.toMatchObject({ status: 409 });
     await f.server.application.commands.deleteSessionTree(foreign.id);
     expect((await f.request(closePath, "instance")).status).toBe(204);
     expect(f.server.store.sessions.get(sessionID)).toBeUndefined();

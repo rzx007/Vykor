@@ -33,14 +33,42 @@ export const sessionIpcContribution: IpcContribution = {
       {
         channel: IpcChannels.sessionReadAccess,
         handler: async (event, renew) => {
+          if (!mainDocumentOrigin(ctx, event)) throw new Error("只有可信主窗口可以申领会话凭据。")
+          const document = desktopSessionService.bindings.documentSignal(event.sender)
+          document.throwIfAborted()
           try {
             return (await claimSessionAccess(event, renew)).credential
           } catch (error) {
             if (renew !== true || !(error instanceof TypeError ||
               (error instanceof VykorApiError && error.status === 401))) throw error
+            document.throwIfAborted()
+            if (!mainDocumentOrigin(ctx, event)) throw error
+            if (error instanceof TypeError) {
+              let retained: Awaited<ReturnType<typeof claimSessionAccess>> | undefined
+              try {
+                retained = await claimSessionAccess(event, undefined)
+                await retained.scopedClient.session.library({
+                  signal: AbortSignal.any([retained.signal, AbortSignal.timeout(5_000)]),
+                })
+                retained.signal.throwIfAborted()
+                if (!mainDocumentOrigin(ctx, event)) throw error
+                return retained.credential
+              } catch (probeError) {
+                document.throwIfAborted()
+                if (retained?.signal.aborted || !mainDocumentOrigin(ctx, event)) throw probeError
+              }
+              const current = await desktopSessionService.connection.getClient()
+              document.throwIfAborted()
+              desktopSessionService.connection.invalidateIfDaemonReplaced?.(current)
+              const discovered = await desktopSessionService.connection.getClient()
+              document.throwIfAborted()
+              if (discovered === current) throw error
+              return (await claimSessionAccess(event, true)).credential
+            }
             // An external daemon restart can leave Main's native connection stale.
             // Discovery verifies the new instance before it can issue a new grant.
             await desktopSessionService.connection.refreshClient()
+            document.throwIfAborted()
             return (await claimSessionAccess(event, true)).credential
           }
         },
@@ -77,40 +105,6 @@ export const sessionIpcContribution: IpcContribution = {
       {
         channel: IpcChannels.sessionInspectProject,
         handler: (_event, path) => desktopSessionService.inspectProject(String(path ?? "")),
-      },
-      {
-        channel: IpcChannels.sessionToolImagePreview,
-        handler: async (event, input) => {
-          const { sessionId, messageId, partId, agent, sideChatParentId } =
-            input as import("../../../shared/session-types").GetDesktopMessagePartInput
-          const owner = event.sender.id
-          const binding = desktopSessionService.bindings.primarySession(owner)
-          const token = desktopSessionService.bindings.getOwnerSessionToken(owner, sideChatParentId ?? sessionId)
-          if (!binding || !token ||
-              (sideChatParentId && (agent || binding.sessionId !== sideChatParentId)) ||
-              (agent && binding.sessionId !== agent.parentSessionID))
-            throw new Error("图片所属会话已失效。")
-          const access = await claimSessionAccess(event)
-          const signal = AbortSignal.any([token, binding.signal, access.signal])
-          signal.throwIfAborted()
-          if (sideChatParentId) {
-            const libraryID = await access.scopedClient.session.library({ signal })
-            const target = await access.scopedClient.session.temporaryStatus({
-              sessionID: sessionId, libraryID, parentSessionID: sideChatParentId,
-            }, { signal })
-            if (target.status !== "created" || target.session.parentId !== sideChatParentId)
-              throw new Error("图片所属会话已失效。")
-          }
-          const part = await access.scopedClient.session.messagePart({
-            sessionID: sessionId, messageID: messageId, partID: partId, agent,
-          }, { signal })
-          signal.throwIfAborted()
-          if (part.id !== partId || part.sessionId !== sessionId || part.messageId !== messageId)
-            throw new Error("图片来源无效。")
-          const preview = await desktopSessionService.readToolImagePreview(part)
-          signal.throwIfAborted()
-          return preview
-        },
       },
       {
         channel: IpcChannels.projectRename,

@@ -1,12 +1,13 @@
 import type { SessionWriteOperation } from "@vykor/protocol"
 import type { SessionReadAccess } from "./session-observation"
 import { sidebarQuery, type SidebarConnection } from "./sidebar-query"
+import { closeOwnedTemporary } from "./ordinary-temporary"
 
 /** Capture the connection and optional view lifetime before awaiting any request. */
 export async function ordinarySessionWrite<T>(
   sessionID: string,
   operation: SessionWriteOperation,
-  expected: { libraryID?: string; access?: SessionReadAccess; isCurrent?: () => boolean },
+  expected: { libraryID?: string; clientID?: string; access?: SessionReadAccess; isCurrent?: () => boolean },
   submit: (
     connection: SidebarConnection,
     input: { sessionID: string; libraryID: string },
@@ -34,14 +35,12 @@ export async function ordinarySessionWrite<T>(
 
 export function destroyOwnedTemporary(
   sessionID: string,
-  expected: { libraryID?: string; access?: SessionReadAccess; isCurrent?: () => boolean },
+  expected: { libraryID?: string; clientID?: string; access?: SessionReadAccess; isCurrent?: () => boolean },
   parentSessionID?: string,
 ): Promise<void> {
   return ordinarySessionWrite(sessionID, "auxiliary.destroy", expected, async (connection, target, options) => {
-    const input = { ...target, parentSessionID }
-    const status = await connection.temporaryStatus(input, options)
-    if (status.status === "destroyed") return
-    if (status.status !== "created") throw new Error("临时会话的状态仍待核对。")
-    await connection.destroyTemporary(input, options)
+    const clientID = expected.clientID ?? expected.access?.clientID
+    if (!clientID) throw new Error("缺少原临时聊天的客户端身份，请重新打开核对。")
+    await closeOwnedTemporary(connection, { ...target, clientID, parentSessionID }, options.signal)
   })
 }

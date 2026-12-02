@@ -54,6 +54,37 @@ beforeEach(() => {
 })
 
 describe("desktop daemon connection", () => {
+  it("keeps the current connection when registration or a live process still identifies the same daemon", async () => {
+    sdk.discover.mockResolvedValue(endpoint)
+    host.readDaemonRegistry.mockReturnValue(endpoint)
+    const service = new DaemonConnectionService()
+    const current = await service.getClient()
+    const invalidated = vi.fn()
+    service.onInvalidated(invalidated)
+    service.invalidateIfDaemonReplaced(current)
+    expect(await service.getClient()).toBe(current)
+    host.readDaemonRegistry.mockReturnValue(undefined)
+    host.daemonPidAlive.mockReturnValue(true)
+    service.invalidateIfDaemonReplaced(current)
+    expect(await service.getClient()).toBe(current)
+    expect(invalidated).not.toHaveBeenCalled()
+  })
+
+  it("invalidates a connection only after its registered instance has changed", async () => {
+    sdk.discover.mockResolvedValue(endpoint)
+    host.readDaemonRegistry.mockReturnValue(endpoint)
+    const service = new DaemonConnectionService()
+    const current = await service.getClient()
+    const invalidated = vi.fn()
+    service.onInvalidated(invalidated)
+    const replacement = { ...endpoint, token: "replacement", pid: endpoint.pid + 1, startedAt: 2 }
+    host.readDaemonRegistry.mockReturnValue(replacement)
+    sdk.discover.mockResolvedValue(replacement)
+    service.invalidateIfDaemonReplaced(current)
+    expect(await service.getClient()).not.toBe(current)
+    expect(invalidated).toHaveBeenCalledOnce()
+  })
+
   it("reuses a compatible CLI daemon and leaves it running on desktop exit", async () => {
     sdk.discover.mockResolvedValue(endpoint)
     host.readDaemonRegistry.mockReturnValue({ ...endpoint, launcher: "cli" })

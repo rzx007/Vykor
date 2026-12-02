@@ -109,7 +109,7 @@ export function SideChatSelectionActions({
           <Copy />
           复制内容
         </Button>
-        <Button
+        {window.desktop?.notes?.create && <Button
           type="button"
           variant="ghost"
           size="sm"
@@ -135,7 +135,7 @@ export function SideChatSelectionActions({
         >
           <StickyNote data-icon="inline-start" />
           添加到便签
-        </Button>
+        </Button>}
         <Button
           variant="ghost"
           size="sm"

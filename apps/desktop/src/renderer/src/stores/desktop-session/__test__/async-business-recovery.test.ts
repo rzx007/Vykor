@@ -1,7 +1,8 @@
+import { sendOrdinaryFixtureMessage, stubOrdinaryPromptWindow } from "../store-test-fixtures"
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest"
 import { useDesktopSessionStore } from "../store"
-import { emptySessionView, resetDesktopSessionStore } from "../store-test-fixtures"
+import { ordinarySessionView as emptySessionView, resetDesktopSessionStore } from "../store-test-fixtures"
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -24,7 +25,7 @@ it("waits for original identity persistence, retains failed text and retries the
     },
     flush: async () => undefined,
   }
-  vi.stubGlobal("window", {
+  stubOrdinaryPromptWindow({
     desktop: {
       businessData,
       sessions: {
@@ -53,7 +54,7 @@ it("waits for original identity persistence, retains failed text and retries the
     progress: 1,
     status: "ready" as const,
   }))
-  const request = useDesktopSessionStore.getState().sendMessage("retain me", { attachments })
+  const request = sendOrdinaryFixtureMessage("retain me", { attachments })
   const rejected = request.catch((error) => error)
   await vi.waitFor(() => expect(writes).toHaveLength(1))
   expect(sent).toEqual([])

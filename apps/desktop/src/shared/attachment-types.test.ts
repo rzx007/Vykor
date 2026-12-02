@@ -22,7 +22,7 @@ const attachmentLimits = {
 const attachmentCapabilities: ServerCapabilities = {
   serverVersion: "0.1.0",
   protocol: { version: 2 },
-  features: { attachments: 1 },
+  features: { attachments: 1, ordinarySessionPrompt: 3 },
   attachments: {
     uploadModes: ["single"],
     limits: attachmentLimits,
@@ -64,6 +64,15 @@ describe("resolveDesktopAttachmentSupport", () => {
       uploadModes: [],
       limits: null,
     })
+  })
+
+  it.each([undefined, 1, 2])("keeps uploads disabled without draft reconciliation (ordinarySessionPrompt=%s)", feature => {
+    const capabilities = { ...attachmentCapabilities, features: { attachments: 1,
+      ...(feature === undefined ? {} : { ordinarySessionPrompt: feature }) } }
+    const support = resolveDesktopAttachmentSupport(capabilities, { isPackaged: true, forceDisable: false })
+    expect(support.interactionEnabled).toBe(false)
+    expect(support.daemonSupported).toBe(true)
+    expect(support.limits).toEqual(attachmentLimits)
   })
 
   it("enables packaged attachments by default and allows an explicit kill switch", () => {

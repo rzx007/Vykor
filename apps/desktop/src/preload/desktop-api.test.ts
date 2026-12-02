@@ -97,28 +97,15 @@ it("does not expose retired session creation, update ACK or resync", () => {
   expect(Object.values(IpcChannels)).not.toContain("session:update-resync")
 })
 
-describe("desktop attachment preload bridge", () => {
-  it("turns dropped File objects into paths inside preload and does not expose those paths back", async () => {
-    const files = [{ name: "report.pdf" }, { name: "missing.png" }] as unknown as File[]
+it("leaves ordinary Read images to the renderer SDK", () => {
+  expect(desktopAPI.sessions).not.toHaveProperty("readToolImagePreview")
+  expect(Object.values(IpcChannels)).not.toContain("session:tool-image:preview")
+})
 
-    await desktopAPI.attachments.stageDroppedFiles(files)
-
-    expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.attachmentStageDropped, [
-      "C:\\drop\\report.pdf",
-    ])
-  })
-
-  it("subscribes and unsubscribes the narrow upload event", () => {
-    const listener = vi.fn()
-    const unsubscribe = desktopAPI.attachments.onUploadEvent(listener)
-
-    expect(electron.on).toHaveBeenCalledWith(IpcEvents.attachmentUploadEvent, expect.any(Function))
-    unsubscribe()
-    expect(electron.removeListener).toHaveBeenCalledWith(
-      IpcEvents.attachmentUploadEvent,
-      expect.any(Function)
-    )
-  })
+it("exposes native attachment effects without upload or preview proxies", () => {
+  expect(Object.keys(desktopAPI.attachments).sort()).toEqual(["open", "saveAs", "scanStorage", "repairStorage", "gcStorage"].sort())
+  expect(Object.values(IpcChannels)).not.toContain("attachment:read-preview")
+  expect(Object.values(IpcEvents)).not.toContain("attachment:upload-event")
 })
 
 describe("desktop note preload bridge", () => {

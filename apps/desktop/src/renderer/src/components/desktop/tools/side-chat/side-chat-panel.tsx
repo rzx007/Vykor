@@ -69,6 +69,7 @@ import { markComposerSessionTransient } from "@renderer/stores/desktop-session/c
 import { observeSession, type SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
 import { sidebarQuery, useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { destroyOwnedTemporary, ordinarySessionWrite } from "@renderer/stores/desktop-session/ordinary-operation"
+import { createOwnedTemporary, type TemporarySessionRequest } from "@renderer/stores/desktop-session/ordinary-temporary"
 import { desktopSessionRecord, desktopSessionView } from "@shared/session-view"
 import type {
   DesktopSessionView,
@@ -80,7 +81,7 @@ import type {
 
 export const sideChatTargets = new Map<string, string>()
 const pendingForks = new Map<string, Promise<DesktopSessionRecord>>()
-const forkRequests = new Map<string, { sessionID: string; libraryID: string; parentSessionID: string }>()
+const forkRequests = new Map<string, TemporarySessionRequest>()
 const closingSources = new Set<string>()
 // Each renderer keeps the association currently displayed in its own panel.
 const boundTargets = new Map<string, string | null>()
@@ -190,6 +191,7 @@ export async function destroySideChat(sourceId: string): Promise<void> {
       if (targetId === sourceId) throw new Error("不能把主聊天作为临时聊天销毁。")
       await destroyOwnedTemporary(targetId, {
         access: { ...source, sessionID: targetId }, libraryID: forkRequests.get(sourceId)?.libraryID,
+        clientID: forkRequests.get(sourceId)?.clientID,
       }, sourceId)
       deleted.add(targetId)
     }
@@ -236,12 +238,13 @@ function forkTarget(sourceId: string, source: SessionReadAccess): Promise<Deskto
   }, async (connection, input, options) => {
     let creation = forkRequests.get(sourceId)
     const retry = creation !== undefined
-    creation ??= { sessionID: `temporary-${crypto.randomUUID()}`, libraryID: input.libraryID, parentSessionID: sourceId }
+    if (!creation) {
+      const access = await connection.writeAccess(options)
+      if (!access.clientID) throw new Error("临时聊天需要新版 daemon 提供客户端身份。")
+      creation = { sessionID: `temporary-${crypto.randomUUID()}`, libraryID: input.libraryID, clientID: access.clientID, parentSessionID: sourceId }
+    }
     forkRequests.set(sourceId, creation)
-    const known = retry ? await connection.temporaryStatus(creation, options) : undefined
-    if (known && known.status !== "created" && known.status !== "unknown")
-      throw new Error("原侧边聊天已关闭或正在销毁。")
-    return known?.status === "created" ? known : connection.forkSideChat(creation, options)
+    return createOwnedTemporary(connection, creation, retry, options.signal)
   }).then(({ session: record }) => {
       source.signal.throwIfAborted()
       const session = desktopSessionRecord(record)

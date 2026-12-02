@@ -35,7 +35,6 @@ import type {
 import { resolveDesktopAttachmentSupport } from "../../../shared/attachment-types"
 import { IpcEvents } from "../../../shared/ipc-channels"
 import { workspaceService } from "../workspace/workspace-service"
-import { readToolImagePreview } from "./read-tool-image-preview"
 import { resolveDesktopRuntimeSnapshot } from "./runtime-selection"
 import { DaemonConnectionService } from "./daemon-connection-service"
 import { browserAgentService } from "../browser/browser-agent-service"
@@ -187,15 +186,6 @@ export class DesktopSessionService {
   async inspectProject(inputPath: string): Promise<DesktopProjectDetails> {
     const client = await this.projectInspectionClient()
     return await this.operations.inspectProject(client, inputPath)
-  }
-
-  async readToolImagePreview(
-    part: Parameters<typeof readToolImagePreview>[0]
-  ): Promise<import("../../../shared/attachment-types").DesktopAttachmentPreview> {
-    const url = this.connection.getDaemonStatus().url
-    if (!url || !["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname))
-      throw new Error("远程后台的本地图片暂不支持预览")
-    return await readToolImagePreview(part)
   }
 
   async checkoutProjectBranch(

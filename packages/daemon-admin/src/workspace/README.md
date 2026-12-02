@@ -5,3 +5,5 @@
 新命令目录、规则初始化与 Git 调用放在相应资源。Desktop 项目登记继续由 Desktop 的项目服务调用。
 
 `SessionAccessResource` 供可信 CLI 和 Desktop Main 申领、撤销普通身份，复用 SDK 传输。是否发放和每次查询的权限由 daemon 核对。
+
+受信签发者可传 `clientId` 保持同一客户端的有效续签，未提供时 daemon 为普通凭据建立独立客户端。续签先签发新凭据再撤销旧凭据，避免把临时会话当作已经离开的客户端清理。`closeClient(id)` 按签发用的客户端 ID 关闭归属；普通页面不能自行指定或关闭另一个客户端。它与 `writeAccess()` 返回、每次归属重建后改变的 `clientID` 用途不同。

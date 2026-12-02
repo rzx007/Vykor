@@ -15,7 +15,7 @@ export class SessionAccessResource {
     await this.transport.requestResponse(`/session-access/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   }
 
-  async closeDocument(id: string, signal?: AbortSignal): Promise<void> {
-    await this.transport.requestResponse(`/session-access/documents/${encodeURIComponent(id)}`, { method: "DELETE", signal });
+  async closeClient(id: string, signal?: AbortSignal): Promise<void> {
+    await this.transport.requestResponse(`/session-access/clients/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   }
 }

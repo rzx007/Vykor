@@ -44,6 +44,7 @@ export async function copyConversationText(text: string): Promise<boolean> {
 }
 
 export async function openConversationTextMenu(event: MouseEvent<HTMLElement>): Promise<void> {
+  if (!window.desktop?.clipboard?.showTextMenu) return
   if (
     endpointElement(event.target as Node)?.closest(
       'textarea,input,[contenteditable]:not([contenteditable="false"])'
@@ -77,6 +78,7 @@ export async function openComposerTextMenu(
   event: MouseEvent<HTMLElement>,
   disabled: boolean
 ): Promise<void> {
+  if (!window.desktop?.clipboard?.showTextMenu) return
   event.preventDefault()
   event.stopPropagation()
   const editor = event.currentTarget

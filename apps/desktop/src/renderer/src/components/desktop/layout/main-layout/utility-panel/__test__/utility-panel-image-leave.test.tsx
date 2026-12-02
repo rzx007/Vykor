@@ -75,6 +75,7 @@ import { useUtilityPanelController } from "../use-utility-panel-controller"
 let host: HTMLDivElement
 let root: ReturnType<typeof createRoot>
 let sequence = 0
+let detachSessionEvents: (() => void) | undefined
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   vi.stubGlobal(
@@ -120,6 +121,9 @@ beforeEach(() => {
 })
 afterEach(async () => {
   await act(async () => root.unmount())
+  detachSessionEvents?.()
+  detachSessionEvents = undefined
+  sidebarQuery.disconnect("fixture released")
   host.remove()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -287,21 +291,24 @@ it("hands off the actual generated card to the panel and browses unmounted attac
   const sessions = sidebarFixture(undefined, () => snapshot)
   const getMessagePart = vi.fn(async () => Response.json({ part: { ...native, output: png } }))
   const fixtureFetch = globalThis.fetch
-  vi.stubGlobal("fetch", (input: string, options?: RequestInit) =>
-    new URL(input).pathname === `/sessions/${sessionId}/messages/${message.id}/parts/${native.id}`
-      ? getMessagePart() : fixtureFetch(input, options))
-  const readPreview = vi.fn(async () => ({ bytes: new Uint8Array([1, 2, 3, 4]).buffer, mediaType: "image/png" }))
+  const bytes = Uint8Array.from(atob(png), value => value.charCodeAt(0)).buffer
+  const readPreview = vi.fn(async (_assetId: string) => new Response(bytes))
+  vi.stubGlobal("fetch", async (input: string, options?: RequestInit) => {
+    const path = new URL(input).pathname
+    if (path === "/capabilities") {
+      const result = await (await fixtureFetch(input, options)).json()
+      return Response.json({ ...result, features: { ...result.features, ordinarySessionPrompt: 3 } })
+    }
+    if (path === `/sessions/${sessionId}/messages/${message.id}/parts/${native.id}`) return getMessagePart()
+    const match = /\/attachments\/([^/]+)(\/content)?$/.exec(path)
+    if (match) return match[2] ? readPreview(match[1]!) : Response.json({ id: match[1], displayName: "ordinary.png",
+      mediaType: "image/png", sizeBytes: bytes.byteLength, sha256: "a".repeat(64), status: "ready", createdAt: 1, updatedAt: 1 })
+    return fixtureFetch(input, options)
+  })
   const upload = vi.fn()
-  let revokeAccess: ((sessionId: string) => void) | undefined
   Object.assign(window, { desktop: {
-    ...window.desktop, sessions: {
-      ...sessions,
-      onImageAccessRevoked: (listener: (sessionId: string) => void) => {
-        revokeAccess = listener
-        return () => { revokeAccess = undefined }
-      },
-    },
-    attachments: { readPreview, uploadClipboardImage: upload, uploadPromptAttachment: upload },
+    ...window.desktop, sessions,
+    attachments: { open: vi.fn(), saveAs: vi.fn() },
   } })
   useDesktopSessionStore.setState({
     activeSessionId: sessionId,
@@ -309,6 +316,8 @@ it("hands off the actual generated card to the panel and browses unmounted attac
   })
   sidebarQuery.connect(await sessions.readAccess())
   const detach = attachDesktopSessionEvents()
+  detachSessionEvents = detach
+  vi.spyOn(sidebarQuery.connection!.attachments, "uploadDraft").mockImplementation(upload)
   await useDesktopSessionStore.getState().openSession(sessionId)
 
   function Chat({ showCard }: { showCard: boolean }) {
@@ -354,23 +363,21 @@ it("hands off the actual generated card to the panel and browses unmounted attac
   expect(getMessagePart).toHaveBeenCalledTimes(1)
   expect(revokeObjectURL).not.toHaveBeenCalled()
   await act(async () => button("上一张图片").click())
-  expect(readPreview).toHaveBeenLastCalledWith({ assetId: "ordinary-asset", sessionId })
+  expect(readPreview).toHaveBeenLastCalledWith("ordinary-asset")
   await act(async () => button("下一张图片").click())
   expect(host.textContent).toContain("2 / 3")
   await act(async () => button("下一张图片").click())
-  expect(readPreview).toHaveBeenLastCalledWith({ assetId: "legacy-asset", sessionId })
+  expect(readPreview).toHaveBeenLastCalledWith("legacy-asset")
   expect(host.textContent).toContain("3 / 3")
   expect(upload).not.toHaveBeenCalled()
-  await act(async () => revokeAccess?.("unrelated"))
-  expect(host.querySelector('[aria-label="图片查看与批注"]')).not.toBeNull()
-  await act(async () => revokeAccess?.(sessionId))
+  await act(async () => sidebarQuery.disconnect("original SDK authorization revoked"))
   expect(host.querySelector('[aria-label="图片查看与批注"]')).toBeNull()
   expect(host.textContent).toContain("图片来源已失效")
   detach()
   sidebarQuery.disconnect("cleanup")
 })
 
-it("keeps the open Desktop attachment and its thumbnail through an SDK stream reconnect", async () => {
+it("revokes the original attachment preview on SDK reconnect and permits a newly authorized open", async () => {
   const sessionId = "saved-attachment"
   const snapshot = emptySessionView(sessionId, 2)
   snapshot.messages = [{ id: "user", sessionId, role: "user", seq: 1, metadata: {}, createdAt: 1, updatedAt: 1 }]
@@ -381,25 +388,35 @@ it("keeps the open Desktop attachment and its thumbnail through an SDK stream re
   }]
   const sessions = sidebarFixture(undefined, () => snapshot)
   const fixtureFetch = globalThis.fetch
+  const bytes = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="), value => value.charCodeAt(0)).buffer
+  const readPreview = vi.fn(async () => new Response(bytes))
   let events!: ReadableStreamDefaultController<Uint8Array>
-  vi.stubGlobal("fetch", (input: string, options?: RequestInit) => {
-    if (new URL(input).pathname !== "/events/stream") return fixtureFetch(input, options)
+  vi.stubGlobal("fetch", async (input: string, options?: RequestInit) => {
+    const path = new URL(input).pathname
+    if (path === "/capabilities") {
+      const result = await (await fixtureFetch(input, options)).json()
+      return Response.json({ ...result, features: { ...result.features, ordinarySessionPrompt: 3 } })
+    }
+    if (path.endsWith("/attachments/saved-asset")) return Response.json({ id: "saved-asset", displayName: "photo.png",
+      mediaType: "image/png", sizeBytes: bytes.byteLength, sha256: "a".repeat(64), status: "ready", createdAt: 1, updatedAt: 1 })
+    if (path.endsWith("/attachments/saved-asset/content")) return readPreview()
+    if (path !== "/events/stream") return fixtureFetch(input, options)
     return new Response(new ReadableStream<Uint8Array>({ start(controller) {
       events = controller
       controller.enqueue(new TextEncoder().encode(": connected\n\n"))
     } }))
   })
-  const readPreview = vi.fn(async () => ({ bytes: new Uint8Array([1, 2, 3, 4]).buffer, mediaType: "image/png" }))
-  Object.assign(window, { desktop: { ...window.desktop, sessions, attachments: { readPreview } } })
+  Object.assign(window, { desktop: { ...window.desktop, sessions, attachments: { open: vi.fn(), saveAs: vi.fn() } } })
   useDesktopSessionStore.setState({ daemonStatus: { phase: "ready", message: "connected", updatedAt: 1 } })
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600)
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(800)
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600)
 
   function Chat() {
-    const view = useDesktopSessionStore(state => state.sessionView)!
+    const view = useDesktopSessionStore(state => state.sessionView)
     const access = useDesktopSessionStore(state => state.sessionReadAccess)
     const [opened, setOpened] = useState<ImageSource>()
+    if (!view) return null
     return <ImageViewerProvider onOpenImage={setOpened}>
       <ConversationScrollerProvider><ConversationScrollerViewport>
         <ConversationTranscript ordinaryImageAccess={access ?? null} messages={view.messages} parts={view.parts}
@@ -412,20 +429,23 @@ it("keeps the open Desktop attachment and its thumbnail through an SDK stream re
   }
   sidebarQuery.connect(await sessions.readAccess())
   const detach = attachDesktopSessionEvents()
+  detachSessionEvents = detach
   try {
     await useDesktopSessionStore.getState().openSession(sessionId)
     await act(async () => root.render(<Chat />))
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="查看图片 photo.png"]')!.click())
     const viewer = () => host.querySelector('[aria-label="图片查看与批注"]')
     expect(viewer()).not.toBeNull()
-    expect(readPreview).toHaveBeenCalledExactlyOnceWith({ assetId: "saved-asset", sessionId })
+    expect(readPreview).toHaveBeenCalledOnce()
     await act(async () => events.close())
     expect(useDesktopSessionStore.getState().sessionView?.syncStatus).toBe("reconnecting")
-    expect(viewer()).not.toBeNull()
+    expect(viewer()).toBeNull()
     await act(() => vi.waitFor(() => expect(useDesktopSessionStore.getState().sessionView?.syncStatus).toBe("connected")))
+    expect(viewer()).toBeNull()
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="查看图片 photo.png"]')!.click())
     expect(viewer()).not.toBeNull()
-    expect(readPreview).toHaveBeenCalledTimes(1)
-    await act(async () => useDesktopSessionStore.setState({ daemonStatus: { phase: "idle", message: "closed", updatedAt: 2 } }))
+    expect(readPreview).toHaveBeenCalledTimes(2)
+    await act(async () => sidebarQuery.disconnect("ordinary credential revoked"))
     expect(viewer()).toBeNull()
   } finally {
     await act(async () => {
