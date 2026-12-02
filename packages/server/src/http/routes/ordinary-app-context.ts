@@ -16,7 +16,7 @@ export function ordinaryAppContexts(access: SessionAccess, libraryId: string) {
           typeof rendererToken !== "string" || typeof origin !== "string" || !isUuid(captureID))
         return errorResponse(400, "An original ordinary prompt identity is required");
       const url = new URL(`/sessions/${encodeURIComponent(sessionId)}/prompts`, request.url);
-      const promptRequest = new Request(url, { method: "POST", headers: { origin }, signal: request.signal });
+      const promptRequest = new Request(url.toString(), { method: "POST", headers: { origin }, signal: request.signal });
       const rejected = access.verify(promptRequest, rendererToken, url.pathname);
       if (rejected) return errorResponse(rejected, "The session credential cannot submit this App context");
       const revoking = request.method === "DELETE";

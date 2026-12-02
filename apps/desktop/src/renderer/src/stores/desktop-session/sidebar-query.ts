@@ -38,6 +38,8 @@ function sidebarSession(
 export interface SidebarConnection {
   baseUrl: string
   signal: AbortSignal
+  readAccessId?: string
+  desktopExtensions: Pick<VykorClient["desktopExtensions"], "catalog" | "subscribe">
   attachments: Pick<
     VykorClient["attachments"],
     "uploadDraft" | "draftStatus" | "getScoped" | "downloadScoped" | "discardDraft"
@@ -142,7 +144,7 @@ export class SidebarQuery {
   }
 
   connect(
-    credential: Pick<DesktopSessionConnection, "baseUrl" | "token"> & { expiresAt?: number }
+    credential: Pick<DesktopSessionConnection, "baseUrl" | "token" | "readAccessId"> & { expiresAt?: number }
   ): SidebarConnection {
     const baseUrl = normalizeDaemonBaseUrl(credential.baseUrl)
     const token = credential.token.trim()
@@ -211,6 +213,8 @@ export class SidebarQuery {
     const connection: SidebarConnection = {
       baseUrl,
       signal: abort.signal,
+      readAccessId: credential.readAccessId,
+      desktopExtensions: client.desktopExtensions,
       attachments: {
         uploadDraft: (input, options) => client.attachments.uploadDraft(input, options),
         draftStatus: (input, options) => client.attachments.draftStatus(input, options),

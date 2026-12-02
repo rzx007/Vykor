@@ -1,7 +1,7 @@
 import { Command } from "commander";
 
-import type { ChannelRuntimeStatus } from "@vykor/daemon-admin/channels";
-import { runChannelsAddFeishu, runChannelsAllow } from "./channels-onboarding.js";
+import type { ChannelRuntimeStatus } from "@rzx/client";
+import { createLocalChannelsClient, runChannelsAddFeishu, runChannelsAllow } from "./channels-onboarding.js";
 
 /**
  * `vk channels` 子命令（D.2）。渠道长连接与配置都归 daemon 所有，
@@ -124,17 +124,8 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function createDefaultRuntimeClient(): Promise<ChannelsRuntimeClientLike> {
-  const { ensureLocalDaemon } = await import("../ensure-daemon.js");
-  const daemon = await ensureLocalDaemon();
-  const [{ HttpTransport }, { ChannelResource }] = await Promise.all([
-    import("@rzx/client"), import("@vykor/daemon-admin/channels"),
-  ]);
-  return { channels: new ChannelResource(new HttpTransport({ baseUrl: daemon.url, token: daemon.token })) };
-}
-
 async function runChannelsServe(): Promise<void> {
-  const client = await createDefaultRuntimeClient();
+  const client = await createLocalChannelsClient();
   const controller = new AbortController();
   let stopping = false;
   const shutdown = () => {
@@ -173,13 +164,10 @@ async function runChannelsStatus(): Promise<void> {
     console.log("daemon: not running；无法读取渠道配置");
     return;
   }
-  const [{ HttpTransport, ProtocolClient }, { ChannelResource }] = await Promise.all([
-    import("@rzx/client"), import("@vykor/daemon-admin/channels"),
-  ]);
-  const transport = new HttpTransport({ baseUrl: daemon.url, token: daemon.token });
-  const channels = new ChannelResource(transport);
+  const { VykorClient } = await import("@rzx/client");
+  const { channels, protocol } = new VykorClient({ baseUrl: daemon.url, token: daemon.token });
   try {
-    await new ProtocolClient(transport).health();
+    await protocol.health();
     const feishu = await channels.getFeishu();
     const runtime = await channels.runtimeStatus();
     const connector = runtime.connectors.find((item) => item.connector === "feishu");

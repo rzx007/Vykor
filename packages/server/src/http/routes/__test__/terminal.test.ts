@@ -42,6 +42,8 @@ describe("Terminal routes", () => {
     { shellArgs: ["ok", 123] },
     { env: { "BAD=NAME": "x" } },
     { env: { TOKEN: 123 } },
+    { shellPreferences: { native: { executable: "" } } },
+    { shellPreferences: { wsl: { executable: "/bin/sh", args: "-i" } } },
   ])("rejects malformed terminal startup values before process creation: %s", async (options) => {
     const create = vi.fn()
     const terminals = { create, subscribe: () => () => {} } as unknown as DaemonTerminalService
@@ -50,6 +52,16 @@ describe("Terminal routes", () => {
     expect(response.status).toBe(400)
     expect(create).not.toHaveBeenCalled()
   })
+  it("forwards the output cursor and rejects invalid limits", async () => {
+    const read = vi.fn(async () => ({ terminalId: "t1", data: "latest", sequence: 14, truncated: false }));
+    const terminals = { read, subscribe: () => () => {} } as unknown as DaemonTerminalService;
+    const app = createTerminalRoutes(terminals, new TerminalHttpEventHub(terminals));
+    const response = await app.request("/t1/output?after=12&maxChars=100");
+    expect(response.status).toBe(200);
+    expect(read).toHaveBeenCalledWith({ terminalId: "t1", after: 12, maxChars: 100 });
+    expect((await app.request("/t1/output?maxChars=0")).status).toBe(400);
+    expect(read).toHaveBeenCalledOnce();
+  });
   it("forwards sandbox terminal create options to the daemon service", async () => {
     const create = vi.fn(async (input: TerminalCreateRequest): Promise<TerminalSessionInfo> => ({
       id: "terminal-1",

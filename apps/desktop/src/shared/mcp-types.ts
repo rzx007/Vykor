@@ -67,7 +67,7 @@ export interface DesktopMcpAddInput {
 export interface DesktopMcpUpdateInput {
   name: string
   config: Record<string, unknown>
-  /** The config the editor opened; the main process rejects a stale overwrite. */
+  /** The config the editor opened; the daemon rejects a stale overwrite. */
   expectedConfig: Record<string, unknown>
 }
 

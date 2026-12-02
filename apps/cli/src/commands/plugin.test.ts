@@ -1,18 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { fileURLToPath } from "node:url";
-import type { PluginInfo } from "@vykor/daemon-admin/plugins";
-
-const clientMocks = vi.hoisted(() => ({
-  list: vi.fn(),
-}));
+import { CURRENT_PROTOCOL_VERSION, type PluginInfo } from "@rzx/client";
 
 vi.mock("../ensure-daemon.js", () => ({
   ensureLocalDaemon: vi.fn(async () => ({ url: "http://127.0.0.1:4000", token: "test-token" })),
-}));
-vi.mock("@vykor/daemon-admin/plugins", () => ({
-  PluginResource: class {
-    list = clientMocks.list;
-  },
 }));
 
 import { createPluginCommand, formatPluginList } from "./plugin";
@@ -104,14 +95,25 @@ describe("formatPluginList", () => {
 describe("createPluginCommand", () => {
   it("routes list through the plugins resource and preserves JSON output", async () => {
     const result = { plugins: [plugin()], warnings: [] };
-    clientMocks.list.mockResolvedValueOnce(result);
+    const fetch = vi.fn(async (input: string, options?: RequestInit) => {
+      const url = new URL(input);
+      if (url.pathname === "/capabilities") {
+        return Response.json({ serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: {} });
+      }
+      expect(url.pathname).toBe("/plugins");
+      expect(url.searchParams.get("cwd")).toBe(process.cwd());
+      expect(new Headers(options?.headers).get("authorization")).toBe("Bearer test-token");
+      return Response.json(result);
+    });
+    vi.stubGlobal("fetch", fetch);
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
       await createPluginCommand().parseAsync(["list", "--cwd", ".", "--json"], { from: "user" });
-      expect(clientMocks.list).toHaveBeenCalledWith({ cwd: process.cwd() });
+      expect(fetch).toHaveBeenCalledTimes(2);
       expect(log).toHaveBeenCalledWith(JSON.stringify(result, null, 2));
     } finally {
       log.mockRestore();
+      vi.unstubAllGlobals();
     }
   });
   it("previews Codex conversion with permission and loss approvals in JSON", async () => {

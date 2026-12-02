@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, type WebContents } from "electron"
 import { join } from "node:path"
 import { getDataRoot, resolveUserDataPaths } from "@vykor/host-config/paths"
-import { DesktopExtensionEvents } from "../../../shared/desktop-extension-types"
+import { desktopExtensionHostSnapshot, DesktopExtensionEvents } from "../../../shared/desktop-extension-types"
 import type { AppContext } from "../../core/app-context"
 import { desktopSessionService } from "../session/session-service"
 import { desktopExtensionDocuments } from "../plugin-apps/document-protocol"
@@ -18,14 +18,15 @@ export function createDesktopExtensions(ctx: AppContext) {
     const active = services.get(contents.id)
     if (active) return active
     const isCurrentOwner = (id: number) =>
-      id === contents.id && !contents.isDestroyed() && ctx.windowManager.getMain()?.webContents === contents
+      id === contents.id &&
+      !contents.isDestroyed() &&
+      ctx.windowManager.getMain()?.webContents === contents
     const service = new DesktopExtensionService({
       preferences,
       defaultStorePath: resolveUserDataPaths(getDataRoot()).sessionsDatabasePath,
       documents: desktopExtensionDocuments,
       primarySession: (id) => desktopSessionService.bindings.primarySession(id),
-      onSessionUpdate: (listener) =>
-        desktopSessionService.bindings.onPrimaryUpdate(listener),
+      onSessionUpdate: (listener) => desktopSessionService.bindings.onPrimaryUpdate(listener),
       sessionChanged(owner, bindingId) {
         if (!isCurrentOwner(owner)) return false
         contents.send(DesktopExtensionEvents.sessionChanged, { bindingId })
@@ -33,7 +34,8 @@ export function createDesktopExtensions(ctx: AppContext) {
       componentRevoked(owner, bindingId) {
         if (isCurrentOwner(owner)) contents.send(DesktopExtensionEvents.revoked, { bindingId })
       },
-      ownerEpoch: (id) => isCurrentOwner(id) ? requireDesktopPluginAppService().ownerEpoch(id) : undefined,
+      ownerEpoch: (id) =>
+        isCurrentOwner(id) ? requireDesktopPluginAppService().ownerEpoch(id) : undefined,
       liveFrames: (id) =>
         isCurrentOwner(id)
           ? contents.mainFrame.framesInSubtree.map((frame) => frame.frameTreeNodeId)
@@ -46,9 +48,11 @@ export function createDesktopExtensions(ctx: AppContext) {
         return {
           client: grant.client,
           signal: grant.signal,
+          readAccessId: grant.credential.readAccessId,
           storePath,
           resources: grant.scopedClient.desktopExtensions,
-          checkDaemonReplacement: () => desktopSessionService.connection.invalidateIfDaemonReplaced?.(grant.client),
+          checkDaemonReplacement: () =>
+            desktopSessionService.connection.invalidateIfDaemonReplaced?.(grant.client),
         }
       },
       chooseFile: async (owner) => {
@@ -63,8 +67,7 @@ export function createDesktopExtensions(ctx: AppContext) {
         return selection.canceled ? null : (selection.filePaths[0] ?? null)
       },
       changed(snapshot) {
-        if (isCurrentOwner(contents.id))
-          contents.send(DesktopExtensionEvents.changed, snapshot)
+        if (isCurrentOwner(contents.id)) contents.send(DesktopExtensionEvents.changed, desktopExtensionHostSnapshot(snapshot))
       },
     })
     services.set(contents.id, service)

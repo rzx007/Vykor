@@ -22,10 +22,10 @@ function setEntry(key: string, entry: ProbeEntry): void {
   }
 }
 
-export async function probeWorkspaceGit(path: string): Promise<boolean> {
+export async function probeWorkspaceGit(path: string, sessionId?: string, connectionVersion?: number): Promise<boolean> {
   if (!path.trim()) return false
 
-  const key = normalizedRootPath(path)
+  const key = JSON.stringify([sessionId, connectionVersion, normalizedRootPath(path)])
   const current = entries.get(key)
   if (current?.inFlight) return current.inFlight
 
@@ -40,7 +40,7 @@ export async function probeWorkspaceGit(path: string): Promise<boolean> {
   let pending: Promise<{ isRepository?: boolean } | undefined>
   try {
     const bridge = window.desktop?.git
-    pending = bridge ? bridge.isRepository({ path }) : Promise.resolve(undefined)
+    pending = bridge ? bridge.isRepository({ path, ...(sessionId ? { sessionId } : {}) }) : Promise.resolve(undefined)
   } catch {
     entries.delete(key)
     return false

@@ -44,6 +44,11 @@ export interface FeishuChannelSnapshot {
   sendToolHints?: boolean;
 }
 
+export interface FeishuComposedSnapshot {
+  feishu: FeishuChannelSnapshot;
+  runtime: ChannelRuntimeStatus;
+}
+
 export type FeishuRegistrationState =
   | "idle"
   | "starting"

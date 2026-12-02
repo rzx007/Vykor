@@ -1,4 +1,3 @@
-import { importOtherLegacyBusinessData, recordLegacyBusinessScan } from "@renderer/lib/business-data"
 import { normalizeApprovalMode } from "@rzx/client"
 import type {
   DesktopBootstrapData,
@@ -18,7 +17,7 @@ import { resolveInitialProject, sessionProvider, sortSessions } from "./helpers"
 import { clearPersistedActiveSessionId, readPersistedActiveSessionId } from "./persistence"
 import type { BootstrapActions, DesktopSessionState, DesktopStoreContext } from "./types"
 import { createInitialState } from "./initial-state"
-import { clearComposerRecovery, readComposerRecovery, readStoredComposerRecovery } from "./composer-recovery"
+import { clearComposerRecovery, readComposerRecovery } from "./composer-recovery"
 import { reconcileSubmittedDrafts } from "./composer-draft-state"
 import { reconcileRuntimeWithView } from "./session-view-state"
 import { acceptSidebarRow, createActivityState } from "./activity-state"
@@ -45,7 +44,7 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
     if (recoveredInputs?.dataRootGeneration !== dataRootGeneration)
       recoveredInputs = { dataRootGeneration, ids: new Set<string>() }
     const restoredInputIds = recoveredInputs.ids
-    const apply = (recovered: Awaited<ReturnType<typeof readComposerRecovery>>, ready: boolean): void => {
+    const apply = (recovered: Awaited<ReturnType<typeof readComposerRecovery>>): void => {
       if (dataRootGeneration !== storageGeneration) return
       set((state) => {
         const sessionRuntimes = { ...state.sessionRuntimes }
@@ -69,14 +68,10 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
           merged.composerDraftsByScope = reconcileSubmittedDrafts(merged, view).composerDraftsByScope
           sessionRuntimes[view.session.id] = reconcileRuntimeWithView(sessionRuntimes[view.session.id], view)
         }
-        return { ...merged, composerRecoveryReady: ready }
+        return { ...merged, composerRecoveryReady: true }
       })
     }
-    const result = (async () => {
-      apply(await readStoredComposerRecovery(), false)
-      if (dataRootGeneration !== storageGeneration) return
-      apply(await readComposerRecovery(), true)
-    })().catch(() => undefined).finally(() => {
+    const result = readComposerRecovery().then(apply).catch(() => undefined).finally(() => {
       if (recovery?.result === result) recovery = undefined
     })
     recovery = { dataRootGeneration, result }
@@ -243,7 +238,6 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
         set({ outsideProjectWorkspaceRoot: host.outsideProjectWorkspaceRoot })
         void api.daemonStatus().then(daemonStatus => set({ daemonStatus })).catch(() => undefined)
         void restoreComposerRecovery()
-        void importOtherLegacyBusinessData().then(recordLegacyBusinessScan).catch(() => undefined)
         void refresh(true, host).catch(() => undefined)
       })().catch(() => {
         if (dataRootGeneration === storageGeneration) set({ loadStatus: "error" })

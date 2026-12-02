@@ -6,6 +6,8 @@
 
 `ProjectApplicationService` 验证目录，检查会话与终端是否空闲后执行重绑定；桌面工作树函数通过现有工作树能力创建并返回目录。
 
+管理端登记时检查项目目录及其 Agent 所用的本机或 WSL 环境，同时返回当前 Git 分支与本地分支清单。切换和新建分支各派发一次。新分支名冲突时从 `-2` 起选择下一个可用名称。回包丢失时可以读取原目录的 Git 状态进行核对。
+
 ## 状态归属
 
 项目记录由项目接口保存，仓库和工作树位于文件系统，活跃会话与终端由运行服务持有。
@@ -16,6 +18,7 @@
 | --- | --- |
 | [desktop-git-workspaces.ts](./desktop-git-workspaces.ts) | `createDesktopGitWorktree` |
 | [project-application-service.ts](./project-application-service.ts) | `ProjectOperations`、`ProjectApplicationService` |
+| [workspace-git.ts](./workspace-git.ts) | 将 Git 操作发往对应的执行环境，禁用交互和 Git hooks，读取和切换分支 |
 
 ## 测试与维护
 

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { EventEmitter } from "node:events"
-import type { McpServerSummary } from "@vykor/server"
+import { CURRENT_PROTOCOL_VERSION, VykorClient, type McpServerSummary } from "@rzx/client"
 import { DesktopMcpService } from "./mcp-service"
 
 function summary(overrides: Partial<McpServerSummary> = {}): McpServerSummary {
@@ -50,6 +50,36 @@ function createService() {
 }
 
 describe("DesktopMcpService", () => {
+  it("saves through the configured daemon and reads the result from the same connection", async () => {
+    const requests: Request[] = []
+    const client = new VykorClient({
+      baseUrl: "http://connected-daemon.test",
+      token: "fixture-management",
+      fetch: async (url, init) => {
+        const request = new Request(url, init)
+        if (new URL(request.url).pathname === "/capabilities")
+          return Response.json({ serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: {} })
+        requests.push(request)
+        return request.method === "PATCH"
+          ? Response.json({ persisted: true, credentialRemoved: false, runtimeFailures: [] })
+          : Response.json({ servers: [summary()] })
+      },
+    })
+    const connected = vi.fn(async () => client)
+    const service = new DesktopMcpService({ daemonClient: connected })
+    const config = { type: "stdio", command: "new-command" }
+    const expectedConfig = { type: "stdio", command: "old-command" }
+    await expect(service.update({ name: "mcp/fixture", config, expectedConfig })).resolves.toMatchObject({
+      persisted: true, snapshot: { servers: [summary()] },
+    })
+    expect(connected).toHaveBeenCalledTimes(1)
+    expect(requests.map((request) => [request.method, new URL(request.url).pathname, request.headers.get("authorization")])).toEqual([
+      ["PATCH", "/mcp/configuration/servers/mcp%2Ffixture", "Bearer fixture-management"],
+      ["GET", "/mcp/configuration", "Bearer fixture-management"],
+    ])
+    expect(await requests[0]!.json()).toEqual({ config, expectedConfig })
+  })
+
   it("starts through the connected daemon, opens the URL once and returns only safe state", async () => {
     const { service, openExternal } = createService()
     const operation = { loginId: "login-1", name: "linear", state: "pending", credentialCommitted: false, authorizationReady: true, authorizationUrl: "https://auth.example/authorize?state=private" }

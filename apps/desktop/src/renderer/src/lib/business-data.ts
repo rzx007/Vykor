@@ -23,7 +23,6 @@ export async function flushRendererBusinessData(): Promise<void> {
   while (pendingTasks.size) await Promise.all([...pendingTasks])
   if (taskFailures.size) throw taskFailures.values().next().value
   await window.desktop.businessData.flush()
-  await recordLegacyBusinessScan()
 }
 export function recoveryRecord(key: BusinessDataKey): RecoveryRecord {
   const api = window.desktop.businessData

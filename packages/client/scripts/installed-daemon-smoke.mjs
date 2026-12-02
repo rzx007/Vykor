@@ -135,7 +135,7 @@ try {
     aborts(timeout),
   ]);
   await Promise.race([exercise(baseUrl, token), failedProvider.promise, aborts(timeout)]);
-  console.log("installed CLI + independent SDK: runtime defaults, commands, idempotence, approval, question, reconnect, transcript and targeted stop ok");
+  console.log("installed CLI + independent SDK: platform reads, runtime defaults, commands, idempotence, approval, question, reconnect, transcript and targeted stop ok");
 } catch (error) {
   if (diagnostics) console.error(diagnostics);
   throw error;
@@ -192,6 +192,16 @@ async function exercise(baseUrl, token) {
   const capabilities = await first.protocol.capabilities();
   assert.equal(capabilities.protocol.version, CURRENT_PROTOCOL_VERSION);
   assert.equal(capabilities.features.browserBridge, undefined);
+  const [schedule, tasks, integrity, storage] = await Promise.all([
+    first.schedule.getStatus({ signal: timeout }),
+    first.schedule.list({ signal: timeout }),
+    first.attachments.scanStorage({ signal: timeout }),
+    first.maintenance.storageHealth({ signal: timeout }),
+  ]);
+  assert.equal(schedule.tasks, 0);
+  assert.deepEqual(tasks, []);
+  assert.deepEqual(integrity.issues, []);
+  assert.equal(storage.writable, true);
   const browserHost = await fetch(baseUrl + "/browser-host/stream", {
     headers: { authorization: `Bearer ${token}`, "x-vykor-protocol-version": String(CURRENT_PROTOCOL_VERSION) },
     signal: timeout,

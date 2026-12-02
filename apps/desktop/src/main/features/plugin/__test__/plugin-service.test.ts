@@ -9,7 +9,6 @@ const daemon = vi.hoisted(() => {
     enable: vi.fn(),
     disable: vi.fn(),
     uninstall: vi.fn(),
-    reload: vi.fn(),
     previewArchive: vi.fn(),
     installArchive: vi.fn(),
     previewGit: vi.fn(),
@@ -23,14 +22,10 @@ const electron = vi.hoisted(() => ({
   dialog: { showOpenDialog: vi.fn() },
 }))
 
-vi.mock("../desktop-plugin-resource", () => ({ DesktopPluginResource: class {
-  constructor() { return daemon.plugins }
-} }))
-
 vi.mock("../../session/session-service", () => ({
   desktopSessionService: {
-    daemonTransport: vi.fn(async () => daemon),
-    refreshDaemonTransport: vi.fn(async () => daemon),
+    agentClient: vi.fn(async () => daemon),
+    refreshAgentClient: vi.fn(async () => daemon),
   },
 }))
 
@@ -63,11 +58,6 @@ describe("DesktopPluginService", () => {
     daemon.plugins.enable.mockResolvedValue({ message: "enabled" })
     daemon.plugins.disable.mockResolvedValue({ message: "disabled" })
     daemon.plugins.uninstall.mockResolvedValue({ message: "uninstalled" })
-    daemon.plugins.reload.mockResolvedValue({
-      plugins: [examplePlugin],
-      warnings: ["cache rebuilt"],
-      message: "reloaded",
-    })
     daemon.plugins.previewArchive.mockResolvedValue({
       archiveDigest: "a".repeat(64),
       identity: { id: "archive-plugin", name: "archive-plugin", version: "1.0.0" },
@@ -107,25 +97,65 @@ describe("DesktopPluginService", () => {
     expect(JSON.stringify(result)).not.toContain("archiveDigest")
   })
 
-  it("mutates a plugin and refreshes the snapshot", async () => {
-    const service = new DesktopPluginService()
+  it.each(["archive", "git"] as const)("expires %s approval when the daemon connection changes", async (kind) => {
+    const candidate = {
+      identity: { id: "candidate", name: "candidate", version: "1.0.0" },
+      requestedPermissions: ["ui:render"],
+      approvalRequired: true,
+      inventory: {},
+      diagnostics: [],
+    }
+    daemon.plugins.previewArchive.mockResolvedValue({ ...candidate, archiveDigest: "a".repeat(64) })
+    daemon.plugins.previewGit.mockResolvedValue({ ...candidate, sourceDigest: "b".repeat(64) })
+    const replacement = { plugins: { ...daemon.plugins, installArchive: vi.fn(), installGit: vi.fn() } }
+    let active = daemon
+    const service = new DesktopPluginService({
+      daemonClient: async () => active as never,
+      chooseArchive: async () => "C:/private/plugin.zip",
+    })
+    const cwd = "C:/workspace"
+    const preview = kind === "archive"
+      ? await service.importArchive({} as never, { cwd })
+      : await service.importGit({ cwd, url: "https://example.test/plugin.git" })
+    if (preview.status !== "approval-required") throw new Error("Expected installation approval")
+
+    active = replacement
+    const input = { cwd, selectionId: preview.selectionId }
+    const result = kind === "archive" ? await service.confirmArchive(input) : await service.confirmGit(input)
+    expect(result.status).toBe("failed")
+    expect(daemon.plugins.installArchive).not.toHaveBeenCalled()
+    expect(daemon.plugins.installGit).not.toHaveBeenCalled()
+    expect(replacement.plugins.installArchive).not.toHaveBeenCalled()
+    expect(replacement.plugins.installGit).not.toHaveBeenCalled()
+  })
+
+  it("mutates a plugin and reads the snapshot through the same connection", async () => {
+    const daemonClient = vi.fn(async () => daemon as never)
+    const service = new DesktopPluginService({ daemonClient })
     const snapshot = await service.disable({ cwd: "C:/workspace/project", pluginId: " context7 " })
 
     expect(daemon.plugins.disable).toHaveBeenCalledWith("context7", {
       cwd: resolve("C:/workspace/project"),
     })
     expect(daemon.plugins.list).toHaveBeenCalledOnce()
+    expect(daemonClient).toHaveBeenCalledOnce()
     expect(snapshot.plugins).toEqual([examplePlugin])
   })
 
-  it("uses the reload response without issuing a second list request", async () => {
-    const service = new DesktopPluginService()
-    const snapshot = await service.reload({ cwd: "C:/workspace/project" })
+  it.each(["enable", "disable", "uninstall"] as const)(
+    "does not replay %s after losing the original response",
+    async (action) => {
+      daemon.plugins[action].mockRejectedValueOnce(new Error("Failed to fetch"))
+      const refreshDaemonClient = vi.fn(async () => daemon as never)
+      const service = new DesktopPluginService({ refreshDaemonClient })
 
-    expect(snapshot.warnings).toEqual(["cache rebuilt"])
-    expect(daemon.plugins.reload).toHaveBeenCalledWith({ cwd: resolve("C:/workspace/project") })
-    expect(daemon.plugins.list).not.toHaveBeenCalled()
-  })
+      await expect(service[action]({ cwd: "C:/workspace", pluginId: "context7" }))
+        .rejects.toThrow("Failed to fetch")
+      expect(daemon.plugins[action]).toHaveBeenCalledOnce()
+      expect(daemon.plugins.list).not.toHaveBeenCalled()
+      expect(refreshDaemonClient).not.toHaveBeenCalled()
+    },
+  )
 
   it("returns cancelled without previewing when the native ZIP picker is cancelled", async () => {
     const chooseArchive = vi.fn(async () => null)

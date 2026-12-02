@@ -83,7 +83,6 @@ describe("PersonalizationSettings", () => {
         settings: {
           snapshot: vi.fn(async () => snapshot),
           updateCustomInstructions,
-          updateMemorySettings,
         },
       },
     })

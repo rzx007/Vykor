@@ -375,6 +375,7 @@ it("loads changes for an outside-project session instead of showing the empty st
     {
       rootPath: "D:/repo",
       scope: "uncommitted",
+      sessionId: "session-1",
     },
     { force: false }
   )

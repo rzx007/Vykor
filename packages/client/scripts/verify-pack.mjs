@@ -59,14 +59,33 @@ const endpoint = await Service.ensure({
 });
 try {
   const client = new VykorClient(Service.clientOptions(endpoint));
-  for (const key of ["notes", "channels", "schedules", "plugins", "pluginApps", "system", "providers", "terminals"]) assert.equal(key in client, false, key);
+  for (const key of ["notes", "schedules", "terminals"]) assert.equal(key in client, false, key);
+  assert.equal(typeof client.providers.listProviders, "function");
+  assert.equal(typeof client.auth.getStatus, "function");
   for (const key of ["NoteResource", "dispatchSessionCommand", "mergeNotes", "officeFormat"]) assert.equal(key in sdk, false, key);
-  assert.equal("scanStorage" in client.attachments, false);
+  assert.ok(client.maintenance instanceof sdk.MaintenanceResource);
+  assert.ok(client.pluginApps instanceof sdk.PluginAppResource);
+  assert.ok(client.sessionAccess instanceof sdk.SessionAccessResource);
   assert.ok(client.files instanceof sdk.FilesResource);
+  assert.ok(client.system instanceof sdk.SystemResource);
   for (const key of ["list", "stat", "readText", "find", "search"]) assert.equal(typeof client.files[key], "function", key);
   for (const key of ["write", "writeText", "delete", "create", "mkdir", "remove"]) assert.equal(key in client.files, false, key);
   assert.equal(typeof sdk.waitForRun, "function");
   assert.deepEqual(await client.sessions.list(), []);
+  assert.equal((await client.schedule.getStatus()).running, true);
+  assert.deepEqual(await client.schedule.list({ status: "active" }), []);
+  assert.deepEqual(await client.schedule.listRuns({ unread: false, limit: 20 }), []);
+  assert.deepEqual(await client.system.getSettings(), { showReasoning: true });
+  assert.deepEqual(await client.knowledge.listMemory({ cwd: "/workspace" }), { directory: "/memory", entries: [] });
+  assert.equal((await client.projects.list())[0]?.available, true);
+  const integrity = await client.attachments.scanStorage();
+  assert.deepEqual(integrity.issues, []);
+  assert.equal(integrity.summary.uniqueBlobs, 0);
+  assert.equal((await client.maintenance.storageHealth()).writable, true);
+  assert.ok(client.development instanceof sdk.DevelopmentResource);
+  assert.ok(client.channels instanceof sdk.ChannelResource);
+  assert.ok(client.mcp instanceof sdk.McpResource);
+  assert.ok(client.plugins instanceof sdk.PluginResource);
   assert.equal(createInitialClientState().lastSeq, 0);
   assert.equal((await Service.discover({ file: endpoint.file })).pid, endpoint.pid);
 } finally { await Service.stop(endpoint); }
@@ -79,11 +98,14 @@ import { VykorClient, FilesResource, syncEvents, waitForRun, type SessionRecord,
   type RuntimeDefaults, type CommandCatalogEntry,
   type SessionDirectoryResult, type SessionFileInfo, type SessionTextFileResult,
   type SessionFindFilesResult, type SessionSearchFilesResult, type SessionFileErrorCode,
+  type ScheduledRunRecord, type ScheduledTaskRecord, type ScheduledTaskStatusSummary,
+  type PortableSettings, type RuntimeEnvironmentSettingsSnapshot,
+  type MemoryListResponse,
+  type GitReviewChangesResult, type ManagedProjectRecord, type AttachmentIntegrityReport,
+  type PluginAppConversationRequest,
 } from "@rzx/client";
 // @ts-expect-error product types must not exist in the installed SDK
 import type { NoteRecord } from "@rzx/client";
-// @ts-expect-error UI contracts must not exist in the installed SDK
-import type { PluginAppConversationRequest } from "@rzx/client";
 import { Service, type EnsureServiceOptions, type ServiceEndpoint } from "@rzx/client/service";
 const client = new VykorClient({ baseUrl: "http://127.0.0.1:8787" });
 async function consume(endpoint: ServiceEndpoint) {
@@ -96,6 +118,21 @@ async function consume(endpoint: ServiceEndpoint) {
   const session: SessionRecord = await connected.sessions.create({ cwd: "/workspace", model: "configured-model" });
   const files: FilesResource = connected.files;
   const signal = AbortSignal.timeout(1000);
+  const scheduleStatus: ScheduledTaskStatusSummary = await connected.schedule.getStatus({ signal });
+  const schedules: ScheduledTaskRecord[] = await connected.schedule.list({ status: "active" }, { signal });
+  const scheduledRuns: ScheduledRunRecord[] = await connected.schedule.listRuns({ taskId: schedules[0]?.id }, { signal });
+  void [scheduleStatus.executing, scheduledRuns[0]?.taskId];
+  const config: PortableSettings = await connected.system.exportPortable({ signal });
+  const environment: RuntimeEnvironmentSettingsSnapshot = await connected.system.runtimeEnvironment({ cwd: "/workspace" }, { signal });
+  void [config.version, environment.effective.kind];
+  const memory: MemoryListResponse = await connected.knowledge.listMemory({ cwd: "/workspace", signal });
+  void memory.entries;
+  const projects: ManagedProjectRecord[] = await connected.projects.list({ signal });
+  const changes: GitReviewChangesResult = await connected.development.changes({ sessionId: "session" }, { signal });
+  const integrity: AttachmentIntegrityReport = await connected.attachments.scanStorage({ signal });
+  const submitAppRequest = (request: PluginAppConversationRequest) => connected.pluginApps.submitConversation(request, { signal });
+  void [integrity.issues, submitAppRequest];
+  void [projects[0]?.available, changes];
   const directory: SessionDirectoryResult = await files.list(session.id, { path: ".", limit: 20, signal });
   const file: SessionFileInfo = await files.stat(session.id, "README.md", { signal });
   const text: SessionTextFileResult = await files.readText(session.id, "README.md", { maxBytes: 4096, signal });
@@ -125,8 +162,6 @@ async function consume(endpoint: ServiceEndpoint) {
   await client.sessions.create({ cwd: 42, model: "configured-model" });
   // @ts-expect-error application resources are private
   client.notes;
-  // @ts-expect-error storage maintenance is private
-  client.attachments.scanStorage();
   // @ts-expect-error plugin application inputs are private
   client.sessions.admitPrompt(session.id, { items: [], pluginAppContexts: [] });
 }
@@ -154,13 +189,23 @@ void pairSpawned;
 import { VykorClient } from "@rzx/client";
 const client = new VykorClient({baseUrl:"http://localhost:8787"});
 window.client = client;
+window.readScheduledTasks = async (token, signal) => {
+  const schedule = new VykorClient({baseUrl:"http://localhost:8787", token}).schedule;
+  const status = await schedule.getStatus({ signal });
+  const tasks = await schedule.list({ status: "active" }, { signal });
+  return { status, tasks, runs: await schedule.listRuns({ taskId: tasks[0]?.id }, { signal }) };
+};
 window.readSessionWorkspace = async (sessionId, signal) => Promise.all([
   client.files.list(sessionId, { signal }),
   client.files.stat(sessionId, "README.md", { signal }),
   client.files.readText(sessionId, "README.md", { signal }),
   client.files.find(sessionId, { pattern: "**/*.ts", signal }),
   client.files.search(sessionId, { query: "text", signal }),
-]);`, resolveDir: sandbox },
+]);
+window.readPlatformStorage = async (token, signal) => {
+  const management = new VykorClient({baseUrl:"http://localhost:8787", token});
+  return Promise.all([management.attachments.scanStorage({ signal }), management.maintenance.storageHealth({ signal })]);
+};`, resolveDir: sandbox },
     bundle: true, platform: "browser", format: "esm", write: false, metafile: true,
   });
   assert.ok(Object.keys(browser.metafile.inputs).every(name => !name.includes("service.js")), "Browser consumer imported local process management");

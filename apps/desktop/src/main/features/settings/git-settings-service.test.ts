@@ -1,5 +1,6 @@
 import { getDesktopDataDir } from "@vykor/host-config/paths"
 import { execFile } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
 import { join, relative } from "node:path"
 import { tmpdir } from "node:os"
@@ -14,6 +15,7 @@ const host = vi.hoisted(() => ({
     tasks: [],
   },
   bindingFailure: false,
+  localDaemon: true,
   bindingRequests: [] as Array<{
     sessionId: string
     binding: { id: string; path: string; branch: string }
@@ -25,9 +27,22 @@ vi.mock("electron", () => ({
 }))
 vi.mock("../session/session-service", () => ({
   desktopSessionService: {
-    daemonTransport: async () => ({}),
+    assertLocalDaemon: () => { if (!host.localDaemon) throw new Error("需要已登记的本机后台服务。") },
     agentClient: async () => ({
-      protocol: { capabilities: async () => ({ features: { gitWorktreeBindings: 1 } }) },
+      system: { runtimeEnvironment: async () => ({ effective: { kind: "native" }, source: "用户默认" }) },
+      projects: {
+        list: async () => [{ id: "project", name: "Project", path: host.projectPath, available: true }],
+        clearWorktreeBinding: async ({ sessionId, ...binding }: { sessionId: string; id: string; path: string; branch: string }) => {
+          host.bindingRequests.push({ sessionId, binding })
+          if (host.bindingFailure) throw new Error("Binding update unavailable")
+          const desktop = host.state.session.metadata.desktop as Record<string, unknown> | undefined
+          if (desktop) {
+            const { worktree: _worktree, ...rest } = desktop
+            host.state.session.metadata = { ...host.state.session.metadata, desktop: rest }
+          }
+          return host.state.session
+        },
+      },
       sessions: {
         list: async () => [{
           ...host.state.session, id: "session", title: "Task", cwd: host.projectPath,
@@ -38,40 +53,30 @@ vi.mock("../session/session-service", () => ({
     }),
   },
 }))
-vi.mock("../session/project-resource", () => ({ ProjectResource: class {
-  async list() { return [{ id: "project", name: "Project", path: host.projectPath }] }
-} }))
-vi.mock("./worktree-binding-resource", () => ({ WorktreeBindingResource: class {
-  async clearWorktreeBinding(
-    sessionId: string,
-    binding: { id: string; path: string; branch: string }
-  ) {
-    host.bindingRequests.push({ sessionId, binding })
-    if (host.bindingFailure) throw new Error("Binding update unavailable")
-    const desktop = host.state.session.metadata.desktop as Record<string, unknown> | undefined
-    if (desktop) {
-      const { worktree: _worktree, ...rest } = desktop
-      host.state.session.metadata = { ...host.state.session.metadata, desktop: rest }
-    }
-    return host.state.session
-  }
-} }))
-vi.mock("./runtime-settings-service", () => ({
-  desktopRuntimeSettingsService: {
-    snapshot: async () => ({ effective: { kind: "native" }, source: "用户默认" }),
-  },
-}))
-vi.mock("@vykor/server", async () => ({
-  createDesktopGitWorktree: (
-    await import("../../../../../../packages/server/src/application/projects/desktop-git-workspaces")
-  ).createDesktopGitWorktree,
-}))
 import { GitSettingsService, worktreeCleanupAllowed } from "./git-settings-service"
 import { defaultGitPreferences } from "../../../shared/git-settings-types"
-import { readGitSettingsAt, writeGitSettingsAt } from "./git-settings-storage"
+import { readGitSettingsAt, writeGitSettingsAt, type GitWorktreeRecord } from "./git-settings-storage"
 const command = promisify(execFile)
 const service = new GitSettingsService()
 let base: string
+async function savedWorktree(): Promise<GitWorktreeRecord> {
+  const id = randomUUID()
+  const root = process.env.VYKOR_CONFIG_DIR!
+  const slug = `fixture-${id}`
+  const branch = `test/${slug}`
+  const parent = join(root, "worktrees", "fixture-repository")
+  const path = join(parent, slug)
+  await mkdir(parent, { recursive: true })
+  await command("git", ["worktree", "add", "-b", branch, path], { cwd: host.projectPath })
+  const baseCommit = (await command("git", ["rev-parse", "HEAD"], { cwd: path })).stdout.trim()
+  const record: GitWorktreeRecord = {
+    id, projectId: "project", projectPath: host.projectPath, sessionId: "session",
+    path, branch, baseCommit, slug, configDir: root, disposable: false, environment: "native",
+  }
+  const settings = readGitSettingsAt(getDesktopDataDir())
+  writeGitSettingsAt(getDesktopDataDir(), { ...settings, worktrees: [...settings.worktrees, record] })
+  return record
+}
 beforeAll(async () => {
   base = await mkdtemp(join(tmpdir(), "vykor-git-settings-"))
   vi.stubEnv("VYKOR_CONFIG_DIR", join(base, "root"))
@@ -119,10 +124,6 @@ describe("Git settings", () => {
       ).stdout.trim()
     ).toBe("new@example.com")
     await expect(service.updateIdentity(input)).rejects.toThrow("已被修改")
-  })
-  it("creates a prefixed branch without overwriting a conflicting branch", async () => {
-    await command("git", ["branch", "test/task"], { cwd: host.projectPath })
-    expect(await service.uniqueBranch(host.projectPath, "task")).toBe("test/task-2")
   })
   it("saves the global identity atomically without changing the project identity or other config", async () => {
     const previous = process.env.GIT_CONFIG_GLOBAL
@@ -188,13 +189,12 @@ describe("Git settings", () => {
         worktreeRoot: join(process.env.VYKOR_CONFIG_DIR!, "."),
       },
     })
-    const record = await service.createTaskWorktree("project", host.projectPath)
+    const record = await savedWorktree()
     expect(record.configDir).toBe(process.env.VYKOR_CONFIG_DIR)
     expect(relative(process.env.VYKOR_CONFIG_DIR!, record.path).replace(/\\/g, "/")).toMatch(
-      /^worktrees\/[^/]+\/task-/
+      /^worktrees\/[^/]+\/fixture-/
     )
-    expect(record.branch).toMatch(/^test\/task-/)
-    service.bindTaskWorktree(record.id, "session")
+    expect(record.branch).toMatch(/^test\/fixture-/)
     await writeFile(join(record.path, "file.txt"), "changed\n")
     expect((await service.worktrees())[0]?.cleanupAllowed).toBe(false)
     await expect(service.cleanup({ id: record.id })).rejects.toThrow("未提交")
@@ -222,8 +222,7 @@ describe("Git settings", () => {
     expect(worktreeCleanupAllowed({ ...safe, verified: false })).toBe(false)
   })
   it("clears an archived session binding after removing its directory while preserving other metadata", async () => {
-    const record = await service.createTaskWorktree("project", host.projectPath)
-    service.bindTaskWorktree(record.id, "session")
+    const record = await savedWorktree()
     host.state.session.metadata = {
       desktop: {
         worktree: { id: record.id, path: record.path, branch: record.branch },
@@ -244,8 +243,7 @@ describe("Git settings", () => {
     expect(readGitSettingsAt(getDesktopDataDir()).worktrees).toEqual([])
   })
   it("reports removed directories separately and retries failed binding updates without deleting again", async () => {
-    const record = await service.createTaskWorktree("project", host.projectPath)
-    service.bindTaskWorktree(record.id, "session")
+    const record = await savedWorktree()
     host.state.session.metadata = {
       desktop: {
         worktree: { id: record.id, path: record.path, branch: record.branch },
@@ -270,18 +268,16 @@ describe("Git settings", () => {
         .stdout
     ).toBeTruthy()
   })
-  it("rejects an old external worktreeRoot before allocating another task directory", async () => {
-    const current = readGitSettingsAt(getDesktopDataDir())
-    writeGitSettingsAt(getDesktopDataDir(), {
-      ...current,
-      preferences: { ...current.preferences, worktreeRoot: join(base, "old-worktrees") },
-    })
+  it("keeps a local worktree when connected to a remote daemon", async () => {
+    const record = await savedWorktree()
+    const count = host.bindingRequests.length
+    host.localDaemon = false
     try {
-      await expect(service.createTaskWorktree("project", host.projectPath)).rejects.toThrow(
-        /old-worktrees.*迁移/
-      )
+      await expect(service.cleanup({ id: record.id })).rejects.toThrow("已登记的本机后台")
+      expect((await command("git", ["branch", "--show-current"], { cwd: record.path })).stdout.trim()).toBe(record.branch)
+      expect(host.bindingRequests).toHaveLength(count)
     } finally {
-      writeGitSettingsAt(getDesktopDataDir(), current)
+      host.localDaemon = true
     }
   })
   it("rejects malformed saved formats instead of guessing a migration", () => {

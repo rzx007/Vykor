@@ -11,9 +11,7 @@ import { getDataRoot, getWorkspacesDir, getManagedWorkspaceRoots } from "@vykor/
 
 import type { HttpTransport, VykorClient } from "@rzx/client"
 import { isHostPermissionRun, isOrdinaryPermissionRequest } from "@vykor/protocol"
-import { SystemResource } from "@vykor/daemon-admin/configuration"
-import { DevelopmentResource } from "@vykor/daemon-admin/workspace"
-import { ProjectResource } from "./project-resource"
+import { saveDefaultModelOnce } from "../provider/provider-defaults-service"
 import type {
   CheckoutDesktopProjectBranchInput,
   CreateDesktopProjectBranchInput,
@@ -30,7 +28,6 @@ import type {
   SetDefaultDesktopProjectShellInput,
   SendDesktopPromptInput,
   SetDefaultDesktopModelInput,
-  SetDefaultDesktopPermissionModeInput,
 } from "../../../shared/session-types"
 import { resolveDesktopAttachmentSupport } from "../../../shared/attachment-types"
 import { IpcEvents } from "../../../shared/ipc-channels"
@@ -46,13 +43,9 @@ import { SessionSubscriptionService } from "./session-subscription-service"
 import { ScheduledActivitySubscriptionService } from "../activity/scheduled-activity-subscription-service"
 import type { DesktopScheduledActivityUpdate } from "../../../shared/activity-types"
 import {
-  requirePermissionMode,
   requireString,
-  resolveProviderForModel,
   SessionOperations,
-  toDesktopProject,
 } from "./session-operations"
-
 
 export type DesktopSessionConnection = Pick<
   DaemonConnectionService,
@@ -61,7 +54,6 @@ export type DesktopSessionConnection = Pick<
   | "onInvalidated"
   | "refreshClient"
   | "restart"
-  | "switchDataDirectory"
   | "dispose"
   | "freezeForDataRootMigration"
 > &
@@ -70,6 +62,7 @@ export type DesktopSessionConnection = Pick<
       DaemonConnectionService,
       | "getTransport"
       | "connectedStorePath"
+      | "assertLocalDaemon"
       | "invalidateIfDaemonReplaced"
       | "getComputerBridge"
       | "revokeComputerRun"
@@ -119,10 +112,16 @@ export class DesktopSessionService {
   }
 
   sessionHostInfo(): DesktopSessionHostInfo {
-    workspaceService.configureAllowedRoots({ configDir: getDataRoot(), workspacesDir: getWorkspacesDir() })
+    workspaceService.configureAllowedRoots({
+      configDir: getDataRoot(),
+      workspacesDir: getWorkspacesDir(),
+    })
     let documentsDir = ""
-    try { documentsDir = app.getPath("documents") }
-    catch { /* The OS may have disconnected its redirected Documents folder. */ }
+    try {
+      documentsDir = app.getPath("documents")
+    } catch {
+      /* The OS may have disconnected its redirected Documents folder. */
+    }
     return {
       documentsDir,
       managedWorkspaceRoots: getManagedWorkspaceRoots(),
@@ -131,8 +130,8 @@ export class DesktopSessionService {
     }
   }
 
-  async bootstrap(): Promise<DesktopRuntimeBootstrap> {
-    const client = await this.agentClient()
+  async bootstrap(connectedClient?: VykorClient): Promise<DesktopRuntimeBootstrap> {
+    const client = connectedClient ?? (await this.agentClient())
     const [defaults, providers, capabilities] = await Promise.all([
       client.runtime.getDefaults(),
       client.runtime.listModels(),
@@ -143,8 +142,7 @@ export class DesktopSessionService {
       model: defaults.model,
       provider: defaults.provider,
     })
-    const defaultModel =
-      defaults.modelDisabled ? null : (runtimeSnapshot.defaultModel ?? null)
+    const defaultModel = defaults.modelDisabled ? null : (runtimeSnapshot.defaultModel ?? null)
     const defaultProvider = runtimeSnapshot.defaultProvider
     const defaultPermissionMode = defaults.approvalMode
 
@@ -184,47 +182,47 @@ export class DesktopSessionService {
   }
 
   async inspectProject(inputPath: string): Promise<DesktopProjectDetails> {
-    const client = await this.projectInspectionClient()
+    const client = await this.agentClient()
     return await this.operations.inspectProject(client, inputPath)
+  }
+
+  async readProjectGit(path: string): Promise<DesktopProjectDirectory> {
+    const { projects } = await this.agentClient()
+    return { path, ...await projects.gitState({ path }) }
   }
 
   async checkoutProjectBranch(
     input: CheckoutDesktopProjectBranchInput
   ): Promise<DesktopProjectDetails> {
-    const client = await this.projectInspectionClient()
+    const client = await this.agentClient()
     return await this.operations.checkoutProjectBranch(client, input)
   }
 
   async createProjectBranch(
     input: CreateDesktopProjectBranchInput
   ): Promise<DesktopProjectDetails> {
-    const client = await this.projectInspectionClient()
+    const client = await this.agentClient()
     return await this.operations.createProjectBranch(client, input)
   }
 
   async renameProject(input: RenameDesktopProjectInput): Promise<DesktopProject> {
-    const client = { projects: new ProjectResource(await this.daemonTransport()) }
+    const client = await this.agentClient()
     return await this.operations.renameProject(client, input)
   }
 
   async setProjectPinned(input: PinDesktopProjectInput): Promise<DesktopProject> {
-    const client = { projects: new ProjectResource(await this.daemonTransport()) }
+    const client = await this.agentClient()
     return await this.operations.setProjectPinned(client, input)
   }
 
   async setProjectDefaultShell(input: SetDefaultDesktopProjectShellInput): Promise<DesktopProject> {
-    const client = { projects: new ProjectResource(await this.daemonTransport()) }
+    const client = await this.agentClient()
     return await this.operations.setProjectDefaultShell(client, input)
   }
 
   async removeProject(projectId: string): Promise<void> {
-    const client = { projects: new ProjectResource(await this.daemonTransport()) }
+    const client = await this.agentClient()
     await this.operations.removeProject(client, projectId)
-  }
-
-  async resolveProjectDirectory(projectIdInput: string): Promise<string> {
-    const client = { projects: new ProjectResource(await this.daemonTransport()) }
-    return await this.operations.resolveProjectDirectory(client, projectIdInput)
   }
 
   async rebindProject(
@@ -241,14 +239,14 @@ export class DesktopSessionService {
       : await dialog.showOpenDialog(options)
     const path = result.filePaths[0]
     if (result.canceled || !path) return null
-    const client = { projects: new ProjectResource(await this.daemonTransport()) }
-    const project = await client.projects.rebind(requireString(projectIdInput, "Project ID"), path)
-    return await toDesktopProject(project)
+    const client = await this.agentClient()
+    return client.projects.rebind({ projectId: requireString(projectIdInput, "Project ID"), path })
   }
 
   async openScheduledActivity(webContents: WebContents): Promise<DesktopScheduledActivityUpdate> {
+    const document = this.bindings.documentSignal(webContents)
     const client = await this.agentClient()
-    return this.activitySubscriptions.open(client, webContents)
+    return this.activitySubscriptions.open(client, webContents, document)
   }
 
   closeSession(webContentsId: number): void {
@@ -271,7 +269,11 @@ export class DesktopSessionService {
       throw new Error("电脑操作需要从主聊天发起一条新的用户消息。")
     const binding = this.bindings.primarySession(owner.id)
     if (!binding || binding.sessionId !== sessionId) throw new Error("电脑操作的主聊天已失效。")
-    const submission = { stop: new AbortController(), view: new AbortController(), binding: binding.signal }
+    const submission = {
+      stop: new AbortController(),
+      view: new AbortController(),
+      binding: binding.signal,
+    }
     const ordinarySignal = AbortSignal.any([ownerSignal, submission.stop.signal])
     const signal = AbortSignal.any([ordinarySignal, submission.view.signal, binding.signal])
     const authorize = () => {
@@ -302,7 +304,9 @@ export class DesktopSessionService {
                 if (privateSubmit && !(error instanceof ComputerPromptNotSubmittedError))
                   throw error
                 if (binding.signal.aborted)
-                  throw new Error("电脑操作的主聊天已失效，请在连接恢复后重新发送。", { cause: error })
+                  throw new Error("电脑操作的主聊天已失效，请在连接恢复后重新发送。", {
+                    cause: error,
+                  })
                 throw error
               }
             },
@@ -410,19 +414,35 @@ export class DesktopSessionService {
     const id = requireString(input?.permissionId, "权限请求 ID")
     const binding = this.bindings.primarySession(owner.id)
     const permission = this.bindings.getOwnerPermission(owner.id, id)
-    if (!binding || !permission || permission.sessionId !== input.sessionId || binding.sessionId !== input.sessionId ||
-        permission.status !== "pending")
+    if (
+      !binding ||
+      !permission ||
+      permission.sessionId !== input.sessionId ||
+      binding.sessionId !== input.sessionId ||
+      permission.status !== "pending"
+    )
       throw new Error("这项审批已失效。")
     const assertCurrent = () => {
       const current = this.bindings.getOwnerPermission(owner.id, id)
       if (isOrdinaryPermissionRequest(permission) && input.decision !== "session") {
-        const run = permission.runId && binding.state.buckets[binding.sessionId]?.runs[permission.runId]
-        if (!run || run.sessionId !== binding.sessionId || run.status !== "running" || !isHostPermissionRun(run))
+        const run =
+          permission.runId && binding.state.buckets[binding.sessionId]?.runs[permission.runId]
+        if (
+          !run ||
+          run.sessionId !== binding.sessionId ||
+          run.status !== "running" ||
+          !isHostPermissionRun(run)
+        )
           throw new Error("这项审批已失效。")
       }
-      if (binding.signal.aborted || this.bindings.primarySession(owner.id) !== binding ||
-          current?.status !== "pending" || current.runId !== permission.runId ||
-          current.toolName !== permission.toolName || current.updatedAt !== permission.updatedAt)
+      if (
+        binding.signal.aborted ||
+        this.bindings.primarySession(owner.id) !== binding ||
+        current?.status !== "pending" ||
+        current.runId !== permission.runId ||
+        current.toolName !== permission.toolName ||
+        current.updatedAt !== permission.updatedAt
+      )
         throw new Error("这项审批已失效。")
     }
     assertCurrent()
@@ -451,44 +471,13 @@ export class DesktopSessionService {
   }
 
   async setDefaultModel(input: SetDefaultDesktopModelInput): Promise<DesktopRuntimeBootstrap> {
-    const model = requireString(input.model, "模型")
     const client = await this.agentClient()
-    const provider = await resolveProviderForModel(client, model, input.provider)
-    if (input.effort !== undefined && typeof input.effort !== "string")
-      throw new Error("推理强度必须是文本。")
-    if (input.effort) {
-      const known = (await client.runtime.listModels())
-        .flatMap((item) => item.models)
-        .find((item) => item.id === model && (!provider || item.providerName === provider))
-      if (!known?.reasoningEfforts?.includes(input.effort))
-        throw new Error("所选模型不支持这一推理强度。")
+    await saveDefaultModelOnce(client.providers, input)
+    try {
+      return await this.bootstrap(client)
+    } catch (error) {
+      throw new Error("默认模型已保存，但读取模型列表失败。", { cause: error })
     }
-    const system = new SystemResource(await this.daemonTransport(client))
-    await system.patchSettings({
-      model,
-      modelDisabled: false,
-      ...(input.effort !== undefined ? { effort: input.effort } : {}),
-      ...(provider ? { provider } : {}),
-    })
-    return await this.bootstrap()
-  }
-
-  async setDefaultPermissionMode(
-    input: SetDefaultDesktopPermissionModeInput
-  ): Promise<DesktopRuntimeBootstrap> {
-    const permissionMode = requirePermissionMode(input.permissionMode)
-    const system = new SystemResource(await this.daemonTransport())
-    const settings = await system.getSettings()
-    const permission = settings["permission"]
-    await system.patchSettings({
-      permission: {
-        ...(permission && typeof permission === "object" && !Array.isArray(permission)
-          ? permission
-          : {}),
-        mode: permissionMode,
-      },
-    })
-    return await this.bootstrap()
   }
 
   async dispose(): Promise<void> {
@@ -505,15 +494,13 @@ export class DesktopSessionService {
     )
   }
 
-  private async projectInspectionClient() {
-    const transport = await this.daemonTransport()
-    return {
-      projects: new ProjectResource(transport),
-      development: new DevelopmentResource(transport),
-    }
-  }
   onDaemonInvalidated(listener: () => void): () => void {
     return this.connection.onInvalidated(listener)
+  }
+
+  assertLocalDaemon(client: VykorClient): void {
+    if (!this.connection.assertLocalDaemon) throw new Error("需要已登记的本机后台服务。")
+    this.connection.assertLocalDaemon(client)
   }
 
   async refreshAgentClient(): Promise<VykorClient> {
@@ -539,13 +526,6 @@ export class DesktopSessionService {
         window.webContents.send(IpcEvents.sessionDaemonRestarted)
     }
     await activity
-  }
-
-  async switchDataDirectory(
-    _directory: string,
-    _options: { stopActive?: boolean; storePath?: string } = {}
-  ): Promise<void> {
-    throw new Error("旧的只切换数据库入口已停用，请使用用户数据根迁移。")
   }
 
   agentClient(): Promise<VykorClient> {

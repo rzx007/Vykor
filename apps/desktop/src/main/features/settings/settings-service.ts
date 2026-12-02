@@ -1,5 +1,4 @@
 import type { ProtocolClient, VykorClient } from "@rzx/client"
-import { SystemResource } from "@vykor/daemon-admin/configuration"
 
 import {
   buildDesktopSettingsSnapshot,
@@ -12,7 +11,6 @@ import {
 import type {
   DesktopSettingsSnapshot,
   DesktopLinkOpeningMode,
-  UpdateDesktopAgentEnvironmentInput,
   UpdateDesktopBrowserDeveloperModeInput,
   UpdateDesktopLinkOpeningModeInput,
   UpdateDesktopCustomInstructionsInput,
@@ -20,7 +18,6 @@ import type {
   UpdateDesktopDefaultTerminalShellInput,
   UpdateDesktopNotificationModeInput,
   UpdateDesktopNotificationSoundsInput,
-  UpdateDesktopMemorySettingsInput,
   UpdateDesktopReasoningVisibilityInput,
 } from "../../../shared/settings-types"
 import { desktopSessionService } from "../session/session-service"
@@ -33,7 +30,7 @@ import {
 
 interface SettingsClient {
   protocol: Pick<ProtocolClient, "capabilities">
-  system: Pick<SystemResource, "getSettings" | "patchSettings">
+  system: Pick<VykorClient["system"], "getSettings" | "patchSettings">
 }
 
 export interface DesktopSettingsServiceDependencies {
@@ -43,13 +40,9 @@ export interface DesktopSettingsServiceDependencies {
   patchPreferences: typeof patchDesktopPreferences
 }
 
-async function settingsClient(agent: VykorClient): Promise<SettingsClient> {
-  return { protocol: agent.protocol, system: new SystemResource(await desktopSessionService.daemonTransport(agent)) }
-}
-
 const defaultDependencies: DesktopSettingsServiceDependencies = {
-  daemonClient: async () => settingsClient(await desktopSessionService.agentClient()),
-  refreshDaemonClient: async () => settingsClient(await desktopSessionService.refreshAgentClient()),
+  daemonClient: () => desktopSessionService.agentClient(),
+  refreshDaemonClient: () => desktopSessionService.refreshAgentClient(),
   getPreferences: getDesktopPreferences,
   patchPreferences: patchDesktopPreferences,
 }
@@ -67,25 +60,9 @@ export class DesktopSettingsService {
     input: UpdateDesktopCustomInstructionsInput
   ): Promise<DesktopSettingsSnapshot> {
     if (typeof input.content !== "string") throw new Error("自定义指令必须是文本。")
-    return this.withDaemonRetry(async (client) => {
-      const settings = await client.system.patchSettings({ systemPrompt: input.content })
-      return buildDesktopSettingsSnapshot(settings, this.dependencies.getPreferences())
-    })
-  }
-
-  async updateMemorySettings(
-    input: UpdateDesktopMemorySettingsInput
-  ): Promise<DesktopSettingsSnapshot> {
-    if (
-      (input.enabled === undefined && input.autoExtractEnabled === undefined) ||
-      (input.enabled !== undefined && typeof input.enabled !== "boolean") ||
-      (input.autoExtractEnabled !== undefined && typeof input.autoExtractEnabled !== "boolean")
-    )
-      throw new Error("记忆设置必须是开关值。")
-    return this.withDaemonRetry(async (client) => {
-      const settings = await client.system.patchSettings({ memory: input })
-      return buildDesktopSettingsSnapshot(settings, this.dependencies.getPreferences())
-    })
+    const { system } = await this.dependencies.daemonClient()
+    const settings = await system.patchSettings({ systemPrompt: input.content })
+    return buildDesktopSettingsSnapshot(settings, this.dependencies.getPreferences())
   }
 
   async updateReasoningVisibility(
@@ -94,10 +71,9 @@ export class DesktopSettingsService {
     if (typeof input.showReasoning !== "boolean") {
       throw new Error("思考过程展示开关必须是布尔值。")
     }
-    return this.withDaemonRetry(async (client) => {
-      const settings = await client.system.patchSettings({ showReasoning: input.showReasoning })
-      return buildDesktopSettingsSnapshot(settings, this.dependencies.getPreferences())
-    })
+    const { system } = await this.dependencies.daemonClient()
+    const settings = await system.patchSettings({ showReasoning: input.showReasoning })
+    return buildDesktopSettingsSnapshot(settings, this.dependencies.getPreferences())
   }
 
   async updateBrowserDeveloperMode(
@@ -147,7 +123,10 @@ export class DesktopSettingsService {
 
   updateInteractiveUiEnabled(enabled: unknown): boolean {
     if (typeof enabled !== "boolean") throw new Error("生成交互界面的设置必须是开关值。")
-    return this.dependencies.patchPreferences({ interactiveUiEnabled: enabled }).interactiveUiEnabled === true
+    return (
+      this.dependencies.patchPreferences({ interactiveUiEnabled: enabled }).interactiveUiEnabled ===
+      true
+    )
   }
 
   async updateLinkOpeningMode(
@@ -182,24 +161,6 @@ export class DesktopSettingsService {
     const defaultTerminalShellId = normalizeDefaultTerminalShellId(input.defaultTerminalShellId)
     const preferences = this.dependencies.patchPreferences({ defaultTerminalShellId })
     return this.snapshotWithPreferences(preferences)
-  }
-
-  async updateAgentEnvironment(
-    input: UpdateDesktopAgentEnvironmentInput
-  ): Promise<DesktopSettingsSnapshot> {
-    if (input.environment !== "native" && input.environment !== "wsl") {
-      throw new Error("未知的智能体运行环境，请选择本机或 WSL。")
-    }
-    return this.withDaemonRetry(async (client) => {
-      const settings = await client.system.patchSettings({
-        agentEnvironment: { kind: input.environment },
-      })
-      const capabilities = await client.protocol.capabilities()
-      return buildDesktopSettingsSnapshot(settings, this.dependencies.getPreferences(), {
-        restartRequired: true,
-        wslSupported: capabilities.agentEnvironments?.wsl ?? false,
-      })
-    })
   }
 
   private async snapshotWithPreferences(

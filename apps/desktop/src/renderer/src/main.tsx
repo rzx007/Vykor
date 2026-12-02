@@ -1,4 +1,4 @@
-import { flushRendererBusinessData } from "./lib/business-data"
+import { flushRendererBusinessData, recordLegacyBusinessScan } from "./lib/business-data"
 import { toast } from "./lib/toast"
 import "./assets/main.css"
 
@@ -16,6 +16,7 @@ if (location.hash !== "#/pet") window.desktop?.businessData.onFlushRequested(asy
   if (freeze) document.documentElement.inert = true
   try {
     await flushRendererBusinessData()
+    if (freeze) await recordLegacyBusinessScan()
   } catch (error) {
     toast.error("业务草稿未保存，已停止关闭或迁移，请重试保存。 ")
     throw error
@@ -23,22 +24,7 @@ if (location.hash !== "#/pet") window.desktop?.businessData.onFlushRequested(asy
 }, () => { document.documentElement.inert = false })
 applyStartupTheme()
 
-async function render(): Promise<void> {
-  if (location.hash === "#/legacy-storage" && location.protocol === "file:") return
-  if (location.protocol === "vykor-desktop:" && location.hash !== "#/pet") {
-    const marker = "vykor.desktop.file-storage-copied.v2"
-    try {
-      if (!localStorage.getItem(marker)) {
-        const values = await window.desktop.sessions.legacyRendererStorage()
-        for (const [key, value] of Object.entries(values))
-          if (localStorage.getItem(key) === null) localStorage.setItem(key, value)
-        applyStartupTheme()
-        localStorage.setItem(marker, "true")
-      }
-    } catch {
-      toast.error("旧页面存储读取失败，下次启动时会重试。")
-    }
-  }
+function render(): void {
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <Suspense>
@@ -51,4 +37,4 @@ async function render(): Promise<void> {
 }
 
 watchStartupOverlay()
-void render()
+render()

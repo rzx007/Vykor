@@ -20,7 +20,6 @@ import { createOrdinarySessionOperationsRoutes } from "./routes/ordinary-session
 import type { CommandCatalogProvider } from "../commands/commands.js";
 import type { DurableAgentApplication } from "../application/daemon-application.js";
 import type { AttachmentService } from "../application/attachments/attachment-service.js";
-import type { RegisteredDaemonControl } from "../daemon-host/registered-daemon.js";
 import type { BrowserHost } from "../application/browser-tools/browser-host.js";
 import { DesktopBrowserBridge } from "../application/browser-tools/browser-bridge.js";
 import { DesktopComputerBridge } from "../application/computer-tools/computer-bridge.js";
@@ -73,12 +72,19 @@ import { createComputerHostRoutes } from "./routes/computer-host.js";
 import { createChannelRoutes } from "./routes/channel.js";
 import { createChannelControlRoutes } from "./routes/channel-control.js";
 import { createScheduleRoutes } from "./routes/schedules.js";
+import { createEnvironmentSettingsRoutes } from "./routes/environment-settings.js";
+import { createPersonalizationSettingsRoutes } from "./routes/personalization-settings.js";
 import { createRetiredNotesRoutes } from "./routes/notes.js";
 import { HttpEventHub } from "./routes/events.js";
 import { scopedSessionActivity } from "./routes/session-activity.js";
 import { createGitRoutes } from "./routes/git.js";
+import { GitReviewService } from "../application/default-services/projects/git-review-service.js";
+import { readWorkspaceGitEnvironment, runWorkspaceGit } from "../application/projects/workspace-git.js";
+import { wslPathToHostPath } from "@vykor/sandbox";
 import { createJobRoutes } from "./routes/job.js";
 import { createMcpRoutes } from "./routes/mcp.js";
+import { createMcpConfigurationRoutes } from "./routes/mcp-configuration.js";
+import { McpConfigApplicationService } from "../application/mcp/mcp-config-application-service.js";
 import { createMemoryRoutes } from "./routes/memory.js";
 import { createFactsRoutes } from "./routes/facts.js";
 import { createPermissionRoutes } from "./routes/permission.js";
@@ -155,7 +161,6 @@ export interface VykorServerOptions {
   desktopComputerToken?: string;
   /** Allow BrowserDeveloper for a trusted host that implements executeDeveloper. Defaults to false. */
   enableBrowserDeveloper?: boolean;
-  registeredDaemonControl?: RegisteredDaemonControl;
   deferBackgroundActivation?: boolean;
   services?: VykorServerServices;
   version?: string;
@@ -257,10 +262,10 @@ export class VykorHttpServer {
     this.jobs = this.application.jobs;
     this.eventHub = new HttpEventHub(this.application.events);
     this.terminalEvents = new TerminalHttpEventHub(this.terminals);
-    this.mountRoutes(options.registeredDaemonControl, computerToken, options.outsideProjectWorkspaceRoot ?? getWorkspacesDir(), async (cwd) => {
+    this.mountRoutes(computerToken, options.outsideProjectWorkspaceRoot ?? getWorkspacesDir(), async (cwd) => {
       if (cwd && options.getSettingsForCwd) return { ...await options.getSettingsForCwd(cwd) };
       return await this.services.settings?.get() ?? { ...(options.getSettings?.() ?? options.settings) };
-    });
+    }, options.executionSurface === "cli_advanced");
   }
 
   get url(): string | undefined {
@@ -343,10 +348,10 @@ export class VykorHttpServer {
   }
 
   private mountRoutes(
-    registeredDaemon: RegisteredDaemonControl | undefined,
     computerToken: string | undefined,
     outsideRoot: string,
     resolveRuntimeSettings: (cwd?: string) => Promise<Record<string, unknown>>,
+    nativeOnly: boolean,
   ): void {
     const dataRoot = getDataRoot();
     const access = new SessionAccess(
@@ -400,6 +405,19 @@ export class VykorHttpServer {
       }
     });
 
+    this.app.use("/mcp/configuration/*", async (c, next) => {
+      // Same-origin browser reads can omit Origin. Node fetch also sends
+      // Sec-Fetch-Mode, so distinguish the browser using Sec-Fetch-Site.
+      if (c.req.header("origin") !== undefined || c.req.header("sec-fetch-site") !== undefined) {
+        c.res = errorResponse(403, "MCP configuration requires a native management connection");
+      } else if (!this.token) {
+        c.res = errorResponse(401, "MCP configuration requires an authenticated management connection");
+      } else {
+        await next();
+      }
+      c.res.headers.set("cache-control", "no-store");
+    });
+
     this.app.use("*", async (c, next) => {
       const origin = c.req.header("origin");
       if (!origin || c.req.path.startsWith("/browser-host/")
@@ -450,6 +468,14 @@ export class VykorHttpServer {
       }
       await next();
     });
+
+    for (const path of ["/providers/connection-test", "/providers/default-model", "/providers/:id/removal"]) {
+      this.app.use(path, async (c, next) => {
+        if (!this.token) return errorResponse(401, "Provider management requires an authenticated connection");
+        await next();
+        c.res.headers.set("cache-control", "no-store");
+      });
+    }
 
     this.app.get("/session-access", c =>
       this.token && !c.req.header("origin")
@@ -569,6 +595,7 @@ export class VykorHttpServer {
         commandCatalog: this.services.commandCatalog,
         resolveRuntimeSettings,
         settingsService: this.services.settings,
+        settingsLibraryID: this.store.libraryId,
         providerService: this.services.provider,
         modelService: this.services.model,
         control: this.application.control,
@@ -583,7 +610,24 @@ export class VykorHttpServer {
         pluginLifecycle: this.application.pluginLifecycle,
       }),
     );
-    this.app.route("/", createMaintenanceRoutes({ registeredDaemon, maintenance: this.application.createMaintenanceService?.({ settings: this.services.settings, logs: () => this.maintenanceLogs,
+    if (this.services.settings) {
+      this.app.route("/settings", createEnvironmentSettingsRoutes({
+        resolveSettings: resolveRuntimeSettings, nativeOnly,
+        invalidateRuntimes: () => this.application.control.invalidateRuntimes(),
+      }));
+    }
+    const { memory, settings } = this.services;
+    const inspectPersonalization = this.application.inspectPersonalization?.bind(this.application);
+    if (memory && settings && inspectPersonalization) {
+      this.app.route("/settings", createPersonalizationSettingsRoutes({
+        project: projectId => this.store.projects.get(projectId), inspect: inspectPersonalization, memory,
+        refreshSettings: async () => {
+          await settings.get();
+          await this.application.control.invalidateRuntimes();
+        },
+      }));
+    }
+    this.app.route("/", createMaintenanceRoutes({ maintenance: this.application.createMaintenanceService?.({ settings: this.services.settings, logs: () => this.maintenanceLogs,
       beforeClose: () => {
         access.retireForApplicationClose();
         this.closeDesktopBridges();
@@ -657,7 +701,28 @@ export class VykorHttpServer {
         operations: this.application.mcpOAuthOperations,
       }),
     );
-    this.app.route("/git", createGitRoutes({ gitService: this.services.git }));
+    this.app.route("/mcp/configuration", createMcpConfigurationRoutes(
+      new McpConfigApplicationService({ coordinator: this.application.mcpRuntimes }),
+    ));
+    this.app.route("/git", createGitRoutes({
+      gitService: this.services.git,
+      sessionReview: async (sessionId) => {
+        const session = this.application.queries.getSession(sessionId);
+        if (!session) return undefined;
+        const environment = readWorkspaceGitEnvironment(await resolveRuntimeSettings(sessionSettingsRoot(session)));
+        const git = new GitReviewService(async (cwd, args, maxBuffer) => {
+          const result = await runWorkspaceGit(args, cwd, environment, { maxBuffer });
+          if (result.code !== 0) throw new Error(result.stderr || result.stdout || "Git 执行失败。");
+          if (environment.kind === "wsl" && args.includes("--show-toplevel")) {
+            const path = wslPathToHostPath(result.stdout.trim());
+            if (!path) throw new Error("会话仓库没有可读取的宿主路径。");
+            return path;
+          }
+          return result.stdout;
+        });
+        return { cwd: session.cwd, git };
+      },
+    }));
     this.app.route("/channels", createChannelRoutes(this.application.channels));
     this.app.route(
       "/channels",
@@ -673,7 +738,7 @@ export class VykorHttpServer {
     );
     this.app.route(
       "/schedules",
-      createScheduleRoutes({ schedules: this.application.schedules }),
+      createScheduleRoutes({ schedules: this.application.schedules, libraryId: this.store.libraryId }),
     );
     this.app.route("/notes", createRetiredNotesRoutes());
     this.app.route(
@@ -719,7 +784,8 @@ export class VykorHttpServer {
       "/terminals",
       createTerminalRoutes(this.terminals, this.terminalEvents),
     );
-    this.app.route("/projects", createProjectRoutes(this.application.projects));
+    this.app.route("/projects", createProjectRoutes(this.application.projects,
+      async path => nativeOnly ? { kind: "native" } : readWorkspaceGitEnvironment(await resolveRuntimeSettings(path))));
     this.app.route("/sessions", createSessionFileRoutes(this.application.files, access));
     this.app.route("/sessions", createAuxiliarySessionRoutes({
       access, libraryId: this.store.libraryId, queries: this.application.queries,

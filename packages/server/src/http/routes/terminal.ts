@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 
-import type { TerminalEvent, TerminalRuntime, TerminalSignal } from "@vykor/protocol";
+import type { TerminalEvent, TerminalRuntime, TerminalShellPreferences, TerminalSignal } from "@vykor/protocol";
 
 import {
   DaemonTerminalError,
@@ -116,6 +116,7 @@ export function createTerminalRoutes(
           name: optionalText(body.name),
           shell: optionalText(body.shell),
           shellArgs: readShellArgs(body.shellArgs),
+          ...(body.shellPreferences === undefined ? {} : { shellPreferences: readShellPreferences(body.shellPreferences) }),
           command: optionalText(body.command),
           env: readTerminalEnvironment(body.env),
           cwd: optionalText(body.cwd),
@@ -138,7 +139,11 @@ export function createTerminalRoutes(
     .get("/:terminalId/output", async (c) => {
       try {
         return jsonResponse({
-          snapshot: await terminals.read(c.req.param("terminalId")),
+          snapshot: await terminals.read({
+            terminalId: c.req.param("terminalId"),
+            after: readOutputInteger(c.req.query("after"), "after", 0),
+            maxChars: readOutputInteger(c.req.query("maxChars"), "maxChars", 1),
+          }),
         });
       } catch (error) {
         return terminalError(error, 404);
@@ -195,6 +200,33 @@ function readShellArgs(value: unknown): string[] | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.length > 100 || !value.every((arg) => typeof arg === "string" && arg.length <= 4096 && !arg.includes("\0"))) throw new DaemonTerminalError(400, "shellArgs must be a list of separate string arguments.");
   return value;
+}
+
+function readShellPreferences(value: unknown): TerminalShellPreferences {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new DaemonTerminalError(400, "shellPreferences must be an object.");
+  const { nativeId, native, wsl } = value as Record<string, unknown>;
+  if (nativeId !== undefined && !optionalText(nativeId))
+    throw new DaemonTerminalError(400, "nativeId must identify an installed Shell.");
+  return { nativeId: optionalText(nativeId), native: readPreferredShell(native), wsl: readPreferredShell(wsl) };
+}
+
+function readPreferredShell(value: unknown): TerminalShellPreferences["native"] {
+  if (value === undefined) return undefined;
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const shell = value as Record<string, unknown>;
+    const executable = optionalText(shell.executable);
+    if (executable && !executable.includes("\0")) return { executable, args: readShellArgs(shell.args) };
+  }
+  throw new DaemonTerminalError(400, "A preferred Shell executable is required.");
+}
+
+function readOutputInteger(value: string | undefined, field: string, minimum: number): number | undefined {
+  if (value === undefined) return undefined;
+  const integer = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(integer) || integer < minimum)
+    throw new DaemonTerminalError(400, `${field} must be an integer of at least ${minimum}.`);
+  return integer;
 }
 
 function readTerminalEnvironment(value: unknown): Record<string, string> | undefined {

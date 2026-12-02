@@ -1,4 +1,5 @@
-export { type ScheduledTaskStatus, type ScheduledTaskDestination, type ScheduledTaskExecutionMode, type ScheduledRecurrenceFormat, type ScheduledOverlapPolicy, type ScheduledMissedRunPolicy, type ScheduledPermissionProfile, type ScheduledStopPolicy, type ScheduledTaskRecord, type ScheduledRunCause, type ScheduledRunStatus, type ScheduledRunRecord } from "@vykor/domain-contracts/schedules";
+export { type ScheduledTaskStatus, type ScheduledTaskDestination, type ScheduledTaskExecutionMode, type ScheduledRecurrenceFormat, type ScheduledOverlapPolicy, type ScheduledMissedRunPolicy, type ScheduledPermissionProfile, type ScheduledStopPolicy, type ScheduledTaskRecord, type ScheduledTaskStatusSummary, type ScheduledRunCause, type ScheduledRunStatus, type ScheduledRunRecord } from "@vykor/domain-contracts/schedules";
+export type { ScheduledRunRequestAccepted, ScheduledRunRequestResult } from "@vykor/domain-contracts/schedules";
 import type { ScheduledTaskStatus, ScheduledTaskDestination, ScheduledTaskExecutionMode, ScheduledRecurrenceFormat, ScheduledOverlapPolicy, ScheduledMissedRunPolicy, ScheduledPermissionProfile, ScheduledStopPolicy, ScheduledTaskRecord } from "@vykor/domain-contracts/schedules";
 export interface CreateScheduledTaskInput {
   id?: string;
@@ -33,3 +34,5 @@ export type UpdateScheduledTaskInput = Partial<
   nextRunAt?: number | null;
   runCount?: number;
 };
+
+export type UpdateScheduledTaskRequest = UpdateScheduledTaskInput & { expectedUpdatedAt: number };

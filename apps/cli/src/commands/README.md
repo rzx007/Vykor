@@ -1,6 +1,6 @@
 # CLI 命令
 
-渠道、插件和 MCP 命令使用 [daemon 管理子入口](../../../../packages/daemon-admin/README.md) 调用现有路由，交互和显示保留在 CLI。
+渠道、插件和 MCP 命令经 SDK 的对应资源调用 daemon，交互和显示保留在 CLI。 [SDK 资源](../../../../packages/client/src/resources/README.md)
 
 命令参数在这里转换为应用调用，普通入口由 ../program.ts 注册，状态由对应应用服务持有，结果返回终端。新增命令及所属 __test__/ 放在本分类。
 

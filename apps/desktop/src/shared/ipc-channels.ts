@@ -52,7 +52,6 @@ import type {
   SetDefaultDesktopProjectShellInput,
   SendDesktopPromptInput,
   SetDefaultDesktopModelInput,
-  SetDefaultDesktopPermissionModeInput,
 } from "./session-types"
 import type { DesktopScheduledActivityUpdate } from "./activity-types"
 import type { DesktopPluginAppsAPI } from "./plugin-app-types"
@@ -82,8 +81,12 @@ import type {
   DesktopScheduledStatus,
   DesktopScheduledTask,
   ListDesktopScheduledRunsInput,
-  UpdateDesktopScheduledTaskInput,
+  ReconcileDesktopScheduledRunResult,
+  RunDesktopScheduledTaskInput,
+  RunDesktopScheduledTaskResult,
+  UpdateDesktopScheduledTaskRequest,
 } from "./schedule-types"
+import type { PreparedScheduleRun } from "@rzx/client"
 import type {
   CreateDesktopNoteInput,
   DesktopNote,
@@ -92,11 +95,10 @@ import type {
   SaveDesktopNoteOrganizationInput,
 } from "./note-types"
 import type {
-  ActivateDesktopProviderInput,
   ConnectDesktopProviderInput,
   DesktopProviderSnapshot,
   DisconnectDesktopProviderInput,
-  CreateDesktopCustomProviderInput,
+  DesktopCustomProviderInput,
   UpdateDesktopCatalogProviderHeadersInput,
   UpdateDesktopCustomProviderInput,
   RemoveDesktopCustomProviderInput,
@@ -132,7 +134,6 @@ import type {
 import type {
   DesktopSettingsSnapshot,
   DesktopDaemonAutoStartSnapshot,
-  UpdateDesktopAgentEnvironmentInput,
   UpdateDesktopBrowserDeveloperModeInput,
   UpdateDesktopLinkOpeningModeInput,
   DesktopLinkOpeningMode,
@@ -141,7 +142,6 @@ import type {
   UpdateDesktopDefaultTerminalShellInput,
   UpdateDesktopNotificationModeInput,
   UpdateDesktopNotificationSoundsInput,
-  UpdateDesktopMemorySettingsInput,
   UpdateDesktopReasoningVisibilityInput,
 } from "./settings-types"
 import type {
@@ -247,10 +247,10 @@ export const IpcChannels = {
   sessionReadAccess: "session:read-access",
   sessionHostInfo: "session:host-info",
   sessionLocalProjectAvailability: "session:local-project-availability",
-  sessionLegacyRendererStorage: "session:legacy-renderer-storage",
   sessionDaemonStatus: "session:daemon-status",
   sessionChooseProject: "session:choose-project",
   sessionReadLocalProjectDirectory: "session:read-local-project-directory",
+  sessionReadProjectGit: "session:read-project-git",
   sessionInspectProject: "session:inspect-project",
   projectRename: "project:rename",
   projectSetPinned: "project:set-pinned",
@@ -277,7 +277,6 @@ export const IpcChannels = {
   sessionCancelPendingComputerPrompt: "session:cancel-pending-computer-prompt",
   sessionReplyHostPermission: "session:reply-host-permission",
   sessionSetDefaultModel: "session:set-default-model",
-  sessionSetDefaultPermissionMode: "session:set-default-permission-mode",
 
   attachmentOpen: "attachment:open",
   attachmentSaveAs: "attachment:save-as",
@@ -315,6 +314,8 @@ export const IpcChannels = {
   scheduleUpdate: "schedule:update",
   scheduleRemove: "schedule:remove",
   scheduleRunNow: "schedule:run-now",
+  schedulePendingRuns: "schedule:pending-runs",
+  scheduleReconcileRun: "schedule:reconcile-run",
   scheduleListRuns: "schedule:list-runs",
   scheduleSetRunUnread: "schedule:set-run-unread",
 
@@ -328,7 +329,6 @@ export const IpcChannels = {
 
   providerSnapshot: "provider:snapshot",
   providerConnect: "provider:connect",
-  providerActivate: "provider:activate",
   providerDisconnect: "provider:disconnect",
   providerCatalogHeadersUpdate: "provider:catalog-headers-update",
   providerCustomCreate: "provider:custom-create",
@@ -365,12 +365,10 @@ export const IpcChannels = {
   pluginEnable: "plugin:enable",
   pluginDisable: "plugin:disable",
   pluginUninstall: "plugin:uninstall",
-  pluginReload: "plugin:reload",
   pluginImportArchive: "plugin:import-archive",
   pluginConfirmArchive: "plugin:confirm-archive",
   pluginCancelArchive: "plugin:cancel-archive",
   marketplaceCatalog: "plugin:marketplaceCatalog",
-  marketplaceSources: "plugin:marketplaceSources",
   marketplaceAddSource: "plugin:marketplaceAddSource",
   marketplaceSetSourceEnabled: "plugin:marketplaceSetSourceEnabled",
   marketplaceRemoveSource: "plugin:marketplaceRemoveSource",
@@ -394,10 +392,8 @@ export const IpcChannels = {
   permissionSettingsCheck: "settings:permissions:check",
   permissionSettingsRevoke: "settings:permissions:revoke",
   settingsUpdateCustomInstructions: "settings:update-custom-instructions",
-  settingsUpdateMemorySettings: "settings:update-memory-settings",
   settingsUpdateNotificationMode: "settings:update-notification-mode",
   settingsUpdateNotificationSounds: "settings:update-notification-sounds",
-  settingsUpdateAgentEnvironment: "settings:update-agent-environment",
   settingsUpdateReasoningVisibility: "settings:update-reasoning-visibility",
   settingsUpdateBrowserDeveloperMode: "settings:update-browser-developer-mode",
   settingsGetLinkOpeningMode: "settings:get-link-opening-mode",
@@ -604,20 +600,12 @@ export interface IpcInvokeMap
     args: [input: UpdateDesktopCustomInstructionsInput]
     result: DesktopSettingsSnapshot
   }
-  [IpcChannels.settingsUpdateMemorySettings]: {
-    args: [input: UpdateDesktopMemorySettingsInput]
-    result: DesktopSettingsSnapshot
-  }
   [IpcChannels.settingsUpdateNotificationMode]: {
     args: [input: UpdateDesktopNotificationModeInput]
     result: DesktopSettingsSnapshot
   }
   [IpcChannels.settingsUpdateNotificationSounds]: {
     args: [input: UpdateDesktopNotificationSoundsInput]
-    result: DesktopSettingsSnapshot
-  }
-  [IpcChannels.settingsUpdateAgentEnvironment]: {
-    args: [input: UpdateDesktopAgentEnvironmentInput]
     result: DesktopSettingsSnapshot
   }
   [IpcChannels.settingsUpdateReasoningVisibility]: {
@@ -724,10 +712,10 @@ export interface IpcInvokeMap
   [IpcChannels.sessionReadAccess]: { args: [renew?: boolean]; result: DesktopSessionConnection }
   [IpcChannels.sessionHostInfo]: { args: []; result: DesktopSessionHostInfo }
   [IpcChannels.sessionLocalProjectAvailability]: { args: [paths: string[]]; result: boolean[] }
-  [IpcChannels.sessionLegacyRendererStorage]: { args: []; result: Record<string, string> }
   [IpcChannels.sessionDaemonStatus]: { args: []; result: DesktopDaemonStatus }
   [IpcChannels.sessionChooseProject]: { args: []; result: DesktopProjectDirectory | null }
   [IpcChannels.sessionReadLocalProjectDirectory]: { args: [path: string]; result: DesktopProjectDirectory }
+  [IpcChannels.sessionReadProjectGit]: { args: [path: string]; result: DesktopProjectDirectory }
   [IpcChannels.sessionInspectProject]: {
     args: [path: string]
     result: DesktopProjectDetails
@@ -780,10 +768,6 @@ export interface IpcInvokeMap
   }
   [IpcChannels.sessionSetDefaultModel]: {
     args: [input: SetDefaultDesktopModelInput]
-    result: DesktopRuntimeBootstrap
-  }
-  [IpcChannels.sessionSetDefaultPermissionMode]: {
-    args: [input: SetDefaultDesktopPermissionModeInput]
     result: DesktopRuntimeBootstrap
   }
 
@@ -889,11 +873,19 @@ export interface IpcInvokeMap
     result: DesktopScheduledTask
   }
   [IpcChannels.scheduleUpdate]: {
-    args: [id: string, input: UpdateDesktopScheduledTaskInput]
+    args: [id: string, input: UpdateDesktopScheduledTaskRequest]
     result: DesktopScheduledTask
   }
   [IpcChannels.scheduleRemove]: { args: [id: string]; result: void }
-  [IpcChannels.scheduleRunNow]: { args: [id: string]; result: DesktopScheduledRun }
+  [IpcChannels.scheduleRunNow]: {
+    args: [input: RunDesktopScheduledTaskInput]
+    result: RunDesktopScheduledTaskResult
+  }
+  [IpcChannels.schedulePendingRuns]: { args: []; result: PreparedScheduleRun[] }
+  [IpcChannels.scheduleReconcileRun]: {
+    args: [target: PreparedScheduleRun]
+    result: ReconcileDesktopScheduledRunResult
+  }
   [IpcChannels.scheduleListRuns]: {
     args: [input: ListDesktopScheduledRunsInput]
     result: DesktopScheduledRun[]
@@ -926,10 +918,6 @@ export interface IpcInvokeMap
     args: [input: ConnectDesktopProviderInput]
     result: DesktopProviderSnapshot
   }
-  [IpcChannels.providerActivate]: {
-    args: [input: ActivateDesktopProviderInput]
-    result: DesktopProviderSnapshot
-  }
   [IpcChannels.providerDisconnect]: {
     args: [input: DisconnectDesktopProviderInput]
     result: DesktopProviderSnapshot
@@ -939,7 +927,7 @@ export interface IpcInvokeMap
     result: DesktopProviderSnapshot
   }
   [IpcChannels.providerCustomCreate]: {
-    args: [input: CreateDesktopCustomProviderInput]
+    args: [input: DesktopCustomProviderInput]
     result: DesktopProviderSnapshot
   }
   [IpcChannels.providerCustomUpdate]: {
@@ -970,10 +958,6 @@ export interface IpcInvokeMap
     args: [input: DesktopPluginActionInput]
     result: DesktopPluginSnapshot
   }
-  [IpcChannels.pluginReload]: {
-    args: [input: DesktopPluginContextInput]
-    result: DesktopPluginSnapshot
-  }
   [IpcChannels.pluginImportArchive]: {
     args: [input: DesktopPluginArchiveImportInput]
     result: DesktopPluginArchiveImportResult
@@ -987,7 +971,6 @@ export interface IpcInvokeMap
     result: void
   }
   [IpcChannels.marketplaceCatalog]: { args: [input: { cwd: string; refresh?: boolean }]; result: import("@vykor/protocol").MarketplaceCatalog }
-  [IpcChannels.marketplaceSources]: { args: [input: Record<string, never>]; result: { sources: import("@vykor/protocol").MarketplaceSource[] } }
   [IpcChannels.marketplaceAddSource]: { args: [input: { url: string }]; result: { sources: import("@vykor/protocol").MarketplaceSource[] } }
   [IpcChannels.marketplaceSetSourceEnabled]: { args: [input: { sourceId: string; enabled: boolean }]; result: { sources: import("@vykor/protocol").MarketplaceSource[] } }
   [IpcChannels.marketplaceRemoveSource]: { args: [input: { sourceId: string }]; result: { sources: import("@vykor/protocol").MarketplaceSource[] } }

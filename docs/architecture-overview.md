@@ -42,7 +42,7 @@ await client.sessions.admitPrompt(sessionId, {
 await client.permissions.reply(requestId, { status: "approved", decision: "once" });
 ```
 
-公开实例只有 `protocol`、`runtime`、`sessions`、`permissions`、`attachments`、`jobs`、`events`、`files`。`runtime` 只查询已有模型、Agent persona、技能和会话 MCP 能力；`files` 按会话提供只读工作区访问。Client transport 负责 HTTP、SSE、鉴权、协议 header 和错误转换；Resource 负责把生命周期动作映射到 endpoint。Client state 先应用 snapshot，再按 SSE cursor 合并增量；`waitForRun` 复用这套流程等待指定 Run。首次快照或全局历史回放失败直接抛出；进入事件循环后，网络错误、5xx、408/425/429 触发退避重试，其他 4xx 会原样抛出并终止同步。产品需要共享的 daemon 管理操作时，使用 `@vykor/daemon-admin` 对应入口。状态仍由 daemon 保存，操作授权由 Server 和 Node 判断。 [产品接入](./product-surface-integration.md)
+公开实例通过具名资源访问会话生命周期、权限、工作区和 daemon 平台能力。`runtime` 只查询已有模型、Agent persona、技能和会话 MCP 能力；`files` 按会话提供只读工作区访问。Client transport 负责 HTTP、SSE、鉴权、协议 header 和错误转换；Resource 负责把生命周期动作映射到 endpoint。Client state 先应用 snapshot，再按 SSE cursor 合并增量；`waitForRun` 复用这套流程等待指定 Run。首次快照或全局历史回放失败直接抛出；进入事件循环后，网络错误、5xx、408/425/429 触发退避重试，其他 4xx 会原样抛出并终止同步。daemon 保存状态，Server 按连接凭据和目标记录核对操作，Node 在执行时核对实际环境。 [SDK 资源](../packages/client/src/resources/README.md) · [产品接入](./product-surface-integration.md)
 
 ### 2. Daemon Application
 
@@ -129,8 +129,7 @@ Runtime 不读取 daemon 数据库，不开 HTTP 服务，也不知道界面来�
 | `@vykor/agent-runtime` | Kernel 运行 Run/Child；Node 负责默认能力和资源生命周期 |
 | `@vykor/server` | Daemon Application、HTTP routes、运行编排、投影、恢复和运维 |
 | `@rzx/client` | 协议握手、HTTP/SSE transport、生命周期 Resources、reducer、同步控制器和指定 Run 等待 |
-| `@vykor/daemon-admin` | 首方共享的私有 HTTP 子入口，按配置、知识、工作区、渠道、MCP 和插件划分 |
-| `@vykor/services/notes` | Desktop 便签的独立存储、旧库导入和只读备份校验 |
+| `@vykor/services/notes` | Desktop 便签的独立存储和只读备份校验 |
 | `@vykor/coordinator` / `@vykor/jobs` | Workflow 调度以及统一 Job 观察与控制 |
 | `apps/*` | CLI、TUI、Desktop、Website 等产品入口 |
 
@@ -138,7 +137,7 @@ Runtime 不读取 daemon 数据库，不开 HTTP 服务，也不知道界面来�
 
 ```text
 公开 Client / Server HTTP -> Protocol -> 领域、插件、JSON、Job/Terminal 纯数据子入口
-daemon-admin / Desktop HTTP 适配器 -> 公开 Client transport + Protocol
+CLI / TUI / Desktop / Web -> Client resources -> HTTP/SSE transport
 Server application -> domain-contracts + Services + Node 宿主
 Services -> domain-contracts + 自己的存储命令
 Node -> plugin-contracts + Job/Terminal contracts + 执行/配置/权限模块

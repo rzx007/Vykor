@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { CURRENT_PROTOCOL_VERSION } from "@rzx/client"
 import type { ServiceEndpoint } from "@rzx/client/service"
 
 type Registry = ServiceEndpoint & { launcher: "desktop" | "cli"; supervised: boolean }
@@ -23,13 +24,18 @@ vi.mock("electron", () => ({
 vi.mock("@rzx/client/service", () => ({ Service: {
   discover: async () => state.registry,
   ensure: state.ensure,
-  clientOptions: (value: ServiceEndpoint) => ({ baseUrl: value.url, token: value.token }),
+  clientOptions: (value: ServiceEndpoint) => ({
+    baseUrl: value.url,
+    token: value.token,
+    fetch: (async (url, init) => {
+      const path = new URL(String(url)).pathname
+      if (path === "/capabilities")
+        return Response.json({ serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: {} })
+      const response = await state.prepare(path, init)
+      return response instanceof Response ? response : Response.json(response)
+    }) satisfies typeof fetch,
+  }),
 } }))
-vi.mock("@rzx/client", () => ({
-  VykorClient: class { protocol = { capabilities: async () => ({ features: {} }) } },
-  HttpTransport: class { request = state.prepare },
-  VykorApiError: class extends Error { constructor(message: string, readonly status: number) { super(message) } },
-}))
 vi.mock("@vykor/host-config/paths", () => ({ getDataRoot: () => "D:/test" }))
 vi.mock("@vykor/server/daemon-host", () => ({
   getDaemonRegistryPath: () => "D:/test/daemon/registry.json",
@@ -110,9 +116,13 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("Desktop 
   it.each(["仍有运行或尚未收尾的任务", "仍有未关闭的临时聊天"])("preserves the ordinary client when protection rejects: %s", async message => {
     const service = new DaemonConnectionService()
     const original = await service.getClient()
-    state.prepare.mockRejectedValue(new Error(message))
+    state.prepare.mockResolvedValueOnce(Response.json({ error: message }, { status: 409 }))
     await expect(service.getComputerBridge(() => {}, new AbortController().signal)).rejects.toThrow(message)
-    expect(state.prepare).toHaveBeenCalledExactlyOnceWith("/maintenance/prepare-root-migration", expect.anything())
+    expect(state.prepare).toHaveBeenCalledExactlyOnceWith("/maintenance/prepare-root-migration", expect.objectContaining({
+      method: "POST",
+      signal: expect.any(AbortSignal),
+    }))
+    expect(new Headers(state.prepare.mock.calls[0]![1].headers).get("authorization")).toBe("Bearer " + existing.token)
     expect(state.stop).not.toHaveBeenCalled()
     expect(state.ensure).not.toHaveBeenCalled()
     expect(await service.getClient()).toBe(original)

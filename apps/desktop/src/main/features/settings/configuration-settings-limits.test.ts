@@ -4,19 +4,14 @@ const state = vi.hoisted(() => ({
   patch: vi.fn(),
 }))
 vi.mock("electron", () => ({ dialog: {} }))
-vi.mock("@vykor/server", () => ({
-  exportPortableSettings: vi.fn(),
-  parsePortableSettings: vi.fn(),
-}))
 vi.mock("../session/session-service", () => ({
   desktopSessionService: {
-    daemonTransport: async () => ({})
+    agentClient: async () => ({ system: {
+      getSettings: async () => state.settings,
+      patchSettings: state.patch,
+    } }),
   },
 }))
-vi.mock("@vykor/daemon-admin/configuration", () => ({ SystemResource: class {
-  getSettings = async () => state.settings
-  patchSettings = state.patch
-} }))
 import { ConfigurationSettingsService } from "./configuration-settings-service"
 beforeEach(() => {
   state.settings = { maxTurns: 50, maxTurnsEditable: true }

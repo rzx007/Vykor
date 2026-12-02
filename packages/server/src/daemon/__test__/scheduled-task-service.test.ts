@@ -13,6 +13,7 @@ import {
 } from "../scheduled-task-service.js";
 import { DaemonApplication } from "../../application/daemon-application.js";
 import { ScheduledTaskExecutor } from "../../application/schedule/scheduled-task-executor.js";
+import { createScheduleRoutes } from "../../http/routes/schedules.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -55,6 +56,49 @@ function createHarness(
 }
 
 describe("ScheduledTaskService", () => {
+  it("persists one queued manual request while the scheduled occurrence is executing", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-18T09:00:00Z"));
+    let finishScheduled!: () => void;
+    const scheduled = new Promise<void>(resolve => { finishScheduled = resolve; });
+    const execute = vi.fn(async (_task: ScheduledTaskRecord, run: ScheduledRunRecord) => {
+      if (run.cause === "scheduled") await scheduled;
+      return { runId: `work-${run.id}`, summary: "done" };
+    });
+    const { service, store } = createHarness(execute);
+    const app = createScheduleRoutes({ schedules: service, libraryId: store.libraryId });
+    const task = service.createTask({
+      name: "Queued report", prompt: "Generate a report", recurrence: "FREQ=MINUTELY",
+      recurrenceFormat: "rrule", timezone: "UTC", destination: "standalone", overlapPolicy: "queue",
+    });
+    const path = `/tasks/${task.id}`;
+    const requestId = "queued-from-second-window";
+    const lookup = `${path}/run-requests/${requestId}?libraryID=${store.libraryId}`;
+    const dispatch = () => app.request(`${path}/run`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ requestId, libraryID: store.libraryId }),
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(task.nextRunAt! - Date.now());
+      expect(execute).toHaveBeenCalledTimes(1);
+      const discarded = await dispatch();
+      expect(discarded.status).toBe(202);
+      await discarded.body?.cancel();
+      const receipt = await (await app.request(lookup)).json() as { runId: string };
+      expect(receipt).toMatchObject({ status: "accepted", run: { status: "queued", cause: "manual" } });
+      expect(await (await dispatch()).json()).toEqual(receipt);
+      expect(execute).toHaveBeenCalledTimes(1);
+
+      finishScheduled();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(execute.mock.calls.map(([, run]) => run.cause)).toEqual(["scheduled", "manual"]);
+      expect(await (await app.request(lookup)).json()).toMatchObject({
+        status: "accepted", runId: receipt.runId, run: { id: receipt.runId, status: "succeeded" },
+      });
+    } finally { finishScheduled(); }
+  });
+
   it("waits for activation before starting a missed occurrence", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-18T09:00:00Z"));

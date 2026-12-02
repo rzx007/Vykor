@@ -572,15 +572,16 @@ describe("notification preferences apply to every session result", () => {
 })
 
 describe("Windows notification activation reaches the original backend request", () => {
-  it("routes a native approval button from a real permission activity through the existing IPC", async () => {
+  it("routes a native approval button from a real permission activity through the original scoped client", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32")
     const replies: unknown[] = []
+    const library = vi.fn(async () => "library-A")
     runtime.scopedClient = {
       sessions: { getState: async () => ({ session: { id: "session", status: "idle" },
         permissions: [{ id: "approval", sessionId: "session", runId: "run", status: "pending", toolName: "Shell", payload: {} }],
         runs: [{ id: "run", metadata: {} }] }) },
       session: {
-        library: async () => "library-A",
+        library,
         replyPermission: async ({ requestID, ...input }: Record<string, unknown>) => {
           replies.push({ id: requestID, input }); return { status: "approved" }
         },
@@ -594,8 +595,9 @@ describe("Windows notification activation reaches the original backend request",
     expect(runtime.shown[0]?.toastXml).toContain('content="允许本次"')
     runtime.activate!({ type: "action", arguments: `type=action&action=0&tag=${runtime.shown[0]!.id}`, actionIndex: 0 })
     await vi.waitFor(() => expect(replies).toEqual([{ id: "approval", input: {
-      sessionID: "session", libraryID: "library-A", runID: "run", status: "approved", decision: "once",
+      sessionID: "session", runID: "run", status: "approved", decision: "once",
     } }]))
+    expect(library).toHaveBeenCalled()
     vi.restoreAllMocks()
   })
 
@@ -608,6 +610,7 @@ describe("Windows notification activation reaches the original backend request",
       },
       session: {
         library: async () => "library-A",
+        prepare: async (input: Record<string, unknown>) => ({ ...input, recovery: "prepared-record" }),
         reconcilePrompt: async () => ({ status: "not_admitted" }),
         prompt: async ({ sessionID, ...input }: Record<string, unknown>) => { prompts.push({ sessionId: sessionID, input }); return {} },
       },

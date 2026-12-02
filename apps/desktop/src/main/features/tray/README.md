@@ -30,7 +30,7 @@
 
 通知 ID、原会话库、会话、权限请求或目标问题保存在本机桌面偏好的 `notificationTargets`，最多保留最近 1,000 条。普通活动由可信主页面传给 IPC，Main 用该页面当前的普通凭据复核来源。凭据只保留在内存中，并沿用原文档寿命；持久通知记录本身不提供操作权限。未知 ID 不执行动作。点击正文会显示主窗口，只有原库仍匹配、连接也未切换时才导航原会话。页面先安装监听再发送 `tray:notification-ready`，主进程才派发暂存会话。子框架加载和同文档路由不影响就绪状态。
 
-普通回复使用原普通凭据的 `session.reconcilePrompt` 和 `session.prompt`，始终携带原库与输入 ID；权限回复使用 `session.replyPermission` 并限定为 `once`。Main 不用管理连接代写普通会话。AskUser 的文字回答不会被解释为工具批准。派发前重新检查请求仍在等待，返回过期记录时不显示批准成功。后台重启或其他窗口已处理的旧请求不能再次放行。
+普通回复用原普通凭据调用 `session.prepare` 保存原库恢复记录，再通过 `session.reconcilePrompt` 核对，或通过 `session.prompt` 发送。核对和发送沿用同一份恢复记录和输入 ID。权限回复使用 `session.replyPermission` 并限定为 `once`。AskUser 的文字回答仍属于原问题。后台重启或其他窗口处理后，旧审批会失效。
 
 Computer 和 App 私有运行的审批通知只打开原聊天，由已绑定的宿主审批卡处理。定时活动携带 Main 从原连接核实的库 ID，只提供导航，不因此取得普通会话写权限。
 

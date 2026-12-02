@@ -1,8 +1,8 @@
 import { EventEmitter } from "node:events"
 import { expect, it, vi } from "vitest"
-import { HttpTransport, VykorApiError, VykorClient, CURRENT_PROTOCOL_VERSION, type VykorClientOptions } from "@rzx/client"
+import { VykorApiError, VykorClient, CURRENT_PROTOCOL_VERSION, type VykorClientOptions } from "@rzx/client"
 import type { PluginAppResponse } from "@vykor/protocol"
-import { clientForPluginApps, type PluginAppClient } from "./plugin-app-client"
+import type { PluginAppClient } from "./plugin-app-client"
 import { DesktopPluginAppService } from "./plugin-app-service"
 import { PluginAppDocumentStore } from "./document-store"
 import { createPluginAppsIpcContribution } from "./ipc"
@@ -27,8 +27,8 @@ function fixture() {
     } else if (path.endsWith("/close")) { close(); body = { app: { ...state.app, status: "closed" } } }
     return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } })
   } }
-  const client = clientForPluginApps(new VykorClient(options), new HttpTransport(options))
-  let currentClient = client
+  const client = new VykorClient(options)
+  let currentClient: PluginAppClient = client
   let token = {}
   const documents = new PluginAppDocumentStore()
   const messageReady = vi.fn(async () => true)
@@ -163,7 +163,7 @@ it("recovers a lost message acknowledgement only by its original receipt, with o
   await f.service.refresh(42, { mountId })
   expect((await f.service.prepareMessage(42, input)).requestId).not.toBe(first.requestId)
   expect(send).toHaveBeenCalledTimes(1)
-  expect(read).toHaveBeenLastCalledWith(source, first.requestId)
+  expect(read).toHaveBeenLastCalledWith({ source, requestId: first.requestId })
 })
 it("freezes an ordinary user message before confirmation, retries its exact request, and keeps the app open", async () => {
   const f = fixture(), mounted = await f.mount(), mountId = mounted.mountId
@@ -317,11 +317,11 @@ it.each(["lost-response", "cancel-late-result", "reconnect"] as const)("recovers
   if (mode === "cancel-late-result") {
     await submitted
     await f.service.cancelTool(42, { mountId: mount.mountId, requestId: request.requestId })
-    expect(cancel).toHaveBeenCalledWith(source, request.requestId)
+    expect(cancel).toHaveBeenCalledWith({ source, requestId: request.requestId })
   } else await expect(submitted).rejects.toThrow("response lost")
   if (mode === "reconnect") { f.service.invalidateConnection(); f.reconnect() }
   await f.service.refresh(42, { mountId: mount.mountId })
-  expect(read).toHaveBeenCalledWith(source, request.requestId)
+  expect(read).toHaveBeenCalledWith({ source, requestId: request.requestId })
   expect(invoke).toHaveBeenCalledTimes(1)
   await expect(f.service.prepareTool(42, { mountId: mount.mountId, name: "save", arguments: { value: "two" } })).resolves.toMatchObject({ toolName: "save" })
 })
@@ -348,7 +348,7 @@ it("close conflict retains the mounted document and does not cancel a sent actio
   })
   vi.spyOn(f.client.pluginApps, "getAction").mockResolvedValue({ receipt })
   await f.service.invokeTool(42, { mountId: mount.mountId, requestId: prepared.requestId })
-  const close = vi.spyOn(f.client.pluginApps, "close").mockImplementation(async (_source, input) => {
+  const close = vi.spyOn(f.client.pluginApps, "close").mockImplementation(async input => {
     expect(cancel).not.toHaveBeenCalled()
     expect(input.expectedRevision).toBe(0)
     f.setState({ ...f.state(), app: { ...f.state().app, controlRevision: 1 } })
@@ -368,7 +368,7 @@ it("successful close orders durable close before cancellation and rejects later 
   await f.service.invokeTool(42, { mountId: mount.mountId, requestId: prepared.requestId })
   f.setState({ ...f.state(), app: { ...f.state().app, controlRevision: 1 } })
   await f.service.refresh(42, { mountId: mount.mountId })
-  vi.spyOn(f.client.pluginApps, "close").mockImplementation(async (_source, input) => { order.push("close"); expect(input.expectedRevision).toBe(1); return { app: { ...f.state().app, status: "closed" } } })
+  vi.spyOn(f.client.pluginApps, "close").mockImplementation(async input => { order.push("close"); expect(input.expectedRevision).toBe(1); return { app: { ...f.state().app, status: "closed" } } })
   vi.spyOn(f.client.pluginApps, "cancelAction").mockImplementation(async () => { order.push("cancel"); return { receipt: { ...receipt, status: "interrupted" } } })
   await f.service.close(42, { mountId: mount.mountId, expectedRevision: 1 })
   expect(order).toEqual(["close", "cancel"])
@@ -399,13 +399,13 @@ it("bounds settled tool history while retaining prepared/sent operations and que
     status: "running" as const, executionState: "unknown" as const }
   const invoke = vi.spyOn(f.client.pluginApps, "invoke").mockResolvedValueOnce({ receipt })
   await f.service.invokeTool(42, { mountId, requestId: prepared.requestId })
-  const lookup = vi.spyOn(f.client.pluginApps, "getAction").mockImplementation(async (_source, requestId) => ({ receipt: { ...receipt, requestId,
+  const lookup = vi.spyOn(f.client.pluginApps, "getAction").mockImplementation(async ({ requestId }) => ({ receipt: { ...receipt, requestId,
     status: requestId === prepared.requestId ? "running" : "completed" } }))
   await f.service.getAction(42, { mountId, requestId: ids.at(-1) })
-  expect(lookup).toHaveBeenLastCalledWith(source, ids.at(-1))
+  expect(lookup).toHaveBeenLastCalledWith({ source, requestId: ids.at(-1) })
   expect(operations.get(prepared.requestId)?.phase).toBe("sent")
   await f.service.refresh(42, { mountId })
-  expect(lookup).toHaveBeenLastCalledWith(source, prepared.requestId)
+  expect(lookup).toHaveBeenLastCalledWith({ source, requestId: prepared.requestId })
   expect(operations.has(prepared.requestId)).toBe(true)
   expect(invoke).toHaveBeenCalledTimes(1)
   await expect(f.service.getAction(42, { mountId, requestId: ids[0] })).rejects.toThrow("request_unavailable")
@@ -449,7 +449,7 @@ it.each(["immediate", "poll"] as const)("checks the original page authority befo
     expect(delivered, `${path}:${change}`).toEqual({ receipt: terminal.receipt, dataError: "plugin_app_result_unavailable" })
     expect(JSON.stringify(delivered)).not.toContain("private")
     // Trusted original-session receipt reads remain possible, without replaying the tool.
-    expect(await f.client.pluginApps.getAction(source, prepared.requestId)).toEqual(terminal)
+    expect(await f.client.pluginApps.getAction({ source, requestId: prepared.requestId })).toEqual(terminal)
     expect(invoke).toHaveBeenCalledTimes(1)
     // The terminal fact was recorded even though the private result could not be delivered.
     if (change === "prepare-failure") vi.mocked(f.client.pluginApps.prepare).mockRestore()

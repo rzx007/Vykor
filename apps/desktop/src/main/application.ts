@@ -33,7 +33,6 @@ import {
 import { createDesktopExtensions } from "./features/desktop-extensions/runtime"
 import { desktopExtensionsIpc } from "./features/desktop-extensions/ipc"
 import { pluginAppMessageReady } from "./features/plugin-apps/message-ready"
-import { clientForPluginApps } from "./features/plugin-apps/plugin-app-client"
 import { DesktopPluginAppService } from "./features/plugin-apps/plugin-app-service"
 import {
   setDesktopPluginAppService,
@@ -104,10 +103,7 @@ function startDesktopApplication(): void {
     const pluginApps = new DesktopPluginAppService({
       messageReady: pluginAppMessageReady,
       documents: desktopPluginAppDocuments,
-      getClient: async () => {
-        const agent = await desktopSessionService.agentClient()
-        return clientForPluginApps(agent, await desktopSessionService.daemonTransport(agent))
-      },
+      getClient: () => desktopSessionService.agentClient(),
       getOwnerSessionToken: (id, sessionId) =>
         desktopSessionService.bindings.getOwnerSessionToken(id, sessionId),
     })

@@ -658,6 +658,8 @@ export function ChangedFilesSummary({
   onOpenReview: (path?: string, scope?: DesktopGitDiffScope, rootPath?: string) => void
 }): React.JSX.Element | null {
   const workspaceProject = useDesktopSessionStore(selectActiveWorkspaceProject)
+  const sessionId = useDesktopSessionStore((state) => state.activeSessionId ?? undefined)
+  const connectionVersion = useDesktopSessionStore((state) => sessionId ? state.daemonStatus?.updatedAt : undefined)
   const selectedProjectPath = observation?.repositoryRoot ?? workspaceProject?.path
   const [expanded, setExpanded] = useState(false)
   const [gitStatsByPath, setGitStatsByPath] = useState<Record<string, ChangedFileStats>>({})
@@ -701,8 +703,9 @@ export function ChangedFilesSummary({
 
       void queryGitChanges({
         rootPath: selectedProjectPath,
+        ...(sessionId ? { sessionId } : {}),
         scope: "uncommitted",
-      })
+      }, { connectionVersion })
         .then((result) => {
           if (cancelled) return
           const stats: Record<string, ChangedFileStats> = {}
@@ -725,7 +728,7 @@ export function ChangedFilesSummary({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [canOpenReview, fileKey, needsGitStats, selectedProjectPath])
+  }, [canOpenReview, fileKey, needsGitStats, selectedProjectPath, sessionId, connectionVersion])
 
   const observedPaths = useMemo(
     () =>

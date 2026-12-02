@@ -126,7 +126,6 @@ export function createMaintenanceApplicationService(
       if (preview.runs.length || preview.tasks.length || preview.terminals.length)
         throw new ApplicationError(409, "任务、后台任务或终端尚未结束，请收尾后重试");
       return {
-        release: () => lease.release(),
         async close() {
           // Seal admission before releasing the barrier that shutdown drains.
           try {
@@ -173,7 +172,6 @@ export function createMaintenanceApplicationService(
       assertAvailable();
       return await restartPreview();
     },
-    holdRestart,
     async prepareDataRootMigration() {
       try { await (await holdRestart(true)).close(); return { prepared: true }; }
       catch (error) { throw maintenanceError(error); }

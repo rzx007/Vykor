@@ -244,10 +244,12 @@ describe("HTTP request parsers", () => {
   });
 
   it("allows nullable schedule timestamps only on updates", () => {
-    expect(parseUpdateScheduledTaskRequest({ nextRunAt: null, runCount: 0 })).toEqual({
+    expect(parseUpdateScheduledTaskRequest({ nextRunAt: null, runCount: 0, expectedUpdatedAt: 1 })).toEqual({
       nextRunAt: null,
       runCount: 0,
+      expectedUpdatedAt: 1,
     });
+    expectInvalid(() => parseUpdateScheduledTaskRequest({ name: "New title" }), "expectedUpdatedAt");
     expectInvalid(() => parseUpdateScheduledTaskRequest({ id: "replacement" }), "id");
   });
 });

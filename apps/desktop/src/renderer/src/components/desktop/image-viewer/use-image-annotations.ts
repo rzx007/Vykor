@@ -105,21 +105,6 @@ export function useImageAnnotations(
           kind: "image-annotations",
           imageKey: key.slice("vykor-image-annotations-v1:".length),
         })
-        let raw: string | null = null
-        try {
-          raw = localStorage.getItem(key)
-        } catch {
-          setError("无法读取旧批注草稿，本次批注仍可继续")
-        }
-        if (raw) {
-          let value: unknown
-          try {
-            value = JSON.parse(raw)
-          } catch {
-            throw new Error("无法读取批注草稿")
-          }
-          await storage.importLegacy(raw, value)
-        }
         const saved = parseImageRegions(
           JSON.stringify((await storage.read())?.value ?? []),
           width,

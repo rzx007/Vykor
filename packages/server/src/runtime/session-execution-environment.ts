@@ -3,6 +3,7 @@ import { createWorkspaceBinding, type ExecutionEnvironmentHandle, type Execution
 import { normalizeApprovalMode } from "@vykor/host-config";
 import { readSessionRuntimeConfig } from "../application/session/configuration/runtime-configuration.js";
 import type { SessionRecord } from "@vykor/domain-contracts/sessions";
+import { readRuntimeMetadata } from "@vykor/domain-contracts/sessions/runtime-config";
 import { createExecutionEnvironment, hostPathToWslPath, resolveExecutionEnvironmentConfig, settingsForApprovalMode } from "@vykor/sandbox";
 import { createEnvironmentFileSystem } from "@vykor/tools";
 import { loadRuntimeSecrets } from "./runtime-secrets.js";
@@ -11,9 +12,13 @@ import { sessionSettingsRoot } from "./session-settings-root.js";
 
 export function createSessionEnvironmentAcquirer(input: {surface?: "desktop_managed" | "cli_advanced"; loadSecrets?: boolean} = {}) {
   return async (session: SessionRecord, settings: Settings, consumer?: ExecutionEnvironmentConsumer): Promise<ExecutionEnvironmentHandle> => {
-    const runtime = readSessionRuntimeConfig(session, { approvalMode: normalizeApprovalMode(settings.permission.mode) });
+    const configuredApproval = normalizeApprovalMode(settings.permission.mode);
+    const runtime = consumer?.kind === "terminal"
+      ? readRuntimeMetadata(session.metadata)
+      : readSessionRuntimeConfig(session, { approvalMode: configuredApproval });
     // Background tools already captured their policy; never replace it with a later session choice.
-    const approvalMode = consumer?.kind === "background" ? normalizeApprovalMode(settings.permission.mode) : runtime.approvalMode;
+    const approvalMode = consumer?.kind === "background" ? configuredApproval
+      : normalizeApprovalMode(runtime.approvalMode ?? runtime.permissionMode) ?? configuredApproval;
     const baseline = settingsForApprovalMode(settings, "ask");
     settings = { ...baseline, permission: { ...baseline.permission } };
     const surface = input.surface ?? "desktop_managed";

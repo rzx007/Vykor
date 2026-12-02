@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react"
 import { DataRootSettings } from "./components/desktop/settings-page/storage/data-root-settings"
 import { importOtherLegacyBusinessData, recordLegacyBusinessScan } from "./lib/business-data"
-import { readComposerRecovery } from "./stores/desktop-session/composer-recovery"
+import { importLegacyComposerRecovery } from "./stores/desktop-session/composer-recovery"
 import { markStartupOverlayReady } from "./startup-overlay"
 
 export default function DataRootMaintenance() {
   const [ready, setReady] = useState(false), [error, setError] = useState("")
   useEffect(() => { markStartupOverlayReady() }, [])
   useEffect(() => { void (async () => {
-    await readComposerRecovery()
+    await importLegacyComposerRecovery()
     await importOtherLegacyBusinessData()
     await recordLegacyBusinessScan()
     setReady(true)

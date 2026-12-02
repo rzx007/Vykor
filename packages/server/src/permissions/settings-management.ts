@@ -1,6 +1,7 @@
+import { tmpdir } from "node:os";
+
 import {
   parsePermissionSettings,
-  type PermissionSettings,
   type SandboxConfig,
 } from "@vykor/host-config";
 import { normalizeApprovalMode } from "@vykor/host-config";
@@ -9,12 +10,14 @@ import {
   getSandboxAvailability,
   hostPathToWslPath,
   normalizeSandboxConfig,
+  resolveShellDescriptor,
 } from "@vykor/sandbox";
+import type { PermissionSettingsSnapshot } from "@vykor/domain-contracts/settings";
 
 /** Host-side settings inspection; no tools, model calls, or processes are started. */
 export function inspectPermissionConfiguration(
   settings: Record<string, unknown>,
-) {
+): PermissionSettingsSnapshot {
   const permission = parsePermissionSettings(
     settings.permission ?? { mode: "default" },
   );
@@ -52,6 +55,7 @@ export async function checkPermissionConfiguration(input: {
   command?: string;
   cwd: string;
   environment: "native" | "wsl";
+  shell?: string;
 }) {
   if (!input.toolName.trim()) throw new Error("请输入工具名称。");
   const permission = parsePermissionSettings(input.permission);
@@ -63,6 +67,8 @@ export async function checkPermissionConfiguration(input: {
     /^[a-z]:[\\/]/i.test(input.path)
       ? hostPathToWslPath(input.path)
       : input.path;
+  const shell = input.command && input.environment !== "wsl"
+    ? await resolveShellDescriptor({ configuredExecutable: input.shell, tempDir: tmpdir() }) : undefined;
   const checker = new PermissionChecker({
     ...permission,
     cwd,
@@ -70,17 +76,12 @@ export async function checkPermissionConfiguration(input: {
       input.environment === "wsl" || process.platform !== "win32"
         ? "posix"
         : "windows",
+    shellDialect: shell?.family === "powershell" ? "powershell" : shell?.family === "cmd" ? "cmd" : "posix",
   });
   return checker.checkTool(input.toolName, {
     ...(path ? { path } : {}),
     ...(input.command ? { command: input.command } : {}),
   });
-}
-
-export function validatePermissionConfiguration(
-  value: unknown,
-): PermissionSettings {
-  return parsePermissionSettings(value);
 }
 
 export function validateIsolationConfiguration(value: unknown): SandboxConfig {

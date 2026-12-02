@@ -1,10 +1,7 @@
-import { ProjectResource } from "../session/project-resource"
-import { WorktreeBindingResource } from "./worktree-binding-resource"
 import { getDataRoot } from "@vykor/host-config/paths"
 import { ORDINARY_PROMPT_ID_PATTERN } from "@vykor/protocol"
-import type { SessionRecord } from "@rzx/client"
+import type { SessionRecord, VykorClient } from "@rzx/client"
 import { execFile } from "node:child_process"
-import { randomUUID } from "node:crypto"
 import {
   lstat,
   mkdir,
@@ -20,7 +17,6 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { homedir } from "node:os"
 import { promisify } from "node:util"
 import { dialog } from "electron"
-import { createDesktopGitWorktree } from "@vykor/server"
 import type {
   GitDetection,
   GitIdentity,
@@ -38,7 +34,6 @@ import {
   updateGitWorktrees,
   type GitWorktreeRecord,
 } from "./git-settings-storage"
-import { desktopRuntimeSettingsService } from "./runtime-settings-service"
 
 const exec = promisify(execFile)
 type GitCleanupRecord = GitWorktreeRecord & { directoryRemovedAt?: number }
@@ -113,21 +108,48 @@ function recordEnvironment(record: GitWorktreeRecord): Environment {
 }
 
 function ordinaryWorktreeRecord(session: SessionRecord): GitWorktreeRecord | undefined {
-  const desktop = session.metadata.desktop as { settingsRoot?: string; worktree?: {
-    managedByDaemon?: boolean; id?: string; path?: string; branch?: string; baseCommit?: string;
-    environment?: Environment;
-  } } | undefined
+  const desktop = session.metadata.desktop as
+    | {
+        settingsRoot?: string
+        worktree?: {
+          managedByDaemon?: boolean
+          id?: string
+          path?: string
+          branch?: string
+          baseCommit?: string
+          environment?: Environment
+        }
+      }
+    | undefined
   const tree = desktop?.worktree
   const configDir = getDataRoot()
-  if (!tree?.managedByDaemon || !session.projectId || !ORDINARY_PROMPT_ID_PATTERN.test(session.id) ||
-      tree.id !== session.id || tree.path !== session.cwd || tree.branch !== `worktree-${session.id}` ||
-      !desktop?.settingsRoot || !isAbsolute(desktop.settingsRoot) || !tree.baseCommit || !/^[a-f0-9]{40,64}$/.test(tree.baseCommit) ||
-      !isInsideGitDirectory(join(configDir, "worktrees"), tree.path))
+  if (
+    !tree?.managedByDaemon ||
+    !session.projectId ||
+    !ORDINARY_PROMPT_ID_PATTERN.test(session.id) ||
+    tree.id !== session.id ||
+    tree.path !== session.cwd ||
+    tree.branch !== `worktree-${session.id}` ||
+    !desktop?.settingsRoot ||
+    !isAbsolute(desktop.settingsRoot) ||
+    !tree.baseCommit ||
+    !/^[a-f0-9]{40,64}$/.test(tree.baseCommit) ||
+    !isInsideGitDirectory(join(configDir, "worktrees"), tree.path)
+  )
     return
   return {
-    id: session.id, projectId: session.projectId, projectPath: desktop.settingsRoot, sessionId: session.id,
-    path: tree.path, branch: tree.branch, baseCommit: tree.baseCommit, slug: session.id, configDir, disposable: false,
-    environment: tree.environment?.kind === "wsl" ? "wsl" : "native", distribution: tree.environment?.distribution,
+    id: session.id,
+    projectId: session.projectId,
+    projectPath: desktop.settingsRoot,
+    sessionId: session.id,
+    path: tree.path,
+    branch: tree.branch,
+    baseCommit: tree.baseCommit,
+    slug: session.id,
+    configDir,
+    disposable: false,
+    environment: tree.environment?.kind === "wsl" ? "wsl" : "native",
+    distribution: tree.environment?.distribution,
   }
 }
 async function hostGitPath(path: string, environment: Environment) {
@@ -394,12 +416,14 @@ export class GitSettingsService {
         (typeof input.projectId !== "string" || !input.projectId.trim()))
     )
       throw new Error("请选择有效项目和 Git 环境。")
-    const projects = new ProjectResource(await desktopSessionService.daemonTransport())
+    const client = await desktopSessionService.agentClient()
+    desktopSessionService.assertLocalDaemon(client)
     const project = input.projectId
-      ? (await projects.list()).find((item) => item.id === input.projectId)
+      ? (await client.projects.list()).find((item) => item.id === input.projectId)
       : undefined
     if (input.projectId && !project) throw new Error("选定项目不存在。")
-    const runtime = await desktopRuntimeSettingsService.snapshot({ cwd: project?.path })
+    const runtime = await client.system.runtimeEnvironment({ cwd: project?.path })
+    desktopSessionService.assertLocalDaemon(client)
     const agent: Environment = {
       kind: runtime.effective.kind,
       distribution: runtime.effective.distribution,
@@ -417,7 +441,7 @@ export class GitSettingsService {
               env: agent.kind === "wsl" ? agent.env : undefined,
             }
           : agent
-    return { project, agent, environment, source: runtime.source }
+    return { project, agent, environment, source: runtime.source, client }
   }
   async snapshot(input: GitSettingsScope = {}): Promise<GitSettingsSnapshot> {
     const preferences = getGitPreferences()
@@ -469,7 +493,7 @@ export class GitSettingsService {
           return null
         })
       : null
-    const worktrees = await this.worktrees().catch((error) => {
+    const worktrees = await this.worktrees(context.client).catch((error) => {
       errors.push(`独立目录状态不可用：${message(error)}`)
       return []
     })
@@ -492,11 +516,14 @@ export class GitSettingsService {
       if (!isAbsolute(input.preferences.worktreeRoot)) throw new Error("独立目录必须是绝对路径。")
       const root = await realpath(input.preferences.worktreeRoot)
       if (!(await stat(root)).isDirectory()) throw new Error("独立目录不是有效文件夹。")
-      const projects = await new ProjectResource(await desktopSessionService.daemonTransport()).list()
+      const client = await desktopSessionService.agentClient()
+      desktopSessionService.assertLocalDaemon(client)
+      const projects = await client.projects.list()
       for (const project of projects) {
         if (isInsideGitDirectory(await realpath(project.path), root))
           throw new Error("独立目录不能位于项目内容目录中。")
       }
+      desktopSessionService.assertLocalDaemon(client)
       input = { ...input, preferences: { ...input.preferences, worktreeRoot: root } }
     }
     const result = saveGitPreferences(input.preferences, input.expected)
@@ -521,120 +548,32 @@ export class GitSettingsService {
       input.email.length > 320
     )
       throw new Error("请输入有效提交姓名和邮箱。")
-    const { project, environment } =
+    const { project, environment, client } =
       input.scope === "global" && input.environment === "native" && !input.projectId
-        ? { project: undefined, environment: { kind: "native" as const } }
+        ? { project: undefined, environment: { kind: "native" as const }, client: undefined }
         : await this.scope(input)
     if (input.scope === "project" && !project) throw new Error("请明确选择要修改的项目。")
     const cwd = input.scope === "project" ? project!.path : undefined
+    if (client) desktopSessionService.assertLocalDaemon(client)
     await saveIdentityAtomically(input, cwd, environment)
     return this.snapshot(input)
   }
-  async uniqueBranch(path: string, name: string, environment: Environment = { kind: "native" }) {
-    const prefix = getGitPreferences().branchPrefix
-    const base = name.startsWith(prefix) ? name : `${prefix}${name}`
-    await git(["check-ref-format", "--branch", base], path, environment)
-    const existing = new Set(
-      (await git(["for-each-ref", "--format=%(refname:short)", "refs/heads"], path, environment))
-        .trim()
-        .split(/\r?\n/)
-    )
-    let branch = base
-    for (let suffix = 2; existing.has(branch); suffix++) branch = `${base}-${suffix}`
-    return branch
-  }
-  async createTaskWorktree(projectId: string, projectPath: string): Promise<GitWorktreeRecord> {
-    const preferences = getGitPreferences()
-    const id = randomUUID()
-    const slug = `task-${id}`
-    const { agent: environment, project } = await this.scope({ projectId })
-    if (!project || (await realpath(project.path)) !== (await realpath(projectPath)))
-      throw new Error("独立目录必须对应选定项目。")
-    const branch = await this.uniqueBranch(projectPath, slug, environment)
-    // The manager appends worktrees/<repository-id>; configDir is the data root.
-    const configDir = getDataRoot()
-    if (preferences.worktreeRoot && !(isInsideGitDirectory(configDir, preferences.worktreeRoot) && isInsideGitDirectory(preferences.worktreeRoot, configDir)))
-      throw new Error(`旧独立目录根 ${preferences.worktreeRoot} 不属于当前用户数据根 ${configDir}。请先迁移该目录并清除旧 worktreeRoot 设置。`)
-    const baseCommit = (await git(["rev-parse", "HEAD"], projectPath, environment)).trim()
-    const created = await createDesktopGitWorktree({
-      cwd: projectPath,
-      configDir,
-      slug,
-      branch,
-      runGit: async (args, cwd) => {
-        try {
-          if (args[0] === "worktree" && args[1] === "add") {
-            const destinationParent = resolve(args[4]!, "..")
-            const actualProject = await realpath(projectPath)
-            if (isInsideGitDirectory(actualProject, resolve(destinationParent)))
-              throw new Error("独立工作目录不能位于项目内容目录中。")
-            args = [...args.slice(0, 4), await gitPath(args[4]!, environment), ...args.slice(5)]
-          }
-          return { code: 0, stdout: await git(args, cwd, environment), stderr: "" }
-        } catch (error) {
-          return { code: 1, stdout: "", stderr: message(error) }
-        }
-      },
-    })
-    const record: GitWorktreeRecord = {
-      id,
-      projectId,
-      projectPath,
-      path: created.path,
-      branch,
-      configDir,
-      slug,
-      baseCommit,
-      disposable: false,
-      environment: environment.kind,
-      distribution: environment.distribution,
-    }
-    try {
-      updateGitWorktrees((items) => [...items, record])
-    } catch (error) {
-      await git(
-        ["worktree", "remove", "--", await gitPath(created.path, environment)],
-        projectPath,
-        environment
-      ).catch(() => {})
-      throw error
-    }
-    return record
-  }
-  bindTaskWorktree(id: string, sessionId: string) {
-    updateGitWorktrees((records) =>
-      records.map((item) => (item.id === id ? { ...item, sessionId } : item))
-    )
-  }
-  async discardUnboundWorktree(id: string) {
-    const record = getGitSettings().worktrees.find((item) => item.id === id)
-    if (!record || record.sessionId) throw new Error("只能撤销尚未绑定会话的目录。")
-    const environment = recordEnvironment(record)
-    if (
-      (
-        await git(["status", "--porcelain", "--untracked-files=all"], record.path, environment)
-      ).trim() ||
-      (await git(["rev-parse", "HEAD"], record.path, environment)).trim() !== record.baseCommit
-    )
-      throw new Error("创建失败后的目录已有成果，请保留并检查。")
-    await git(
-      ["worktree", "remove", "--", await gitPath(record.path, environment)],
-      record.projectPath,
-      environment
-    )
-    updateGitWorktrees((items) => items.filter((item) => item.id !== id))
-  }
-  async worktrees(): Promise<ManagedGitWorktree[]> {
-    const client = await desktopSessionService.agentClient()
+  async worktrees(currentClient?: VykorClient): Promise<ManagedGitWorktree[]> {
+    const client = currentClient ?? await desktopSessionService.agentClient()
+    desktopSessionService.assertLocalDaemon(client)
     const sessions = await client.sessions.list({ includeArchived: true, limit: 10_000 })
+    desktopSessionService.assertLocalDaemon(client)
     const local = getGitSettings().worktrees
-    const known = new Set(local.map(record => record.id))
-    const discovered = sessions.map(ordinaryWorktreeRecord)
+    const known = new Set(local.map((record) => record.id))
+    const discovered = sessions
+      .map(ordinaryWorktreeRecord)
       .filter((record): record is GitWorktreeRecord => !!record && !known.has(record.id))
-    if (discovered.length) updateGitWorktrees(current => [
-      ...current, ...discovered.filter(record => !current.some(existing => existing.id === record.id)),
-    ])
-    return Promise.all(
+    if (discovered.length)
+      updateGitWorktrees((current) => [
+        ...current,
+        ...discovered.filter((record) => !current.some((existing) => existing.id === record.id)),
+      ])
+    const result = await Promise.all(
       [...local, ...discovered].map(async (record) => {
         const session = sessions.find((item) => item.id === record.sessionId)
         // A missing/idle session is not proof that its tasks have finished; inspect stored runs.
@@ -743,6 +682,8 @@ export class GitSettingsService {
         }
       })
     )
+    desktopSessionService.assertLocalDaemon(client)
+    return result
   }
   async cleanup(input: { id: string }) {
     if (!input || typeof input.id !== "string" || this.cleaning.has(input.id))
@@ -750,24 +691,22 @@ export class GitSettingsService {
     this.cleaning.add(input.id)
     let removed = false
     try {
-      const item = (await this.worktrees()).find((entry) => entry.id === input.id)
+      const client = await desktopSessionService.agentClient()
+      desktopSessionService.assertLocalDaemon(client)
+      const item = (await this.worktrees(client)).find((entry) => entry.id === input.id)
       if (!item?.cleanupAllowed) throw new Error(item?.reason ?? "这不是 Vykor 管理的工作目录。")
       const record = getGitSettings().worktrees.find((record) => record.id === item.id)!
       removed = item.directoryRemoved === true
-      const client = await desktopSessionService.agentClient()
-      if (
-        record.sessionId &&
-        ((await client.protocol.capabilities()).features.gitWorktreeBindings ?? 0) < 1
-      )
-        throw new Error("后台尚不支持已清理目录的会话绑定维护，请更新后台后重试。")
       const environment = recordEnvironment(record)
       const missing = await directoryMissing(record.path)
       if (item.directoryRemoved && !missing)
         throw new Error("目录重新出现，无法确认归属，不能刷新绑定。")
       removed = missing
       if (!removed) {
+        const path = await gitPath(item.path, environment)
+        desktopSessionService.assertLocalDaemon(client)
         await git(
-          ["worktree", "remove", "--", await gitPath(item.path, environment)],
+          ["worktree", "remove", "--", path],
           item.projectPath,
           environment
         )
@@ -785,17 +724,16 @@ export class GitSettingsService {
       )
       if (record.sessionId) {
         try {
-          const updated = await new WorktreeBindingResource(await desktopSessionService.daemonTransport(client)).clearWorktreeBinding(record.sessionId, {
+          desktopSessionService.assertLocalDaemon(client)
+          await client.projects.clearWorktreeBinding({
+            sessionId: record.sessionId,
             id: record.id,
             path: record.path,
             branch: record.branch,
           })
-          const desktop = updated?.metadata?.desktop as Record<string, unknown> | undefined
-          if (!updated?.metadata || desktop?.worktree)
-            throw new Error("后台没有确认已清除工作目录绑定。")
         } catch (error) {
           if ((error as { status?: number }).status !== 404) throw error
-          // A missing archived session is already detached; distinguish it from an absent endpoint.
+          // A missing archived session is already detached.
           let absent = false
           try {
             await client.sessions.get(record.sessionId)

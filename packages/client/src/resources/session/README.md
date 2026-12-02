@@ -9,6 +9,7 @@
 | [attachment-resource.ts](./attachment-resource.ts) | `AttachmentResource` |
 | [event-resource.ts](./event-resource.ts) | `EventResource` |
 | [session-resource.ts](./session-resource.ts) | `createPromptRequestId`、`SessionResource` |
+| [session-access-resource.ts](./session-access-resource.ts) | 管理连接申领、核对、撤销普通凭据和关闭原文档的会话范围 |
 | [session-read-resource.ts](./session-read-resource.ts) | `SessionReadResource`，公开的 `client.session` 资源 |
 
 ## 入口与处理步骤
@@ -17,7 +18,7 @@
 
 `client.session` 对普通凭据开放模型、输入目录和用量读取，以及改名、置顶、配置、持久分支、归档、删除、最新消息编辑、压缩、Goal 和工作流。每个方法用对象参数指定真实目标，第二个参数传取消信号。SDK 自动绑定原库身份并补齐后台校验字段，调用方只传业务参数。可用操作从 `writeAccess()` 查询。
 
-调用方创建和配置 Session、提交与排队 Input、控制 Run、查询 Goal 与历史/结果/用量，或上传和读取附件。资源接口构造 HTTP 请求并返回 daemon 的记录。`events` 提供历史查询和 SSE 订阅，状态模块负责快照与事件合并。Desktop 的附件维护与工作树清理由对应桌面功能负责。 [附件维护](../../../../../apps/desktop/src/main/features/attachment/attachment-storage-resource.ts) · [工作树绑定](../../../../../apps/desktop/src/main/features/settings/worktree-binding-resource.ts)
+调用方创建和配置 Session、提交与排队 Input、控制 Run、查询 Goal 与历史、结果和用量，或上传和读取附件。资源接口构造 HTTP 请求并返回 daemon 的记录。`events` 提供历史查询和 SSE 订阅，状态模块负责快照与事件合并。Desktop 负责用户发起的附件维护和本机工作树清理，后台绑定由 `client.projects.clearWorktreeBinding` 核对。 [附件维护](./attachment-resource.ts) · [项目资源](../workspace/README.md)
 
 提交、编辑和 resume 都只接受显式 `outputSchema`，发送前检查服务端 `structuredDelivery` 能力。metadata/runMetadata 中的同名字段是服务端记录快照，新请求使用时明确拒绝。resume 沿用原合同，显式字段只能重复原 schema。
 

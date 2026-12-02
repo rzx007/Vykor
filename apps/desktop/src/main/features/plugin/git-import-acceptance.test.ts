@@ -12,8 +12,7 @@ vi.mock("electron", () => ({
   dialog: { showOpenDialog: vi.fn() },
 }))
 
-import { HttpTransport } from "@rzx/client"
-import { DesktopPluginResource } from "./desktop-plugin-resource"
+import { VykorClient } from "@rzx/client"
 import {
   discoverInstalledNativePlugins,
   loadNativePlugin,
@@ -124,11 +123,11 @@ function createDesktopService(): DesktopPluginService {
       },
     })
   )
-  const transport = new HttpTransport({
+  const client = new VykorClient({
     baseUrl: "http://desktop-git.test",
     fetch: async (input, init) => await routes.request(input, init),
   })
-  return new DesktopPluginService({ daemonClient: async () => ({ plugins: new DesktopPluginResource(transport) }) })
+  return new DesktopPluginService({ daemonClient: async () => client })
 }
 
 describe("Desktop Native Git import acceptance", () => {

@@ -68,16 +68,6 @@ describe("durable defaults and launch environment overrides", () => {
     await expect(service.patch({ maxTurns, expectedMaxTurns: 0 })).rejects.toThrow(/0–1000/);
     expect((await loadSettings(undefined, { includeEnvironment: false })).maxTurns).toBe(0);
   });
-  it("reloads a runtime marker without writing the launch override into the saved target", async () => {
-    await updateSettings(current => ({ ...current, agentEnvironment: { kind: "wsl" } }), { includeEnvironment: false });
-    vi.stubEnv("VYKOR_AGENT_ENVIRONMENT", "native");
-    const { ref, service } = await productionService();
-    const before = readFileSync(getConfigFilePath(), "utf8");
-    const result = await service.patch({ runtimeEnvironmentChanged: true });
-    expect(readFileSync(getConfigFilePath(), "utf8")).toBe(before);
-    expect(result.invalidateRuntimes).toBe(true);
-    expect(ref.current.agentEnvironment?.kind).toBe("native");
-  });
   it("changes an unrelated preference without persisting environment-only model, URL or limits", async () => {
     await updateSettings(current => ({ ...current, model: "saved-model", baseUrl: "https://saved.example", maxTurns: 20 }), { includeEnvironment: false });
     vi.stubEnv("VYKOR_MODEL", "launched-model"); vi.stubEnv("VYKOR_BASE_URL", "https://launch.example"); vi.stubEnv("VYKOR_MAX_TURNS", "77");

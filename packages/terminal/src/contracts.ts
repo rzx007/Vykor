@@ -9,6 +9,12 @@ export type TerminalScope =
   | { kind: "project"; projectId: string }
   | { kind: "session"; sessionId: string };
 
+export interface TerminalShellPreferences {
+  nativeId?: string;
+  native?: { executable: string; args?: string[] };
+  wsl?: { executable: string; args?: string[] };
+}
+
 export interface TerminalCreateRequest {
   scope: TerminalScope;
   runtime: TerminalRuntime;
@@ -17,6 +23,8 @@ export interface TerminalCreateRequest {
   name?: string;
   shell?: string;
   shellArgs?: string[];
+  /** Used only when no shell was explicitly requested. The daemon selects the current environment. */
+  shellPreferences?: TerminalShellPreferences;
   /** 直接运行命令；命令退出后终端结束，不保留空闲 shell。 */
   command?: string;
   /** 仅此终端子进程的覆盖值，不修改智能体或系统环境。 */

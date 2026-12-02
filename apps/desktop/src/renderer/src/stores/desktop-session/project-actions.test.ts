@@ -136,7 +136,7 @@ describe("desktop session store project order", () => {
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
-          readLocalProjectDirectory: vi.fn(async () => ({
+          readProjectGit: vi.fn(async () => ({
             path: projects[1].path,
             git: false,
             branch: null,
@@ -175,7 +175,7 @@ describe("desktop session store project order", () => {
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
-          readLocalProjectDirectory: vi.fn(async () => {
+          readProjectGit: vi.fn(async () => {
             throw new Error("project unavailable")
           }),
         },
@@ -197,9 +197,9 @@ describe("desktop session store project order", () => {
     ).toContainEqual(expect.objectContaining({ phase: "failed", error: "project unavailable" }))
   })
 
-  it("selects a registered project and reads Git locally while the daemon is offline", async () => {
+  it("selects a local-only project and reads Git locally while the daemon is offline", async () => {
     const project = {
-      id: "registered", name: "Registered", path: "D:/registered", available: true, lastOpenedAt: 100,
+      id: "registered", name: "Registered", path: "D:/registered", available: true, lastOpenedAt: 100, localOnly: true,
     }
     const inspectProject = vi.fn(async () => { throw new Error("daemon offline") })
     const readLocalProjectDirectory = vi.fn(async () => ({
@@ -224,14 +224,14 @@ describe("desktop session store project order", () => {
       lastOpenedAt: 100,
       available: true,
     }
-    const readLocalProjectDirectory = vi
+    const readProjectGit = vi
       .fn()
       .mockRejectedValueOnce(new Error("local project unavailable"))
       .mockResolvedValueOnce({ ...projectDetails(project, "main"), path: project.path })
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
-          readLocalProjectDirectory,
+          readProjectGit,
           checkoutBranch: vi.fn(async () => {
             throw new Error("checkout unavailable")
           }),
@@ -301,7 +301,7 @@ describe("desktop session store project order", () => {
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
-          readLocalProjectDirectory: vi.fn(
+          readProjectGit: vi.fn(
             (path: string) =>
               new Promise((resolve) => {
                 if (path === projectA.path) resolveA = resolve
@@ -351,7 +351,7 @@ describe("desktop session store project order", () => {
       vi.stubGlobal("window", {
         desktop: { businessData: businessDataFixture,
           sessions: {
-            readLocalProjectDirectory: vi.fn(async () => ({
+            readProjectGit: vi.fn(async () => ({
               ...projectDetails(projectB, "branch-b"), path: projectB.path,
             })),
             [ipcMethod]: vi.fn(
@@ -393,7 +393,7 @@ describe("desktop session store project order", () => {
       available: true,
     }
     let resolveRefresh!: (value: ReturnType<typeof projectDetails>) => void
-    const inspectProject = vi.fn(
+    const readProjectGit = vi.fn(
       () =>
         new Promise<ReturnType<typeof projectDetails>>((resolve) => {
           resolveRefresh = resolve
@@ -402,7 +402,7 @@ describe("desktop session store project order", () => {
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
-          inspectProject,
+          readProjectGit,
           checkoutBranch: vi.fn(async () => projectDetails(project, "feature/new")),
         },
       },
@@ -442,7 +442,7 @@ describe("desktop session store project order", () => {
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
-          inspectProject: vi.fn(
+          readProjectGit: vi.fn(
             () =>
               new Promise<ReturnType<typeof projectDetails>>((_resolve, reject) => {
                 rejectRefresh = reject
@@ -493,7 +493,7 @@ describe("desktop session store project order", () => {
                 rejectCheckout = reject
               })
           ),
-          inspectProject: vi.fn(async () => projectDetails(project, "feature/refreshed")),
+          readProjectGit: vi.fn(async () => projectDetails(project, "feature/refreshed")),
         },
       },
     })
@@ -543,7 +543,7 @@ describe("desktop session store project order", () => {
             () =>
               new Promise<Parameters<typeof resolveChoose>[0]>((resolve) => (resolveChoose = resolve))
           ),
-          readLocalProjectDirectory: vi.fn(async () => ({
+          readProjectGit: vi.fn(async () => ({
             ...projectDetails(projectB, "branch-b"), path: projectB.path,
           })),
         },
@@ -599,7 +599,7 @@ describe("desktop session store project order", () => {
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
-          inspectProject: vi.fn(
+          readProjectGit: vi.fn(
             () =>
               new Promise<ReturnType<typeof projectDetails>>((resolve) => {
                 resolvers.push(resolve)
@@ -708,7 +708,7 @@ describe("desktop session store git state refresh", () => {
       lastOpenedAt: 100,
       available: true,
     }
-    const inspectProject = vi.fn(async () => ({
+    const readProjectGit = vi.fn(async () => ({
       project,
       git: true,
       branch: "main",
@@ -717,7 +717,7 @@ describe("desktop session store git state refresh", () => {
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
-          inspectProject,
+          readProjectGit,
         },
       },
     })
@@ -732,13 +732,13 @@ describe("desktop session store git state refresh", () => {
     })
 
     await expect(useDesktopSessionStore.getState().refreshSelectedProjectGit()).resolves.toBe(false)
-    expect(inspectProject).not.toHaveBeenCalled()
+    expect(readProjectGit).not.toHaveBeenCalled()
 
     await expect(
       useDesktopSessionStore.getState().refreshSelectedProjectGit({ force: true })
     ).resolves.toBe(true)
 
-    expect(inspectProject).toHaveBeenCalledWith(project.path)
+    expect(readProjectGit).toHaveBeenCalledWith(project.path)
     expect(useDesktopSessionStore.getState()).toMatchObject({
       selectedProjectGit: true,
       branch: "main",
@@ -755,7 +755,7 @@ describe("desktop session store git state refresh", () => {
       lastOpenedAt: 100,
       available: true,
     }
-    const inspectProject = vi.fn(async () => ({
+    const readProjectGit = vi.fn(async () => ({
       project,
       git: true,
       branch: "main",
@@ -764,7 +764,7 @@ describe("desktop session store git state refresh", () => {
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
-          inspectProject,
+          readProjectGit,
         },
       },
     })
@@ -804,7 +804,7 @@ describe("desktop session store git state refresh", () => {
     })
     await vi.advanceTimersByTimeAsync(750)
 
-    expect(inspectProject).toHaveBeenCalledWith(project.path)
+    expect(readProjectGit).toHaveBeenCalledWith(project.path)
     expect(useDesktopSessionStore.getState()).toMatchObject({
       selectedProjectGit: true,
       branch: "main",

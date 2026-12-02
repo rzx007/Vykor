@@ -106,6 +106,17 @@ it("scopes list, project metadata and search before limiting, and fails closed",
     for (const path of ["/browser-host/stream", "/computer-host/stream"]) {
       expect((await call(path, fresh.token)).status, path).toBe(403);
     }
+    for (const path of ["/schedules/status", "/schedules/tasks", "/schedules/runs?unread=false"]) {
+      expect((await call(path, instanceToken)).status, path).toBe(200);
+      expect((await call(path, fresh.token)).status, path).toBe(403);
+      expect((await call(path, grant.token, browser)).status, path).toBe(403);
+    }
+    expect((await call("/schedules/tasks", fresh.token, { method: "POST" })).status).toBe(403);
+    const runRequest = { requestId: "forbidden", libraryID: server.store.libraryId };
+    expect((await call("/schedules/tasks/private/run", fresh.token, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(runRequest),
+    })).status).toBe(403);
+    expect((await call(`/schedules/tasks/private/run-requests/${runRequest.requestId}?libraryID=${runRequest.libraryID}`, fresh.token)).status).toBe(403);
     const stream = await call("/events/stream?sessionId=a-active&cursor=999999", fresh.token);
     expect(stream.status).toBe(200);
     const reader = stream.body!.getReader();

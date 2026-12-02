@@ -5,7 +5,7 @@ import { SESSION_WRITE_OPERATIONS } from "@vykor/protocol"
 import { WindowSessionBindings } from "../window-session-bindings"
 import { rendererSessionAccess } from "../renderer-session-access"
 
-function claimFixture(request: (path: string, options: { body: { clientId: string } }) => Promise<unknown>) {
+function claimFixture(request: (path: string, options: { body: { clientId: string } }) => Promise<unknown>, observeNativeRevocations?: Parameters<typeof rendererSessionAccess>[4]) {
   const mainFrame = { url: "vykor-desktop://app/index.html#/" }
   const owner = Object.assign(new EventEmitter(), { id: 77, mainFrame, isDestroyed: () => false })
   let primary = owner
@@ -24,9 +24,22 @@ function claimFixture(request: (path: string, options: { body: { clientId: strin
   }))
   const claim = rendererSessionAccess(ctx, {
     getClient: async () => ({}), onInvalidated: vi.fn(),
-  } as never, getTransport as never, owner => bindings.documentSignal(owner))
+  } as never, getTransport as never, owner => bindings.documentSignal(owner), observeNativeRevocations)
   return { claim, event, mainFrame, owner, revoke, getTransport, setPrimary: (next: typeof owner) => { primary = next } }
 }
+
+it("starts native revocation observation as soon as a trusted document receives a grant", async () => {
+  const observe = vi.fn<NonNullable<Parameters<typeof rendererSessionAccess>[4]>>()
+  const request = vi.fn(async () => ({ id: "scope", token: "fixture", expiresAt: Date.now() + 60_000 }))
+  const { claim, event, owner } = claimFixture(request, observe)
+  const grant = await claim(event)
+  expect(grant.credential.readAccessId).toBe("scope")
+  expect(observe).toHaveBeenCalledExactlyOnceWith(owner, grant.client, expect.any(AbortSignal))
+  const document = observe.mock.calls[0]![2]
+  expect(document.aborted).toBe(false)
+  owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false })
+  expect(document.aborted).toBe(true)
+})
 
 it("keeps window grants independent and revokes only the document that navigates", async () => {
   let index = 0

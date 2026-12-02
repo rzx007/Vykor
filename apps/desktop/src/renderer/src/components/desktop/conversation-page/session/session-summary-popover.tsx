@@ -124,6 +124,7 @@ function SessionSummary({
   const changes = useSessionSummaryChanges({
     open,
     rootPath: workspace?.path,
+    sessionId: view?.session.id,
     enabled: canOpenReview,
     revision,
   })

@@ -35,7 +35,7 @@ import type { DesktopAPI } from "../shared/desktop-api-contract"
 import {
   DesktopExtensionChannels as ext,
   DesktopExtensionEvents,
-  type DesktopExtensionSnapshot,
+  type DesktopExtensionHostSnapshot,
   type DesktopExtensionsAPI,
 } from "../shared/desktop-extension-types"
 import type { DesktopUpdateState } from "../shared/update-types"
@@ -116,7 +116,7 @@ export const desktopAPI = {
     request: (input) => invoke(ext.request, input),
     release: (input) => invoke(ext.release, input),
     onChanged: (listener) => {
-      const handle = (_event: Electron.IpcRendererEvent, snapshot: DesktopExtensionSnapshot) =>
+      const handle = (_event: Electron.IpcRendererEvent, snapshot: DesktopExtensionHostSnapshot) =>
         listener(snapshot)
       ipcRenderer.on(DesktopExtensionEvents.changed, handle)
       return () => {
@@ -375,7 +375,11 @@ export const desktopAPI = {
     update: (id: string, input: IpcInvokeMap[typeof IpcChannels.scheduleUpdate]["args"][1]) =>
       invoke(IpcChannels.scheduleUpdate, id, input),
     remove: (id: string) => invoke(IpcChannels.scheduleRemove, id),
-    runNow: (id: string) => invoke(IpcChannels.scheduleRunNow, id),
+    runNow: (input: IpcInvokeMap[typeof IpcChannels.scheduleRunNow]["args"][0]) =>
+      invoke(IpcChannels.scheduleRunNow, input),
+    pendingRuns: () => invoke(IpcChannels.schedulePendingRuns),
+    reconcileRun: (target: IpcInvokeMap[typeof IpcChannels.scheduleReconcileRun]["args"][0]) =>
+      invoke(IpcChannels.scheduleReconcileRun, target),
     listRuns: (input: IpcInvokeMap[typeof IpcChannels.scheduleListRuns]["args"][0]) =>
       invoke(IpcChannels.scheduleListRuns, input),
     setRunUnread: (id: string, unread: boolean) =>
@@ -398,8 +402,6 @@ export const desktopAPI = {
       input ? invoke(IpcChannels.providerSnapshot, input) : invoke(IpcChannels.providerSnapshot),
     connect: (input: IpcInvokeMap[typeof IpcChannels.providerConnect]["args"][0]) =>
       invoke(IpcChannels.providerConnect, input),
-    activate: (input: IpcInvokeMap[typeof IpcChannels.providerActivate]["args"][0]) =>
-      invoke(IpcChannels.providerActivate, input),
     disconnect: (input: IpcInvokeMap[typeof IpcChannels.providerDisconnect]["args"][0]) =>
       invoke(IpcChannels.providerDisconnect, input),
     updateCatalogHeaders: (
@@ -458,18 +460,12 @@ export const desktopAPI = {
     updateCustomInstructions: (
       input: IpcInvokeMap[typeof IpcChannels.settingsUpdateCustomInstructions]["args"][0]
     ) => invoke(IpcChannels.settingsUpdateCustomInstructions, input),
-    updateMemorySettings: (
-      input: IpcInvokeMap[typeof IpcChannels.settingsUpdateMemorySettings]["args"][0]
-    ) => invoke(IpcChannels.settingsUpdateMemorySettings, input),
     updateNotificationMode: (
       input: IpcInvokeMap[typeof IpcChannels.settingsUpdateNotificationMode]["args"][0]
     ) => invoke(IpcChannels.settingsUpdateNotificationMode, input),
     updateNotificationSounds: (
       input: IpcInvokeMap[typeof IpcChannels.settingsUpdateNotificationSounds]["args"][0]
     ) => invoke(IpcChannels.settingsUpdateNotificationSounds, input),
-    updateAgentEnvironment: (
-      input: IpcInvokeMap[typeof IpcChannels.settingsUpdateAgentEnvironment]["args"][0]
-    ) => invoke(IpcChannels.settingsUpdateAgentEnvironment, input),
     updateReasoningVisibility: (
       input: IpcInvokeMap[typeof IpcChannels.settingsUpdateReasoningVisibility]["args"][0]
     ) => invoke(IpcChannels.settingsUpdateReasoningVisibility, input),
@@ -569,7 +565,6 @@ export const desktopAPI = {
     backup: (input) => invoke(MaintenanceSettingsChannels.backup, input),
     verifyBackup: (source) => invoke(MaintenanceSettingsChannels.verifyBackup, source),
     restore: (input) => invoke(MaintenanceSettingsChannels.restore, input),
-    switchData: (directory) => invoke(MaintenanceSettingsChannels.switchData, directory),
     diagnose: (input) => invoke(MaintenanceSettingsChannels.diagnose, input),
     cancelDiagnosis: (input) => invoke(MaintenanceSettingsChannels.cancelDiagnosis, input),
     exportDiagnostics: (filter, kind) =>
@@ -614,8 +609,6 @@ export const desktopAPI = {
       invoke(IpcChannels.pluginDisable, input),
     uninstall: (input: IpcInvokeMap[typeof IpcChannels.pluginUninstall]["args"][0]) =>
       invoke(IpcChannels.pluginUninstall, input),
-    reload: (input: IpcInvokeMap[typeof IpcChannels.pluginReload]["args"][0]) =>
-      invoke(IpcChannels.pluginReload, input),
     importArchive: (input: IpcInvokeMap[typeof IpcChannels.pluginImportArchive]["args"][0]) =>
       invoke(IpcChannels.pluginImportArchive, input),
     confirmArchive: (input: IpcInvokeMap[typeof IpcChannels.pluginConfirmArchive]["args"][0]) =>
@@ -624,8 +617,6 @@ export const desktopAPI = {
       invoke(IpcChannels.pluginCancelArchive, input),
     marketplaceCatalog: (input: IpcInvokeMap[typeof IpcChannels.marketplaceCatalog]["args"][0]) =>
       invoke(IpcChannels.marketplaceCatalog, input),
-    marketplaceSources: (input: IpcInvokeMap[typeof IpcChannels.marketplaceSources]["args"][0]) =>
-      invoke(IpcChannels.marketplaceSources, input),
     marketplaceAddSource: (
       input: IpcInvokeMap[typeof IpcChannels.marketplaceAddSource]["args"][0]
     ) => invoke(IpcChannels.marketplaceAddSource, input),
@@ -695,11 +686,11 @@ export const desktopAPI = {
     readAccess: (renew?: boolean) => invoke(IpcChannels.sessionReadAccess, renew),
     hostInfo: () => invoke(IpcChannels.sessionHostInfo),
     localProjectAvailability: (paths: string[]) => invoke(IpcChannels.sessionLocalProjectAvailability, paths),
-    legacyRendererStorage: () => invoke(IpcChannels.sessionLegacyRendererStorage),
     daemonStatus: () => invoke(IpcChannels.sessionDaemonStatus),
     chooseProject: () => invoke(IpcChannels.sessionChooseProject),
     readLocalProjectDirectory: (path: string) =>
       invoke(IpcChannels.sessionReadLocalProjectDirectory, path),
+    readProjectGit: (path: string) => invoke(IpcChannels.sessionReadProjectGit, path),
     inspectProject: (path: string) => invoke(IpcChannels.sessionInspectProject, path),
     renameProject: (input: IpcInvokeMap[typeof IpcChannels.projectRename]["args"][0]) =>
       invoke(IpcChannels.projectRename, input),
@@ -729,9 +720,6 @@ export const desktopAPI = {
       invoke(IpcChannels.sessionReplyHostPermission, input),
     setDefaultModel: (input: IpcInvokeMap[typeof IpcChannels.sessionSetDefaultModel]["args"][0]) =>
       invoke(IpcChannels.sessionSetDefaultModel, input),
-    setDefaultPermissionMode: (
-      input: IpcInvokeMap[typeof IpcChannels.sessionSetDefaultPermissionMode]["args"][0]
-    ) => invoke(IpcChannels.sessionSetDefaultPermissionMode, input),
     onDaemonStatusChanged: (listener: (value: DesktopDaemonStatus) => void): (() => void) => {
       const wrapped = (_event: Electron.IpcRendererEvent, value: DesktopDaemonStatus): void =>
         listener(value)

@@ -197,15 +197,22 @@ export async function handleNotificationActivation(
     })
     if (snapshot.session.status === "archived") throw new Error("Session archived")
     if (details.type === "reply" && target.kind === "reply") {
+      const reply = target.reply!
       const input = {
         sessionID: target.sessionId,
-        inputID: target.reply!.id,
-        items: [{ type: "text" as const, text: target.reply!.text }],
+        inputID: reply.id,
+        items: [{ type: "text" as const, text: reply.text }],
         attachments: [],
         delivery: "queue" as const,
       }
-      const result = await client.session.reconcilePrompt(input, requestOptions)
-      if (result.status === "not_admitted") await client.session.prompt(input, requestOptions)
+      if (!reply.recovery) {
+        const prepared = await client.session.prepare(input, requestOptions)
+        reply.recovery = prepared.recovery
+        saveTarget(target)
+      }
+      const prepared = { ...input, recovery: reply.recovery }
+      const result = await client.session.reconcilePrompt(prepared, requestOptions)
+      if (result.status === "not_admitted") await client.session.prompt(prepared, requestOptions)
       else if (result.status !== "admitted")
         throw new Error("Notification reply is pending reconciliation")
     } else if (target.kind === "goal") {

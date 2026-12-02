@@ -1,10 +1,9 @@
 import type { ChannelDenialNotice } from "@vykor/protocol"
-import { ChannelResource } from "@vykor/daemon-admin/channels"
 import type {
   ChannelRuntimeStatus,
   FeishuChannelSnapshot,
   FeishuRegistrationSnapshot,
-} from "@vykor/daemon-admin/channels"
+} from "@rzx/client"
 
 import type {
   DesktopConnectionsSnapshot,
@@ -180,5 +179,5 @@ async function defaultGenerateQrDataUrl(url: string): Promise<string> {
 }
 
 export const desktopChannelService = new DesktopChannelService({
-  getClient: async () => ({ channels: new ChannelResource(await desktopSessionService.daemonTransport()) }),
+  getClient: () => desktopSessionService.agentClient(),
 })

@@ -1,0 +1,135 @@
+import type {
+  CreateScheduledTaskInput, ScheduledRunRecord, ScheduledRunRequestAccepted, ScheduledRunRequestResult,
+  ScheduledTaskRecord, ScheduledTaskStatusSummary, UpdateScheduledTaskRequest,
+} from "@vykor/protocol";
+import type { HttpTransport } from "../../transport/http-transport.js";
+
+type RequestOptions = { signal?: AbortSignal };
+export type PreparedScheduleRun = { taskId: string; recovery: string };
+
+export class ScheduleResource {
+  constructor(
+    private readonly transport: HttpTransport,
+    private readonly getLibrary: (options: RequestOptions) => Promise<string>,
+  ) {}
+
+  getStatus(options: RequestOptions = {}): Promise<ScheduledTaskStatusSummary> {
+    return this.transport.request<ScheduledTaskStatusSummary>("/schedules/status", { signal: options.signal });
+  }
+
+  async list(
+    { status }: { status?: ScheduledTaskRecord["status"] } = {},
+    options: RequestOptions = {},
+  ): Promise<ScheduledTaskRecord[]> {
+    const { tasks } = await this.transport.request<{ tasks: ScheduledTaskRecord[] }>(
+      "/schedules/tasks", { signal: options.signal, query: { status } },
+    );
+    return tasks;
+  }
+
+  async listRuns(
+    { taskId, unread, limit }: { taskId?: string; unread?: boolean; limit?: number } = {},
+    options: RequestOptions = {},
+  ): Promise<ScheduledRunRecord[]> {
+    const { runs } = await this.transport.request<{ runs: ScheduledRunRecord[] }>(
+      "/schedules/runs",
+      { signal: options.signal, query: { taskId, unread: unread === undefined ? undefined : String(unread), limit } },
+    );
+    return runs;
+  }
+
+  async setRunUnread(
+    { runId, unread }: { runId: string; unread: boolean },
+    options: RequestOptions = {},
+  ): Promise<ScheduledRunRecord> {
+    const { run } = await this.transport.request<{ run: ScheduledRunRecord }>(
+      `/schedules/runs/${encodeURIComponent(runId)}/read`,
+      { method: "PATCH", body: { unread }, signal: options.signal },
+    );
+    return run;
+  }
+
+  async create(input: CreateScheduledTaskInput, options: RequestOptions = {}): Promise<ScheduledTaskRecord> {
+    const { task } = await this.transport.request<{ task: ScheduledTaskRecord }>(
+      "/schedules/tasks", { method: "POST", body: input, signal: options.signal },
+    );
+    return task;
+  }
+
+  async update(
+    { taskId, ...body }: UpdateScheduledTaskRequest & { taskId: string },
+    options: RequestOptions = {},
+  ): Promise<ScheduledTaskRecord> {
+    const { task } = await this.transport.request<{ task: ScheduledTaskRecord }>(
+      taskPath(taskId), { method: "PATCH", body, signal: options.signal },
+    );
+    return task;
+  }
+
+  async remove({ taskId }: { taskId: string }, options: RequestOptions = {}): Promise<void> {
+    await this.transport.request<{ removed: true }>(
+      taskPath(taskId), { method: "DELETE", signal: options.signal },
+    );
+  }
+
+  /** Capture the original task, library and request identity before dispatch. */
+  async prepareRun(
+    { taskId }: { taskId: string },
+    options: RequestOptions = {},
+  ): Promise<PreparedScheduleRun> {
+    if (!taskId) throw new Error("Scheduled task ID is required");
+    const libraryID = await this.getLibrary(options);
+    options.signal?.throwIfAborted();
+    const requestId = globalThis.crypto.randomUUID();
+    return { taskId, recovery: JSON.stringify([1, taskId, libraryID, requestId]) };
+  }
+
+  async trigger(input: PreparedScheduleRun, options: RequestOptions = {}): Promise<ScheduledRunRequestAccepted> {
+    const { taskId, libraryID, requestId } = readRunRecovery(input);
+    const receipt = await this.transport.request<ScheduledRunRequestResult>(
+      `${taskPath(taskId)}/run`,
+      { method: "POST", body: { libraryID, requestId }, signal: options.signal },
+    );
+    return acceptedRun(receipt, taskId);
+  }
+
+  async reconcileRun(input: PreparedScheduleRun, options: RequestOptions = {}): Promise<ScheduledRunRequestResult> {
+    const { taskId, libraryID, requestId } = readRunRecovery(input);
+    const receipt = await this.transport.request<ScheduledRunRequestResult>(
+      `${taskPath(taskId)}/run-requests/${encodeURIComponent(requestId)}`,
+      { query: { libraryID }, signal: options.signal },
+    );
+    return receipt?.status === "not_received" ? receipt : acceptedRun(receipt, taskId);
+  }
+}
+
+function taskPath(taskId: string): string {
+  return `/schedules/tasks/${encodeURIComponent(taskId)}`;
+}
+
+function readRunRecovery({ taskId, recovery }: PreparedScheduleRun): {
+  taskId: string; libraryID: string; requestId: string;
+} {
+  let data: unknown;
+  try {
+    data = JSON.parse(recovery);
+  } catch {
+    throw new Error("Invalid scheduled run recovery record");
+  }
+  if (!Array.isArray(data) || data.length !== 4 || data[0] !== 1 ||
+    typeof data[1] !== "string" || !data[1] || data[1] !== taskId ||
+    typeof data[2] !== "string" || !data[2] || typeof data[3] !== "string" || !data[3]
+  ) {
+    throw new Error("Invalid scheduled run recovery record");
+  }
+  return { taskId, libraryID: data[2], requestId: data[3] };
+}
+
+function acceptedRun(receipt: ScheduledRunRequestResult, taskId: string): ScheduledRunRequestAccepted {
+  if (receipt?.status !== "accepted" || typeof receipt.runId !== "string" || !receipt.runId ||
+    (receipt.run !== undefined && (receipt.run?.id !== receipt.runId || receipt.run.taskId !== taskId))
+  ) {
+    throw new Error("Invalid scheduled run acceptance");
+  }
+  return receipt;
+}

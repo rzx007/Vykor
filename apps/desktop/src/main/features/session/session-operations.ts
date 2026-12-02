@@ -1,12 +1,5 @@
-import { stat } from "node:fs/promises"
-
-import {
-  type AdmitClientPromptInput,
-  type VykorClient,
-} from "@rzx/client"
+import { VykorApiError, type AdmitClientPromptInput, type VykorClient } from "@rzx/client"
 import { INTERACTIVE_UI_REPLY_FORMAT } from "@vykor/protocol"
-import type { DevelopmentResource } from "@vykor/daemon-admin/workspace"
-import type { ProjectResource } from "./project-resource"
 
 import type {
   CheckoutDesktopProjectBranchInput,
@@ -20,39 +13,37 @@ import type {
   SetDefaultDesktopProjectShellInput,
   SendDesktopPromptInput,
 } from "@shared/session-types"
-import { execGit, listLocalBranches, parseCurrentBranch, requireGitBranchName, toDesktopProject } from "./project-operations-support"
+import {
+  execGit,
+  listLocalBranches,
+} from "./project-operations-support"
+import { getGitPreferences } from "../settings/git-settings-storage"
 import {
   hasPromptItems,
   normalizePromptAttachments,
-  requirePermissionMode,
   requirePromptItems,
   requireString,
-  resolveProviderForModel,
   resolveRequiredPath,
 } from "./session-operation-input"
 import { app } from "electron"
 
-type ProjectClient = { projects: ProjectResource }
-type ProjectInspectionClient = ProjectClient & { development: Pick<DevelopmentResource, "getGitBranch"> }
+type ProjectClient = Pick<VykorClient, "projects">
 type SessionsClient = Pick<VykorClient, "sessions">
 
-
-export { toDesktopProject } from "./project-operations-support"
 export {
-  requirePermissionMode,
   requireString,
-  resolveProviderForModel,
   resolveRequiredPath,
 } from "./session-operation-input"
-
 
 export class SessionOperations {
   async readLocalProjectDirectory(inputPath: string) {
     const path = resolveRequiredPath(inputPath)
     try {
       const branches = await listLocalBranches(path)
-      const branch = await execGit(path, ["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .then(({ stdout }) => stdout.trim() || null, () => null)
+      const branch = await execGit(path, ["symbolic-ref", "--quiet", "--short", "HEAD"]).then(
+        ({ stdout }) => stdout.trim() || null,
+        () => null
+      )
       return { path, git: true, branch, branches }
     } catch {
       return { path, git: false, branch: null, branches: [] }
@@ -60,59 +51,30 @@ export class SessionOperations {
   }
 
   async inspectProject(
-    client: ProjectInspectionClient,
+    client: ProjectClient,
     inputPath: string
   ): Promise<DesktopProjectDetails> {
-    const path = resolveRequiredPath(inputPath)
-    const info = await stat(path)
-    if (!info.isDirectory()) throw new Error("选择的项目路径不是目录。")
-
-    const project = await toDesktopProject(await client.projects.inspect(path))
-    let git = false
-    let branch: string | null = null
-    let branches: string[] = []
-    try {
-      await execGit(path, ["rev-parse", "--show-toplevel"])
-      git = true
-      try {
-        branch = parseCurrentBranch(await client.development.getGitBranch({ cwd: path }))
-      } catch {
-        branch = null
-      }
-      try {
-        branches = await listLocalBranches(path)
-      } catch {
-        branches = []
-      }
-    } catch {
-      git = false
-      branch = null
-      branches = []
-    }
-
-    return { project, git, branch, branches }
+    return client.projects.inspect({ path: requireString(inputPath, "项目路径") })
   }
 
   async checkoutProjectBranch(
-    client: ProjectInspectionClient,
+    client: ProjectClient,
     input: CheckoutDesktopProjectBranchInput
   ): Promise<DesktopProjectDetails> {
-    const path = resolveRequiredPath(input.path)
-    const branch = requireGitBranchName(input.branch)
-    await execGit(path, ["switch", branch])
-    return await this.inspectProject(client, path)
+    const path = requireString(input.path, "项目路径")
+    const branch = requireString(input.branch, "分支名称")
+    return submitBranchChange(() => client.projects.checkoutBranch({ path, branch }))
   }
 
   async createProjectBranch(
-    client: ProjectInspectionClient,
+    client: ProjectClient,
     input: CreateDesktopProjectBranchInput
   ): Promise<DesktopProjectDetails> {
-    const path = resolveRequiredPath(input.path)
-    const { gitSettingsService } = await import("../settings/git-settings-service")
-    const branch = requireGitBranchName(await gitSettingsService.uniqueBranch(path, input.branch))
-    await execGit(path, ["check-ref-format", "--branch", branch])
-    await execGit(path, ["switch", "-c", branch])
-    return await this.inspectProject(client, path)
+    const path = requireString(input.path, "项目路径")
+    const name = requireString(input.branch, "分支名称")
+    const prefix = getGitPreferences().branchPrefix
+    const branch = name.startsWith(prefix) ? name : `${prefix}${name}`
+    return submitBranchChange(() => client.projects.createBranch({ path, branch }))
   }
 
   async renameProject(
@@ -120,45 +82,30 @@ export class SessionOperations {
     input: RenameDesktopProjectInput
   ): Promise<DesktopProject> {
     const name = requireString(input.name, "项目名称")
-    return await toDesktopProject(await client.projects.rename(input.projectId, name))
+    return client.projects.rename({ projectId: input.projectId, name })
   }
 
   async setProjectPinned(
     client: ProjectClient,
     input: PinDesktopProjectInput
   ): Promise<DesktopProject> {
-    return await toDesktopProject(await client.projects.setPinned(input.projectId, input.pinned))
+    return client.projects.setPinned(input)
   }
 
   async setProjectDefaultShell(
     client: ProjectClient,
     input: SetDefaultDesktopProjectShellInput
   ): Promise<DesktopProject> {
-    return await toDesktopProject(
-      await client.projects.setDefaultShell(input.projectId, input.shell)
-    )
+    return client.projects.setDefaultShell({ projectId: input.projectId, defaultShell: input.shell })
   }
 
   async removeProject(client: ProjectClient, projectId: string): Promise<void> {
-    await client.projects.archive(requireString(projectId, "Project ID"))
-  }
-
-  async resolveProjectDirectory(
-    client: ProjectClient,
-    projectIdInput: string
-  ): Promise<string> {
-    const projectId = requireString(projectIdInput, "Project ID")
-    const project = (await client.projects.list()).find((item) => item.id === projectId)
-    if (!project) throw new Error(`Project ${projectId} does not exist.`)
-
-    const info = await stat(project.path)
-    if (!info.isDirectory()) throw new Error(`Project ${project.name} directory is unavailable.`)
-    return project.path
+    await client.projects.archive({ projectId: requireString(projectId, "Project ID") })
   }
 
   async sendPrompt(
     client: { sessions: Pick<VykorClient["sessions"], "admitPrompt"> },
-    input: SendDesktopPromptInput,
+    input: SendDesktopPromptInput
   ): Promise<void> {
     const id = requireString(input.id, "输入 ID")
     const sessionId = requireString(input.sessionId, "会话 ID")
@@ -176,7 +123,9 @@ export class SessionOperations {
       items,
       attachments,
       delivery: input.delivery ?? "queue",
-      ...(input.expectedActiveRunId === undefined ? {} : { expectedActiveRunId: input.expectedActiveRunId }),
+      ...(input.expectedActiveRunId === undefined
+        ? {}
+        : { expectedActiveRunId: input.expectedActiveRunId }),
       metadata: {
         ...(input.delivery !== "steer" && input.interactiveUiEnabled === true
           ? { replyPresentation: INTERACTIVE_UI_REPLY_FORMAT }
@@ -208,15 +157,27 @@ export class SessionOperations {
   async replyPermission(
     client: Pick<VykorClient, "permissions">,
     input: ReplyDesktopPermissionInput,
-    signal: AbortSignal,
+    signal: AbortSignal
   ): Promise<void> {
     const permissionId = requireString(input.permissionId, "权限请求 ID")
-    await client.permissions.reply(permissionId, {
-      status: input.status,
-      decision: input.decision ?? "once",
-      clientId: "desktop",
-      ...(input.answer !== undefined ? { answer: input.answer } : {}),
-    }, { signal })
+    await client.permissions.reply(
+      permissionId,
+      {
+        status: input.status,
+        decision: input.decision ?? "once",
+        clientId: "desktop",
+        ...(input.answer !== undefined ? { answer: input.answer } : {}),
+      },
+      { signal }
+    )
   }
+}
 
+async function submitBranchChange(update: () => Promise<DesktopProjectDetails>): Promise<DesktopProjectDetails> {
+  try {
+    return await update()
+  } catch (error) {
+    if (error instanceof VykorApiError && error.status < 500) throw error
+    throw new Error("暂未确认分支操作结果，请刷新原项目的分支后再操作。", { cause: error })
+  }
 }

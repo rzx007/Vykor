@@ -10,22 +10,14 @@ import {
   updateSettings,
   withSettingsFileLock,
   SettingsConflictError,
-  type MemoryConfig,
 } from "@vykor/host-config";
 import { discoverClaudeMdFiles } from "@vykor/prompts";
 import type { ExecutionRuntimeOwner } from "@vykor/execution-node";
+import type { PersonalizationMemoryPreferences, UpdatePersonalizationInput } from "@vykor/domain-contracts/settings";
 import {
   readLastConsolidatedAt,
 } from "@vykor/services";
 
-export interface PersonalizationMemoryPreferences {
-  enabled: boolean;
-  autoExtractEnabled: boolean;
-  sessionMemoryEnabled: boolean;
-  autoDreamEnabled: boolean;
-  autoDreamMinHours: number;
-  autoDreamMinSessions: number;
-}
 const preferenceKeys = [
   "enabled",
   "autoExtractEnabled",
@@ -35,7 +27,7 @@ const preferenceKeys = [
   "autoDreamMinSessions",
 ] as const;
 export async function inspectPersonalizationSettings(
-  input: { cwd?: string; userMemory?: MemoryConfig; executionOwner?: ExecutionRuntimeOwner } = {},
+  input: { cwd?: string; executionOwner?: ExecutionRuntimeOwner } = {},
 ) {
   const user = (await loadSettings()).memory;
   const project = input.cwd
@@ -43,7 +35,6 @@ export async function inspectPersonalizationSettings(
     : undefined;
   const effective = {
     ...user,
-    ...input.userMemory,
     ...project,
   } as PersonalizationMemoryPreferences;
   const directory = input.cwd ? getProjectMemoryDir(input.cwd) : undefined;
@@ -80,7 +71,8 @@ export async function inspectPersonalizationSettings(
 export async function saveMemoryConfiguration(input: {
   cwd?: string;
   value: PersonalizationMemoryPreferences | null;
-  expected: MemoryConfig | null;
+  expected: UpdatePersonalizationInput["expected"];
+  checkProject?: () => void;
 }) {
   const value = input.value;
   if (
@@ -113,6 +105,7 @@ export async function saveMemoryConfiguration(input: {
         const project = (await loadProjectSettings(input.cwd)) ?? {};
         if (!isDeepStrictEqual(project.memory ?? null, input.expected))
           throw new SettingsConflictError("memory");
+        input.checkProject?.();
         if (preferences) project.memory = { ...project.memory, ...preferences };
         else delete project.memory;
         await saveProjectSettings(project, input.cwd);

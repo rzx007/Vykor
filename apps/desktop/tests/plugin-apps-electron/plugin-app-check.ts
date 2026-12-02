@@ -6,7 +6,6 @@ import { pathToFileURL } from "node:url"
 import { BrowserWindow, ipcMain } from "electron"
 import { HttpTransport, VykorClient, type AdmitClientPromptInput } from "@rzx/client"
 import type { PluginAppListResponse } from "@vykor/protocol"
-import { clientForPluginApps } from "../../src/main/features/plugin-apps/plugin-app-client"
 import { DesktopPluginAppService } from "../../src/main/features/plugin-apps/plugin-app-service"
 import { pluginAppMessageReady } from "../../src/main/features/plugin-apps/message-ready"
 import { createPluginAppsIpcContribution } from "../../src/main/features/plugin-apps/ipc"
@@ -73,7 +72,7 @@ export async function checkResidentPluginApps(
   })
   const options = { baseUrl: ready.baseUrl, token: ready.token }
   const transport = new HttpTransport(options)
-  const client = clientForPluginApps(new VykorClient(options), transport)
+  const client = new VykorClient(options)
   const readApps = () =>
     transport.request<PluginAppListResponse>(`/sessions/${encodeURIComponent(ready.sessionId)}/plugin-apps`)
   const page = join(
@@ -321,7 +320,7 @@ export async function checkResidentPluginApps(
       }
       client.pluginApps.readResource = async (...args) => {
         const fromResync =
-          args[2] === "notes://welcome" &&
+          args[0].uri === "notes://welcome" &&
           reconnectResyncs > 0 &&
           (await appEvaluate(frame, "window.fixtureReconnectNotices>0"))
         const result = await beforeReconnectRead(...args)
@@ -363,7 +362,7 @@ export async function checkResidentPluginApps(
         lostRequestId = accepted.receipt.requestId
         await wait(
           async () =>
-            (await client.pluginApps.getAction(args[0].source, args[0].requestId)).receipt
+            (await client.pluginApps.getAction(args[0])).receipt
               .executionState === "completed",
           "notes persisted before acknowledgement loss"
         )
@@ -379,11 +378,11 @@ export async function checkResidentPluginApps(
         async () =>
           await appEvaluate(
             frame,
-            "document.querySelector('#status').textContent.includes('待核实')"
+            "document.querySelector('#save-state').textContent === '保存结果待核实'"
           ),
         "notes lost acknowledgement preserves draft"
       )
-      const recovered = await client.pluginApps.getAction(noteSource, lostRequestId)
+      const recovered = await client.pluginApps.getAction({ source: noteSource, requestId: lostRequestId })
       assert.equal(recovered.receipt.executionState, "completed")
       await service.refresh(owner.webContents.id, { mountId })
       assert.equal(
@@ -403,7 +402,7 @@ export async function checkResidentPluginApps(
       const originalRead = client.pluginApps.readResource.bind(client.pluginApps)
       client.pluginApps.readResource = async (...args) => {
         const latest = await client.pluginApps.prepare(noteSource)
-        await client.pluginApps.close(noteSource, { expectedRevision: latest.app.controlRevision })
+        await client.pluginApps.close({ source: noteSource, expectedRevision: latest.app.controlRevision })
         client.pluginApps.readResource = originalRead
         return originalRead(...args)
       }
@@ -721,12 +720,12 @@ export async function checkResidentPluginApps(
     await wait(
       async () =>
         !["pending", "running"].includes(
-          (await client.pluginApps.getAction(app.source, "other-window")).receipt.status
+          (await client.pluginApps.getAction({ source: app.source, requestId: "other-window" })).receipt.status
         ),
       "other viewer completed"
     )
     assert.ok(otherAction.receipt.runId)
-    const otherResult = await client.pluginApps.getAction(app.source, "other-window")
+    const otherResult = await client.pluginApps.getAction({ source: app.source, requestId: "other-window" })
     assert.equal(otherResult.receipt.status, "completed", JSON.stringify(otherResult))
     assert.equal(effects(), 2, "the competing action executed before stale confirmation")
     await evaluate(
@@ -772,15 +771,12 @@ export async function checkResidentPluginApps(
       await wait(
         async () =>
           !["pending", "running"].includes(
-            (await client.pluginApps.getAction(accepted.receipt.source, accepted.receipt.requestId))
+            (await client.pluginApps.getAction(accepted.receipt))
               .receipt.status
           ),
         "accepted tool completed before dropped response"
       )
-      const terminal = await client.pluginApps.getAction(
-        accepted.receipt.source,
-        accepted.receipt.requestId
-      )
+      const terminal = await client.pluginApps.getAction(accepted.receipt)
       assert.equal(terminal.receipt.executionState, "completed", JSON.stringify(terminal))
       throw new Error("test: accepted tool acknowledgement lost")
     }
@@ -827,7 +823,8 @@ export async function checkResidentPluginApps(
       })
     )
     const originalClose = client.pluginApps.close.bind(client.pluginApps)
-    client.pluginApps.close = async (source, input, options) => {
+    client.pluginApps.close = async (input, options) => {
+      const { source } = input
       console.log(
         JSON.stringify({ scenario: "resident-progress", kind, step: "close-race-entered" })
       )
@@ -843,11 +840,11 @@ export async function checkResidentPluginApps(
       await wait(
         async () =>
           !["pending", "running"].includes(
-            (await client.pluginApps.getAction(source, "close-race")).receipt.status
+            (await client.pluginApps.getAction({ source, requestId: "close-race" })).receipt.status
           ),
         "close race completed"
       )
-      return originalClose(source, input, options)
+      return originalClose(input, options)
     }
     await evaluate(
       owner,
@@ -918,7 +915,7 @@ export async function checkResidentPluginApps(
     assert.ok(action.requestId)
     await appEvaluate(secondFrame, "document.querySelector('#cancel').click()")
     await wait(async () => {
-      const receipt = (await client.pluginApps.getAction(app.source, action.requestId)).receipt
+      const receipt = (await client.pluginApps.getAction({ source: app.source, requestId: action.requestId })).receipt
       return (
         receipt.runId === running.id &&
         receipt.status !== "pending" &&

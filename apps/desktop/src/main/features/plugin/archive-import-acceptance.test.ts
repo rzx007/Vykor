@@ -11,8 +11,7 @@ vi.mock("electron", () => ({
   dialog: { showOpenDialog: vi.fn() },
 }))
 
-import { HttpTransport } from "@rzx/client"
-import { DesktopPluginResource } from "./desktop-plugin-resource"
+import { VykorClient } from "@rzx/client"
 import {
   discoverInstalledNativePlugins,
   loadNativePlugin,
@@ -130,13 +129,13 @@ function createDesktopService(archivePath: string): DesktopPluginService {
       queryExecutionObservations: () => { throw new Error("Execution observations are outside this archive test") },
     },
   }))
-  const transport = new HttpTransport({
+  const client = new VykorClient({
     baseUrl: "http://desktop-archive.test",
     fetch: async (input, init) => await routes.request(input, init),
   })
   return new DesktopPluginService({
     chooseArchive: async () => archivePath,
-    daemonClient: async () => ({ plugins: new DesktopPluginResource(transport) }),
+    daemonClient: async () => client,
   })
 }
 

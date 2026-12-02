@@ -1306,13 +1306,10 @@ describe("desktop session actions", () => {
   })
 
   it("changes the new conversation's approval mode without writing global defaults", async () => {
-    const setDefaultPermissionMode = vi.fn()
-    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { setDefaultPermissionMode } } })
+    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: {} } })
     resetNewConversationState()
     await useDesktopSessionStore.getState().selectPermissionMode("ask")
     await useDesktopSessionStore.getState().selectPermissionMode("auto_review")
-    expect(setDefaultPermissionMode).not.toHaveBeenCalled()
-
     expect(useDesktopSessionStore.getState()).toMatchObject({
       selectedPermissionMode: "auto_review",
       defaultPermissionMode: "ask",

@@ -4,11 +4,11 @@ import { CredentialStorage, describeCodexAuthState } from "@vykor/auth";
 import type { AuthService } from "../../settings-api.js";
 import { validateProviderCredential } from "../models/credential-validation.js";
 
-export function createDefaultAuthService(): AuthService {
+export function createDefaultAuthService(invalidateConnection?: (provider: string) => void): AuthService {
   const storage = new CredentialStorage();
   return {
     async status() {
-      const providers = await storage.listStoredProviders();
+      const providers = await new CredentialStorage().listStoredProviders();
       const codexState = await describeCodexAuthState();
       const envProviders: Array<{ name: string; envKey: string }> = [];
       for (const spec of PROVIDERS) {
@@ -53,12 +53,14 @@ export function createDefaultAuthService(): AuthService {
         });
       }
       await storage.storeApiKey(providerName, apiKey);
+      invalidateConnection?.(providerName);
       return { message: `API key stored for ${spec.displayName} (${spec.name}).` };
     },
     async logout({ provider }) {
       const providerName = normalizeAuthProvider(provider) ?? provider.trim();
       if (!providerName) throw new Error("Usage: /auth logout <provider>");
       await storage.clearProviderCredentials(providerName);
+      invalidateConnection?.(providerName);
       const suffix = providerName === "codex" ? " Codex CLI auth.json was not removed." : "";
       return { message: `Credentials cleared for ${providerName}.${suffix}` };
     },

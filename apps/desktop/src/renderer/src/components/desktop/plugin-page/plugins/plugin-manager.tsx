@@ -49,7 +49,7 @@ import type {
   DesktopPluginInfo,
   DesktopPluginSnapshot,
 } from "@shared/plugin-types"
-import { PluginDetailsDialog } from "../../settings-page/plugins/plugin-settings"
+import { PluginDetailsDialog } from "@renderer/components/desktop/settings-page/plugins/plugin-settings-content"
 import { ExtensionRow } from "../shared/plugin-catalog"
 import { PluginDetail } from "./plugin-detail"
 export interface PluginManagerProps {

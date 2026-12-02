@@ -24,5 +24,5 @@ export interface DesktopSkillRemoveInput {
 export type DesktopSkillSnapshot = SkillSnapshot
 export type DesktopSkillMarketplaceEntry = SkillMarketplaceEntry
 /** null means the connected daemon does not expose the marketplace endpoint. */
-export type DesktopSkillMarketplaceCatalog = DesktopSkillMarketplaceEntry[] | null
+export type DesktopSkillMarketplaceCatalog = DesktopSkillMarketplaceEntry[]
 export type DesktopSkillMarketplaceInstallInput = SkillMarketplaceInstallInput

@@ -11,7 +11,9 @@
 | [job.ts](./job.ts) | 统一导出本分类的类型与函数 |
 | [maintenance.ts](./maintenance.ts) | `UsageFilter`、`UsageRequest`、`UsageReport` |
 | [runtime-config.ts](./runtime-config.ts) | `readRuntimeMetadata`、`readSessionRuntimeRevision` |
-| [scheduled.ts](./scheduled.ts) | `CreateScheduledTaskInput`、`UpdateScheduledTaskInput` |
+| [供应商设置契约](../../../domain-contracts/src/settings/provider-settings.ts) | 模型描述、供应商连接与默认模型、认证状态 |
+| [scheduled.ts](./scheduled.ts) | 定时任务状态汇总、任务与运行记录、任务创建和更新输入、立即运行回执 |
+| [Agent 设置契约](../../../domain-contracts/src/settings/README.md) | 运行环境、权限、隔离、个性化配置与记忆 |
 | [terminal.ts](./terminal.ts) | 统一导出本分类的类型与函数 |
 
 ## 入口与处理步骤

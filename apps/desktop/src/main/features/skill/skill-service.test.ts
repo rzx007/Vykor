@@ -1,14 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { join } from "node:path"
-
-const documentsDir = join(process.cwd(), "test-documents")
-vi.mock("electron", () => ({ app: { getPath: () => documentsDir } }))
 
 const daemon = vi.hoisted(() => ({
   runtime: {
     listSkills: vi.fn(),
   },
-  development: {
+  skills: {
     removeSkill: vi.fn(),
     listSkillMarketplace: vi.fn(),
   },
@@ -18,7 +14,7 @@ const refreshedDaemon = vi.hoisted(() => ({
   runtime: {
     listSkills: vi.fn(),
   },
-  development: {
+  skills: {
     removeSkill: vi.fn(),
   },
 }))
@@ -26,16 +22,12 @@ const refreshedDaemon = vi.hoisted(() => ({
 const sessionService = vi.hoisted(() => ({
   agentClient: vi.fn(async () => daemon),
   refreshAgentClient: vi.fn(async () => refreshedDaemon),
-  daemonTransport: async (agent: typeof daemon | typeof refreshedDaemon) => agent,
 }))
 
 vi.mock("../session/session-service", () => ({
   desktopSessionService: sessionService,
 }))
 
-vi.mock("./skill-resource", () => ({ SkillResource: class {
-  constructor(transport: typeof daemon | typeof refreshedDaemon) { return transport.development }
-} }))
 import { VykorApiError } from "@rzx/client"
 import { DesktopSkillService } from "./skill-service"
 
@@ -131,47 +123,32 @@ describe("DesktopSkillService", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     daemon.runtime.listSkills.mockResolvedValue(snapshot)
-    daemon.development.removeSkill.mockResolvedValue(snapshot)
+    daemon.skills.removeSkill.mockResolvedValue(snapshot)
     refreshedDaemon.runtime.listSkills.mockResolvedValue(snapshot)
-    refreshedDaemon.development.removeSkill.mockResolvedValue(snapshot)
+    refreshedDaemon.skills.removeSkill.mockResolvedValue(snapshot)
   })
 
-  it("reports when the connected daemon has no marketplace route", async () => {
-    daemon.development.listSkillMarketplace.mockRejectedValueOnce(
-      new VykorApiError("Not found", 404, null)
-    )
+  it("preserves the connected daemon's marketplace route error", async () => {
+    const error = new VykorApiError("Not found", 404, null)
+    daemon.skills.listSkillMarketplace.mockRejectedValueOnce(error)
     const service = new DesktopSkillService()
 
-    await expect(service.marketplace()).resolves.toBeNull()
+    await expect(service.marketplace()).rejects.toBe(error)
     expect(sessionService.refreshAgentClient).not.toHaveBeenCalled()
   })
 
   it("preserves catalog failures reported by a daemon that supports the marketplace", async () => {
     const error = new VykorApiError("技能市场无法访问", 502, null)
-    daemon.development.listSkillMarketplace.mockRejectedValueOnce(error)
+    daemon.skills.listSkillMarketplace.mockRejectedValueOnce(error)
 
     await expect(new DesktopSkillService().marketplace()).rejects.toBe(error)
   })
 
-  it("delegates snapshots to the daemon client and hides outside-project workspaces", async () => {
+  it("preserves the project and skill visibility returned by the daemon", async () => {
     daemon.runtime.listSkills.mockResolvedValueOnce(mixedSnapshot)
-    const service = new DesktopSkillService({ dataRoot: "D:/managed" })
+    const service = new DesktopSkillService()
 
-    await expect(service.snapshot({ projectPath: "D:/code/Vykor" })).resolves.toEqual({
-      warnings: [],
-      projects: [
-        { name: "Vykor", path: "D:/code/Vykor" },
-        { name: "Other", path: "D:/code/other" },
-      ],
-      skills: [
-        mixedSnapshot.skills[0],
-        mixedSnapshot.skills[1],
-        mixedSnapshot.skills[2],
-        mixedSnapshot.skills[3],
-        mixedSnapshot.skills[4],
-        mixedSnapshot.skills[5],
-      ],
-    })
+    await expect(service.snapshot({ projectPath: "D:/code/Vykor" })).resolves.toEqual(mixedSnapshot)
     expect(daemon.runtime.listSkills).toHaveBeenCalledOnce()
     expect(daemon.runtime.listSkills).toHaveBeenCalledWith()
     expect(sessionService.refreshAgentClient).not.toHaveBeenCalled()
@@ -179,38 +156,15 @@ describe("DesktopSkillService", () => {
 
   it("does not require the current page project to be in the skill catalog", async () => {
     daemon.runtime.listSkills.mockResolvedValueOnce(mixedSnapshot)
-    const service = new DesktopSkillService({ dataRoot: "D:/managed" })
+    const service = new DesktopSkillService()
 
     await expect(service.snapshot({ projectPath: "D:/code/hidden" })).resolves.toMatchObject({
-      projects: [
-        { name: "Vykor", path: "D:/code/Vykor" },
-        { name: "Other", path: "D:/code/other" },
-      ],
-    })
-  })
-
-  it("hides legacy outside-project folders and their skills while keeping ordinary projects", async () => {
-    const legacyPath = join(documentsDir, "Vykor", "2026-09-09", "x10")
-    const regularProject = { name: "x10", path: join(documentsDir, "Projects", "x10") }
-    daemon.runtime.listSkills.mockResolvedValueOnce({
-      ...snapshot,
-      projects: [{ name: "x10", path: legacyPath }, regularProject],
-      skills: [{ ...mixedSnapshot.skills[6], projectPath: legacyPath }, mixedSnapshot.skills[5]],
-    })
-
-    await expect(
-      new DesktopSkillService({ dataRoot: "D:/managed" }).snapshot({
-        projectPath: regularProject.path,
-      })
-    ).resolves.toEqual({
-      warnings: [],
-      projects: [regularProject],
-      skills: [mixedSnapshot.skills[5]],
+      projects: mixedSnapshot.projects,
     })
   })
 
   it("delegates removal and returns the daemon response", async () => {
-    const service = new DesktopSkillService({ dataRoot: "D:/managed" })
+    const service = new DesktopSkillService()
     const input = {
       id: "skill_personal",
       expectedContent: "current skill contents",
@@ -218,7 +172,7 @@ describe("DesktopSkillService", () => {
     }
 
     await expect(service.remove(input)).resolves.toEqual(snapshot)
-    expect(daemon.development.removeSkill).toHaveBeenCalledWith("skill_personal", {
+    expect(daemon.skills.removeSkill).toHaveBeenCalledWith("skill_personal", {
       expectedContent: "current skill contents",
     })
     expect(daemon.runtime.listSkills).not.toHaveBeenCalled()
@@ -228,7 +182,7 @@ describe("DesktopSkillService", () => {
     "refreshes the daemon client and retries once after %s",
     async (message) => {
       daemon.runtime.listSkills.mockRejectedValueOnce(new Error(message))
-      const service = new DesktopSkillService({ dataRoot: "D:/managed" })
+      const service = new DesktopSkillService()
 
       await expect(service.snapshot({ projectPath: "D:/code/Vykor" })).resolves.toEqual(snapshot)
       expect(daemon.runtime.listSkills).toHaveBeenCalledOnce()
@@ -237,10 +191,10 @@ describe("DesktopSkillService", () => {
     }
   )
 
-  it("does not retry non-connection errors", async () => {
-    const error = new Error("skill conflict")
-    daemon.development.removeSkill.mockRejectedValueOnce(error)
-    const service = new DesktopSkillService({ dataRoot: "D:/managed" })
+  it.each(["skill conflict", "read ECONNRESET"])("returns %s without replaying removal", async (message) => {
+    const error = new Error(message)
+    daemon.skills.removeSkill.mockRejectedValueOnce(error)
+    const service = new DesktopSkillService()
 
     await expect(
       service.remove({
@@ -249,7 +203,8 @@ describe("DesktopSkillService", () => {
         projectPath: "D:/code/Vykor",
       })
     ).rejects.toBe(error)
+    expect(daemon.skills.removeSkill).toHaveBeenCalledOnce()
     expect(sessionService.refreshAgentClient).not.toHaveBeenCalled()
-    expect(refreshedDaemon.development.removeSkill).not.toHaveBeenCalled()
+    expect(refreshedDaemon.skills.removeSkill).not.toHaveBeenCalled()
   })
 })

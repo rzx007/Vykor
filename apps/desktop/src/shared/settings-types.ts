@@ -61,11 +61,6 @@ export interface UpdateDesktopCustomInstructionsInput {
   content: string
 }
 
-export interface UpdateDesktopMemorySettingsInput {
-  enabled?: boolean
-  autoExtractEnabled?: boolean
-}
-
 export interface UpdateDesktopNotificationModeInput {
   notificationMode: DesktopNotificationMode
 }
@@ -86,10 +81,6 @@ export function normalizeNotificationSounds(value: unknown): DesktopNotification
     needs_input: read("needs_input"),
     failed: read("failed"),
   }
-}
-
-export interface UpdateDesktopAgentEnvironmentInput {
-  environment: "native" | "wsl"
 }
 
 export interface UpdateDesktopReasoningVisibilityInput {

@@ -30,6 +30,7 @@ export interface DesktopExtensionPreferences {
   floating: Record<string, { rect?: DesktopExtensionRect; restore?: boolean; open?: boolean }>
 }
 export interface DesktopExtensionSnapshot {
+  readAccessId?: string
   reloadRequiredBindings: string[]
   sourceKey: string
   connectionGeneration: number
@@ -39,6 +40,24 @@ export interface DesktopExtensionSnapshot {
   settingsByPlugin: DesktopContributionCatalog["settingsByPlugin"]
   prefs: DesktopExtensionPreferences
   localAssets: { id: string; title: string }[]
+}
+export type DesktopExtensionHostSnapshot = Omit<DesktopExtensionSnapshot, "entries" | "settingsByPlugin">
+
+export function desktopExtensionHostSnapshot(snapshot: DesktopExtensionSnapshot): DesktopExtensionHostSnapshot {
+  const { entries: _entries, settingsByPlugin: _settingsByPlugin, ...host } = snapshot
+  return host
+}
+
+export function desktopExtensionEntries(catalog: Pick<DesktopContributionCatalog, "contributions" | "settingsByPlugin">, sourceKey: string) {
+  const entries = catalog.contributions
+    .filter((entry) => (entry.component ? ["desktop:render", "desktop:nativeComponent"] : ["desktop:render"]).every(
+      (cap) => entry.requiredCapabilities.includes(cap) && entry.approvedCapabilities.includes(cap)
+    ))
+    .map((entry) => ({ ...entry, sourceKey }))
+  const visiblePlugins = new Set(entries.map((entry) => entry.pluginId))
+  return { entries, settingsByPlugin: Object.fromEntries(
+    Object.entries(catalog.settingsByPlugin).filter(([id]) => visiblePlugins.has(id))
+  ) }
 }
 export type DesktopExtensionPreferenceChange =
   | { kind: "setting"; pluginId: string; id: string; value: string | number | boolean }
@@ -55,9 +74,9 @@ export interface DesktopExtensionRequest {
   surface: DesktopExtensionSurface
 }
 export interface DesktopExtensionsAPI {
-  snapshot(): Promise<DesktopExtensionSnapshot>
-  savePreference(input: { sourceKey: string; change: DesktopExtensionPreferenceChange }): Promise<DesktopExtensionSnapshot>
-  importStartVisual(input: { sourceKey: string }): Promise<DesktopExtensionSnapshot>
+  snapshot(): Promise<DesktopExtensionHostSnapshot>
+  savePreference(input: { sourceKey: string; change: DesktopExtensionPreferenceChange }): Promise<DesktopExtensionHostSnapshot>
+  importStartVisual(input: { sourceKey: string }): Promise<DesktopExtensionHostSnapshot>
   image(input: { key: DesktopExtensionKey; kind: "image" | "cover" }): Promise<string | null>
   localImage(input: { sourceKey: string; id: string; kind: "image" | "cover" }): Promise<string | null>
   setSessionRoute(input: { sessionId: string | null }): Promise<void>
@@ -72,7 +91,7 @@ export interface DesktopExtensionsAPI {
   handshake(input: { bindingId: string }): Promise<"ready" | "offline">
   request(input: DesktopExtensionRequest): Promise<unknown>
   release(input: { bindingId: string }): Promise<void>
-  onChanged(listener: (snapshot: DesktopExtensionSnapshot) => void): () => void
+  onChanged(listener: (snapshot: DesktopExtensionHostSnapshot) => void): () => void
   onRevoked(listener: (input: { bindingId: string }) => void): () => void
 }
 export const DesktopExtensionChannels = {

@@ -1,5 +1,8 @@
+import type { VykorClient } from "@rzx/client"
+
 export interface PluginArchiveSelection {
   id: string
+  client: Pick<VykorClient, "plugins">
   cwd: string
   archivePath: string
   archiveDigest: string
@@ -12,6 +15,7 @@ export interface PluginArchiveSelection {
 
 export interface PluginGitSelection {
   id: string
+  client: Pick<VykorClient, "plugins">
   cwd: string
   url: string
   ref?: string

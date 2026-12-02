@@ -1,15 +1,10 @@
-import type { MaintenanceBackupManifest, CleanupPreview, CleanupResult, StorageReport as DaemonStorageReport, StorageRetentionPolicy, UsageFilter, UsagePrice, UsageReport, UsageSettings } from "@vykor/protocol"
+import type { DaemonBackupResult } from "@rzx/client"
+import type { CleanupPreview, CleanupResult, StorageReport as DaemonStorageReport, StorageRetentionPolicy, UsageFilter, UsagePrice, UsageReport, UsageSettings } from "@vykor/protocol"
 export type { CleanupPreview, CleanupResult, StorageRetentionPolicy, UsageFilter, UsagePrice, UsageReport, UsageSettings }
 export type StorageReport = Omit<DaemonStorageReport, "backups"> & {
   backups?: Array<NonNullable<DaemonStorageReport["backups"]>[number] & { desktopNotes?: boolean }>
 }
-export interface MaintenanceBackupResult {
-  path: string
-  manifest: MaintenanceBackupManifest
-  totalBytes?: number
-  excludes?: string[]
-  settingsExcluded?: boolean
-  settingsSnapshotPath?: string
+export type MaintenanceBackupResult = DaemonBackupResult & {
   desktopNotes?: boolean
   historyRecorded?: false
 }
@@ -25,7 +20,7 @@ export const MaintenanceSettingsChannels = {
   dataRootInfo: "settings:maintenance:data-root-info", inspectDataRoot: "settings:maintenance:inspect-data-root", migrateDataRoot: "settings:maintenance:migrate-data-root", recoverDataRoot: "settings:maintenance:recover-data-root",
   usage: "settings:maintenance:usage", price: "settings:maintenance:price", budget: "settings:maintenance:budget", exportUsage: "settings:maintenance:export-usage",
   storage: "settings:maintenance:storage", openDirectory: "settings:maintenance:open-directory", chooseDirectory: "settings:maintenance:choose-directory",
-  backup: "settings:maintenance:backup", verifyBackup: "settings:maintenance:verify-backup", restore: "settings:maintenance:restore", switchData: "settings:maintenance:switch-data",
+  backup: "settings:maintenance:backup", verifyBackup: "settings:maintenance:verify-backup", restore: "settings:maintenance:restore",
   diagnose: "settings:maintenance:diagnose", cancelDiagnosis: "settings:maintenance:cancel-diagnosis", exportDiagnostics: "settings:maintenance:export-diagnostics", reconnect: "settings:maintenance:reconnect", restart: "settings:maintenance:restart",
   cleanupPreview: "settings:maintenance:cleanup-preview", cleanupExecute: "settings:maintenance:cleanup-execute", cleanupAudits: "settings:maintenance:cleanup-audits", diagnosticDetails: "settings:maintenance:diagnostic-details", updateDiagnosticDetails: "settings:maintenance:update-diagnostic-details",
   storagePolicy: "settings:maintenance:storage-policy", updateStoragePolicy: "settings:maintenance:update-storage-policy",
@@ -52,7 +47,6 @@ export interface MaintenanceSettingsIpcMap {
   [MaintenanceSettingsChannels.backup]: { args: [{ destination: string; includeMemory: boolean; includeOutput: boolean }]; result: MaintenanceBackupResult }
   [MaintenanceSettingsChannels.verifyBackup]: { args: [string]; result: MaintenanceBackupResult }
   [MaintenanceSettingsChannels.restore]: { args: [{ source: string; target: string }]; result: MaintenanceBackupResult }
-  [MaintenanceSettingsChannels.switchData]: { args: [string]; result: void }
   [MaintenanceSettingsChannels.diagnose]: { args: [input?: DiagnosisRequest]; result: DiagnosticReport }
   [MaintenanceSettingsChannels.cancelDiagnosis]: { args: [input?: DiagnosisRequest]; result: void }
   [MaintenanceSettingsChannels.exportDiagnostics]: { args: [DiagnosticFilter, "diagnostics" | "logs"]; result: string | null }
@@ -81,7 +75,6 @@ export interface MaintenanceSettingsAPI {
   backup(input: { destination: string; includeMemory: boolean; includeOutput: boolean }): Promise<MaintenanceBackupResult>
   verifyBackup(source: string): Promise<MaintenanceBackupResult>
   restore(input: { source: string; target: string }): Promise<MaintenanceBackupResult>
-  switchData(directory: string): Promise<void>
   diagnose(input?: DiagnosisRequest): Promise<DiagnosticReport>
   cancelDiagnosis(input?: DiagnosisRequest): Promise<void>
   exportDiagnostics(filter: DiagnosticFilter, kind: "diagnostics" | "logs"): Promise<string | null>

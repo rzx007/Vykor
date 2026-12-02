@@ -29,6 +29,40 @@ console.log(await client.sessions.list());
 
 浏览器使用同一个主入口，由应用提供地址与 token。服务端需通过 `--allow-origin` 配置网页的准确来源。远程连接直接传远端地址；`cwd` 指向服务端机器的工作目录。构造参数也允许自定义 `fetch`，例如接入应用自己的传输处理。
 
+## 定时任务
+
+把已有的 daemon 管理凭据传给 `VykorClient`。daemon 核对权限并返回任务状态、任务列表和运行历史。
+
+```js
+const signal = AbortSignal.timeout(10_000);
+const status = await client.schedule.getStatus({ signal });
+const tasks = await client.schedule.list({ status: "active" }, { signal });
+const runs = tasks[0]
+  ? await client.schedule.listRuns({ taskId: tasks[0].id, unread: true, limit: 20 }, { signal })
+  : [];
+console.log(status, tasks, runs);
+```
+
+`list()` 可以省略状态筛选。`listRuns()` 可以按任务和未读状态筛选，`unread: false` 表示只看已读记录。Desktop 定时页通过 Main 已持有的管理连接调用这些方法。 [定时任务资源](../packages/client/src/resources/schedule/README.md)
+
+同一连接也可创建、编辑、暂停、恢复、删除任务和更新未读状态。编辑、暂停和恢复时，把读取任务得到的 `updatedAt` 作为 `expectedUpdatedAt` 传给 `schedule.update`。收到 409 时重新读取目标任务，核对并发修改。
+
+立即运行使用 `schedule.prepareRun({ taskId }, { signal })` 生成请求记录。调用方保存记录后交给 `schedule.trigger(prepared, { signal })`。回包丢失、连接中断或后台重启时，用 `schedule.reconcileRun(prepared, { signal })` 查原请求。返回 `accepted` 时使用原运行 ID，明确返回 `not_received` 时才可以重新派发同一条记录。连接换到其他库时，daemon 返回 409 和 `schedule_library_changed`，原请求仍可在原库核对。
+
+## 设置和执行环境
+
+`client.system` 使用已有管理连接读取全局设置、输出样式和 Profile 用户档案。用 `runtimeEnvironment({ cwd }, { signal })`、`permissionSettings({ cwd }, { signal })` 获取 daemon 的实际环境和权限配置。检查工具路径时，使用 `checkPermissionSettings({ cwd, toolName, path, permission }, { signal })`。两次查询中的 `cwd` 与工具路径由 daemon 根据 Agent 的工作目录解释。
+
+导出配置用 `exportPortable({ signal })`。导入时把已读的 JSON 交给 `previewPortable(value, { signal })`，从结果取得 `libraryID`、`value` 和 `baseline`。用户确认后用 `applyPortable({ libraryID, value, expected: baseline, categories }, { signal })` 提交。daemon 核对库和当前基线，保护预览之后其他端保存的配置。 [设置和运行权限资源](../packages/client/src/resources/configuration/README.md)
+
+个性化设置从 `system.personalization({ projectId }, { signal })` 读取。查询或修改记忆条目及项目环境事实时，调用 `client.knowledge` 并传入 daemon 的工作目录。记忆整理返回后台任务 ID，可查看 `client.jobs` 的运行结果。 [项目知识资源](../packages/client/src/resources/knowledge/README.md)
+
+## 项目与 Git
+
+`client.projects` 通过管理连接列出登记项目，并由 daemon 核对工作目录和分支。分支操作使用 `checkoutBranch({ path, branch }, { signal })` 或 `createBranch({ path, branch }, { signal })`。回包丢失时查询原路径的 `gitState({ path }, { signal })`。
+
+`client.development.changes({ sessionId, scope }, { signal })` 读取会话实际仓库的结构化改动。选择某个文件后，可调用 `fileDiff({ sessionId, path, status, scope }, { signal })`。daemon 从会话确定仓库位置。 [项目与 Git 资源](../packages/client/src/resources/workspace/README.md)
+
 ## 提交任务与读取结果
 
 下面的 Node 示例连接已有 daemon，使用其已配置的模型，在后台观察权限请求并拒绝它们，然后等待指定 Run 的终态。运行前提供 `VYKOR_BASE_URL`、`VYKOR_TOKEN`、`VYKOR_MODEL` 和 daemon 机器上的 `VYKOR_DAEMON_CWD`。`admitPrompt` 只返回输入接纳结果；完成状态和消息由同步流程取得。

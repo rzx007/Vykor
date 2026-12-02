@@ -1,5 +1,5 @@
 import { selectedPluginPermissions } from "../../../shared/plugin-types"
-import type { DesktopPluginClient } from "./desktop-plugin-resource"
+import type { DesktopPluginClient } from "./plugin-service"
 import { randomUUID } from "node:crypto"
 import { resolve } from "node:path"
 import type {
@@ -15,6 +15,7 @@ type Selection = {
   cwd: string
   expires: number
   preview: MarketplacePreview
+  client: DesktopPluginClient
   operationId: string
   timer: ReturnType<typeof setTimeout>
 }
@@ -36,16 +37,15 @@ export class MarketplaceService {
     const cwd = resolve(input.cwd)
     for (const [id, selection] of this.selections)
       if (selection.senderId === sender.id) await this.release(id)
-    const preview = await (
-      await this.client()
-    ).plugins.marketplacePreview({
+    const client = await this.client()
+    const preview = await client.plugins.marketplacePreview({
       cwd,
       sourceId: input.sourceId,
       pluginId: input.pluginId,
       version: input.version,
     })
     if (sender.isDestroyed()) {
-      await (await this.client()).plugins.marketplaceCancel({ candidateId: preview.candidateId })
+      await client.plugins.marketplaceCancel({ candidateId: preview.candidateId })
       throw new Error("窗口已关闭。")
     }
     if (!this.windows.has(sender.id)) {
@@ -68,6 +68,7 @@ export class MarketplaceService {
       cwd,
       expires: this.now() + 600_000,
       preview,
+      client,
       operationId: randomUUID(),
       timer,
     })
@@ -96,15 +97,18 @@ export class MarketplaceService {
       selection.expires <= this.now()
     )
       throw new Error("安装确认已失效，请重新选择插件。")
+    const active = await this.client()
+    if (active.plugins !== selection.client.plugins || sender.isDestroyed() || this.selections.get(input.selectionId) !== selection) {
+      await this.release(input.selectionId)
+      throw new Error("安装确认已失效，请重新选择插件。")
+    }
     this.selections.delete(input.selectionId)
     clearTimeout(selection.timer)
     if (this.operations.size >= 128) this.operations.delete(this.operations.keys().next().value!)
     this.operations.set(selection.operationId, { senderId: sender.id, cwd: selection.cwd })
     let operation: MarketplaceOperation
     try {
-      operation = await (
-        await this.client()
-      ).plugins.marketplaceInstall({
+      operation = await selection.client.plugins.marketplaceInstall({
         cwd: selection.cwd,
         candidateId: selection.preview.candidateId,
         operationId: selection.operationId,
@@ -184,9 +188,7 @@ export class MarketplaceService {
     this.selections.delete(id)
     clearTimeout(selection.timer)
     try {
-      await (
-        await this.client()
-      ).plugins.marketplaceCancel({ candidateId: selection.preview.candidateId })
+      await selection.client.plugins.marketplaceCancel({ candidateId: selection.preview.candidateId })
     } catch {
       /* server also expires candidates */
     }

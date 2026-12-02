@@ -181,7 +181,7 @@ export function useNotesController(): NotesController {
       .list()
       .then(async (records) => {
         if (disposed) return
-        const quickRecovery = await readRecoveryDrafts(window.localStorage, "quick")
+        const quickRecovery = await readRecoveryDrafts("quick")
         const remainingRecovery = new Map(
           [
             ...(await readRecoveryDrafts()),
@@ -237,7 +237,7 @@ export function useNotesController(): NotesController {
               (item) => item.draftId === `quick-${draft.draftId}` && item.content === draft.content
             )
           )
-            await removeRecoveryDraft(window.localStorage, draft.draftId, "quick")
+            await removeRecoveryDraft(draft.draftId, "quick")
         }
       })
       .catch((cause) => {
@@ -295,7 +295,7 @@ export function useNotesController(): NotesController {
         return
       coordinator?.dispose()
       coordinators.current.delete(draftId)
-      void removeRecoveryDraft(window.localStorage, draftId).catch(() => setError("便签草稿未能保存，请重试。"))
+      void removeRecoveryDraft(draftId).catch(() => setError("便签草稿未能保存，请重试。"))
       commitNotes((items) => items.filter((item) => item.draftId !== draftId))
       if (selectedKeyRef.current === draftId) commitSelection(null)
     },
@@ -340,7 +340,7 @@ export function useNotesController(): NotesController {
       setError(`Note not found: ${current.noteId}`)
       return
     }
-    await removeRecoveryDraft(window.localStorage, draftId)
+    await removeRecoveryDraft(draftId)
     coordinators.current.get(draftId)?.dispose()
     const view = { ...noteViewFromRecord(record), draftId }
     installCoordinator(view, record)
@@ -379,7 +379,7 @@ export function useNotesController(): NotesController {
         delete nextAppearances[draftId]
         if (persistedId) delete nextAppearances[persistedId]
         commitAppearances(nextAppearances)
-        await removeRecoveryDraft(window.localStorage, draftId)
+        await removeRecoveryDraft(draftId)
         coordinator?.dispose()
         coordinators.current.delete(draftId)
         const remaining = notesRef.current.filter((note) => note.draftId !== draftId)

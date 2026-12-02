@@ -11,7 +11,6 @@
 ## 主要文件
 
 - [runtime-settings.tsx](runtime-settings.tsx)
-- [runtime-setting-control.tsx](runtime-setting-control.tsx)
 - [runtime-setting-model.ts](runtime-setting-model.ts)
 
 ## 维护约定

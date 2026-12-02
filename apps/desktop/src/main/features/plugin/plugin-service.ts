@@ -3,7 +3,7 @@ import { MarketplaceService } from "./marketplace-service"
 import { randomUUID } from "node:crypto"
 import { extname, resolve } from "node:path"
 
-import { DesktopPluginResource, type DesktopPluginClient } from "./desktop-plugin-resource"
+import type { PluginArchivePreview, PluginGitPreview, VykorClient } from "@rzx/client"
 import { BrowserWindow, dialog, type OpenDialogOptions, type WebContents } from "electron"
 
 import type {
@@ -25,7 +25,7 @@ import { desktopSessionService } from "../session/session-service"
 import { PluginArchiveSelectionStore, PluginGitSelectionStore } from "./selection-store"
 import { PluginIconLoader } from "./icon-loader"
 
-type PluginClient = DesktopPluginClient
+export type DesktopPluginClient = Pick<VykorClient, "plugins">
 
 const SELECTION_TTL_MS = 10 * 60 * 1_000
 
@@ -57,16 +57,8 @@ export class DesktopPluginService {
     this.chooseArchive = options.chooseArchive ?? pickPluginArchive
     this.now = options.now ?? Date.now
     this.createSelectionId = options.createSelectionId ?? randomUUID
-    this.daemonClient =
-      options.daemonClient ??
-      (async () => ({
-        plugins: new DesktopPluginResource(await desktopSessionService.daemonTransport()),
-      }))
-    this.refreshDaemonClient =
-      options.refreshDaemonClient ??
-      (async () => ({
-        plugins: new DesktopPluginResource(await desktopSessionService.refreshDaemonTransport()),
-      }))
+    this.daemonClient = options.daemonClient ?? (() => desktopSessionService.agentClient())
+    this.refreshDaemonClient = options.refreshDaemonClient ?? (() => desktopSessionService.refreshAgentClient())
     this.selections = new PluginArchiveSelectionStore(this.now)
     this.gitSelections = new PluginGitSelectionStore(this.now)
   }
@@ -75,9 +67,6 @@ export class DesktopPluginService {
     return this.withDaemonRetry((client) =>
       client.plugins.marketplaceCatalog({ cwd: normalizeCwd(input.cwd), refresh: input.refresh })
     )
-  }
-  async marketplaceSources() {
-    return this.withDaemonRetry((client) => client.plugins.marketplaceSources())
   }
   async marketplaceAddSource(input: { url: string }) {
     return (await this.daemonClient()).plugins.marketplaceAddSource({ url: input.url })
@@ -93,8 +82,7 @@ export class DesktopPluginService {
 
   async snapshot(input: DesktopPluginContextInput): Promise<DesktopPluginSnapshot> {
     const cwd = normalizeCwd(input.cwd)
-    const result = await this.withDaemonRetry((client) => client.plugins.list({ cwd }))
-    return { cwd, plugins: result.plugins, warnings: result.warnings }
+    return this.withDaemonRetry((client) => this.readSnapshot(client, cwd))
   }
 
   loadIcon(input: { src: string }): Promise<string | null> {
@@ -103,31 +91,27 @@ export class DesktopPluginService {
 
   async enable(input: DesktopPluginActionInput): Promise<DesktopPluginSnapshot> {
     const cwd = normalizeCwd(input.cwd)
-    await this.withDaemonRetry((client) =>
-      client.plugins.enable(requirePluginId(input.pluginId), { cwd })
-    )
-    return await this.snapshot({ cwd })
+    const client = await this.daemonClient()
+    await client.plugins.enable(requirePluginId(input.pluginId), { cwd })
+    return this.readSnapshot(client, cwd)
   }
 
   async disable(input: DesktopPluginActionInput): Promise<DesktopPluginSnapshot> {
     const cwd = normalizeCwd(input.cwd)
-    await this.withDaemonRetry((client) =>
-      client.plugins.disable(requirePluginId(input.pluginId), { cwd })
-    )
-    return await this.snapshot({ cwd })
+    const client = await this.daemonClient()
+    await client.plugins.disable(requirePluginId(input.pluginId), { cwd })
+    return this.readSnapshot(client, cwd)
   }
 
   async uninstall(input: DesktopPluginActionInput): Promise<DesktopPluginSnapshot> {
     const cwd = normalizeCwd(input.cwd)
-    await this.withDaemonRetry((client) =>
-      client.plugins.uninstall(requirePluginId(input.pluginId), { cwd })
-    )
-    return await this.snapshot({ cwd })
+    const client = await this.daemonClient()
+    await client.plugins.uninstall(requirePluginId(input.pluginId), { cwd })
+    return this.readSnapshot(client, cwd)
   }
 
-  async reload(input: DesktopPluginContextInput): Promise<DesktopPluginSnapshot> {
-    const cwd = normalizeCwd(input.cwd)
-    const result = await this.withDaemonRetry((client) => client.plugins.reload({ cwd }))
+  private async readSnapshot(client: DesktopPluginClient, cwd: string): Promise<DesktopPluginSnapshot> {
+    const result = await client.plugins.list({ cwd })
     return { cwd, plugins: result.plugins, warnings: result.warnings }
   }
 
@@ -149,30 +133,33 @@ export class DesktopPluginService {
       ])
     }
 
-    let preview: Awaited<ReturnType<DesktopPluginResource["previewArchive"]>>
+    let source: { client: DesktopPluginClient; preview: PluginArchivePreview }
     try {
-      preview = await this.withDaemonRetry((client) =>
-        client.plugins.previewArchive({ cwd, archivePath })
-      )
+      source = await this.withDaemonRetry(async (client) => ({
+        client,
+        preview: await client.plugins.previewArchive({ cwd, archivePath }),
+      }))
     } catch (error) {
       return archiveFailureFromError(error)
     }
 
+    const { client, preview } = source
     const pluginName = preview.identity.displayName ?? preview.identity.name
     if (!preview.approvalRequired && !preview.replacementRequired) {
       try {
-        await this.installArchive(cwd, archivePath, preview.archiveDigest, [])
+        await this.installArchive(client, cwd, archivePath, preview.archiveDigest, [])
       } catch (error) {
         if (isConnectionFailure(error)) return unknownInstallResult(pluginName)
         return archiveFailureFromError(error)
       }
-      return await this.installedResult(cwd, pluginName)
+      return await this.installedResult(client, cwd, pluginName)
     }
 
     const createdAt = this.now()
     const selectionId = this.createSelectionId()
     this.selections.add({
       id: selectionId,
+      client,
       cwd,
       archivePath,
       archiveDigest: preview.archiveDigest,
@@ -199,7 +186,10 @@ export class DesktopPluginService {
     if (!selection || selection.cwd !== cwd) return selectionFailure()
 
     try {
+      const client = await this.daemonClient()
+      if (client.plugins !== selection.client.plugins) return selectionFailure()
       await this.installArchive(
+        client,
         cwd,
         selection.archivePath,
         selection.archiveDigest,
@@ -210,7 +200,7 @@ export class DesktopPluginService {
       if (isConnectionFailure(error)) return unknownInstallResult(selection.pluginName)
       return archiveFailureFromError(error)
     }
-    return await this.installedResult(cwd, selection.pluginName)
+    return await this.installedResult(selection.client, cwd, selection.pluginName)
   }
 
   cancelArchive(input: { selectionId: string }): void {
@@ -225,30 +215,33 @@ export class DesktopPluginService {
       return archiveFailure("请输入 Git 地址。", [{ code: "plugin_git_url_required" }])
     }
 
-    let preview: Awaited<ReturnType<DesktopPluginResource["previewGit"]>>
+    let source: { client: DesktopPluginClient; preview: PluginGitPreview }
     try {
-      preview = await this.withDaemonRetry((client) =>
-        client.plugins.previewGit({ cwd, url, ...(ref ? { ref } : {}) })
-      )
+      source = await this.withDaemonRetry(async (client) => ({
+        client,
+        preview: await client.plugins.previewGit({ cwd, url, ...(ref ? { ref } : {}) }),
+      }))
     } catch (error) {
       return gitFailureFromError(error)
     }
 
+    const { client, preview } = source
     const pluginName = preview.identity.displayName ?? preview.identity.name
     if (!preview.approvalRequired && !preview.replacementRequired) {
       try {
-        await this.installGit(cwd, url, ref, preview.sourceDigest, [])
+        await this.installGit(client, cwd, url, ref, preview.sourceDigest, [])
       } catch (error) {
         if (isConnectionFailure(error)) return unknownInstallResult(pluginName)
         return gitFailureFromError(error)
       }
-      return await this.installedResult(cwd, pluginName)
+      return await this.installedResult(client, cwd, pluginName)
     }
 
     const createdAt = this.now()
     const selectionId = this.createSelectionId()
     this.gitSelections.add({
       id: selectionId,
+      client,
       cwd,
       url,
       ...(ref ? { ref } : {}),
@@ -276,7 +269,10 @@ export class DesktopPluginService {
     if (!selection || selection.cwd !== cwd) return selectionFailure()
 
     try {
+      const client = await this.daemonClient()
+      if (client.plugins !== selection.client.plugins) return selectionFailure()
       await this.installGit(
+        client,
         cwd,
         selection.url,
         selection.ref,
@@ -288,7 +284,7 @@ export class DesktopPluginService {
       if (isConnectionFailure(error)) return unknownInstallResult(selection.pluginName)
       return gitFailureFromError(error)
     }
-    return await this.installedResult(cwd, selection.pluginName)
+    return await this.installedResult(selection.client, cwd, selection.pluginName)
   }
 
   cancelGit(input: { selectionId: string }): void {
@@ -302,26 +298,26 @@ export class DesktopPluginService {
   }
 
   private async installedResult(
+    client: DesktopPluginClient,
     cwd: string,
     pluginName: string
   ): Promise<DesktopPluginArchiveInstalledResult> {
     try {
-      return { status: "installed", snapshot: await this.snapshot({ cwd }), pluginName }
+      return { status: "installed", snapshot: await this.readSnapshot(client, cwd), pluginName }
     } catch {
       return { status: "installed", pluginName, refreshPending: true }
     }
   }
 
   private async installArchive(
+    client: DesktopPluginClient,
     cwd: string,
     archivePath: string,
     expectedArchiveDigest: string,
     approvedPermissions: string[],
     allowSourceChange?: boolean
   ): Promise<void> {
-    await (
-      await this.daemonClient()
-    ).plugins.installArchive({
+    await client.plugins.installArchive({
       cwd,
       archivePath,
       expectedArchiveDigest,
@@ -331,6 +327,7 @@ export class DesktopPluginService {
   }
 
   private async installGit(
+    client: DesktopPluginClient,
     cwd: string,
     url: string,
     ref: string | undefined,
@@ -338,9 +335,7 @@ export class DesktopPluginService {
     approvedPermissions: string[],
     allowSourceChange?: boolean
   ): Promise<void> {
-    await (
-      await this.daemonClient()
-    ).plugins.installGit({
+    await client.plugins.installGit({
       cwd,
       url,
       ...(ref ? { ref } : {}),
@@ -350,7 +345,7 @@ export class DesktopPluginService {
     })
   }
 
-  private async withDaemonRetry<T>(operation: (client: PluginClient) => Promise<T>): Promise<T> {
+  private async withDaemonRetry<T>(operation: (client: DesktopPluginClient) => Promise<T>): Promise<T> {
     try {
       return await operation(await this.daemonClient())
     } catch (error) {

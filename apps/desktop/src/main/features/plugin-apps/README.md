@@ -2,7 +2,7 @@
 
 `plugin-app-service.ts` 保存窗口归属、原会话与经过服务端验证的应用来源、租约和工具目录。renderer 只得到挂载 ID、一次性文档 URL 和去掉租约的状态。目录查询与首次挂载从 [Main 会话绑定](../session/window-session-bindings.ts)取得原引用，异步步骤完成后复验。已挂载应用固定原会话，应用准备和执行继续由 daemon 核验自身租约和授权。
 
-`plugin-app-client.ts` 为每个已认证连接保留同一个宿主请求对象，用来复核活动窗口的连接身份。`plugin-app-resource.ts` 请求后台的应用状态、资源和操作回执；`plugin-app-policy.ts` 在读取后校验后台保存的策略。会话读取继续使用公开 SDK。新增宿主后台请求放在本目录，新测试放在 `__test__/`。
+`plugin-app-client.ts` 描述宿主使用的 SDK 方法。宿主从当前 daemon 连接取得稳定客户端身份，通过 `client.pluginApps` 读应用状态、资源和操作回执；`plugin-app-policy.ts` 在读取后校验后台保存的策略。新增窗口隔离和确认逻辑放在本目录，新测试放在 `__test__/`。
 
 [isolated-documents.ts](./isolated-documents.ts) 为两个隔离文档协议验证摘要、记录真实子 frame 并共享每窗口八页预算。`document-store.ts` 对 MCP Apps 附加会话归属及每会话四页限制；`resources.ts` 检查官方资源结构、URI、MIME、base64 和解码大小。`document-security.ts` 是整个 Electron session 唯一 onBeforeRequest owner，旧、新 scheme 显式注册，避免互相覆盖安全策略。原 window-policy 接受两个 store 的结构接口，保留导航、下载与退役 frame 限制。
 

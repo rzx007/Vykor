@@ -1,6 +1,6 @@
 # 定时运行活动与原生引用
 
-`scheduled-activity-subscription-service.ts` 为 Desktop 定时页提供运行摘要。它用 Main 的管理连接恢复定时记录，随后通过 `schedule:activity-updated` 更新当前窗口。摘要只包含定时运行及删除的定时任务。会话删除事件也在 Main 内撤销原生窗口引用，并清除定时结果中已经失效的会话链接。
+`scheduled-activity-subscription-service.ts` 为 Desktop 定时页提供运行摘要。可信顶层文档拿到普通会话凭据时，Main 主动用管理连接接收活动和会话删除事件。定时页沿同一个订阅取得基线，再通过 `schedule:activity-updated` 接收更新。会话删除会撤销原生窗口引用并清除结果中的旧会话链接。切换顶层文档时取消旧订阅。
 
 普通侧栏、运行和目标活动由 daemon 的 [限权活动路由](../../../../../../packages/server/src/http/routes/session-activity.ts)提供。Web 与 Desktop 都用普通凭据订阅。后台先给当前基线，再发已获准会话的变化。重连重新核实基线，页面在重放时不发送通知。
 

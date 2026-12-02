@@ -1,16 +1,15 @@
 # 插件设置入口
 
-设置页内的插件设置组合与内容选择。
+维护插件管理页复用的详情弹窗和展示组件。
 
 ## 放置边界
 
-这里负责设置入口和内容组合；插件安装、详情和 MCP 管理在 plugin-page。
+插件管理入口在 [插件页](../../plugin-page/README.md)。本目录保留该页面使用的详情和展示组件。
 
 组件、模型、类型和 hook 按本功能共同维护。测试、测试辅助文件和基准测试统一放在同级 `__test__`，沿用被测功能的文件名。
 
 ## 主要文件
 
-- [plugin-settings.tsx](plugin-settings.tsx)
 - [plugin-settings-content.tsx](plugin-settings-content.tsx)
 
 ## 维护约定

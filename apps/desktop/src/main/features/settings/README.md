@@ -1,9 +1,11 @@
 # 桌面设置服务
 
-此目录负责桌面设置的读取、校验和保存，不持有智能体运行状态。`ipc.ts` 注册渲染页面的调用入口；`settings-service.ts` 经已认证连接读写后台配置，将本机偏好交给 `desktop-preferences.ts` 保存，最后返回标准桌面快照。`worktree-binding-resource.ts` 使用同一连接读写会话和 Git 工作目录之间的后台关联记录。
+此目录负责桌面设置的读取、校验和保存，不持有智能体运行状态。`ipc.ts` 注册渲染页面的调用入口；`settings-service.ts` 经已认证连接读写后台配置，将本机偏好交给 `desktop-preferences.ts` 保存，最后返回标准桌面快照。工作树清理在主进程核对本机路径，使用 SDK 的 `client.projects.clearWorktreeBinding` 更新 daemon 保存的关联。
 
 
 其他设置服务分别处理权限、终端、Git、通知、配置迁移和数据维护。同类设置的输入校验与后台调用放在对应服务，纯桌面字段及调用类型放在 `src/shared`。新测试放在同级 `__test__`。
+
+运行环境、权限检查、个性化和非机密配置经 Main 现有管理连接调用 `@rzx/client`，由 daemon 根据实际项目和运行环境检查并保存。Main 负责选择及读写导入导出文件、打开已登记本机 daemon 的规则及记忆目录、重启和撤销浏览器授权。配置预览带原数据库标识和字段原值，导入由后台核对两者。
 
 消息链接打开方式通过 `getLinkOpeningMode`、`updateLinkOpeningMode` 直接读写本机 `desktop-preferences.json`，取值为询问、内置或系统浏览器；不访问 daemon，也不修改其配置。旧配置和无效值回退为询问，写入时拒绝未知值；其他偏好保存不会清除该选择。
 

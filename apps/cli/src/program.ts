@@ -152,14 +152,9 @@ program
           : undefined;
         const registry = host?.readDaemonRegistry();
         if (registry && host?.daemonPidAlive(registry.pid)) {
-          const [{ HttpTransport }, { SystemResource }] = await Promise.all([
-            import("@rzx/client"),
-            import("@vykor/daemon-admin/configuration"),
-          ]);
-          const system = new SystemResource(
-            new HttpTransport({ baseUrl: registry.url, token: registry.token }),
-          );
-          await system.patchSettings({ path: key, value: coerced });
+          const { VykorClient } = await import("@rzx/client");
+          const client = new VykorClient({ baseUrl: registry.url, token: registry.token });
+          await client.system.patchSettings({ path: key, value: coerced });
         } else {
           await updateSettings((current) => {
             const patch = buildSettingsPatch(

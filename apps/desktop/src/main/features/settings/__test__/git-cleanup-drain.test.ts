@@ -10,7 +10,6 @@ const state = vi.hoisted(() => ({
   remove: undefined as (() => void) | undefined, entered: undefined as (() => void) | undefined,
 }))
 vi.mock("electron", () => ({ dialog: {} }))
-vi.mock("@vykor/server", () => ({ createDesktopGitWorktree: vi.fn() }))
 vi.mock("node:child_process", async importOriginal => {
   const actual = await importOriginal<typeof import("node:child_process")>()
   const { promisify } = await import("node:util")
@@ -35,8 +34,8 @@ vi.mock("../git-settings-storage", () => ({
 }))
 vi.mock("../../session/session-service", () => ({ desktopSessionService: {
   agentClient: async () => { state.events.push("client"); return {} },
+  assertLocalDaemon: () => {},
 } }))
-vi.mock("../runtime-settings-service", () => ({ desktopRuntimeSettingsService: {} }))
 vi.mock("../../business-data/business-data-service", () => ({ desktopBusinessDataService: {
   flush: async () => { state.scanned = true; state.events.push("flush") },
 } }))
@@ -65,7 +64,10 @@ it("drains the preferences autoCleanup Git write before releasing the Desktop wr
   const updating = desktopOperationGate.run(GitSettingsChannels.preferences, () => handler({} as never, {
     preferences: { ...defaultGitPreferences, autoCleanup: true }, expected: defaultGitPreferences,
   }))
-  await entered
+  await Promise.race([
+    entered,
+    updating.then(() => { throw new Error(`Git cleanup did not start: ${state.events.join(", ")}`) }),
+  ])
   let ready = false
   const migrating = prepareDesktopRootMigration(async () => { state.events.push("pause") }).then(() => { ready = true })
   try {

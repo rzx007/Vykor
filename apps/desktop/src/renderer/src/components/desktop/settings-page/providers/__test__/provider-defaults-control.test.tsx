@@ -432,7 +432,9 @@ describe("automatic model defaults", () => {
         snapshot.mockResolvedValue({
           ...initial,
           models,
-          ...input,
+          provider: input.provider,
+          model: input.model,
+          effort: input.effort,
           disabled: false,
           revision: "next",
         })
@@ -446,7 +448,12 @@ describe("automatic model defaults", () => {
       expect(option).toBeDefined()
       await act(async () => option.click())
       await advance()
-      expect(setDefaultModel).toHaveBeenCalledExactlyOnceWith({ provider, model, effort: "" })
+      expect(setDefaultModel).toHaveBeenCalledExactlyOnceWith({
+        provider,
+        model,
+        effort: null,
+        expectedRevision: "original",
+      })
       expect(updateEffort).not.toHaveBeenCalled()
       expect(mocks.setState).toHaveBeenCalledWith({
         models,

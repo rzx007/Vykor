@@ -5,11 +5,7 @@ import {
   discoverInstalledNativePlugins, readInstalledPluginStore, verifyInstalledNativePlugin,
 } from "@vykor/plugins";
 import { describe, expect, it } from "vitest";
-import { HttpTransport, VykorClient, createInitialClientState, type VykorClientOptions } from "@rzx/client";
-import { PluginResource } from "@vykor/daemon-admin/plugins";
-import { AuthResource, ProviderResource, SystemResource } from "@vykor/daemon-admin/configuration";
-import { KnowledgeResource } from "@vykor/daemon-admin/knowledge";
-import { DevelopmentResource, ProjectResource } from "@vykor/daemon-admin/workspace";
+import { VykorClient, createInitialClientState, type VykorClientOptions } from "@rzx/client";
 import { dispatchSessionCommand } from "../../apps/frontend/src/hooks/commands/session-commands.js";
 import type { ReloadPluginsResponse } from "@vykor/protocol";
 import {
@@ -69,8 +65,7 @@ function lifecycleRoutes(fixture: NativePluginFixture) {
     },
   };
   const agent = new VykorClient(connection);
-  const transport = new HttpTransport(connection);
-  const plugins = new PluginResource(transport);
+  const { plugins } = agent;
   return {
     plugins, requests, reloadResponses, closedCwds,
     get globalCloseCount() { return globalCloseCount; },
@@ -90,9 +85,9 @@ function lifecycleRoutes(fixture: NativePluginFixture) {
       const outcome = await dispatchSessionCommand({ name: "/reload-plugins", args: "" }, {
         client: {
           protocol: agent.protocol, sessions: agent.sessions, runtime: agent.runtime, jobs: agent.jobs,
-          plugins, system: new SystemResource(transport), auth: new AuthResource(transport),
-          providers: new ProviderResource(transport), knowledge: new KnowledgeResource(transport),
-          projects: new ProjectResource(transport), development: new DevelopmentResource(transport),
+          plugins, system: agent.system, auth: agent.auth,
+          providers: agent.providers, knowledge: agent.knowledge,
+          projects: agent.projects, development: agent.development,
         }, cwd, commandCatalog: [], clientState: createInitialClientState(), busy: false,
         emit: text => emitted.push(text),
       });

@@ -6,6 +6,7 @@
 | --- | --- |
 | [index.ts](index.ts) | `@vykor/domain-contracts/attachments` 公开入口 |
 | [records.ts](records.ts) | 资源、输入引用、转换结果、来源及上传限制类型 |
+| [storage-maintenance.ts](storage-maintenance.ts) | daemon 返回的附件存储检查、修复及清理报告 |
 | [validation.ts](validation.ts) | 校验限制之间的关系、资源记录必需字段及聊天来源 |
 | [media-types.ts](media-types.ts) | Office 媒体类型和按文件扩展名判断格式的 `officeFormat` |
 | [image-preview.ts](image-preview.ts) | 根据文件名识别图片格式，核对文件头，按边长、累计像素和帧数判定能否预览 |

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process"
 import { tmpdir } from "node:os"
 import { promisify } from "node:util"
-import { createDesktopGitWorktree } from "@vykor/server"
+import { ordinaryWorktreePath, prepareOrdinaryWorkspace } from "../../../../../../../packages/server/src/application/projects/ordinary-workspace"
 import { ChannelRuntimeService } from "../../../../../../../packages/server/src/daemon/channel-runtime-service"
 import { ScheduledTaskExecutor } from "../../../../../../../packages/server/src/application/schedule/scheduled-task-executor"
 import { existsSync } from "node:fs"
@@ -157,20 +157,12 @@ describe("managed workspace data root", () => {
         { id: "acceptance-fixture", scheduledFor: 1 } as any,
         () => {}
       )
-      const tree = await createDesktopGitWorktree({
-        cwd: projectPath,
-        configDir: root,
-        slug: "acceptance-fixture",
-        branch: "fixture/managed-task",
-        runGit: async (args, cwd) => {
-          try {
-            return { code: 0, stdout: (await git(args, cwd)).stdout, stderr: "" }
-          } catch (error: any) {
-            return { code: 1, stdout: error.stdout ?? "", stderr: error.stderr ?? String(error) }
-          }
-        },
+      const worktreeId = "acceptance-fixture"
+      const tree = await prepareOrdinaryWorkspace({
+        id: worktreeId, cwd: ordinaryWorktreePath(projectPath, root, worktreeId), settingsRoot: projectPath,
+        dataRoot: root, location: "worktree", environment: { kind: "native" }, assertCurrent: () => {},
       })
-      const paths = [channelCwd, scheduledCwd, tree.path]
+      const paths = [channelCwd, scheduledCwd, tree!.path]
       expect(new Set(paths).size).toBe(3)
       expect(paths.map((path) => relative(root, path).replace(/\\/g, "/"))).toEqual([
         expect.stringMatching(/^channels\/feishu\//),

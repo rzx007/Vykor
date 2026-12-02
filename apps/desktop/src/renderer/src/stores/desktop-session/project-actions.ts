@@ -141,7 +141,9 @@ export function createProjectActions(context: DesktopStoreContext): ProjectActio
       })
       const operationId = beginProjectOperation(project.id, "select-project")
       try {
-        const details = await window.desktop.sessions.readLocalProjectDirectory(project.path)
+        const details = project.localOnly
+          ? await window.desktop.sessions.readLocalProjectDirectory(project.path)
+          : await window.desktop.sessions.readProjectGit(project.path)
         if (
           !isCurrentProjectOperation(project.id, operationId) ||
           !projectDetailsCoordinator.ownsSelection(selectionGeneration) ||
@@ -208,7 +210,7 @@ export function createProjectActions(context: DesktopStoreContext): ProjectActio
       const gitGeneration = projectDetailsCoordinator.beginDetails(selectedProject.id)
       const operationId = beginProjectOperation(selectedProject.id, "refresh-project-git")
       try {
-        const details = await window.desktop.sessions.inspectProject(selectedProject.path)
+        const details = await window.desktop.sessions.readProjectGit(selectedProject.path)
         if (
           !isCurrentProjectOperation(selectedProject.id, operationId) ||
           !ownsProjectDetails(selectedProject.id, gitGeneration)
@@ -218,8 +220,6 @@ export function createProjectActions(context: DesktopStoreContext): ProjectActio
         }
         const git = details.git ?? Boolean(details.branch || details.branches?.length)
         set((state) => ({
-          projects: upsertProject(state.projects, details.project),
-          selectedProject: details.project,
           selectedProjectGit: git,
           selectedProjectGitCheckedAt: Date.now(),
           branch: details.branch,

@@ -6,7 +6,6 @@ import { afterEach, expect, it } from "vitest";
 import { SessionStore } from "@vykor/services";
 import { HttpTransport, VykorClient, CURRENT_PROTOCOL_VERSION, type VykorClientOptions } from "@rzx/client";
 import { PluginAppResource } from "../../apps/desktop/src/main/features/plugin-apps/plugin-app-resource.js";
-import { SystemResource } from "@vykor/daemon-admin/configuration";
 import { SessionPluginAppService } from "../../packages/server/src/application/session/plugins/session-plugin-app-service.js";
 import { DesktopPluginAppService } from "../../apps/desktop/src/main/features/plugin-apps/plugin-app-service.js";
 import { PluginAppDocumentStore } from "../../apps/desktop/src/main/features/plugin-apps/document-store.js";
@@ -46,7 +45,7 @@ function fixture() {
   const agent = new VykorClient(connection);
   const transport = new HttpTransport(connection);
   const client = { protocol: agent.protocol, sessions: agent.sessions, runtime: agent.runtime,
-    system: new SystemResource(transport), pluginApps: new PluginAppResource(transport) };
+    system: agent.system, pluginApps: new PluginAppResource(transport) };
   const token = {}, main = new DesktopPluginAppService({ documents: new PluginAppDocumentStore(), getClient: async () => client, getOwnerSessionToken: () => token });
   for (const id of [42, 43]) main.registerOwner(Object.assign(new EventEmitter(), { id, isDestroyed: () => false, getURL: () => "file:///trusted.html" }) as never, "file:///trusted.html");
   cleanups.push(() => { main.dispose(); store.close(); rmSync(root, { recursive: true, force: true }); });

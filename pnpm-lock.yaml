@@ -112,9 +112,6 @@ importers:
       '@vykor/core':
         specifier: workspace:*
         version: link:packages/core
-      '@vykor/daemon-admin':
-        specifier: workspace:*
-        version: link:packages/daemon-admin
       '@vykor/execution-node':
         specifier: workspace:*
         version: link:packages/execution-node
@@ -242,9 +239,6 @@ importers:
       '@vykor/core':
         specifier: workspace:*
         version: link:../../packages/core
-      '@vykor/daemon-admin':
-        specifier: workspace:*
-        version: link:../../packages/daemon-admin
       '@vykor/execution-node':
         specifier: workspace:*
         version: link:../../packages/execution-node
@@ -493,9 +487,6 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^5.1.1
         version: 5.2.0(vite@7.3.2(@types/node@22.19.17)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.21.0)(yaml@2.9.0))
-      '@vykor/daemon-admin':
-        specifier: workspace:*
-        version: link:../../packages/daemon-admin
       '@vykor/host-config':
         specifier: workspace:*
         version: link:../../packages/host-config
@@ -595,12 +586,12 @@ importers:
       react-dom:
         specifier: 19.2.7
         version: 19.2.7(react@19.2.7)
-      react-rnd:
-        specifier: 10.5.3
-        version: 10.5.3(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       react-resizable-panels:
         specifier: 4.12.2
         version: 4.12.2(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
+      react-rnd:
+        specifier: 10.5.3
+        version: 10.5.3(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       react-zoom-pan-pinch:
         specifier: 4.0.4
         version: 4.0.4(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
@@ -658,9 +649,6 @@ importers:
       '@rzx/client':
         specifier: workspace:*
         version: link:../../packages/client
-      '@vykor/daemon-admin':
-        specifier: workspace:*
-        version: link:../../packages/daemon-admin
       '@vykor/host-config':
         specifier: workspace:*
         version: link:../../packages/host-config
@@ -926,25 +914,6 @@ importers:
       '@vykor/environment':
         specifier: workspace:*
         version: link:../environment
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 22.19.17
-      typescript:
-        specifier: ^5.7.3
-        version: 5.9.3
-      vitest:
-        specifier: 'catalog:'
-        version: 3.2.4(@types/debug@4.1.13)(@types/node@22.19.17)(jiti@2.7.0)(jsdom@30.0.1(@noble/hashes@2.3.0))(lightningcss@1.32.0)(tsx@4.21.0)(yaml@2.9.0)
-
-  packages/daemon-admin:
-    dependencies:
-      '@rzx/client':
-        specifier: workspace:*
-        version: link:../client
-      '@vykor/protocol':
-        specifier: workspace:*
-        version: link:../protocol
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -3742,15 +3711,6 @@ packages:
       pdfjs-dist:
         optional: true
 
-  '@openuidev/lang-core@1.2.0':
-    resolution: {integrity: sha512-95O9k8oKo4GVuFddTECPCuAH7ossi1AsHXEqqeulXARDahHHTs1MHlbErg9uiDJ4OL1EWuyNWVWZSJJKwTtkwg==}
-    peerDependencies:
-      '@modelcontextprotocol/sdk': '>=1.0.0'
-      zod: ^3.25.0 || ^4.0.0
-    peerDependenciesMeta:
-      '@modelcontextprotocol/sdk':
-        optional: true
-
   '@opentui/core-darwin-arm64@0.4.5':
     resolution: {integrity: sha512-8KUG0oRidnR+oW1RSZJ72/PhZLl+qRRMk5U/mieF4c0SJ5V3tYACpBZAKzQfHNd1f7QzD8FHZct1lPpQgtmkWg==}
     cpu: [arm64]
@@ -3804,6 +3764,15 @@ packages:
       react: '>=19.2.0'
       react-devtools-core: ^7.0.1
       ws: ^8.18.0
+
+  '@openuidev/lang-core@1.2.0':
+    resolution: {integrity: sha512-95O9k8oKo4GVuFddTECPCuAH7ossi1AsHXEqqeulXARDahHHTs1MHlbErg9uiDJ4OL1EWuyNWVWZSJJKwTtkwg==}
+    peerDependencies:
+      '@modelcontextprotocol/sdk': '>=1.0.0'
+      zod: ^3.25.0 || ^4.0.0
+    peerDependenciesMeta:
+      '@modelcontextprotocol/sdk':
+        optional: true
 
   '@oslojs/encoding@1.1.0':
     resolution: {integrity: sha512-70wQhgYmndg4GCPxPPxPGevRKqTIJ2Nh4OkiMWmDAVYsTQ+Ta7Sq+rPevXyXGdzr30/qZBnyOalCszoMxlyldQ==}
@@ -13680,13 +13649,6 @@ snapshots:
       - '@napi-rs/canvas'
       - geotiff
 
-  '@openuidev/lang-core@1.2.0(@modelcontextprotocol/sdk@1.29.0(zod@3.25.76))(zod@3.25.76)':
-    dependencies:
-      ci-info: 4.4.0
-      zod: 3.25.76
-    optionalDependencies:
-      '@modelcontextprotocol/sdk': 1.29.0(zod@3.25.76)
-
   '@opentui/core-darwin-arm64@0.4.5':
     optional: true
 
@@ -13741,6 +13703,13 @@ snapshots:
     transitivePeerDependencies:
       - typescript
       - web-tree-sitter
+
+  '@openuidev/lang-core@1.2.0(@modelcontextprotocol/sdk@1.29.0(zod@3.25.76))(zod@3.25.76)':
+    dependencies:
+      ci-info: 4.4.0
+      zod: 3.25.76
+    optionalDependencies:
+      '@modelcontextprotocol/sdk': 1.29.0(zod@3.25.76)
 
   '@oslojs/encoding@1.1.0': {}
 

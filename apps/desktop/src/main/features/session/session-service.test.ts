@@ -5,7 +5,6 @@ import {
   resolveBootstrapRuntimeSelection,
   resolveDesktopRuntimeSnapshot,
 } from "./runtime-selection"
-import { resolveProviderForModel } from "./session-operations"
 
 const models: DesktopModel[] = [
   {
@@ -27,18 +26,6 @@ const models: DesktopModel[] = [
     providerName: "openai",
   },
 ]
-
-it("does not use settings provider to disambiguate a session model", async () => {
-  const client = {
-    runtime: { listModels: async () => [
-      { name: "one", models: [{ id: "shared", providerName: "one" }] },
-      { name: "two", models: [{ id: "shared", providerName: "two" }] },
-    ] },
-    system: { getSettings: async () => ({ provider: "two" }) },
-  }
-  await expect(resolveProviderForModel(client as never, "shared", undefined))
-    .rejects.toThrow(/明确指定 provider/)
-})
 
 describe("resolveBootstrapRuntimeSelection", () => {
   it("prefers the configured provider and switches to one of its models when the saved model belongs elsewhere", () => {

@@ -41,7 +41,6 @@ import type {
   SetDefaultDesktopProjectShellInput,
   SendDesktopPromptInput,
   SetDefaultDesktopModelInput,
-  SetDefaultDesktopPermissionModeInput,
 } from "./session-types"
 import type { DesktopScheduledActivityUpdate } from "./activity-types"
 import type {
@@ -71,8 +70,12 @@ import type {
   DesktopScheduledStatus,
   DesktopScheduledTask,
   ListDesktopScheduledRunsInput,
-  UpdateDesktopScheduledTaskInput,
+  ReconcileDesktopScheduledRunResult,
+  RunDesktopScheduledTaskInput,
+  RunDesktopScheduledTaskResult,
+  UpdateDesktopScheduledTaskRequest,
 } from "./schedule-types"
+import type { PreparedScheduleRun } from "@rzx/client"
 import type {
   CreateDesktopNoteInput,
   DesktopNote,
@@ -81,11 +84,10 @@ import type {
   SaveDesktopNoteOrganizationInput,
 } from "./note-types"
 import type {
-  ActivateDesktopProviderInput,
   ConnectDesktopProviderInput,
   DesktopProviderSnapshot,
   DisconnectDesktopProviderInput,
-  CreateDesktopCustomProviderInput,
+  DesktopCustomProviderInput,
   UpdateDesktopCatalogProviderHeadersInput,
   UpdateDesktopCustomProviderInput,
   RemoveDesktopCustomProviderInput,
@@ -121,7 +123,6 @@ import type {
 import type {
   DesktopSettingsSnapshot,
   DesktopDaemonAutoStartSnapshot,
-  UpdateDesktopAgentEnvironmentInput,
   UpdateDesktopBrowserDeveloperModeInput,
   UpdateDesktopLinkOpeningModeInput,
   DesktopLinkOpeningMode,
@@ -130,7 +131,6 @@ import type {
   UpdateDesktopDefaultTerminalShellInput,
   UpdateDesktopNotificationModeInput,
   UpdateDesktopNotificationSoundsInput,
-  UpdateDesktopMemorySettingsInput,
   UpdateDesktopReasoningVisibilityInput,
 } from "./settings-types"
 import type { DesktopAttachmentAssetInput } from "./attachment-types"
@@ -285,9 +285,11 @@ export type DesktopAPI = {
     status: () => Promise<DesktopScheduledStatus>
     list: () => Promise<DesktopScheduledTask[]>
     create: (input: CreateDesktopScheduledTaskInput) => Promise<DesktopScheduledTask>
-    update: (id: string, input: UpdateDesktopScheduledTaskInput) => Promise<DesktopScheduledTask>
+    update: (id: string, input: UpdateDesktopScheduledTaskRequest) => Promise<DesktopScheduledTask>
     remove: (id: string) => Promise<void>
-    runNow: (id: string) => Promise<DesktopScheduledRun>
+    runNow: (input: RunDesktopScheduledTaskInput) => Promise<RunDesktopScheduledTaskResult>
+    pendingRuns: () => Promise<PreparedScheduleRun[]>
+    reconcileRun: (target: PreparedScheduleRun) => Promise<ReconcileDesktopScheduledRunResult>
     listRuns: (input: ListDesktopScheduledRunsInput) => Promise<DesktopScheduledRun[]>
     setRunUnread: (id: string, unread: boolean) => Promise<DesktopScheduledRun>
   }
@@ -305,12 +307,11 @@ export type DesktopAPI = {
   providers: {
     snapshot: (input?: { refresh?: boolean }) => Promise<DesktopProviderSnapshot>
     connect: (input: ConnectDesktopProviderInput) => Promise<DesktopProviderSnapshot>
-    activate: (input: ActivateDesktopProviderInput) => Promise<DesktopProviderSnapshot>
     disconnect: (input: DisconnectDesktopProviderInput) => Promise<DesktopProviderSnapshot>
     updateCatalogHeaders: (
       input: UpdateDesktopCatalogProviderHeadersInput
     ) => Promise<DesktopProviderSnapshot>
-    createCustom: (input: CreateDesktopCustomProviderInput) => Promise<DesktopProviderSnapshot>
+    createCustom: (input: DesktopCustomProviderInput) => Promise<DesktopProviderSnapshot>
     updateCustom: (input: UpdateDesktopCustomProviderInput) => Promise<DesktopProviderSnapshot>
     removeCustom: (input: RemoveDesktopCustomProviderInput) => Promise<DesktopProviderSnapshot>
   }
@@ -355,17 +356,11 @@ export type DesktopAPI = {
     updateCustomInstructions: (
       input: UpdateDesktopCustomInstructionsInput
     ) => Promise<DesktopSettingsSnapshot>
-    updateMemorySettings: (
-      input: UpdateDesktopMemorySettingsInput
-    ) => Promise<DesktopSettingsSnapshot>
     updateNotificationMode: (
       input: UpdateDesktopNotificationModeInput
     ) => Promise<DesktopSettingsSnapshot>
     updateNotificationSounds: (
       input: UpdateDesktopNotificationSoundsInput
-    ) => Promise<DesktopSettingsSnapshot>
-    updateAgentEnvironment: (
-      input: UpdateDesktopAgentEnvironmentInput
     ) => Promise<DesktopSettingsSnapshot>
     updateReasoningVisibility: (
       input: UpdateDesktopReasoningVisibilityInput
@@ -414,7 +409,6 @@ export type DesktopAPI = {
     enable: (input: DesktopPluginActionInput) => Promise<DesktopPluginSnapshot>
     disable: (input: DesktopPluginActionInput) => Promise<DesktopPluginSnapshot>
     uninstall: (input: DesktopPluginActionInput) => Promise<DesktopPluginSnapshot>
-    reload: (input: DesktopPluginContextInput) => Promise<DesktopPluginSnapshot>
     importArchive: (
       input: DesktopPluginArchiveImportInput
     ) => Promise<DesktopPluginArchiveImportResult>
@@ -425,7 +419,6 @@ export type DesktopAPI = {
     importGit: (input: DesktopPluginGitImportInput) => Promise<DesktopPluginGitImportResult>
     confirmGit: (input: DesktopPluginArchiveConfirmInput) => Promise<DesktopPluginGitConfirmResult>
     marketplaceCatalog: (input: IpcInvokeMap[typeof IpcChannels.marketplaceCatalog]["args"][0]) => Promise<IpcInvokeMap[typeof IpcChannels.marketplaceCatalog]["result"]>
-    marketplaceSources: (input: IpcInvokeMap[typeof IpcChannels.marketplaceSources]["args"][0]) => Promise<IpcInvokeMap[typeof IpcChannels.marketplaceSources]["result"]>
     marketplaceAddSource: (input: IpcInvokeMap[typeof IpcChannels.marketplaceAddSource]["args"][0]) => Promise<IpcInvokeMap[typeof IpcChannels.marketplaceAddSource]["result"]>
     marketplaceSetSourceEnabled: (input: IpcInvokeMap[typeof IpcChannels.marketplaceSetSourceEnabled]["args"][0]) => Promise<IpcInvokeMap[typeof IpcChannels.marketplaceSetSourceEnabled]["result"]>
     marketplaceRemoveSource: (input: IpcInvokeMap[typeof IpcChannels.marketplaceRemoveSource]["args"][0]) => Promise<IpcInvokeMap[typeof IpcChannels.marketplaceRemoveSource]["result"]>
@@ -459,10 +452,10 @@ export type DesktopAPI = {
     readAccess: (renew?: boolean) => Promise<DesktopSessionConnection>
     hostInfo: () => Promise<DesktopSessionHostInfo>
     localProjectAvailability: (paths: string[]) => Promise<boolean[]>
-    legacyRendererStorage: () => Promise<Record<string, string>>
     daemonStatus: () => Promise<DesktopDaemonStatus>
     chooseProject: () => Promise<DesktopProjectDirectory | null>
     readLocalProjectDirectory: (path: string) => Promise<DesktopProjectDirectory>
+    readProjectGit: (path: string) => Promise<DesktopProjectDirectory>
     inspectProject: (path: string) => Promise<DesktopProjectDetails>
     renameProject: (input: RenameDesktopProjectInput) => Promise<DesktopProjectDetails["project"]>
     setProjectPinned: (input: PinDesktopProjectInput) => Promise<DesktopProjectDetails["project"]>
@@ -482,9 +475,6 @@ export type DesktopAPI = {
     cancelPendingComputerPrompt: (sessionId: string) => Promise<void>
     replyHostPermission: (input: ReplyDesktopPermissionInput) => Promise<void>
     setDefaultModel: (input: SetDefaultDesktopModelInput) => Promise<DesktopRuntimeBootstrap>
-    setDefaultPermissionMode: (
-      input: SetDefaultDesktopPermissionModeInput
-    ) => Promise<DesktopRuntimeBootstrap>
     onDaemonStatusChanged: (listener: (value: DesktopDaemonStatus) => void) => () => void
     onDataDirectoryChanged: (listener: () => void) => () => void
     onDaemonRestarted: (listener: () => void) => () => void

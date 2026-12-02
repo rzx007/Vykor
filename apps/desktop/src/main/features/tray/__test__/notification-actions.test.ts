@@ -89,6 +89,7 @@ beforeEach(async () => {
         goalCalls.push({ sessionId: sessionID as string, goalId: goalID as string, input })
         return resume()
       },
+      prepare: async (input: Record<string, unknown>) => ({ ...input, recovery: "prepared-record" }),
       reconcilePrompt: async () => ({ status: "not_admitted" }),
       prompt: async ({ sessionID, inputID, libraryID: _library, ...input }: Record<string, unknown>) =>
         admit(sessionID as string, { id: inputID, ...input }),
@@ -401,6 +402,7 @@ describe("native notification actions", () => {
       { title: "Vykor", body: "", sessionId: "original" },
       "完成"
     ))!
+    const prepare = vi.spyOn(scopedClient.session, "prepare")
     const ids: unknown[] = []
     admit = async (_session, input) => {
       ids.push((input as { id: string }).id)
@@ -419,6 +421,7 @@ describe("native notification actions", () => {
     )
     expect(ids).toHaveLength(2)
     expect(ids[1]).toBe(ids[0])
+    expect(prepare).toHaveBeenCalledOnce()
     expect(JSON.stringify(state.preferences)).not.toContain("保留这条回复")
   })
 

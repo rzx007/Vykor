@@ -1,9 +1,8 @@
-import { selectSessionRuns, type JobResource, type ProtocolClient, type RuntimeResource, type SessionResource, type VykorClientState } from "@rzx/client";
-import type { AuthResource, ProviderResource, SystemResource } from "@vykor/daemon-admin/configuration";
-import type { KnowledgeResource } from "@vykor/daemon-admin/knowledge";
-import type { CommandCatalogEntry } from "@rzx/client";
-import type { DevelopmentResource, ProjectResource } from "@vykor/daemon-admin/workspace";
-import type { PluginResource } from "@vykor/daemon-admin/plugins";
+import {
+  selectSessionRuns, type CommandCatalogEntry, type DevelopmentResource, type JobResource, type KnowledgeResource,
+  type PluginResource, type ProjectResource, type ProtocolClient, type RuntimeResource, type SessionResource, type SystemResource, type VykorClientState,
+} from "@rzx/client";
+import type { AuthResource, ProviderResource } from "@rzx/client";
 import { handleDiagnosticCommand } from "./diagnostic-commands.js";
 import { handleJobCommand } from "./job-commands.js";
 import { handleKnowledgeCommand } from "./knowledge-commands.js";

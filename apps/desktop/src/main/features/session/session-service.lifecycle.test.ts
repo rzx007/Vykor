@@ -5,9 +5,13 @@ import { execFileSync } from "node:child_process"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { HttpTransport, VykorClient, type SessionStateSnapshot } from "@rzx/client"
+import {
+  CURRENT_PROTOCOL_VERSION,
+  HttpTransport,
+  VykorClient,
+  type SessionStateSnapshot,
+} from "@rzx/client"
 import { startVykorDaemon } from "@vykor/server/daemon-host"
-import { SessionAccessResource } from "@vykor/daemon-admin/workspace"
 const send = vi.hoisted(() => vi.fn())
 const showOpenDialog = vi.hoisted(() => vi.fn())
 vi.mock("electron", () => ({
@@ -24,9 +28,63 @@ vi.mock("../browser/browser-agent-service", () => ({ browserAgentService: {} }))
 import { DesktopSessionService, desktopSessionService } from "./session-service"
 import { DaemonConnectionService } from "./daemon-connection-service"
 import { ComputerPromptNotSubmittedError } from "../computer/computer-bridge"
-import { ProjectResource } from "./project-resource"
 import { workspaceService } from "../workspace/workspace-service"
 beforeEach(() => vi.clearAllMocks())
+
+it("saves the default model once and bootstraps the same daemon client", async () => {
+  const { service, connection } = serviceWithConnection()
+  const input = {
+    model: "model-1",
+    provider: "gateway",
+    effort: null,
+    expectedRevision: "read-revision",
+  }
+  const model = { id: input.model, label: "Model", providerName: input.provider, provider: "Gateway" }
+  const capabilities = {
+    serverVersion: "test",
+    protocol: { version: CURRENT_PROTOCOL_VERSION },
+    features: {},
+  }
+  const listModels = vi.fn(() => ({ providers: [{ name: input.provider, models: [model] }] }))
+  const write = vi.fn()
+  const client = new VykorClient({
+    baseUrl: "http://daemon.test",
+    token: "fixture-token",
+    fetch: async (url, init) => {
+      const request = new Request(url, init)
+      const { pathname } = new URL(request.url)
+      if (pathname === "/capabilities") return Response.json(capabilities)
+      expect(request.headers.get("authorization")).toBe("Bearer fixture-token")
+      if (pathname === "/runtime/defaults") return Response.json({
+        model: input.model, provider: input.provider, modelDisabled: false, approvalMode: "ask",
+      })
+      if (pathname === "/models") return Response.json(listModels())
+      expect(request.method).toBe("PATCH")
+      expect(pathname).toBe("/providers/default-model")
+      write(await request.json())
+      return Response.json({
+        models: [model],
+        provider: input.provider,
+        model: input.model,
+        effort: null,
+        disabled: false,
+        revision: "saved-revision",
+      })
+    },
+  })
+  const getClient = vi.spyOn(connection, "getClient").mockResolvedValue(client)
+  const getTransport = vi.spyOn(connection, "getTransport")
+
+  await expect(service.setDefaultModel(input)).resolves.toMatchObject({
+    defaultModel: input.model,
+    defaultProvider: input.provider,
+    models: [model],
+  })
+  expect(write).toHaveBeenCalledExactlyOnceWith(input)
+  expect(getClient).toHaveBeenCalledOnce()
+  expect(getTransport).not.toHaveBeenCalled()
+  expect(listModels).toHaveBeenCalledOnce()
+})
 
 it("revokes the exact Computer run synchronously before Chat Stop connects to the daemon", async () => {
   const { service, connection } = serviceWithConnection()
@@ -315,7 +373,7 @@ it("recursively lists, previews and edits local project files while its session 
     })
     const options = { baseUrl: daemon.listen.url }
     const client = new VykorClient(options)
-    const { id: projectId } = await new ProjectResource(new HttpTransport(options)).inspect(project)
+    const { project: { id: projectId } } = await client.projects.inspect({ path: project })
     const session = await client.sessions.create({ projectId, cwd: sessionDirectory, model: "fixture" })
     await daemon.server.close()
     agentClient = vi.spyOn(desktopSessionService, "agentClient").mockRejectedValue(new Error("daemon stopped"))
@@ -367,8 +425,8 @@ it.each(worktreeEnvironments)("reads a real Desktop Git worktree using the %s se
     const transport = new HttpTransport(options)
     mocks.push(vi.spyOn(desktopSessionService, "agentClient").mockResolvedValue(client))
     mocks.push(vi.spyOn(desktopSessionService, "daemonTransport").mockResolvedValue(transport))
-    const { id: projectId } = await new ProjectResource(transport).inspect(project)
-    const grant = await new SessionAccessResource(transport).issue({ projectIds: [projectId], operations: ["create"] })
+    const { project: { id: projectId } } = await client.projects.inspect({ path: project })
+    const grant = await client.sessionAccess.issue({ projectIds: [projectId], operations: ["create"] })
     const scoped = new VykorClient({ baseUrl: options.baseUrl, token: grant.token })
     const { session } = await scoped.session.create({
       sessionID: "ordinary-" + randomUUID(), projectId, location: "worktree",
@@ -405,18 +463,6 @@ it.each(worktreeEnvironments)("reads a real Desktop Git worktree using the %s se
     await rm(root, { recursive: true, force: true })
   }
 })
-describe("retired database-only switch", () => {
-  it("rejects old parameters before invalidating subscriptions or reaching the backend", async () => {
-    const { service, connection } = serviceWithConnection()
-    const clear = vi.spyOn(service.subscriptions, "clearAll")
-    const backend = vi.spyOn(connection, "switchDataDirectory")
-    await expect(service.switchDataDirectory("D:/target", { storePath: "D:/target/sessions.db" })).rejects.toThrow(/用户数据根.*迁移/)
-    expect(clear).not.toHaveBeenCalled()
-    expect(backend).not.toHaveBeenCalled()
-    expect(send).not.toHaveBeenCalled()
-  })
-})
-
 function serviceWithConnection() {
   const connection = new DaemonConnectionService()
   const listeners = new Set<() => void>()

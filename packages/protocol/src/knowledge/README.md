@@ -1,12 +1,12 @@
 # 笔记与记忆
 
-定义跨端共享的笔记和记忆数据。
+定义跨端共享的笔记、记忆、项目环境事实和记忆整理回执。
 
 ## 主要文件
 
 | 文件 | 主要导出 |
 | --- | --- |
-| [memory.ts](./memory.ts) | 统一导出本分类的类型与函数 |
+| [memory.ts](./memory.ts) | 导出记忆记录、事实替换结果和记忆整理回执类型 |
 | [notes.ts](./notes.ts) | `parseCreateNoteInput`、`parseUpdateNoteInput` |
 
 ## 入口与处理步骤

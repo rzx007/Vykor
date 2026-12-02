@@ -11,6 +11,7 @@ import {
 } from "react"
 
 import { useAppearance } from "@renderer/components/appearance/appearance-provider"
+import type { PreparedScheduleRun } from "@rzx/client"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -21,6 +22,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@renderer/components/ui/alert-dialog"
+import { Button } from "@renderer/components/ui/button"
 import { createPanelWidthStore } from "@renderer/components/desktop/layout/shared/panel-width-store"
 import { ScrollArea } from "@renderer/components/ui/scroll-area"
 import { Spinner } from "@renderer/components/ui/spinner"
@@ -52,6 +54,13 @@ const listWidthStore = createPanelWidthStore({
   maxPx: 900,
 })
 
+type PendingManualRun = {
+  target: PreparedScheduleRun
+  status: "pending" | "not_received"
+}
+type PendingManualRuns = Record<string, PendingManualRun>
+const noPendingManualRuns: PendingManualRuns = {}
+
 export function ScheduledPage({
   onStartConversation,
   onOpenConversation,
@@ -79,6 +88,22 @@ export function ScheduledPage({
     startWidthPx: number
   } | null>(null)
   const scheduledActivity = useDesktopSessionStore((state) => state.activity.scheduledRuns)
+  const daemonReadyAt = useDesktopSessionStore((state) =>
+    state.daemonStatus.phase === "ready" ? state.daemonStatus.updatedAt : null
+  )
+  const currentDaemonReadyAt = useRef(daemonReadyAt)
+  currentDaemonReadyAt.current = daemonReadyAt
+  const [pendingRunView, setPendingRunView] = useState({ daemonReadyAt, runs: noPendingManualRuns })
+  const pendingManualRuns = pendingRunView.daemonReadyAt === daemonReadyAt
+    ? pendingRunView.runs : noPendingManualRuns
+  const setPendingManualRuns = useCallback((update: (runs: PendingManualRuns) => PendingManualRuns) => {
+    if (currentDaemonReadyAt.current !== daemonReadyAt) return
+    setPendingRunView((current) => {
+      const before = current.daemonReadyAt === daemonReadyAt ? current.runs : noPendingManualRuns
+      const runs = update(before)
+      return runs === before ? current : { daemonReadyAt, runs }
+    })
+  }, [daemonReadyAt])
   const activityInitialized = useDesktopSessionStore((state) => state.activity.scheduledInitialized ?? state.activity.initialized)
   const lastDeletedTaskId = useDesktopSessionStore((state) => state.activity.lastDeletedTaskId)
   const runningTaskIds = useMemo(
@@ -117,9 +142,12 @@ export function ScheduledPage({
   const seenTaskListSignalRef = useRef(taskListSignal)
   const selectedIdRef = useRef(selectedId)
   const selectTask = useCallback((nextSelectedId: string | null): void => {
+    if (selectedIdRef.current !== nextSelectedId) detailRequestRef.current++
     selectedIdRef.current = nextSelectedId
     setSelectedId(nextSelectedId)
   }, [])
+
+  useEffect(() => () => { detailRequestRef.current++ }, [])
 
   useEffect(() => {
     listWidthRef.current = listWidthPx
@@ -207,26 +235,30 @@ export function ScheduledPage({
     }
   }, [applyTaskList])
 
-  const refreshSelectedRuns = useCallback(async (taskId: string): Promise<void> => {
-    const requestId = ++detailRequestRef.current
+  const refreshSelectedRuns = useCallback(async (taskId: string, markRead = true): Promise<void> => {
+    const requestId = taskId === selectedIdRef.current ? ++detailRequestRef.current : undefined
+    const isCurrent = () => requestId !== undefined && requestId === detailRequestRef.current && taskId === selectedIdRef.current
     try {
       const nextRuns = await window.desktop.schedules.listRuns({ taskId, limit: 30 })
-      if (requestId !== detailRequestRef.current || taskId !== selectedIdRef.current) return
-      setRuns(nextRuns.map((run) => (run.unread ? { ...run, unread: false } : run)))
-      while (taskId === selectedIdRef.current) {
+      if (!isCurrent()) return
+      setRuns(nextRuns)
+      while (markRead && isCurrent()) {
         const unreadRuns = await window.desktop.schedules.listRuns({
           taskId,
           unread: true,
           limit: 500,
         })
-        if (unreadRuns.length === 0) break
+        if (!isCurrent() || unreadRuns.length === 0) break
         await Promise.all(
           unreadRuns.map((run) => window.desktop.schedules.setRunUnread(run.id, false))
         )
+        if (!isCurrent()) return
+        const marked = new Set(unreadRuns.map((run) => run.id))
+        setRuns((current) => current.map((run) => marked.has(run.id) ? { ...run, unread: false } : run))
       }
-      if (taskId === selectedIdRef.current) setError(null)
+      if (isCurrent()) setError(null)
     } catch (cause) {
-      if (requestId === detailRequestRef.current && taskId === selectedIdRef.current) {
+      if (isCurrent()) {
         setError(cause instanceof Error ? cause.message : String(cause))
       }
     }
@@ -236,6 +268,47 @@ export function ScheduledPage({
     await refresh()
     if (selectedIdRef.current) await refreshSelectedRuns(selectedIdRef.current)
   }, [refresh, refreshSelectedRuns])
+
+  const reconcileManualRun = useCallback(async (entry: PendingManualRun): Promise<void> => {
+    const { target } = entry
+    try {
+      const result = await window.desktop.schedules.reconcileRun(target)
+      if (currentDaemonReadyAt.current !== daemonReadyAt) return
+      setPendingManualRuns((current) => {
+        if (current[target.taskId] !== entry || result.status === entry.status) return current
+        if (result.status === "not_received") {
+          return { ...current, [target.taskId]: { ...entry, status: result.status } }
+        }
+        const next = { ...current }
+        delete next[target.taskId]
+        return next
+      })
+      if (result.status === "accepted" && selectedIdRef.current === target.taskId) {
+        await refreshSelectedRuns(target.taskId, false)
+      }
+    } catch {
+      // The original request is still unresolved if the daemon did not confirm its result.
+    }
+  }, [daemonReadyAt, refreshSelectedRuns, setPendingManualRuns])
+
+  useEffect(() => {
+    let active = true
+    void window.desktop.schedules.pendingRuns().then((targets) => {
+      if (!active || !targets.length) return
+      setPendingManualRuns((current) => ({
+        ...Object.fromEntries(targets.map((target) => [target.taskId, { target, status: "pending" } as const])),
+        ...current,
+      }))
+    }).catch(() => undefined)
+    return () => { active = false }
+  }, [setPendingManualRuns])
+
+  useEffect(() => {
+    if (daemonReadyAt === null) return
+    for (const entry of Object.values(pendingManualRuns)) {
+      if (entry.status !== "not_received") void reconcileManualRun(entry)
+    }
+  }, [daemonReadyAt, pendingManualRuns, reconcileManualRun])
 
   useEffect(() => {
     const timer = window.setTimeout(() => void refresh(), 0)
@@ -334,6 +407,7 @@ export function ScheduledPage({
         await operation()
         await refresh()
       } catch (cause) {
+        await refresh()
         setError(cause instanceof Error ? cause.message : String(cause))
       } finally {
         setBusy(null)
@@ -341,6 +415,39 @@ export function ScheduledPage({
     },
     [refresh]
   )
+
+  const runManualTask = async (taskId: string, name: string, retry = false): Promise<void> => {
+    const existing = pendingManualRuns[taskId]
+    if (existing && !retry) return reconcileManualRun(existing)
+    if (retry && existing?.status !== "not_received") return
+    setBusy(`run:${taskId}`)
+    setError(null)
+    try {
+      const result = await window.desktop.schedules.runNow(existing?.target ?? { taskId })
+      if (currentDaemonReadyAt.current !== daemonReadyAt) return
+      if (result.status === "pending") {
+        setPendingManualRuns((current) => ({
+          ...current,
+          [taskId]: { target: result.target, status: "pending" },
+        }))
+      } else {
+        if (existing) setPendingManualRuns((current) => {
+          if (current[taskId] !== existing) return current
+          const next = { ...current }
+          delete next[taskId]
+          return next
+        })
+        await refresh()
+        if (selectedIdRef.current === taskId) await refreshSelectedRuns(taskId, false)
+      }
+    } catch (cause) {
+      if (currentDaemonReadyAt.current === daemonReadyAt) {
+        setError(`${name}：${cause instanceof Error ? cause.message : String(cause)}`)
+      }
+    } finally {
+      setBusy(null)
+    }
+  }
 
   const requestDeleteTask = useCallback((task: DesktopScheduledTask): void => {
     setDeleteTarget(task)
@@ -369,12 +476,13 @@ export function ScheduledPage({
     setBusy("save")
     try {
       const saved = editorTask
-        ? await window.desktop.schedules.update(editorTask.id, input)
+        ? await window.desktop.schedules.update(editorTask.id, { ...input, expectedUpdatedAt: editorTask.updatedAt })
         : await window.desktop.schedules.create(input as CreateDesktopScheduledTaskInput)
       await refresh()
       selectTask(saved.id)
       setError(null)
     } catch (cause) {
+      await refresh()
       const message = cause instanceof Error ? cause.message : String(cause)
       setError(message)
       throw new Error(message)
@@ -404,6 +512,30 @@ export function ScheduledPage({
           </button>
         </div>
       ) : null}
+
+      {Object.values(pendingManualRuns).map((entry) => {
+        const taskId = entry.target.taskId
+        const name = tasks.find((task) => task.id === taskId)?.name ?? taskId
+        return (
+          <div key={taskId} className="mx-8 mt-3 flex items-center justify-between gap-2 text-xs">
+            <span role="status">
+              {name}：{entry.status === "not_received" ? "后台尚未受理这次运行。"
+                : "暂未确认定时任务操作结果。"}
+            </span>
+            {entry.status === "not_received" ? (
+              <Button size="sm" variant="outline" disabled={busy !== null}
+                onClick={() => void runManualTask(taskId, name, true)}>
+                重试原请求
+              </Button>
+            ) : (
+              <Button size="sm" variant="outline" disabled={busy !== null}
+                onClick={() => void reconcileManualRun(entry)}>
+                核对运行
+              </Button>
+            )}
+          </div>
+        )
+      })}
 
       <div
         ref={gridRef}
@@ -483,15 +615,14 @@ export function ScheduledPage({
                     running={runningTaskIds.has(task.id)}
                     busy={busy !== null}
                     onSelect={() => selectTask(task.id)}
-                    onRunNow={() =>
-                      void mutate("run", () => window.desktop.schedules.runNow(task.id))
-                    }
+                    onRunNow={() => void runManualTask(task.id, task.name)}
                     onEdit={() => openEditEditor(task)}
                     onToggle={() => {
                       if (task.status === "completed") return
                       void mutate("toggle", () =>
                         window.desktop.schedules.update(task.id, {
                           status: nextScheduleStatus(task),
+                          expectedUpdatedAt: task.updatedAt,
                         })
                       )
                     }}
@@ -539,17 +670,14 @@ export function ScheduledPage({
                     runs={runs}
                     busy={busy}
                     onBack={() => selectTask(null)}
-                    onRunNow={() =>
-                      void mutate(`run:${selected.id}`, () =>
-                        window.desktop.schedules.runNow(selected.id)
-                      )
-                    }
+                    onRunNow={() => void runManualTask(selected.id, selected.name)}
                     onEdit={() => openEditEditor(selected)}
                     onToggle={() => {
                       if (selected.status === "completed") return
                       void mutate("toggle", () =>
                         window.desktop.schedules.update(selected.id, {
                           status: nextScheduleStatus(selected),
+                          expectedUpdatedAt: selected.updatedAt,
                         })
                       )
                     }}

@@ -104,7 +104,6 @@ const api = {
   ]),
   installMarketplace: vi.fn(async () => filteredSnapshot()),
 }
-const restartDaemon = vi.fn(async () => {})
 const openExternal = vi.fn(async () => {})
 const revealPath = vi.fn(async () => {})
 const trySkill = vi.fn(async () => {})
@@ -149,20 +148,18 @@ it("passes the selected personal or current project scope to the skill installer
   })
 })
 
-it("lets the user safely restart an older daemon and reloads the official catalog", async () => {
-  api.marketplace.mockResolvedValueOnce(null)
+it("shows the current marketplace error and lets the user read the catalog again", async () => {
+  api.marketplace.mockRejectedValueOnce(new Error("无法读取市场目录"))
   await render()
   await click(host.querySelector('[role="tab"][aria-label="浏览市场"]'))
-  expect(host.textContent).toContain("当前后台暂不支持技能市场")
+  expect(host.textContent).toContain("无法读取市场目录")
   expect(host.querySelector('[aria-label="安装范围"]')).toBeNull()
-  expect(restartDaemon).not.toHaveBeenCalled()
 
   await click(
     Array.from(host.querySelectorAll("button")).find(
-      (node) => node.textContent === "安全重启并重试"
+      (node) => node.textContent?.trim() === "重试"
     )
   )
-  expect(restartDaemon).toHaveBeenCalledOnce()
   expect(api.marketplace).toHaveBeenCalledTimes(2)
   expect(host.textContent).toContain("市场示例")
 })
@@ -188,14 +185,13 @@ beforeEach(() => {
     configurable: true,
     value: {
       skills: api,
-      maintenance: { restart: restartDaemon },
       window: { openExternal },
       workspace: { revealPath },
     },
   })
   vi.clearAllMocks()
-  api.snapshot.mockImplementation(async () => filteredSnapshot())
-  api.remove.mockImplementation(async () => filteredSnapshot())
+  api.snapshot.mockReset().mockImplementation(async () => filteredSnapshot())
+  api.remove.mockReset().mockImplementation(async () => filteredSnapshot())
   host = document.createElement("div")
   document.body.append(host)
   root = createRoot(host)
@@ -322,6 +318,32 @@ describe("SkillManager filesystem management", () => {
       expectedContent: snapshot.skills[2].content,
       projectPath: "D:/Client",
     })
+  })
+
+  it.each([true, false])("rereads after an unknown removal and preserves the original error (reread %s)", async (readSucceeds) => {
+    const before = filteredSnapshot()
+    const failure = "技能删除回执未收到"
+    api.snapshot.mockResolvedValueOnce(before)
+    if (readSucceeds) {
+      api.snapshot.mockResolvedValueOnce({ ...before, skills: before.skills.filter((skill) => skill.id !== "project") })
+    } else {
+      api.snapshot.mockRejectedValueOnce(new Error("暂时无法读取安装列表"))
+    }
+    api.remove.mockRejectedValueOnce(new Error(failure))
+    props = { ...props, projectPath: "D:/Client" }
+    await render()
+    await click(host.querySelector('[aria-label*="release"]'))
+    await click([...document.querySelectorAll("button")].find((node) => node.textContent === "删除"))
+    await click([...document.querySelectorAll("button")].find((node) => node.textContent === "确认删除"))
+
+    expect(api.remove).toHaveBeenCalledOnce()
+    expect(api.snapshot).toHaveBeenCalledTimes(2)
+    expect(api.snapshot).toHaveBeenLastCalledWith({ projectPath: "D:/Client" })
+    expect(host.textContent).toContain(failure)
+    expect(host.textContent).not.toContain("暂时无法读取安装列表")
+    expect(host.querySelector('[aria-label*="release"]') === null).toBe(readSucceeds)
+    expect([...document.querySelectorAll("button")].some((node) => node.textContent === "确认删除")).toBe(false)
+    expect(props.notify).not.toHaveBeenCalled()
   })
 
   it("does not let an in-flight refresh restore a removed skill", async () => {

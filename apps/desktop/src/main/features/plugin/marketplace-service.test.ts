@@ -1,6 +1,35 @@
 import { describe, expect, it, vi } from "vitest"
 import { MarketplaceService } from "./marketplace-service"
 describe("marketplace confirmation", () => {
+  it("expires approval and cancels its original candidate when the daemon connection changes", async () => {
+    const original = {
+      marketplacePreview: vi.fn(async () => ({
+        candidateId: "original-candidate",
+        identity: { name: "demo" },
+        requestedPermissions: [],
+        approvalRequired: true,
+        replacementRequired: false,
+      })),
+      marketplaceCancel: vi.fn(),
+      marketplaceInstall: vi.fn(),
+    }
+    const replacement = { ...original, marketplaceCancel: vi.fn(), marketplaceInstall: vi.fn() }
+    let plugins = original
+    const service = new MarketplaceService(async () => ({ plugins }) as never)
+    const sender = { id: 1, once: vi.fn(), isDestroyed: () => false } as never
+    const preview = await service.preview(sender, {
+      cwd: "/project", sourceId: "source", pluginId: "demo", version: "1.0.0",
+    })
+
+    plugins = replacement
+    await expect(service.confirm(sender, { cwd: "/project", selectionId: preview.selectionId }))
+      .rejects.toThrow("安装确认已失效")
+    expect(original.marketplaceCancel).toHaveBeenCalledWith({ candidateId: "original-candidate" })
+    expect(replacement.marketplaceCancel).not.toHaveBeenCalled()
+    expect(original.marketplaceInstall).not.toHaveBeenCalled()
+    expect(replacement.marketplaceInstall).not.toHaveBeenCalled()
+  })
+
   it("requires explicit replacement confirmation and preserves source invalidation", async () => {
     const plugins = {
       marketplacePreview: vi

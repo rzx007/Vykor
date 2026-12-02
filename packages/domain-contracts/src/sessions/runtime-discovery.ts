@@ -11,6 +11,21 @@ export interface RuntimeDefaults {
   pluginsEnabled: boolean;
 }
 
+export interface HookInfo {
+  id: string;
+  event: string;
+  type: string;
+  enabled: boolean;
+  origin: "settings" | "runtime";
+}
+
+export interface ProviderConnectionTestResult {
+  status: "verified" | "failed";
+  category?: "authentication" | "address" | "network" | "model" | "unsupported" | "service";
+  detail: string;
+  checkedAt: number;
+}
+
 export type CommandKind = "session" | "template";
 export type CommandSelection = "execute" | "submenu" | "insert";
 export type CommandSource = "builtin" | "bundled" | "user" | "plugin" | "project";

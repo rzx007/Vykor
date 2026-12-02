@@ -126,7 +126,7 @@ describe("useNotesController", () => {
 
   it("opens unfinished recovery before a fresh paper without overwriting other saved notes", async () => {
     writeSelectedNoteId(localStorage, first.id)
-    await writeRecoveryDraft(localStorage, {
+    await writeRecoveryDraft({
       draftId: "recovery-n2",
       noteId: second.id,
       baseRevision: second.revision,
@@ -234,25 +234,16 @@ describe("useNotesController", () => {
     expect(latest.content).toBe("pending local edit")
   })
 
-  it("recovers text from the retired quick window without dropping its recovery before transfer", async () => {
-    localStorage.setItem(
-      "vykor.desktop.note-recovery-v1:quick",
-      JSON.stringify({
-        version: 1,
-        drafts: [
-          {
-            draftId: "quick-draft",
-            noteId: first.id,
-            baseRevision: 1,
-            content: "quick window idea",
-            updatedAt: 10,
-          },
-        ],
-      })
-    )
+  it("recovers text from the current quick-note draft store", async () => {
+    await writeRecoveryDraft({
+      draftId: "quick-draft",
+      noteId: first.id,
+      baseRevision: 1,
+      content: "quick window idea",
+      updatedAt: 10,
+    }, "quick")
     await render([first])
     expect(latest.content).toBe("quick window idea")
-    expect(localStorage.getItem("vykor.desktop.note-recovery-v1:quick")).toContain("quick window idea")
     expect(JSON.stringify(businessDataSnapshot({ kind: "notes" }))).toContain("quick window idea")
   })
 

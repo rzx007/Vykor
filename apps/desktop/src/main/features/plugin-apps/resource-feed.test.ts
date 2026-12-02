@@ -1,6 +1,5 @@
 import { expect, it, vi } from "vitest"
-import { HttpTransport, VykorClient, CURRENT_PROTOCOL_VERSION, type VykorClientOptions } from "@rzx/client"
-import { clientForPluginApps } from "./plugin-app-client"
+import { VykorClient, CURRENT_PROTOCOL_VERSION, type VykorClientOptions } from "@rzx/client"
 import { WindowResourceFeed } from "./resource-feed"
 import type { AppMountBinding } from "./plugin-app-service"
 
@@ -16,11 +15,11 @@ it("shares one window stream, filters exact notices, and replaces old leases and
       init!.signal!.addEventListener("abort", () => controller.close(), { once: true })
     } }), { headers: { "content-type": "text/event-stream" } })
   } }
-    return clientForPluginApps(new VykorClient(options), new HttpTransport(options))
+    return new VykorClient(options)
   }
   const client = makeClient(), emit = vi.fn(), feed = new WindowResourceFeed(emit)
   const mount = (id: string) => ({ mountId: id, admitted: true, online: true, client,
-    response: { source: { sessionId: "s", appId: id }, app: { backendKind: "mcp-server" }, lease: { token: id, backendGeneration: "g" } } }) as AppMountBinding
+    response: { source: { sessionId: "s", appId: id }, app: { backendKind: "mcp-server" }, lease: { token: id, backendGeneration: "g" } } }) as unknown as AppMountBinding
   const a = mount("a"), b = mount("b")
   try {
     feed.read(a, "notes://a"); await vi.waitFor(() => expect(streams).toHaveLength(1))

@@ -21,6 +21,8 @@ type CreateIterator = (
 ) => AsyncIterator<SyncEventUpdate>
 
 interface Subscription {
+  client: ActivityClient
+  document?: AbortSignal
   libraryID?: string
   webContents: WebContents
   onDestroyed: () => void
@@ -34,7 +36,11 @@ interface Subscription {
 }
 
 const defaultCreateIterator: CreateIterator = (client, signal) =>
-  syncEvents(client, { signal, globalReducer: (state, event) => ({ ...state, lastSeq: event.seq }) })[Symbol.asyncIterator]()
+  syncEvents(client, {
+    signal,
+    partView: "summary",
+    globalReducer: (state, event) => ({ ...state, lastSeq: event.seq }),
+  })[Symbol.asyncIterator]()
 
 /** Main only publishes scheduled runs. Deletion events revoke native references. */
 export class ScheduledActivitySubscriptionService {
@@ -53,13 +59,15 @@ export class ScheduledActivitySubscriptionService {
     return this.owners.has(id)
   }
 
-  open(client: ActivityClient, webContents: WebContents): Promise<DesktopScheduledActivityUpdate> {
+  open(client: ActivityClient, webContents: WebContents, document?: AbortSignal): Promise<DesktopScheduledActivityUpdate> {
+    if (document?.aborted) return Promise.reject(document.reason)
     const existing = this.owners.get(webContents.id)
-    if (existing) {
+    if (existing?.client === client && existing.document === document) {
       return existing.snapshot
         ? Promise.resolve(this.fullBaseline(existing))
         : existing.baselineReady
     }
+    if (existing) this.close(webContents.id)
 
     const controller = new AbortController()
     let resolveBaseline!: (value: DesktopScheduledActivityUpdate) => void
@@ -69,6 +77,8 @@ export class ScheduledActivitySubscriptionService {
       rejectBaseline = reject
     })
     const subscription: Subscription = {
+      client,
+      document,
       webContents,
       onDestroyed: () => this.close(webContents.id),
       controller,
@@ -81,6 +91,7 @@ export class ScheduledActivitySubscriptionService {
     }
     this.owners.set(webContents.id, subscription)
     webContents.once("destroyed", subscription.onDestroyed)
+    document?.addEventListener("abort", subscription.onDestroyed, { once: true })
     void this.consume(client, subscription, resolveBaseline)
     return baselineReady
   }
@@ -90,6 +101,7 @@ export class ScheduledActivitySubscriptionService {
     if (!subscription) return
     this.owners.delete(id)
     subscription.webContents.removeListener("destroyed", subscription.onDestroyed)
+    subscription.document?.removeEventListener("abort", subscription.onDestroyed)
     subscription.controller.abort()
     if (!subscription.snapshot)
       subscription.rejectBaseline(new Error("Activity subscription closed"))
@@ -100,14 +112,19 @@ export class ScheduledActivitySubscriptionService {
   }
 
   async replaceClient(client: ActivityClient): Promise<void> {
-    const webContents = [...this.owners.values()].map((owner) => owner.webContents)
+    const owners = [...this.owners.values()]
     this.clearAll()
     await Promise.all(
-      webContents
-        .filter((owner) => !owner.isDestroyed())
-        .map(async (owner) => {
-          const baseline = await this.open(client, owner)
-          if (!owner.isDestroyed()) owner.send(IpcEvents.scheduledActivityUpdated, baseline)
+      owners
+        .filter(({ webContents, document }) => !webContents.isDestroyed() && !document?.aborted)
+        .map(async ({ webContents, document }) => {
+          try {
+            const baseline = await this.open(client, webContents, document)
+            if (!webContents.isDestroyed() && !document?.aborted)
+              webContents.send(IpcEvents.scheduledActivityUpdated, baseline)
+          } catch (error) {
+            if (!document?.aborted && !webContents.isDestroyed()) throw error
+          }
         })
     )
   }
@@ -118,10 +135,13 @@ export class ScheduledActivitySubscriptionService {
     resolveBaseline: (value: DesktopScheduledActivityUpdate) => void
   ): Promise<void> {
     try {
-      subscription.libraryID = await client.session?.library({ signal: subscription.controller.signal })
+      subscription.libraryID = await client.session?.library({
+        signal: subscription.controller.signal,
+      })
     } catch (error) {
       subscription.rejectBaseline(error)
-      if (this.owners.get(subscription.webContents.id) === subscription) this.close(subscription.webContents.id)
+      if (this.owners.get(subscription.webContents.id) === subscription)
+        this.close(subscription.webContents.id)
       return
     }
     const isCurrent = (): boolean =>

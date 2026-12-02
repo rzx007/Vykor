@@ -88,7 +88,7 @@
 | `packages/server/src/application/default-services/extensions/plugin-service.ts` | 安装 / 启停 / 卸载 / 预览 / 列出的统一应用层 |
 | `packages/server/src/application/session/plugins/session-plugin-capability-service.ts` | 决定一次输入能不能带 `pluginId`，以及带哪一个 |
 | `packages/server/src/http/routes/service.ts` | `/plugins/**` HTTP 路由 |
-| [退役前的插件 HTTP 客户端](https://github.com/rzx007/Vykor/blob/9258ffcf5bffaa6cc683d76963c94acb0d277141/packages/application-client/src/resources/plugins/plugin-resource.ts) | 当时由前端共用。当前管理入口见 [daemon-admin 插件资源](../packages/daemon-admin/src/plugins/plugin-resource.ts)。 |
+| [插件 SDK 资源](../packages/client/src/resources/plugins/plugin-resource.ts) | CLI、TUI 和 Desktop 主进程共用的插件 HTTP 调用 |
 | `apps/cli/src/commands/plugin.ts` | `vk plugin` 子命令 |
 | `apps/desktop/src/main/features/plugin/plugin-service.ts` | Desktop 主进程的导入、确认与刷新 |
 | `apps/desktop/src/renderer/src/components/desktop/plugin-page` | 插件管理页面 |

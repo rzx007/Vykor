@@ -1,6 +1,6 @@
 import { describe, expect, it, mock } from "bun:test";
 import { createInitialClientState, type JobSnapshot } from "@rzx/client";
-import type { PluginInfo } from "@vykor/daemon-admin/plugins";
+import type { PluginInfo } from "@rzx/client";
 import type { CommandCatalogEntry } from "@rzx/client";
 import {
   LOCAL_COMMAND_DETAILS,

@@ -25,7 +25,6 @@ it.each([false, true])("passes only chosen modes when starting a project convers
     create,
     openTemporary: vi.fn(async () => view),
     sendPrompt: vi.fn(async () => undefined),
-    setDefaultPermissionMode: vi.fn(async () => undefined),
   } } })
   useDesktopSessionStore.setState({
     workspaceMode: "project", projects: [project], selectedProject: project,

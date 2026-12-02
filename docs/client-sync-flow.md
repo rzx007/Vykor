@@ -36,7 +36,7 @@ const jobs = await client.jobs.list();
 
 上例的 `daemonCwd` 和 `model` 由调用方提供，若 Run 需要权限回复，现有审批界面应在等待期间通过 `client.permissions.reply(requestId, { status: "approved", decision: "once" })` 处理。完整可运行示例见 [Client SDK 使用指南](./client-sdk.md)。`waitForRun` 返回指定 Run 的真实终态和消息；传入的 `AbortSignal` 只结束等待。底层 transport 类仍可作为 SDK 构件导入，但 `VykorClient` 实例不暴露 transport 属性；产品代码不应绕过资源接口直接拼 endpoint。
 
-CLI、TUI 和 Desktop 的普通 Agent 流程直接使用公开客户端。全局设置、渠道、MCP 与插件管理使用 `@vykor/daemon-admin` 的分组入口；桌面市场、终端与插件应用由 Desktop 各自功能调用同一个 daemon。Desktop 便签由主进程从本地 Markdown 和 SQLite 读取，经窗口与主进程之间的 IPC 返回。TUI 斜杠命令的分发与显示由 TUI 本地处理。 [管理入口](../packages/daemon-admin/README.md) · [Desktop 便签](../apps/desktop/src/main/features/notes/README.md) · [TUI 命令](../apps/frontend/src/hooks/commands/README.md)
+CLI、TUI 和 Desktop 的普通 Agent 流程直接使用公开客户端。全局设置、渠道、MCP、插件、市场和终端使用同一个 SDK 的具名资源，daemon 按连接原有凭据核对访问。可信桌面页面直读普通会话和获准扩展目录，仍持有管理连接的 Main 接收具名 IPC。Desktop 便签由主进程从本地 Markdown 和 SQLite 读取，经窗口与主进程之间的 IPC 返回。TUI 斜杠命令的分发与显示由 TUI 本地处理。 [SDK 资源](../packages/client/src/resources/README.md) · [Desktop 便签](../apps/desktop/src/main/features/notes/README.md) · [TUI 命令](../apps/frontend/src/hooks/commands/README.md)
 
 ## 首个请求前的协议握手
 

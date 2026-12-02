@@ -8,6 +8,8 @@
 
 保存插件总开关或插件界面开关后，设置服务推进安装目录的版本号，静置的桌面也能通过事件流收到刷新通知。
 
+默认模型管理先核对页面读到的版本，再根据当前可用模型检查选择和推理强度。设置写入时再次核对已保存的配置，防止另一个入口的修改被覆盖。
+
 
 ## 状态归属
 
@@ -18,6 +20,7 @@
 | 文件 | 主要接口或用途 |
 | --- | --- |
 | [auth-service.ts](./auth-service.ts) | `createDefaultAuthService` |
+| [default-model-selection.ts](./default-model-selection.ts) | 读取默认模型、核对更新并调用设置服务保存 |
 | [profile-service.ts](./profile-service.ts) | `createDefaultProfileService`、供档案与上下文报告共用的 `formatPersonalPromptDiagnostics` |
 | [settings-service.ts](./settings-service.ts) | `SettingsRuntimeImpact`、`AgentEnvironmentService`、`settingsPatchRuntimeImpact`、`createDefaultSettingsService` |
 

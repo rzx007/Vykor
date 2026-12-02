@@ -4,7 +4,7 @@
 
 ## 入口与流程
 
-配置函数读取或保存个性化设置；项目事实服务对接项目事实存储，应用和 HTTP 路由读取其结果。
+配置函数读取或保存个性化设置。管理连接按后台登记的项目读取配置、项目指令和记忆条目；整理状态由同一 daemon 持有的执行记录给出。保存前核对读取时的配置，并在文件锁内复核项目路径。项目事实服务对接项目事实存储，应用和 HTTP 路由读取其结果。
 
 ## 状态归属
 
@@ -14,7 +14,7 @@
 
 | 文件 | 主要接口或用途 |
 | --- | --- |
-| [personalization-settings.ts](./personalization-settings.ts) | `PersonalizationMemoryPreferences`、`inspectPersonalizationSettings`、`saveMemoryConfiguration` |
+| [personalization-settings.ts](./personalization-settings.ts) | `inspectPersonalizationSettings`、`saveMemoryConfiguration` |
 | [project-facts-service.ts](./project-facts-service.ts) | `ReplaceProjectFactInput`、`ProjectFactsContext`、`createProjectFactsService`、`ProjectFactsService` |
 
 ## 测试与维护

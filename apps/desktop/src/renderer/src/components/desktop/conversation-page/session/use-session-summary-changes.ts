@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 
 import { queryGitChanges } from "@renderer/lib/git-changes-query"
+import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import type { DesktopGitChangesResult } from "@shared/git-types"
 
 type ChangesState =
@@ -11,16 +12,19 @@ type ChangesState =
 export function useSessionSummaryChanges({
   open,
   rootPath,
+  sessionId,
   enabled,
   revision,
 }: {
   open: boolean
   rootPath: string | undefined
+  sessionId?: string
   enabled: boolean
   revision: string
 }) {
   const [state, setState] = useState<ChangesState>({ status: "loading" })
   const [refreshId, setRefreshId] = useState(0)
+  const connectionVersion = useDesktopSessionStore((state) => sessionId ? state.daemonStatus?.updatedAt : undefined)
   const loadedRevision = useRef<string | null>(null)
 
   useEffect(() => {
@@ -30,7 +34,10 @@ export function useSessionSummaryChanges({
     const timer = window.setTimeout(
       () => {
         setState({ status: "loading" })
-        void queryGitChanges({ rootPath, scope: "uncommitted" }, { force: true }).then(
+        void queryGitChanges(
+          { rootPath, scope: "uncommitted", ...(sessionId ? { sessionId } : {}) },
+          { force: true, connectionVersion }
+        ).then(
           (result) => {
             if (cancelled) return
             loadedRevision.current = revision
@@ -51,7 +58,7 @@ export function useSessionSummaryChanges({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [open, rootPath, enabled, revision, refreshId])
+  }, [open, rootPath, sessionId, connectionVersion, enabled, revision, refreshId])
 
   return { ...state, refresh: () => setRefreshId((current) => current + 1) }
 }

@@ -1,3 +1,4 @@
+import { listDetectedTerminalShells, toPublicTerminalShells } from "@vykor/server"
 import { IpcChannels } from "../../../shared/ipc-channels"
 import type {
   DesktopTerminalCreateInput,
@@ -6,7 +7,6 @@ import type {
   DesktopTerminalWriteInput,
 } from "../../../shared/terminal-types"
 import type { IpcContribution } from "../../core/ipc/types"
-import { listDetectedTerminalShells, toPublicTerminalShells } from "./detect-shells"
 import { desktopTerminalService } from "./terminal-service"
 
 export const terminalIpcContribution: IpcContribution = {

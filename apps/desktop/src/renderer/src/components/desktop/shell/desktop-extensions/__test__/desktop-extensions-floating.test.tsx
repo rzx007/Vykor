@@ -4,14 +4,22 @@ import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import {
   desktopExtensionKey,
+  desktopExtensionHostSnapshot,
   type DesktopExtensionEntry,
+  type DesktopExtensionHostSnapshot,
   type DesktopExtensionSnapshot,
 } from "@shared/desktop-extension-types"
 import { DesktopExtensionsProvider } from "../provider"
 import { clampRect } from "../floating-layer"
 import { PluginDisplayLocations } from "@renderer/components/desktop/plugin-page/plugins/plugin-display-locations"
+import { catalogFixture } from "./catalog-fixture"
 
 const setTheme = vi.hoisted(() => vi.fn())
+const scopedConnection = vi.hoisted(() => vi.fn())
+vi.mock("@renderer/stores/desktop-session/sidebar-query", async importOriginal => ({
+  ...await importOriginal<typeof import("@renderer/stores/desktop-session/sidebar-query")>(),
+  useSidebarConnection: scopedConnection,
+}))
 vi.mock("@renderer/components/appearance/appearance-provider", () => ({
   useAppearance: () => ({
     resolvedTheme: "light",
@@ -37,7 +45,8 @@ const entry: DesktopExtensionEntry = {
 }
 const key = desktopExtensionKey(entry)
 let snapshot: DesktopExtensionSnapshot
-let changed: (snapshot: DesktopExtensionSnapshot) => void
+let changed: (snapshot: DesktopExtensionHostSnapshot) => void
+let scopedCatalog: ReturnType<typeof catalogFixture>
 let save: ReturnType<typeof vi.fn>
 const container = document.createElement("div")
 let root: ReturnType<typeof createRoot>
@@ -67,6 +76,7 @@ beforeEach(() => {
   document.body.append(container)
   root = createRoot(container)
   snapshot = {
+    readAccessId: "scoped-fixture",
     connectionGeneration: 1,
     sourceKey: entry.sourceKey,
     revision: 1,
@@ -81,6 +91,8 @@ beforeEach(() => {
       floating: { [key]: { open: true, restore: true } },
     },
   }
+  scopedCatalog = catalogFixture(() => snapshot, "scoped-fixture")
+  scopedConnection.mockReturnValue(scopedCatalog.connection)
   save = vi.fn().mockImplementation(async ({ change }) => {
     snapshot = {
       ...snapshot,
@@ -89,11 +101,11 @@ beforeEach(() => {
         floating: { [key]: { ...snapshot.prefs.floating[key], ...change } },
       },
     }
-    return snapshot
+    return desktopExtensionHostSnapshot(snapshot)
   })
   vi.stubGlobal("desktop", {
     desktopExtensions: {
-      snapshot: async () => snapshot,
+      snapshot: async () => desktopExtensionHostSnapshot(snapshot),
       onChanged: (callback: typeof changed) => {
         changed = callback
         return () => {}
@@ -104,6 +116,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => root.unmount())
+  scopedCatalog.close()
   container.remove()
   vi.unstubAllGlobals()
 })
@@ -121,8 +134,11 @@ it("restores the opted-in window, retains its document across routes and collaps
   )
   expect(container.querySelector("iframe")).toBe(frame)
   expect(frame?.closest("[hidden]")).toBeNull()
-  snapshot = { ...snapshot, entries: [] }
-  await act(async () => changed(snapshot))
+  snapshot = { ...snapshot, revision: 2, entries: [] }
+  await act(async () => {
+    changed(desktopExtensionHostSnapshot(snapshot))
+    scopedCatalog.publish()
+  })
   expect(container.querySelector("iframe")).toBeNull()
   expect(container.querySelector('[aria-label="打开浮窗 计时器"]')).toBeNull()
 })

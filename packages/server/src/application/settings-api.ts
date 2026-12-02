@@ -1,8 +1,13 @@
-import type { PluginInfo } from "@vykor/domain-contracts/plugin-apps";
+import type { PluginArchivePreview, PluginGitPreview, PluginInfo } from "@vykor/domain-contracts/plugin-apps";
 import type { PluginCatalogEntry } from "@vykor/domain-contracts/inputs";
 import type { SkillMarketplaceEntry, SkillMarketplaceInstallInput, SkillMarketplaceSelection } from "@vykor/domain-contracts/skills";
 import type { MemoryEntryRecord, UpdateMemoryEntryInput, ClearMemoryInput } from "@vykor/domain-contracts/memory";
 import type { CommandCatalogEntry } from "../commands/commands.js";
+import type { HookInfo, OutputStyleInfo } from "@vykor/domain-contracts/sessions";
+export type { OutputStyleInfo } from "@vykor/domain-contracts/sessions";
+import type { ProviderConnectionTestResult } from "@vykor/domain-contracts/sessions";
+import type { AuthStatus, ConnectCatalogProviderInput, CustomProviderInput, ModelProviderInfo, ProviderInfo, RemoveProviderConnectionInput } from "@vykor/domain-contracts/settings";
+export type { AuthStatus, ConnectCatalogProviderInput, CustomProviderInput, ModelInfo, ModelProviderInfo, ProviderInfo, RemoveProviderConnectionInput } from "@vykor/domain-contracts/settings";
 export type { MemoryEntryRecord } from "@vykor/domain-contracts/memory";
 
 /**
@@ -15,7 +20,7 @@ export interface SettingsService {
     import("./default-services/query-models.js").AgentEnvironmentCapabilities
   >;
   get(): Promise<Record<string, unknown>> | Record<string, unknown>;
-  patch(patch: Record<string, unknown>):
+  patch(patch: Record<string, unknown>, expectedDefaultModel?: DefaultModelSettingsSnapshot):
     | Promise<{
         settings: Record<string, unknown>;
         restartRuntimes?: boolean;
@@ -28,52 +33,34 @@ export interface SettingsService {
       };
 }
 
-export interface ProviderInfo {
-  name: string;
-  displayName: string;
-  hasKey: boolean;
-  active: boolean;
-  local?: boolean;
-  custom?: boolean;
-  requiresApiKey?: boolean;
-  source?: "builtin" | "catalog" | "custom" | "subscription";
+export interface DefaultModelSettings {
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
+  disabled: boolean;
+  baseUrl: string | null;
 }
 
-export interface CustomProviderModelInput {
-  id: string;
-  displayName: string;
-  imageInputSupport?: InputSupport;
-  /** 用户自填的上下文窗口（tokens）；留空则由服务端按模型 id 查目录。 */
-  contextWindow?: number;
-  /** 用户自填的最大输出（tokens）；留空则由服务端按模型 id 查目录。 */
-  maxOutputTokens?: number;
-}
-
-export interface CustomProviderInput {
-  id: string;
-  displayName: string;
-  baseUrl: string;
-  apiFormat: "openai";
-  apiKey?: string;
-  models: CustomProviderModelInput[];
-  headers?: Record<string, string>;
-  secretHeaders?: Record<string, string | null>;
-}
-
-export interface ConnectCatalogProviderInput {
-  apiKey: string;
-  headers?: Record<string, string>;
-  secretHeaders?: Record<string, string | null>;
+export interface DefaultModelSettingsSnapshot {
+  settings: DefaultModelSettings;
+  customProviders: unknown;
 }
 
 export interface ProviderService {
   list(): Promise<ProviderInfo[]> | ProviderInfo[];
+  testConnection?(input: { provider: string; model: string }, signal?: AbortSignal): Promise<ProviderConnectionTestResult>;
+  listVerifiedConnections?(): Promise<Record<string, { model: string; checkedAt: number }>>;
+  invalidateConnectionChecks?(provider?: string): void;
   create?(input: CustomProviderInput): Promise<ProviderInfo> | ProviderInfo;
   update?(
     id: string,
     input: CustomProviderInput,
   ): Promise<ProviderInfo> | ProviderInfo;
-  remove?(id: string): Promise<void> | void;
+  removeConnection?(id: string, input: RemoveProviderConnectionInput, context: {
+    catalog: ModelService;
+    bootId: string;
+    closeRuntimes: () => Promise<void>;
+  }): Promise<string>;
   connectCatalog?(
     id: string,
     input: ConnectCatalogProviderInput,
@@ -83,30 +70,6 @@ export interface ProviderService {
     headers: Record<string, string>,
     secretHeaders?: Record<string, string | null>,
   ): Promise<ProviderInfo> | ProviderInfo;
-  disconnectCatalog?(id: string): Promise<void> | void;
-}
-
-export interface ModelInfo {
-  id: string;
-  label: string;
-  provider: string;
-  providerName: string;
-  hint?: string;
-  contextWindow?: number;
-  outputLimit?: number;
-  reasoning?: boolean;
-  reasoningEfforts?: string[];
-  vision?: boolean;
-  inputModalities?: string[];
-  inputCapabilities?: ModelInputCapabilities;
-  toolCalling?: boolean;
-  status?: "active" | "beta";
-}
-
-export interface ModelProviderInfo {
-  name: string;
-  displayName: string;
-  models: ModelInfo[];
 }
 
 export interface ModelService {
@@ -122,13 +85,7 @@ export interface McpServerStatus {
   error?: string;
 }
 
-export interface HookInfo {
-  id: string;
-  event: string;
-  type: string;
-  enabled: boolean;
-  origin: "settings" | "runtime";
-}
+export type { HookInfo } from "@vykor/domain-contracts/sessions";
 
 export interface MemoryService {
   list(input: {
@@ -148,18 +105,6 @@ export interface MemoryService {
   remove(input: { cwd: string; id: string; expectedRevision?: string }): Promise<boolean> | boolean;
   update?(input: UpdateMemoryEntryInput): Promise<MemoryEntryRecord> | MemoryEntryRecord;
   clear?(input: ClearMemoryInput): Promise<{ deleted: number }> | { deleted: number };
-}
-
-export interface AuthStatus {
-  codex: {
-    configured: boolean;
-    state: string;
-    source: string;
-    detail?: string;
-    profileLabel?: string;
-  };
-  storedProviders: string[];
-  envProviders: Array<{ name: string; envKey: string }>;
 }
 
 export interface AuthService {
@@ -216,12 +161,6 @@ export interface ProfileService {
   init(): Promise<{ report: string }> | { report: string };
 }
 
-export interface OutputStyleInfo {
-  name: string;
-  content: string;
-  source: "builtin" | "user";
-}
-
 export interface OutputStyleService {
   list(): Promise<OutputStyleInfo[]> | OutputStyleInfo[];
 }
@@ -232,30 +171,7 @@ export interface ProjectInitService {
   }): Promise<{ report: string }> | { report: string };
 }
 
-export type { PluginInfo, PluginRuntimeStatus } from "@vykor/domain-contracts/plugin-apps";
-
-export interface PluginArchivePreview {
-  replacementRequired?: boolean;
-  archiveDigest: string;
-  identity: { id: string; name: string; version: string; displayName?: string };
-  requestedPermissions: string[];
-  approvalRequired: boolean;
-  inventory: Record<string, number>;
-  diagnostics: PluginInfo["diagnostics"];
-}
-
-export interface PluginGitPreview {
-  replacementRequired?: boolean;
-  sourceDigest: string;
-  url: string;
-  ref?: string;
-  commit: string;
-  identity: { id: string; name: string; version: string; displayName?: string };
-  requestedPermissions: string[];
-  approvalRequired: boolean;
-  inventory: Record<string, number>;
-  diagnostics: PluginInfo["diagnostics"];
-}
+export type { PluginArchivePreview, PluginGitPreview, PluginInfo, PluginRuntimeStatus } from "@vykor/domain-contracts/plugin-apps";
 
 export interface PluginArchiveError {
   code: string;
@@ -391,4 +307,3 @@ export interface GitService {
     message: string;
   }): Promise<{ output: string }> | { output: string };
 }
-import type { InputSupport, ModelInputCapabilities } from "@vykor/host-config";

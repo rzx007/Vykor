@@ -41,16 +41,16 @@ export function SkillManager({
   const previousRefresh = useRef(refreshRequest)
 
   const load = useCallback(
-    async (announce = false): Promise<void> => {
+    async (announce = false, errorToKeep?: string): Promise<void> => {
       const id = ++requestId.current
       try {
         const result = await api.snapshot({ projectPath })
         if (id !== requestId.current) return
         setSnapshot(result)
-        setError("")
+        setError(errorToKeep ?? "")
         if (announce) notify("技能目录已重新加载。")
       } catch (cause) {
-        if (id === requestId.current) setError(message(cause))
+        if (id === requestId.current) setError(errorToKeep ?? message(cause))
       } finally {
         if (id === requestId.current) setLoading(false)
       }
@@ -117,7 +117,9 @@ export function SkillManager({
       notify(`${skill.name} ${skill.marketplace ? "已卸载" : "已删除"}。`)
       return null
     } catch (cause) {
-      return message(cause)
+      const failure = message(cause)
+      await load(false, failure)
+      return failure
     }
   }
 

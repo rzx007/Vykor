@@ -1,109 +1,70 @@
-import { describe, expect, it } from "vitest"
+import type { PermissionDecision, PermissionSettingsSnapshot } from "@vykor/protocol"
+import { describe, expect, it, vi } from "vitest"
+
 import { DesktopPermissionSettingsService } from "./permission-settings-service"
 
+vi.mock("../session/session-service", () => ({ desktopSessionService: {} }))
+vi.mock("../browser/browser-agent-service", () => ({ browserAgentService: {} }))
+
+const snapshot: PermissionSettingsSnapshot = {
+  permission: { mode: "ask", deniedTools: ["Write"] },
+  sandbox: {
+    enabled: false, failIfUnavailable: false, enabledPlatforms: [],
+    filesystem: { allowRead: ["."], denyRead: [], allowWrite: ["."], denyWrite: [], extraAllowedRoots: [] },
+    network: { mode: "none", allowedDomains: [], deniedDomains: [], strictDomainPolicy: false },
+    srt: { runtimeCommand: "srt" },
+  },
+  isolationAvailable: false,
+  isolationReason: "后台隔离不可用",
+  environment: "native",
+}
+
 function setup() {
-  let settings: Record<string, unknown> = {
-    permission: { mode: "ask", deniedTools: ["Write"] },
-  }
-  let writes = 0
-  const client = {
-    system: {
-      getSettings: async () => structuredClone(settings),
-      patchSettings: async (patch: Record<string, unknown>) => {
-        const { expectedPermission: _permission, expectedSandbox: _sandbox, ...values } = patch
-        settings = { ...settings, ...values }
-        writes++
-        return structuredClone(settings)
-      },
-    },
-    permissions: {
-      listApprovals: async () => [],
-      revokeApproval: async () => {
-        throw new Error("no approval")
-      },
-    },
+  const system = {
+    permissionSettings: vi.fn(async () => snapshot),
+    checkPermissionSettings: vi.fn(async (): Promise<PermissionDecision> => ({ action: "deny" })),
+    patchSettings: vi.fn(async () => ({})),
   }
   return {
+    system,
     service: new DesktopPermissionSettingsService({
-      daemonClient: async () => client,
+      daemonClient: async () => ({ system, permissions: { listApprovals: async () => [], revokeApproval: vi.fn() } }),
       browser: { listOriginApprovals: () => [], revokeOriginApproval: () => {} },
       getDeveloperMode: () => false,
     }),
-    current: () => settings,
-    writes: () => writes,
-    change: (value: Record<string, unknown>) => {
-      settings = value
-    },
   }
 }
 
 describe("DesktopPermissionSettingsService", () => {
-  it("saves the default mode and preserves the submitted restrictions", async () => {
-    const ctx = setup()
-    const previous = await ctx.service.snapshot()
-    const result = await ctx.service.update({
-      expectedPermission: previous.permission,
-      permission: { ...previous.permission, mode: "ask" },
-    })
-    expect(result.permission).toEqual({ mode: "ask", deniedTools: ["Write"] })
-    expect((await ctx.service.snapshot()).permission).toEqual(result.permission)
+  it("passes the draft and original settings to the daemon, then reads its resulting state", async () => {
+    const { service, system } = setup()
+    const permission = { ...snapshot.permission, mode: "auto_review" as const }
+    system.permissionSettings.mockResolvedValueOnce({ ...snapshot, permission })
+    expect(await service.update({ expectedPermission: snapshot.permission, permission })).toMatchObject({ permission })
+    expect(system.patchSettings).toHaveBeenCalledExactlyOnceWith({ expectedPermission: snapshot.permission, permission })
+    expect(system.permissionSettings).toHaveBeenCalledTimes(1)
   })
-  it("rejects stale edits without overwriting other settings", async () => {
-    const ctx = setup()
-    const previous = await ctx.service.snapshot()
-    ctx.change({ permission: { mode: "ask", deniedTools: ["Shell"] } })
-    await expect(
-      ctx.service.update({
-        expectedPermission: previous.permission,
-        permission: { mode: "auto_review" },
-      })
-    ).rejects.toThrow("重新读取")
-    expect(ctx.writes()).toBe(0)
-    expect(ctx.current().permission).toEqual({ mode: "ask", deniedTools: ["Shell"] })
+
+  it("returns a daemon isolation rejection without resending or making up a snapshot", async () => {
+    const { service, system } = setup()
+    system.patchSettings.mockRejectedValueOnce(new Error("后台隔离不可用"))
+    const sandbox = { ...snapshot.sandbox, enabled: true }
+    await expect(service.updateIsolation({ expectedSandbox: snapshot.sandbox, sandbox })).rejects.toThrow("后台隔离不可用")
+    expect(system.patchSettings).toHaveBeenCalledExactlyOnceWith({ expectedSandbox: snapshot.sandbox, sandbox })
+    expect(system.permissionSettings).not.toHaveBeenCalled()
   })
-  it("rejects invalid rules before any write", async () => {
-    const ctx = setup()
-    await expect(
-      ctx.service.update({
-        expectedPermission: { mode: "ask" },
-        permission: { mode: "ask", deniedTools: [""] },
-      })
-    ).rejects.toThrow()
-    expect(ctx.writes()).toBe(0)
+
+  it("forwards the project draft for a check without persisting it", async () => {
+    const { service, system } = setup()
+    const draft = { permission: snapshot.permission, toolName: "Read", path: "readme.md", cwd: "/daemon/workspace" }
+    expect(await service.check(draft)).toEqual({ action: "deny" })
+    expect(system.checkPermissionSettings).toHaveBeenCalledExactlyOnceWith(draft)
+    expect(system.patchSettings).not.toHaveBeenCalled()
   })
-  it("checks drafts with the real checker without persisting or running commands", async () => {
-    const ctx = setup()
-    expect(
-      await ctx.service.check({
-        permission: { mode: "auto_review", deniedCommands: ["rm -rf*"] },
-        toolName: "Shell",
-        command: "rm -rf data",
-        cwd: process.cwd(),
-      })
-    ).toMatchObject({ action: "deny" })
-    expect(ctx.writes()).toBe(0)
-  })
-  it("refuses WSL isolation instead of saving an unenforced combination", async () => {
-    const ctx = setup()
-    ctx.change({ permission: { mode: "ask" }, agentEnvironment: { kind: "wsl" } })
-    const previous = await ctx.service.snapshot()
-    expect(previous.isolationAvailable).toBe(false)
-    await expect(
-      ctx.service.updateIsolation({
-        expectedSandbox: previous.sandbox,
-        sandbox: { ...previous.sandbox, enabled: true, failIfUnavailable: true },
-      })
-    ).rejects.toThrow("WSL")
-    expect(ctx.writes()).toBe(0)
-  })
-  it("does not fabricate a usable default snapshot after a failed read", async () => {
-    const service = new DesktopPermissionSettingsService({
-      daemonClient: async () => {
-        throw new Error("offline")
-      },
-      browser: { listOriginApprovals: () => [], revokeOriginApproval: () => {} },
-      getDeveloperMode: () => false,
-    })
+
+  it("reports a failed daemon snapshot", async () => {
+    const { service, system } = setup()
+    system.permissionSettings.mockRejectedValueOnce(new Error("offline"))
     await expect(service.snapshot()).rejects.toThrow("offline")
   })
 })

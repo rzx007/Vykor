@@ -9,11 +9,9 @@ import {
   flushRendererBusinessData,
   recoveryRecord,
 } from "@renderer/lib/business-data"
-import type { DesktopDaemonStatus } from "@shared/session-types"
-import { attachDesktopDaemonStatusEvents } from "../bootstrap-actions"
 import { attachDesktopSessionEvents, useDesktopSessionStore } from "../store"
 import { emptySessionView, resetDesktopSessionStore, refreshedBootstrap, sidebarFixture } from "../store-test-fixtures"
-import { decodeComposerRecovery, exportComposerRecovery, readComposerRecovery } from "../composer-recovery"
+import { decodeComposerRecovery, exportComposerRecovery, importLegacyComposerRecovery, readComposerRecovery } from "../composer-recovery"
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -182,7 +180,7 @@ it("keeps an activity baseline that arrived before initialization", async () => 
   expect(useDesktopSessionStore.getState().activity).toBe(current)
 })
 
-it.each([false, true])("does not restore a confirmed input again when legacy classification retries (%s)", async retry => {
+it("does not restore a confirmed input after switching sessions while the old copy still exists", async () => {
   resetDesktopSessionStore()
   localStorage.clear()
   const source = { version: 1, drafts: {}, submissions: [{
@@ -191,13 +189,7 @@ it.each([false, true])("does not restore a confirmed input again when legacy cla
   }] }
   await businessDataFixture.write({ kind: "composer" }, exportComposerRecovery(decodeComposerRecovery(source)), null)
   localStorage.setItem("vykor.desktop.composer-recovery.v1", JSON.stringify(source))
-  let finish!: () => void
-  const gate = new Promise<void>(resolve => { finish = resolve })
-  vi.spyOn(businessDataFixture, "classifySessions").mockImplementationOnce(async () => {
-    await gate
-    if (retry) throw new Error("daemon disconnected during classification")
-    return { saved: "persistent" }
-  })
+  const classify = vi.spyOn(businessDataFixture, "classifySessions")
   vi.stubGlobal("window", { desktop: {
     businessData: businessDataFixture,
     sessions: { ...sidebarFixture(), bootstrap: async () => refreshedBootstrap, openTemporary: async (id: string) => emptySessionView(id) },
@@ -212,15 +204,13 @@ it.each([false, true])("does not restore a confirmed input again when legacy cla
     }],
   })
   await useDesktopSessionStore.getState().openSession("other")
-  const restoring = useDesktopSessionStore.getState().restoreComposerRecovery()
-  finish()
-  await restoring
-  if (retry) await useDesktopSessionStore.getState().restoreComposerRecovery()
+  await useDesktopSessionStore.getState().restoreComposerRecovery()
   await vi.waitFor(() => expect(useDesktopSessionStore.getState().composerRecoveryReady).toBe(true))
   await flushRendererBusinessData()
   expect(useDesktopSessionStore.getState().activeSessionId).toBe("other")
   expect(useDesktopSessionStore.getState().sessionRuntimes.saved.pendingPromptSubmissions).toEqual({})
   expect(businessDataSnapshot({ kind: "composer" }).submissions).toEqual([])
+  expect(classify).not.toHaveBeenCalled()
 })
 
 it("serializes legacy import and subsequent draft writes with the imported revision", async () => {
@@ -311,40 +301,19 @@ it("keeps old drafts and pending submissions importable when the upgrade starts 
   localStorage.setItem("vykor.desktop.composer-recovery.v1", JSON.stringify(source))
   const classify = vi.spyOn(businessDataFixture, "classifySessions")
     .mockRejectedValueOnce(new Error("daemon offline"))
-  let daemonStatusChanged!: (status: DesktopDaemonStatus) => void
-  vi.stubGlobal("window", { desktop: {
-    businessData: businessDataFixture,
-    sessions: {
-      ...sidebarFixture(),
-      bootstrap: async () => { throw new Error("daemon offline") },
-      readAccess: async () => { throw new Error("daemon offline") },
-      daemonStatus: async () => ({ phase: "error", updatedAt: 1 }),
-      onDaemonStatusChanged: (listener: typeof daemonStatusChanged) => {
-        daemonStatusChanged = listener
-        return () => undefined
-      },
-      onDataDirectoryChanged: () => () => undefined,
-      onDaemonRestarted: () => () => undefined,
-    },
-  } })
-  const detach = attachDesktopDaemonStatusEvents({
-    get: useDesktopSessionStore.getState,
-    set: useDesktopSessionStore.setState,
-  } as Parameters<typeof attachDesktopDaemonStatusEvents>[0])
+  vi.stubGlobal("window", { desktop: { businessData: businessDataFixture } })
   try {
-    await useDesktopSessionStore.getState().initialize()
-    await vi.waitFor(() => expect(classify).toHaveBeenCalledOnce())
-    await flushRendererBusinessData()
+    await expect(importLegacyComposerRecovery()).rejects.toThrow("daemon offline")
+    expect(classify).toHaveBeenCalledOnce()
     expect(businessDataSnapshot({ kind: "composer" })).toBeUndefined()
+    expect(localStorage.getItem("vykor.desktop.composer-recovery.v1")).toBe(JSON.stringify(source))
 
-    daemonStatusChanged({ phase: "ready", message: "connected", url: "http://127.0.0.1:4310", updatedAt: 2 })
-    await vi.waitFor(() => expect(useDesktopSessionStore.getState().composerRecoveryReady).toBe(true))
-    expect(useDesktopSessionStore.getState().composerDraftsByScope["session:old"]).toEqual(draft("old draft"))
-    expect(useDesktopSessionStore.getState().sessionRuntimes.old?.pendingPromptSubmissions["old-input"]?.phase).toBe("failed")
+    await importLegacyComposerRecovery()
+    const restored = await readComposerRecovery()
+    expect(restored.composerDraftsByScope["session:old"]).toEqual(draft("old draft"))
+    expect(restored.sessionRuntimes.old?.pendingPromptSubmissions["old-input"]?.phase).toBe("failed")
     expect(businessDataSnapshot({ kind: "composer" })).toMatchObject(source)
-    await flushRendererBusinessData()
   } finally {
-    detach()
     localStorage.clear()
   }
 })
@@ -389,6 +358,7 @@ it("filters old memory and linked-chat bodies before import and preserves the so
     missing: "unknown",
   })
   const imported = vi.spyOn(businessDataFixture, "importLegacy")
+  await importLegacyComposerRecovery()
   const restored = await readComposerRecovery()
   expect(Object.keys(restored.composerDraftsByScope).sort()).toEqual([
     "new-conversation",

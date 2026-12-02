@@ -1,0 +1,13 @@
+# 定时任务
+
+[schedule-resource.ts](./schedule-resource.ts) 提供 `client.schedule`。调用方把已有管理凭据交给 `VykorClient`，读写方法复用同一连接和协议检查。
+
+- `getStatus({ signal })` 读取任务数量、执行数量和未读数量。
+- `list({ status }, { signal })` 按任务状态筛选，省略筛选条件时返回全部任务。
+- `listRuns({ taskId, unread, limit }, { signal })` 可按任务、未读状态和数量筛选运行记录。
+- `setRunUnread({ runId, unread }, { signal })` 更新运行的未读状态。
+- `create(input, { signal })` 保存任务。`update({ taskId, expectedUpdatedAt, ...patch }, { signal })` 用读取任务时的 `updatedAt` 确认编辑基线，暂停和恢复也用此方法。`remove({ taskId }, { signal })` 删除任务。
+
+立即运行前先调用 `prepareRun({ taskId }, { signal })`，保留返回的记录，再用 `trigger(prepared, { signal })` 派发。回包未到时，用 `reconcileRun(prepared, { signal })` 查同一库、任务和请求。已受理时 daemon 返回原运行 ID 和当前可用的运行记录。只有核对返回 `not_received` 时才重新派发同一条记录。换库或核对失败时保留记录待核对。
+
+daemon 保存任务、运行记录和立即运行请求的受理结果，执行筛选并核对权限。SDK 返回读写结果，调用方负责当前列表的显示与刷新。定时任务方法放在本目录，传输测试放在 [__test__/](./__test__/schedule-resource.test.ts)。

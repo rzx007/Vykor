@@ -79,6 +79,7 @@ export class SkillManagementService implements SkillService {
     const warnings: string[] = [];
     const projects = await validProjects(
       this.options.projects.list(),
+      this.configDir,
       warnings,
     );
     const skills: SkillInfo[] = this.bundledSkills.map((skill) =>
@@ -146,11 +147,10 @@ export class SkillManagementService implements SkillService {
     if (input.scope === "project") {
       if (!isAbsolute(input.projectPath)) throw new Error("请选择已登记的项目。");
       const path = await realpath(input.projectPath).catch(() => undefined);
-      const projects = await validProjects(this.options.projects.list(), []);
+      const projects = await validProjects(this.options.projects.list(), this.configDir, []);
       const project = path && projects.find((item) => key(path) === key(item.root));
       const config = await realpath(this.configDir).catch(() => this.configDir);
-      if (!project || isHiddenManagedProjectPath(project.root, this.configDir)
-        || key(join(project.root, ".vykor")) === key(config)) {
+      if (!project || key(join(project.root, ".vykor")) === key(config)) {
         throw new Error("当前项目不可安装技能，请选择已登记的项目。");
       }
       owner = project.root;
@@ -261,6 +261,7 @@ export function createSkillManagementService(
 
 async function validProjects(
   input: Array<{ name: string; path: string }>,
+  configDir: string,
   warnings: string[],
 ): Promise<ValidProject[]> {
   const projects: ValidProject[] = [];
@@ -268,7 +269,7 @@ async function validProjects(
   for (const project of input) {
     try {
       const root = await realpath(resolve(project.path));
-      if (!(await stat(root)).isDirectory() || seen.has(key(root))) continue;
+      if (isHiddenManagedProjectPath(root, configDir) || !(await stat(root)).isDirectory() || seen.has(key(root))) continue;
       seen.add(key(root));
       projects.push({
         root,

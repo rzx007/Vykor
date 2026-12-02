@@ -113,7 +113,7 @@ describe("useActiveWorkspaceIsGit", () => {
     await act(async () => {})
 
     expect(view.read()).toBe(true)
-    expect(isRepository).toHaveBeenCalledWith({ path: "D:/xm" })
+    expect(isRepository).toHaveBeenCalledWith({ path: "D:/xm", sessionId: "s1" })
   })
 
   it("probes an outside-project session even while the previous project remains selected", async () => {
@@ -135,7 +135,7 @@ describe("useActiveWorkspaceIsGit", () => {
     await act(async () => {})
 
     expect(view.read()).toBe(true)
-    expect(isRepository).toHaveBeenCalledWith({ path: "D:/xm" })
+    expect(isRepository).toHaveBeenCalledWith({ path: "D:/xm", sessionId: "s1" })
   })
 
   it("returns false when the probe reports a non-repository", async () => {
@@ -151,7 +151,7 @@ describe("useActiveWorkspaceIsGit", () => {
     await act(async () => {})
 
     expect(view.read()).toBe(false)
-    expect(isRepository).toHaveBeenCalledWith({ path: "D:/xm" })
+    expect(isRepository).toHaveBeenCalledWith({ path: "D:/xm", sessionId: "s1" })
   })
 
   it("returns null while an outside-project probe is still pending", () => {
@@ -196,7 +196,7 @@ describe("useActiveWorkspaceIsGit", () => {
       })
     })
 
-    expect(isRepository).toHaveBeenCalledWith({ path: "D:/two" })
+    expect(isRepository).toHaveBeenCalledWith({ path: "D:/two", sessionId: "s2" })
     expect(view.read()).toBeNull()
 
     await act(async () => {})

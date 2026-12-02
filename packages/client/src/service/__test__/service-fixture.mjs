@@ -24,6 +24,22 @@ const server = createServer(async (req, res) => {
     res.statusCode = 426;
     return res.end('{}');
   }
+  if (req.url === "/schedules/status") return res.end(JSON.stringify({
+    running: true, tasks: 0, active: 0, paused: 0, executing: 0, unread: 0,
+  }));
+  if (req.url === "/schedules/tasks?status=active") return res.end(JSON.stringify({ tasks: [] }));
+  if (req.url === "/schedules/runs?unread=false&limit=20") return res.end(JSON.stringify({ runs: [] }));
+  if (req.url === "/settings") return res.end(JSON.stringify({ settings: { showReasoning: true } }));
+  if (req.url === "/attachments/storage") return res.end(JSON.stringify({
+    summary: { assets: { importing: 0, ready: 0, failed: 0, deleted: 0 }, uniqueBlobs: 0,
+      physicalBytes: 0, logicalBytes: 0, deduplicatedBytes: 0, activeLeases: 0, expiredLeases: 0, reclaimableBytes: 0 },
+    issues: [],
+  }));
+  if (req.url === "/maintenance/storage/health") return res.end(JSON.stringify({ writable: true, availableBytes: 1024, logsDirectory: "/logs" }));
+  if (req.url === "/memory?cwd=%2Fworkspace") return res.end(JSON.stringify({ directory: "/memory", entries: [] }));
+  if (req.url === "/projects") return res.end(JSON.stringify({
+    projects: [{ id: "project", name: "Workspace", path: "/workspace", available: true }],
+  }));
   return res.end(JSON.stringify({ sessions: [] }));
 });
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));

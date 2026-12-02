@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createSystemRoutes } from "../../packages/server/src/http/routes/system.js";
 import { createAuthRoutes } from "../../packages/server/src/http/routes/auth.js";
-import { HttpTransport, VykorClient, type VykorClientOptions } from "@rzx/client";
-import { ProviderResource } from "@vykor/daemon-admin/configuration";
+import { VykorClient, type VykorClientOptions } from "@rzx/client";
 
 function controls() {
   return {
@@ -56,7 +55,7 @@ describe("provider configuration during active runs", () => {
       fetch: async (url, init) => routes.request(new Request(url, init)),
     };
     const client = new VykorClient(connection);
-    const providers = new ProviderResource(new HttpTransport(connection));
+    const { providers } = new VykorClient(connection);
     await providers.refreshModels();
     expect(list).toHaveBeenLastCalledWith({ refresh: true });
     expect(control.invalidateRuntimes).toHaveBeenCalledOnce();
@@ -85,14 +84,17 @@ describe("provider configuration during active runs", () => {
     expect(control.invalidateRuntimes).toHaveBeenCalledOnce();
   });
 
-  it.each(["/providers/custom/remote", "/providers/catalog/remote/connect"])("keeps deletion of %s blocked during active work", async path => {
+  it.each(["remove", "disconnect"])("keeps %s blocked during active work", async kind => {
     const remove = vi.fn();
     const control = controls();
     const routes = createSystemRoutes({
       control: control as never,
-      providerService: { list: () => [], remove, disconnectCatalog: remove },
+      providerService: { list: () => [], removeConnection: remove },
+      modelService: { list: () => [] },
     });
-    expect((await routes.request(path, { method: "DELETE" })).status).toBe(409);
+    expect((await routes.request("/providers/remote/removal", {
+      method: "POST", body: JSON.stringify({ kind, expectedRevision: "fixture" }),
+    })).status).toBe(409);
     expect(remove).not.toHaveBeenCalled();
   });
 

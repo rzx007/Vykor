@@ -7,13 +7,14 @@ import {
   type Settings,
 } from "@vykor/host-config";
 import { isDeepStrictEqual } from "node:util";
+import type { PortableSettings } from "@vykor/domain-contracts/sessions";
+export type { PortableSettings } from "@vykor/domain-contracts/sessions";
 
 export const SETTINGS_TRANSFER_GROUPS = {
   general: ["showReasoning", "maxTurns", "autoReview"],
   permission: ["permission"], memory: ["memory", "systemPrompt"],
   model: ["model", "provider", "effort", "modelDisabled"], environment: ["agentEnvironment"],
 } as const;
-export interface PortableSettings { version: 1; groups: Partial<Record<keyof typeof SETTINGS_TRANSFER_GROUPS, Record<string, unknown>>> }
 
 export function parsePortableSettings(value: unknown): PortableSettings {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("设置文件必须是 JSON 对象。");

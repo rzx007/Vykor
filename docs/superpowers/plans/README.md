@@ -6,6 +6,7 @@
 
 ## 当前计划入口
 
+- [Daemon 平台能力统一到 `@rzx/client`](./2026-12-02-daemon-platform-client-unification.md)记录 Main 职责审查、定时任务直连、管理包退役和原生边界收口。
 - [Daemon 公开 Agent 契约与应用客户端退役](./2026-11-19-daemon-public-client-convergence.md)记录公开调用、后台管理和桌面便签的迁移、旧包退役及 Windows 覆盖升级验收。
 - [Agent 浏览器操作与可重跑流程](./2026-11-17-browser-agent-and-replay.md)涵盖浏览器操作、聊天保存和重跑、工作流证据和桌面验收。
 - [用户数据根统一与迁移](./2026-11-12-data-root-unification.md)：已实现路径、业务内容、旧布局和绝对引用迁移及恢复；自动回归已收口，二十八项验收的实际平台限制见[验收记录](../../data-root-verification.md)。

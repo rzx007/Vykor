@@ -66,14 +66,15 @@ describe("ScheduledActivitySubscriptionService", () => {
       once: vi.fn(),
       removeListener: vi.fn(),
     }
-    const opened = service.open({} as never, webContents as never)
+    const client = {} as never
+    const opened = service.open(client, webContents as never)
 
     await vi.waitFor(() => expect(createIterator).toHaveBeenCalledTimes(2))
     recovered.push({ state: recovered.state, source: "snapshot" })
 
     expect(await opened).toMatchObject({ delivery: "baseline", cursor: 0 })
     expect(service.hasOwner(41)).toBe(true)
-    expect(await service.open({} as never, webContents as never)).toMatchObject({
+    expect(await service.open(client, webContents as never)).toMatchObject({
       delivery: "baseline",
     })
     service.clearAll()
@@ -207,7 +208,8 @@ describe("ScheduledActivitySubscriptionService", () => {
         source: sourceName,
       }) as SyncEventUpdate
 
-    const opened = service.open({} as never, webContents as never)
+    const client = {} as never
+    const opened = service.open(client, webContents as never)
     stream.push(event(1, "running", "replay"))
     stream.push({ state: { ...stream.state, lastSeq: 1 }, source: "snapshot" })
     const baseline = await opened
@@ -232,7 +234,7 @@ describe("ScheduledActivitySubscriptionService", () => {
       cursor: 3,
       scheduled: [{ run: { id: "run1" } }],
     })
-    expect(await service.open({} as never, webContents as never)).toMatchObject({
+    expect(await service.open(client, webContents as never)).toMatchObject({
       delivery: "baseline",
       cursor: 3,
       scheduled: [{ run: { id: "run1", status: "succeeded" } }],
@@ -300,23 +302,36 @@ describe("ScheduledActivitySubscriptionService", () => {
     service.clearAll()
   })
 
-  it("revokes native references without publishing ordinary activity over IPC", async () => {
-    const stream = source()
+  it("requests summary parts for replay and live events while preserving scheduled runs and native revocation", async () => {
+    const closed = Promise.withResolvers<void>()
+    const events = {
+      list: vi.fn(async () => [{
+        id: "create", seq: 1, type: "scheduled.run.created", schemaVersion: 1, createdAt: 1,
+        payload: { run: { id: "run", taskId: "task", status: "queued", cause: "scheduled",
+          scheduledFor: 1, unread: false, createdAt: 1, updatedAt: 1 } },
+      }]),
+      stream: vi.fn(async function* () {
+        yield { id: "delete", seq: 2, type: "session.deleted", schemaVersion: 1,
+          payload: { sessionIds: ["gone"] }, createdAt: 2 }
+        await closed.promise
+      }),
+    }
     const revoke = vi.fn()
-    const service = new ScheduledActivitySubscriptionService(() => stream.iterator, revoke)
+    const service = new ScheduledActivitySubscriptionService(undefined, revoke)
     const webContents = { id: 44, isDestroyed: () => false, send: vi.fn(), once: vi.fn(), removeListener: vi.fn() }
-    const client = {} as never
-    const opened = service.open(client, webContents as never)
-    stream.push({ state: stream.state, source: "snapshot" })
-    expect(await opened).toEqual({ cursor: 0, delivery: "baseline", scheduled: [] })
-    stream.push({
-      event: { id: "delete", seq: 1, type: "session.deleted", schemaVersion: 1,
-        payload: { sessionIds: ["gone"] }, createdAt: 1 },
-      state: { ...stream.state, lastSeq: 1 },
-      source: "live",
-    })
-    await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith(44, ["gone"]))
-    expect(webContents.send).not.toHaveBeenCalled()
-    service.clearAll()
+    const document = new AbortController()
+    try {
+      const baseline = await service.open({ events, sessions: { getState: vi.fn() } }, webContents as never, document.signal)
+      expect(baseline).toMatchObject({ cursor: 1, delivery: "baseline", scheduled: [{ run: { id: "run" } }] })
+      await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith(44, ["gone"]))
+      expect(webContents.send).not.toHaveBeenCalled()
+      expect(events.list).toHaveBeenCalledWith(expect.objectContaining({ partView: "summary" }))
+      expect(events.stream).toHaveBeenCalledWith(expect.objectContaining({ partView: "summary" }))
+      document.abort()
+      expect(service.hasOwner(webContents.id)).toBe(false)
+    } finally {
+      service.clearAll()
+      closed.resolve()
+    }
   })
 })

@@ -60,6 +60,7 @@ import { McpOAuthApplicationService } from "./mcp/mcp-oauth-application-service.
 import { McpOAuthOperationService } from "./mcp/mcp-oauth-operation-service.js";
 import { ScheduledTaskService } from "../daemon/scheduled-task-service.js";
 import { ScheduledTaskExecutor } from "./schedule/scheduled-task-executor.js";
+import { inspectPersonalizationSettings } from "./personalization/personalization-settings.js";
 import { DaemonJobService, readPersistedChildActivity } from "../jobs/daemon-job-service.js";
 import type { ObservabilityEvent } from "../shared/observability.js";
 import { createAgentTerminalBundle } from "@vykor/terminal-node";
@@ -196,6 +197,7 @@ export interface DurableAgentApplication {
   readonly desktopChangeRevision?: number;
   readonly files?: SessionFileService;
   createMaintenanceService?(host?: Pick<MaintenanceApplicationContext, "logs" | "settings"> & { beforeClose?(): void }): ReturnType<typeof createMaintenanceApplicationService>;
+  inspectPersonalization?(cwd?: string): ReturnType<typeof inspectPersonalizationSettings>;
   readonly diagnosticState?: { phase: "starting" | "ready" | "failed" | "closing" | "closed"; accepting: boolean };
   readonly pluginUiHistory?: PluginUiHistoryService;
   readonly pluginLifecycle?: PluginLifecycle;
@@ -299,6 +301,9 @@ export class DaemonApplication implements DurableAgentApplication {
   private backgroundActivation?: Promise<void>;
   createMaintenanceService(host: Pick<MaintenanceApplicationContext, "logs" | "settings"> & { beforeClose?(): void } = {}) {
     return createMaintenanceApplicationService({ store: this.store, control: this.control, commands: this.commands, terminals: this.terminals, ...host, readiness: () => this.diagnosticState, closeApplication: () => { host.beforeClose?.(); return this.close(); } });
+  }
+  inspectPersonalization(cwd?: string) {
+    return inspectPersonalizationSettings({ cwd, executionOwner: this.executionOwner });
   }
   private closePromise?: Promise<void>;
   private releaseContextUsageLiveAssembler?: () => void;

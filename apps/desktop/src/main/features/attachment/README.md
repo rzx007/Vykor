@@ -7,7 +7,7 @@
 - [ipc.ts](./ipc.ts) 注册具名的系统打开、另存和存储管理入口，核对可信窗口文档、当前会话与普通凭据。
 - [attachment-service.ts](./attachment-service.ts) 委派本机文件动作和显式存储管理。
 - [attachment-file-service.ts](./attachment-file-service.ts) 下载已核实的附件，限制字节数，临时落盘后系统打开，或写到用户选择的保存位置，并清理临时目录。
-- [attachment-storage-resource.ts](./attachment-storage-resource.ts) 通过已认证的后台连接执行存储检查、修复和清理。
+- SDK 的 `client.attachments` 使用现有管理连接执行存储检查、修复和清理。 [附件资源](../../../../../../packages/client/src/resources/session/attachment-resource.ts)
 - [attachment-support.ts](./attachment-support.ts) 定义本机读写依赖、文件名处理和错误。
 
 ## 入口与处理步骤

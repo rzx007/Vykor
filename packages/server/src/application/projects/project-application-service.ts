@@ -4,6 +4,10 @@ import { isAbsolute, relative, sep } from "node:path";
 import type { ProjectRecord, SessionRecord } from "@vykor/domain-contracts/sessions";
 import { ApplicationError } from "../../shared/application-error.js";
 
+export async function isDaemonDirectory(path: string): Promise<boolean> {
+  return (await stat(path).catch(() => undefined))?.isDirectory() === true;
+}
+
 interface ProjectRebindRuntime {
   listSessions(): SessionRecord[];
   hasWork(sessionId: string): boolean;

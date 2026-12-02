@@ -213,7 +213,8 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
         const bootstrap = await window.desktop.sessions.setDefaultModel({
           provider: nextDraft.provider,
           model: nextDraft.model,
-          effort: nextDraft.effort ?? "",
+          effort: nextDraft.effort,
+          expectedRevision: snapshot.revision,
         })
         modelSaved = true
         useDesktopSessionStore.setState({
@@ -235,8 +236,8 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
       }
     } catch (failure) {
       let recovered: ProviderDefaultsSnapshot | null = null
-      if (!modelSaved && mounted.current) {
-        // Either write API may reject after persisting, while preparing its response.
+      const reason = errorMessage(failure)
+      if (!modelSaved && mounted.current && !reason.includes("变更结果待核对") && !reason.includes("默认模型已保存")) {
         try {
           recovered = await window.desktop.providerDefaults.snapshot()
         } catch {
@@ -244,8 +245,8 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
         }
       }
       const message = modelSaved
-        ? `默认模型已保存，但重新读取失败：${errorMessage(failure)}`
-        : errorMessage(failure)
+        ? `默认模型已保存，但重新读取失败：${reason}`
+        : reason
       if (mounted.current) {
         if (recovered) {
           accept(recovered)

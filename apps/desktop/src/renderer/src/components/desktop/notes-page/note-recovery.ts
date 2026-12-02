@@ -1,6 +1,5 @@
 import { recoveryRecord, trackBusinessDataTask } from "@renderer/lib/business-data"
 import { noteRecoverySchema } from "@shared/business-data-schema"
-export const NOTE_RECOVERY_STORAGE_KEY = "vykor.desktop.note-recovery-v1"
 export const NOTE_SELECTED_STORAGE_KEY = "vykor.desktop.notes-selected-id-v1"
 export interface NoteRecoveryDraft {
   draftId: string
@@ -17,37 +16,21 @@ function record(scope: "main" | "quick") {
   return recoveryRecord({ kind: scope === "main" ? "notes" : "quick-notes" })
 }
 export async function readRecoveryDrafts(
-  storage: Storage = window.localStorage,
   scope: "main" | "quick" = "main"
 ): Promise<NoteRecoveryDraft[]> {
-  const target = record(scope)
-  const raw = storage.getItem(
-    scope === "main" ? NOTE_RECOVERY_STORAGE_KEY : `${NOTE_RECOVERY_STORAGE_KEY}:quick`
-  )
-  if (raw) {
-    let value: unknown
-    try {
-      value = JSON.parse(raw)
-    } catch {
-      throw new Error("business-data notes import INVALID_JSON")
-    }
-    await target.importLegacy(raw, value)
-  }
-  const saved = await target.read()
+  const saved = await record(scope).read()
   if (!saved) return []
   const parsed = noteRecoverySchema.safeParse(saved.value)
   if (!parsed.success) throw new Error("business-data notes read INVALID_VALUE")
   return parsed.data.drafts
 }
 export function writeRecoveryDraft(
-  storage: Storage,
   draft: NoteRecoveryDraft,
   scope: "main" | "quick" = "main"
 ): Promise<void> {
   return trackBusinessDataTask(
     `notes:${scope}`,
     (async () => {
-      await readRecoveryDrafts(storage, scope)
       await record(scope).update((value) => {
         const drafts = new Map(
           noteRecoverySchema
@@ -61,14 +44,12 @@ export function writeRecoveryDraft(
   )
 }
 export function removeRecoveryDraft(
-  storage: Storage,
   draftId: string,
   scope: "main" | "quick" = "main"
 ): Promise<void> {
   return trackBusinessDataTask(
     `notes:${scope}`,
     (async () => {
-      await readRecoveryDrafts(storage, scope)
       await record(scope).update((value) => ({
         version: 1,
         drafts: noteRecoverySchema
@@ -79,12 +60,11 @@ export function removeRecoveryDraft(
   )
 }
 export function createNoteRecoveryPort(
-  storage: Storage = window.localStorage,
   scope: "main" | "quick" = "main"
 ): NoteRecoveryPort {
   return {
-    write: (draft) => writeRecoveryDraft(storage, draft, scope),
-    remove: (id) => removeRecoveryDraft(storage, id, scope),
+    write: (draft) => writeRecoveryDraft(draft, scope),
+    remove: (id) => removeRecoveryDraft(id, scope),
   }
 }
 export function readSelectedNoteId(storage: Storage = window.localStorage): string | null {

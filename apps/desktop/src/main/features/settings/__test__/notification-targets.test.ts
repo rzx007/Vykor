@@ -12,7 +12,7 @@ it("preserves native targets and unsent replies across unrelated settings saves"
       id: "0123456789abcdef",
       sessionId: "original",
       kind: "reply" as const,
-      reply: { id: "input-1", text: "尚未确认的回复" },
+      reply: { id: "input-1", text: "尚未确认的回复", recovery: "original-request" },
     }
     patchDesktopPreferencesAt(directory, { notificationTargets: [target] })
     patchDesktopPreferencesAt(directory, { notificationMode: "never" })
@@ -22,7 +22,9 @@ it("preserves native targets and unsent replies across unrelated settings saves"
         { id: target.id, sessionId: target.sessionId, kind: target.kind, resolved: true },
       ],
     })
-    expect(await readFile(file, "utf8")).not.toContain("尚未确认的回复")
+    const saved = await readFile(file, "utf8")
+    expect(saved).not.toContain("尚未确认的回复")
+    expect(saved).not.toContain("original-request")
   } finally {
     await unlink(file).catch(() => undefined)
     await rmdir(directory)

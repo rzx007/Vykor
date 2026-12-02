@@ -2,6 +2,12 @@
 
 按会话、项目、模型、渠道、设置等资源组织接口入口。
 
+`system.ts` 的 `POST /providers/connection-test` 使用 daemon 已保存的连接校验选定模型，`GET /providers/connection-test` 返回仍有效的验证摘要。两者需要管理连接，普通会话凭据不能访问。
+
+`GET /providers/default-model` 返回当前默认模型、可用模型和版本。`PATCH /providers/default-model` 检查该版本及模型能力，再保存选定模型或推理强度。两个入口都需要管理凭据。
+
+`POST /providers/:id/removal` 使用同一版本核对确认中的连接，经管理凭据将默认模型调整和供应商断开或删除交给 daemon。
+
 ## 入口与流程
 
 路由读取请求，使用协议解析器校验参数，调用窄范围的应用服务，再通过映射函数生成响应或错误。
@@ -9,6 +15,8 @@
 `GET /runtime/defaults` 读取全局或指定工作目录的运行默认值。响应包括模型、提供商、审批与工作模式、轮数上限、推理展示和插件开关。`GET /commands` 返回指定目录的命令说明及可引用的技能模板。
 
 `GET /sessions/:sessionId/messages/:messageId/parts/:partId/image` 用普通限权凭据读取已保存的成功 Read 图片。daemon 按三个 ID 查询片段，读取前后核对会话查看权限并检查图片引用是否仍相同。查询参数仅接受 Agent 的父会话 ID 与任务 ID。成功时返回图片字节、媒体类型和长度，响应禁止缓存。记录或文件不可用时返回 404，超过预览预算时返回 413，格式不受支持时返回 415。
+
+定时任务写入沿用管理连接。`PATCH /schedules/tasks/:id` 核对 `expectedUpdatedAt`。`POST /schedules/tasks/:id/run` 持久化受理记录后返回 202，`GET /schedules/tasks/:id/run-requests/:requestId` 核对相同库和任务的请求。`not_received` 表示查询时尚未受理，原 POST 仍可能在途，因此再发时必须沿用同一个标识。已受理的运行可以仍在排队，实际结果以运行记录为准。
 
 ## 状态归属
 
@@ -37,6 +45,7 @@
 | [browser-host.ts](./browser-host.ts) | 注册本机桌面浏览器流，转交操作审批与结果 |
 | [computer-host.ts](./computer-host.ts) | 本机 Computer 桥认证，接收可信输入、真人审批、派发复核和限额内的操作结果 |
 | [desktop-host-stream.ts](./desktop-host-stream.ts) | Desktop 私有事件流，处理队列上限、心跳和断线清理 |
+| [environment-settings.ts](./environment-settings.ts) | 管理连接读取与保存运行环境，按后台实际路径检查环境和权限 |
 | [channel-control.ts](./channel-control.ts) | `ChannelControlRoutesContext`、`createChannelControlRoutes` |
 | [channel.ts](./channel.ts) | `createChannelRoutes` |
 | [events.ts](./events.ts) | `HttpEventHub` |
@@ -46,10 +55,12 @@
 | [maintenance.ts](./maintenance.ts) | `createMaintenanceRoutes` |
 | [marketplace.ts](./marketplace.ts) | `createMarketplaceRoutes` |
 | [mcp.ts](./mcp.ts) | `McpRoutesContext`、`createMcpRoutes` |
+| [mcp-configuration.ts](./mcp-configuration.ts) | `createMcpConfigurationRoutes`。本机管理客户端通过 `/mcp/configuration` 读取与修改全局 MCP 配置。写入与运行时核对沿用应用服务。 |
 | [memory.ts](./memory.ts) | `MemoryRoutesContext`、`createMemoryRoutes` |
 | [notes.ts](./notes.ts) | `createRetiredNotesRoutes` 为旧客户端返回 `410 notes_moved` |
 | [permission.ts](./permission.ts) | `PermissionRoutesContext`、`createPermissionRoutes` |
-| [project.ts](./project.ts) | `createProjectRoutes` |
+| [personalization-settings.ts](./personalization-settings.ts) | 用登记项目读取指令、记忆和整理状态，核对读到的原配置后保存 |
+| [project.ts](./project.ts) | 管理连接登记项目，读取目录与 Git 分支，切换或新建分支 |
 | [run-execution.ts](./run-execution.ts) | `RunExecutionRoutesContext`、`createRunExecutionRoutes` |
 | [schedules.ts](./schedules.ts) | `ScheduleRoutesContext`、`createScheduleRoutes` |
 | [service.ts](./service.ts) | `ServiceRoutesContext`、`createServiceRoutes` |

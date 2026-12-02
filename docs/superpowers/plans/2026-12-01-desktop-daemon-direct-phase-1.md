@@ -47,7 +47,7 @@ Web 使用不同的 daemon 端口或 HTTPS 来源时，把精确来源以逗号�
 - SDK 先探测协议和 `scopedSessionReads` 能力。daemon 逐次核对令牌、方法、路由、项目和有效期。凭据摘要保存在 daemon 内存，重启后须重新授权。匿名健康与能力探测继续可用。[授权](../../../packages/server/src/http/control/session-access.ts) · [HTTP 接线](../../../packages/server/src/http/server.ts)
 - 新版 daemon 用只返回 204 的凭据核对入口确认本机实例。Desktop 首屏恰好发送一次会话列表请求。手工指定的实例凭据需避开 daemon 保留的普通凭据格式 `vks1_` 加 64 位小写十六进制字符。
 - Web 响应头限制可连接的精确 daemon 来源。Desktop 页面策略仅开放本机连接，Main 再按当前核实的 daemon 地址收窄。浏览器预检会携带鉴权与协议头的名称。插件、预览与安装页各有独立来源，`null` 来源不能通过预检。
-- Desktop 的本机信息在连接前提供目录根。模型与运行默认值走独立 Main 请求。安装版把旧文件页面的业务存储复制到新来源，从原有入口校验和导入。旧来源数据保留，持久业务文件可离线读取。首次离线启动会保留旧来源，daemon 恢复后重试导入。已有导入收据时可直接读取本机记录。[本机启动](../../../apps/desktop/src/renderer/src/stores/desktop-session/bootstrap-actions.ts) · [来源导入](../../../apps/desktop/src/main/features/business-data/legacy-renderer-storage.ts)
+- Desktop 的本机信息在连接前提供目录根。模型与运行默认值走独立 Main 请求。安装版把旧文件页面的业务存储复制到新来源，从原有入口校验和导入。旧来源数据保留，持久业务文件可离线读取。首次离线启动会保留旧来源，daemon 恢复后重试导入。已有导入收据时可直接读取本机记录。[本机启动](../../../apps/desktop/src/renderer/src/stores/desktop-session/bootstrap-actions.ts) · [后续数据收口](./2026-12-02-daemon-platform-client-unification.md)
 - 原主会话绑定、更新通知和全局插件目录监听继续工作。侧栏选择器只显示限权查询已核实的 ID。[状态筛选](../../../apps/desktop/src/renderer/src/stores/desktop-session/selectors.ts)
 
 ## 回退与后续
@@ -95,7 +95,7 @@ node apps/desktop/scripts/session-sidebar-smoke.mjs offline
 
 旧文件来源的复制名单补入 `vykor.desktop.activity.v1`，复制标记改为 v2。已有 v1 标记的配置会补读遗漏的活动游标，当前来源已有值继续保留。主窗口开始初始化时，在首批活动前读取迁移后的游标；已经收到实时活动时使用当前状态。
 
-恢复回归从生产 `initialize`、`openSession`、`sendMessage` 和保存入口验证原输入身份、确认状态及磁盘结果，另测旧数据分类失败后重试。安装构建验收准备旧文件来源和已有 v1 标记的新来源，检查活动游标被带入且当前来源的侧栏偏好得到保留。[恢复回归](../../../apps/desktop/src/renderer/src/stores/desktop-session/__test__/business-data-hydration.test.ts) · [旧来源读取回归](../../../apps/desktop/src/main/features/business-data/__test__/legacy-renderer-storage.test.ts) · [安装构建验收](../../../apps/desktop/scripts/session-sidebar-smoke.mjs)
+恢复回归从生产 `initialize`、`openSession`、`sendMessage` 和保存入口验证原输入身份、确认状态及磁盘结果，另测旧数据分类失败后重试。安装构建验收准备旧文件来源和已有 v1 标记的新来源，检查活动游标被带入且当前来源的侧栏偏好得到保留。[恢复回归](../../../apps/desktop/src/renderer/src/stores/desktop-session/__test__/business-data-hydration.test.ts) · [安装构建验收](../../../apps/desktop/scripts/session-sidebar-smoke.mjs)
 
 本次相关 50 个测试文件共 445 项通过，Desktop 三项类型检查、公开 SDK 接口检查、旧 UI 引用检查和文档检查通过。重新构建的 Windows x64 解包产物通过 `packaged` 和 `offline` 两条验收。独立复审发现的分类失败重试问题已补回归并修复，复审后未发现剩余实质问题。
 

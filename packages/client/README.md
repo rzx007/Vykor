@@ -2,7 +2,7 @@
 
 开发者站点提供可运行的示例、协议说明和 API 参考。API 参考由两个公开入口的发布声明生成。 [Vykor Client SDK 文档](https://rzx007.github.io/Vykor/client-sdk/)
 
-连接已有 Vykor daemon 的 Agent 生命周期 SDK。网页、IDE 和 Node 脚本可创建会话、提交输入、处理权限、控制运行并读取结果；执行与持久化由 daemon 负责。
+连接已有 Vykor daemon 的 SDK。网页、IDE 和 Node 脚本可创建会话、提交输入、处理权限、控制运行并读取结果。执行与持久化由 daemon 负责。
 
 ## 安装与连接
 
@@ -37,13 +37,27 @@ const commands = await client.runtime.listCommands({ cwd: "/workspace" });
 | `runtime` | 只读查询运行默认值、命令目录、已有模型、Agent persona、技能和会话 MCP 状态 |
 | `sessions` | 创建/配置、输入准入与队列、运行中断/恢复、分叉/回退、Goal、历史/结果/用量、归档/删除 |
 | `permissions` | 查询待处理请求，回复工具审批或回答 Agent 提问 |
-| `attachments` | 上传、读取、下载和删除附件 |
+| `attachments` | 上传、读取、下载和删除附件，使用管理连接检查、修复和清理附件存储 |
 | `jobs` | 查询、读取、等待、输入和取消后台任务及子任务 |
+| `schedule` | 用已有管理凭据读写定时任务、运行请求和未读状态 |
+| `system` | 用已有管理凭据读写设置，核对 Agent 运行环境与权限，导入或导出配置 |
+| `providers`、`auth` | 管理 Provider 配置和登录，按原连接核对保存或授权结果 |
+| `knowledge` | 用已有管理凭据查询与编辑项目记忆、事实和上下文，启动记忆整理 |
+| `projects` | 查看和管理登记项目、项目可用性与 Git 分支 |
+| `development` | 查询 Hook、Git 状态与会话工作区改动 |
+| `channels` | 查询渠道运行和投递状态，管理飞书接入和允许名单 |
+| `mcp` | 管理 MCP 配置、核对当前会话连接、发起和观察 OAuth 授权 |
+| `maintenance` | 检查存储和服务状态，管理用量、清理、诊断和备份 |
+| `plugins` | 查询、安装、启停、卸载和重载插件 |
+| `skills` | 查询官方技能市场、安装并删除技能 |
 | `events` | 查询历史事件和订阅 SSE（服务端持续推送的事件） |
 | `files` | 按会话读取目录、文件信息和 UTF-8 文本，查找文件名与内容 |
 | `session` | 普通会话列表、搜索、库身份、消息片段，以及从快照接续实时更新 |
 | `file` | 用对象参数读取会话目录和文本，复用 `files` |
 | `desktopExtensions` | 用限权凭据读取获准扩展目录、资源及目录修订 |
+| `pluginApps` | 使用可信宿主的管理连接获取 MCP Apps 会话目录和派发回执 |
+| `sessionAccess` | 由可信宿主签发、关闭和撤销限权连接 |
+| `terminal` | 管理 daemon 机器上的终端进程、输入和输出 |
 
 普通会话客户端可用 `session.messagePartImage({ sessionID, messageID, partID }, { signal })` 读取成功的 Read 工具结果中的图片。此方法要求限权凭据和 `scopedSessionReads` 能力版本 3。返回原始 `Response`，界面可用 `response.blob()` 取得图片。
 
@@ -57,9 +71,13 @@ const commands = await client.runtime.listCommands({ cwd: "/workspace" });
 
 `runtime.getDefaults({ cwd })` 返回指定工作目录的模型、提供商、审批和工作模式等默认值。省略 `cwd` 时读取全局默认值。目录路径由 daemon 解释。 `runtime.listCommands({ cwd })` 返回该目录的命令列表。模板命令可作为技能引用随普通消息发送，界面动作和会话操作由调用方映射到对应入口。两种读取都使用已配置的 daemon。
 
+`schedule.getStatus({ signal })` 读取任务和运行汇总，`schedule.list({ status }, { signal })` 按状态查任务，`schedule.listRuns({ taskId, unread, limit }, { signal })` 查运行历史。daemon 使用连接已有的管理凭据核对访问权限。
+
+立即运行前保存 `schedule.prepareRun({ taskId })` 的结果，再把原记录交给 `schedule.trigger(prepared)`。回包丢失后用 `schedule.reconcileRun(prepared)` 查受理结果，确认 `not_received` 后才用原记录重新派发。 [定时任务资源](src/resources/schedule/README.md)
+
 会话快照、reducer（合并快照和事件的函数）、选择函数及同步控制器从根入口导出，供不同界面共用一套恢复流程。请求 metadata 与工具输入/输出保留扩展数据。
 
-CLI、TUI 和 Desktop 与第三方使用同一套生命周期资源。渠道、设置和插件等管理功能由内部 `@vykor/daemon-admin` 的分组入口提供。Desktop 本地便签与其他桌面功能走各自的产品入口。 [公开契约](https://rzx007.github.io/Vykor/client-sdk/reference/overview/) · [首方接入](https://github.com/rzx007/Vykor/blob/main/docs/product-surface-integration.md)
+CLI、TUI 和 Desktop 与第三方共用 SDK 资源。Desktop 本地便签与其他桌面功能走各自的产品入口。 [公开契约](https://rzx007.github.io/Vykor/client-sdk/reference/overview/) · [首方接入](https://github.com/rzx007/Vykor/blob/main/docs/product-surface-integration.md)
 
 ## 可选本机服务管理
 
@@ -85,7 +103,7 @@ Session、Input、Message、Run、Task、Permission 和事件游标由 daemon �
 | [src/](https://github.com/rzx007/Vykor/tree/main/packages/client/src) | 根导出与源码导航 |
 | [src/configuration/](https://github.com/rzx007/Vykor/tree/main/packages/client/src/configuration) | 会话运行配置的公共规则 |
 | [src/protocol/](https://github.com/rzx007/Vykor/tree/main/packages/client/src/protocol) | 协议与能力检查 |
-| [src/resources/](https://github.com/rzx007/Vykor/tree/main/packages/client/src/resources) | 生命周期资源及只读运行能力 |
+| [src/resources/](https://github.com/rzx007/Vykor/tree/main/packages/client/src/resources) | 会话、定时任务和其他 daemon 资源 |
 | [src/service/](https://github.com/rzx007/Vykor/tree/main/packages/client/src/service) | 显式选择的 Node 本机后台管理 |
 | [src/state/](https://github.com/rzx007/Vykor/tree/main/packages/client/src/state) | 快照、事件合并、同步恢复和指定 Run 等待 |
 | [src/transport/](https://github.com/rzx007/Vykor/tree/main/packages/client/src/transport) | HTTP 与 SSE 传输 |

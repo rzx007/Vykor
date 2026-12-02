@@ -1,6 +1,8 @@
 import { updateSettings, loadSettings, SettingsConflictError, type Settings } from "@vykor/host-config";
 import { isDeepStrictEqual } from "node:util";
 import { normalizeSandboxConfig } from "@vykor/sandbox";
+import type { DefaultModelSettingsSnapshot } from "../settings-api.js";
+import { readDefaultModelSettings } from "./configuration/default-model-selection.js";
 
 export interface DaemonSettingsRef {
   current: Settings;
@@ -58,11 +60,22 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 export async function saveSettingsAndRefreshRef(
   ref: DaemonSettingsRef,
   patch: Record<string, unknown>,
-  expected?: { permission?: unknown; sandbox?: unknown; autoReviewMode?: "off" | "risk_based"; maxTurns?: number },
+  expected?: {
+    permission?: unknown;
+    sandbox?: unknown;
+    autoReviewMode?: "off" | "risk_based";
+    maxTurns?: number;
+    defaultModel?: DefaultModelSettingsSnapshot;
+  },
 ): Promise<void> {
   // Persist only the requested fields against durable defaults. Launch overrides
   // remain effective in the daemon, but must never become unrelated file edits.
   await updateSettings(async (latest) => {
+    if (expected?.defaultModel && (
+      !isDeepStrictEqual(readDefaultModelSettings(latest), expected.defaultModel.settings) ||
+      !isDeepStrictEqual(latest.customProviders, expected.defaultModel.customProviders)
+    ))
+      throw new SettingsConflictError("defaultModel");
     if (expected?.maxTurns !== undefined && latest.maxTurns !== expected.maxTurns) throw new SettingsConflictError("maxTurns");
     if (expected?.permission !== undefined && !isDeepStrictEqual(latest.permission, expected.permission)) {
       throw new SettingsConflictError("permission");

@@ -1,14 +1,20 @@
-import type { ModelProviderInfo, VykorClient } from "@rzx/client"
-import { AuthResource, ProviderResource, SystemResource, type AuthStatus, type ProviderInfo } from "@vykor/daemon-admin/configuration"
+import {
+  IncompatibleProtocolError,
+  VykorApiError,
+  type AuthStatus,
+  type ModelProviderInfo,
+  type ProviderInfo,
+  type RemoveProviderConnectionInput,
+  type VykorClient,
+} from "@rzx/client"
 
 import type {
-  ActivateDesktopProviderInput,
   ConnectDesktopProviderInput,
   DesktopProviderCredentialSource,
   DesktopProviderInfo,
   DesktopProviderSnapshot,
   DisconnectDesktopProviderInput,
-  CreateDesktopCustomProviderInput,
+  DesktopCustomProviderInput,
   UpdateDesktopCatalogProviderHeadersInput,
   UpdateDesktopCustomProviderInput,
   RemoveDesktopCustomProviderInput,
@@ -16,29 +22,13 @@ import type {
 import { desktopSessionService } from "../session/session-service"
 import { resolveDesktopRuntimeSnapshot } from "../session/runtime-selection"
 
-type ProviderClient = Pick<VykorClient, "runtime"> & {
-  providers: ProviderResource
-  auth: AuthResource
-  system: SystemResource
-}
-
-async function providerClient(agent: VykorClient): Promise<ProviderClient> {
-  const transport = await desktopSessionService.daemonTransport(agent)
-  return { runtime: agent.runtime, providers: new ProviderResource(transport), auth: new AuthResource(transport), system: new SystemResource(transport) }
-}
+type ProviderClient = Pick<VykorClient, "auth" | "providers" | "runtime" | "system">
 
 export class DesktopProviderService {
   snapshot(options: { refresh?: boolean } = {}): Promise<DesktopProviderSnapshot> {
-    return withDaemonRetry(async (client) => {
-      const [providers, auth, settings, models] = await Promise.all([
-        client.providers.listProviders(),
-        client.auth.getStatus(),
-        client.system.getSettings(),
-        (options.refresh ? client.providers.refreshModels() : client.runtime.listModels())
-          .catch((error) => { if (options.refresh) throw error; return [] }),
-      ])
-      return buildDesktopProviderSnapshot({ providers, auth, settings, models })
-    })
+    return options.refresh
+      ? desktopSessionService.agentClient().then((client) => readProviderSnapshot(client, options))
+      : readWithDaemonRetry(readProviderSnapshot)
   }
 
   async connect(input: ConnectDesktopProviderInput): Promise<DesktopProviderSnapshot> {
@@ -47,57 +37,20 @@ export class DesktopProviderService {
     if (!provider) throw new Error("请选择要连接的供应商。")
     if (!apiKey) throw new Error("请输入 API 密钥。")
 
-    await withDaemonRetry(async (client) => {
-      const catalogProvider = (await client.providers.listProviders()).find(
-        (item) => item.name === provider && item.source === "catalog"
-      )
-      if (catalogProvider) {
-        await client.providers.connectCatalogProvider(provider, {
-          apiKey,
-          ...("headers" in input ? { headers: input.headers } : {}),
-          ...("secretHeaders" in input ? { secretHeaders: input.secretHeaders } : {}),
+    const client = await desktopSessionService.agentClient()
+    const catalog = (await client.providers.listProviders()).some(
+      (item) => item.name === provider && item.source === "catalog"
+    )
+    return writeProviderOnce(client, () => catalog
+      ? client.providers.connectCatalogProvider({
+          provider, apiKey, headers: input.headers, secretHeaders: input.secretHeaders,
         })
-      } else {
-        await client.auth.login({ provider, apiKey })
-      }
-    })
-    if (input.setActive) await this.activate({ provider })
-    return await this.snapshot()
-  }
-
-  async activate(input: ActivateDesktopProviderInput): Promise<DesktopProviderSnapshot> {
-    const provider = normalizeProviderName(input.provider)
-    if (!provider) throw new Error("请选择要使用的供应商。")
-
-    await withDaemonRetry(async (client) => {
-      const requestedModel = input.model?.trim()
-      await client.system.patchSettings({
-        provider,
-        ...(requestedModel ? { model: requestedModel } : {}),
-      })
-    })
-    return await this.snapshot()
+      : client.auth.login({ provider, apiKey })
+    )
   }
 
   async disconnect(input: DisconnectDesktopProviderInput): Promise<DesktopProviderSnapshot> {
-    const provider = normalizeProviderName(input.provider)
-    if (!provider) throw new Error("请选择要断开的供应商。")
-
-    await withDaemonRetry(async (client) => {
-      const settings = await client.system.getSettings()
-      const defaultChanged = await prepareDefaultRemoval(client, provider, settings, input)
-      const catalogProvider = (await client.providers.listProviders()).find(
-        (item) => item.name === provider && item.source === "catalog"
-      )
-      try {
-        if (catalogProvider) await client.providers.disconnectCatalogProvider(provider)
-        else await client.auth.logout({ provider })
-      } catch (error) {
-        await rollbackDefaultRemoval(client, settings, defaultChanged)
-        throw error
-      }
-    })
-    return await this.snapshot()
+    return await this.removeConnection(input, "disconnect")
   }
 
   async updateCatalogHeaders(
@@ -106,49 +59,75 @@ export class DesktopProviderService {
     const provider = normalizeProviderName(input.provider)
     if (!provider) throw new Error("请选择要更新的目录供应商。")
 
-    await withDaemonRetry((client) =>
-      input.secretHeaders === undefined
-        ? client.providers.updateCatalogProviderHeaders(provider, input.headers)
-        : client.providers.updateCatalogProviderHeaders(provider, input.headers, {
-            secretHeaders: input.secretHeaders,
-          })
+    const client = await desktopSessionService.agentClient()
+    return writeProviderOnce(client, () =>
+      client.providers.updateCatalogProviderHeaders({ ...input, provider })
     )
-    return await this.snapshot()
   }
 
-  async createCustom(input: CreateDesktopCustomProviderInput): Promise<DesktopProviderSnapshot> {
-    await withDaemonRetry(async (client) => {
-      await client.providers.createCustomProvider(input)
-      if (input.setActive) {
-        await client.system.patchSettings({ provider: input.id, model: input.models[0]?.id })
-      }
-    })
-    return await this.snapshot()
+  async createCustom(input: DesktopCustomProviderInput): Promise<DesktopProviderSnapshot> {
+    const client = await desktopSessionService.agentClient()
+    return writeProviderOnce(client, () => client.providers.createCustomProvider(input))
   }
 
   async updateCustom(input: UpdateDesktopCustomProviderInput): Promise<DesktopProviderSnapshot> {
-    await withDaemonRetry((client) =>
-      client.providers.updateCustomProvider(input.provider, input.value)
-    )
-    return await this.snapshot()
+    const client = await desktopSessionService.agentClient()
+    return writeProviderOnce(client, () => client.providers.updateCustomProvider(input))
   }
 
   async removeCustom(input: RemoveDesktopCustomProviderInput): Promise<DesktopProviderSnapshot> {
-    await withDaemonRetry(async (client) => {
-      const settings = await client.system.getSettings()
-      const defaultChanged = await prepareDefaultRemoval(client, input.provider, settings, input)
-      try {
-        await client.providers.removeCustomProvider(input.provider)
-      } catch (error) {
-        await rollbackDefaultRemoval(client, settings, defaultChanged)
-        throw error
-      }
-    })
-    return await this.snapshot()
+    return await this.removeConnection(input, "remove")
+  }
+
+  private async removeConnection(
+    input: DisconnectDesktopProviderInput,
+    kind: RemoveProviderConnectionInput["kind"]
+  ): Promise<DesktopProviderSnapshot> {
+    const provider = normalizeProviderName(input.provider)
+    if (!provider) throw new Error("请选择要移除连接的供应商。")
+    const { expectedRevision, replacement, disableDefault } = input
+    const client = await desktopSessionService.agentClient()
+    return writeProviderOnce(client, () => client.providers.removeConnection({
+      provider, kind, expectedRevision, replacement, disableDefault,
+    }), "供应商连接已移除，但读取最新状态失败。")
   }
 }
 
 export const desktopProviderService = new DesktopProviderService()
+
+async function writeProviderOnce(
+  client: ProviderClient,
+  write: () => Promise<unknown>,
+  readFailure = "供应商设置已保存，但读取最新状态失败。"
+): Promise<DesktopProviderSnapshot> {
+  let mutationNotice: string | undefined
+  try {
+    await write()
+  } catch (error) {
+    if (error instanceof IncompatibleProtocolError ||
+      error instanceof VykorApiError && (error.status < 500 || error.status === 501)) throw error
+    mutationNotice = "供应商操作结果待核对。请查看最新状态后再操作。"
+  }
+  try {
+    const snapshot = await readProviderSnapshot(client)
+    return mutationNotice ? { ...snapshot, mutationNotice } : snapshot
+  } catch (error) {
+    throw new Error(mutationNotice ?? readFailure, { cause: error })
+  }
+}
+
+async function readProviderSnapshot(
+  client: ProviderClient,
+  options: { refresh?: boolean } = {}
+): Promise<DesktopProviderSnapshot> {
+  const [providers, auth, settings, models] = await Promise.all([
+    client.providers.listProviders(),
+    client.auth.getStatus(),
+    client.system.getSettings(),
+    options.refresh ? client.providers.refreshModels() : client.runtime.listModels(),
+  ])
+  return buildDesktopProviderSnapshot({ providers, auth, settings, models })
+}
 
 export function buildDesktopProviderSnapshot(input: {
   providers: ProviderInfo[]
@@ -343,70 +322,11 @@ function normalizeProviderName(value: string): string {
   return value.trim().toLowerCase()
 }
 
-async function prepareDefaultRemoval(
-  client: ProviderClient,
-  provider: string,
-  settings: Record<string, unknown>,
-  input: { replacement?: { provider: string; model: string }; disableDefault?: boolean }
-) {
-  if (settings.modelDisabled === true) return false
-  const modelProviders = await client.runtime.listModels()
-  if (
-    settings.provider !== provider &&
-    resolveDesktopRuntimeSnapshot(
-      modelProviders.flatMap((item) => item.models),
-      settings
-    ).defaultProvider !== provider
-  )
-    return false
-  if (input.replacement) {
-    if (input.replacement.provider === provider) throw new Error("替代默认模型必须来自其他供应商。")
-    const models = modelProviders.flatMap((item) => item.models)
-    if (
-      !models.some(
-        (item) =>
-          item.providerName === input.replacement!.provider && item.id === input.replacement!.model
-      )
-    )
-      throw new Error("替代默认模型不可用，请重新选择。")
-    await client.system.patchSettings({ ...input.replacement, effort: "", modelDisabled: false })
-  } else if (input.disableDefault === true) {
-    await client.system.patchSettings({ modelDisabled: true })
-  } else
-    throw new Error("这是当前默认连接。请明确选择替代默认模型，或确认关闭新任务默认模型后再移除。")
-  return true
-}
-
-async function rollbackDefaultRemoval(
-  client: ProviderClient,
-  settings: Record<string, unknown>,
-  changed: boolean
-) {
-  if (!changed) return
+async function readWithDaemonRetry<T>(operation: (client: ProviderClient) => Promise<T>): Promise<T> {
   try {
-    await client.system.patchSettings({
-      provider: settings.provider ?? "auto",
-      model: settings.model,
-      effort: settings.effort ?? "",
-      modelDisabled: settings.modelDisabled === true,
-    })
-  } catch {
-    throw new Error("连接移除失败，默认模型回退也失败。请重新读取供应商与默认模型状态后重试。")
-  }
-}
-
-async function withDaemonRetry<T>(operation: (client: ProviderClient) => Promise<T>): Promise<T> {
-  try {
-    return await operation(await providerClient(await desktopSessionService.agentClient()))
+    return await operation(await desktopSessionService.agentClient())
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    if (
-      !message.includes("Failed to fetch") &&
-      !message.includes("ECONNREFUSED") &&
-      !message.includes("ECONNRESET")
-    ) {
-      throw error
-    }
-    return await operation(await providerClient(await desktopSessionService.refreshAgentClient()))
+    if (!(error instanceof Error) || !/failed to fetch|fetch failed|ECONNREFUSED|ECONNRESET/i.test(error.message)) throw error
+    return await operation(await desktopSessionService.refreshAgentClient())
   }
 }

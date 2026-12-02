@@ -6,7 +6,6 @@ import type { IpcContribution } from "../../core/ipc/types"
 import type { AppContext } from "../../core/app-context"
 import { desktopSessionService } from "../session/session-service"
 import { desktopRendererSessionAccess } from "../session/renderer-session-access"
-import { AttachmentStorageResource } from "./attachment-storage-resource"
 import { createAttachmentService, type DesktopAttachmentService } from "./attachment-service"
 import type { AttachmentReadAccess } from "./attachment-support"
 
@@ -73,8 +72,7 @@ async function getDefaultService(): Promise<DesktopAttachmentService> {
     const capabilities = await (await desktopSessionService.agentClient()).protocol.capabilities()
     const service = createAttachmentService({
       maxBytesPerFile: capabilities.attachments?.limits.maxBytesPerFile ?? 100 * 1024 * 1024,
-      getStorageClient: async () =>
-        new AttachmentStorageResource(await desktopSessionService.daemonTransport()),
+      getStorageClient: async () => (await desktopSessionService.agentClient()).attachments,
       temporaryRoot: app.getPath("temp"),
       openPath: (path) => shell.openPath(path),
       chooseSavePath: async (displayName) => {

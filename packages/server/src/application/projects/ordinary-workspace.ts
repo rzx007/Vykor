@@ -1,14 +1,12 @@
-import { execFile } from "node:child_process";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import { promisify } from "node:util";
 import { computeChildAgentWorktreeBaseDir, type GitRunner } from "@vykor/agent-runtime";
 import { resolveGitRepository } from "@vykor/host-config";
-import { hostPathToWslPath, wslPathToHostPath } from "@vykor/sandbox";
+import { hostPathToWslPath } from "@vykor/sandbox";
 import { createDesktopGitWorktree } from "./desktop-git-workspaces.js";
+import { runWorkspaceGit, type WorkspaceGitEnvironment } from "./workspace-git.js";
 
-const runFile = promisify(execFile);
-type GitEnvironment = { kind: "native" | "wsl"; distribution?: string };
+type GitEnvironment = WorkspaceGitEnvironment;
 type WorkspaceInput = {
   id: string; cwd: string; settingsRoot?: string; dataRoot: string;
   location: "current" | "worktree"; environment: GitEnvironment; assertCurrent(): void;
@@ -100,20 +98,12 @@ function ordinaryGitRunner(input: WorkspaceInput): GitRunner {
         input.assertCurrent();
         args = args.map((argument, index) => index === targetIndex ? pathForGit(argument) : argument);
       }
-      const command = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", pathForGit(cwd), ...args];
-      const wsl = input.environment.kind === "wsl";
-      const distribution = input.environment.distribution;
-      const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
-      for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"])
-        delete (env as NodeJS.ProcessEnv)[key];
-      const { stdout } = await runFile(wsl ? "wsl.exe" : "git", wsl
-        ? [...(distribution ? ["--distribution", distribution] : []), "--exec", "git", ...command] : command,
-      { env, windowsHide: true, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
-      return { code: 0, stdout: wsl && args[1] === "list" ? stdout.replace(/^worktree (.+)$/gm,
-        (line, path: string) => wslPathToHostPath(path.trim()) ? "worktree " + wslPathToHostPath(path.trim()) : line) : stdout, stderr: "" };
     } catch (error) {
       input.assertCurrent();
       return { code: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
     }
+    const result = await runWorkspaceGit(args, cwd, input.environment);
+    if (result.code !== 0) input.assertCurrent();
+    return result;
   };
 }

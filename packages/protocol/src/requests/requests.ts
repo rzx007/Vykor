@@ -3,6 +3,7 @@ import { parsePluginAppComposerContexts } from "../extensions/plugin-apps.js";
 import {
   readRuntimeMetadata,
 } from "../runtime/runtime-config.js";
+import type { UpdateScheduledTaskRequest } from "../runtime/scheduled.js";
 import type {
   AdmitPromptAttachmentInput,
   AdmitPromptInput,
@@ -12,7 +13,6 @@ import type {
   ReplyPermissionInput,
   ScheduledPermissionProfile,
   ScheduledStopPolicy,
-  UpdateScheduledTaskInput,
   UpdateSessionInput,
   ClearSessionWorktreeBindingInput,
 } from "../session/session.js";
@@ -487,7 +487,7 @@ export function parseCreateScheduledTaskRequest(
 
 export function parseUpdateScheduledTaskRequest(
   value: unknown,
-): UpdateScheduledTaskInput {
+): UpdateScheduledTaskRequest {
   const body = record(value);
   if ("id" in body) {
     throw new ProtocolValidationError("id cannot be changed", "id");
@@ -499,9 +499,14 @@ export function parseUpdateScheduledTaskRequest(
     integer: true,
     minimum: 0,
   });
+  const expectedUpdatedAt = optionalNumber(body, "expectedUpdatedAt", { integer: true, minimum: 0 });
+  if (typeof expectedUpdatedAt !== "number") {
+    throw new ProtocolValidationError("expectedUpdatedAt is required", "expectedUpdatedAt");
+  }
   const { id: _id, ...patch } = parsed;
   return {
     ...patch,
+    expectedUpdatedAt,
     ...(lastRunAt !== undefined
       ? { lastRunAt: lastRunAt as number | null }
       : {}),

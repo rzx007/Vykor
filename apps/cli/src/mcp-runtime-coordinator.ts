@@ -1,9 +1,8 @@
 import {
   IncompatibleProtocolError,
-  HttpTransport,
   VykorApiError,
+  VykorClient,
 } from "@rzx/client";
-import { McpResource } from "@vykor/daemon-admin/mcp";
 import type { McpRuntimeConnectionCoordinator } from "@vykor/mcp";
 import type { McpRuntimeSyncResult, McpServerIdentity } from "@vykor/host-config";
 import { readDaemonRegistry } from "@vykor/server";
@@ -40,7 +39,7 @@ export function createCliMcpRuntimeCoordinator(
 ): McpRuntimeConnectionCoordinator {
   const readRegistry = options.readRegistry ?? (() => readDaemonRegistry());
   const createClient =
-    options.createClient ?? ((clientOptions) => ({ mcp: new McpResource(new HttpTransport(clientOptions)) }));
+    options.createClient ?? ((clientOptions) => new VykorClient(clientOptions));
 
   const invoke = async (
     identity: McpServerIdentity,

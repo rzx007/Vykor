@@ -18,6 +18,6 @@
 
 ## 文件和测试
 
-会话和 Git 的宿主操作留在 `session-operations.ts` 或现有对应辅助文件。项目登记与 daemon 管理传输分别在 `project-resource.ts` 和 `daemon-maintenance-resource.ts`。跨窗口状态由绑定模块负责，请求内的取消信号随具体业务入口传递。
+会话宿主操作留在 `session-operations.ts` 或现有辅助文件。登记项目、查看分支和修改分支用 `@rzx/client` 的管理资源，由 daemon 在项目所在环境核实目录和 Git。主进程仍提供离线目录选择和本机 Git 判断。跨窗口状态由绑定模块负责，请求内的取消信号随具体业务入口传递。
 
 新测试放在 `__test__/`。`agent-host-binding.test.ts` 覆盖辅助绑定等待时的切换、关闭和销毁，也检查 A→B→A 的低快照拒绝。`session-subscription-service.opening.test.ts` 覆盖主绑定刷新、窗口隔离和断线恢复。

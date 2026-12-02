@@ -93,8 +93,8 @@ export function SkillDetail({
     setRemoving(true)
     const failure = await onRemove()
     setRemoving(false)
+    setConfirm(false)
     if (failure) setError(failure)
-    else setConfirm(false)
   }
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>

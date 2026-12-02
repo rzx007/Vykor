@@ -37,6 +37,7 @@ function rememberQuery(key: string, entry: CacheEntry): void {
 export type GitChangesQueryOptions = {
   force?: boolean
   maxAgeMs?: number
+  connectionVersion?: number
 }
 
 function normalizedScope(scope: DesktopGitDiffScope | undefined): DesktopGitDiffScope {
@@ -49,15 +50,16 @@ export function normalizedRootPath(rootPath: string): string {
   return isWindowsPath ? normalized.toLowerCase() : normalized
 }
 
-function queryKey(input: DesktopGitChangesInput): string {
-  return `${normalizedRootPath(input.rootPath)}\u0000${normalizedScope(input.scope)}\u0000${input.ignoreWhitespace === true}`
+function queryKey(input: DesktopGitChangesInput, options: GitChangesQueryOptions): string {
+  return JSON.stringify([input.sessionId, options.connectionVersion,
+    normalizedRootPath(input.rootPath), normalizedScope(input.scope), input.ignoreWhitespace === true])
 }
 
 export function queryGitChanges(
   input: DesktopGitChangesInput,
   options: GitChangesQueryOptions = {}
 ): Promise<DesktopGitChangesResult> {
-  const key = queryKey(input)
+  const key = queryKey(input, options)
   const current = entries.get(key)
   if (current?.inFlight) return current.inFlight
 

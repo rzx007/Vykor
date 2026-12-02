@@ -1,19 +1,25 @@
-import type { AttachmentAssetRecord } from "@rzx/client"
-import type { AttachmentStorageResource } from "./attachment-storage-resource"
+import type { AttachmentAssetRecord, AttachmentResource } from "@rzx/client"
 
 export interface AttachmentReadAccess {
   signal: AbortSignal
   get(id: string): Promise<AttachmentAssetRecord>
   download(id: string): Promise<Response>
 }
-export type AttachmentStorageClient = Pick<AttachmentStorageResource, "scanStorage" | "repairStorage" | "gcStorage">
+export type AttachmentStorageClient = Pick<
+  AttachmentResource,
+  "scanStorage" | "repairStorage" | "gcStorage"
+>
 export interface AttachmentFileSystem {
   mkdtemp(prefix: string): Promise<string>
   writeFile(path: string, bytes: Uint8Array): Promise<void>
   rm(path: string, options: { recursive: true; force: true }): Promise<void>
 }
 export class DesktopAttachmentServiceError extends Error {
-  constructor(readonly code: string, message: string, readonly retryable = false) {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly retryable = false
+  ) {
     super(message)
     this.name = "DesktopAttachmentServiceError"
   }
@@ -28,6 +34,8 @@ export function serviceError(code: string): DesktopAttachmentServiceError {
   return new DesktopAttachmentServiceError(code, messages[code] ?? "附件操作失败。")
 }
 export function safeDisplayName(value: string): string {
-  const printable = [...value].map(character => character.charCodeAt(0) < 32 ? "_" : character).join("")
+  const printable = [...value]
+    .map((character) => (character.charCodeAt(0) < 32 ? "_" : character))
+    .join("")
   return printable.replace(/[<>:"/\\|?*]/g, "_").trim() || "attachment"
 }

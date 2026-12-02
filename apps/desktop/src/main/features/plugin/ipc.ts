@@ -16,7 +16,6 @@ type PluginIpcService = Pick<
   DesktopPluginService,
   | "marketplace"
   | "marketplaceCatalog"
-  | "marketplaceSources"
   | "marketplaceAddSource"
   | "marketplaceSetSourceEnabled"
   | "marketplaceRemoveSource"
@@ -25,7 +24,6 @@ type PluginIpcService = Pick<
   | "enable"
   | "disable"
   | "uninstall"
-  | "reload"
   | "importArchive"
   | "confirmArchive"
   | "cancelArchive"
@@ -53,7 +51,6 @@ export function createPluginIpcContribution(service: PluginIpcService): IpcContr
             return service.marketplaceCatalog({ cwd: value.cwd, refresh: value.refresh })
           },
         },
-        { channel: IpcChannels.marketplaceSources, handler: () => service.marketplaceSources() },
         {
           channel: IpcChannels.marketplaceAddSource,
           handler: (event, input) => {
@@ -140,10 +137,6 @@ export function createPluginIpcContribution(service: PluginIpcService): IpcContr
         {
           channel: IpcChannels.pluginUninstall,
           handler: (_event, input) => service.uninstall(input as DesktopPluginActionInput),
-        },
-        {
-          channel: IpcChannels.pluginReload,
-          handler: (_event, input) => service.reload(input as DesktopPluginContextInput),
         },
         {
           channel: IpcChannels.pluginImportArchive,

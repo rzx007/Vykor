@@ -1,4 +1,4 @@
-/** External lifecycle consumer. Product administration is intentionally absent. */
+/** External consumer of the public daemon SDK. */
 import { VykorClient, CURRENT_PROTOCOL_VERSION, checkProtocolCompatibility, supportsFeature,
   VykorApiError, IncompatibleProtocolError, SessionSyncController, syncEvents, waitForRun,
   applyEvent, createInitialClientState, selectFirstPendingPermission, type ModelProviderInfo, type SkillSnapshot,
@@ -9,13 +9,27 @@ import { VykorClient, CURRENT_PROTOCOL_VERSION, checkProtocolCompatibility, supp
   type SessionFindFilesResult, type SessionSearchFilesResult, type SessionFileSearchMatch,
   type SessionFileListOptions, type SessionFileReadOptions, type SessionFileFindOptions,
   type SessionFileSearchOptions, type SessionFileErrorCode,
+  ScheduleResource, type ScheduledRunRecord, type ScheduledTaskRecord, type ScheduledTaskStatusSummary,
+  type CreateScheduledTaskInput, type PreparedScheduleRun, type ScheduledRunRequestAccepted, type ScheduledRunRequestResult,
+  type UpdateScheduledTaskRequest,
+  SystemResource, type OutputStyleInfo, type PermissionDecision,
+  type PermissionSettingsSnapshot, type PortableSettings, type PortableSettingsPreview,
+  type RuntimeEnvironmentSettingsSnapshot,
+  KnowledgeResource, type MemoryListResponse, type ProjectFactRecord,
+  DevelopmentResource, ProjectResource, type GitReviewChangesResult, type ManagedProjectRecord,
+  ChannelResource, type ChannelRuntimeStatus, type ChannelStatusSnapshot,
+  McpResource, type McpServerSummary, type OAuthOperationEvent,
+  PluginResource, type MarketplaceCatalog, type PluginArchivePreview, type PluginInfo,
+  PluginAppResource, type PluginAppActionResponse, type PluginAppSource,
+  SkillResource, type SkillMarketplaceEntry,
 } from "@rzx/client";
 // @ts-expect-error product data is not part of the lifecycle SDK
 import type { NoteRecord } from "@rzx/client";
-// @ts-expect-error product installation is private
-import type { MarketplaceCatalog } from "@rzx/client";
-// @ts-expect-error plugin application UI is private
-import type { PluginAppConversationRequest } from "@rzx/client";
+
+export async function consumePluginAppReceipt(client: VykorClient, source: PluginAppSource, signal: AbortSignal): Promise<PluginAppActionResponse> {
+  const apps: PluginAppResource = client.pluginApps;
+  return await apps.getAction({ source, requestId: "original-request" }, { signal });
+}
 
 export async function consumeOrdinaryTemporaryApi(client: VykorClient, signal: AbortSignal): Promise<void> {
   const target = await client.session.prepare({ sessionID: "temporary-original" }, { signal, temporary: true });
@@ -104,6 +118,102 @@ export async function consumePublicApi(client: VykorClient, signal: AbortSignal)
   await client.sessions.delete(session.id, { signal });
 }
 
+export async function readScheduledTasks(client: VykorClient, signal: AbortSignal) {
+  const schedule: ScheduleResource = client.schedule;
+  const status: ScheduledTaskStatusSummary = await schedule.getStatus({ signal });
+  const tasks: ScheduledTaskRecord[] = await schedule.list({ status: "active" }, { signal });
+  const runs: ScheduledRunRecord[] = await schedule.listRuns({ taskId: tasks[0]?.id, unread: false, limit: 20 }, { signal });
+  return { status, tasks, runs };
+}
+
+export async function writeScheduledTask(client: VykorClient, input: CreateScheduledTaskInput, signal: AbortSignal) {
+  const task = await client.schedule.create(input, { signal });
+  const edit: UpdateScheduledTaskRequest = { status: "paused", expectedUpdatedAt: task.updatedAt };
+  const updated = await client.schedule.update({ taskId: task.id, ...edit }, { signal });
+  const prepared: PreparedScheduleRun = await client.schedule.prepareRun({ taskId: updated.id }, { signal });
+  const accepted: ScheduledRunRequestAccepted = await client.schedule.trigger(prepared, { signal });
+  await client.schedule.setRunUnread({ runId: accepted.runId, unread: false }, { signal });
+  const checked: ScheduledRunRequestResult = await client.schedule.reconcileRun(prepared, { signal });
+  await client.schedule.remove({ taskId: task.id }, { signal });
+  // @ts-expect-error editing must match the revision of the task read by the caller
+  await client.schedule.update({ taskId: task.id, name: "changed" }, { signal });
+  return checked;
+}
+
+export async function consumeSystemSettings(client: VykorClient, signal: AbortSignal) {
+  const system: SystemResource = client.system;
+  const settings: Record<string, unknown> = await system.getSettings({ signal });
+  const updated = await system.patchSettings({ path: "plugins.enabled", value: false }, { signal });
+  const profile: string = await system.getProfileStatus({ signal });
+  const initialized: string = await system.initProfile({ signal });
+  const styles: OutputStyleInfo[] = await system.listOutputStyles({ signal });
+  const cwd = "/daemon-workspace";
+  const runtime: RuntimeEnvironmentSettingsSnapshot = await system.runtimeEnvironment({ cwd }, { signal });
+  await system.checkRuntimeEnvironment({ cwd, config: runtime.effective }, { signal });
+  await system.saveRuntimeEnvironment({ cwd, config: null, expected: runtime.projectConfig }, { signal });
+  const permissions: PermissionSettingsSnapshot = await system.permissionSettings({ cwd }, { signal });
+  const decision: PermissionDecision = await system.checkPermissionSettings({
+    cwd, toolName: "Read", path: "README.md", permission: permissions.permission,
+  }, { signal });
+  const portable: PortableSettings = await system.exportPortable({ signal });
+  const preview: PortableSettingsPreview = await system.previewPortable(portable, { signal });
+  await system.applyPortable({
+    libraryID: preview.libraryID, value: preview.value, expected: preview.baseline, categories: ["general"],
+  }, { signal });
+  const personalization = await system.personalization({ projectId: "project" }, { signal });
+  await system.updatePersonalization({
+    projectId: personalization.projectId, value: personalization.effective, expected: personalization.configured,
+  }, { signal });
+  return { settings, updated, profile, initialized, styles, decision };
+}
+
+export async function consumeProjectKnowledge(client: VykorClient, cwd: string, signal: AbortSignal) {
+  const knowledge: KnowledgeResource = client.knowledge;
+  const memory: MemoryListResponse = await knowledge.listMemory({ cwd, signal });
+  const facts: ProjectFactRecord[] = (await knowledge.listFacts({ cwd, signal })).facts;
+  const context = await knowledge.getContextStatus({ cwd, signal });
+  return { memory, facts, context };
+}
+
+export async function consumeWorkspace(client: VykorClient, sessionId: string, signal: AbortSignal) {
+  const projects: ProjectResource = client.projects;
+  const development: DevelopmentResource = client.development;
+  const records: ManagedProjectRecord[] = await projects.list({ signal });
+  const changes: GitReviewChangesResult = await development.changes({ sessionId, scope: "staged" }, { signal });
+  return { records, changes };
+}
+
+export async function consumeChannels(client: VykorClient, signal: AbortSignal) {
+  const channels: ChannelResource = client.channels;
+  const runtime: ChannelRuntimeStatus = await channels.runtimeStatus({ signal });
+  const status: ChannelStatusSnapshot = await channels.getStatus({ connector: "feishu", limit: 10 }, { signal });
+  return { runtime, status };
+}
+
+export async function consumeMcp(client: VykorClient, loginId: string, signal: AbortSignal) {
+  const mcp: McpResource = client.mcp;
+  const servers: McpServerSummary[] = (await mcp.list({ signal })).servers;
+  for await (const event of mcp.watchLogin(loginId, { signal })) {
+    const update: OAuthOperationEvent = event;
+    if (update.event === "mcp.oauth.login.completed") break;
+  }
+  return servers;
+}
+
+export async function consumePlugins(client: VykorClient, cwd: string, signal: AbortSignal) {
+  const resource: PluginResource = client.plugins;
+  const plugins: PluginInfo[] = (await resource.list({ cwd, signal })).plugins;
+  const preview: PluginArchivePreview = await resource.previewArchive({ cwd, archivePath: "/plugin.zip" }, { signal });
+  const catalog: MarketplaceCatalog = await resource.marketplaceCatalog({ cwd, refresh: true }, { signal });
+  return { plugins, preview, catalog };
+}
+
+export async function consumeSkillMarketplace(client: VykorClient, signal: AbortSignal) {
+  const resource: SkillResource = client.skills;
+  const skills: SkillMarketplaceEntry[] = await resource.listSkillMarketplace({ signal });
+  return skills;
+}
+
 export async function readOrdinaryActivity(client: VykorClient, signal: AbortSignal): Promise<string[]> {
   for await (const update of client.session.activity({ signal })) {
     const baseline: SessionActivityUpdate = update;
@@ -153,20 +263,10 @@ export async function consumeReadImage(
 export function rejectApplicationApi(client: VykorClient): void {
   // @ts-expect-error product notes are private
   client.notes;
-  // @ts-expect-error delivery channels are private
-  client.channels;
-  // @ts-expect-error scheduled product tasks are private
+  // @ts-expect-error the resource is named schedule
   client.schedules;
-  // @ts-expect-error daemon administration is private
-  client.system;
-  // @ts-expect-error provider credentials are private
-  client.providers;
-  // @ts-expect-error plugin installation is private
-  client.plugins;
   // @ts-expect-error terminal administration is private
   client.terminals;
-  // @ts-expect-error storage administration is private
-  client.attachments.scanStorage();
   // @ts-expect-error desktop worktree cleanup is private
   client.sessions.clearWorktreeBinding;
   // @ts-expect-error application contexts are not an Agent prompt field

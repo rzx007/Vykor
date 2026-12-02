@@ -1,11 +1,12 @@
 import { IpcChannels } from "../../../shared/ipc-channels"
+import { localGitReviewService } from "@vykor/server"
 import type {
   DesktopGitChangesInput,
   DesktopGitFileDiffInput,
   DesktopGitIsRepositoryInput,
 } from "../../../shared/git-types"
 import type { IpcContribution } from "../../core/ipc/types"
-import { gitService } from "./git-service"
+import { desktopSessionService } from "../session/session-service"
 
 export const gitIpcContribution: IpcContribution = {
   id: "git",
@@ -13,15 +14,30 @@ export const gitIpcContribution: IpcContribution = {
     return [
       {
         channel: IpcChannels.gitChanges,
-        handler: (_event, input) => gitService.changes(input as DesktopGitChangesInput),
+        handler: async (_event, input) => {
+          const { sessionId, rootPath, ...options } = input as DesktopGitChangesInput
+          if (!sessionId) return localGitReviewService.changes({ rootPath, ...options })
+          const { development } = await desktopSessionService.agentClient()
+          return development.changes({ sessionId, ...options })
+        },
       },
       {
         channel: IpcChannels.gitFileDiff,
-        handler: (_event, input) => gitService.fileDiff(input as DesktopGitFileDiffInput),
+        handler: async (_event, input) => {
+          const { sessionId, rootPath, ...options } = input as DesktopGitFileDiffInput
+          if (!sessionId) return localGitReviewService.fileDiff({ rootPath, ...options })
+          const { development } = await desktopSessionService.agentClient()
+          return development.fileDiff({ sessionId, ...options })
+        },
       },
       {
         channel: IpcChannels.gitIsRepository,
-        handler: (_event, input) => gitService.isRepository(input as DesktopGitIsRepositoryInput),
+        handler: async (_event, input) => {
+          const { sessionId, path } = input as DesktopGitIsRepositoryInput
+          if (!sessionId) return localGitReviewService.isRepository({ path })
+          const { development } = await desktopSessionService.agentClient()
+          return development.isRepository({ sessionId })
+        },
       },
     ]
   },

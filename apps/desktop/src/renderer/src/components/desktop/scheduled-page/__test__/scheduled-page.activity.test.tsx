@@ -108,6 +108,7 @@ describe("Scheduled detail read semantics", () => {
     }))
     useDesktopSessionStore.setState({
       activity: createActivityState(),
+      daemonStatus: { phase: "idle", message: "test", updatedAt: 0 },
       selectedScheduledTaskId: null,
     })
     Object.defineProperty(window, "desktop", {
@@ -116,7 +117,9 @@ describe("Scheduled detail read semantics", () => {
         schedules: {
           status: vi.fn(async () => ({ unread: runs.filter((run) => run.unread).length })),
           list: vi.fn(async () => tasks.map((task) => ({ ...task }))),
-          runNow: vi.fn(async () => undefined),
+          runNow: vi.fn(async () => ({ status: "accepted", runId: "fixture-run" })),
+          pendingRuns: vi.fn(async () => []),
+          reconcileRun: vi.fn(),
           listRuns: vi.fn(async (options: { taskId?: string; unread?: boolean; limit?: number }) =>
             runs
               .filter(
@@ -198,6 +201,109 @@ describe("Scheduled detail read semantics", () => {
       expect(runs.filter((run) => run.taskId === "a" && run.unread)).toHaveLength(0)
     )
     expect(runs.find((run) => run.id === "b-0")?.unread).toBe(true)
+  })
+
+  it("checks the triggered task when its response is lost while another task is selected", async () => {
+    const api = window.desktop.schedules
+    const runNow = vi.mocked(api.runNow)
+    const target = { taskId: "a", recovery: "original-request" }
+    runNow.mockResolvedValueOnce({ status: "pending", target })
+    const reconcile = vi.mocked(api.reconcileRun)
+    reconcile.mockRejectedValueOnce(new Error("offline"))
+    await act(async () => {
+      root.render(<ScheduledPage onStartConversation={vi.fn()} onOpenConversation={vi.fn()} onSessionListChanged={vi.fn()} />)
+    })
+    await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 0)) })
+    await act(async () => {
+      const taskB = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent === "b")!
+      taskB.click()
+    })
+    await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 0)) })
+    expect(useDesktopSessionStore.getState().selectedScheduledTaskId).toBe("b")
+    vi.mocked(api.listRuns).mockClear()
+    vi.mocked(api.setRunUnread).mockClear()
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-run-now="a"]')!.click() })
+
+    expect(runNow).toHaveBeenCalledExactlyOnceWith({ taskId: "a" })
+    expect(api.listRuns).not.toHaveBeenCalled()
+    expect(api.setRunUnread).not.toHaveBeenCalled()
+    expect(container.textContent).toContain("run-b:succeeded")
+    expect(container.textContent).toContain("暂未确认定时任务操作结果")
+
+    const click = async (label: string) => act(async () => {
+      Array.from(container.querySelectorAll("button")).find((button) => button.textContent === label)!.click()
+    })
+    await click("核对运行")
+    expect(reconcile).toHaveBeenCalledExactlyOnceWith(target)
+    expect(container.textContent).toContain("暂未确认定时任务操作结果")
+    expect(runNow).toHaveBeenCalledTimes(1)
+
+    reconcile.mockResolvedValueOnce({ status: "not_received" })
+    vi.mocked(api.pendingRuns).mockResolvedValue([target])
+    await act(async () => {
+      useDesktopSessionStore.setState({ daemonStatus: { phase: "ready", message: "test", updatedAt: 1 } })
+    })
+    expect(reconcile).toHaveBeenLastCalledWith(target)
+    expect(runNow).toHaveBeenCalledTimes(1)
+
+    runNow.mockResolvedValueOnce({ status: "accepted", runId: "original-run" })
+    await click("重试原请求")
+    expect(runNow).toHaveBeenLastCalledWith(target)
+    expect(container.textContent).toContain("run-b:succeeded")
+    expect(container.textContent).not.toContain("重试原请求")
+  })
+
+  it("checks the earlier request instead of triggering again after leaving and returning to the page", async () => {
+    const api = window.desktop.schedules
+    const target = { taskId: "a", recovery: "original-request" }
+    const page = () => <ScheduledPage onStartConversation={vi.fn()} onOpenConversation={vi.fn()} onSessionListChanged={vi.fn()} />
+    vi.mocked(api.runNow).mockResolvedValueOnce({ status: "pending", target })
+    vi.mocked(api.reconcileRun).mockResolvedValueOnce({ status: "accepted", runId: "original-run" })
+
+    await act(async () => { root.render(page()) })
+    await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 0)) })
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-run-now="a"]')!.click() })
+    expect(container.textContent).toContain("暂未确认定时任务操作结果")
+
+    await act(async () => { root.render(<div>Another route</div>) })
+    vi.mocked(api.pendingRuns).mockResolvedValue([target])
+    await act(async () => { root.render(page()) })
+    await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 0)) })
+    expect(container.textContent).toContain("暂未确认定时任务操作结果")
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-run-now="a"]')!.click() })
+
+    expect(api.reconcileRun).toHaveBeenCalledExactlyOnceWith(target)
+    expect(api.runNow).toHaveBeenCalledExactlyOnceWith({ taskId: "a" })
+    expect(container.textContent).not.toContain("暂未确认定时任务操作结果")
+  })
+
+  it("keeps the original pending run out of a replacement library with the same task ID", async () => {
+    const api = window.desktop.schedules
+    const target = { taskId: "a", recovery: "original-request" }
+    const runNow = vi.mocked(api.runNow)
+    runNow.mockResolvedValueOnce({ status: "pending", target })
+    await act(async () => {
+      root.render(<ScheduledPage onStartConversation={vi.fn()} onOpenConversation={vi.fn()} onSessionListChanged={vi.fn()} />)
+    })
+    await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 0)) })
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-run-now="a"]')!.click() })
+    expect(container.textContent).toContain("暂未确认定时任务操作结果")
+
+    await act(async () => {
+      useDesktopSessionStore.setState({ daemonStatus: { phase: "ready", message: "other library", updatedAt: 1 } })
+    })
+    expect(container.textContent).not.toContain("暂未确认定时任务操作结果")
+    expect(api.reconcileRun).not.toHaveBeenCalled()
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-run-now="a"]')!.click() })
+    expect(runNow.mock.calls).toEqual([[{ taskId: "a" }], [{ taskId: "a" }]])
+
+    vi.mocked(api.pendingRuns).mockResolvedValue([target])
+    vi.mocked(api.reconcileRun).mockRejectedValueOnce(new Error("offline"))
+    await act(async () => {
+      useDesktopSessionStore.setState({ daemonStatus: { phase: "ready", message: "original library", updatedAt: 2 } })
+    })
+    expect(container.textContent).toContain("暂未确认定时任务操作结果")
+    expect(api.reconcileRun).toHaveBeenCalledExactlyOnceWith(target)
   })
 
   it("shows a long-running task even when later runs push it out of the latest 50", async () => {
@@ -736,6 +842,7 @@ describe("Scheduled task delete confirmation", () => {
             },
           ]),
           runNow: vi.fn(async () => undefined),
+          pendingRuns: vi.fn(async () => []),
           listRuns: vi.fn(async () => []),
           setRunUnread: vi.fn(async () => undefined),
           remove,

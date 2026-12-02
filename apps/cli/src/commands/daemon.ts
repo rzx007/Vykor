@@ -11,7 +11,6 @@ import {
   daemonPidAlive,
   getDaemonRegistryPath,
   isWindowsDaemonServiceEnabled,
-  legacyDesktopDataLocation,
   runRegisteredDaemon,
   stopRegisteredDaemon,
   withDaemonControlLock,
@@ -53,13 +52,12 @@ export function daemonHealthUrl(baseUrl: string): string {
   return `${baseUrl.replace(/\/+$/, "")}/health`;
 }
 
-async function localSessionAccessTransport() {
-  const { HttpTransport } = await import("@rzx/client");
+async function localSessionAccessOptions() {
   const { Service } = await import("@rzx/client/service");
   const registration = await Service.discover({ file: getDaemonRegistryPath(), timeoutMs: 15_000 });
   if (!registration?.token || !isLoopbackHost(new URL(registration.url).hostname))
     throw new Error("Start a registered loopback daemon before managing session credentials.");
-  return new HttpTransport(Service.clientOptions(registration));
+  return Service.clientOptions(registration);
 }
 
 async function runServe(options: ServeOptions): Promise<void> {
@@ -73,7 +71,6 @@ async function runServe(options: ServeOptions): Promise<void> {
     await runRegisteredDaemon({
       launcher: "cli", version: VERSION, supervised: options.supervised,
       host: options.host, port: options.port, allowedOrigins: options.allowOrigin,
-      legacyDataLocationPath: legacyDesktopDataLocation(),
       initialToken: options.token,
       shouldStart,
     });
@@ -171,8 +168,9 @@ export function createDaemonCommand(): Command {
   access.command("projects")
     .description("List registered project IDs for credential issuance")
     .action(async () => {
-      const { ProjectResource } = await import("@vykor/daemon-admin/workspace");
-      const projects = await new ProjectResource(await localSessionAccessTransport()).list();
+      const { VykorClient } = await import("@rzx/client");
+      const client = new VykorClient(await localSessionAccessOptions());
+      const projects = await client.projects.list();
       process.stdout.write(JSON.stringify(projects.map(({ id, name, path }) => ({ id, name, path }))) + "\n");
     });
   access.command("issue")
@@ -189,9 +187,9 @@ export function createDaemonCommand(): Command {
       if (!options.project?.length && !options.outsideProject && !options.desktopExtensions)
         throw new Error("Specify --project, --outside-project, or --desktop-extensions");
       if (options.outsideProject && !options.create) throw new Error("--outside-project requires --create");
-      const { SessionAccessResource } = await import("@vykor/daemon-admin/workspace");
-      const resource = new SessionAccessResource(await localSessionAccessTransport());
-      const grant = await resource.issue({
+      const { VykorClient } = await import("@rzx/client");
+      const client = new VykorClient(await localSessionAccessOptions());
+      const grant = await client.sessionAccess.issue({
         projectIds: options.project ?? [], origin: options.origin, ttlSeconds: options.ttlSeconds,
         operations: [
           ...(options.prompt ? ["prompt", "prompt.reconcile"] as const : []),
@@ -201,14 +199,15 @@ export function createDaemonCommand(): Command {
         ],
         ...(options.outsideProject ? { allowManagedOutsideProject: true } : {}),
         ...(options.desktopExtensions ? { readDesktopExtensions: true } : {}),
-      }, AbortSignal.timeout(15_000));
+      }, { signal: AbortSignal.timeout(15_000) });
       process.stdout.write(JSON.stringify(grant) + "\n");
     });
   access.command("revoke")
     .argument("<id>", "Grant ID")
     .action(async (id: string) => {
-      const { SessionAccessResource } = await import("@vykor/daemon-admin/workspace");
-      await new SessionAccessResource(await localSessionAccessTransport()).revoke(id, AbortSignal.timeout(15_000));
+      const { VykorClient } = await import("@rzx/client");
+      const client = new VykorClient(await localSessionAccessOptions());
+      await client.sessionAccess.revoke({ id }, { signal: AbortSignal.timeout(15_000) });
     });
 
   cmd

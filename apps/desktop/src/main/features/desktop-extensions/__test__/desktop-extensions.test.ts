@@ -5,6 +5,7 @@ import { EventEmitter, on } from "node:events"
 import { afterEach, expect, it, vi } from "vitest"
 import sharp from "sharp"
 import type { DesktopContributionCatalog, DesktopContributionEntry } from "@vykor/protocol"
+import { DesktopExtensionChannels } from "@shared/desktop-extension-types"
 
 import { DesktopExtensionService } from "../service"
 import { ExtensionPreferences } from "../preferences"
@@ -194,6 +195,20 @@ it("registers a document only once when the same window opens it concurrently", 
   const results = await Promise.allSettled([f.mount(), f.mount()])
   expect(results.map(result => result.status).sort()).toEqual(["fulfilled", "rejected"])
   f.service.dispose()
+})
+
+it("returns only host metadata through the trusted snapshot IPC", async () => {
+  const f = fixture()
+  const owner = { id: 42, mainFrame: { url: "vykor-desktop://app/index.html" }, isDestroyed: () => false }
+  const snapshot = desktopExtensionsIpc(() => f.service)
+    .register({ paths: {}, windowManager: { getMain: () => ({ webContents: owner }) } } as never)
+    .find((item) => item.channel === DesktopExtensionChannels.snapshot)!
+  try {
+    const result = await snapshot.handler({ sender: owner, senderFrame: owner.mainFrame } as never)
+    expect(result).toMatchObject({ online: true, sourceKey: f.key.sourceKey, prefs: expect.any(Object) })
+    expect(result).not.toHaveProperty("entries")
+    expect(result).not.toHaveProperty("settingsByPlugin")
+  } finally { f.service.dispose() }
 })
 
 it("requires the main window, its actual child document and a single handshake", async () => {

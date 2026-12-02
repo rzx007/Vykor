@@ -10,6 +10,7 @@
 | [files](files/README.md) | `@vykor/domain-contracts/files` | 会话工作区只读文件数据、错误和请求校验 |
 | [attachments](attachments/README.md) | `@vykor/domain-contracts/attachments` | 附件资源、转换结果和格式校验 |
 | [schedules](schedules/README.md) | `@vykor/domain-contracts/schedules` | 计划任务与执行记录 |
+| [settings](settings/README.md) | `@vykor/domain-contracts/settings` | Agent 环境、权限、隔离和记忆配置 |
 | [channels](channels/README.md) | `@vykor/domain-contracts/channels` | 外部聊天绑定与消息投递记录 |
 | [notes](notes/README.md) | `@vykor/domain-contracts/notes` | 笔记记录与写入校验 |
 | [memory](memory/README.md) | `@vykor/domain-contracts/memory` | 记忆条目和版本约束 |

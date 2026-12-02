@@ -1,8 +1,14 @@
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { randomUUID } from "node:crypto"
-import { normalizeNotificationEvents, type DesktopNotificationEvents } from "../../../shared/notification-settings-types"
+import {
+  normalizeNotificationEvents,
+  type DesktopNotificationEvents,
+} from "../../../shared/notification-settings-types"
 import { join } from "node:path"
-import { validateTerminalSettings, type TerminalSettings } from "../../../shared/terminal-settings-types"
+import {
+  validateTerminalSettings,
+  type TerminalSettings,
+} from "../../../shared/terminal-settings-types"
 import type { DesktopComputerAppGrant } from "../../../shared/computer-types"
 
 import {
@@ -28,7 +34,7 @@ export interface DesktopNotificationTarget {
   questionId?: string
   kind: "reply" | "approval" | "question" | "goal" | "open"
   resolved?: boolean
-  reply?: { id: string; text: string; expectedRevision?: number }
+  reply?: { id: string; text: string; recovery?: string; expectedRevision?: number }
 }
 
 export interface DesktopPreferences {
@@ -79,19 +85,37 @@ export function getDesktopPreferencesAt(userDataDir: string): DesktopPreferences
       ...(raw.notificationSounds !== undefined
         ? { notificationSounds: normalizeNotificationSounds(raw.notificationSounds) }
         : {}),
-      ...(raw.notificationEvents ? { notificationEvents: normalizeNotificationEvents(raw.notificationEvents) } : {}),
-      ...(Array.isArray(raw.notifiedEventIds) ? { notifiedEventIds: raw.notifiedEventIds.filter((value): value is string => typeof value === "string").slice(-1000) } : {}),
-      ...(raw.notificationTargets ? { notificationTargets: normalizeNotificationTargets(raw.notificationTargets) } : {}),
+      ...(raw.notificationEvents
+        ? { notificationEvents: normalizeNotificationEvents(raw.notificationEvents) }
+        : {}),
+      ...(Array.isArray(raw.notifiedEventIds)
+        ? {
+            notifiedEventIds: raw.notifiedEventIds
+              .filter((value): value is string => typeof value === "string")
+              .slice(-1000),
+          }
+        : {}),
+      ...(raw.notificationTargets
+        ? { notificationTargets: normalizeNotificationTargets(raw.notificationTargets) }
+        : {}),
       ...(raw.browserDeveloperMode === true ? { browserDeveloperMode: true } : {}),
       ...(raw.interactiveUiEnabled === true ? { interactiveUiEnabled: true } : {}),
       ...(typeof raw.computerEnabled === "boolean" ? { computerEnabled: raw.computerEnabled } : {}),
-      ...(typeof raw.computerAlwaysForeground === "boolean" ? { computerAlwaysForeground: raw.computerAlwaysForeground } : {}),
-      ...(raw.computerAppGrants ? { computerAppGrants: normalizeComputerAppGrants(raw.computerAppGrants) } : {}),
+      ...(typeof raw.computerAlwaysForeground === "boolean"
+        ? { computerAlwaysForeground: raw.computerAlwaysForeground }
+        : {}),
+      ...(raw.computerAppGrants
+        ? { computerAppGrants: normalizeComputerAppGrants(raw.computerAppGrants) }
+        : {}),
       ...(isDesktopLinkOpeningMode(raw.linkOpeningMode)
         ? { linkOpeningMode: raw.linkOpeningMode }
         : {}),
-      ...(typeof raw.noteQuickShortcut === "string" ? { noteQuickShortcut: raw.noteQuickShortcut } : {}),
-      ...(typeof raw.noteWindowAlwaysOnTop === "boolean" ? { noteWindowAlwaysOnTop: raw.noteWindowAlwaysOnTop } : {}),
+      ...(typeof raw.noteQuickShortcut === "string"
+        ? { noteQuickShortcut: raw.noteQuickShortcut }
+        : {}),
+      ...(typeof raw.noteWindowAlwaysOnTop === "boolean"
+        ? { noteWindowAlwaysOnTop: raw.noteWindowAlwaysOnTop }
+        : {}),
       ...(defaultOpenerId ? { defaultOpenerId } : {}),
       ...(defaultTerminalShellId ? { defaultTerminalShellId } : {}),
       ...(raw.terminal ? { terminal: validateTerminalSettings(raw.terminal) } : {}),
@@ -117,19 +141,37 @@ export function patchDesktopPreferencesAt(
     ...(next.notificationSounds !== undefined
       ? { notificationSounds: normalizeNotificationSounds(next.notificationSounds) }
       : {}),
-    ...(next.notificationEvents ? { notificationEvents: normalizeNotificationEvents(next.notificationEvents) } : {}),
-    ...(Array.isArray(next.notifiedEventIds) ? { notifiedEventIds: next.notifiedEventIds.filter((value): value is string => typeof value === "string").slice(-1000) } : {}),
-    ...(next.notificationTargets ? { notificationTargets: normalizeNotificationTargets(next.notificationTargets) } : {}),
+    ...(next.notificationEvents
+      ? { notificationEvents: normalizeNotificationEvents(next.notificationEvents) }
+      : {}),
+    ...(Array.isArray(next.notifiedEventIds)
+      ? {
+          notifiedEventIds: next.notifiedEventIds
+            .filter((value): value is string => typeof value === "string")
+            .slice(-1000),
+        }
+      : {}),
+    ...(next.notificationTargets
+      ? { notificationTargets: normalizeNotificationTargets(next.notificationTargets) }
+      : {}),
     ...(next.browserDeveloperMode === true ? { browserDeveloperMode: true } : {}),
     ...(next.interactiveUiEnabled === true ? { interactiveUiEnabled: true } : {}),
     ...(typeof next.computerEnabled === "boolean" ? { computerEnabled: next.computerEnabled } : {}),
-    ...(typeof next.computerAlwaysForeground === "boolean" ? { computerAlwaysForeground: next.computerAlwaysForeground } : {}),
-    ...(next.computerAppGrants ? { computerAppGrants: normalizeComputerAppGrants(next.computerAppGrants) } : {}),
+    ...(typeof next.computerAlwaysForeground === "boolean"
+      ? { computerAlwaysForeground: next.computerAlwaysForeground }
+      : {}),
+    ...(next.computerAppGrants
+      ? { computerAppGrants: normalizeComputerAppGrants(next.computerAppGrants) }
+      : {}),
     ...(isDesktopLinkOpeningMode(next.linkOpeningMode)
       ? { linkOpeningMode: next.linkOpeningMode }
       : {}),
-    ...(typeof next.noteQuickShortcut === "string" ? { noteQuickShortcut: next.noteQuickShortcut } : {}),
-    ...(typeof next.noteWindowAlwaysOnTop === "boolean" ? { noteWindowAlwaysOnTop: next.noteWindowAlwaysOnTop } : {}),
+    ...(typeof next.noteQuickShortcut === "string"
+      ? { noteQuickShortcut: next.noteQuickShortcut }
+      : {}),
+    ...(typeof next.noteWindowAlwaysOnTop === "boolean"
+      ? { noteWindowAlwaysOnTop: next.noteWindowAlwaysOnTop }
+      : {}),
     ...(defaultOpenerId ? { defaultOpenerId } : {}),
     ...(defaultTerminalShellId ? { defaultTerminalShellId } : {}),
     ...(next.terminal ? { terminal: validateTerminalSettings(next.terminal) } : {}),
@@ -157,8 +199,15 @@ function normalizeComputerAppGrants(value: unknown): DesktopComputerAppGrant[] {
   if (!Array.isArray(value)) return []
   const grants = new Map<string, DesktopComputerAppGrant>()
   for (const item of value) {
-    if (item && typeof item.id === "string" && item.id.trim() && item.id.length <= 1024 &&
-        typeof item.name === "string" && item.name.trim() && item.name.length <= 256) {
+    if (
+      item &&
+      typeof item.id === "string" &&
+      item.id.trim() &&
+      item.id.length <= 1024 &&
+      typeof item.name === "string" &&
+      item.name.trim() &&
+      item.name.length <= 256
+    ) {
       grants.set(item.id, { id: item.id, name: item.name })
     }
   }
@@ -167,19 +216,36 @@ function normalizeComputerAppGrants(value: unknown): DesktopComputerAppGrant[] {
 
 function normalizeNotificationTargets(value: unknown): DesktopNotificationTarget[] {
   if (!Array.isArray(value)) return []
-  return value.filter((item): item is DesktopNotificationTarget =>
-    item && typeof item === "object" && /^[a-f0-9]{16}$/.test(item.id) &&
-    typeof item.sessionId === "string" && item.sessionId.length > 0 &&
-      (item.libraryID === undefined || typeof item.libraryID === "string" && item.libraryID.length > 0) &&
-    ["reply", "approval", "question", "goal", "open"].includes(item.kind) &&
-    (item.permissionId === undefined || typeof item.permissionId === "string") &&
-    (item.kind !== "goal" || (typeof item.goalId === "string" && item.goalId.length > 0 &&
-      Number.isSafeInteger(item.objectiveVersion) && item.objectiveVersion > 0 &&
-      typeof item.questionId === "string" && item.questionId.length > 0)) &&
-    (item.resolved === undefined || typeof item.resolved === "boolean") &&
-    (item.reply === undefined || (typeof item.reply?.id === "string" && typeof item.reply?.text === "string" &&
-      (item.reply.expectedRevision === undefined || (Number.isSafeInteger(item.reply.expectedRevision) && item.reply.expectedRevision >= 0))))
-  ).slice(-1000)
+  return value
+    .filter(
+      (item): item is DesktopNotificationTarget =>
+        item &&
+        typeof item === "object" &&
+        /^[a-f0-9]{16}$/.test(item.id) &&
+        typeof item.sessionId === "string" &&
+        item.sessionId.length > 0 &&
+        (item.libraryID === undefined ||
+          (typeof item.libraryID === "string" && item.libraryID.length > 0)) &&
+        ["reply", "approval", "question", "goal", "open"].includes(item.kind) &&
+        (item.permissionId === undefined || typeof item.permissionId === "string") &&
+        (item.kind !== "goal" ||
+          (typeof item.goalId === "string" &&
+            item.goalId.length > 0 &&
+            Number.isSafeInteger(item.objectiveVersion) &&
+            item.objectiveVersion > 0 &&
+            typeof item.questionId === "string" &&
+            item.questionId.length > 0)) &&
+        (item.resolved === undefined || typeof item.resolved === "boolean") &&
+        (item.reply === undefined ||
+          (typeof item.reply?.id === "string" &&
+            typeof item.reply?.text === "string" &&
+            (item.reply.recovery === undefined ||
+              (typeof item.reply.recovery === "string" && item.reply.recovery.length > 0)) &&
+            (item.reply.expectedRevision === undefined ||
+              (Number.isSafeInteger(item.reply.expectedRevision) &&
+                item.reply.expectedRevision >= 0))))
+    )
+    .slice(-1000)
 }
 
 function isOnboardingState(value: unknown): value is DesktopDaemonOnboardingState {

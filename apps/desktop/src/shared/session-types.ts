@@ -247,6 +247,7 @@ export interface DesktopSessionConnection {
   baseUrl: string
   token: string
   expiresAt: number
+  readAccessId?: string
 }
 
 export interface DesktopSessionHostInfo {
@@ -444,12 +445,9 @@ export interface ReplyDesktopPermissionInput {
 
 export interface SetDefaultDesktopModelInput {
   model: string
-  provider?: string
-  effort?: string
-}
-
-export interface SetDefaultDesktopPermissionModeInput {
-  permissionMode: DesktopPermissionMode
+  provider: string
+  effort: string | null
+  expectedRevision: string
 }
 
 export interface UpdateDesktopSessionModelInput {

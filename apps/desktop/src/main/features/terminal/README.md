@@ -1,5 +1,5 @@
 # 桌面终端
 
-`ipc.ts` 接收窗口的终端创建、输入、尺寸和关闭请求。`terminal-service.ts` 管理窗口订阅以及连接替换，经 `terminal-resource.ts` 调用已认证的后台终端接口。终端输出通过持续的 HTTP 数据流返回主进程，再送到订阅窗口。
+`ipc.ts` 接收窗口的终端创建、输入、尺寸和关闭请求。`terminal-service.ts` 通过主进程持有的管理连接调用 `client.terminal`，将持续收到的输出转发给订阅窗口。主进程读取桌面 Shell 偏好和机密变量，daemon 依照项目或会话的运行环境选择 Shell 并启动进程。
 
-后台管理终端进程和终端状态，主进程保存窗口对应的订阅。`detect-shells.ts` 查找本机可用的 Shell，`apply-preferred-shell.ts` 应用用户偏好。新增终端操作放在本目录，新测试放在 `__test__/`。
+读请求可以在断线后重连。创建和输入等写请求只派发一次，回包丢失时界面显示待核对。窗口关闭或连接被替换时，主进程释放原订阅。本机 Shell 选择器复用 Node 探测函数。新增窗口操作放在本目录，HTTP 调用放在 [终端资源](../../../../../../packages/client/src/resources/terminal/README.md)，测试放在 [__test__/](__test__/README.md)。

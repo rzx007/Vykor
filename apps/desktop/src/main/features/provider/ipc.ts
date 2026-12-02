@@ -1,9 +1,8 @@
 import { IpcChannels } from "../../../shared/ipc-channels"
 import type {
-  ActivateDesktopProviderInput,
   ConnectDesktopProviderInput,
   DisconnectDesktopProviderInput,
-  CreateDesktopCustomProviderInput,
+  DesktopCustomProviderInput,
   UpdateDesktopCatalogProviderHeadersInput,
   UpdateDesktopCustomProviderInput,
   RemoveDesktopCustomProviderInput,
@@ -17,19 +16,15 @@ export const providerIpcContribution: IpcContribution = {
     return [
       {
         channel: IpcChannels.providerSnapshot,
-        handler: (_event, input) => desktopProviderService.snapshot({
-          refresh: (input as { refresh?: boolean } | undefined)?.refresh === true,
-        }),
+        handler: (_event, input) =>
+          desktopProviderService.snapshot({
+            refresh: (input as { refresh?: boolean } | undefined)?.refresh === true,
+          }),
       },
       {
         channel: IpcChannels.providerConnect,
         handler: (_event, input) =>
           desktopProviderService.connect(input as ConnectDesktopProviderInput),
-      },
-      {
-        channel: IpcChannels.providerActivate,
-        handler: (_event, input) =>
-          desktopProviderService.activate(input as ActivateDesktopProviderInput),
       },
       {
         channel: IpcChannels.providerDisconnect,
@@ -46,7 +41,7 @@ export const providerIpcContribution: IpcContribution = {
       {
         channel: IpcChannels.providerCustomCreate,
         handler: (_event, input) =>
-          desktopProviderService.createCustom(input as CreateDesktopCustomProviderInput),
+          desktopProviderService.createCustom(input as DesktopCustomProviderInput),
       },
       {
         channel: IpcChannels.providerCustomUpdate,

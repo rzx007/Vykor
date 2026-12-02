@@ -61,7 +61,10 @@ export function ReviewTool({
   const scopeId =
     providedScopeId ?? (activeSessionId ? `session:${activeSessionId}` : "draft:review")
   const sessionView = useDesktopSessionStore((state) => state.sessionView)
-  const selectedProjectPath = openRequest?.rootPath ?? selectedProject?.path
+  const sessionId = scopeId.startsWith("session:") ? scopeId.slice("session:".length) : undefined
+  const connectionVersion = useDesktopSessionStore((state) => sessionId ? state.daemonStatus?.updatedAt : undefined)
+  const selectedProjectPath = openRequest?.rootPath ??
+    (sessionView && sessionView.session.id === sessionId ? sessionView.session.cwd : selectedProject?.path)
   const [loadState, setLoadState] = useState<LoadState>("idle")
   const [diff, setDiff] = useState<{
     key: string
@@ -88,7 +91,7 @@ export function ReviewTool({
     () => ({ scopeId, rootPath: selectedProjectPath ?? "", range: reviewRange, ignoreWhitespace }),
     [scopeId, selectedProjectPath, reviewRange, ignoreWhitespace]
   )
-  const changesKey = JSON.stringify([scopeId, selectedProjectPath, reviewRange, ignoreWhitespace])
+  const changesKey = JSON.stringify([scopeId, selectedProjectPath, reviewRange, ignoreWhitespace, connectionVersion])
   const visibleChanges = loadedChangesKey === changesKey ? changes : null
   const marks = useReviewedFiles((state) => state.marks)
   const reviewedPaths = useMemo(
@@ -144,10 +147,11 @@ export function ReviewTool({
         const result = await queryGitChanges(
           {
             rootPath: selectedProjectPath,
+            ...(sessionId ? { sessionId } : {}),
             scope: gitScopeForRange(reviewRange),
             ...(ignoreWhitespace ? { ignoreWhitespace: true } : {}),
           },
-          { force }
+          { force, ...(connectionVersion === undefined ? {} : { connectionVersion }) }
         )
         if (requestVersion !== changesRequestVersionRef.current) return
         const visibleResult =
@@ -174,6 +178,7 @@ export function ReviewTool({
             (
               await window.desktop.git.fileDiff({
                 rootPath: selectedProjectPath,
+                ...(sessionId ? { sessionId } : {}),
                 path,
                 status: visibleResult.files.find((file) => file.path === path)?.status,
                 scope: gitScopeForRange(reviewRange),
@@ -188,7 +193,7 @@ export function ReviewTool({
         setLoadState("error")
       }
     },
-    [ignoreWhitespace, lastTurnFilePaths, reviewRange, selectedProjectPath, namespace, changesKey]
+    [ignoreWhitespace, lastTurnFilePaths, reviewRange, selectedProjectPath, namespace, changesKey, sessionId, connectionVersion]
   )
 
   useEffect(() => {
@@ -272,6 +277,7 @@ export function ReviewTool({
       void window.desktop.git
         .fileDiff({
           rootPath: selectedProjectPath,
+          ...(sessionId ? { sessionId } : {}),
           path: activePath,
           status: activeFile?.status,
           scope: gitScopeForRange(reviewRange),
@@ -349,6 +355,7 @@ export function ReviewTool({
           : (
               await window.desktop.git.fileDiff({
                 rootPath: selectedProjectPath,
+                ...(sessionId ? { sessionId } : {}),
                 path: file.path,
                 status: file.status,
                 scope: gitScopeForRange(reviewRange),

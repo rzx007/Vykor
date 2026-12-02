@@ -1,5 +1,7 @@
 # Vykor 普通会话直连 daemon 的迁移方案
 
+> 后续平台与管理能力的迁移以[统一到 `@rzx/client` 的计划](../plans/2026-12-02-daemon-platform-client-unification.md)为准。本文保留普通会话的实施范围与历史决定。
+
 > 普通会话全面直连、支持独立 Web、SDK 采用 OpenCode API 风格的方向已确认。实施范围见[侧栏](../plans/2026-12-01-desktop-daemon-direct-phase-1.md)、[会话读取](../plans/2026-12-01-desktop-daemon-direct-phase-2.md)和[普通会话写入](../plans/2026-12-01-desktop-daemon-direct-phase-3.md)。[阶段 4A](../plans/2026-12-01-desktop-daemon-direct-phase-4a.md)拆分可信窗口绑定，[阶段 4B](../plans/2026-12-01-desktop-daemon-direct-phase-4b.md)迁移获准扩展的目录、资源和修订通知，[阶段 4C](../plans/2026-12-01-desktop-daemon-direct-phase-4c.md)把普通聊天加载、恢复和生成图片交给限权 SDK。[阶段 4D](../plans/2026-12-01-desktop-daemon-direct-phase-4d.md)记录剩余普通操作、活动摘要、辅助读取与旧 IPC 退役。
 
 **2026-12-02 收口完成。** 普通附件的上传、草稿结果核对、图片及文档预览已接入页面的限权 SDK；Main 保留系统打开、另存、临时落盘及显式存储管理。旧普通附件 IPC、preload 方法和上传事件中继已移除，验收与限制见 [附件直连记录](../plans/2026-12-02-attachment-direct.md)。Read 工具图片已接入同一限权 SDK，对应 Main 文件代理、IPC、preload 和合约已退役，见 [Read 图片直连记录](../plans/2026-12-02-read-tool-image-direct.md)。临时会话、侧聊、Agent 详情和其余普通操作的独立 Web 实现及最终验收统一记录在[普通会话最终收口](../plans/2026-12-02-ordinary-session-completion.md)。
@@ -28,7 +30,7 @@
 | 会话文件 | 文件面板传本机根路径给 Main。daemon 已有按会话列目录、查询文件信息和读取文本的 API。 | 页面 → SDK → daemon → Agent 的实际执行环境。请求只带会话 ID 和相对路径。daemon 根据会话选择工作目录或 Git worktree（独立工作目录），处理 WSL 路径、读取策略和链接边界。[文件面板](../../../apps/desktop/src/renderer/src/components/desktop/tools/files/files-tool.tsx) · [文件 SDK](../../../packages/client/src/resources/files/files-resource.ts) · [执行根解析](../../../packages/server/src/runtime/session-execution-environment.ts) |
 | 普通消息与运行控制 | 页面保存待发送记录。Main 分派普通发送、电脑操作或插件上下文，daemon 保存输入和 Run（一次执行）。新建会话还可能由 Main 分配目录或创建 worktree。 | 可信主页面 → SDK → daemon。daemon 负责创建、受理、排队、审批与运行结果。页面保存草稿、原请求 ID 和待核对状态。插件请求原生能力时，由 daemon 核对授权并派发给具备该能力的宿主。[发送入口](../../../apps/desktop/src/main/features/session/ipc.ts) · [创建与目录分配](../../../apps/desktop/src/main/features/session/session-operations.ts) |
 | 会话事件 | 旧 Main 逐窗口转发聊天更新，页面确认投递并请求重新同步。 | 页面直接取快照并接 SSE（持续接收后台事件的 HTTP 连接）。daemon 保存权威状态，SDK 合并变化，界面控制刷新频率。需要原生能力的消费者独立核对窗口绑定。[SDK 恢复流程](../../../packages/client/src/state/sync.ts) |
-| 管理与本机操作 | 设置、凭据和维护由 Main 通过内部资源访问。本机选目录、浏览、文档预览、保存及系统打开由 Main 核实路径。 | 可信管理入口 → Main 或 CLI → 管理接口。Desktop 本机文件入口 → 具名 IPC → Main，即使 daemon 离线仍可使用。独立 Web 的会话文件始终从 daemon 读取。[管理包](../../../packages/daemon-admin/README.md) · [本机工作区服务](../../../apps/desktop/src/main/features/workspace/README.md) |
+| 管理与本机操作 | 设置、凭据和维护由 Main 通过内部资源访问。本机选目录、浏览、文档预览、保存及系统打开由 Main 核实路径。 | 可信管理入口 → Main 或 CLI → 管理接口。Desktop 本机文件入口 → 具名 IPC → Main，即使 daemon 离线仍可使用。独立 Web 的会话文件始终从 daemon 读取。[现行 SDK 资源](../../../packages/client/src/resources/README.md) · [本机工作区服务](../../../apps/desktop/src/main/features/workspace/README.md) |
 
 两个相似的 IPC 展示了迁移边界。会话改名只校验 ID 和标题，调用 `client.sessions.update` 并转换返回值，可以删除这层转发。读取消息片段还会在读取生成图片前后检查窗口的会话绑定。迁移这个接口时，daemon 要先核实图片属于该会话，页面切换后也要丢弃旧结果。[会话改名](../../../apps/desktop/src/main/features/session/session-operations.ts) · [消息片段与图片绑定](../../../apps/desktop/src/main/features/session/session-service.ts)
 
@@ -64,7 +66,7 @@ OpenCode 在指定提交中只向页面交付本机后台 URL。Electron 对来�
 
 - **迁移前的边界。** 健康和能力探测可匿名。配置实例 Bearer 令牌后，多种管理接口与会话接口接受同一令牌；未配置令牌时，本机普通 HTTP 鉴权会放行。浏览器跨域访问受 CORS（服务端允许的网页来源）限制，默认列表为空，仅接受明确列出的 HTTP(S) 来源。桌面正式页通过本地文件加载，其 CSP（页面安全策略）默认只允许连接自身。[daemon 鉴权](../../../packages/server/src/http/server.ts) · [来源校验](../../../packages/server/src/http/support.ts) · [页面策略](../../../apps/desktop/src/renderer/index.html)
 - **取得普通凭据。** 建议首版由可信 CLI 向 daemon 申领短期凭据，用户在可信 Web 页输入地址和凭据。Desktop 由 Main 向核实过的主窗口顶层文档交付同类凭据。SDK 复用现有 `fetch` 鉴权头发 HTTP 请求和订阅事件。令牌只放内存，过期或刷新后重新授权。一次性配对码可等需要免手工输入时再加。[已有浏览器连接示例](../../../apps/client-docs/examples/browser/connect.ts) · [连接参数约定](../../remote-attach.md)
-- **授权范围。** 首批凭据只读获准项目中的会话。daemon 校验操作、会话及所属的文件、图片、附件和事件，到期或撤权就关闭已有流。阶段 3 才开放普通写入和审批，创建或派生会话也须核对工作目录。全局设置、实例凭据、维护和授予新目录留给可信管理入口。Desktop 按实际窗口、顶层文档及来源核验凭据和管理 IPC 的调用者。插件与网页预览沿用隔离来源和沙箱，子页面及宠物窗口无权取得主页面凭据或调用管理接口。[管理包](../../../packages/daemon-admin/README.md) · [preload](../../../apps/desktop/src/preload/index.ts) · [插件文档隔离](../../../apps/desktop/src/main/features/plugin-apps/document-security.ts)
+- **授权范围。** 首批凭据只读获准项目中的会话。daemon 校验操作、会话及所属的文件、图片、附件和事件，到期或撤权就关闭已有流。阶段 3 才开放普通写入和审批，创建或派生会话也须核对工作目录。全局设置、实例凭据、维护和授予新目录留给可信管理入口。Desktop 按实际窗口、顶层文档及来源核验凭据和管理 IPC 的调用者。插件与网页预览沿用隔离来源和沙箱，子页面及宠物窗口无权取得主页面凭据或调用管理接口。[现行 SDK 资源](../../../packages/client/src/resources/README.md) · [preload](../../../apps/desktop/src/preload/index.ts) · [插件文档隔离](../../../apps/desktop/src/main/features/plugin-apps/document-security.ts)
 - **重连与切换。** daemon 需在已鉴权的连接上提供可跨重启核实的会话库身份。现有 SDK 会缓存握手结果，地址及令牌也固定在客户端实例上。端点或令牌变更、daemon 重启或无法确认原实例时，结束旧订阅，重新建客户端并握手。同库才可核对原输入，订阅用新快照恢复。每个窗口独立丢弃旧视图的迟到回包，导航或销毁时撤销文档授权。[HTTP 握手](../../../packages/client/src/transport/http-transport.ts) · [订阅的取消与代次](../../../packages/client/src/state/session-sync-controller.ts)
 
 ## 有限 UI 扩展与原生能力

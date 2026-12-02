@@ -1,4 +1,5 @@
 import type { WebContents } from "electron"
+import { IncompatibleProtocolError, VykorApiError, type VykorClient } from "@rzx/client"
 import type {
   TerminalCreateRequest,
   TerminalReadRequest,
@@ -10,20 +11,19 @@ import type {
 
 import { IpcEvents } from "../../../shared/ipc-channels"
 import { getDesktopPreferences } from "../settings/desktop-preferences"
-import { listDetectedTerminalShells, resolvePreferredTerminalShell } from "./detect-shells"
 import { desktopSessionService } from "../session/session-service"
-import { desktopRuntimeSettingsService } from "../settings/runtime-settings-service"
-import { desktopTerminalSettingsService, terminalShellFileError } from "../settings/terminal-settings-service"
-
-import { TerminalResource } from "./terminal-resource"
-import { ProjectResource } from "../session/project-resource"
+import { desktopTerminalSettingsService } from "../settings/terminal-settings-service"
 
 interface TerminalSubscription {
   controller: AbortController
+  release(): void
 }
+type TerminalResource = VykorClient["terminal"]
 
 class DesktopTerminalService {
   private readonly subscriptions = new Map<number, TerminalSubscription>()
+  private readonly replacements = new WeakMap<VykorClient, Promise<VykorClient>>()
+  private generation = 0
 
   constructor() {
     desktopSessionService.onDaemonInvalidated(() => { void this.dispose() })
@@ -33,119 +33,122 @@ class DesktopTerminalService {
     webContents: WebContents,
     input: TerminalCreateRequest
   ): Promise<TerminalSessionInfo> {
-    this.ensureSubscription(webContents)
     const preferences = getDesktopPreferences()
-    const client = await desktopSessionService.agentClient()
-    const session = input.scope.kind === "session" ? await client.sessions.get(input.scope.sessionId) : null
-    const cwd = session?.cwd ?? (await new ProjectResource(await desktopSessionService.daemonTransport(client)).list()).find((project) => project.id === (input.scope.kind === "project" ? input.scope.projectId : ""))?.path
-    if (!cwd) throw new Error("终端项目目录不可用。")
-    const desktopMetadata = session?.metadata?.desktop as { settingsRoot?: unknown } | undefined
-    const settingsRoot = typeof desktopMetadata?.settingsRoot === "string" ? desktopMetadata.settingsRoot : cwd
-    const native = input.runtime === "local" || (await desktopRuntimeSettingsService.snapshot({ cwd: settingsRoot })).effective.kind === "native"
     const terminalSettings = preferences.terminal
-    let shell = input.shell
-    let shellArgs = input.shellArgs
-    if (!shell?.trim()) {
-      if (native && terminalSettings?.customShell) {
-        const error = terminalShellFileError(terminalSettings.customShell.executable)
-        if (error) throw new Error(error)
-        shell = terminalSettings.customShell.executable
-        shellArgs = terminalSettings.customShell.args
-      } else if (native) {
-        shell = resolvePreferredTerminalShell(preferences.defaultTerminalShellId, listDetectedTerminalShells())
-        if (preferences.defaultTerminalShellId && !shell) throw new Error("已保存的 Shell 不可用，请在终端设置中重新选择。")
-      } else if (terminalSettings?.wslShell) {
-        shell = terminalSettings.wslShell
-        shellArgs = terminalSettings.wslShellArgs
-      }
+    const next: TerminalCreateRequest = {
+      ...input,
+      shellPreferences: {
+        nativeId: preferences.defaultTerminalShellId ?? undefined,
+        native: terminalSettings?.customShell ?? undefined,
+        wsl: terminalSettings?.wslShell
+          ? { executable: terminalSettings.wslShell, args: terminalSettings.wslShellArgs }
+          : undefined,
+        ...input.shellPreferences,
+      },
+      env: { ...desktopTerminalSettingsService.launchEnvironment(), ...input.env },
     }
-    const next = { ...input, shell, shellArgs, env: { ...desktopTerminalSettingsService.launchEnvironment(), ...input.env } }
-    return await withDaemonRetry((client) => client.create(next))
+    return this.writeOnce(webContents, (client) => client.create(next))
   }
 
   async write(webContents: WebContents, input: TerminalWriteRequest): Promise<void> {
-    this.ensureSubscription(webContents)
-    await withDaemonRetry((client) => client.write(input))
+    await this.writeOnce(webContents, (client) => client.write(input))
   }
 
   async resize(webContents: WebContents, input: TerminalResizeRequest): Promise<void> {
-    this.ensureSubscription(webContents)
-    await withDaemonRetry((client) => client.resize(input))
+    await this.writeOnce(webContents, (client) => client.resize(input))
   }
 
   async read(webContents: WebContents, input: TerminalReadRequest): Promise<TerminalReadResult> {
-    this.ensureSubscription(webContents)
-    return await withDaemonRetry((client) => client.read(input.terminalId))
+    return this.readWithRetry(webContents, (client) => client.read(input))
   }
 
   async kill(webContents: WebContents, terminalId: string): Promise<void> {
-    this.ensureSubscription(webContents)
-    await withDaemonRetry((client) => client.close(terminalId))
+    await this.writeOnce(webContents, (client) => client.close({ terminalId }))
   }
 
   async list(webContents: WebContents): Promise<TerminalSessionInfo[]> {
-    this.ensureSubscription(webContents)
-    return await withDaemonRetry((client) => client.list())
+    return this.readWithRetry(webContents, (client) => client.list())
   }
 
   async dispose(): Promise<void> {
-    for (const subscription of this.subscriptions.values()) subscription.controller.abort()
-    this.subscriptions.clear()
+    this.generation++
+    for (const subscription of this.subscriptions.values()) subscription.release()
   }
 
-  private ensureSubscription(webContents: WebContents): void {
-    if (this.subscriptions.has(webContents.id)) return
+  private ensureSubscription(webContents: WebContents, terminal: TerminalResource): void {
+    if (webContents.isDestroyed() || this.subscriptions.has(webContents.id)) return
     const controller = new AbortController()
-    this.subscriptions.set(webContents.id, { controller })
-    webContents.once("destroyed", () => {
+    const release = () => {
       controller.abort()
-      this.subscriptions.delete(webContents.id)
-    })
-    void this.pumpEvents(webContents, controller)
+      webContents.removeListener("destroyed", release)
+      if (this.subscriptions.get(webContents.id)?.controller === controller)
+        this.subscriptions.delete(webContents.id)
+    }
+    this.subscriptions.set(webContents.id, { controller, release })
+    webContents.once("destroyed", release)
+    void this.pumpEvents(webContents, terminal, controller.signal).finally(release)
   }
 
-  private async pumpEvents(webContents: WebContents, controller: AbortController): Promise<void> {
+  private async pumpEvents(webContents: WebContents, terminal: TerminalResource, signal: AbortSignal): Promise<void> {
     try {
-      const client = new TerminalResource(await desktopSessionService.daemonTransport())
-      for await (const event of client.subscribeEvents({ signal: controller.signal })) {
-        if (controller.signal.aborted || webContents.isDestroyed()) return
+      for await (const event of terminal.subscribeEvents({ signal })) {
+        if (signal.aborted || webContents.isDestroyed()) return
         if (event.type === "data") webContents.send(IpcEvents.terminalData, event)
         else if (event.type === "status") webContents.send(IpcEvents.terminalStatus, event)
         else if (event.type === "exit") webContents.send(IpcEvents.terminalExit, event)
         else if (event.type === "error") webContents.send(IpcEvents.terminalError, event)
       }
     } catch (error) {
-      if (!controller.signal.aborted && !webContents.isDestroyed()) {
+      if (!signal.aborted && !webContents.isDestroyed()) {
         console.error("[terminal] event stream failed", error)
       }
-    } finally {
-      if (this.subscriptions.get(webContents.id)?.controller === controller) {
-        this.subscriptions.delete(webContents.id)
+    }
+  }
+
+  private async readWithRetry<T>(webContents: WebContents, operation: (client: TerminalResource) => Promise<T>): Promise<T> {
+    const read = async (client: VykorClient): Promise<T> => {
+      const generation = this.generation
+      this.ensureSubscription(webContents, client.terminal)
+      const result = await operation(client.terminal)
+      if (generation !== this.generation) throw new Error("终端连接已变化，请重新读取。")
+      return result
+    }
+    const client = await desktopSessionService.agentClient().catch((error: unknown) => {
+      if (!isConnectionFailure(error)) throw error
+      return desktopSessionService.refreshAgentClient()
+    })
+    try {
+      return await read(client)
+    } catch (error) {
+      if (!isConnectionFailure(error)) throw error
+      let replacement = this.replacements.get(client)
+      if (!replacement) {
+        replacement = Promise.resolve().then(() => desktopSessionService.refreshAgentClient())
+        this.replacements.set(client, replacement)
       }
+      return await read(await replacement)
+    }
+  }
+
+  private async writeOnce<T>(webContents: WebContents, operation: (client: TerminalResource) => Promise<T>): Promise<T> {
+    const { terminal } = await desktopSessionService.agentClient()
+    const generation = this.generation
+    this.ensureSubscription(webContents, terminal)
+    try {
+      const result = await operation(terminal)
+      if (generation !== this.generation) throw new Error("终端连接已变化。")
+      return result
+    } catch (error) {
+      if (error instanceof IncompatibleProtocolError ||
+        error instanceof VykorApiError && error.status >= 400 && error.status < 500) throw error
+      throw new Error("终端操作结果待核对。请先检查终端列表或原终端的输出。", { cause: error })
     }
   }
 }
 
 export const desktopTerminalService = new DesktopTerminalService()
 
-async function withDaemonRetry<T>(
-  operation: (client: TerminalResource) => Promise<T>
-): Promise<T> {
-  try {
-    return await operation(new TerminalResource(await desktopSessionService.daemonTransport()))
-  } catch (error) {
-    if (!shouldRefreshDaemonClient(error)) throw error
-    return await operation(new TerminalResource(await desktopSessionService.refreshDaemonTransport()))
-  }
-}
-
-function shouldRefreshDaemonClient(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error)
-  return (
-    message.includes("Failed to fetch") ||
-    message.includes("ECONNREFUSED") ||
-    message.includes("ECONNRESET") ||
-    message.includes("Cannot find module './prebuilds") ||
-    message.includes("Failed to load native module: conpty.node")
-  )
+function isConnectionFailure(error: unknown): boolean {
+  if (error instanceof VykorApiError) return error.status === 401
+  return error instanceof Error && /failed to fetch|fetch failed|ECONNREFUSED|ECONNRESET/i.test(error.message)
 }

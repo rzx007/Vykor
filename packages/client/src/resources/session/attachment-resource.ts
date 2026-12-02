@@ -1,4 +1,4 @@
-import type { AttachmentAssetRecord, AttachmentDraftStatus } from "@vykor/protocol";
+import type { AttachmentAssetRecord, AttachmentDraftStatus, AttachmentGcResult, AttachmentIntegrityReport, AttachmentStorageRepairResult } from "@vykor/protocol";
 import { ORDINARY_PROMPT_FEATURE, parseAttachmentAssetRecord, parseAttachmentDraftStatus } from "@vykor/protocol";
 import type { HttpTransport } from "../../transport/http-transport.js";
 import { attachmentRangeHeader, VykorApiError } from "../../transport/http-transport.js";
@@ -12,6 +12,22 @@ type ScopedAttachment = { assetID: string; sessionID?: string; agent?: AgentSess
 
 export class AttachmentResource {
   constructor(private readonly transport: HttpTransport) {}
+
+  scanStorage(options: { signal?: AbortSignal } = {}): Promise<AttachmentIntegrityReport> {
+    return this.transport.request("/attachments/storage", { signal: options.signal });
+  }
+
+  repairStorage(options: { signal?: AbortSignal } = {}): Promise<AttachmentStorageRepairResult> {
+    return this.transport.request("/attachments/storage/actions", {
+      method: "POST", body: { action: "repair-safe" }, signal: options.signal,
+    });
+  }
+
+  gcStorage(options: { signal?: AbortSignal } = {}): Promise<AttachmentGcResult> {
+    return this.transport.request("/attachments/storage/actions", {
+      method: "POST", body: { action: "gc" }, signal: options.signal,
+    });
+  }
 
   /** `POST /attachments` — upload bytes without JSON or multipart buffering. */
   async upload(input: UploadAttachmentInput): Promise<AttachmentAssetRecord> {
