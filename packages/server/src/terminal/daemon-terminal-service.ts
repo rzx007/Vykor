@@ -81,8 +81,9 @@ export class DaemonTerminalService {
     });
   }
 
-  async create(input: TerminalCreateRequest): Promise<TerminalSessionInfo> {
+  async create(input: TerminalCreateRequest, assertAllowed?: (target: ResolvedTerminalRequest) => void): Promise<TerminalSessionInfo> {
     const resolved = this.resolveRequest(input);
+    assertAllowed?.(resolved);
     let lease;
     try {
       lease = this.options.operationGate?.enter({
@@ -95,7 +96,13 @@ export class DaemonTerminalService {
     }
     try {
       const shell = input.runtime === "local" ? selectTerminalShell(input, "native") : {};
-      return await this.provider.create({ ...input, ...shell, scope: resolved.scope, source: input.source ?? "user" });
+      return await this.provider.create({ ...input, ...shell, cwd: resolved.cwd, scope: resolved.scope, source: input.source ?? "user" },
+        assertAllowed && (() => {
+          const current = this.resolveRequest({ ...input, cwd: resolved.cwd });
+          assertAllowed(current);
+          if (current.projectId !== resolved.projectId)
+            throw new DaemonTerminalError(409, "The terminal project changed during startup.");
+        }));
     } finally { lease?.release(); }
   }
 

@@ -298,6 +298,9 @@ it("authorizes only named platform operations for the trusted Desktop document",
     expect((await desktop("/settings/personalization?projectId=" + other.id, "GET")).status).toBe(403);
     expect((await desktop("/sessions/other-session/plugin-apps/catalog", "GET")).status).toBe(403);
     expect((await desktop("/git/changes?sessionId=other-session", "GET")).status).toBe(403);
+    const terminal = { scope: { kind: "project", projectId: other.id }, runtime: "local" };
+    expect((await desktop("/terminals", "POST", terminal)).status).toBe(403);
+    expect((await request("/terminals", "POST", instanceToken, undefined, terminal, grant.id)).status).toBe(403);
     expect(await (await desktop("/permissions/approvals/summary", "GET")).json())
       .toEqual({ approvals: [{ id: firstApproval, sessionId: "first-session", toolName: "Write", updatedAt: expect.any(Number) }] });
     expect((await desktop("/permissions/approvals/" + otherApproval + "/revoke", "POST")).status).toBe(404);
@@ -336,7 +339,7 @@ it("authorizes only named platform operations for the trusted Desktop document",
   }
 });
 
-it("scopes the Desktop plugin archive upload and rejects a closed document before publication", async () => {
+it.each(["archive", "git"] as const)("scopes the Desktop plugin %s source and rejects a closed document before publication", async source => {
   const root = mkdtempSync(join(tmpdir(), "vykor-desktop-archive-"));
   const origin = "vykor-desktop://app";
   const instanceToken = "test-instance";
@@ -356,11 +359,14 @@ it("scopes the Desktop plugin archive upload and rejects a closed document befor
     publish();
     return { message: "installed" };
   });
+  const previewGit = vi.fn(async () => ({ ...await previewArchive(), sourceDigest: archiveDigest,
+    url: "https://example.invalid/plugin.git", commit: "f".repeat(40) }));
   const server = new VykorHttpServer({
     storePath: join(root, "sessions.db"), token: instanceToken, logger: () => {},
     settings: { model: "test", apiFormat: "openai", maxTurns: 5, permission: { mode: "default" },
       agentEnvironment: { kind: "native" }, sandbox: { enabled: false } },
-    services: { plugin: { list: async () => ({ plugins: [], warnings: [] }), setEnabled: vi.fn(), previewArchive, installArchive } },
+    services: { plugin: { list: async () => ({ plugins: [], warnings: [] }), setEnabled: vi.fn(),
+      previewArchive, installArchive, previewGit, installGit: installArchive } },
   });
   let installing: Promise<Response> | undefined;
   try {
@@ -372,32 +378,37 @@ it("scopes the Desktop plugin archive upload and rejects a closed document befor
     const request = (path: string, token: string, method: string, headers: Record<string, string> = {}, body?: RequestInit["body"]) =>
       fetch(url + path, { method, body, headers: { ...headers, authorization: "Bearer " + token,
         [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION) } });
-    const upload = (dir: string) => {
+    const payload = (dir: string) => {
+      if (source === "git") return JSON.stringify({ cwd: dir, url: "https://example.invalid/plugin.git",
+        expectedSourceDigest: archiveDigest, approvedPermissions: [] });
       const body = new FormData();
       body.set("metadata", JSON.stringify({ cwd: dir, expectedArchiveDigest: archiveDigest, approvedPermissions: [] }));
       body.set("archive", new File(["archive"], "plugin.zip"));
       return body;
     };
+    const sourceHeaders = source === "git" ? { "content-type": "application/json" } : {};
     const desktop = await openDesktopDocument(url, instanceToken, origin, [project.id]);
     const ordinaryGrant = await (await request("/session-access", instanceToken, "POST", { "content-type": "application/json" },
       JSON.stringify({ origin }))).json() as { token: string };
-    const preview = "/plugins/archive/preview";
-    expect((await request(preview, ordinaryGrant.token, "POST", { origin }, upload(cwd))).status).toBe(403);
-    expect((await request(preview, instanceToken, "POST", desktop.headers, upload(other))).status).toBe(403);
-    const result = await request(preview, instanceToken, "POST", desktop.headers, upload(cwd));
+    const preview = `/plugins/${source}/preview`;
+    const headers = { ...desktop.headers, ...sourceHeaders } as Record<string, string>;
+    expect((await request(preview, ordinaryGrant.token, "POST", { origin, ...sourceHeaders } as Record<string, string>, payload(cwd))).status).toBe(403);
+    expect((await request(preview, instanceToken, "POST", headers, payload(other))).status).toBe(403);
+    const result = await request(preview, instanceToken, "POST", headers, payload(cwd));
     expect(result.status).toBe(200);
     const previewText = await result.text();
     expect(previewText).toContain("fixture_preview");
     expect(previewText).not.toContain(root);
     previewArchive.mockRejectedValueOnce({ body: { code: "plugin_archive_invalid", message: root,
       diagnostics: [{ code: "fixture_broken_archive", message: root, path: root }] } });
-    const invalid = await request(preview, instanceToken, "POST", desktop.headers, upload(cwd));
+    const invalid = await request(preview, instanceToken, "POST", headers, payload(cwd));
     expect(invalid.status).toBe(400);
-    expect(await invalid.json()).toEqual({ code: "plugin_archive_invalid", message: "The plugin archive could not be processed.",
+    expect(await invalid.json()).toEqual({ code: "plugin_archive_invalid", message: source === "archive"
+      ? "The plugin archive could not be processed." : "The plugin Git source could not be processed.",
       diagnostics: [{ code: "fixture_broken_archive" }] });
     expect(previewArchive).toHaveBeenCalledTimes(2);
 
-    installing = request("/plugins/archive/install", instanceToken, "POST", desktop.headers, upload(cwd));
+    installing = request(`/plugins/${source}/install`, instanceToken, "POST", headers, payload(cwd));
     await Promise.race([admitted.promise, installing.then(response => { throw new Error("Install was not admitted: " + response.status); })]);
     expect((await request("/session-access/" + desktop.id, instanceToken, "DELETE")).status).toBe(204);
     mayCommit.resolve();

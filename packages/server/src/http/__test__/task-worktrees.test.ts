@@ -63,6 +63,10 @@ it("lets the authorized Desktop project clean a real archived Git worktree throu
     const { session } = await creation.json() as { session: { cwd: string } };
     const cleanup = "/worktrees/" + id + "/cleanup";
 
+    const review = await call("/git/changes?sessionId=" + id, owner);
+    expect(review.status, await review.clone().text()).toBe(200);
+    expect((await review.json()).rootPath).toBe(session.cwd);
+
     expect((await call("/worktrees", ordinary)).status).toBe(403);
     expect(await (await call("/worktrees", stranger)).json()).toEqual({ worktrees: [] });
     expect((await call(cleanup, stranger, "POST", {})).status).toBe(404);

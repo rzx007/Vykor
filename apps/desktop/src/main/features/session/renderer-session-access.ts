@@ -136,7 +136,9 @@ export function rendererSessionAccess(
             handshakeTimeoutMs: 10_000,
             fetch: (url, init) => {
               const headers = new Headers(init?.headers)
-              headers.set("origin", origin)
+              // Terminal creation is reserved for Main, which adds device-protected startup values.
+              if (!(init?.method === "POST" && new URL(url instanceof Request ? url.url : url).pathname === "/terminals"))
+                headers.set("origin", origin)
               headers.set(DESKTOP_DOCUMENT_HEADER, connectionId)
               return fetch(url, {
                 ...init, headers, redirect: "error", credentials: "omit", cache: "no-store",

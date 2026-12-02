@@ -12,6 +12,7 @@ import {
   readJson,
   SSE_HEADERS,
 } from "../support.js";
+import { SessionAccessDenied } from "../control/session-access.js";
 
 interface TerminalSseClient {
   controller: ReadableStreamDefaultController<Uint8Array>;
@@ -120,6 +121,7 @@ export function createTerminalRoutes(
   events: TerminalHttpEventHub,
   streamSignal?: (request: Request) => AbortSignal,
   terminalFilter?: (request: Request) => TerminalFilter | undefined,
+  createGuard?: (request: Request) => Parameters<DaemonTerminalService["create"]>[1],
 ): Hono {
   const visibleTerminal = async (id: string, allowsTerminal?: TerminalFilter): Promise<TerminalSessionInfo> => {
     const terminal = await terminals.get(id);
@@ -157,7 +159,7 @@ export function createTerminalRoutes(
           env: readTerminalEnvironment(body.env),
           cwd: optionalText(body.cwd),
           source: readSource(body.source) ?? "user",
-        });
+        }, createGuard?.(c.req.raw));
         return jsonResponse({ terminal }, 201);
       } catch (error) {
         return terminalError(error, 400);
@@ -299,7 +301,7 @@ function readTerminalScope(value: unknown): {
 }
 
 function terminalError(error: unknown, fallbackStatus: number): Response {
-  return applicationErrorResponse(error, fallbackStatus);
+  return error instanceof SessionAccessDenied ? error.response : applicationErrorResponse(error, fallbackStatus);
 }
 
 function text(value: unknown): string {

@@ -50,6 +50,17 @@ const gitCommit = /^[a-f0-9]{40,64}$/;
 export class TaskWorktreeService {
   constructor(private readonly options: TaskWorktreeOptions) {}
 
+  async reviewTarget(session: SessionRecord, project: ProjectRecord) {
+    if (session.parentId || session.storage === "memory" || session.projectId !== project.id) return;
+    const tree = this.readWorktree(session, project, await this.legacyRecords(), this.options.readState(session.id));
+    if (!tree || tree.previouslyRemoved || tree.state.missing) return;
+    const identity = await readWorktreeDirectoryIdentity(tree.state.path);
+    if (!identity || [tree.directoryIdentity, tree.state.identity].some(original =>
+      original && !matchesWorktreeDirectoryIdentity(original, identity))) return;
+    await this.verifyGitRegistration(tree);
+    return { path: tree.state.path, environment: tree.environment };
+  }
+
   async list(scope?: TaskWorktreeScope): Promise<ManagedGitWorktree[]> {
     this.options.assertReady();
     scope?.assertCurrent();

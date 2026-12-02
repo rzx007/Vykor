@@ -455,7 +455,9 @@ export class SessionAccess {
   async verifyDesktop(request: Request, id: string, path: string, readBody: () => Promise<JsonRecord>): Promise<Response | undefined> {
     const scope = this.desktopScope(id);
     const operation = scope && matchDesktopPlatformOperation(request.method, path);
-    const denied = this.authorize(request, scope, path, !!operation);
+    const nativeTerminal = request.method === "POST" && path === "/terminals" &&
+      !request.headers.has("origin") && !request.headers.has("sec-fetch-site");
+    const denied = this.authorize(request, scope, path, !!operation || nativeTerminal, nativeTerminal);
     if (denied || !operation?.check) return denied;
     try {
       return await operation.check(this, request, operation.match, async field =>
@@ -480,7 +482,7 @@ export class SessionAccess {
     return scope?.client.kind === "desktop" ? scope : undefined;
   }
 
-  private authorize(request: Request, scope: Scope | undefined, path: string, mayUsePlatform = false): Response | undefined {
+  private authorize(request: Request, scope: Scope | undefined, path: string, mayUsePlatform = false, nativeDocument = false): Response | undefined {
     if (!scope || scope.expiresAt <= Date.now()) return errorResponse(401, "Session credential is invalid, expired or revoked");
     const mayRead = request.method === "GET" && (isSessionReadPath(path) ||
       (scope.readDesktopExtensions && isDesktopExtensionReadPath(path)));
@@ -488,7 +490,7 @@ export class SessionAccess {
       const operation = request.method === "POST" ? sessionWriteOperation(path) : undefined;
       if (!operation || !this.mayWrite(scope, operation)) return errorResponse(403, "Session credential does not allow this request");
     }
-    if (scope.origin && request.headers.get("origin") !== scope.origin)
+    if (!nativeDocument && scope.origin && request.headers.get("origin") !== scope.origin)
       return errorResponse(403, "Session credential does not allow this request");
     this.authorized.set(request, scope);
   }

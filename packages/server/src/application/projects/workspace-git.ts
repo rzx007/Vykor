@@ -69,13 +69,13 @@ function branchLines(output: string): string[] {
   return output.split(/\r?\n/).filter(Boolean);
 }
 
-async function projectGitArguments(cwd: string, environment: WorkspaceGitEnvironment, exactRoot?: boolean) {
-  const flags = exactRoot ? ["--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"] : ["--show-toplevel"];
-  const repo = await runWorkspaceGit(["rev-parse", ...flags], cwd, environment);
+export async function scopedWorkspaceGit(
+  cwd: string, environment: WorkspaceGitEnvironment, worktreeRoot = cwd, metadataRoot = worktreeRoot,
+) {
+  const repo = await runWorkspaceGit(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"], cwd, environment);
   if (repo.code !== 0) return undefined;
-  if (!exactRoot) return [];
 
-  const project = await realpath(cwd);
+  const [workspace, project] = await Promise.all([realpath(worktreeRoot), realpath(metadataRoot)]);
   const paths = branchLines(repo.stdout);
   const [worktree, metadata, common] = paths.map(path => environment.kind === "wsl" ? wslPathToHostPath(path) : path);
   if (paths.length !== 3 || !worktree || !metadata || !common || ![worktree, metadata, common].every(isAbsolute))
@@ -84,13 +84,19 @@ async function projectGitArguments(cwd: string, environment: WorkspaceGitEnviron
   const directories = await Promise.all([realpath(worktree), realpath(metadata), realpath(common)]).catch(() => undefined);
   if (!directories) throw new GitRepositoryOutsideProject();
   const [root, gitDir, commonDir] = directories;
-  if (relative(project, root) !== "" || [gitDir, commonDir].some(path => {
+  if (relative(workspace, root) !== "" || [gitDir, commonDir].some(path => {
     const fromProject = relative(project, path);
     return fromProject === ".." || fromProject.startsWith(`..${sep}`) || isAbsolute(fromProject);
   })) throw new GitRepositoryOutsideProject();
 
   const gitPath = (path: string) => environment.kind === "wsl" ? hostPathToWslPath(path) : path;
-  return [`--git-dir=${gitPath(gitDir)}`, `--work-tree=${gitPath(root)}`];
+  return { root, args: [`--git-dir=${gitPath(gitDir)}`, `--work-tree=${gitPath(root)}`] };
+}
+
+async function projectGitArguments(cwd: string, environment: WorkspaceGitEnvironment, exactRoot?: boolean) {
+  if (exactRoot) return (await scopedWorkspaceGit(cwd, environment))?.args;
+  const repo = await runWorkspaceGit(["rev-parse", "--show-toplevel"], cwd, environment);
+  return repo.code === 0 ? [] : undefined;
 }
 
 export async function readProjectGit(cwd: string, environment: WorkspaceGitEnvironment, scope: ProjectGitScope = {}): Promise<ProjectGitState> {

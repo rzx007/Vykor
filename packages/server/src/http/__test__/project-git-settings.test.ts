@@ -20,6 +20,8 @@ it("reads and changes Git at the authorized project root and denies Git outside 
   try {
     await mkdir(subdirectory, { recursive: true });
     await exec("git", ["init", "-b", "initial"], { cwd: repository });
+    await exec("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+      "commit", "--allow-empty", "-m", "Initial"], { cwd: repository });
     const rootProject = await server.application.projects.inspect(repository);
     const nestedProject = await server.application.projects.inspect(subdirectory);
     const { url } = await server.listen();
@@ -34,6 +36,16 @@ it("reads and changes Git at the authorized project root and denies Git outside 
     expect(allowed.status).toBe(200);
     expect(await allowed.json()).toMatchObject({ git: true, branch: "initial" });
     expect((await read(subdirectory, nestedDocument)).status).toBe(403);
+    server.store.sessions.create({ id: "registered-root", projectId: rootProject.id, cwd: repository, model: "test" });
+    server.store.sessions.create({ id: "registered-directory", projectId: nestedProject.id, cwd: subdirectory, model: "test" });
+    const review = (sessionId: string, document: typeof rootDocument) => fetch(`${url}/git/changes?sessionId=${sessionId}`,
+      { headers: { ...headers, ...document.headers } });
+    const rootReview = await review("registered-root", rootDocument);
+    expect(rootReview.status, await rootReview.clone().text()).toBe(200);
+    expect((await review("registered-directory", nestedDocument)).status).toBe(403);
+    const nestedIdentity = await fetch(`${url}/projects/git/settings?environment=native&projectId=${nestedProject.id}`,
+      { headers: { ...headers, ...nestedDocument.headers } });
+    expect(nestedIdentity.status).toBe(403);
     const changed = await fetch(`${url}/projects/branches/create`, {
       method: "POST", headers: { ...headers, ...rootDocument.headers, "content-type": "application/json" },
       body: JSON.stringify({ path: repository, branch: "planned" }),

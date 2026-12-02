@@ -56,7 +56,7 @@
 | [channel.ts](./channel.ts) | `createChannelRoutes` |
 | [events.ts](./events.ts) | `HttpEventHub` |
 | [facts.ts](./facts.ts) | `FactsRoutesContext`、`createFactsRoutes` |
-| [git.ts](./git.ts) | `GitRoutesContext`、`createGitRoutes` |
+| [git.ts](./git.ts) | 针对当前会话的 Git 状态与改动查询。受限桌面连接只能读取已核实的项目仓库或受管独立目录 |
 | [job.ts](./job.ts) | `createJobRoutes` |
 | [maintenance.ts](./maintenance.ts) | `createMaintenanceRoutes` |
 | [marketplace.ts](./marketplace.ts) | `createMarketplaceRoutes` |
@@ -70,7 +70,7 @@
 | [task-worktrees.ts](./task-worktrees.ts) | 按项目授权列出独立工作目录，标记和清理指定目录 |
 | [run-execution.ts](./run-execution.ts) | `RunExecutionRoutesContext`、`createRunExecutionRoutes` |
 | [schedules.ts](./schedules.ts) | `ScheduleRoutesContext`、`createScheduleRoutes` |
-| [service.ts](./service.ts) | `ServiceRoutesContext`、`createServiceRoutes` |
+| [service.ts](./service.ts) | 上下文及插件等平台请求。归档和 Git 来源安装在提交前检查原桌面连接和目标目录 |
 | [session-goal.ts](./session-goal.ts) | `createSessionGoalRoutes` |
 | [session-activity.ts](./session-activity.ts) | 投影普通侧栏活动并核对会话范围 |
 | [session-files.ts](./session-files.ts) | `SessionFileRouteService`、`createSessionFileRoutes`：会话工作区目录、信息、文本和文件搜索的五个只读 GET 入口 |
@@ -78,7 +78,7 @@
 | [session-utility.ts](./session-utility.ts) | `SessionUtilityRoutesContext`、`createSessionUtilityRoutes` |
 | [session.ts](./session.ts) | `SessionRoutesContext`、`createSessionRoutes` |
 | [system.ts](./system.ts) | `SystemRoutesContext`、`createSystemRoutes` |
-| [terminal.ts](./terminal.ts) | `TerminalHttpEventHub`、`createTerminalRoutes` |
+| [terminal.ts](./terminal.ts) | 终端查询、输入和事件流。桌面创建限 Main 发起，后台启动前核对原连接和目标 |
 
 历史展示记录的读取路由保留在本目录，与当前应用操作分开处理。
 

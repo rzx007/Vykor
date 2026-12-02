@@ -20,8 +20,8 @@
 | --- | --- |
 | [desktop-git-workspaces.ts](./desktop-git-workspaces.ts) | `createDesktopGitWorktree` |
 | [project-application-service.ts](./project-application-service.ts) | `ProjectOperations`、`ProjectApplicationService` |
-| [task-worktrees.ts](./task-worktrees.ts) | 按原会话绑定核实独立工作目录，在其 Git 执行环境中清理 |
-| [workspace-git.ts](./workspace-git.ts) | 将 Git 操作发往对应的执行环境，禁用交互和 Git hooks，读取和切换分支 |
+| [task-worktrees.ts](./task-worktrees.ts) | 按原会话和项目核实独立工作目录，供 Git 审阅和清理使用 |
+| [workspace-git.ts](./workspace-git.ts) | 在实际执行环境读取和切换分支，核对受限请求的真实 Git 仓库与配置目录 |
 | [git-identity.ts](./git-identity.ts) | 在原生或 WSL Git 环境读取提交身份，用 Git 配置锁一次写入姓名和邮箱 |
 
 ## 测试与维护

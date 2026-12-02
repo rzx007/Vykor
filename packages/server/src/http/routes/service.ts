@@ -339,10 +339,15 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
       const url = typeof body.url === "string" ? body.url : undefined;
       const ref = typeof body.ref === "string" && body.ref.trim() ? body.ref : undefined;
       if (!cwd || !url) return pluginArchiveErrorResponse(400, "plugin_git_invalid_request", "cwd and url are required");
+      const admissionDenied = () => pluginSourceAdmissionDenied(context, c.req.raw, cwd);
       try {
-        return jsonResponse(await context.pluginService.previewGit({ cwd, url, ref }));
+        const denied = admissionDenied();
+        if (denied) return denied;
+        const preview = await context.pluginService.previewGit({ cwd, url, ref });
+        const scoped = context.sessionAccess?.isScoped(c.req.raw);
+        return admissionDenied() ?? jsonResponse(scoped ? redactPluginSourceDiagnostics(preview) : preview);
       } catch (error) {
-        return pluginArchiveFailureResponse(error);
+        return admissionDenied() ?? pluginArchiveFailureResponse(error, context.sessionAccess?.isScoped(c.req.raw), "git");
       }
     })
     .post("/plugins/git/install", async (c) => {
@@ -363,11 +368,19 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
       if (!cwd || !url || !expectedSourceDigest || !approvedPermissions) {
         return pluginArchiveErrorResponse(400, "plugin_git_invalid_request", "cwd, url, expectedSourceDigest and approvedPermissions are required");
       }
+      const admissionDenied = () => pluginSourceAdmissionDenied(context, c.req.raw, cwd);
+      const scoped = context.sessionAccess?.isScoped(c.req.raw);
       try {
-        const result = await context.pluginService.installGit({ cwd, url, ref, expectedSourceDigest, approvedPermissions, ...(body.allowSourceChange === true ? { allowSourceChange: true } : {}) });
+        const denied = admissionDenied();
+        if (denied) return denied;
+        const result = await context.pluginService.installGit({
+          cwd, url, ref, expectedSourceDigest, approvedPermissions,
+          ...(body.allowSourceChange === true && { allowSourceChange: true }),
+          ...(scoped && { validateBeforeCommit: pluginSourceCommitCheck(admissionDenied) }),
+        });
         return await pluginInstalledResponse(context, result);
       } catch (error) {
-        return pluginArchiveFailureResponse(error);
+        return admissionDenied() ?? pluginArchiveFailureResponse(error, scoped, "git");
       }
     })
     .post("/plugins/:id/enable", async (c) =>
@@ -610,13 +623,7 @@ async function handlePluginArchiveUpload(context: ServiceRoutesContext, request:
     !Array.isArray(approvedPermissions) || !approvedPermissions.every(item => typeof item === "string") ||
     (allowSourceChange !== undefined && typeof allowSourceChange !== "boolean")))
     return pluginArchiveErrorResponse(400, "plugin_archive_invalid_request", "Valid expectedArchiveDigest and approvedPermissions are required");
-  const admissionDenied = (): Response | undefined => {
-    const denied = access?.checkLifetime(request) ?? access?.checkAdmission(request);
-    if (denied) return denied;
-    if (access?.restrictsDesktopProjects(request) && !access.permitsDesktopProjectPath(request, cwd))
-      return errorResponse(403, "The Desktop credential does not allow this project directory");
-    return undefined;
-  };
+  const admissionDenied = () => pluginSourceAdmissionDenied(context, request, cwd);
 
   try {
     const beforeWriting = admissionDenied();
@@ -626,24 +633,37 @@ async function handlePluginArchiveUpload(context: ServiceRoutesContext, request:
       if (beforeDispatch) return beforeDispatch;
       if (action === "preview") {
         const preview = await service!.previewArchive!({ cwd, archivePath });
-        const diagnostics = scope ? preview.diagnostics.map(({ code, severity, phase }) =>
-          ({ code, severity, phase, message: "The plugin archive reported a diagnostic." })) : preview.diagnostics;
-        return access?.checkLifetime(request) ?? jsonResponse({ ...preview, diagnostics });
+        return admissionDenied() ?? jsonResponse(scope ? redactPluginSourceDiagnostics(preview) : preview);
       }
       const result = await service!.installArchive!({
         cwd, archivePath, expectedArchiveDigest: expectedArchiveDigest as string, approvedPermissions: approvedPermissions as string[],
         ...(allowSourceChange === true && { allowSourceChange: true }),
-        ...(scope && {
-          validateBeforeCommit: async () => {
-            if (admissionDenied()) throw new Error("Plugin archive installation grant lost");
-          },
-        }),
+        ...(scope && { validateBeforeCommit: pluginSourceCommitCheck(admissionDenied) }),
       });
       return await pluginInstalledResponse(context, result);
     });
   } catch (error) {
     return admissionDenied() ?? pluginArchiveFailureResponse(error, Boolean(scope));
   }
+}
+
+function pluginSourceAdmissionDenied(context: ServiceRoutesContext, request: Request, cwd: string): Response | undefined {
+  const access = context.sessionAccess;
+  const denied = access?.checkLifetime(request) ?? access?.checkAdmission(request);
+  if (denied) return denied;
+  if (access?.restrictsDesktopProjects(request) && !access.permitsDesktopProjectPath(request, cwd))
+    return errorResponse(403, "The Desktop credential does not allow this project directory");
+}
+
+function pluginSourceCommitCheck(admissionDenied: () => Response | undefined): () => Promise<void> {
+  return async () => {
+    if (admissionDenied()) throw new Error("Plugin installation grant lost");
+  };
+}
+
+function redactPluginSourceDiagnostics<Preview extends { diagnostics: { code: string; severity: string; phase: string; message: string }[] }>(preview: Preview) {
+  return { ...preview, diagnostics: preview.diagnostics.map(({ code, severity, phase }) =>
+    ({ code, severity, phase, message: "The plugin source reported a diagnostic." })) };
 }
 
 function pluginArchiveErrorResponse(
@@ -655,15 +675,16 @@ function pluginArchiveErrorResponse(
   return jsonResponse({ code, message, ...(Array.isArray(diagnostics) ? { diagnostics } : {}) }, status);
 }
 
-function pluginArchiveFailureResponse(error: unknown, redactArchiveDetails = false): Response {
-  const fallback = "The plugin archive could not be processed.";
+function pluginArchiveFailureResponse(error: unknown, redactArchiveDetails = false, source: "archive" | "git" = "archive"): Response {
+  const fallback = source === "archive" ? "The plugin archive could not be processed." : "The plugin Git source could not be processed.";
   if (error && typeof error === "object" && "body" in error) {
     const body = (error as { body?: unknown }).body;
     if (body && typeof body === "object" && typeof (body as { code?: unknown }).code === "string" && typeof (body as { message?: unknown }).message === "string") {
       const archive = body as { code: string; message: string; diagnostics?: unknown };
       const status = archive.code === "plugin_archive_changed" || archive.code === "plugin_archive_managed_conflict" || archive.code === "plugin_archive_permissions_not_approved" ? 409 : 400;
       if (redactArchiveDetails) {
-        const message = archive.code === "plugin_archive_changed" ? "The plugin archive changed after preview. Select it again." : fallback;
+        const message = archive.code === "plugin_archive_changed" ? "The plugin archive changed after preview. Select it again."
+          : archive.code === "plugin_git_changed" ? "The plugin Git source changed after preview. Preview it again." : fallback;
         const diagnostics = Array.isArray(archive.diagnostics)
           ? archive.diagnostics.filter(item => isRecord(item) && typeof item.code === "string").map(item => ({ code: item.code }))
           : undefined;
@@ -672,7 +693,7 @@ function pluginArchiveFailureResponse(error: unknown, redactArchiveDetails = fal
       return pluginArchiveErrorResponse(status, archive.code, archive.message, archive.diagnostics);
     }
   }
-  return pluginArchiveErrorResponse(400, "plugin_archive_failed", redactArchiveDetails ? fallback : error instanceof Error ? error.message : String(error));
+  return pluginArchiveErrorResponse(400, `plugin_${source}_failed`, redactArchiveDetails ? fallback : error instanceof Error ? error.message : String(error));
 }
 
 async function setPluginEnabled(

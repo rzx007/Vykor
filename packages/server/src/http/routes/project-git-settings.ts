@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { ProtocolValidationError, type ProjectGitSettings, type ProjectGitSettingsInput } from "@vykor/protocol";
 import { Hono } from "hono";
-import { detectGit, gitConfigInProject, gitIdentityConfigLocation, gitIdentityErrorMessage, pinGitIdentityEnvironment, readGitIdentity, readGitProjectDirectory, runIdentityGit, writeGitIdentity, type GitIdentityEnvironment } from "../../application/projects/git-identity.js";
+import { detectGit, gitConfigInProject, gitIdentityConfigLocation, gitIdentityErrorMessage, gitIdentityProjectRoot, pinGitIdentityEnvironment, readGitIdentity, readGitProjectDirectory, runIdentityGit, writeGitIdentity, type GitIdentityEnvironment } from "../../application/projects/git-identity.js";
+import { relative } from "node:path";
 import type { ProjectApplicationService } from "../../application/projects/project-application-service.js";
 import { ApplicationError } from "../../shared/application-error.js";
 import { SessionAccessDenied, type SessionAccess } from "../control/session-access.js";
@@ -46,17 +47,20 @@ export function createProjectGitSettingsRoutes(options: {
     });
     const root = project ? await readGitProjectDirectory(project.path) : undefined;
     const cwd = root?.cwd;
-    const [projectConfig, globalConfig] = await Promise.all([
+    const [projectConfig, globalConfig, scopedGitRoot] = await Promise.all([
       cwd ? gitIdentityConfigLocation("project", cwd, environment).catch(() => undefined) : undefined,
       environment.kind === "wsl" && !restricted ? gitIdentityConfigLocation("global", undefined, environment).catch(() => undefined) : undefined,
+      cwd && restricted ? gitIdentityProjectRoot(cwd, environment).catch(() => undefined) : undefined,
     ]);
+    if (scopedGitRoot && cwd && (relative(cwd, scopedGitRoot) !== "" || !projectConfig || !gitConfigInProject(cwd, projectConfig[1])))
+      throw new SessionAccessDenied(errorResponse(403, "Git 仓库和配置须位于已登记项目目录内。"));
     const target = createHash("sha256").update(JSON.stringify([
       options.libraryID, project?.id, project?.path, cwd, root?.identity,
       environment.kind, environment.distribution, projectConfig, globalConfig,
       Object.entries(environment.env ?? {}).sort(([a], [b]) => a.localeCompare(b)),
     ])).digest("hex");
     checkLifetime();
-    return { project, cwd, agent, environment, restricted, target, projectConfig, globalConfig, checkLifetime };
+    return { project, cwd, agent, environment, restricted, target, projectConfig, globalConfig, scopedGitRoot, checkLifetime };
   }
 
   async function snapshot(active: Awaited<ReturnType<typeof selection>>): Promise<ProjectGitSettings> {
@@ -65,7 +69,7 @@ export function createProjectGitSettingsRoutes(options: {
     const recordError = (error: unknown) => { errors.push(gitIdentityErrorMessage(error)); return null; };
     const [agentGit, repository, globalIdentity] = await Promise.all([
       detectGit(agent),
-      cwd ? runIdentityGit(["rev-parse", "--is-inside-work-tree"], cwd, environment)
+      restricted ? Boolean(active.scopedGitRoot) : cwd ? runIdentityGit(["rev-parse", "--is-inside-work-tree"], cwd, environment)
         .then(value => value.trim() === "true", error => { recordError(error); return false; }) : false,
       environment.kind === "wsl" && !restricted ? readGitIdentity("global", undefined, environment).catch(recordError) : null,
     ]);

@@ -79,7 +79,8 @@ import { HttpEventHub } from "./routes/events.js";
 import { scopedSessionActivity } from "./routes/session-activity.js";
 import { createGitRoutes } from "./routes/git.js";
 import { GitReviewService } from "../application/default-services/projects/git-review-service.js";
-import { readWorkspaceGitEnvironment, runWorkspaceGit } from "../application/projects/workspace-git.js";
+import { readWorkspaceGitEnvironment, runWorkspaceGit, scopedWorkspaceGit } from "../application/projects/workspace-git.js";
+import { relative } from "node:path";
 import { wslPathToHostPath } from "@vykor/sandbox";
 import { createJobRoutes } from "./routes/job.js";
 import { createMcpRoutes } from "./routes/mcp.js";
@@ -777,12 +778,31 @@ export class VykorHttpServer {
     ));
     this.app.route("/git", createGitRoutes({
       gitService: this.services.git,
-      sessionReview: async (sessionId) => {
+      sessionReview: async (request, sessionId) => {
         const session = this.application.queries.getSession(sessionId);
         if (!session) return undefined;
-        const environment = readWorkspaceGitEnvironment(await resolveRuntimeSettings(sessionSettingsRoot(session)));
+        const restricted = access.restrictsDesktopProjects(request);
+        const project = restricted && session.projectId ? access.creationProject(request, session.projectId) : undefined;
+        const assertCurrent = () => {
+          const denied = access.checkTarget(request, sessionId) ?? access.checkAdmission(request);
+          if (denied) throw new SessionAccessDenied(denied);
+          if (!restricted) return;
+          const current = project && access.creationProject(request, project.id);
+          const currentSession = this.application.queries.getSession(sessionId);
+          if (!project || !current || current.path !== project.path || currentSession?.projectId !== project.id || currentSession.cwd !== session.cwd)
+            throw new SessionAccessDenied(errorResponse(403, "当前窗口未获准查看此会话的 Git 仓库。"));
+        };
+        assertCurrent();
+        const worktree = project && relative(project.path, session.cwd) !== ""
+          ? await this.application.taskWorktrees?.reviewTarget(session, project) : undefined;
+        const environment = worktree?.environment ?? readWorkspaceGitEnvironment(await resolveRuntimeSettings(sessionSettingsRoot(session)));
+        const pinned = project ? await scopedWorkspaceGit(session.cwd, environment, worktree?.path ?? project.path, project.path) : undefined;
+        assertCurrent();
         const git = new GitReviewService(async (cwd, args, maxBuffer) => {
-          const result = await runWorkspaceGit(args, cwd, environment, { maxBuffer });
+          assertCurrent();
+          if (restricted && !pinned) throw new Error("会话工作目录不在获准的 Git 仓库中。");
+          if (pinned && args.includes("--show-toplevel")) return pinned.root;
+          const result = await runWorkspaceGit([...(pinned?.args ?? []), ...args], cwd, environment, { maxBuffer });
           if (result.code !== 0) throw new Error(result.stderr || result.stdout || "Git 执行失败。");
           if (environment.kind === "wsl" && args.includes("--show-toplevel")) {
             const path = wslPathToHostPath(result.stdout.trim());
@@ -791,7 +811,7 @@ export class VykorHttpServer {
           }
           return result.stdout;
         });
-        return { cwd: session.cwd, git };
+        return { cwd: pinned?.root ?? session.cwd, git, assertCurrent };
       },
     }));
     this.app.route("/channels", createChannelRoutes(this.application.channels));
@@ -895,6 +915,13 @@ export class VykorHttpServer {
               !access.checkTarget(request, scope.sessionId);
           };
         },
+        request => access.isScoped(request) ? ({ scope, projectId }) => {
+          const denied = access.checkLifetime(request) ?? access.checkAdmission(request) ??
+            (scope.kind === "session" ? access.checkTarget(request, scope.sessionId) : undefined) ??
+            (access.restrictsDesktopProjects(request) && (!projectId || !access.creationProject(request, projectId))
+              ? errorResponse(403, "当前窗口未获准在此项目启动终端。") : undefined);
+          if (denied) throw new SessionAccessDenied(denied);
+        } : undefined,
       ),
     );
     if (this.application.taskWorktrees)

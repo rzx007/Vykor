@@ -677,6 +677,7 @@ export function createDefaultPluginService(
       approvedPermissions,
       cwd,
       allowSourceChange,
+      validateBeforeCommit,
     }) {
       return await withGitSource({ url, ref }, async (resolved) => {
         const preview = await inspectGitSource(resolved);
@@ -721,6 +722,7 @@ export function createDefaultPluginService(
             scope: "user",
             approvedPermissions: effectiveApprovals,
             allowSourceChange,
+            validateBeforeCommit,
             reuseApprovedPermissions:
               reusedApproval && preview.requestedPermissions.length > 0,
           });

@@ -34,6 +34,11 @@ export async function gitIdentityConfigLocation(scope: "global" | "project", cwd
   return [path, target] as const
 }
 
+export async function gitIdentityProjectRoot(cwd: string, environment: GitIdentityEnvironment): Promise<string> {
+  const root = (await runIdentityGit(["rev-parse", "--show-toplevel"], cwd, environment)).trim();
+  return realpath(await hostGitPath(root, environment));
+}
+
 export async function pinGitIdentityEnvironment(environment: GitIdentityEnvironment): Promise<GitIdentityEnvironment> {
   if (environment.kind !== "wsl" || environment.distribution || process.platform !== "win32") return environment
   try {

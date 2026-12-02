@@ -228,6 +228,7 @@ export interface PluginService {
     ref?: string;
     expectedSourceDigest: string;
     approvedPermissions: string[];
+    validateBeforeCommit?: () => Promise<void>;
   }): Promise<{ message: string }>;
   uninstall?(input: {
     cwd: string;
