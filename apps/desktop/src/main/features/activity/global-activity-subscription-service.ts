@@ -46,12 +46,11 @@ export class GlobalActivitySubscriptionService {
   private nextGeneration = 0
   private desktopCatalogListener?: (
     ownerId: number,
-    client: ActivityClient,
-    revision?: number
+    client: ActivityClient
   ) => void
 
   onDesktopCatalog(
-    listener: (ownerId: number, client: ActivityClient, revision?: number) => void
+    listener: (ownerId: number, client: ActivityClient) => void
   ): () => void {
     this.desktopCatalogListener = listener
     return () => {
@@ -148,16 +147,6 @@ export class GlobalActivitySubscriptionService {
       onUpdate: (value) => {
         if (value.source === "snapshot")
           this.desktopCatalogListener?.(subscription.webContents.id, client)
-        else if (
-          subscription.snapshot &&
-          value.event?.type === "plugin.desktop.changed" &&
-          typeof value.event.payload.revision === "number"
-        )
-          this.desktopCatalogListener?.(
-            subscription.webContents.id,
-            client,
-            value.event.payload.revision
-          )
         const update = this.project(subscription, value)
         if (!update) return
         if (update.delivery === "baseline") {

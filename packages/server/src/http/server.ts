@@ -171,6 +171,7 @@ export class VykorHttpServer {
   private readonly logger: StructuredLogger;
   private readonly maintenanceLogs: Array<ObservabilityEvent & { timestamp: string }> = [];
   private readonly eventHub: HttpEventHub;
+  private readonly desktopCatalogStreams = new AbortController();
   readonly application: DurableAgentApplication;
   private readonly ownsApplication: boolean;
   private readonly terminals: DaemonTerminalService;
@@ -288,6 +289,7 @@ export class VykorHttpServer {
   }
 
   private async closeWork(): Promise<void> {
+    this.desktopCatalogStreams.abort();
     this.closeDesktopBridges();
     const shutdown = this.ownsApplication
       ? this.application.close()
@@ -459,6 +461,7 @@ export class VykorHttpServer {
     this.app.route(
       "/",
       createServiceRoutes({
+        desktopCatalogSignal: this.desktopCatalogStreams.signal,
         contextService: this.services.context,
         dreamService: this.services.dream,
         profileService: this.services.profile,

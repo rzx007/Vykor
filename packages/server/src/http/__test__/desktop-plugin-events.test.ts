@@ -7,7 +7,7 @@ import { createDefaultPluginService } from "../../application/default-services/e
 import { createDefaultSettingsService } from "../../application/default-services/configuration/settings-service.js";
 import { VykorHttpServer } from "../server.js";
 
-it("publishes an installed plugin revision through the production store and global event stream", async () => {
+it("refreshes the desktop catalog on plugin changes and reconnect without recording session events", async () => {
   const root = await mkdtemp(join(tmpdir(), "vykor-desktop-events-"));
   vi.stubEnv("VYKOR_CONFIG_DIR", join(root, "config"));
   const sourcePath = join(root, "plugin");
@@ -25,15 +25,20 @@ it("publishes an installed plugin revision through the production store and glob
     } }));
     const headers = { [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), "content-type": "application/json" };
     const cursor = server.store.conversations.latestEventSeq();
-    const stream = await server.app.request(`/events/stream?cursor=${cursor}`, { headers, signal: stop.signal });
+    const streamPath = `/plugins/desktop/changes?catalogVersion=${DESKTOP_CATALOG_VERSION}`;
+    const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(5000)]);
+    const stream = await server.app.request(streamPath, { headers, signal });
+    expect(stream.headers.get("content-type")).toContain("text/event-stream");
     const installed = await server.app.request("/plugins/install-local", { method: "POST", headers,
       body: JSON.stringify({ cwd: root, sourcePath, scope: "user", approvedPermissions: ["desktop:render"] }) });
     expect(installed.status).toBe(200);
     const catalogPath = `/plugins/desktop?catalogVersion=${DESKTOP_CATALOG_VERSION}`;
-    for (const query of ["", `?catalogVersion=${DESKTOP_CATALOG_VERSION + 1}`]) {
-      const incompatible = await server.app.request("/plugins/desktop" + query, { headers });
-      expect(incompatible.status).toBe(426);
-      expect(await incompatible.json()).toMatchObject({ error: "desktop_catalog_version_mismatch", expected: DESKTOP_CATALOG_VERSION });
+    for (const endpoint of ["/plugins/desktop", "/plugins/desktop/changes"]) {
+      for (const query of ["", `?catalogVersion=${DESKTOP_CATALOG_VERSION + 1}`]) {
+        const incompatible = await server.app.request(endpoint + query, { headers });
+        expect(incompatible.status).toBe(426);
+        expect(await incompatible.json()).toMatchObject({ error: "desktop_catalog_version_mismatch", expected: DESKTOP_CATALOG_VERSION });
+      }
     }
     const catalog = await (await server.app.request(catalogPath, { headers })).json();
     expect(catalog).toMatchObject({ catalogVersion: DESKTOP_CATALOG_VERSION, revision: 1, contributions: [{ id: "inter" }] });
@@ -46,9 +51,6 @@ it("publishes an installed plugin revision through the production store and glob
         expect(current).toMatchObject({ revision: ++revision, contributions: value ? [{ id: "inter" }] : [] });
       }
     }
-    const events = server.store.conversations.listEvents({ afterSeq: cursor }).filter(e => e.type === "plugin.desktop.changed");
-    expect(events.map(e => e.payload)).toEqual([1, 2, 3, 4, 5].map(revision => ({ revision })));
-    expect(events.every(e => e.sessionId === undefined)).toBe(true);
     const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
     let text = "";
     try {
@@ -57,9 +59,19 @@ it("publishes an installed plugin revision through the production store and glob
         if (chunk.done) break;
         text += chunk.value;
       }
-      expect(text).toContain("event: plugin.desktop.changed");
+      expect(text).toContain('"revision":1');
       expect(text).toContain('"revision":5');
     } finally { await reader.cancel(); }
+    const changedWhileOffline = await server.app.request("/settings", { method: "PATCH", headers,
+      body: JSON.stringify({ path: "plugins.enabled", value: false }) });
+    expect(changedWhileOffline.status).toBe(200);
+    const reconnected = await server.app.request(streamPath, { headers, signal });
+    const reconnectReader = reconnected.body!.pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      expect((await reconnectReader.read()).value).toContain('"revision":6');
+    } finally { await reconnectReader.cancel(); }
+    const events = server.store.conversations.listEvents({ afterSeq: cursor }).filter(e => e.type === "plugin.desktop.changed");
+    expect(events).toEqual([]);
   } finally {
     stop.abort();
     await server.close();

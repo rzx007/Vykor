@@ -11,7 +11,7 @@ import type {
   MarketplaceCancelRequest,
   MarketplaceCancelResponse,
 } from "@vykor/protocol"
-import type { HttpTransport } from "@rzx/client"
+import { SseTransport, type HttpTransport } from "@rzx/client"
 import { DESKTOP_CATALOG_VERSION } from "@vykor/protocol"
 import type {
   DesktopContributionCatalog,
@@ -54,6 +54,13 @@ export class DesktopPluginResource extends PluginResource {
     if (catalog?.catalogVersion !== DESKTOP_CATALOG_VERSION)
       throw new Error("桌面扩展目录版本不匹配，请同时升级桌面应用和 daemon。")
     return catalog
+  }
+
+  desktopCatalogChanges(signal: AbortSignal): AsyncIterable<{ revision?: number }> {
+    const url = this.desktopTransport.resolveUrl("/plugins/desktop/changes", {
+      catalogVersion: DESKTOP_CATALOG_VERSION,
+    })
+    return new SseTransport(this.desktopTransport).stream(url, { signal, idleTimeoutMs: 60_000 })
   }
 
   async desktopResource(input: DesktopResourceRequest, options: { signal?: AbortSignal } = {}) {

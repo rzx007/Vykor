@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 
 import { describe, expect, it } from "vitest";
 
@@ -22,23 +23,28 @@ const versionedFixture: DurableEventDefinition = {
 };
 
 describe("DurableEventRegistry", () => {
-  it("persists and replays desktop revision events with global scope and only the revision", () => {
+  it("opens an existing database with obsolete desktop refresh notifications and preserves event order", () => {
     const dir = mkdtempSync(join(tmpdir(), "vk-registry-desktop-"));
     const path = join(dir, "events.db");
-    let store = new SessionStore({ path });
+    let store: SessionStore | undefined = new SessionStore({ path });
     try {
       const type = "plugin.desktop.changed";
-      const payload = { revision: 4 };
-      const saved = store.conversations.appendEvent({ type, payload });
-      expect(saved).toMatchObject({ type, schemaVersion: 1, payload });
-      expect(() => store.conversations.appendEvent({ type, sessionId: "s", payload })).toThrow();
-      expect(() => store.conversations.appendEvent({ type, payload: { ...payload, path: "private" } })).toThrow();
-      expect(() => store.conversations.appendEvent({ type, payload: { revision: -1 } })).toThrow();
+      const saved = store.conversations.appendEvent({ type: "scheduled.task.deleted", payload: { taskId: "before" } });
       store.close();
+      store = undefined;
+      const db = new Database(path);
+      try {
+        db.prepare("UPDATE session_event_sequence SET reserved_through = ? WHERE id = 1").run(saved.seq);
+        db.prepare("INSERT INTO session_event (id, seq, type, payload_json, created_at, schema_version) VALUES (?, ?, ?, ?, ?, ?)")
+          .run("desktop-refresh", saved.seq + 1, type, JSON.stringify({ revision: 4 }), saved.createdAt, 1);
+      } finally { db.close(); }
       store = new SessionStore({ path });
-      expect(store.conversations.listEvents({ afterSeq: saved.seq - 1 })).toEqual([saved]);
+      expect(store.conversations.listEvents()).toEqual([saved]);
+      const next = store.conversations.appendEvent({ type: "scheduled.task.deleted", payload: { taskId: "after" } });
+      expect(next.seq).toBeGreaterThan(saved.seq + 1);
+      expect(() => store!.conversations.appendEvent({ type, payload: { revision: 5 } })).toThrow(/Unregistered durable event/);
     } finally {
-      store.close();
+      store?.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

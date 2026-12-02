@@ -1,9 +1,11 @@
 import { app, BrowserWindow, dialog } from "electron"
 import { join } from "node:path"
+import { VykorApiError } from "@rzx/client"
 import { getDataRoot, resolveUserDataPaths } from "@vykor/host-config/paths"
 import { DesktopExtensionEvents } from "../../../shared/desktop-extension-types"
 import type { AppContext } from "../../core/app-context"
 import { desktopSessionService } from "../session/session-service"
+import { pumpSubscription } from "../session/session-subscription-pump"
 import { desktopExtensionDocuments } from "../plugin-apps/document-protocol"
 import { requireDesktopPluginAppService } from "../plugin-apps/service-runtime"
 import { desktopPluginService } from "../plugin/plugin-service"
@@ -64,19 +66,55 @@ export function createDesktopExtensions(ctx: AppContext) {
       if (contents && !contents.isDestroyed()) contents.send(DesktopExtensionEvents.changed, snapshot)
     },
   })
-  const stopInvalidation = desktopSessionService.onDaemonInvalidated(() =>
+  const catalogStreams = new Map<number, { client: object; controller: AbortController }>()
+  const stopCatalogStream = (owner: number) => {
+    catalogStreams.get(owner)?.controller.abort()
+    catalogStreams.delete(owner)
+  }
+  const stopCatalogStreams = () => {
+    for (const owner of catalogStreams.keys()) stopCatalogStream(owner)
+  }
+  const stopInvalidation = desktopSessionService.onDaemonInvalidated(() => {
+    stopCatalogStreams()
     service.invalidateConnection()
-  )
+  })
   const stopCatalog = desktopSessionService.activitySubscriptions.onDesktopCatalog(
-    (owner, client, revision) => service.observeCatalog(owner, client, revision)
+    (owner, client) => {
+      service.observeCatalog(owner, client)
+      if (catalogStreams.get(owner)?.client === client) return
+      stopCatalogStream(owner)
+      const controller = new AbortController()
+      catalogStreams.set(owner, { client, controller })
+      void pumpSubscription<{ revision?: number }>({
+        async createIterator() {
+          const connected = await desktopSessionService.agentClient()
+          if (connected !== client && catalogStreams.get(owner)?.controller === controller)
+            stopCatalogStream(owner)
+          controller.signal.throwIfAborted()
+          const resources = await desktopPluginService.desktopResources(connected)
+          return resources.desktopCatalogChanges(controller.signal)[Symbol.asyncIterator]()
+        },
+        isActive: () => !controller.signal.aborted,
+        onUpdate: ({ revision }) => service.observeCatalog(owner, client, revision),
+        onError: (error) => {
+          if (catalogStreams.get(owner)?.controller === controller &&
+              error instanceof VykorApiError && [404, 426, 501].includes(error.status))
+            stopCatalogStream(owner)
+        },
+      })
+    }
   )
   const onWindowCreated = (_event: Electron.Event, window: BrowserWindow) => {
     const contents = window.webContents,
       owner = contents.id
+    const release = () => {
+      stopCatalogStream(owner)
+      service.releaseOwner(owner)
+    }
     contents.on("did-start-navigation", (_event, _url, inPlace, main) => {
-      if (main && !inPlace) service.releaseOwner(owner)
+      if (main && !inPlace) release()
     })
-    contents.once("destroyed", () => service.releaseOwner(owner))
+    contents.once("destroyed", release)
   }
   app.on("browser-window-created", onWindowCreated)
   return {
@@ -84,6 +122,7 @@ export function createDesktopExtensions(ctx: AppContext) {
     dispose() {
       stopInvalidation()
       stopCatalog()
+      stopCatalogStreams()
       app.off("browser-window-created", onWindowCreated)
       service.dispose()
     },

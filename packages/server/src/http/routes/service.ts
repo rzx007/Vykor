@@ -1,6 +1,9 @@
 import { Hono } from "hono";
 import { DESKTOP_CATALOG_VERSION, parseSkillMarketplaceInstall } from "@vykor/protocol";
+import { getInstalledPluginStorePath } from "@vykor/host-config";
+import { readInstalledPluginStore, subscribeInstalledPluginChanges } from "@vykor/plugins";
 import { createMarketplaceRoutes } from "./marketplace.js";
+import { openDesktopHostStream } from "./desktop-host-stream.js";
 
 import { errorResponse, jsonResponse, readJson } from "../support.js";
 import type {
@@ -19,6 +22,7 @@ import type { DaemonOperationLease } from "../../application/control/daemon-oper
 import type { PluginLifecycle, PluginLifecycleScope } from "../../application/session/plugins/plugin-lifecycle.js";
 
 export interface ServiceRoutesContext {
+  desktopCatalogSignal?: AbortSignal;
   pluginLifecycle?: PluginLifecycle;
   contextService?: ContextService;
   dreamService?: DreamService;
@@ -261,6 +265,40 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
         return jsonResponse({ ...catalog, catalogVersion: DESKTOP_CATALOG_VERSION });
       }
       catch { return errorResponse(409, "Desktop catalog changed or is unavailable"); }
+    })
+    .get("/plugins/desktop/changes", c => {
+      const received = c.req.query("catalogVersion");
+      if (received !== String(DESKTOP_CATALOG_VERSION)) {
+        return jsonResponse({ error: "desktop_catalog_version_mismatch", expected: DESKTOP_CATALOG_VERSION, received: received ?? null }, 426);
+      }
+      if (!context.pluginService?.desktopCatalog) return errorResponse(501, "Desktop contributions are not configured");
+      const signal = context.desktopCatalogSignal
+        ? AbortSignal.any([c.req.raw.signal, context.desktopCatalogSignal])
+        : c.req.raw.signal;
+      const path = getInstalledPluginStorePath();
+      let detach: (() => void) | undefined;
+      const response = openDesktopHostStream<{ revision?: number }>({
+        attach(send, close) {
+          let changed = false;
+          const unsubscribe = subscribeInstalledPluginChanges(path, revision => {
+            changed = true;
+            if (!send({ revision })) detach?.();
+          });
+          detach = () => {
+            detach = undefined;
+            unsubscribe();
+            close();
+          };
+          // Subscribe before reading so a concurrent commit cannot leave the new client behind.
+          const initial = (revision?: number) => {
+            if (detach && !changed) send({ revision });
+          };
+          void readInstalledPluginStore(path).then(store => initial(store.revision), () => initial());
+          return "desktop-catalog";
+        },
+        detach: () => detach?.(),
+      }, signal);
+      return response ?? errorResponse(503, "Desktop catalog change stream is unavailable");
     })
     .get("/plugins/:id/desktop/resources/:resourceId", async c => {
       if (!context.pluginService?.desktopResource) return errorResponse(501, "Desktop resources are not configured");

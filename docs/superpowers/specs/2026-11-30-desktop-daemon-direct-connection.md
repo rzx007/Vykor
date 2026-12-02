@@ -72,7 +72,7 @@ OpenCode 在指定提交中只向页面交付本机后台 URL。Electron 对来�
 **退役旧订阅有两个条件。**
 
 - **会话仍可授权读取。** 现有 `primaryExtensionSession` 和 `onPrimaryExtensionUpdate` 只向扩展提供该窗口已同步的主会话。SDK 断流时会携带旧快照发出 `reconnecting`；主界面可显示旧消息和断线提示，扩展宿主须立即停止会话读取与通知，取消待返回的工具详情、分页和草稿确认。重新核实当前文档、权限并取得新快照后，才创建新绑定。每个窗口或 Web 标签独立处理。[当前接线](../../../apps/desktop/src/main/features/desktop-extensions/runtime.ts) · [主会话失效处理](../../../apps/desktop/src/main/features/session/session-subscription-service.ts)
-- **目录撤权能送达。** `activitySubscriptions.onDesktopCatalog` 消费无会话 ID 的全局 `plugin.desktop.changed` 事件。Desktop 过渡期可以保留这个监听。Web 挂载扩展前，可信主页面须能按自身权限得知目录修订并重读获准条目，不开放整条全局活动流。重连先重取目录；修订变化立即使在途读取和待确认动作失效，回包时再核对绑定。撤权后重新授予也不能使旧请求复活。两处替代来源验证后再删原 IPC 投递与确认。[全局事件的实际范围](../../../packages/server/src/http/__test__/desktop-plugin-events.test.ts) · [当前修订核验](../../../apps/desktop/src/main/features/desktop-extensions/service.ts)
+- **目录撤权能送达。** Desktop 从 `/plugins/desktop/changes` 接收安装版本号，随后重新读取目录。Desktop 过渡期可以保留这个监听。Web 挂载扩展前，可信主页面须能按自身权限得知目录修订并重读获准条目，不开放整条全局活动流。重连先重取目录；修订变化立即使在途读取和待确认动作失效，回包时再核对绑定。撤权后重新授予也不能使旧请求复活。两处替代来源验证后再删原 IPC 投递与确认。[目录通知的实际范围](../../../packages/server/src/http/__test__/desktop-plugin-events.test.ts) · [当前修订核验](../../../apps/desktop/src/main/features/desktop-extensions/service.ts)
 
 ## 分阶段实施与回退
 
