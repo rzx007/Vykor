@@ -77,7 +77,7 @@ OpenCode 在指定提交中只向页面交付本机后台 URL。Electron 对来�
 
 | 从哪里发起 | 目标调用链 | 谁持有状态、谁能决定结果 |
 | --- | --- | --- |
-| 插件显示界面或操作草稿 | 主题、品牌和图片由可信主页面绘制。脚本在隔离 iframe（嵌入页面）中，经 `@vykor/plugins/desktop-sdk` 和专属消息通道请求界面宿主打开自己的视图、定位消息或插入草稿。 | 界面宿主是承载该页面的 Web 或 Desktop 客户端，掌握当前挂载、可见性和草稿。侧栏 `main.page` 即使从聊天打开也只有窗口上下文。`composer.insert` 经用户确认只追加草稿，发送仍由用户从普通聊天入口发起。[插件 SDK](../../../packages/plugins/src/desktop-sdk.ts) · [侧栏工作台示例](../../../examples/plugins/sidebar-workbench/README.md) |
+| 插件显示界面或操作草稿 | 主题、品牌和图片由可信主页面绘制。脚本在隔离 iframe（嵌入页面）中，经 `@rzx/plugin-view` 和专属消息通道请求界面宿主打开自己的视图、定位消息或插入草稿。 | 界面宿主是承载该页面的 Web 或 Desktop 客户端，掌握当前挂载、可见性和草稿。侧栏 `main.page` 即使从聊天打开也只有窗口上下文。`composer.insert` 经用户确认只追加草稿，发送仍由用户从普通聊天入口发起。[插件 SDK](../../../packages/plugin-view/src/index.ts) · [侧栏工作台示例](../../../examples/plugins/sidebar-workbench/README.md) |
 | 插件读取会话 | iframe 请求绑定会话的摘要、分页消息或指定工具详情。可信主页面通过 `@rzx/client` 取得获准会话的数据，界面宿主复用同一快照及事件流，按当前视图的权限筛出可见字段。插件订阅只收到内容变更通知和游标。 | daemon 核验当前连接的会话访问权，依据安装记录给出该贡献已获批的能力。宿主把两者与当前挂载的会话、版本和可见性逐次核对。会话页固定原会话，只有声明跟随的浮窗随当前会话切换。插件没有主页面令牌、原始快照或自己的 daemon 事件流。[会话权限与字段筛选](../../../apps/desktop/src/main/features/desktop-extensions/session-access.ts) · [绑定与切换](../../../apps/desktop/src/main/features/desktop-extensions/window-sessions.ts) |
 | 插件工具需要操作原生浏览器或电脑 | 通过获准的 Agent 工具或业务 App 向 daemon 提交请求。daemon 核对插件、会话、本次运行及绑定的宿主。需要宿主定位现场目标时，可先发准备请求，等目标和所需批准核实后才允许执行实际动作。 | 宿主复核当前窗口、标签页或设备及本机许可，按原连接和请求 ID 回报结果。daemon 决定这份结果能否完成原操作。没有可用宿主就停该动作。显示插件页面不会启用同包工具。[本轮插件工具权限](../../plugin-capability-invocation-design.md) · [电脑派发复核](../../../packages/server/src/application/computer-tools/computer-bridge.ts) |
 

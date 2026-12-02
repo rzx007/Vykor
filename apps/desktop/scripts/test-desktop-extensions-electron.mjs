@@ -41,7 +41,7 @@ try {
   zip.file("ui/desktop.json", JSON.stringify(slots))
   const probe = await build({
     stdin: {
-      contents: `import { connectDesktopHost } from "./packages/plugins/src/desktop-sdk.ts";
+      contents: `import { connectDesktopHost } from "./packages/plugin-view/src/index.ts";
         window.desktopHost = connectDesktopHost();`,
       resolveDir: root,
     },

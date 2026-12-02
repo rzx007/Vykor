@@ -10,4 +10,4 @@ tar -czf ../desktop-visuals.tar.gz .vykor-plugin ui
 
 在桌面打开 **插件 → 添加 → 导入插件包**，确认桌面显示权限，在 **插件 → 已安装 → 狐狸桌面** 查看显示位置和打开计时器；到 **设置 → 外观** 选择造型、主题和应用内品牌。打开新对话可看到选定造型。切换页面后计时器仍显示，关闭浮窗结束该实例。
 
-需要读取区域大小或保存视图状态时，可以将浏览器入口 `@vykor/plugins/desktop-sdk` 和插件代码一起打进 HTML。调用 `await connectDesktopHost()` 建立连接后，通过 `host.describe()` 查看当前视图获准使用的接口。
+需要读取区域大小或保存视图状态时，可以将 `@rzx/plugin-view` 和插件代码一起打进 HTML。调用 `const host = await connectDesktopHost()` 建立连接后，通过 `host.host.describe()` 查看当前视图获准使用的接口。

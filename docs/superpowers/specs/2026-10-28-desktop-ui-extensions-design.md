@@ -234,7 +234,7 @@ Desktop 通过 Client 获取资源并核对摘要，不把安装记录中的绝�
 
 ## 7. Desktop SDK：只开放具体用途
 
-当前入口是 `@vykor/plugins/desktop-sdk` 的 `connectDesktopHost()`，供作者构建到离线 HTML 中。它通过消息端口访问承载此视图的宿主。表中列出已实现的方法。[SDK 导出](../../../packages/plugins/src/desktop-sdk.ts) · [宿主逐项校验](../../../apps/desktop/src/main/features/desktop-extensions/service.ts)
+当前入口是 `@rzx/plugin-view` 的 `connectDesktopHost()`，供作者构建到离线 HTML 中。它通过消息端口访问承载此视图的宿主。表中列出已实现的方法。[SDK 导出](../../../packages/plugin-view/src/index.ts) · [宿主逐项校验](../../../apps/desktop/src/main/features/desktop-extensions/service.ts)
 
 | 接口组 | 提供什么 | 限制 |
 | --- | --- | --- |

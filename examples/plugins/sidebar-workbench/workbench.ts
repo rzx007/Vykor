@@ -1,4 +1,4 @@
-import { connectDesktopHost } from "@vykor/plugins/desktop-sdk"
+import { connectDesktopHost } from "@rzx/plugin-view"
 
 const compose = document.querySelector<HTMLButtonElement>("#compose")!
 const settings = document.querySelector<HTMLButtonElement>("#settings")!

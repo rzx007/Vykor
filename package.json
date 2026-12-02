@@ -47,6 +47,7 @@
     "@vykor/agent-runtime": "workspace:*",
     "@vykor/api": "workspace:*",
     "@rzx/client": "workspace:*",
+    "@rzx/plugin-view": "workspace:*",
     "@vykor/coordinator": "workspace:*",
     "@vykor/core": "workspace:*",
     "@vykor/execution-node": "workspace:*",

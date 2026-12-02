@@ -84,6 +84,7 @@ function vykor { vk @args }
 | [packages/tools](packages/tools/README.md)、[permissions](packages/permissions/README.md) | 基础工具与执行许可检查 |
 | [packages/environment](packages/environment/README.md)、[execution-node](packages/execution-node/README.md)、[sandbox](packages/sandbox/README.md) | Native/WSL 中的文件与进程执行、可选 SRT 限制 |
 | [packages/plugins](packages/plugins/README.md)、[plugin-sources](packages/plugin-sources/README.md)、[plugin-converters](packages/plugin-converters/README.md) | 插件校验安装、来源下载和外部格式转换 |
+| [packages/plugin-view](packages/plugin-view/README.md) | 隔离插件页面连接窗口宿主、读取上下文和请求操作 |
 | [packages/prompts](packages/prompts/README.md)、[memory](packages/memory/README.md)、[skills](packages/skills/README.md) | 提示词、长期记忆与 Skill |
 | [packages/channels](packages/channels/README.md) | 外部聊天渠道和消息桥接 |
 | [scripts](scripts/README.md) | 跨包检查、构建准备和发布脚本 |

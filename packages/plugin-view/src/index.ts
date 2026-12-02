@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-/** Bundle this browser-only entry point into a desktop contribution's HTML. */
+/** Bundle this browser-only entry point into a plugin view's HTML. */
 export type DesktopJson =
   | null
   | boolean

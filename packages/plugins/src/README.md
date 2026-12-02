@@ -8,7 +8,8 @@
 | --- | --- |
 | [index.ts](./index.ts) | 统一导出本分类的类型与函数 |
 | [sdk.ts](./sdk.ts) | `NativeToolPluginIdentity`、`NativeToolRegistrationContext`、`NativeToolInvocationContext` |
-| [desktop-sdk.ts](./desktop-sdk.ts) | 桌面扩展页面用 `connectDesktopHost()` 连接所属窗口，读取区域状态、订阅变化或保存自己的视图状态。会话页面可按批准范围分页读取可见消息、请求定位或预览草稿。 |
+
+隔离视图的浏览器入口由独立的 [`@rzx/plugin-view`](../../plugin-view/README.md) 提供。页面用 `connectDesktopHost()` 连接所属窗口，再按批准范围访问上下文、视图状态与会话操作。
 
 ## 分类目录
 

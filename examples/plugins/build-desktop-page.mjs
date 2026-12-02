@@ -6,14 +6,14 @@ import { fileURLToPath } from "node:url"
 const desktop = createRequire(new URL("../../apps/desktop/package.json", import.meta.url))
 const { build } = desktop("esbuild")
 const JSZip = desktop("jszip")
-const sdk = fileURLToPath(new URL("../../packages/plugins/src/desktop-sdk.ts", import.meta.url))
+const sdk = fileURLToPath(new URL("../../packages/plugin-view/src/index.ts", import.meta.url))
 
-// Both examples ship a single offline HTML file and use the desktop's installed build tools.
+// Build the offline HTML from the workspace SDK source using the desktop's build tools.
 export async function buildDesktopPage(entryUrl, name, writeOutput = false) {
   const directory = dirname(fileURLToPath(entryUrl))
   const script = await build({
     entryPoints: [join(directory, name + ".ts")], bundle: true, platform: "browser",
-    alias: { "@vykor/plugins/desktop-sdk": sdk },
+    alias: { "@rzx/plugin-view": sdk },
     write: false, format: "iife", target: "es2022", charset: "utf8", minify: true,
   })
   const template = await readFile(join(directory, name + ".template.html"), "utf8")
