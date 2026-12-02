@@ -70,6 +70,22 @@ describe("DaemonOperationGate", () => {
     gate.markClosed();
   });
 
+  it("protects a worktree and its descendants without blocking an independent repository", () => {
+    const gate = new DaemonOperationGate();
+    const unrelated = gate.enter({ sessionId: "other", cwd: "/worktree-other" });
+    const nested = gate.enter({ sessionId: "nested", cwd: "/worktree/child" });
+    const cleanup = { kind: "cwd-tree", cwd: "/worktree" } as const;
+    expect(gate.tryEnterBarrier(cleanup, () => true)).toBeUndefined();
+    nested.release();
+    const lease = gate.tryEnterBarrier(cleanup, () => true)!;
+    expect(lease).toBeDefined();
+    expect(() => gate.enter({ sessionId: "new", cwd: "/worktree/child" })).toThrow(DaemonOperationUnavailableError);
+    expect(gate.tryEnterBarrier({ kind: "cwd-tree", cwd: "/worktree/child" }, () => true)).toBeUndefined();
+    expect(() => gate.enter({ sessionId: "new-other", cwd: "/worktree-other" }).release()).not.toThrow();
+    unrelated.release();
+    lease.release();
+  });
+
   it("reports which maintenance operation blocks a session and clears it after release", () => {
     const gate = new DaemonOperationGate();
     const barrier = gate.tryEnterBarrier({ kind: "session", sessionId: "s1", cwd: "/repo" }, () => true, { operationId: "compact-1", operationName: "压缩上下文", startedAt: 123 })!;

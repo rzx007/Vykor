@@ -1,3 +1,3 @@
 # 桌面终端测试
 
-`terminal-service.test.ts` 验证窗口订阅、连接更换、只读重试，以及创建和输入丢回包时的待核对状态。Shell 探测回归随后台实现维护。 [Daemon 终端](../../../../../../../packages/server/src/terminal/README.md)
+`terminal-service.test.ts` 验证启动时核对原库、注入桌面偏好和丢回包时保留待核对。真实终端输出、输入、尺寸、关闭和撤销通过 SDK 的 daemon 集成回归覆盖。 [Daemon 终端](../../../../../../../packages/server/src/terminal/README.md)

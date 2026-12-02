@@ -16,8 +16,7 @@ export function createPluginAppsIpcContribution(
       {
         channel: IpcChannels.pluginAppsPreparePromptContexts,
         async handler(event, value) {
-          const origin = mainDocumentOrigin(ctx, event)
-          if (!origin) throw new Error("plugin_app_owner_unavailable")
+          if (!mainDocumentOrigin(ctx, event)) throw new Error("plugin_app_owner_unavailable")
           const { sessionID, libraryID, inputID, contextIDs } = value as Parameters<
             DesktopPluginAppsAPI["preparePromptContexts"]
           >[0]
@@ -38,8 +37,7 @@ export function createPluginAppsIpcContribution(
           const identity = {
             libraryID,
             inputID,
-            origin,
-            rendererToken: grant.credential.token,
+            desktopDocumentId: grant.connection.connectionId,
             captureID,
           }
           const headers = { "content-type": "application/json" }
@@ -104,7 +102,6 @@ export function createPluginAppsIpcContribution(
           ["getMessageSubmission", IpcChannels.pluginAppsGetMessageSubmission],
           ["cancelMessage", IpcChannels.pluginAppsCancelMessage],
           ["updateModelContext", IpcChannels.pluginAppsUpdateModelContext],
-          ["catalog", IpcChannels.pluginAppsCatalog],
           ["open", IpcChannels.pluginAppsOpen],
           ["mount", IpcChannels.pluginAppsMount],
           ["openToolResult", IpcChannels.pluginAppsOpenToolResult],

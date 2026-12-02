@@ -5,6 +5,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { DesktopTerminalEvent, DesktopTerminalRecord } from "@shared/terminal-types"
 import { TerminalActivityCard } from "../terminal-activity-card"
 
+const direct = vi.hoisted(() => ({ access: undefined as unknown }))
+vi.mock("@renderer/components/desktop/tools/terminal/terminal-access", () => ({
+  useTerminalAccess: () => direct.access,
+}))
+
+
 const terminal: DesktopTerminalRecord = {
   id: "terminal-1",
   name: "site preview",
@@ -25,13 +31,17 @@ let container: HTMLDivElement
 let records: DesktopTerminalRecord[]
 let listeners: Set<(event: DesktopTerminalEvent) => void>
 let kill: ReturnType<typeof vi.fn>
-let list: ReturnType<typeof vi.fn>
+let get: ReturnType<typeof vi.fn>
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   records = [terminal]
   listeners = new Set()
-  list = vi.fn(async () => records)
+  get = vi.fn(async (terminalId: string) => {
+    const record = records.find(item => item.id === terminalId)
+    if (!record) throw Object.assign(new Error("not found"), { status: 404 })
+    return record
+  })
   kill = vi.fn(async () => {
     records = [{ ...terminal, status: "killed", exitCode: 0 }]
     for (const listener of listeners)
@@ -39,16 +49,15 @@ beforeEach(() => {
     for (const listener of listeners)
       listener({ type: "exit", terminalId: terminal.id, exitCode: 0 })
   })
-  vi.stubGlobal("desktop", {
-    terminal: {
-      list,
-      kill,
-      onEvent: (listener: (event: DesktopTerminalEvent) => void) => {
-        listeners.add(listener)
-        return () => listeners.delete(listener)
-      },
+  direct.access = {
+    signal: new AbortController().signal,
+    get,
+    close: kill,
+    onEvents: ({ event }: { event: (event: DesktopTerminalEvent) => void }) => {
+      listeners.add(event)
+      return () => listeners.delete(event)
     },
-  })
+  }
   container = document.createElement("div")
   document.body.append(container)
   root = createRoot(container)
@@ -135,10 +144,10 @@ it("marks a terminal lost after daemon restart as unavailable", async () => {
 })
 
 it("does not overwrite a newer exit event with an older list response", async () => {
-  let resolve!: (value: DesktopTerminalRecord[]) => void
-  list.mockImplementationOnce(
+  let resolve!: (value: DesktopTerminalRecord) => void
+  get.mockImplementationOnce(
     () =>
-      new Promise<DesktopTerminalRecord[]>((done) => {
+      new Promise<DesktopTerminalRecord>((done) => {
         resolve = done
       })
   )
@@ -146,7 +155,7 @@ it("does not overwrite a newer exit event with an older list response", async ()
   await act(async () => {
     for (const listener of listeners)
       listener({ type: "exit", terminalId: terminal.id, exitCode: 1 })
-    resolve([terminal])
+    resolve(terminal)
   })
   expect(container.textContent).toContain("异常退出")
   expect(container.textContent).not.toContain("停止服务")

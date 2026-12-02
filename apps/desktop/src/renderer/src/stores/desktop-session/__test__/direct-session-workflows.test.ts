@@ -18,7 +18,7 @@ it("opens through the SDK before the route mounts the Desktop event bridge", asy
     bindHostSession: vi.fn(async () => {}),
   }
   vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions } })
-  sidebarQuery.connect(await sessions.readAccess())
+  sidebarQuery.connect(await sessions.connect())
   let detach: (() => void) | undefined
   try {
     await useDesktopSessionStore.getState().openSession("restored")
@@ -65,7 +65,7 @@ it("reuses the durable fork ID after a lost receipt and opens the branch through
     return fetchSidebar(input, options)
   })
   vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions } })
-  sidebarQuery.connect(await sessions.readAccess())
+  sidebarQuery.connect(await sessions.connect())
   const detach = attachDesktopSessionEvents()
   try {
     await expect(useDesktopSessionStore.getState().forkSession("source")).rejects.toThrow(/response lost/)
@@ -104,7 +104,7 @@ it.each(["pending", "failed"])("loads, refreshes and observes ordinary chat with
     }))
   })
   vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions } })
-  sidebarQuery.connect(await sessions.readAccess())
+  sidebarQuery.connect(await sessions.connect())
   const detach = attachDesktopSessionEvents()
   const { getState } = useDesktopSessionStore
   const send = (seq: number, type: string, payload: unknown) => {
@@ -156,7 +156,7 @@ it.each(["pending", "failed"])("loads, refreshes and observes ordinary chat with
   }
 })
 
-it("replaces the SDK view on A–B–A, same-ID reopen and credential renewal", async () => {
+it("replaces the SDK view on A–B–A, same-ID reopen and daemon reconnection", async () => {
   resetDesktopSessionStore()
   const reads: AbortSignal[] = []
   const first = Promise.withResolvers<Response>()
@@ -166,18 +166,18 @@ it("replaces the SDK view on A–B–A, same-ID reopen and credential renewal", 
     unbindHostSession: vi.fn(async () => {}),
   }
   const original = globalThis.fetch
+  let reconnected = false
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     const id = /^\/sessions\/(.+)\/state$/.exec(new URL(url).pathname)?.[1]
     if (!id) return original(url, init)
     reads.push(init.signal!)
     if (reads.length === 1) return first.promise
-    const token = new Headers(init.headers).get("authorization")
     const view = emptySessionView(id, reads.length)
-    view.session.title = token?.endsWith("b") ? "Renewed credential" : `View ${reads.length}`
+    view.session.title = reconnected ? "Reconnected view" : `View ${reads.length}`
     return Response.json({ ...view, attempts: [] })
   })
   vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions } })
-  const credential = await sessions.readAccess()
+  const credential = await sessions.connect()
   sidebarQuery.connect(credential)
   const detach = attachDesktopSessionEvents()
   const { getState } = useDesktopSessionStore
@@ -197,8 +197,9 @@ it("replaces the SDK view on A–B–A, same-ID reopen and credential renewal", 
     expect(getState().sessionView?.cursor).toBe(4)
 
     const replaced = getState().sessionReadAccess!
-    const newConnection = sidebarQuery.connect({ ...credential, token: "vks1_" + "b".repeat(64) })
-    await vi.waitFor(() => expect(getState().sessionView?.session.title).toBe("Renewed credential"))
+    reconnected = true
+    const newConnection = sidebarQuery.connect({ ...credential, connectionId: "replacement-connection" })
+    await vi.waitFor(() => expect(getState().sessionView?.session.title).toBe("Reconnected view"))
     expect(replaced.signal.aborted).toBe(true)
     expect(getState().sessionReadAccess?.connection).toBe(newConnection)
     expect(sessions.bindHostSession.mock.calls).toEqual([["A"], ["B"], ["A"], ["A"], ["A"]])
@@ -216,7 +217,6 @@ it.each(["settings", "save"])("preserves the Computer request for explicit retry
   const sessions = {
     ...sidebarFixture(undefined, id => emptySessionView(id)),
     sendPrompt: vi.fn(async () => {}),
-    checkPromptAccepted: vi.fn(async () => false),
   }
   const businessData = {
     ...businessDataFixture,
@@ -236,7 +236,7 @@ it.each(["settings", "save"])("preserves the Computer request for explicit retry
     return { enabled: true }
   } }
   vi.stubGlobal("window", { desktop: { sessions, computer, businessData } })
-  sidebarQuery.connect(await sessions.readAccess())
+  const lookup = vi.spyOn(sidebarQuery.connect(await sessions.connect()), "hasPromptInput")
   const detach = attachDesktopSessionEvents()
   const { getState } = useDesktopSessionStore
   try {
@@ -251,7 +251,7 @@ it.each(["settings", "save"])("preserves the Computer request for explicit retry
     const [pending] = Object.values(getState().sessionRuntimes.A!.pendingPromptSubmissions)
     expect(pending).toMatchObject({ requireComputer: true, phase: "failed", content: "Computer test" })
     await getState().retryPromptSubmission(pending!.id, "A")
-    expect(sessions.checkPromptAccepted).toHaveBeenCalledExactlyOnceWith({ sessionId: "A", inputId: pending!.id })
+    expect(lookup).toHaveBeenCalledExactlyOnceWith({ sessionID: "A", inputID: pending!.id }, expect.any(AbortSignal))
     expect(sessions.sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: pending!.id, requireComputer: true }))
   } finally {
     resume.resolve()
@@ -266,7 +266,6 @@ it("requires a new user attempt for the first Computer prompt when creation lost
     ...sidebarFixture(undefined, id => emptySessionView(id)),
     create: vi.fn(async () => { throw new Error("ordinary sessions must use the SDK") }),
     sendPrompt: vi.fn(async () => {}),
-    checkPromptAccepted: vi.fn(async () => false),
   }
   const original = globalThis.fetch
   let creatingSessionId: string | undefined
@@ -288,7 +287,7 @@ it("requires a new user attempt for the first Computer prompt when creation lost
   vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions, computer: {
     getSettings: async () => ({ enabled: true }),
   } } })
-  sidebarQuery.connect(await sessions.readAccess())
+  sidebarQuery.connect(await sessions.connect())
   const detach = attachDesktopSessionEvents()
   const { getState, setState } = useDesktopSessionStore
   try {
@@ -323,7 +322,7 @@ it("keeps ordinary read and prompt refusals on the scoped connection", async () 
     sendPrompt: vi.fn(async () => {}),
   }
   const original = globalThis.fetch
-  const credential = await sessions.readAccess()
+  const credential = await sessions.connect()
   let writes = 0
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     const path = new URL(url).pathname
@@ -331,7 +330,7 @@ it("keeps ordinary read and prompt refusals on the scoped connection", async () 
       serverVersion: "fixture", protocol: { version: CURRENT_PROTOCOL_VERSION },
       features: { scopedSessionReads: 2, ordinarySessionPrompt: 1 },
     })
-    expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${credential.token}`)
+    expect(new Headers(init.headers).get("authorization")).toBeNull()
     if (path === "/sessions/outside/state") return Response.json({ error: "read denied" }, { status: 403 })
     if (path === "/sessions/missing/state") return Response.json({ error: "missing session" }, { status: 404 })
     if (path === "/session-sidebar/write-access") return Response.json({
@@ -373,7 +372,7 @@ it("keeps ordinary read and prompt refusals on the scoped connection", async () 
 it("creates with composer options and submits rich content on the same scoped SDK", async () => {
   resetDesktopSessionStore()
   const sessions = { ...sidebarFixture(undefined, id => emptySessionView(id)), sendPrompt: vi.fn(), create: vi.fn() }
-  const credential = await sessions.readAccess()
+  const credential = await sessions.connect()
   const original = globalThis.fetch
   const received: Record<string, unknown>[] = []
   const createReceipt = Promise.withResolvers<Response>()
@@ -388,7 +387,7 @@ it("creates with composer options and submits rich content on the same scoped SD
       operations: ["create", "create.reconcile", "prompt", "prompt.reconcile"],
     })
     if (init?.method !== "POST") return original(url, init)
-    expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${credential.token}`)
+    expect(new Headers(init.headers).get("authorization")).toBeNull()
     const body = JSON.parse(String(init.body))
     received.push(body)
     if (path === "/sessions") {

@@ -18,20 +18,25 @@ import {
   EmptyTitle,
 } from "@renderer/components/ui/empty"
 import { Skeleton } from "@renderer/components/ui/skeleton"
+import type { SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { SkillIcon } from "./skill-controls"
 
 export function SkillMarketplace({
+  platform,
+  signal,
   project,
   snapshot,
   query,
   refreshRequest,
   onInstalled,
 }: {
+  platform: NonNullable<SidebarConnection["platform"]>
+  signal: AbortSignal
   project: DesktopSkillProject | undefined
   snapshot: DesktopSkillSnapshot | null
   query: string
   refreshRequest: number
-  onInstalled: (snapshot: DesktopSkillSnapshot, message: string) => void
+  onInstalled: (snapshot: DesktopSkillSnapshot, message?: string) => void
 }): React.JSX.Element {
   const [catalog, setCatalog] = useState<{
     entries: DesktopSkillMarketplaceCatalog
@@ -44,25 +49,24 @@ export function SkillMarketplace({
   const [actionError, setActionError] = useState("")
   const [attempt, setAttempt] = useState(0)
   const targetProject = scope === "project" ? project : undefined
-  const api = window.desktop.skills
   const current =
     catalog?.refreshRequest === refreshRequest && catalog.attempt === attempt ? catalog : undefined
   const entries = current?.entries ?? []
 
   useEffect(() => {
     let active = true
-    void api.marketplace().then(
+    void platform.skills.listSkillMarketplace({ signal }).then(
       (result) => {
-        if (active) setCatalog({ entries: result, refreshRequest, attempt })
+        if (active && !signal.aborted) setCatalog({ entries: result, refreshRequest, attempt })
       },
       (cause: unknown) => {
-        if (active) setCatalog({ entries: [], error: failure(cause), refreshRequest, attempt })
+        if (active && !signal.aborted) setCatalog({ entries: [], error: failure(cause), refreshRequest, attempt })
       }
     )
     return () => {
       active = false
     }
-  }, [api, attempt, refreshRequest])
+  }, [platform, signal, attempt, refreshRequest])
 
   function retry(): void {
     setActionError("")
@@ -74,17 +78,20 @@ export function SkillMarketplace({
     setPending(entry.id)
     setActionError("")
     try {
-      const result = await api.installMarketplace({
+      const result = await platform.skills.installMarketplaceSkill({
         id: entry.id,
         version: entry.version,
         sha256: entry.artifact.sha256,
         ...(targetProject
           ? { scope: "project", projectPath: targetProject.path }
           : { scope: "personal" }),
-      })
-      onInstalled(result, `${entry.displayName} 已安装到${targetProject?.name ?? "个人"}。`)
+      }, { signal })
+      if (!signal.aborted) onInstalled(result, `${entry.displayName} 已安装到${targetProject?.name ?? "个人"}。`)
     } catch (cause) {
+      if (signal.aborted) return
       setActionError(failure(cause))
+      const snapshot = await platform.runtime.listSkills({ signal }).catch(() => undefined)
+      if (snapshot && !signal.aborted) onInstalled(snapshot)
     } finally {
       setPending(null)
     }

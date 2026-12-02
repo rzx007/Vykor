@@ -15,6 +15,7 @@ export interface FrameInputs {
   catalog?: CatalogAuthority | null
   scope?: string | null
   sessionSignal?: AbortSignal
+  emptySessionRoute?: boolean
   handleAction?: SessionActionHost["handleAction"]
   context: DesktopExtensionContext
   surface: DesktopExtensionSurface
@@ -194,7 +195,9 @@ export function bindFramePort(
     const sessionSignal = inputs.sessionSignal
     const sessionMethod = data.method.startsWith("session.") ||
       data.method === "navigation.revealMessage" || data.method === "composer.insert"
-    if (sessionMethod && (!sessionSignal || sessionSignal.aborted)) {
+    const emptySessionRequest = !sessionSignal && inputs.emptySessionRoute &&
+      (data.method === "session.readSummary" || data.method === "session.subscribe")
+    if (sessionMethod && !emptySessionRequest && (!sessionSignal || sessionSignal.aborted)) {
       if (data.method === "session.subscribe" && params.active === false) subscribed = false
       send({ id, error: "会话读取权限已失效" })
       return
@@ -244,13 +247,25 @@ export function bindFramePort(
         ? result as { actionId: string; sessionId: string }
         : undefined
       const current = read()
+      const sessionIsCurrent = emptySessionRequest
+        ? current.emptySessionRoute && !current.sessionSignal
+        : sessionSignal && !sessionSignal.aborted && current.sessionSignal === sessionSignal
       const canDeliver = live && epoch === deliveryGeneration && current.connected &&
-        !current.collapsed && current.surface.visible &&
-        (!sessionMethod || sessionSignal && !sessionSignal.aborted && current.sessionSignal === sessionSignal)
+        !current.collapsed && current.surface.visible && (!sessionMethod || sessionIsCurrent)
       if (action && (!canDeliver || !current.handleAction)) {
         void api.discardSessionAction({ bindingId, actionId: action.actionId }).catch(() => {})
       }
       if (!canDeliver) return
+      if (emptySessionRequest) {
+        const isEmpty = data.method === "session.readSummary"
+          ? result === null
+          : !!result && typeof result === "object" && "cursor" in result && result.cursor === null &&
+            Object.keys(result).length === 1
+        if (!isEmpty) {
+          send({ id, error: "当前会话已切换" })
+          return
+        }
+      }
       if (action) {
         const success = await current.handleAction?.(
           data.method,

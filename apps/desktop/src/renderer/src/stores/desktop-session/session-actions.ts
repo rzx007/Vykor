@@ -1,3 +1,4 @@
+import { withProjectClient } from "./helpers"
 import { toast } from "@renderer/lib/toast"
 import type { UpdateDesktopSessionPermissionModeInput } from "@shared/session-types"
 import { forgetSessionActivity } from "./activity-state"
@@ -142,7 +143,7 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
           projectDetailsCoordinator.ownsDetails(projectId, projectDetailsGeneration)
         const inspectProject = async () => {
           try {
-            const details = await window.desktop.sessions.inspectProject(path)
+            const details = await withProjectClient((projects, signal) => projects.inspect({ path }, { signal }))
             if (!isCurrent()) return "cancelled"
             set((state) => ({
               projects: upsertProject(state.projects, details.project),

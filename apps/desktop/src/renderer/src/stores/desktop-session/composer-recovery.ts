@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { VykorApiError } from "@rzx/client"
 import {
   composerAttachmentSchema as attachment,
   composerDraftSchema as draft,
@@ -6,6 +7,8 @@ import {
   composerSubmissionSchema as submission,
 } from "@shared/business-data-schema"
 import { recoveryRecord, resetBusinessDataCache } from "@renderer/lib/business-data"
+import type { DesktopBusinessDataApi } from "@shared/business-data-types"
+import { classifyRecoverySessions } from "@shared/legacy-composer"
 import {
   composerDocument,
   sameComposerDocument,
@@ -13,6 +16,7 @@ import {
 } from "./composer-document"
 import type { ComposerDraftState } from "./composer-draft-state"
 import { createEmptySessionRuntime } from "./operation-state"
+import { sidebarQuery } from "./sidebar-query"
 import type {
   DesktopSessionRuntime,
   DesktopSessionState,
@@ -31,7 +35,9 @@ type RecoveredComposer = ComposerDraftState & {
   goalComposersByScope: Record<string, GoalComposerState>
   pendingForks: Record<string, string | { forkID: string; recovery: string }>
 }
-export async function importLegacyComposerRecovery(): Promise<void> {
+export async function importLegacyComposerRecovery(
+  classify = window.desktop.businessData.classifySessions
+): Promise<void> {
   const storage = recoveryRecord({ kind: "composer" })
   const stored = await storage.read()
   const raw = localStorage.getItem(key)
@@ -51,12 +57,21 @@ export async function importLegacyComposerRecovery(): Promise<void> {
         ...Object.keys(restored.sessionRuntimes),
       ]),
     ]
+    const connection = classify ? undefined : sidebarQuery.connection
+    const lookup: DesktopBusinessDataApi["classifySessions"] = classify ??
+      (connection && ((ids) => classifyRecoverySessions(ids, async (id) => {
+        try {
+          return await connection.readSession(id)
+        } catch (error) {
+          if (error instanceof VykorApiError && error.status === 403) return null
+          throw error
+        }
+      })))
     const classes: Record<string, "persistent" | "memory" | "unknown"> = Object.create(null)
-    for (let offset = 0; offset < ids.length; offset += 500)
-      Object.assign(
-        classes,
-        await window.desktop.businessData.classifySessions(ids.slice(offset, offset + 500))
-      )
+    for (let offset = 0; offset < ids.length; offset += 500) {
+      if (!lookup) throw new Error("无法核对旧草稿的会话。请连接原数据库后重试。")
+      Object.assign(classes, await lookup(ids.slice(offset, offset + 500)))
+    }
     const unresolved = ids.filter((id) => classes[id] === "unknown")
     const filtered = {
       ...restored,
@@ -71,6 +86,7 @@ export async function importLegacyComposerRecovery(): Promise<void> {
         Object.entries(restored.sessionRuntimes).filter(([id]) => classes[id] === "persistent")
       ),
     }
+    connection?.signal.throwIfAborted()
     await storage.importLegacy(raw, exportComposerRecovery(filtered), unresolved)
   }
 }

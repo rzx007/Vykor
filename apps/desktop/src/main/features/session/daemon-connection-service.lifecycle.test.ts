@@ -8,6 +8,9 @@ const state = vi.hoisted(() => ({
   endpoint: undefined as ServiceEndpoint | undefined,
   supervised: false,
   prepare: vi.fn(async () => ({ prepared: true })),
+  health: vi.fn(async () => ({ restartPrepared: false })),
+  readiness: vi.fn(async () => ({ phase: "closed" })),
+  identity: vi.fn(async () => ({ pid: 42 })),
   stop: vi.fn(),
 }))
 vi.mock("electron", () => ({
@@ -27,9 +30,11 @@ vi.mock("@vykor/server/daemon-host", () => ({
   shouldStartManagedDaemon: async () => false,
 }))
 vi.mock("../daemon-autostart/daemon-autostart-service", () => ({ createDesktopDaemonSystemService: vi.fn() }))
-vi.mock("@rzx/client", () => ({ VykorClient: class {
-  protocol = { capabilities: async () => ({ features: { browserBridge: 1 } }) }
-  maintenance = { prepareRestart: state.prepare }
+vi.mock("@rzx/client", async (importOriginal) => ({
+  VykorApiError: (await importOriginal<typeof import("@rzx/client")>()).VykorApiError,
+  VykorClient: class {
+  protocol = { capabilities: async () => ({ features: { browserBridge: 1 } }), health: state.health }
+  maintenance = { prepareRestart: state.prepare, readiness: state.readiness, processIdentity: state.identity }
 }, HttpTransport: class {} }))
 
 import { DaemonConnectionService } from "./daemon-connection-service"
@@ -88,6 +93,20 @@ describe("independent daemon maintenance", () => {
     await expect(service.getClient()).resolves.toBe(client)
   })
 
+  it("verifies the original daemon after a lost preparation reply without submitting again", async () => {
+    const service = new DaemonConnectionService()
+    await service.getClient()
+    state.prepare.mockRejectedValueOnce(new TypeError("lost response"))
+    state.health.mockResolvedValueOnce({ restartPrepared: true })
+    state.stop.mockImplementationOnce(async () => {
+      state.endpoint = { ...original, pid: 43, token: "replacement", startedAt: 2 }
+    })
+    await expect(service.restart()).resolves.toBeDefined()
+    expect(state.prepare).toHaveBeenCalledOnce()
+    expect(state.identity).toHaveBeenCalledOnce()
+    expect(state.stop).toHaveBeenCalledExactlyOnceWith(original.pid)
+  })
+
   it("refuses to stop a registration that changed during preparation", async () => {
     const service = new DaemonConnectionService()
     await service.getClient()
@@ -96,6 +115,21 @@ describe("independent daemon maintenance", () => {
       return { prepared: true }
     })
     await expect(service.restart()).rejects.toThrow(/变化/)
+    expect(state.stop).not.toHaveBeenCalled()
+  })
+
+  it("rejects a restart confirmed for an expired window or a replaced daemon before preparing it", async () => {
+    original = { ...original, pid: process.pid }
+    state.endpoint = original
+    const service = new DaemonConnectionService()
+    const client = await service.getClient()
+    const oldWindow = new AbortController()
+    oldWindow.abort()
+    await expect(service.restart({ expected: { client, signal: oldWindow.signal } })).rejects.toThrow()
+
+    state.endpoint = { ...original, token: "replacement", startedAt: 2 }
+    await expect(service.restart({ expected: { client, signal: new AbortController().signal } })).rejects.toThrow(/变化/)
+    expect(state.prepare).not.toHaveBeenCalled()
     expect(state.stop).not.toHaveBeenCalled()
   })
 })

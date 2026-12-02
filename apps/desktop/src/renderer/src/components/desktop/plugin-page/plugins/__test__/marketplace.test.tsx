@@ -4,6 +4,12 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Marketplace } from "../marketplace"
 
+let connection: unknown
+const signal = new AbortController().signal
+vi.mock("@renderer/stores/desktop-session/sidebar-query", () => ({
+  useSidebarConnection: () => connection,
+}))
+
 describe("marketplace browsing", () => {
   let root: Root
   let host: HTMLDivElement
@@ -55,13 +61,25 @@ describe("marketplace browsing", () => {
   const api = {
     marketplaceCatalog: vi.fn(),
     marketplacePreview: vi.fn(),
-    marketplaceConfirm: vi.fn(),
+    marketplaceInstall: vi.fn(),
     marketplaceCancel: vi.fn(),
     marketplaceAddSource: vi.fn(),
     marketplaceSetSourceEnabled: vi.fn(),
     marketplaceRemoveSource: vi.fn(),
     marketplaceOperation: vi.fn(),
     snapshot: vi.fn(),
+  }
+  function useLibrary(library: string): void {
+    connection = { signal, library: async () => library, platform: { plugins: {
+      ...api,
+      list: api.snapshot,
+      marketplaceInstall: async (input: { operationId: string }, options: { signal: AbortSignal }) => ({
+        ...await api.marketplaceInstall(input, options), operationId: input.operationId,
+      }),
+      marketplaceOperation: async (id: string, options: { signal: AbortSignal }) => ({
+        ...await api.marketplaceOperation(id, options), operationId: id,
+      }),
+    } } }
   }
   beforeEach(() => {
     vi.clearAllMocks()
@@ -83,17 +101,19 @@ describe("marketplace browsing", () => {
       addListener: vi.fn(),
       removeListener: vi.fn(),
     }))
-    Object.defineProperty(window, "desktop", { configurable: true, value: { plugins: api } })
+    useLibrary("original-library")
+    Object.defineProperty(window, "desktop", { configurable: true, value: { plugins: {} } })
+    api.snapshot.mockResolvedValue({ plugins: [], warnings: [] })
     api.marketplaceCatalog.mockResolvedValue({ entries: [entry], sources })
     api.marketplacePreview.mockResolvedValue({
-      selectionId: "opaque",
-      pluginName: "测试插件",
+      candidateId: "opaque",
+      identity: entry.plugin,
       requestedPermissions: ["network:example.com", "ui:render", "pluginData:write"],
       replacementRequired: true,
       sourceName: "团队源",
       approvalRequired: true,
     })
-    api.marketplaceConfirm.mockResolvedValue({
+    api.marketplaceInstall.mockResolvedValue({
       operationId: "original",
       status: "unknown",
       message: "待检查",
@@ -138,7 +158,7 @@ describe("marketplace browsing", () => {
     await click("查看 测试插件 详情")
     await click("使用示例：整理资料")
     expect(onUse).toHaveBeenCalledWith(plugin, entry.plugin.prompts[0]!.prompt)
-    expect(api.marketplaceConfirm).not.toHaveBeenCalled()
+    expect(api.marketplaceInstall).not.toHaveBeenCalled()
   })
   async function render(query = "", refreshRequest = 0): Promise<void> {
     await act(async () =>
@@ -179,8 +199,8 @@ describe("marketplace browsing", () => {
         sourceId: "custom",
         pluginId: "demo.plugin",
         version: "2.0.0",
-      })
-      expect(api.marketplaceConfirm).not.toHaveBeenCalled()
+      }, { signal })
+      expect(api.marketplaceInstall).not.toHaveBeenCalled()
       expect(document.body.textContent).toContain("替换现有安装")
     }
   )
@@ -204,7 +224,7 @@ describe("marketplace browsing", () => {
     expect(host.textContent).not.toContain("整理研究资料")
     await render("research", 1)
     expect(host.textContent).toContain("整理研究资料")
-    expect(api.marketplaceCatalog).toHaveBeenLastCalledWith({ cwd: "D:/project", refresh: true })
+    expect(api.marketplaceCatalog).toHaveBeenLastCalledWith({ cwd: "D:/project", refresh: true }, { signal })
   })
   it("shows author icons in a compact list and opens a full detail page without starting installation", async () => {
     const onDetailChange = vi.fn()
@@ -266,7 +286,7 @@ describe("marketplace browsing", () => {
     const notify = vi.fn()
     const onUse = vi.fn(async () => {})
     let finish!: (value: unknown) => void
-    api.marketplaceConfirm.mockReturnValue(
+    api.marketplaceInstall.mockReturnValue(
       new Promise((resolve) => {
         finish = resolve
       })
@@ -314,7 +334,8 @@ describe("marketplace browsing", () => {
       })
     )
     expect(notify).toHaveBeenCalledTimes(1)
-    expect(host.textContent).toContain("saved-once")
+    const { operationId } = api.marketplaceInstall.mock.calls[0]![0]
+    expect(host.textContent).toContain(operationId)
     expect(host.textContent).not.toContain("1.0.0")
     await click("使用示例：整理资料")
     expect(onUse).toHaveBeenLastCalledWith(
@@ -326,7 +347,7 @@ describe("marketplace browsing", () => {
     await click("返回插件市场")
     const rows = host.querySelectorAll("[data-extension-row]")
     await act(async () => rows[1]!.querySelector("button")!.click())
-    expect(host.textContent).not.toContain("saved-once")
+    expect(host.textContent).not.toContain(operationId)
     expect(host.textContent).not.toContain("新建对话使用")
     expect(host.textContent).toContain("更换来源")
     expect(
@@ -335,7 +356,7 @@ describe("marketplace browsing", () => {
   })
   it("keeps examples blocked when an installed receipt still has missing runtime permissions", async () => {
     const onUse = vi.fn(async () => {})
-    api.marketplaceConfirm.mockResolvedValue({
+    api.marketplaceInstall.mockResolvedValue({
       operationId: "confirmed-with-missing-permission",
       pluginId: entry.plugin.id,
       status: "installed",
@@ -372,7 +393,7 @@ describe("marketplace browsing", () => {
       sources,
     })
     await click("确认安装")
-    expect(host.textContent).toContain("confirmed-with-missing-permission")
+    expect(host.textContent).toContain(api.marketplaceInstall.mock.calls[0]![0].operationId)
     expect(host.textContent).not.toContain("新建对话使用")
     expect(
       host.querySelector<HTMLButtonElement>('[aria-label="使用示例：整理资料"]')!.disabled
@@ -402,7 +423,7 @@ describe("marketplace browsing", () => {
       }
       api.snapshot.mockResolvedValue(installed)
       api.marketplaceCatalog.mockResolvedValue({ entries: [desktop], sources })
-      api.marketplaceConfirm.mockResolvedValue({
+      api.marketplaceInstall.mockResolvedValue({
         status: "installed",
         pluginId: desktop.plugin.id,
         message: "已安装",
@@ -412,7 +433,7 @@ describe("marketplace browsing", () => {
       expect(onInstalledSnapshot).not.toHaveBeenCalled()
       await click("确认安装")
       expect(onInstalledSnapshot).toHaveBeenCalledWith(
-        installed,
+        { cwd: "D:/project", ...installed },
         sourceId === desktop.sourceId ? desktop.plugin.id : undefined
       )
     }
@@ -457,31 +478,52 @@ describe("marketplace browsing", () => {
     expect(onInstalledSnapshot).not.toHaveBeenCalled()
   })
 
-  it("shows real permissions and source replacement before sending only the opaque selection", async () => {
+  it("shows real permissions and uses the same operation ID to verify the installation", async () => {
     await render()
     await click("更新")
     expect(document.body.textContent).toContain("替换现有安装")
     expect(document.body.textContent).toContain("example.com")
     expect(document.body.textContent).toContain("显示插件的隔离交互界面")
     expect(document.body.textContent).toContain("工作区导出仍单独确认")
-    expect(api.marketplaceConfirm).not.toHaveBeenCalled()
+    expect(api.marketplaceInstall).not.toHaveBeenCalled()
     await click("确认安装")
-    expect(api.marketplaceConfirm).toHaveBeenCalledWith({
+    const { operationId } = api.marketplaceInstall.mock.calls[0]![0]
+    expect(api.marketplaceInstall).toHaveBeenCalledExactlyOnceWith({
       cwd: "D:/project",
-      selectionId: "opaque",
-    })
+      candidateId: "opaque", operationId, allowSourceChange: true,
+      approvedPermissions: expect.any(Array),
+    }, { signal })
     api.marketplaceOperation.mockResolvedValue({
       operationId: "original",
       status: "failed",
       message: "来源已禁用",
     })
     await click("检查安装结果")
-    expect(api.marketplaceOperation).toHaveBeenCalledWith({
-      cwd: "D:/project",
-      operationId: "original",
-    })
+    expect(api.marketplaceOperation).toHaveBeenCalledWith(operationId, { signal })
     expect(host.textContent).toContain("来源已禁用")
     expect(api.marketplacePreview).toHaveBeenCalledTimes(1)
+  })
+  it("looks up a dropped installation response by its original ID when the original library reconnects", async () => {
+    api.marketplaceInstall.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    api.marketplaceOperation.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    await render()
+    await click("更新")
+    await click("确认安装")
+    const { operationId } = api.marketplaceInstall.mock.calls[0]![0]
+    expect(api.marketplaceOperation).toHaveBeenCalledExactlyOnceWith(operationId, { signal })
+
+    useLibrary("replacement-library")
+    await render()
+    expect(host.textContent).not.toContain("检查安装结果")
+    expect(api.marketplaceOperation).toHaveBeenCalledTimes(1)
+
+    useLibrary("original-library")
+    await render()
+    api.marketplaceOperation.mockResolvedValueOnce({ status: "failed", message: "原安装回执已核对" })
+    await click("检查安装结果")
+    expect(api.marketplaceOperation).toHaveBeenLastCalledWith(operationId, { signal })
+    expect(api.marketplaceInstall).toHaveBeenCalledOnce()
+    expect(host.textContent).toContain("原安装回执已核对")
   })
   it("manages custom sources independently and keeps builtin removal unavailable", async () => {
     await render()
@@ -503,14 +545,13 @@ describe("marketplace browsing", () => {
     await click("添加插件源")
     expect(api.marketplaceAddSource).toHaveBeenCalledWith({
       url: "https://new.example.com/index.json",
-    })
+    }, { signal })
     await click("移除 团队源")
-    expect(api.marketplaceRemoveSource).toHaveBeenCalledWith({ sourceId: "custom" })
+    expect(api.marketplaceRemoveSource).toHaveBeenCalledWith("custom", { signal })
     const toggle = document.querySelector('[aria-label="禁用 内置源"]') as HTMLButtonElement
     await act(async () => toggle.click())
-    expect(api.marketplaceSetSourceEnabled).toHaveBeenCalledWith({
-      sourceId: "builtin",
+    expect(api.marketplaceSetSourceEnabled).toHaveBeenCalledWith("builtin", {
       enabled: false,
-    })
+    }, { signal })
   })
 })

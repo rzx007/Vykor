@@ -54,7 +54,7 @@
 - [原 Installer](../packages/plugins/src/installation/installer.ts)：代码快照与安装记录提交。
 - daemon 提供市场 HTTP 请求与响应，Desktop 主进程通过 SDK 调用。 [HTTP 入口](../packages/server/src/http/routes/marketplace.ts) · [SDK 市场接口](../packages/client/src/resources/plugins/plugin-resource.ts)
 - Protocol 提供市场通信类型，Desktop 适配器通过公开 SDK 的 HTTP 传输发送请求。来源包复用插件契约的分发格式校验。 [Protocol](../packages/protocol/src/index.ts)
-- [桌面确认](../apps/desktop/src/main/features/plugin/marketplace-service.ts)和[市场界面](../apps/desktop/src/renderer/src/components/desktop/plugin-page/plugins/marketplace.tsx)：窗口绑定、用户确认和展示。
+- [桌面市场](../apps/desktop/src/renderer/src/components/desktop/plugin-page/plugins/marketplace.tsx)：可信窗口经 SDK 取得候选、提交用户确认并查询原安装回执。
 
 ## 源码、贡献与发布
 

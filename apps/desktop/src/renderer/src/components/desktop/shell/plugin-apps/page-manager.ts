@@ -1,6 +1,16 @@
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 import type { DesktopPluginAppsAPI, PluginAppMount } from "@shared/plugin-app-types"
 import { PluginAppController, type AppConfirmation } from "./controller"
 import type { PluginAppTransport } from "./transport"
+async function readScopedAppCatalog(sessionId: string, caller?: AbortSignal) {
+  const connection = sidebarQuery.connection
+  if (!connection?.platform) throw new Error("后台尚未连接，暂时无法读取插件应用。")
+  const signal = caller ? AbortSignal.any([connection.signal, caller]) : connection.signal
+  const result = await connection.platform.pluginApps.catalog({ sessionId }, { signal })
+  signal.throwIfAborted()
+  return result
+}
+
 export type AppDisplayMode = "inline" | "fullscreen"
 type InitialResult = { sourcePartId: string; arguments: Record<string, unknown>; result: unknown }
 type Placement = { rect: DOMRect | null; mode: AppDisplayMode }
@@ -33,7 +43,11 @@ export class PluginAppPageManager {
   private pendingReveal?: { page: ResidentAppPage; epoch: number }
   private activeSessionId?: string | null
   panelRequest?: AppPanelRequest
-  constructor(readonly api: DesktopPluginAppsAPI, private readonly confirm: AppConfirmation) {}
+  constructor(
+    readonly api: DesktopPluginAppsAPI,
+    private readonly confirm: AppConfirmation,
+    readonly readCatalog = readScopedAppCatalog,
+  ) {}
   snapshot = () => this.pages
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   private emit(): void { this.pages = [...this.pages]; this.listeners.forEach(listener => listener()) }
@@ -88,7 +102,7 @@ export class PluginAppPageManager {
     if (!origin || typeof origin !== "object") return
     const source = origin as { pluginId?: string; backendId?: string; resourceUri?: string }
     try {
-      const catalog = await this.api.catalog({ sessionId })
+      const catalog = await this.readCatalog(sessionId)
       const backend = catalog.backends.find(item => item.pluginId === source.pluginId && item.backendId === source.backendId)
       const surfaces = backend?.surfaces.filter(surface => surface.resourceUri === source.resourceUri)
       return surfaces?.length === 1 ? surfaces[0] : undefined

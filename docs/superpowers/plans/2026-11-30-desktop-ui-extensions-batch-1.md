@@ -51,7 +51,7 @@
 
 ## 3. 共享文档基础与窗口 SDK
 
-**现有入口**　`apps/desktop/src/main/features/plugin-apps/{document-store,document-security,document-protocol,window-policy}.ts`、`features/main-window/window.ts`、`src/shared/{ipc-channels,desktop-api-contract}.ts`、`src/preload/desktop-api.ts`。
+**现有入口**　`apps/desktop/src/main/features/plugin-apps/{document-store,document-protocol,window-policy}.ts、apps/desktop/src/main/core/services/document-security.ts`、`features/main-window/window.ts`、`src/shared/{ipc-channels,desktop-api-contract}.ts`、`src/preload/desktop-api.ts`。
 
 **实现落点**　`apps/desktop/src/main/features/desktop-extensions/{service,ipc,preferences}.ts` 和 Renderer `components/desktop/shell/desktop-extensions/{provider,frame}.tsx`。插件包新增浏览器导出 `packages/plugins/src/desktop-sdk.ts`，只封装消息接口和类型。新增文件与测试随所属目录维护 README。
 

@@ -96,7 +96,8 @@ beforeEach(() => {
   }))
   openAttachment.mockClear()
   vi.stubGlobal("desktop", {
-    attachments: { readPreview, open: openAttachment, uploadClipboardImage: vi.fn(async () => {}) },
+    attachments: { readPreview, uploadClipboardImage: vi.fn(async () => {}) },
+    workspace: { openAttachment },
   })
   editor.guard.mockReset().mockReturnValue(true)
   editor.props = null

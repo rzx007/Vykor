@@ -16,8 +16,8 @@ it.each([
   } as never
   const trusted = { sender: main, senderFrame: mainFrame } as never
   expect(mainDocumentOrigin(ctx, trusted)).toBe(origin)
-  expect(() => authorizeDesktopIpc(ctx, IpcChannels.sessionReadAccess, trusted)).not.toThrow()
-  expect(() => authorizeDesktopIpc(ctx, IpcChannels.schedulePendingRuns, trusted)).not.toThrow()
+  expect(() => authorizeDesktopIpc(ctx, IpcChannels.sessionConnect, trusted)).not.toThrow()
+  expect(() => authorizeDesktopIpc(ctx, IpcChannels.terminalCreate, trusted)).not.toThrow()
   for (const event of [
     { sender: pet, senderFrame: petFrame },
     { sender: main, senderFrame: { ...mainFrame } },
@@ -25,13 +25,13 @@ it.each([
     { sender: main, senderFrame: null },
   ]) {
     expect(mainDocumentOrigin(ctx, event as never)).toBeUndefined()
-    expect(() => authorizeDesktopIpc(ctx, IpcChannels.sessionReadAccess, event as never)).toThrow()
-    expect(() => authorizeDesktopIpc(ctx, IpcChannels.schedulePendingRuns, event as never)).toThrow()
+    expect(() => authorizeDesktopIpc(ctx, IpcChannels.sessionConnect, event as never)).toThrow()
+    expect(() => authorizeDesktopIpc(ctx, IpcChannels.terminalCreate, event as never)).toThrow()
   }
   for (const forged of ["vykor-plugin-app://app/frame", "vykor-preview://app/index.html", origin + "/assets/preview.html"]) {
     mainFrame.url = forged
     expect(mainDocumentOrigin(ctx, trusted)).toBeUndefined()
-    expect(() => authorizeDesktopIpc(ctx, IpcChannels.sessionReadAccess, trusted)).toThrow()
-    expect(() => authorizeDesktopIpc(ctx, IpcChannels.schedulePendingRuns, trusted)).toThrow()
+  expect(() => authorizeDesktopIpc(ctx, IpcChannels.sessionConnect, trusted)).toThrow()
+    expect(() => authorizeDesktopIpc(ctx, IpcChannels.terminalCreate, trusted)).toThrow()
   }
 })

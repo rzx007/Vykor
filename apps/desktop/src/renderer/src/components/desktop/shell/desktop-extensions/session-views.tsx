@@ -22,6 +22,7 @@ type ResidentView = { id: string; entry: DesktopExtensionEntry; sessionId: strin
 type SessionViewHost = SessionActionHost & {
   sessionId: string | null
   sessionSignal?: AbortSignal
+  sessionRouteReady: boolean
   views: ResidentView[]
   selected: string | null
   panelRequest: { id: string; sessionId: string } | null
@@ -50,8 +51,9 @@ export function SessionViewsProvider({
     confirmed && readAccess?.sessionID === confirmed && !readAccess.signal.aborted &&
       pathname === "/conversation/" + encodeURIComponent(confirmed) ? confirmed : null
   const api = window.desktop?.desktopExtensions
-  const [reported, setReported] = useState<typeof readAccess>()
-  const sessionId = reported === readAccess ? currentSession : null
+  const [reported, setReported] = useState<{ sessionId: string | null; access: typeof readAccess }>()
+  const sessionRouteReady = reported?.sessionId === currentSession && reported.access === readAccess
+  const sessionId = sessionRouteReady ? currentSession : null
   const [views, setViews] = useState<ResidentView[]>([])
   const [selection, setSelection] = useState<Record<string, string | undefined>>({})
   const [panelRequest, setPanelRequest] = useState<SessionViewHost["panelRequest"]>(null)
@@ -78,7 +80,8 @@ export function SessionViewsProvider({
       void api
         .setSessionRoute({ sessionId: currentSession })
         .then(() => {
-          if (live && !readAccess?.signal.aborted) setReported(readAccess)
+          if (live && (!currentSession || !readAccess?.signal.aborted))
+            setReported({ sessionId: currentSession, access: readAccess })
         })
         .catch(() => {})
     return () => {
@@ -128,6 +131,7 @@ export function SessionViewsProvider({
         ...actions.host,
         sessionId,
         sessionSignal: sessionId ? readAccess?.signal : undefined,
+        sessionRouteReady,
         views,
         selected,
         panelRequest,

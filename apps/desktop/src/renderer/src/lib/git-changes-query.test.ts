@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { DesktopGitChangesInput } from "@shared/git-types"
+import { sidebarQuery, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { queryGitChanges, resetGitChangesQueryCacheForTests } from "./git-changes-query"
 
 const emptyResult = (rootPath: string) => ({
@@ -11,6 +12,20 @@ const emptyResult = (rootPath: string) => ({
 })
 
 describe("queryGitChanges", () => {
+  it("reads a session repository through its pinned SDK connection", async () => {
+    const local = vi.fn(async () => emptyResult("local"))
+    const changes = vi.fn(async () => emptyResult("daemon"))
+    const controller = new AbortController()
+    vi.spyOn(sidebarQuery, "connection", "get").mockReturnValue({
+      signal: controller.signal, platform: { development: { changes } },
+    } as unknown as SidebarConnection)
+    Object.defineProperty(window, "desktop", { configurable: true, value: { git: { changes: local } } })
+
+    await expect(queryGitChanges({ rootPath: "local", sessionId: "session" })).resolves.toEqual(emptyResult("daemon"))
+    expect(changes).toHaveBeenCalledWith({ sessionId: "session", scope: "uncommitted" }, { signal: controller.signal })
+    expect(local).not.toHaveBeenCalled()
+  })
+
   it("keeps whitespace preferences in separate cache entries", async () => {
     const changes = vi.fn(({ rootPath }: DesktopGitChangesInput) =>
       Promise.resolve(emptyResult(rootPath))
@@ -24,6 +39,7 @@ describe("queryGitChanges", () => {
   afterEach(() => {
     resetGitChangesQueryCacheForTests()
     vi.useRealTimers()
+    vi.restoreAllMocks()
   })
 
   it.each([

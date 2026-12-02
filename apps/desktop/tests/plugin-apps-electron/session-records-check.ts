@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
-import { join } from "node:path"
 import type { BrowserWindow, WebFrameMain } from "electron"
+import type { VykorClient } from "@rzx/client"
 
 export function observeSessionTraffic() {
   const original = globalThis.fetch
@@ -36,22 +36,30 @@ interface DesktopCheck {
   wait<T>(label: string, read: () => Promise<T | null | undefined | false>): Promise<T>
   click(label: string, selector?: string): Promise<void>
   frame(title: string): Promise<WebFrameMain>
-  daemonRequest(path: string, body: object, method?: string): Promise<{ archiveDigest?: string }>
+  daemonRequest(path: string, body: object, method?: string): Promise<unknown>
+  plugins: VykorClient["plugins"]
+  chooseArchive(name: string): Promise<void>
+  readArchive(name: string): Promise<File>
   profile: string
   traffic: ReturnType<typeof observeSessionTraffic>
 }
 
-export async function checkSessionRecords({ win, evaluate, wait, click, frame, daemonRequest, profile, traffic }: DesktopCheck) {
+export async function checkSessionRecords({ win, evaluate, wait, click, frame, daemonRequest, profile, plugins, chooseArchive, readArchive, traffic }: DesktopCheck) {
   const visibleText = (view: WebFrameMain) => view.executeJavaScript("document.body?.innerText ?? ''")
   const inView = async (title: string, expected: string) => {
-    return wait(title + "显示" + expected, async () => {
-      const view = await frame(title)
-      if (view.isDestroyed()) return false
-      let text: string
-      try { text = await visibleText(view) }
-      catch (error) { if (view.isDestroyed()) return false; throw error }
-      return text.includes(expected) ? view : false
-    })
+    let text: string | undefined
+    try {
+      return await wait(title + "显示" + expected, async () => {
+        const view = await frame(title)
+        if (view.isDestroyed()) return false
+        try { text = await visibleText(view) }
+        catch (error) { if (view.isDestroyed()) return false; throw error }
+        return text?.includes(expected) ? view : false
+      })
+    } catch (cause) {
+      if (text === undefined) throw cause
+      throw new Error(`${title} 未显示「${expected}」。子页面正文为 ${JSON.stringify(text.slice(0, 500))}`, { cause })
+    }
   }
   const inRow = async (view: WebFrameMain, id: string, label: string) => {
     await wait("记录按钮 " + label, () => view.executeJavaScript(`(() => {
@@ -66,9 +74,7 @@ export async function checkSessionRecords({ win, evaluate, wait, click, frame, d
     await click(title)
     await wait("进入 " + title, () => evaluate(`location.hash.includes('/conversation/${id}')`))
   }
-  await click("插件", "nav button")
-  await click("添加扩展")
-  await click("导入插件包")
+  await chooseArchive("records.zip")
   await wait("原生组件当前不支持执行的权限提示", () => evaluate(
     "document.querySelector('[role=alertdialog]')?.textContent.includes('声明原生界面组件（当前宿主暂不支持执行）')"
   ))
@@ -164,10 +170,10 @@ export async function checkSessionRecords({ win, evaluate, wait, click, frame, d
   await inView("当前会话摘要", "冬天的记录")
 
   // Re-approve the identical package with summary only, using the same install endpoint as the UI.
-  const archivePath = join(profile, "records.zip")
-  const preview = await daemonRequest("/plugins/archive/preview", { cwd: profile, archivePath })
+  const archive = await readArchive("records.zip")
+  const preview = await plugins.previewArchive({ cwd: profile, archive })
   assert.ok(preview.archiveDigest)
-  await daemonRequest("/plugins/archive/install", { cwd: profile, archivePath, expectedArchiveDigest: preview.archiveDigest,
+  await plugins.installArchive({ cwd: profile, archive, expectedArchiveDigest: preview.archiveDigest,
     approvedPermissions: ["desktop:render", "desktop:nativeComponent", "desktop:session.readSummary"], allowSourceChange: true })
   await click("打开会话记录")
   const limited = await inView("会话记录", "未批准读取会话正文")
@@ -187,7 +193,7 @@ export async function checkSessionRecords({ win, evaluate, wait, click, frame, d
     !win.webContents.mainFrame.framesInSubtree.some(f => !f.isDestroyed() && f.frameTreeNodeId === closedFrameId) &&
     await evaluate("!document.querySelector('[data-composer-extension]')"))
   // Read both conversations in the original version before upgrading with a reduced grant.
-  await daemonRequest("/plugins/archive/install", { cwd: profile, archivePath, expectedArchiveDigest: preview.archiveDigest,
+  await plugins.installArchive({ cwd: profile, archive, expectedArchiveDigest: preview.archiveDigest,
     approvedPermissions: ["desktop:render", "desktop:nativeComponent", "desktop:session.readSummary", "desktop:session.readContent"], allowSourceChange: true })
   await daemonRequest("/plugins/example.session-records/enable", { cwd: profile })
   await click("打开会话记录")
@@ -195,10 +201,10 @@ export async function checkSessionRecords({ win, evaluate, wait, click, frame, d
   await openChat("冬天的记录", "record-b")
   await click("打开会话记录")
   const winterNode = (await inView("会话记录", "冬天的记录第1条")).frameTreeNodeId
-  const updatePath = join(profile, "records-update.zip")
-  const update = await daemonRequest("/plugins/archive/preview", { cwd: profile, archivePath: updatePath })
+  const updateArchive = await readArchive("records-update.zip")
+  const update = await plugins.previewArchive({ cwd: profile, archive: updateArchive })
   assert.ok(update.archiveDigest)
-  await daemonRequest("/plugins/archive/install", { cwd: profile, archivePath: updatePath, expectedArchiveDigest: update.archiveDigest,
+  await plugins.installArchive({ cwd: profile, archive: updateArchive, expectedArchiveDigest: update.archiveDigest,
     approvedPermissions: ["desktop:render", "desktop:nativeComponent", "desktop:session.readSummary"], allowSourceChange: true })
   await wait("升级撤权同时释放已显示和已隐藏的旧记录页", async () =>
     !win.webContents.mainFrame.framesInSubtree.some(f => !f.isDestroyed() && [springNode, winterNode].includes(f.frameTreeNodeId)))

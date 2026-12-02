@@ -53,6 +53,11 @@ it("checks the daemon's saved connection, limits access and expires verification
   const server = new VykorHttpServer({
     storePath: join(root, "sessions.db"), token, settings, logger: () => {},
     services: {
+      auth: { status: () => ({ codex: { configured: true, state: "configured", source: "fixture-source", detail: "fixture-private", profileLabel: "fixture-profile" }, storedProviders: [], envProviders: [] }),
+        async login() { return { message: "unused" }; }, async logout() { return { message: "unused" }; } },
+      settings: { get: () => ({ ...settings, customProviders: [{ ...customProvider,
+        secretHeaderNames: ["x-test-secret"], headers: { "X-Test-Secret": "fixture-private-header", "x-public": "fixture-visible" },
+      }] }), patch: () => ({ settings: {} }) },
       provider: createDefaultProviderService({ current: settings }),
       model: { list: () => [
         { name: "gateway", displayName: "Gateway", models: [{ id: "chat", label: "Chat", provider: "Gateway", providerName: "gateway" }] },
@@ -72,6 +77,16 @@ it("checks the daemon's saved connection, limits access and expires verification
         ...(credential ? { authorization: `Bearer ${credential}` } : {}),
         ...(body ? { "content-type": "application/json" } : {}) },
       body: body ? JSON.stringify(body) : undefined,
+    });
+    const configuration = await call("/providers/configuration", token);
+    expect(configuration.status).toBe(200);
+    expect(await configuration.json()).toEqual({
+      provider: "anthropic", model: "chat", modelDisabled: false,
+      customProviders: [{ id: "gateway", baseUrl: customProvider.baseUrl,
+        headers: { "x-public": "fixture-visible" }, secretHeaderNames: ["x-test-secret"], models: [{ id: "chat" }] }],
+    });
+    expect(await (await call("/auth/provider-connections", token)).json()).toEqual({
+      codex: { configured: true, profileLabel: "fixture-profile" }, storedProviders: [], envProviders: [],
     });
     const grant = await call("/session-access", token, {});
     expect(grant.status).toBe(201);

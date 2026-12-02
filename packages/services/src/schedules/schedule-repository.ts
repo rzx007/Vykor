@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 
 import type { AppendEventInput } from "../conversations/commands.js";
-import type { CreateScheduledRunInput, CreateScheduledTaskInput, UpdateScheduledRunInput, UpdateScheduledTaskInput } from "./commands.js";
+import type { CreateScheduledRunInput, CreateScheduledTaskInput, ScheduledRunTarget, UpdateScheduledRunInput, UpdateScheduledTaskInput } from "./commands.js";
 import type { ScheduledRunRecord, ScheduledRunRequestAccepted, ScheduledTaskRecord } from "@vykor/domain-contracts/schedules";
-import { and, desc, eq, exists, inArray, placeholder } from "drizzle-orm";
+import { and, desc, eq, exists, inArray, or, placeholder, sql } from "drizzle-orm";
 
 import type { StorageContext } from "../database/storage-context.js";
 import { scheduledRunRequests, scheduledRuns, scheduledTasks, sessions } from "../session-runtime/schema.js";
@@ -152,6 +152,7 @@ export class ScheduleRepository {
         cause: input.cause,
         status: "queued",
         scheduledFor: input.scheduledFor,
+        originalTargetJson: input.originalTarget ? encode(input.originalTarget) : null,
         sessionId: chatSession?.id ?? null,
         unread: 0,
         createdAt: timestamp,
@@ -172,12 +173,12 @@ export class ScheduleRepository {
     const run = this.getRun(request.runId);
     return { status: "accepted", runId: request.runId, ...(run ? { run } : {}) };
   }
-  createManualRunRequest(taskId: string, requestId: string, scheduledFor: number):
+  createManualRunRequest(taskId: string, requestId: string, scheduledFor: number, originalTarget?: ScheduledRunTarget):
     { created: true; run: ScheduledRunRecord } | { created: false; receipt: ScheduledRunRequestAccepted } {
     return this.storage.atomic(() => {
       const existing = this.getManualRunRequest(taskId, requestId);
       if (existing) return { created: false, receipt: existing };
-      const run = this.createRun({ taskId, cause: "manual", scheduledFor });
+      const run = this.createRun({ taskId, cause: "manual", scheduledFor, originalTarget });
       this.database.insert(scheduledRunRequests).values({ requestId, taskId, runId: run.id }).run();
       return { created: true, run };
     });
@@ -189,19 +190,52 @@ export class ScheduleRepository {
       .get();
     return row ? scheduledRunFromRow(row) : undefined;
   }
+
+  getRunTarget(id: string): ScheduledRunTarget | undefined {
+    const row = this.database.select({ value: scheduledRuns.originalTargetJson }).from(scheduledRuns)
+      .where(eq(scheduledRuns.id, id)).get();
+    if (!row || row.value === null) return;
+    try {
+      const value = JSON.parse(row.value) as Partial<ScheduledRunTarget>;
+      if (Array.isArray(value?.projectIds) && value.projectIds.every(id => typeof id === "string" && id))
+        return { projectIds: value.projectIds };
+    } catch {
+      // A damaged snapshot does not permit a fallback to mutable execution metadata.
+    }
+    return { projectIds: [] };
+  }
   listRuns(
-    options: { taskId?: string; unread?: boolean; limit?: number } = {},
+    options: { taskId?: string; unread?: boolean; limit?: number; includes?: (run: ScheduledRunRecord) => boolean } = {},
   ): ScheduledRunRecord[] {
     const limit = Math.min(500, Math.max(1, options.limit ?? 50));
-    return this.database.select().from(scheduledRuns)
+    const query = this.database.select().from(scheduledRuns)
       .where(and(
         options.taskId ? eq(scheduledRuns.taskId, options.taskId) : undefined,
         options.unread !== undefined ? eq(scheduledRuns.unread, options.unread ? 1 : 0) : undefined,
-      ))
-      .orderBy(desc(scheduledRuns.createdAt))
-      .limit(placeholder("limit"))
-      .all({ limit })
-      .map(scheduledRunFromRow);
+      ));
+    if (!options.includes) return query.orderBy(desc(scheduledRuns.createdAt))
+      .limit(placeholder("limit")).all({ limit }).map(scheduledRunFromRow);
+
+    if (!Number.isInteger(limit)) throw new Error("Invalid scheduled run limit.");
+    const ordered = query.orderBy(desc(scheduledRuns.createdAt), desc(scheduledRuns.id));
+    const runs: ScheduledRunRecord[] = [];
+    const batchSize = 500;
+    for (let offset = 0; ; offset += batchSize) {
+      const batch = ordered.limit(batchSize).offset(offset).all();
+      for (const row of batch) {
+        const run = scheduledRunFromRow(row);
+        if (!options.includes(run)) continue;
+        runs.push(run);
+        if (runs.length >= limit) return runs;
+      }
+      if (batch.length < batchSize) return runs;
+    }
+  }
+
+  listActivityRuns(): ScheduledRunRecord[] {
+    return this.database.select().from(scheduledRuns)
+      .where(or(eq(scheduledRuns.unread, 1), inArray(scheduledRuns.status, ["queued", "running"])))
+      .all().map(scheduledRunFromRow);
   }
   updateRun(id: string, patch: UpdateScheduledRunInput): ScheduledRunRecord {
     return this.storage.atomic(() => {
@@ -214,6 +248,9 @@ export class ScheduleRepository {
         updatedAt: Date.now(),
       } as ScheduledRunRecord;
       this.database.update(scheduledRuns).set({
+        ...(patch.originalTarget && {
+          originalTargetJson: sql`coalesce(${scheduledRuns.originalTargetJson}, ${encode(patch.originalTarget)})`,
+        }),
         status: updated.status,
         sessionId: updated.sessionId ?? null,
         runId: updated.runId ?? null,

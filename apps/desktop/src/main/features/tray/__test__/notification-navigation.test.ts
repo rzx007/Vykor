@@ -43,29 +43,29 @@ function windowFixture() {
 describe("notification navigation", () => {
   it("holds the newest clicked conversation until its renderer subscribes", () => {
     const fixture = windowFixture()
-    openNotificationSession("chat-1", () => fixture.win)
-    openNotificationSession("chat-2", () => fixture.win)
+    openNotificationSession("chat-1", "library-a", () => fixture.win)
+    openNotificationSession("chat-2", "library-b", () => fixture.win)
     expect(fixture.messages).toEqual([])
     expect(fixture.actions).toEqual(["restore", "show", "focus", "restore", "show", "focus"])
 
     notificationNavigationReady(fixture.contents)
     notificationNavigationReady(fixture.contents)
-    expect(fixture.messages).toEqual([[IpcEvents.trayNotificationClicked, "chat-2"]])
+    expect(fixture.messages).toEqual([[IpcEvents.trayNotificationClicked, "chat-2", "library-b"]])
   })
 
   it("delivers immediately after subscription and waits again across renderer reloads", () => {
     const fixture = windowFixture()
     notificationNavigationReady(fixture.contents)
-    openNotificationSession("chat-1", () => fixture.win)
-    expect(fixture.messages).toEqual([[IpcEvents.trayNotificationClicked, "chat-1"]])
+    openNotificationSession("chat-1", "library-a", () => fixture.win)
+    expect(fixture.messages).toEqual([[IpcEvents.trayNotificationClicked, "chat-1", "library-a"]])
 
     fixture.contents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false })
-    openNotificationSession("chat-2", () => fixture.win)
+    openNotificationSession("chat-2", "library-a", () => fixture.win)
     expect(fixture.messages).toHaveLength(1)
     notificationNavigationReady(fixture.contents)
     expect(fixture.messages).toEqual([
-      [IpcEvents.trayNotificationClicked, "chat-1"],
-      [IpcEvents.trayNotificationClicked, "chat-2"],
+      [IpcEvents.trayNotificationClicked, "chat-1", "library-a"],
+      [IpcEvents.trayNotificationClicked, "chat-2", "library-a"],
     ])
   })
 
@@ -78,22 +78,22 @@ describe("notification navigation", () => {
     fixture.contents.emit("did-start-navigation", { isMainFrame, isSameDocument })
     if (!isMainFrame) fixture.contents.emit("did-start-loading")
 
-    openNotificationSession("chat-1", () => fixture.win)
-    expect(fixture.messages).toEqual([[IpcEvents.trayNotificationClicked, "chat-1"]])
+    openNotificationSession("chat-1", "library-a", () => fixture.win)
+    expect(fixture.messages).toEqual([[IpcEvents.trayNotificationClicked, "chat-1", "library-a"]])
   })
 
   it("never gives another window the pending conversation or sends to destroyed contents", () => {
     const main = windowFixture()
     const other = windowFixture()
-    openNotificationSession("chat-1", () => main.win)
+    openNotificationSession("chat-1", "library-a", () => main.win)
     notificationNavigationReady(other.contents)
     expect(main.messages).toEqual([])
     expect(other.messages).toEqual([])
 
     main.destroy()
     notificationNavigationReady(main.contents)
-    openNotificationSession("chat-2", () => main.win)
-    openNotificationSession("chat-3", () => null)
+    openNotificationSession("chat-2", "library-a", () => main.win)
+    openNotificationSession("chat-3", "library-a", () => null)
     expect(main.messages).toEqual([])
   })
 })

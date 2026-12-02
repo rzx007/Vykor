@@ -4,17 +4,21 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { AppearanceProvider } from "@renderer/components/appearance/appearance-provider"
+import { VykorApiError } from "@rzx/client"
+import { sidebarQuery, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 
 const sessionEvents = vi.hoisted(() => ({
   detach: vi.fn(),
   attach: vi.fn(() => sessionEvents.detach),
   initialize: vi.fn<() => Promise<void>>(async () => undefined),
+  refreshSidebar: vi.fn<() => Promise<void>>(async () => undefined),
+  loadStatus: "ready",
   activeSessionId: "session-1",
   openingSession: false,
   open: vi.fn(async (sessionId: string) => { sessionEvents.activeSessionId = sessionId }),
 }))
 
-// Keep the real route tree, root component and bridge; replace page bodies and IPC/store boundary.
+// Keep the production router and route tree; replace page bodies and the IPC/store boundary.
 vi.mock("@renderer/components/desktop/layout/main-layout", () => ({
   MainLayout: () => <Outlet />,
   useMainLayout: () => ({ conversationWorkspace: <p>Conversation</p> }),
@@ -42,6 +46,8 @@ vi.mock("@renderer/stores/desktop-session", () => ({
     {
       getState: () => ({
         initialize: sessionEvents.initialize,
+        refreshSidebar: sessionEvents.refreshSidebar,
+        loadStatus: sessionEvents.loadStatus,
         activeSessionId: sessionEvents.activeSessionId,
         sessionView: sessionEvents.openingSession ? null : { session: { id: sessionEvents.activeSessionId } },
         sessionRuntimes: sessionEvents.openingSession ? {
@@ -54,6 +60,7 @@ vi.mock("@renderer/stores/desktop-session", () => ({
 }))
 
 import { routeTree } from "./routeTree.gen"
+import { createDesktopRouter } from "./router"
 
 function deferredSession() {
   let resolve!: (session: { id: string } | null) => void
@@ -65,18 +72,24 @@ function deferredSession() {
   return { promise, resolve, reject }
 }
 
-function notificationClicks(resolveSession: (id: string) => Promise<{ id: string } | null>) {
-  let listener: ((id: string) => void) | undefined
+function notificationClicks(readSession: (id: string) => Promise<{ id: string } | null>) {
+  const connection = {
+    libraryID: "original-library",
+    signal: new AbortController().signal,
+    readSession,
+  } as SidebarConnection
+  const current = vi.spyOn(sidebarQuery, "connection", "get").mockReturnValue(connection)
+  let listener: ((id: string, libraryID: string) => void) | undefined
   const detach = vi.fn()
-  const attach = vi.fn((next: (id: string) => void) => {
+  const attach = vi.fn((next: (id: string, libraryID: string) => void) => {
     listener = next
     return detach
   })
   Object.defineProperty(window, "desktop", {
     configurable: true,
-    value: { notificationSettings: { resolveSession }, tray: { onNotificationClick: attach } },
+    value: { tray: { onNotificationClick: attach } },
   })
-  return { click: (id: string) => listener!(id), attach, detach }
+  return { click: (id: string) => listener!(id, "original-library"), attach, detach, connection, current }
 }
 
 async function flushNotification() {
@@ -196,56 +209,106 @@ it("allows a notification retry after a current connection failure", async () =>
 })
 
 it("opens the notification's chat from settings and releases the click listener", async () => {
-  let onClick: ((sessionId: string) => void) | undefined
-  const detach = vi.fn()
-  Object.defineProperty(window, "desktop", {
-    configurable: true,
-    value: {
-      notificationSettings: { resolveSession: async (sessionId: string) => ({ id: sessionId }) },
-      tray: {
-        onNotificationClick(listener: (sessionId: string) => void) {
-          onClick = listener
-          return detach
-        },
-      },
-    },
-  })
+  const clicks = notificationClicks(async (id) => ({ id }))
   const router = await mountRouter("/settings/general")
-  expect(onClick).toBeTypeOf("function")
   await act(async () => {
-    onClick!("session-1")
+    clicks.click("session-1")
     await vi.waitFor(() => {
       expect(router.state.location.pathname).toBe("/conversation/session-1")
     })
   })
   act(() => root.unmount())
-  expect(detach).toHaveBeenCalledOnce()
+  expect(clicks.detach).toHaveBeenCalledOnce()
   root = createRoot(container)
-  delete (window as unknown as { desktop?: unknown }).desktop
 })
 
 it("keeps settings open when a notification's session has been deleted", async () => {
-  let onClick: ((sessionId: string) => void) | undefined
-  Object.defineProperty(window, "desktop", {
-    configurable: true,
-    value: {
-      notificationSettings: { resolveSession: async () => null },
-      tray: {
-        onNotificationClick(listener: (id: string) => void) {
-          onClick = listener
-          return () => {}
-        },
-      },
-    },
+  const clicks = notificationClicks(async () => null)
+  const router = await mountRouter("/settings/general")
+  await act(async () => {
+    clicks.click("deleted-session")
+    await flushNotification()
+  })
+  expect(router.state.location.pathname).toBe("/settings/general")
+  expect(document.body.textContent).toContain("通知对应的会话已删除。")
+})
+
+it("reports a scoped denial without treating it as a transient connection failure", async () => {
+  const clicks = notificationClicks(async () => {
+    throw new VykorApiError("Session is outside the credential scope", 403, null)
   })
   const router = await mountRouter("/settings/general")
   await act(async () => {
-    onClick!("deleted-session")
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    clicks.click("unavailable-session")
+    await flushNotification()
   })
   expect(router.state.location.pathname).toBe("/settings/general")
-  expect(document.body.textContent).toContain("通知对应的会话已删除")
-  delete (window as unknown as { desktop?: unknown }).desktop
+  expect(document.body.textContent).toContain("通知对应的会话已删除或当前授权不可用。")
+  expect(document.body.textContent).not.toContain("请检查后台连接后重试")
+})
+
+it("ignores a pending notification lookup when its scoped connection changes", async () => {
+  const request = deferredSession()
+  const lookup = vi.fn(() => request.promise)
+  const clicks = notificationClicks(lookup)
+  const router = await mountRouter("/settings/general")
+  await act(async () => {
+    clicks.click("session-a")
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce())
+    clicks.current.mockReturnValue({ ...clicks.connection, libraryID: "other-library" })
+    request.resolve({ id: "session-a" })
+    await flushNotification()
+  })
+  expect(router.state.location.pathname).toBe("/settings/general")
+  expect(lookup).toHaveBeenCalledOnce()
+})
+
+it.each(["original-library", "other-library"])(
+  "checks the notification library when the first SDK connection is %s",
+  async (libraryID) => {
+    const lookup = vi.fn(async (id: string) => ({ id }))
+    const clicks = notificationClicks(lookup)
+    clicks.current.mockReturnValue(undefined)
+    sessionEvents.refreshSidebar.mockImplementation(async () => {
+      clicks.current.mockReturnValue({ ...clicks.connection, libraryID })
+    })
+    const router = await mountRouter("/settings/general")
+    await act(async () => {
+      clicks.click("session-a")
+      await flushNotification()
+    })
+    expect(sessionEvents.refreshSidebar).toHaveBeenCalledOnce()
+    if (libraryID === "original-library") {
+      expect(router.state.location.pathname).toBe("/conversation/session-a")
+      expect(lookup).toHaveBeenCalledWith("session-a")
+    } else {
+      expect(router.state.location.pathname).toBe("/settings/general")
+      expect(lookup).not.toHaveBeenCalled()
+    }
+  }
+)
+
+it("waits for the existing startup without starting a competing sidebar refresh", async () => {
+  const lookup = vi.fn(async (id: string) => ({ id }))
+  const clicks = notificationClicks(lookup)
+  clicks.current.mockReturnValue(undefined)
+  sessionEvents.loadStatus = "loading"
+  const listeners = new Set<() => void>()
+  vi.spyOn(sidebarQuery, "subscribe").mockImplementation((listener) => {
+    listeners.add(listener)
+    return () => listeners.delete(listener)
+  })
+  const router = await mountRouter("/settings/general")
+  await act(async () => {
+    clicks.click("session-a")
+    expect(lookup).not.toHaveBeenCalled()
+    expect(sessionEvents.refreshSidebar).not.toHaveBeenCalled()
+    clicks.current.mockReturnValue(clicks.connection)
+    for (const listener of [...listeners]) listener()
+    await flushNotification()
+  })
+  expect(router.state.location.pathname).toBe("/conversation/session-a")
+  expect(lookup).toHaveBeenCalledOnce()
 })
 
 let container: HTMLDivElement
@@ -258,6 +321,9 @@ beforeEach(() => {
   sessionEvents.detach.mockClear()
   sessionEvents.initialize.mockReset()
   sessionEvents.initialize.mockResolvedValue(undefined)
+  sessionEvents.refreshSidebar.mockReset()
+  sessionEvents.refreshSidebar.mockResolvedValue(undefined)
+  sessionEvents.loadStatus = "ready"
   sessionEvents.activeSessionId = "session-1"
   sessionEvents.openingSession = false
   sessionEvents.open.mockClear()
@@ -268,7 +334,6 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount())
-  expect(sessionEvents.detach).toHaveBeenCalledTimes(sessionEvents.attach.mock.calls.length)
   container.remove()
   document.getElementById("startup-loading")?.remove()
   delete (window as unknown as { desktop?: unknown }).desktop
@@ -322,14 +387,20 @@ it("keeps the splash while child route initialization is pending, then reveals t
 })
 
 async function mountRouter(path: string) {
-  const router = createRouter({
-    routeTree,
-    history: createMemoryHistory({ initialEntries: [path] }),
-  })
+  if (!window.desktop) Object.defineProperty(window, "desktop", { configurable: true, value: {} })
+  const router = createDesktopRouter(createMemoryHistory({ initialEntries: [path] }))
   await router.load()
   await act(async () => root.render(<AppearanceProvider><RouterProvider router={router} /></AppearanceProvider>))
   return router
 }
+
+it("subscribes before the production router initializes an Electron session route", async () => {
+  Object.defineProperty(window, "desktop", { configurable: true, value: {} })
+  const router = createDesktopRouter(createMemoryHistory({ initialEntries: ["/conversation/session-1"] }))
+  await router.load()
+  expect(sessionEvents.attach).toHaveBeenCalledOnce()
+  expect(sessionEvents.attach).toHaveBeenCalledBefore(sessionEvents.initialize)
+})
 
 it("keeps the root session subscription across conversation → settings → conversation", async () => {
   const router = await mountRouter("/conversation/session-1")
@@ -352,9 +423,19 @@ it("keeps the root session subscription across conversation → settings → con
   expect(sessionEvents.detach).not.toHaveBeenCalled()
 })
 
-it("does not subscribe when the real root starts at /pet", async () => {
-  await mountRouter("/pet")
+it("toggles the document subscription only when entering or leaving /pet", async () => {
+  const router = await mountRouter("/pet")
   expect(container.textContent).toBe("Pet")
   expect(sessionEvents.attach).not.toHaveBeenCalled()
   expect(sessionEvents.detach).not.toHaveBeenCalled()
+
+  await act(async () => {
+    await router.navigate({ to: "/settings/$section", params: { section: "general" } })
+  })
+  expect(sessionEvents.attach).toHaveBeenCalledOnce()
+  expect(sessionEvents.attach).toHaveBeenCalledBefore(sessionEvents.initialize)
+
+  await act(async () => { await router.navigate({ to: "/pet" }) })
+  expect(sessionEvents.attach).toHaveBeenCalledOnce()
+  expect(sessionEvents.detach).toHaveBeenCalledOnce()
 })

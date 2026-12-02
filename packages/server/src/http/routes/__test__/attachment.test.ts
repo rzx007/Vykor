@@ -76,7 +76,7 @@ describe("attachment routes", () => {
     const app = new Hono();
     app.use("*", async (c, next) => {
       const denied = access.verify(c.req.raw, grant.token, c.req.path);
-      if (denied) return c.text("Denied", denied);
+      if (denied) return denied;
       await next();
     });
     app.route("/attachments", createAttachmentRoutes(service, ordinaryAttachmentDrafts(access)));

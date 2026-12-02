@@ -3,7 +3,7 @@ import { DesktopExtensionEvents } from "../../../shared/desktop-extension-types"
 import { PluginAppDocumentStore, PLUGIN_APP_SCHEME } from "./document-store"
 import { DesktopExtensionDocumentStore } from "../desktop-extensions/documents"
 import { DESKTOP_EXTENSION_SCHEME, WindowDocumentBudget } from "./isolated-documents"
-import { registerIsolatedDocumentPolicy } from "./document-security"
+import { registerIsolatedDocumentPolicy } from "@main/core/services/document-security"
 import {
   COMPONENT_SCHEME,
   type ComponentModuleStore,

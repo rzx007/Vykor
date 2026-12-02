@@ -3,7 +3,7 @@
  */
 
 import type { HttpTransport } from "../../transport/http-transport.js";
-import type { AuthStatus } from "@vykor/protocol";
+import type { AuthStatus, ProviderAuthConnectionStatus } from "@vykor/protocol";
 
 export class AuthResource {
   constructor(private readonly transport: HttpTransport) {}
@@ -16,6 +16,10 @@ export class AuthResource {
       signal: options.signal,
     });
     return response.auth;
+  }
+
+  providerConnections(options: { signal?: AbortSignal } = {}): Promise<ProviderAuthConnectionStatus> {
+    return this.transport.request("/auth/provider-connections", options);
   }
 
   /** `POST /auth/login` */

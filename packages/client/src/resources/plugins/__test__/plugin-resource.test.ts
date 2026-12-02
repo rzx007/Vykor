@@ -22,13 +22,18 @@ it("reads archive preview and preserves structured installation failures", async
     requests.push(new Request(input, init));
     return path.endsWith("/preview") ? Response.json(preview) : Response.json(failure, { status: 409 });
   } });
-  const file = { cwd: "C:/workspace", archivePath: "C:/archive.zip" };
-  const approval = { ...file, expectedArchiveDigest: preview.archiveDigest, approvedPermissions: preview.requestedPermissions };
+  const archive = new File(["plugin bytes"], "archive.zip");
+  const input = { cwd: "C:/workspace", archive };
+  const approval = { expectedArchiveDigest: preview.archiveDigest, approvedPermissions: preview.requestedPermissions, allowSourceChange: true };
 
-  await expect(plugins.previewArchive(file)).resolves.toEqual(preview);
-  await expect(plugins.installArchive(approval)).rejects.toMatchObject({ name: "VykorApiError", status: 409, body: failure });
-  expect(await Promise.all(requests.map(async request => [request.method, new URL(request.url).pathname, await request.json()]))).toEqual([
-    ["POST", "/plugins/archive/preview", file],
-    ["POST", "/plugins/archive/install", approval],
+  await expect(plugins.previewArchive(input)).resolves.toEqual(preview);
+  await expect(plugins.installArchive({ ...input, ...approval })).rejects.toMatchObject({ name: "VykorApiError", status: 409, body: failure });
+  expect(await Promise.all(requests.map(async request => {
+    const form = await request.formData();
+    const uploaded = form.get("archive") as File;
+    return [request.method, new URL(request.url).pathname, JSON.parse(form.get("metadata") as string), uploaded.name, await uploaded.text()];
+  }))).toEqual([
+    ["POST", "/plugins/archive/preview", { cwd: input.cwd }, archive.name, "plugin bytes"],
+    ["POST", "/plugins/archive/install", { cwd: input.cwd, ...approval }, archive.name, "plugin bytes"],
   ]);
 });

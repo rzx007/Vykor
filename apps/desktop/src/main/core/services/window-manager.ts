@@ -2,7 +2,7 @@ import { BrowserWindow, type BrowserWindowConstructorOptions } from "electron"
 
 import type { RuntimePaths } from "../app-context"
 import { rendererDocument, trustedRendererOrigin } from "./renderer-origin"
-import { setRendererConnection } from "../../features/plugin-apps/document-security"
+import { setRendererConnection } from "./document-security"
 
 export type WindowId = "main" | "pet"
 

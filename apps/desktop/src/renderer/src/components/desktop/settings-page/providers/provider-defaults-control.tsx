@@ -22,7 +22,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@renderer/components/ui
 import { Button } from "@renderer/components/ui/button"
 import { Skeleton } from "@renderer/components/ui/skeleton"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import type { ProviderDefaultsSnapshot } from "@shared/provider-defaults-types"
+import type { ProviderDefaultModelSnapshot } from "@rzx/client"
+import { desktopDefaultsSnapshot, readProviderDefaults, saveDefaultModelOnce } from "./provider-defaults-service"
 import { resolveProviderBrandIcon } from "./provider-brand-icons"
 import { effortLabel } from "../../conversation-page/composer/effort-picker"
 import { errorMessage } from "../shared/settings-error-message"
@@ -48,6 +51,14 @@ type Draft = { provider: string; model: string; effort: string | null }
 // A reopened settings page must read after a save started by the previous instance.
 let pendingDefaultsSave: Promise<void> | null = null
 
+function publishDefaults(next: ProviderDefaultModelSnapshot) {
+  useDesktopSessionStore.setState({
+    models: next.models,
+    defaultModel: next.model ?? undefined,
+    defaultProvider: next.provider ?? undefined,
+  })
+}
+
 function draftFromSnapshot(next: ProviderDefaultsSnapshot): Draft {
   const model = next.models.find(
     (item) => item.providerName === next.provider && item.id === next.model
@@ -60,6 +71,9 @@ function draftFromSnapshot(next: ProviderDefaultsSnapshot): Draft {
 }
 
 export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promise<void> }) {
+  const connection = useSidebarConnection()
+  const providersResource = connection?.platform?.providers
+  const signal = connection?.signal
   const [snapshot, setSnapshot] = useState<ProviderDefaultsSnapshot | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [busy, setBusy] = useState(false)
@@ -72,25 +86,30 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
   function accept(next: ProviderDefaultsSnapshot) {
     setSnapshot(next)
     setDraft(draftFromSnapshot(next))
-    useDesktopSessionStore.setState({
-      models: next.models,
-      defaultModel: next.model ?? undefined,
-      defaultProvider: next.provider ?? undefined,
-    })
   }
   useEffect(() => {
+    setSnapshot(null)
+    setDraft(null)
+    setError(null)
+    if (!providersResource || !signal) {
+      setError("后台服务未连接。")
+      return
+    }
     let cancelled = false
     mounted.current = true
     const read = async () => {
       await pendingDefaultsSave
-      return window.desktop.providerDefaults.snapshot()
+      return readProviderDefaults(providersResource, { signal })
     }
     void read()
       .then((next) => {
-        if (!cancelled) accept(next)
+        if (!cancelled && !signal.aborted) {
+          accept(next)
+          publishDefaults(next)
+        }
       })
       .catch((failure) => {
-        if (!cancelled) setError(errorMessage(failure))
+        if (!cancelled && !signal.aborted) setError(errorMessage(failure))
       })
     return () => {
       cancelled = true
@@ -101,7 +120,7 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
       pendingSave.current = null
       if (flush) void flush()
     }
-  }, [])
+  }, [providersResource, signal])
   const selected = snapshot?.models.find(
     (item) => item.providerName === draft?.provider && item.id === draft?.model
   )
@@ -170,17 +189,18 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
     })
   }
   async function reload() {
-    if (saving.current) return
+    if (saving.current || !providersResource || !signal || signal.aborted) return
     saving.current = true
     setBusy(true)
     try {
-      const next = await window.desktop.providerDefaults.snapshot()
-      if (mounted.current) {
+      const next = await readProviderDefaults(providersResource, { signal })
+      if (mounted.current && !signal.aborted) {
         accept(next)
+        publishDefaults(next)
         setError(null)
       }
     } catch (failure) {
-      if (mounted.current) setError(errorMessage(failure))
+      if (mounted.current && !signal.aborted) setError(errorMessage(failure))
     } finally {
       saving.current = false
       if (mounted.current) setBusy(false)
@@ -189,6 +209,9 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
   async function save(nextDraft: Draft) {
     if (
       !snapshot ||
+      !providersResource ||
+      !signal ||
+      signal.aborted ||
       saving.current ||
       !snapshot.models.some(
         (item) => item.providerName === nextDraft.provider && item.id === nextDraft.model
@@ -199,31 +222,20 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
     if (mounted.current) setBusy(true)
     let modelSaved = false
     try {
-      let next: ProviderDefaultsSnapshot
-      if (
+      const modelUnchanged =
         nextDraft.provider === snapshot.provider &&
         nextDraft.model === snapshot.model &&
         !snapshot.disabled
-      ) {
-        next = await window.desktop.providerDefaults.updateEffort({
-          effort: nextDraft.effort,
-          expectedRevision: snapshot.revision,
-        })
-      } else {
-        const bootstrap = await window.desktop.sessions.setDefaultModel({
-          provider: nextDraft.provider,
-          model: nextDraft.model,
-          effort: nextDraft.effort,
-          expectedRevision: snapshot.revision,
-        })
-        modelSaved = true
-        useDesktopSessionStore.setState({
-          models: bootstrap.models,
-          defaultModel: bootstrap.defaultModel,
-          defaultProvider: bootstrap.defaultProvider,
-        })
-        next = await window.desktop.providerDefaults.snapshot()
-      }
+      const defaults = await saveDefaultModelOnce(providersResource, {
+        effort: nextDraft.effort,
+        expectedRevision: snapshot.revision,
+        ...(modelUnchanged ? {} : { provider: nextDraft.provider, model: nextDraft.model }),
+      }, { signal })
+      signal.throwIfAborted()
+      modelSaved = true
+      publishDefaults(defaults)
+      const next = desktopDefaultsSnapshot(defaults, await providersResource.listVerifiedConnections({ signal }))
+      signal.throwIfAborted()
       if (mounted.current) accept(next)
       if (mounted.current) {
         try {
@@ -235,11 +247,12 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
         }
       }
     } catch (failure) {
+      if (signal.aborted) return
       let recovered: ProviderDefaultsSnapshot | null = null
       const reason = errorMessage(failure)
       if (!modelSaved && mounted.current && !reason.includes("变更结果待核对") && !reason.includes("默认模型已保存")) {
         try {
-          recovered = await window.desktop.providerDefaults.snapshot()
+          recovered = await readProviderDefaults(providersResource, { signal })
         } catch {
           // Keep the choice hidden until its actual saved value can be read.
         }
@@ -250,6 +263,7 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
       if (mounted.current) {
         if (recovered) {
           accept(recovered)
+          publishDefaults(recovered)
         } else setSnapshot(null)
         if (recovered && message.startsWith("当前有任务正在运行")) toast.error(message)
         else setError(message)

@@ -33,10 +33,6 @@ export const notificationSettingsIpcContribution: IpcContribution = {
         channel: NotificationSettingsChannels.openSystemSettings,
         handler: () => service.openSystemSettings(),
       },
-      {
-        channel: NotificationSettingsChannels.resolveSession,
-        handler: (_event, sessionId) => service.resolveSession(sessionId as string),
-      },
     ]
   },
 }

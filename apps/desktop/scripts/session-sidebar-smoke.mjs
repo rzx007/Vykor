@@ -105,7 +105,6 @@ let terminal
 let modelServer
 let daemonProcess
 let finishReply
-let restartOfflineDaemon = false
 const setInput = (selector, value) => `{const input=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)});input.dispatchEvent(new Event('input',{bubbles:true}));}`
 const setMessage = value => `{const input=document.querySelector('textarea[aria-label="消息"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,${JSON.stringify(value)});input.dispatchEvent(new Event('input',{bubbles:true}));}`
 const liveReply = "sidebar-fixture-live-prefix"
@@ -431,7 +430,7 @@ async function checkLiveReply(pages, daemonUrl, registryPath, cwd) {
   const { token } = JSON.parse(await readFile(registryPath, "utf8"))
   await until(async () => {
     const result = await fetch(daemonUrl + "/sessions/alpha-active/state", {
-      headers: { authorization: "Bearer " + token, "x-vykor-protocol-version": "7" },
+      headers: { authorization: "Bearer " + token, "x-vykor-protocol-version": "8" },
     }).then(response => response.json())
     return result.runs?.at(-1)?.status === "completed"
   }, "CLI reply did not reach completed state", 10000)
@@ -548,7 +547,7 @@ async function checkOrdinaryWeb(page, { project, webUrl, daemonUrl, registryPath
   await see("浏览器审批后的回复")
   assert.equal(await readFile(join(cwd, "approved.txt"), "utf8"), "approved once")
   const { token } = JSON.parse(await readFile(registryPath, "utf8"))
-  const headers = { authorization: "Bearer " + token, "x-vykor-protocol-version": "7", "content-type": "application/json" }
+  const headers = { authorization: "Bearer " + token, "x-vykor-protocol-version": "8", "content-type": "application/json" }
   const readState = () => fetch(daemonUrl + "/sessions/" + createdID + "/state", { headers }).then(response => response.json())
   const state = await until(async () => {
     const snapshot = await readState()
@@ -984,7 +983,7 @@ try {
       console.error("Web status:", await browser.evaluate("document.querySelector('[role=status]')?.textContent"), browser.exceptions, browser.calls.filter(c => c.url.startsWith(daemonUrl)).map(c => c.method + " " + new URL(c.url).pathname))
       console.error("Web text:", await browser.evaluate("document.body.innerText"))
       const list = await fetch(daemonUrl + "/sessions?includeArchived=true", {
-        headers: { origin: webUrl, authorization: "Bearer " + grant.token, "x-vykor-protocol-version": "7" },
+        headers: { origin: webUrl, authorization: "Bearer " + grant.token, "x-vykor-protocol-version": "8" },
       }).then(r => r.json())
       console.error("Fixture session rows:", list.sessions?.map(({ id, title, projectId }) => ({ id, title, projectId })))
       throw error
@@ -1086,8 +1085,18 @@ try {
     }
     browser = await connect(port, url => /#\/$/.test(url) && !url.startsWith("file:"))
     try {
-      await until(() => browser.evaluate("Boolean(window.desktop?.sessions?.readAccess) && document.querySelector('#root')?.childElementCount"), "Desktop app did not render", 60000)
+      await until(() => browser.evaluate("Boolean(window.desktop?.sessions?.connect) && document.querySelector('#root')?.childElementCount"), "Desktop app did not render", 60000)
       if (development) assert.equal(await browser.evaluate("typeof window.desktop.sessions.bindHostSession"), "function")
+      const desktopConnection = async () => {
+        const connection = await browser.evaluate("window.desktop.sessions.connect()")
+        assert.deepEqual(Object.keys(connection).sort(), ["baseUrl", "connectionId"])
+        assert.equal(connection.baseUrl, daemonUrl)
+        assert.equal(typeof connection.connectionId, "string")
+        return connection
+      }
+      const daemonPosts = path => output.join("").split("\n").filter(line =>
+        line.includes('"method":"POST"') && line.includes(`"path":"${path}"`) &&
+        (line.includes('"status":200') || line.includes('"status":201'))).length
       const checkLegacyRecovery = async () => {
         const composer = await until(async () => {
           const saved = await readFile(composerPath, "utf8")
@@ -1106,11 +1115,17 @@ try {
         const fixed = JSON.parse(stdout)
         const projectPath = join(root, "fixtures", "Project Newly Registered")
         await mkdir(projectPath)
-        const { project: registered } = await browser.evaluate(`window.desktop.sessions.inspectProject(${JSON.stringify(projectPath)})`)
         const { token: instanceToken } = JSON.parse(await readFile(registryPath, "utf8"))
+        const inspected = await fetch(daemonUrl + "/projects/inspect", {
+          method: "POST",
+          headers: { authorization: "Bearer " + instanceToken, "x-vykor-protocol-version": "8", "content-type": "application/json" },
+          body: JSON.stringify({ path: projectPath }),
+        })
+        assert.equal(inspected.ok, true)
+        const { project: registered } = await inspected.json()
         const created = await fetch(daemonUrl + "/sessions", {
           method: "POST",
-          headers: { authorization: "Bearer " + instanceToken, "x-vykor-protocol-version": "7", "content-type": "application/json" },
+          headers: { authorization: "Bearer " + instanceToken, "x-vykor-protocol-version": "8", "content-type": "application/json" },
           body: JSON.stringify({ title: "New visible session", cwd: projectPath, projectId: registered.id, model: "fixture" }),
         })
         assert.equal(created.status, 201)
@@ -1118,7 +1133,7 @@ try {
         await until(() => browser.evaluate("Boolean(" + newGroup + ")"), "Default Desktop never showed the new project", 15000)
         await browser.evaluate(`{ const group = ${newGroup}; if (group.getAttribute('aria-expanded') === 'false') group.click() }`)
         await until(() => browser.evaluate("document.body.innerText.includes('New visible session')"), "Default Desktop never showed the new session", 15000)
-        const headers = { authorization: "Bearer " + fixed.token, "x-vykor-protocol-version": "7" }
+        const headers = { authorization: "Bearer " + fixed.token, "x-vykor-protocol-version": "8" }
         const readFixed = async path => {
           const result = await fetch(daemonUrl + path, { headers })
           assert.equal(result.status, 200)
@@ -1127,9 +1142,14 @@ try {
         const { sessions } = await readFixed("/sessions?includeArchived=true")
         assert.deepEqual(sessions.map(session => session.id).sort(), ["alpha-active", "alpha-archive"])
         assert.deepEqual((await readFixed("/session-sidebar/projects")).projects.map(item => item.id), [project])
-        assert.equal((output.join("").match(/"method":"POST","path":"\/session-access","status":201/g) ?? []).length, 2)
+        await desktopConnection()
+        assert.equal(daemonPosts("/session-access/desktop"), 1)
+        assert.equal(daemonPosts("/session-access"), 1)
       } else if (mode !== "offline") {
         await until(() => browser.evaluate("document.body.innerText.includes('Alpha visible')"), "Desktop scoped session missing", 35000)
+        const firstConnection = await desktopConnection()
+        assert.equal(daemonPosts("/session-access/desktop"), 1)
+        assert.equal(daemonPosts("/session-access"), 0)
         assert.equal(await browser.evaluate("document.body.innerText.includes('Beta hidden fixture')"), false)
         assert.equal((output.join("").match(/"method":"GET","path":"\/sessions","status":200/g) ?? []).length, 1)
         await browser.evaluate("document.querySelector('button[aria-label=已归档]').click()")
@@ -1158,9 +1178,10 @@ try {
           daemonProcess.kill()
           await daemonExited
           await startDaemon()
-          await until(() => browser.evaluate("document.body.innerText.includes('会话读取暂不可用')"), "Old Desktop credential survived a daemon restart", 15000)
-          await clickText(browser, "重新授权会话列表")
-          await until(() => browser.evaluate(`document.body.innerText.includes(${JSON.stringify(finalReply)})`), "Desktop did not recover history after reauthorization", 25000)
+          await until(() => daemonPosts("/session-access/desktop") > 1, "Desktop did not reconnect on daemon restart", 25000)
+          await until(() => browser.evaluate(`document.body.innerText.includes(${JSON.stringify(finalReply)})`), "Desktop did not recover history after reconnect", 25000)
+          assert.notEqual((await desktopConnection()).connectionId, firstConnection.connectionId)
+          assert.equal(daemonPosts("/session-access"), 0)
           await browser.evaluate("window.fixtureBeforeReload = true")
           await browser.call("Page.reload")
           await until(() => browser.evaluate(`!window.fixtureBeforeReload && document.body.innerText.includes(${JSON.stringify(finalReply)})`),
@@ -1196,16 +1217,18 @@ try {
         await delay(750)
         await assert.rejects(readFile(composerPath), { code: "ENOENT" })
         await rm(registryPath)
-        restartOfflineDaemon = true
-        await browser.evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='重新授权会话列表').click()")
+        await startDaemon()
+        await until(() => browser.evaluate("document.body.innerText.includes('Alpha visible')"), "Desktop did not connect when the offline daemon became available", 35000)
+        await desktopConnection()
+        assert.equal(daemonPosts("/session-access"), 0)
         await checkLegacyRecovery()
       }
       const origin = await browser.evaluate("location.href")
       assert.ok(development ? origin.startsWith("http://localhost:") || origin.startsWith("http://127.0.0.1:") : origin.startsWith("vykor-desktop://app/index.html"))
       const result = mode === "offline"
         ? " offline local files and legacy recovery after reconnect passed"
-        : newProjectTest ? " new project appeared with the original Desktop grant"
-          : mode === "dev" ? " scoped list, generated image, files, CLI reply, reauthorization, reload and ordinary Desktop send passed"
+        : newProjectTest ? " new project appeared with the original Desktop connection"
+          : mode === "dev" ? " scoped list, generated image, files, CLI reply, automatic reconnect, reload and ordinary Desktop send passed"
             : " scoped list and search passed, including legacy recovery"
       console.log(mode + ": " + origin + result)
     } catch (error) {
@@ -1231,19 +1254,6 @@ try {
     return exited
   })
   await Promise.race([Promise.all(stopped), delay(3_000)])
-  if (restartOfflineDaemon) {
-    await exec(process.execPath, [...args, "--input-type=module", "-e", `
-      import {join} from 'node:path';
-      import {stopRegisteredDaemon} from '@vykor/server/daemon-host';
-      import {verifyDaemonProcess} from './apps/cli/src/daemon-lifecycle.ts';
-      const root=process.env.SIDEBAR_SMOKE_ROOT;
-      const store=join(root,'data','session-runtime','sessions.db');
-      await stopRegisteredDaemon(async daemon=>daemon.storePath===store && verifyDaemonProcess(daemon),
-        join(root,'data','daemon','registry.json'));
-    `], { cwd: repo, env: { ...env, SIDEBAR_SMOKE_ROOT: root }, timeout: 30000 }).catch(() => {
-      console.warn("Could not stop the daemon registered in the temporary fixture profile.")
-    })
-  }
   const [tempRoot, target] = await Promise.all([realpath(tmpdir()), realpath(profile)])
   if (dirname(target) === tempRoot && basename(target).startsWith("vykor-sidebar-smoke-")) {
     await rm(target, { recursive: true, force: true, maxRetries: 6, retryDelay: 200 }).catch(() => {

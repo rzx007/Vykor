@@ -1,13 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto"
 import { Notification } from "electron"
 import { parseGoalActionInput, type VykorClient } from "@rzx/client"
-import { isHostPermissionRun, isOrdinaryPermissionRequest } from "@vykor/protocol"
+import { desktopPermissionReplyTarget } from "@vykor/protocol"
 import type { TrayNotificationOptions } from "../../../shared/ipc-channels"
 import { getDesktopPreferences, patchDesktopPreferences } from "../settings/desktop-preferences"
 import type { DesktopNotificationTarget } from "../settings/desktop-preferences-storage"
 
 let getClient: (() => Promise<VykorClient>) | undefined
-let openSession: ((sessionId: string) => void) | undefined
+let openSession: ((sessionId: string, libraryID: string) => void) | undefined
 const inFlight = new Set<string>()
 export interface NotificationSessionAccess {
   client: VykorClient
@@ -20,7 +20,7 @@ const sessionAccess = new Map<string, NotificationSessionAccess>()
 
 export function initializeNotificationActions(
   client: () => Promise<VykorClient>,
-  navigate: (sessionId: string) => void
+  navigate: (sessionId: string, libraryID: string) => void
 ): void {
   getClient = client
   openSession = navigate
@@ -63,11 +63,10 @@ export function notificationInteractionOptions(
     target.kind = target.permissionId ? "open" : "reply"
     if (target.permissionId) {
       try {
-        const request = await pendingPermission(access, target)
+        const request = (await pendingPermission(access, target))?.request
         const review = request?.payload.approvalReview
         if (
           request &&
-          request.payload.computerApproval !== true &&
           !(
             review &&
             typeof review === "object" &&
@@ -142,15 +141,12 @@ async function pendingPermission(
     signal: access.signal,
     partView: "summary",
   })
-  return snapshot.permissions.find(
-    (request) =>
-      request.id === target.permissionId &&
-      request.status === "pending" &&
-      isOrdinaryPermissionRequest(request) &&
-      snapshot.runs.some((run) => run.id === request.runId && !isHostPermissionRun(run)) &&
-      (request.sessionId === target.sessionId ||
-        request.payload.childSessionId === target.sessionId)
-  )
+  const request = snapshot.permissions.find((item) =>
+    item.id === target.permissionId && item.status === "pending" && item.sessionId === target.sessionId)
+  const origin = request && desktopPermissionReplyTarget(request)
+  if (request && origin && snapshot.runs.some((run) =>
+    run.id === origin.runID && run.sessionId === origin.sessionID && run.status === "running"))
+    return { request, origin }
 }
 
 export async function handleNotificationActivation(
@@ -163,7 +159,9 @@ export async function handleNotificationActivation(
   const action = args.get("action")
   const actionIndex = details.actionIndex ?? (action === null ? -1 : Number(action))
   if (details.type === "click" || (details.type === "action" && actionIndex === 2)) {
-    if (await notificationLibraryAvailable(target.libraryID)) openSession?.(target.sessionId)
+    if (target.libraryID && await notificationLibraryAvailable(target.libraryID)) {
+      openSession?.(target.sessionId, target.libraryID)
+    }
     return
   }
   if (target.resolved || inFlight.has(target.id)) return
@@ -259,8 +257,8 @@ export async function handleNotificationActivation(
       )
         throw new Error("Goal answer was not accepted")
     } else {
-      const request = await pendingPermission(access, target)
-      if (!request || (target.kind === "approval" && request.toolName === "AskUser")) {
+      const pending = await pendingPermission(access, target)
+      if (!pending || (target.kind === "approval" && pending.request.toolName === "AskUser")) {
         target.resolved = true
         delete target.reply
         saveTarget(target)
@@ -271,8 +269,8 @@ export async function handleNotificationActivation(
       const result = await client.session.replyPermission(
         {
           sessionID: target.sessionId,
-          requestID: request.id,
-          runID: request.runId!,
+          requestID: pending.request.id,
+          runID: pending.origin.runID,
           status,
           decision: "once",
           ...(details.type === "reply" ? { answer: text } : {}),

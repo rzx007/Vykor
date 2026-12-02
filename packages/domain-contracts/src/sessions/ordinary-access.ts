@@ -1,3 +1,15 @@
+import type { PermissionRequestRecord, SessionRecord } from "./records.js";
+
+/** Classifies read targets only. The daemon still verifies their project against the grant. */
+export function isOrdinarySessionReadTarget(session: Pick<SessionRecord, "storage" | "parentId" | "metadata">): boolean {
+  if (session.storage === "memory") return false;
+  if (!session.parentId) return true;
+  const fork = session.metadata.fork;
+  return !!fork && typeof fork === "object" && !Array.isArray(fork)
+    && "sourceSessionId" in fork && fork.sourceSessionId === session.parentId
+    && session.metadata.childId === undefined && session.metadata.origin !== "child_session";
+}
+
 export const SESSION_READ_OPERATIONS = [
   "list", "search", "projects", "file.list", "file.readText",
   "library", "snapshot", "messagePart", "eventReplay", "subscribe",
@@ -48,4 +60,18 @@ export interface SessionAccessGrant {
 
 export function isOrdinarySessionTool(toolName: string): boolean {
   return !["Browser", "BrowserDeveloper", "Computer", "McpConfigure", "PluginInstall"].includes(toolName);
+}
+
+/** Reads the saved tool request's reply target. Desktop Computer uses its private host route. */
+export function desktopPermissionReplyTarget(
+  request: Pick<PermissionRequestRecord, "sessionId" | "runId" | "toolName" | "payload">,
+): { sessionID: string; runID: string } | undefined {
+  if (request.toolName === "Computer" || request.payload.computerApproval === true) return;
+  const { childSessionId, childRunId } = request.payload;
+  if (childSessionId === undefined && childRunId === undefined && request.runId)
+    return { sessionID: request.sessionId, runID: request.runId };
+  if (!request.runId && typeof childSessionId === "string" && childSessionId && childSessionId !== request.sessionId &&
+      typeof childRunId === "string" && childRunId)
+    return { sessionID: childSessionId, runID: childRunId };
+  return undefined;
 }

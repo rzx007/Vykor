@@ -67,9 +67,10 @@ export class TerminalResource {
     expectAcknowledgement(response, "removed");
   }
 
-  subscribeEvents(options: RequestOptions = {}): AsyncIterable<TerminalEvent> {
+  subscribeEvents(options: RequestOptions & { onConnected?: () => void } = {}): AsyncIterable<TerminalEvent> {
     return this.sse.stream(this.transport.resolveUrl("/terminals/stream"), {
       signal: options.signal, decode: decodeTerminalEvent,
+      onConnected: options.onConnected, reconnect: true, idleTimeoutMs: 35_000,
       noBodyMessage: "Terminal event stream response has no body",
     });
   }

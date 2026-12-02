@@ -8,7 +8,7 @@ import {
   type SessionSubscriptionView,
 } from "@rzx/client"
 import { useSyncExternalStore } from "react"
-import { SESSION_ACCESS_TOKEN_PATTERN } from "@vykor/protocol"
+import { DESKTOP_DOCUMENT_HEADER, SESSION_ACCESS_TOKEN_PATTERN, type PermissionRequestRecord } from "@vykor/protocol"
 import type {
   DesktopProject,
   DesktopSessionConnection,
@@ -35,7 +35,14 @@ function sidebarSession(
   return desktopSessionRecord(session, managed)
 }
 
+type DesktopPlatformConnection = Pick<VykorClient,
+  "attachments" | "auth" | "channels" | "development" | "knowledge" | "maintenance" |
+  "mcp" | "permissions" | "pluginApps" | "plugins" | "projects" | "protocol" | "providers" |
+  "runtime" | "schedule" | "skills" | "system" | "terminal"
+>
+
 export interface SidebarConnection {
+  platform?: DesktopPlatformConnection
   baseUrl: string
   signal: AbortSignal
   readAccessId?: string
@@ -47,9 +54,11 @@ export interface SidebarConnection {
   libraryID?: string
   prepare: VykorClient["session"]["prepare"]
   library: VykorClient["session"]["library"]
+  readSession(sessionID: string): Promise<Pick<SessionRecord, "id" | "storage"> | null>
   writeAccess: VykorClient["session"]["writeAccess"]
   prompt: VykorClient["session"]["prompt"]
   reconcilePrompt: VykorClient["session"]["reconcilePrompt"]
+  hasPromptInput(input: { sessionID: string; inputID: string }, signal?: AbortSignal): Promise<boolean>
   create: VykorClient["session"]["create"]
   reconcileCreation: VykorClient["session"]["reconcileCreation"]
   createTemporary: VykorClient["session"]["createTemporary"]
@@ -81,6 +90,7 @@ export interface SidebarConnection {
   cancelQueuedPrompt: VykorClient["session"]["cancelQueuedPrompt"]
   interrupt: VykorClient["session"]["interrupt"]
   replyPermission: VykorClient["session"]["replyPermission"]
+  readPermission(sessionID: string, requestID: string, signal: AbortSignal): Promise<PermissionRequestRecord | undefined>
   listFiles(
     sessionID: string,
     path: string,
@@ -119,14 +129,13 @@ export interface SidebarConnection {
 
 export class SidebarQuery {
   private current?: {
-    credential: DesktopSessionConnection
+    identity: string
     connection: SidebarConnection
     abort: AbortController
-    timer?: ReturnType<typeof setTimeout>
   }
   private readonly listeners = new Set<() => void>()
   private version = 0
-  reason = "请先连接 daemon 并授权会话列表。"
+  reason = "正在连接后台。"
 
   constructor(private readonly fetchImpl?: typeof fetch) {}
 
@@ -144,32 +153,35 @@ export class SidebarQuery {
   }
 
   connect(
-    credential: Pick<DesktopSessionConnection, "baseUrl" | "token" | "readAccessId"> & { expiresAt?: number }
+    descriptor: DesktopSessionConnection | { baseUrl: string; token: string }
   ): SidebarConnection {
-    const baseUrl = normalizeDaemonBaseUrl(credential.baseUrl)
-    const token = credential.token.trim()
-    const expiresAt = credential.expiresAt ?? Infinity
-    if (this.current?.credential.baseUrl === baseUrl && this.current.credential.token === token)
+    const baseUrl = normalizeDaemonBaseUrl(descriptor.baseUrl)
+    const desktop = "connectionId" in descriptor
+    const { hostname } = new URL(baseUrl)
+    const local = ["127.0.0.1", "localhost", "[::1]"].includes(hostname)
+    const identity = desktop ? descriptor.connectionId : descriptor.token.trim()
+    if (this.current?.connection.baseUrl === baseUrl && this.current.identity === identity)
       return this.current.connection
     this.disconnect("会话连接已切换。")
-    if (
-      !/^https:\/\//.test(baseUrl) &&
-      !["127.0.0.1", "localhost", "[::1]"].includes(new URL(baseUrl).hostname)
-    )
+    if (desktop && (!local || !identity)) throw new Error("桌面后台连接信息无效。")
+    if (!local && !baseUrl.startsWith("https://"))
       throw new Error("非本机 daemon 地址必须使用 HTTPS。")
-    if (!SESSION_ACCESS_TOKEN_PATTERN.test(token))
+    if (!desktop && !SESSION_ACCESS_TOKEN_PATTERN.test(identity))
       throw new Error("请输入由 daemon 签发的普通会话凭据。")
-    if (expiresAt <= Date.now()) throw new Error("会话凭据已过期，请重新授权。")
     const abort = new AbortController()
     const client = new VykorClient({
       baseUrl,
-      token,
+      token: desktop ? undefined : identity,
       handshakeTimeoutMs: 15_000,
-      fetch: (input, init) =>
-        (this.fetchImpl ?? fetch)(input, {
+      fetch: (input, init) => {
+        const headers = desktop ? new Headers(init?.headers) : undefined
+        headers?.set(DESKTOP_DOCUMENT_HEADER, identity)
+        return (this.fetchImpl ?? fetch)(input, {
           ...init,
+          ...(headers && { headers, redirect: "error", credentials: "omit", cache: "no-store" }),
           signal: init?.signal ? AbortSignal.any([abort.signal, init.signal]) : abort.signal,
-        }),
+        })
+      },
     })
     let libraryID: string | undefined
     const rememberLibrary = (id: string) => {
@@ -182,8 +194,7 @@ export class SidebarQuery {
         (error instanceof VykorApiError &&
           (error.status === 401 ||
             error.status === 426 ||
-            error.status === 409 ||
-            (disconnectOnForbidden && error.status === 403)))
+            (!desktop && (error.status === 409 || (disconnectOnForbidden && error.status === 403)))))
       ) {
         this.disconnect(error.message)
       }
@@ -213,8 +224,13 @@ export class SidebarQuery {
     const connection: SidebarConnection = {
       baseUrl,
       signal: abort.signal,
-      readAccessId: credential.readAccessId,
+      ...(desktop && { readAccessId: descriptor.connectionId, platform: client }),
       desktopExtensions: client.desktopExtensions,
+      hasPromptInput: ({ sessionID, inputID }, caller) =>
+        run(async (signal) => {
+          const snapshot = await client.sessions.getState(sessionID, { signal })
+          return snapshot.inputs.some(input => input.id === inputID)
+        }, caller, false),
       attachments: {
         uploadDraft: (input, options) => client.attachments.uploadDraft(input, options),
         draftStatus: (input, options) => client.attachments.draftStatus(input, options),
@@ -231,6 +247,15 @@ export class SidebarQuery {
           options?.signal,
           false
         ),
+      readSession: (sessionID) => run(async (signal) => {
+        try {
+          const { session } = await client.sessions.getState(sessionID, { partView: "summary", signal })
+          return { id: session.id, storage: session.storage }
+        } catch (error) {
+          if (error instanceof VykorApiError && error.status === 404) return null
+          throw error
+        }
+      }, undefined, false),
       writeAccess: (options) =>
         run(
           async (signal) => {
@@ -399,6 +424,11 @@ export class SidebarQuery {
           false,
           true
         ),
+      readPermission: (sessionID, requestID, caller) =>
+        run(async signal => {
+          const state = await client.sessions.getState(sessionID, { signal, partView: "summary" })
+          return state.permissions.find(permission => permission.id === requestID)
+        }, caller, false),
       listFiles: (sessionID, path, signal) =>
         run((request) => client.file.list({ sessionID, path }, { signal: request }), signal, false),
       readFile: (sessionID, path, signal) =>
@@ -479,10 +509,7 @@ export class SidebarQuery {
           caller
         ),
     }
-    const timer = Number.isFinite(expiresAt)
-      ? setTimeout(() => this.disconnect("会话凭据已过期，请重新授权。"), expiresAt - Date.now())
-      : undefined
-    this.current = { credential: { baseUrl, token, expiresAt }, connection, abort, timer }
+    this.current = { identity, connection, abort }
     this.notify()
     return connection
   }
@@ -490,10 +517,9 @@ export class SidebarQuery {
   disconnect(reason: string): void {
     this.reason = reason
     if (!this.current) return
-    const { abort, timer } = this.current
+    const { abort } = this.current
     this.current = undefined
     abort.abort(new DOMException(reason, "AbortError"))
-    clearTimeout(timer)
     this.notify()
   }
 

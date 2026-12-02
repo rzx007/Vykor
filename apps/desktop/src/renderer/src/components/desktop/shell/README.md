@@ -10,7 +10,7 @@
 
 ## 主要文件
 
-- [desktop-session-event-bridge.tsx](desktop-session-event-bridge.tsx)
+- [桌面路由](../../../router.ts) 在页面读取会话前接入后台连接通知。宠物窗口不接入。
 - [use-desktop-shortcuts.ts](use-desktop-shortcuts.ts)
 - [desktop-toast-host.tsx](desktop-toast-host.tsx)
 

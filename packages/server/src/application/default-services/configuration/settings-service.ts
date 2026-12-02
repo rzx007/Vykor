@@ -269,8 +269,12 @@ export function createDefaultSettingsService(
           transfer.expected as unknown as PortableSettings,
           validationDependencies,
         );
-        ref.current = ref.reload ? await ref.reload() : await loadSettings();
-        invalidateChangedBaseUrl(previous);
+        try {
+          ref.current = ref.reload ? await ref.reload() : await loadSettings();
+          invalidateChangedBaseUrl(previous);
+        } catch (cause) {
+          throw Object.assign(new Error("配置已保存，但重新加载失败。", { cause }), { code: "portable_settings_saved" });
+        }
         return {
           settings: sanitizeSettings(ref.current),
           restartRuntimes: true,

@@ -25,6 +25,11 @@ it("does not expose retired UI IPC", () => {
   expect(Object.values(IpcChannels).some((channel) => channel.startsWith("plugin-ui:"))).toBe(false)
 })
 
+it("exposes only native icon reading and leaves legacy session classification to the recovery window", () => {
+  expect(Object.keys(desktopAPI.plugins)).toEqual(["loadIcon"])
+  expect(desktopAPI.businessData).not.toHaveProperty("classifySessions")
+})
+
 it("passes an explicit Computer prompt to its dedicated host channel", async () => {
   const input = {
     id: "computer", sessionId: "chat", requireComputer: true as const,
@@ -38,15 +43,15 @@ it("passes an explicit Computer prompt to its dedicated host channel", async () 
 
 describe("desktop activity preload bridge", () => {
   it("registers the listener before releasing a cold-start notification", async () => {
-    const received: string[] = []
+    const received: string[][] = []
     electron.invoke.mockImplementationOnce(async () => {
       const [, wrapped] = electron.on.mock.lastCall!
-      wrapped({}, "cold-chat")
+      wrapped({}, "cold-chat", "original-library")
     })
-    const unsubscribe = desktopAPI.tray.onNotificationClick((id) => received.push(id))
+    const unsubscribe = desktopAPI.tray.onNotificationClick((id, library) => received.push([id, library]))
     await Promise.resolve()
     expect(electron.invoke).toHaveBeenCalledWith("tray:notification-ready")
-    expect(received).toEqual(["cold-chat"])
+    expect(received).toEqual([["cold-chat", "original-library"]])
     unsubscribe()
   })
 
@@ -55,37 +60,26 @@ describe("desktop activity preload bridge", () => {
     const unsubscribe = desktopAPI.tray.onNotificationClick((id) => received.push(id))
     const [, wrapped] = electron.on.mock.lastCall!
     unsubscribe()
-    wrapped({}, "late-chat")
+    wrapped({}, "late-chat", "original-library")
     expect(received).toEqual([])
   })
 
-  it("forwards valid notification chat IDs and releases its listener", () => {
-    const received: string[] = []
-    const unsubscribe = desktopAPI.tray.onNotificationClick((id) => received.push(id))
+  it("forwards valid notification targets and releases its listener", () => {
+    const received: string[][] = []
+    const unsubscribe = desktopAPI.tray.onNotificationClick((id, library) => received.push([id, library]))
     const [, wrapped] = electron.on.mock.lastCall!
+    wrapped({}, "chat-2", "original-library")
+    wrapped({}, null, "original-library")
+    wrapped({}, "", "original-library")
+    wrapped({}, "chat-2", " ")
     wrapped({}, "chat-2")
-    wrapped({}, null)
-    wrapped({}, "")
-    expect(received).toEqual(["chat-2"])
+    expect(received).toEqual([["chat-2", "original-library"]])
     unsubscribe()
     expect(electron.removeListener).toHaveBeenCalledWith(IpcEvents.trayNotificationClicked, wrapped)
   })
-  it("opens the global activity stream", async () => {
-    await desktopAPI.scheduledActivity.open()
-    expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.scheduledActivityOpen)
-  })
-
-  it("delivers updates and removes the same wrapped listener", () => {
-    const listener = vi.fn()
-    const unsubscribe = desktopAPI.scheduledActivity.onUpdated(listener)
-    const [, wrapped] = electron.on.mock.lastCall!
-    expect(electron.on).toHaveBeenCalledWith(IpcEvents.scheduledActivityUpdated, wrapped)
-
-    const update = { cursor: 4, delivery: "live", sessions: [], scheduled: [] }
-    wrapped({}, update)
-    expect(listener).toHaveBeenCalledWith(update)
-    unsubscribe()
-    expect(electron.removeListener).toHaveBeenCalledWith(IpcEvents.scheduledActivityUpdated, wrapped)
+  it("keeps the direct schedule resources off preload", () => {
+    expect(desktopAPI).not.toHaveProperty("schedules")
+    expect(desktopAPI).not.toHaveProperty("scheduledActivity")
   })
 })
 
@@ -97,13 +91,28 @@ it("does not expose retired session creation, update ACK or resync", () => {
   expect(Object.values(IpcChannels)).not.toContain("session:update-resync")
 })
 
+it("opens a Desktop connection without requesting an expiring credential", async () => {
+  const connection = { baseUrl: "http://127.0.0.1:4310", connectionId: "host-document" }
+  electron.invoke.mockResolvedValueOnce(connection)
+  await expect(desktopAPI.sessions.connect()).resolves.toEqual(connection)
+  expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.sessionConnect)
+  expect(desktopAPI.sessions).not.toHaveProperty("readAccess")
+  expect(Object.values(IpcChannels)).not.toContain("session:read-access")
+})
+
 it("leaves ordinary Read images to the renderer SDK", () => {
   expect(desktopAPI.sessions).not.toHaveProperty("readToolImagePreview")
   expect(Object.values(IpcChannels)).not.toContain("session:tool-image:preview")
 })
 
-it("exposes native attachment effects without upload or preview proxies", () => {
-  expect(Object.keys(desktopAPI.attachments).sort()).toEqual(["open", "saveAs", "scanStorage", "repairStorage", "gcStorage"].sort())
+it("exposes only the workspace system-open action for attachments", async () => {
+  const target = { assetId: "asset", sessionId: "session" }
+  await desktopAPI.workspace.openAttachment(target)
+  expect(electron.invoke).toHaveBeenCalledWith("workspace:open-attachment", target)
+  expect(desktopAPI).not.toHaveProperty("attachments")
+  expect(Object.values(IpcChannels)).not.toContain("attachment:open")
+  expect(Object.values(IpcChannels)).not.toContain("attachment:save-as")
+  expect(Object.values(IpcChannels)).not.toContain("attachment:storage-scan")
   expect(Object.values(IpcChannels)).not.toContain("attachment:read-preview")
   expect(Object.values(IpcEvents)).not.toContain("attachment:upload-event")
 })
@@ -236,61 +245,8 @@ describe("desktop daemon autostart preload bridge", () => {
   })
 })
 
-describe("desktop MCP preload bridge", () => {
-  it("exposes snapshot, config and management operations on their channels", async () => {
-    await desktopAPI.mcp.snapshot()
-    await desktopAPI.mcp.getConfig({ name: "linear" })
-    await desktopAPI.mcp.exportConfig()
-    await desktopAPI.mcp.add({ name: "beui", config: { type: "stdio", command: "npx" } })
-    await desktopAPI.mcp.update({
-      name: "linear",
-      config: { type: "http", url: "https://x.test/v2" },
-      expectedConfig: { type: "http", url: "https://x.test/mcp" },
-    })
-    await desktopAPI.mcp.remove({ name: "linear" })
-    await desktopAPI.mcp.setEnabled({ name: "linear", enabled: false })
-    await desktopAPI.mcp.login({ name: "linear", scopes: ["read"] })
-    await desktopAPI.mcp.loginStatus({ loginId: "login-1" })
-    await desktopAPI.mcp.cancelLogin({ loginId: "login-1" })
-    await desktopAPI.mcp.logout({ name: "linear" })
 
-    expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.mcpSnapshot)
-    expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.mcpGetConfig, { name: "linear" })
-    expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.mcpExportConfig)
-    expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.mcpAdd, {
-      name: "beui",
-      config: { type: "stdio", command: "npx" },
-    })
-    expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.mcpUpdate, {
-      name: "linear",
-      config: { type: "http", url: "https://x.test/v2" },
-      expectedConfig: { type: "http", url: "https://x.test/mcp" },
-    })
-    expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.mcpRemove, { name: "linear" })
-    expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.mcpSetEnabled, {
-      name: "linear",
-      enabled: false,
-    })
-    expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.mcpLogin, {
-      name: "linear",
-      scopes: ["read"],
-    })
-    expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.mcpLogout, { name: "linear" })
-    expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.mcpLoginStatus, { loginId: "login-1" })
-    expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.mcpCancelLogin, { loginId: "login-1" })
-  })
-})
-
-it("checks an explicit Computer prompt identity through its host recovery channel", async () => {
-  const input = { sessionId: "s", inputId: "original" }
-  await desktopAPI.sessions.checkPromptAccepted(input)
-  expect(electron.invoke).toHaveBeenCalledWith(IpcChannels.sessionCheckPromptAccepted, input)
-  expect(IpcChannels.sessionCheckPromptAccepted).toBe("computer:check-prompt-accepted")
-})
-
-it("gives settings the host status and keeps availability a boolean for chat", async () => {
-  electron.invoke.mockResolvedValueOnce("missing_driver")
-  await expect(desktopAPI.computer.getAvailability()).resolves.toBe("missing_driver")
+it("reports host availability as a boolean for chat", async () => {
   electron.invoke.mockResolvedValueOnce("disabled").mockResolvedValueOnce("ready")
   await expect(desktopAPI.computer.isAvailable()).resolves.toBe(false)
   await expect(desktopAPI.computer.isAvailable()).resolves.toBe(true)

@@ -10,7 +10,6 @@ import { NotificationSoundSettings } from "../notification-sound-settings"
 let container: HTMLDivElement
 let root: Root
 const snapshot = buildDesktopSettingsSnapshot(
-  {},
   {
     notificationSounds: { completed: "staplebops-01", needs_input: "none", failed: "nope-03" },
   }

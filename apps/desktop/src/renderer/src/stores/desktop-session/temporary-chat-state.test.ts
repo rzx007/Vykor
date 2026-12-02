@@ -49,7 +49,7 @@ it("opening a temporary session through the SDK does not save its active session
   view.session.storage = "memory"
   const sessions = sidebarFixture(undefined, () => view)
   vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions } })
-  sidebarQuery.connect(await sessions.readAccess())
+  sidebarQuery.connect(await sessions.connect())
   const detach = attachDesktopSessionEvents()
   try {
     await useDesktopSessionStore.getState().openSession("temporary")

@@ -1,6 +1,8 @@
+import { VykorApiError } from "@rzx/client"
 import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { sidebarQuery, type SidebarConnection } from "./sidebar-query"
 import { useDesktopSessionStore } from "./store"
 import { createEmptySessionRuntime } from "./operation-state"
 import {
@@ -10,8 +12,28 @@ import {
   resetDesktopSessionStore,
 } from "./store-test-fixtures"
 
+const currentConnection = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(sidebarQuery), "connection")!.get!
+
 beforeEach(() => {
   resetDesktopSessionStore()
+  const signal = new AbortController().signal
+  vi.spyOn(sidebarQuery, "connection", "get").mockImplementation(() => {
+    const actual = currentConnection.call(sidebarQuery) as SidebarConnection | undefined
+    const desktop = globalThis.window?.desktop as any
+    const local = desktop?.sessions
+    if (!local || !["readProjectGit", "checkoutBranch", "createBranch", "removeProject", "rebindProject"].some(key => local[key]))
+      return actual
+    desktop.gitSettings ??= { readPreferences: async () => ({ branchPrefix: "" }) }
+    const projects = {
+      gitState: ({ path }: { path: string }) => local.readProjectGit(path),
+      inspect: ({ path }: { path: string }) => local.inspectProject(path),
+      checkoutBranch: (input: unknown) => local.checkoutBranch(input),
+      createBranch: (input: unknown) => local.createBranch(input),
+      archive: ({ projectId }: { projectId: string }) => local.removeProject(projectId),
+      rebind: ({ projectId }: { projectId: string }) => local.rebindProject(projectId),
+    }
+    return { ...actual, signal: actual?.signal ?? signal, platform: { projects } } as unknown as SidebarConnection
+  })
 })
 
 afterEach(() => {
@@ -100,7 +122,7 @@ describe("desktop session store project order", () => {
     const project = { id: "project-rebind", name: "Rebind", path: "D:\\old", lastOpenedAt: 1, available: true }
     const rebound = { ...project, path: "D:\\new" }
     const oldSession = { id: "s1", projectId: project.id, cwd: "D:\\old\\sub", title: "test", model: "test", status: "idle" as const, metadata: {}, createdAt: 1, updatedAt: 1 }
-    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: {
+    vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, maintenance: { chooseDirectory: async () => rebound.path }, sessions: {
       rebindProject: async () => rebound,
       ...sidebarFixture(() => ({ ...refreshedBootstrap, projects: [rebound], sessions: [{ ...oldSession, cwd: "D:\\new\\sub" }] })),
       bootstrap: async () => refreshedBootstrap,
@@ -233,7 +255,7 @@ describe("desktop session store project order", () => {
         sessions: {
           readProjectGit,
           checkoutBranch: vi.fn(async () => {
-            throw new Error("checkout unavailable")
+            throw new VykorApiError("checkout unavailable", 409, undefined)
           }),
         },
       },
@@ -372,6 +394,7 @@ describe("desktop session store project order", () => {
       })
 
       const changingBranch = useDesktopSessionStore.getState()[action]("feature/late")
+      await vi.waitFor(() => expect(resolveBranch).toBeTypeOf("function"))
       await useDesktopSessionStore.getState().selectProject(projectB)
       resolveBranch(projectDetails(projectA, "feature/late"))
       await changingBranch
@@ -641,7 +664,7 @@ describe("desktop session store bootstrap operations", () => {
         sessions: {
           ...sidebarFixture(),
           bootstrap: vi.fn(async () => refreshedBootstrap),
-          readAccess: vi.fn(async () => {
+          connect: vi.fn(async () => {
             throw new Error("bootstrap refresh unavailable")
           }),
         },

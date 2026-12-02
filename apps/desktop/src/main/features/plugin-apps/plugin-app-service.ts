@@ -38,9 +38,8 @@ export interface AppMountBinding {
   owner: Owner
   epoch: number
   client: PluginAppClient
-  response: PluginAppResponse
+  response: Awaited<ReturnType<PluginAppClient["pluginApps"]["prepare"]>>
   menuOpeningRevision?: number
-  modelReady?: boolean
   mountId: string
   url: string
   admitted: boolean
@@ -75,7 +74,6 @@ export class PluginAppBusyError extends Error {
   }
 }
 interface Dependencies {
-  messageReady?(client: PluginAppClient, sessionId: string): Promise<boolean>
   documents: PluginAppDocumentStore
   getClient(): Promise<PluginAppClient>
   getOwnerSessionToken(ownerId: number, sessionId: string): object | undefined
@@ -96,8 +94,8 @@ const trustedLocation = (value: string): string => {
   url.hash = ""
   return url.href
 }
-export function publicAppState(response: PluginAppResponse, online: boolean): PluginAppHostState {
-  const { lease: _lease, ...state } = response
+function publicAppState(response: AppMountBinding["response"], online: boolean): PluginAppHostState {
+  const { lease: _lease, modelReady: _modelReady, ...state } = response
   return structuredClone({ ...state, online })
 }
 /** The retained mount owns its original session. Active UI selection is never execution authority. */
@@ -208,13 +206,6 @@ export class DesktopPluginAppService {
     if (!mount || mount.ownerId !== ownerId) throw new Error("plugin_app_mount_closed")
     this.assertBinding(mount, served)
     return mount
-  }
-  async catalog(ownerId: number, value: unknown) {
-    const sessionId = text(object(value).sessionId),
-      scope = await this.capture(ownerId, sessionId)
-    const result = await scope.client.pluginApps.catalog({ sessionId })
-    this.assertSessionScope(scope, sessionId)
-    return result
   }
   async open(ownerId: number, value: unknown): Promise<PluginAppMount> {
     const input = object(value),
@@ -346,10 +337,6 @@ export class DesktopPluginAppService {
         online: true,
       }
       this.mounts.set(document.mountId, mount)
-      mount.modelReady =
-        (await this.dependencies
-          .messageReady?.(mount.client, source.sessionId)
-          .catch(() => false)) ?? false
       try {
         this.assertSessionScope(scope, source.sessionId)
         this.assertBinding(mount, false)
@@ -414,10 +401,6 @@ export class DesktopPluginAppService {
         this.dependencies.documents.rebind(mount.mountId, mount.client, client)
         mount.client = client
       }
-      mount.modelReady =
-        (await this.dependencies
-          .messageReady?.(mount.client, mount.response.source.sessionId)
-          .catch(() => false)) ?? false
       this.assertBinding(mount, false)
       this.feeds.get(ownerId)?.sync()
       return this.publicState(mount)
@@ -431,7 +414,7 @@ export class DesktopPluginAppService {
   private publicState(mount: AppMountBinding): PluginAppHostState {
     const state = publicAppState(mount.response, mount.online)
     state.availability.canMessage =
-      state.availability.canMessage && !!mount.modelReady && mount.online && !mount.closing
+      state.availability.canMessage && mount.response.modelReady && mount.online && !mount.closing
     return state
   }
   private assertMessage(mount: AppMountBinding, needsModel = true): void {
@@ -442,7 +425,7 @@ export class DesktopPluginAppService {
       !mount.response.lease ||
       mount.response.app.status !== "open" ||
       !mount.response.availability.canMessage ||
-      (needsModel && !mount.modelReady)
+      (needsModel && !mount.response.modelReady)
     )
       throw new Error("plugin_app_message_unavailable")
   }

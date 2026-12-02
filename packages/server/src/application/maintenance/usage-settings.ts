@@ -7,10 +7,15 @@ export type { UsagePrice, UsageSettings } from "@vykor/domain-contracts/usage";
 export const defaultUsageSettings: UsageSettings = { version: 1, prices: [], budget: { enabled: false, tokens: null, amount: null, currency: "USD" } };
 
 /** Finished model events identify individual network retries. Run totals are never added again. */
-export function readUsageReport(store: Pick<SessionStore, "sessions" | "runs" | "conversations" | "projects">, filter: UsageFilter, settings = defaultUsageSettings): UsageReport {
+export function readUsageReport(
+  store: Pick<SessionStore, "sessions" | "runs" | "conversations" | "projects">,
+  filter: UsageFilter, settings = defaultUsageSettings,
+  allowsSession?: (sessionId: string) => boolean,
+): UsageReport {
   const records = new Map<string, UsageRequest>();
   const warnings = new Set<string>();
   for (const session of store.sessions.list({ includeArchived: true })) {
+    if (allowsSession && !allowsSession(session.id)) continue;
     const project = session.projectId ? store.projects?.get(session.projectId)?.path ?? session.cwd : session.cwd;
     const runs = store.runs.listRuns(session.id);
     const events = store.conversations.listEvents({ sessionId: session.id });

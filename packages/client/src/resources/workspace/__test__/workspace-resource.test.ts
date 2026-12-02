@@ -29,6 +29,10 @@ it("asks the daemon to inspect and update the original project workspace", async
   await expect(client.projects.checkoutBranch({ path, branch: "next" }, options)).resolves.toMatchObject({ project, ...git });
   await expect(client.projects.createBranch({ path, branch: "new" }, options)).resolves.toMatchObject({ project, ...git });
   await expect(client.projects.gitState({ path }, options)).resolves.toMatchObject(git);
+  await client.projects.gitSettings({ projectId: project.id, environment: "wsl" }, options);
+  const identity = { projectId: project.id, environment: "wsl", scope: "project", target: "original",
+    name: "New", email: "new@example.com", expectedName: "Old", expectedEmail: "old@example.com" } as const;
+  await client.projects.updateGitIdentity(identity, options);
   expect(requests).toEqual([
     ["GET", "/projects?includeArchived=true", undefined],
     ["POST", "/projects/inspect", { path }],
@@ -36,6 +40,8 @@ it("asks the daemon to inspect and update the original project workspace", async
     ["POST", "/projects/branches/checkout", { path, branch: "next" }],
     ["POST", "/projects/branches/create", { path, branch: "new" }],
     ["GET", "/projects/git?path=%2Fagent+workspace", undefined],
+    ["GET", "/projects/git/settings?projectId=project%2F1&environment=wsl", undefined],
+    ["PATCH", "/projects/git/identity", identity],
   ]);
 });
 

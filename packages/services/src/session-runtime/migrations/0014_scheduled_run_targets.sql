@@ -1,0 +1,1 @@
+ALTER TABLE `scheduled_run` ADD `original_target_json` text;

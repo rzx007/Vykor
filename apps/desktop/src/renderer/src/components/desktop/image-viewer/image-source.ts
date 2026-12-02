@@ -227,7 +227,7 @@ export function makeChatAttachmentImageSource(
   readOnly = false,
   access?: ConversationImageAccess
 ): Extract<ImageSource, { kind: "attachment" }> {
-  return { kind: "attachment", assetId, name, readOnly, ...(access ? { sessionId, access } : {}) }
+  return { kind: "attachment", assetId, name, readOnly, sessionId, ...(access && { access }) }
 }
 
 export function imageSourceAccess(source: ImageSource): ConversationImageAccess | undefined {
@@ -371,7 +371,7 @@ async function legacyReadImageName(
 
 async function readAttachmentImage(source: AttachmentSource, signal?: AbortSignal): Promise<DesktopAttachmentPreview> {
   try {
-    const { asset, bytes } = await readAttachmentBytes(source, maxImagePreviewBytes, signal)
+    const { asset, bytes } = await readAttachmentBytes(source, maxImagePreviewBytes, { signal })
     const mediaType = safeImageMediaTypeFromName(asset.displayName)
     if (!mediaType || mediaType !== asset.mediaType) throw new ImagePreviewUnavailableError("format")
     const layout = inspectImagePreviewLayout(new Uint8Array(bytes), mediaType)

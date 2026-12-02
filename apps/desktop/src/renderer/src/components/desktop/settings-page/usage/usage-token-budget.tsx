@@ -22,7 +22,7 @@ export function UsageTokenBudget({
   busy: boolean
   onSave: (value: Budget & { expected: Budget }) => Promise<boolean>
 }) {
-  const [editing, setEditing] = useState(false)
+  const [editing, setEditing] = useState<Budget | null>(null)
   const [tokens, setTokens] = useState("")
   const [error, setError] = useState("")
   const legacyAmount = budget.enabled && budget.amount !== null
@@ -66,13 +66,13 @@ export function UsageTokenBudget({
                   return
                 }
                 void onSave({
-                  ...budget,
+                  ...editing,
                   enabled: true,
                   tokens: threshold,
                   amount: null,
-                  expected: budget,
+                  expected: editing,
                 }).then((saved) => {
-                  if (saved) setEditing(false)
+                  if (saved) setEditing(null)
                 })
               }}
             >
@@ -109,7 +109,7 @@ export function UsageTokenBudget({
                   size="sm"
                   variant="ghost"
                   disabled={busy}
-                  onClick={() => setEditing(false)}
+                  onClick={() => setEditing(null)}
                 >
                   取消设置
                 </Button>
@@ -139,7 +139,7 @@ export function UsageTokenBudget({
                 onClick={() => {
                   setTokens(budget.tokens?.toString() ?? "")
                   setError("")
-                  setEditing(true)
+                  setEditing(budget)
                 }}
               >
                 {legacyAmount ? "改为 Token 提醒" : budget.enabled ? "调整阈值" : "设置并启用"}

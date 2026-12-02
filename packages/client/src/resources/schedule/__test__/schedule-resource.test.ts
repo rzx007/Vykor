@@ -4,6 +4,34 @@ import {
   type ScheduledRunRecord, type ScheduledTaskRecord, type ScheduledTaskStatusSummary,
 } from "../../../index.js";
 
+it("keeps activity updates on the original library and applies only newer live events", async () => {
+  const updates = [
+    { libraryID: "schedule-library", cursor: 4, delivery: "baseline", runs: [] },
+    { libraryID: "schedule-library", cursor: 4, delivery: "live", runs: [] },
+    { libraryID: "schedule-library", cursor: 5, delivery: "live", runs: [] },
+    { libraryID: "replacement-library", cursor: 6, delivery: "baseline", runs: [] },
+  ];
+  const client = new VykorClient({ baseUrl: "http://daemon.test", token: "fixture-token", fetch: async (url, init) => {
+    const request = new Request(url, init);
+    const path = new URL(request.url).pathname;
+    if (path === "/capabilities") return Response.json({
+      serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: {},
+    });
+    expect(request.headers.get("authorization")).toBe("Bearer fixture-token");
+    if (path === "/session-sidebar/library") return Response.json({ id: "schedule-library" });
+    expect(path).toBe("/schedules/activity");
+    return new Response(updates.map(update => `data: ${JSON.stringify(update)}\n\n`).join(""));
+  } });
+  const activity = client.schedule.activity()[Symbol.asyncIterator]();
+  try {
+    expect(await activity.next()).toMatchObject({ value: updates[0] });
+    expect(await activity.next()).toMatchObject({ value: updates[2] });
+    await expect(activity.next()).rejects.toMatchObject({ status: 409 });
+  } finally {
+    await activity.return?.();
+  }
+});
+
 it("reads schedule counts, tasks and runs with the configured credential and filters", async () => {
   const requests: string[] = [];
   const status: ScheduledTaskStatusSummary = {

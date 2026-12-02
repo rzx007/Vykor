@@ -9,7 +9,6 @@ import {
   MaintenanceSettingsChannels,
   type MaintenanceSettingsIpcMap,
 } from "./maintenance-settings-types"
-import { RuntimeSettingsChannels, type RuntimeSettingsIpcMap } from "./runtime-settings-types"
 import {
   NotificationSettingsChannels,
   type NotificationSettingsIpcMap,
@@ -22,14 +21,7 @@ import {
   ConfigurationSettingsChannels,
   type ConfigurationSettingsIpcMap,
 } from "./configuration-settings-types"
-import { ProviderDefaultsChannels, type ProviderDefaultsIpcMap } from "./provider-defaults-types"
-import type {
-  CheckDesktopPermissionInput,
-  DesktopIsolationSettings,
-  DesktopPermissionSettingsSnapshot,
-  RevokeDesktopApprovalInput,
-  UpdateDesktopPermissionSettingsInput,
-} from "./permission-settings-types"
+import type { BrowserPermissionSettings } from "./permission-settings-types"
 import type {
   AddAnnotationInput,
   AnnotationIdInput,
@@ -37,23 +29,14 @@ import type {
   SetAnnotationModeInput,
 } from "./browser-annotation"
 import type {
-  CheckoutDesktopProjectBranchInput,
-  CreateDesktopProjectBranchInput,
-  DesktopRuntimeBootstrap,
-  DesktopSessionConnection,
+  DesktopSessionConnectResult,
   DesktopSessionHostInfo,
   DesktopDaemonStatus,
-  DesktopProjectDetails,
   DesktopProjectDirectory,
   BindDesktopAgentSessionInput,
-  PinDesktopProjectInput,
-  RenameDesktopProjectInput,
-  ReplyDesktopPermissionInput,
-  SetDefaultDesktopProjectShellInput,
+  ReplyDesktopComputerPermissionInput,
   SendDesktopPromptInput,
-  SetDefaultDesktopModelInput,
 } from "./session-types"
-import type { DesktopScheduledActivityUpdate } from "./activity-types"
 import type { DesktopPluginAppsAPI } from "./plugin-app-types"
 import type {
   WorkspaceListFilesInput,
@@ -69,24 +52,8 @@ import type {
 import type {
   DesktopDetectedTerminalShell,
   DesktopTerminalCreateInput,
-  DesktopTerminalReadInput,
-  DesktopTerminalReadResult,
   DesktopTerminalRecord,
-  DesktopTerminalResizeInput,
-  DesktopTerminalWriteInput,
 } from "./terminal-types"
-import type {
-  CreateDesktopScheduledTaskInput,
-  DesktopScheduledRun,
-  DesktopScheduledStatus,
-  DesktopScheduledTask,
-  ListDesktopScheduledRunsInput,
-  ReconcileDesktopScheduledRunResult,
-  RunDesktopScheduledTaskInput,
-  RunDesktopScheduledTaskResult,
-  UpdateDesktopScheduledTaskRequest,
-} from "./schedule-types"
-import type { PreparedScheduleRun } from "@rzx/client"
 import type {
   CreateDesktopNoteInput,
   DesktopNote,
@@ -94,15 +61,6 @@ import type {
   DesktopNoteOrganizationSnapshot,
   SaveDesktopNoteOrganizationInput,
 } from "./note-types"
-import type {
-  ConnectDesktopProviderInput,
-  DesktopProviderSnapshot,
-  DisconnectDesktopProviderInput,
-  DesktopCustomProviderInput,
-  UpdateDesktopCatalogProviderHeadersInput,
-  UpdateDesktopCustomProviderInput,
-  RemoveDesktopCustomProviderInput,
-} from "./provider-types"
 import type {
   DesktopGitChangesInput,
   DesktopGitChangesResult,
@@ -112,71 +70,20 @@ import type {
   DesktopGitIsRepositoryResult,
 } from "./git-types"
 import type {
-  DesktopPluginActionInput,
-  DesktopPluginArchiveCancelInput,
-  DesktopPluginArchiveConfirmResult,
-  DesktopPluginArchiveConfirmInput,
-  DesktopPluginGitConfirmResult,
-  DesktopPluginGitImportInput,
-  DesktopPluginGitImportResult,
-  DesktopPluginArchiveImportInput,
-  DesktopPluginArchiveImportResult,
-  DesktopPluginContextInput,
-  DesktopPluginSnapshot,
-} from "./plugin-types"
-import type {
-  DesktopSkillRemoveInput,
-  DesktopSkillSnapshot,
-  DesktopSkillSnapshotInput,
-  DesktopSkillMarketplaceCatalog,
-  DesktopSkillMarketplaceInstallInput,
-} from "./skill-types"
-import type {
   DesktopSettingsSnapshot,
   DesktopDaemonAutoStartSnapshot,
   UpdateDesktopBrowserDeveloperModeInput,
   UpdateDesktopLinkOpeningModeInput,
   DesktopLinkOpeningMode,
-  UpdateDesktopCustomInstructionsInput,
   UpdateDesktopDefaultOpenerInput,
   UpdateDesktopDefaultTerminalShellInput,
   UpdateDesktopNotificationModeInput,
   UpdateDesktopNotificationSoundsInput,
-  UpdateDesktopReasoningVisibilityInput,
 } from "./settings-types"
 import type {
   DesktopAttachmentAssetInput,
 } from "./attachment-types"
-import type {
-  AttachmentStorageGcResult,
-  AttachmentStorageRepairResult,
-  AttachmentStorageReport,
-} from "@shared/attachment-types"
 import type { DesktopUpdateState } from "./update-types"
-import type {
-  DesktopMcpAddInput,
-  DesktopMcpExportResult,
-  DesktopMcpGetConfigInput,
-  DesktopMcpLoginInput,
-  DesktopMcpLoginOperationInput,
-  DesktopMcpLoginState,
-  DesktopMcpLogoutInput,
-  DesktopMcpOperationResult,
-  DesktopMcpRemoveInput,
-  DesktopMcpSetEnabledInput,
-  DesktopMcpSnapshot,
-  DesktopMcpUpdateInput,
-} from "./mcp-types"
-import type { ChannelRuntimeStatus, FeishuChannelSnapshot } from "@vykor/protocol"
-import type {
-  DesktopConnectionsSnapshot,
-  DesktopFeishuAllowInput,
-  DesktopFeishuConnectInput,
-  DesktopFeishuPatchInput,
-  DesktopFeishuRegistrationSnapshot,
-  DesktopFeishuRegistrationStartInput,
-  DesktopRuntimeDelta,
-} from "./channel-types"
 import type {
   DesktopWindowMaterialPreference,
   DesktopWindowMaterialState,
@@ -189,7 +96,6 @@ export const IpcChannels = {
   pluginAppsCancelMessage: "plugin-apps:cancelMessage",
   pluginAppsUpdateModelContext: "plugin-apps:updateModelContext",
   pluginAppsPreparePromptContexts: "plugin-apps:preparePromptContexts",
-  pluginAppsCatalog: "plugin-apps:catalog",
   pluginAppsOpen: "plugin-apps:open",
   pluginAppsOpenToolResult: "plugin-apps:openToolResult",
   pluginAppsMount: "plugin-apps:mount",
@@ -231,8 +137,6 @@ export const IpcChannels = {
   browserRemoveAnnotation: "browser:annotations:remove",
   browserAddAnnotation: "browser:annotation:add",
 
-  trayFlash: "tray:flash",
-  trayStopFlash: "tray:stop-flash",
   trayNotify: "tray:notify",
   trayNotificationReady: "tray:notification-ready",
 
@@ -243,22 +147,12 @@ export const IpcChannels = {
   petSetAlwaysOnTop: "pet:set-always-on-top",
   petSetIgnoreMouseEvents: "pet:set-ignore-mouse-events",
 
-  scheduledActivityOpen: "schedule:activity-open",
-  sessionReadAccess: "session:read-access",
+  sessionConnect: "session:connect",
   sessionHostInfo: "session:host-info",
   sessionLocalProjectAvailability: "session:local-project-availability",
   sessionDaemonStatus: "session:daemon-status",
   sessionChooseProject: "session:choose-project",
   sessionReadLocalProjectDirectory: "session:read-local-project-directory",
-  sessionReadProjectGit: "session:read-project-git",
-  sessionInspectProject: "session:inspect-project",
-  projectRename: "project:rename",
-  projectSetPinned: "project:set-pinned",
-  projectSetDefaultShell: "project:set-default-shell",
-  projectRemove: "project:remove",
-  projectRebind: "project:rebind",
-  projectCheckoutBranch: "project:checkout-branch",
-  projectCreateBranch: "project:create-branch",
   sessionBindHost: "session:bind-host",
   sessionBindHostAgent: "session:bind-host-agent",
   sessionUnbindHostAgent: "session:unbind-host-agent",
@@ -273,18 +167,11 @@ export const IpcChannels = {
   computerControl: "computer:control",
   computerListAppGrants: "computer:list-app-grants",
   computerRevokeAppGrant: "computer:revoke-app-grant",
-  sessionCheckPromptAccepted: "computer:check-prompt-accepted",
   sessionCancelPendingComputerPrompt: "session:cancel-pending-computer-prompt",
-  sessionReplyHostPermission: "session:reply-host-permission",
-  sessionSetDefaultModel: "session:set-default-model",
-
-  attachmentOpen: "attachment:open",
-  attachmentSaveAs: "attachment:save-as",
-  attachmentStorageScan: "attachment:storage-scan",
-  attachmentStorageRepair: "attachment:storage-repair",
-  attachmentStorageGc: "attachment:storage-gc",
+  sessionReplyComputerPermission: "computer:reply-permission",
 
   workspaceListFiles: "workspace:list-files",
+  workspaceOpenAttachment: "workspace:open-attachment",
   workspaceReadFile: "workspace:read-file",
   workspaceWriteFile: "workspace:write-file",
   workspaceRevealPath: "workspace:reveal-path",
@@ -301,23 +188,8 @@ export const IpcChannels = {
   clipboardShowTextMenu: "clipboard:show-text-menu",
 
   terminalCreate: "terminal:create",
-  terminalWrite: "terminal:write",
-  terminalResize: "terminal:resize",
-  terminalRead: "terminal:read",
-  terminalKill: "terminal:kill",
-  terminalList: "terminal:list",
   terminalListShells: "terminal:list-shells",
 
-  scheduleStatus: "schedule:status",
-  scheduleList: "schedule:list",
-  scheduleCreate: "schedule:create",
-  scheduleUpdate: "schedule:update",
-  scheduleRemove: "schedule:remove",
-  scheduleRunNow: "schedule:run-now",
-  schedulePendingRuns: "schedule:pending-runs",
-  scheduleReconcileRun: "schedule:reconcile-run",
-  scheduleListRuns: "schedule:list-runs",
-  scheduleSetRunUnread: "schedule:set-run-unread",
 
   noteList: "note:list",
   noteOrganizationGet: "note:organization:get",
@@ -327,74 +199,16 @@ export const IpcChannels = {
   noteRemove: "note:remove",
   noteOpenDirectory: "note:directory:open",
 
-  providerSnapshot: "provider:snapshot",
-  providerConnect: "provider:connect",
-  providerDisconnect: "provider:disconnect",
-  providerCatalogHeadersUpdate: "provider:catalog-headers-update",
-  providerCustomCreate: "provider:custom-create",
-  providerCustomUpdate: "provider:custom-update",
-  providerCustomRemove: "provider:custom-remove",
 
-  mcpSnapshot: "mcp:snapshot",
-  mcpGetConfig: "mcp:get-config",
-  mcpExportConfig: "mcp:export-config",
-  mcpAdd: "mcp:add",
-  mcpUpdate: "mcp:update",
-  mcpRemove: "mcp:remove",
-  mcpSetEnabled: "mcp:set-enabled",
-  mcpLogin: "mcp:login",
-  mcpLoginStatus: "mcp:login-status",
-  mcpCancelLogin: "mcp:cancel-login",
-  mcpLogout: "mcp:logout",
 
-  connectionsSnapshot: "connections:snapshot",
-  connectionsRuntimeStatus: "connections:runtime-status",
-  connectionsFeishuConnect: "connections:feishu-connect",
-  connectionsFeishuPatch: "connections:feishu-patch",
-  connectionsFeishuRemove: "connections:feishu-remove",
-  connectionsFeishuAllowAdd: "connections:feishu-allow-add",
-  connectionsFeishuAllowRemove: "connections:feishu-allow-remove",
-  connectionsFeishuRegistrationStart: "connections:feishu-registration-start",
-  connectionsFeishuRegistrationStatus: "connections:feishu-registration-status",
-  connectionsFeishuRegistrationCancel: "connections:feishu-registration-cancel",
-  connectionsRuntimeStart: "connections:runtime-start",
-  connectionsRuntimeStop: "connections:runtime-stop",
-
-  pluginSnapshot: "plugin:snapshot",
   pluginLoadIcon: "plugin:load-icon",
-  pluginEnable: "plugin:enable",
-  pluginDisable: "plugin:disable",
-  pluginUninstall: "plugin:uninstall",
-  pluginImportArchive: "plugin:import-archive",
-  pluginConfirmArchive: "plugin:confirm-archive",
-  pluginCancelArchive: "plugin:cancel-archive",
-  marketplaceCatalog: "plugin:marketplaceCatalog",
-  marketplaceAddSource: "plugin:marketplaceAddSource",
-  marketplaceSetSourceEnabled: "plugin:marketplaceSetSourceEnabled",
-  marketplaceRemoveSource: "plugin:marketplaceRemoveSource",
-  marketplacePreview: "plugin:marketplacePreview",
-  marketplaceConfirm: "plugin:marketplaceConfirm",
-  marketplaceCancel: "plugin:marketplaceCancel",
-  marketplaceOperation: "plugin:marketplaceOperation",
-  pluginImportGit: "plugin:import-git",
-  pluginConfirmGit: "plugin:confirm-git",
-  pluginCancelGit: "plugin:cancel-git",
 
-  skillSnapshot: "skill:snapshot",
-  skillMarketplace: "skill:marketplace",
-  skillMarketplaceInstall: "skill:marketplace-install",
-  skillRemove: "skill:remove",
 
   settingsSnapshot: "settings:snapshot",
-  permissionSettingsSnapshot: "settings:permissions:snapshot",
-  permissionSettingsUpdate: "settings:permissions:update",
-  permissionSettingsUpdateIsolation: "settings:permissions:update-isolation",
-  permissionSettingsCheck: "settings:permissions:check",
-  permissionSettingsRevoke: "settings:permissions:revoke",
-  settingsUpdateCustomInstructions: "settings:update-custom-instructions",
+  browserPermissionSettings: "settings:browser-permissions:snapshot",
+  browserRevokeApproval: "settings:browser-permissions:revoke",
   settingsUpdateNotificationMode: "settings:update-notification-mode",
   settingsUpdateNotificationSounds: "settings:update-notification-sounds",
-  settingsUpdateReasoningVisibility: "settings:update-reasoning-visibility",
   settingsUpdateBrowserDeveloperMode: "settings:update-browser-developer-mode",
   settingsGetLinkOpeningMode: "settings:get-link-opening-mode",
   settingsUpdateLinkOpeningMode: "settings:update-link-opening-mode",
@@ -415,15 +229,10 @@ export const IpcEvents = {
   windowMaximizedChanged: "window:maximized-changed",
   windowMaterialChanged: "window:material-changed",
   petClicked: "pet:clicked",
-  scheduledActivityUpdated: "schedule:activity-updated",
   sessionImageAccessRevoked: "session:image-access-revoked",
   sessionDaemonStatusChanged: "session:daemon-status-changed",
   sessionDataDirectoryChanged: "session:data-directory-changed",
-  sessionDaemonRestarted: "session:daemon-restarted",
-  terminalData: "terminal:data",
-  terminalStatus: "terminal:status",
-  terminalExit: "terminal:exit",
-  terminalError: "terminal:error",
+  sessionConnectionClosed: "session:connection-closed",
   browserOpenRequest: "browser:open-request",
   computerInteraction: "computer:interaction",
   computerActivity: "computer:activity",
@@ -436,11 +245,9 @@ export type IpcChannel =
   | (typeof TerminalSettingsChannels)[keyof typeof TerminalSettingsChannels]
   | (typeof GitSettingsChannels)[keyof typeof GitSettingsChannels]
   | (typeof MaintenanceSettingsChannels)[keyof typeof MaintenanceSettingsChannels]
-  | (typeof RuntimeSettingsChannels)[keyof typeof RuntimeSettingsChannels]
   | (typeof NotificationSettingsChannels)[keyof typeof NotificationSettingsChannels]
   | (typeof PersonalizationManagementChannels)[keyof typeof PersonalizationManagementChannels]
   | (typeof ConfigurationSettingsChannels)[keyof typeof ConfigurationSettingsChannels]
-  | (typeof ProviderDefaultsChannels)[keyof typeof ProviderDefaultsChannels]
 
 export interface DesktopAppInfo {
   name: string
@@ -488,18 +295,15 @@ export interface IpcInvokeMap
     TerminalSettingsIpcMap,
     GitSettingsIpcMap,
     MaintenanceSettingsIpcMap,
-    RuntimeSettingsIpcMap,
     NotificationSettingsIpcMap,
     PersonalizationManagementIpcMap,
-    ConfigurationSettingsIpcMap,
-    ProviderDefaultsIpcMap {
+    ConfigurationSettingsIpcMap {
   [IpcChannels.pluginAppsPrepareMessage]: { args: Parameters<DesktopPluginAppsAPI["prepareMessage"]>; result: Awaited<ReturnType<DesktopPluginAppsAPI["prepareMessage"]>> }
   [IpcChannels.pluginAppsSubmitMessage]: { args: Parameters<DesktopPluginAppsAPI["submitMessage"]>; result: Awaited<ReturnType<DesktopPluginAppsAPI["submitMessage"]>> }
   [IpcChannels.pluginAppsGetMessageSubmission]: { args: Parameters<DesktopPluginAppsAPI["getMessageSubmission"]>; result: Awaited<ReturnType<DesktopPluginAppsAPI["getMessageSubmission"]>> }
   [IpcChannels.pluginAppsCancelMessage]: { args: Parameters<DesktopPluginAppsAPI["cancelMessage"]>; result: Awaited<ReturnType<DesktopPluginAppsAPI["cancelMessage"]>> }
   [IpcChannels.pluginAppsUpdateModelContext]: { args: Parameters<DesktopPluginAppsAPI["updateModelContext"]>; result: Awaited<ReturnType<DesktopPluginAppsAPI["updateModelContext"]>> }
   [IpcChannels.pluginAppsPreparePromptContexts]: { args: Parameters<DesktopPluginAppsAPI["preparePromptContexts"]>; result: string }
-  [IpcChannels.pluginAppsCatalog]: { args: Parameters<DesktopPluginAppsAPI["catalog"]>; result: Awaited<ReturnType<DesktopPluginAppsAPI["catalog"]>> }
   [IpcChannels.pluginAppsOpen]: { args: Parameters<DesktopPluginAppsAPI["open"]>; result: Awaited<ReturnType<DesktopPluginAppsAPI["open"]>> }
   [IpcChannels.pluginAppsOpenToolResult]: { args: Parameters<NonNullable<DesktopPluginAppsAPI["openToolResult"]>>; result: Awaited<ReturnType<NonNullable<DesktopPluginAppsAPI["openToolResult"]>>> }
   [IpcChannels.pluginAppsMount]: { args: Parameters<DesktopPluginAppsAPI["mount"]>; result: Awaited<ReturnType<DesktopPluginAppsAPI["mount"]>> }
@@ -566,8 +370,6 @@ export interface IpcInvokeMap
     result: BrowserAnnotationSnapshot
   }
 
-  [IpcChannels.trayFlash]: { args: []; result: void }
-  [IpcChannels.trayStopFlash]: { args: []; result: void }
   [IpcChannels.trayNotify]: { args: [options: TrayNotificationOptions]; result: void }
   [IpcChannels.trayNotificationReady]: { args: []; result: void }
 
@@ -579,37 +381,14 @@ export interface IpcInvokeMap
   [IpcChannels.petSetIgnoreMouseEvents]: { args: [value: boolean]; result: PetState }
 
   [IpcChannels.settingsSnapshot]: { args: []; result: DesktopSettingsSnapshot }
-  [IpcChannels.permissionSettingsSnapshot]: { args: []; result: DesktopPermissionSettingsSnapshot }
-  [IpcChannels.permissionSettingsUpdate]: {
-    args: [input: UpdateDesktopPermissionSettingsInput]
-    result: DesktopPermissionSettingsSnapshot
-  }
-  [IpcChannels.permissionSettingsUpdateIsolation]: {
-    args: [input: { sandbox: DesktopIsolationSettings; expectedSandbox: DesktopIsolationSettings }]
-    result: DesktopPermissionSettingsSnapshot
-  }
-  [IpcChannels.permissionSettingsCheck]: {
-    args: [input: CheckDesktopPermissionInput]
-    result: { action: "allow" | "deny" | "ask"; reason?: string }
-  }
-  [IpcChannels.permissionSettingsRevoke]: {
-    args: [input: RevokeDesktopApprovalInput]
-    result: DesktopPermissionSettingsSnapshot
-  }
-  [IpcChannels.settingsUpdateCustomInstructions]: {
-    args: [input: UpdateDesktopCustomInstructionsInput]
-    result: DesktopSettingsSnapshot
-  }
+  [IpcChannels.browserPermissionSettings]: { args: []; result: BrowserPermissionSettings }
+  [IpcChannels.browserRevokeApproval]: { args: [input: { sessionId: string; origin: string }]; result: void }
   [IpcChannels.settingsUpdateNotificationMode]: {
     args: [input: UpdateDesktopNotificationModeInput]
     result: DesktopSettingsSnapshot
   }
   [IpcChannels.settingsUpdateNotificationSounds]: {
     args: [input: UpdateDesktopNotificationSoundsInput]
-    result: DesktopSettingsSnapshot
-  }
-  [IpcChannels.settingsUpdateReasoningVisibility]: {
-    args: [input: UpdateDesktopReasoningVisibilityInput]
     result: DesktopSettingsSnapshot
   }
   [IpcChannels.settingsUpdateBrowserDeveloperMode]: {
@@ -642,111 +421,15 @@ export interface IpcInvokeMap
     result: DesktopDaemonAutoStartSnapshot
   }
 
-  [IpcChannels.mcpSnapshot]: { args: []; result: DesktopMcpSnapshot }
-  [IpcChannels.mcpGetConfig]: {
-    args: [input: DesktopMcpGetConfigInput]
-    result: Record<string, unknown>
-  }
-  [IpcChannels.mcpExportConfig]: { args: []; result: DesktopMcpExportResult }
-  [IpcChannels.mcpAdd]: { args: [input: DesktopMcpAddInput]; result: DesktopMcpOperationResult }
-  [IpcChannels.mcpUpdate]: {
-    args: [input: DesktopMcpUpdateInput]
-    result: DesktopMcpOperationResult
-  }
-  [IpcChannels.mcpRemove]: {
-    args: [input: DesktopMcpRemoveInput]
-    result: DesktopMcpOperationResult
-  }
-  [IpcChannels.mcpSetEnabled]: {
-    args: [input: DesktopMcpSetEnabledInput]
-    result: DesktopMcpOperationResult
-  }
-  [IpcChannels.mcpLogin]: { args: [input: DesktopMcpLoginInput]; result: DesktopMcpLoginState }
-  [IpcChannels.mcpLoginStatus]: {
-    args: [input: DesktopMcpLoginOperationInput]
-    result: DesktopMcpLoginState
-  }
-  [IpcChannels.mcpCancelLogin]: {
-    args: [input: DesktopMcpLoginOperationInput]
-    result: DesktopMcpLoginState
-  }
-  [IpcChannels.mcpLogout]: { args: [input: DesktopMcpLogoutInput]; result: DesktopMcpSnapshot }
 
-  [IpcChannels.connectionsSnapshot]: { args: []; result: DesktopConnectionsSnapshot }
-  [IpcChannels.connectionsRuntimeStatus]: { args: []; result: DesktopRuntimeDelta }
-  [IpcChannels.connectionsFeishuConnect]: {
-    args: [input: DesktopFeishuConnectInput]
-    result: { feishu: FeishuChannelSnapshot; runtime: ChannelRuntimeStatus }
-  }
-  [IpcChannels.connectionsFeishuPatch]: {
-    args: [input: DesktopFeishuPatchInput]
-    result: { feishu: FeishuChannelSnapshot; runtime: ChannelRuntimeStatus }
-  }
-  [IpcChannels.connectionsFeishuRemove]: {
-    args: []
-    result: { feishu: FeishuChannelSnapshot; runtime: ChannelRuntimeStatus }
-  }
-  [IpcChannels.connectionsFeishuAllowAdd]: {
-    args: [input: DesktopFeishuAllowInput]
-    result: FeishuChannelSnapshot
-  }
-  [IpcChannels.connectionsFeishuAllowRemove]: {
-    args: [key: string]
-    result: FeishuChannelSnapshot
-  }
-  [IpcChannels.connectionsFeishuRegistrationStart]: {
-    args: [input: DesktopFeishuRegistrationStartInput]
-    result: DesktopFeishuRegistrationSnapshot
-  }
-  [IpcChannels.connectionsFeishuRegistrationStatus]: {
-    args: []
-    result: DesktopFeishuRegistrationSnapshot
-  }
-  [IpcChannels.connectionsFeishuRegistrationCancel]: {
-    args: []
-    result: DesktopFeishuRegistrationSnapshot
-  }
-  [IpcChannels.connectionsRuntimeStart]: { args: []; result: ChannelRuntimeStatus }
-  [IpcChannels.connectionsRuntimeStop]: { args: []; result: ChannelRuntimeStatus }
 
-  [IpcChannels.sessionReadAccess]: { args: [renew?: boolean]; result: DesktopSessionConnection }
+  [IpcChannels.sessionConnect]: { args: []; result: DesktopSessionConnectResult }
   [IpcChannels.sessionHostInfo]: { args: []; result: DesktopSessionHostInfo }
   [IpcChannels.sessionLocalProjectAvailability]: { args: [paths: string[]]; result: boolean[] }
   [IpcChannels.sessionDaemonStatus]: { args: []; result: DesktopDaemonStatus }
   [IpcChannels.sessionChooseProject]: { args: []; result: DesktopProjectDirectory | null }
   [IpcChannels.sessionReadLocalProjectDirectory]: { args: [path: string]; result: DesktopProjectDirectory }
-  [IpcChannels.sessionReadProjectGit]: { args: [path: string]; result: DesktopProjectDirectory }
-  [IpcChannels.sessionInspectProject]: {
-    args: [path: string]
-    result: DesktopProjectDetails
-  }
-  [IpcChannels.projectRename]: {
-    args: [input: RenameDesktopProjectInput]
-    result: DesktopProjectDetails["project"]
-  }
-  [IpcChannels.projectSetPinned]: {
-    args: [input: PinDesktopProjectInput]
-    result: DesktopProjectDetails["project"]
-  }
-  [IpcChannels.projectSetDefaultShell]: {
-    args: [input: SetDefaultDesktopProjectShellInput]
-    result: DesktopProjectDetails["project"]
-  }
-  [IpcChannels.projectRemove]: { args: [path: string]; result: void }
-  [IpcChannels.projectRebind]: {
-    args: [projectId: string]
-    result: DesktopProjectDetails["project"] | null
-  }
-  [IpcChannels.projectCheckoutBranch]: {
-    args: [input: CheckoutDesktopProjectBranchInput]
-    result: DesktopProjectDetails
-  }
-  [IpcChannels.projectCreateBranch]: {
-    args: [input: CreateDesktopProjectBranchInput]
-    result: DesktopProjectDetails
-  }
   [IpcChannels.sessionBindHost]: { args: [sessionId: string]; result: void }
-  [IpcChannels.scheduledActivityOpen]: { args: []; result: DesktopScheduledActivityUpdate }
   [IpcChannels.sessionBindHostAgent]: { args: [input: BindDesktopAgentSessionInput]; result: void }
   [IpcChannels.sessionUnbindHostAgent]: { args: [bindingId: string]; result: void }
   [IpcChannels.sessionUnbindHost]: { args: []; result: void }
@@ -760,28 +443,16 @@ export interface IpcInvokeMap
   [IpcChannels.computerControl]: { args: [input: DesktopComputerControl]; result: boolean }
   [IpcChannels.computerListAppGrants]: { args: []; result: DesktopComputerAppGrant[] }
   [IpcChannels.computerRevokeAppGrant]: { args: [id: string]; result: DesktopComputerAppGrant[] }
-  [IpcChannels.sessionCheckPromptAccepted]: { args: [input: { sessionId: string; inputId: string }]; result: boolean }
   [IpcChannels.sessionCancelPendingComputerPrompt]: { args: [sessionId: string]; result: void }
-  [IpcChannels.sessionReplyHostPermission]: {
-    args: [input: ReplyDesktopPermissionInput]
+  [IpcChannels.sessionReplyComputerPermission]: {
+    args: [input: ReplyDesktopComputerPermissionInput]
     result: void
-  }
-  [IpcChannels.sessionSetDefaultModel]: {
-    args: [input: SetDefaultDesktopModelInput]
-    result: DesktopRuntimeBootstrap
   }
 
-  [IpcChannels.attachmentOpen]: {
+  [IpcChannels.workspaceOpenAttachment]: {
     args: [input: DesktopAttachmentAssetInput]
     result: void
   }
-  [IpcChannels.attachmentSaveAs]: {
-    args: [input: DesktopAttachmentAssetInput]
-    result: { saved: boolean }
-  }
-  [IpcChannels.attachmentStorageScan]: { args: []; result: AttachmentStorageReport }
-  [IpcChannels.attachmentStorageRepair]: { args: []; result: AttachmentStorageRepairResult }
-  [IpcChannels.attachmentStorageGc]: { args: []; result: AttachmentStorageGcResult }
 
   [IpcChannels.workspaceListFiles]: {
     args: [input: WorkspaceListFilesInput]
@@ -813,15 +484,15 @@ export interface IpcInvokeMap
   }
 
   [IpcChannels.gitChanges]: {
-    args: [input: DesktopGitChangesInput]
+    args: [input: Omit<DesktopGitChangesInput, "sessionId">]
     result: DesktopGitChangesResult
   }
   [IpcChannels.gitFileDiff]: {
-    args: [input: DesktopGitFileDiffInput]
+    args: [input: Omit<DesktopGitFileDiffInput, "sessionId">]
     result: DesktopGitFileDiffResult
   }
   [IpcChannels.gitIsRepository]: {
-    args: [input: DesktopGitIsRepositoryInput]
+    args: [input: Omit<DesktopGitIsRepositoryInput, "sessionId">]
     result: DesktopGitIsRepositoryResult
   }
 
@@ -839,60 +510,12 @@ export interface IpcInvokeMap
   }
 
   [IpcChannels.terminalCreate]: {
-    args: [input: DesktopTerminalCreateInput]
+    args: [input: DesktopTerminalCreateInput, libraryID: string]
     result: DesktopTerminalRecord
-  }
-  [IpcChannels.terminalWrite]: {
-    args: [input: DesktopTerminalWriteInput]
-    result: void
-  }
-  [IpcChannels.terminalResize]: {
-    args: [input: DesktopTerminalResizeInput]
-    result: void
-  }
-  [IpcChannels.terminalRead]: {
-    args: [input: DesktopTerminalReadInput]
-    result: DesktopTerminalReadResult
-  }
-  [IpcChannels.terminalKill]: {
-    args: [terminalId: string]
-    result: void
-  }
-  [IpcChannels.terminalList]: {
-    args: []
-    result: DesktopTerminalRecord[]
   }
   [IpcChannels.terminalListShells]: {
     args: []
     result: DesktopDetectedTerminalShell[]
-  }
-  [IpcChannels.scheduleStatus]: { args: []; result: DesktopScheduledStatus }
-  [IpcChannels.scheduleList]: { args: []; result: DesktopScheduledTask[] }
-  [IpcChannels.scheduleCreate]: {
-    args: [input: CreateDesktopScheduledTaskInput]
-    result: DesktopScheduledTask
-  }
-  [IpcChannels.scheduleUpdate]: {
-    args: [id: string, input: UpdateDesktopScheduledTaskRequest]
-    result: DesktopScheduledTask
-  }
-  [IpcChannels.scheduleRemove]: { args: [id: string]; result: void }
-  [IpcChannels.scheduleRunNow]: {
-    args: [input: RunDesktopScheduledTaskInput]
-    result: RunDesktopScheduledTaskResult
-  }
-  [IpcChannels.schedulePendingRuns]: { args: []; result: PreparedScheduleRun[] }
-  [IpcChannels.scheduleReconcileRun]: {
-    args: [target: PreparedScheduleRun]
-    result: ReconcileDesktopScheduledRunResult
-  }
-  [IpcChannels.scheduleListRuns]: {
-    args: [input: ListDesktopScheduledRunsInput]
-    result: DesktopScheduledRun[]
-  }
-  [IpcChannels.scheduleSetRunUnread]: {
-    args: [id: string, unread: boolean]
-    result: DesktopScheduledRun
   }
   [IpcChannels.noteList]: { args: []; result: DesktopNote[] }
   [IpcChannels.noteOrganizationGet]: { args: []; result: DesktopNoteOrganizationSnapshot }
@@ -910,100 +533,8 @@ export interface IpcInvokeMap
   }
   [IpcChannels.noteRemove]: { args: [id: string]; result: void }
   [IpcChannels.noteOpenDirectory]: { args: []; result: void }
-  [IpcChannels.providerSnapshot]: {
-    args: [input?: { refresh?: boolean }]
-    result: DesktopProviderSnapshot
-  }
-  [IpcChannels.providerConnect]: {
-    args: [input: ConnectDesktopProviderInput]
-    result: DesktopProviderSnapshot
-  }
-  [IpcChannels.providerDisconnect]: {
-    args: [input: DisconnectDesktopProviderInput]
-    result: DesktopProviderSnapshot
-  }
-  [IpcChannels.providerCatalogHeadersUpdate]: {
-    args: [input: UpdateDesktopCatalogProviderHeadersInput]
-    result: DesktopProviderSnapshot
-  }
-  [IpcChannels.providerCustomCreate]: {
-    args: [input: DesktopCustomProviderInput]
-    result: DesktopProviderSnapshot
-  }
-  [IpcChannels.providerCustomUpdate]: {
-    args: [input: UpdateDesktopCustomProviderInput]
-    result: DesktopProviderSnapshot
-  }
-  [IpcChannels.providerCustomRemove]: {
-    args: [input: RemoveDesktopCustomProviderInput]
-    result: DesktopProviderSnapshot
-  }
   [IpcChannels.pluginLoadIcon]: {
     args: [input: { src: string }]
     result: string | null
-  }
-  [IpcChannels.pluginSnapshot]: {
-    args: [input: DesktopPluginContextInput]
-    result: DesktopPluginSnapshot
-  }
-  [IpcChannels.pluginEnable]: {
-    args: [input: DesktopPluginActionInput]
-    result: DesktopPluginSnapshot
-  }
-  [IpcChannels.pluginDisable]: {
-    args: [input: DesktopPluginActionInput]
-    result: DesktopPluginSnapshot
-  }
-  [IpcChannels.pluginUninstall]: {
-    args: [input: DesktopPluginActionInput]
-    result: DesktopPluginSnapshot
-  }
-  [IpcChannels.pluginImportArchive]: {
-    args: [input: DesktopPluginArchiveImportInput]
-    result: DesktopPluginArchiveImportResult
-  }
-  [IpcChannels.pluginConfirmArchive]: {
-    args: [input: DesktopPluginArchiveConfirmInput]
-    result: DesktopPluginArchiveConfirmResult
-  }
-  [IpcChannels.pluginCancelArchive]: {
-    args: [input: DesktopPluginArchiveCancelInput]
-    result: void
-  }
-  [IpcChannels.marketplaceCatalog]: { args: [input: { cwd: string; refresh?: boolean }]; result: import("@vykor/protocol").MarketplaceCatalog }
-  [IpcChannels.marketplaceAddSource]: { args: [input: { url: string }]; result: { sources: import("@vykor/protocol").MarketplaceSource[] } }
-  [IpcChannels.marketplaceSetSourceEnabled]: { args: [input: { sourceId: string; enabled: boolean }]; result: { sources: import("@vykor/protocol").MarketplaceSource[] } }
-  [IpcChannels.marketplaceRemoveSource]: { args: [input: { sourceId: string }]; result: { sources: import("@vykor/protocol").MarketplaceSource[] } }
-  [IpcChannels.marketplacePreview]: { args: [input: import("@vykor/protocol").MarketplaceSelection]; result: import("./plugin-types").DesktopMarketplacePreview }
-  [IpcChannels.marketplaceConfirm]: { args: [input: DesktopPluginArchiveConfirmInput]; result: import("@vykor/protocol").MarketplaceOperation }
-  [IpcChannels.marketplaceCancel]: { args: [input: { selectionId: string }]; result: void }
-  [IpcChannels.marketplaceOperation]: { args: [input: { cwd: string; operationId: string }]; result: import("@vykor/protocol").MarketplaceOperation }
-  [IpcChannels.pluginImportGit]: {
-    args: [input: DesktopPluginGitImportInput]
-    result: DesktopPluginGitImportResult
-  }
-  [IpcChannels.pluginConfirmGit]: {
-    args: [input: DesktopPluginArchiveConfirmInput]
-    result: DesktopPluginGitConfirmResult
-  }
-  [IpcChannels.pluginCancelGit]: {
-    args: [input: DesktopPluginArchiveCancelInput]
-    result: void
-  }
-  [IpcChannels.skillSnapshot]: {
-    args: [input: DesktopSkillSnapshotInput]
-    result: DesktopSkillSnapshot
-  }
-  [IpcChannels.skillMarketplace]: {
-    args: []
-    result: DesktopSkillMarketplaceCatalog
-  }
-  [IpcChannels.skillMarketplaceInstall]: {
-    args: [input: DesktopSkillMarketplaceInstallInput]
-    result: DesktopSkillSnapshot
-  }
-  [IpcChannels.skillRemove]: {
-    args: [input: DesktopSkillRemoveInput]
-    result: DesktopSkillSnapshot
   }
 }

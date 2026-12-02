@@ -18,6 +18,7 @@
 | [hooks-service.ts](./hooks-service.ts) | `createDefaultHooksService` |
 | [marketplace-service.ts](./marketplace-service.ts) | `MarketplaceServiceOptions`、`createMarketplaceService`、`PluginMarketplaceService` |
 | [output-style-service.ts](./output-style-service.ts) | `createDefaultOutputStyleService` |
+| [plugin-archive-upload.ts](./plugin-archive-upload.ts) | 暂存本次上传的插件包，交给预览或安装处理，随后清理临时目录。 |
 | [plugin-service.ts](./plugin-service.ts) | `PluginArchiveFailure`、`createDefaultPluginService` |
 
 ## 测试与维护

@@ -4,15 +4,28 @@ import { CURRENT_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "@vykor/protoc
 import { pluginAppHarness } from "../../../test-helpers/plugin-app-harness.js";
 import { getInstalledPluginStorePath } from "@vykor/host-config";
 import { updateInstalledPluginStore } from "@vykor/plugins";
+import { openDesktopDocument } from "./desktop-document-fixture.js";
 const cleanups: Array<() => Promise<void>> = [];
-it("admits a captured App context only for the staged credential and reconciles it without the lease", async () => {
+it("reports model readiness for the original app without changing its grant", async () => {
+  const h = await pluginAppHarness("native-tools"); cleanups.push(h.close);
+  const apps = h.client().pluginApps;
+  await expect(apps.prepare(h.opened.source)).resolves.toMatchObject({ modelReady: true, availability: { canMessage: true } });
+
+  h.store().sessions.update(h.session.id, { model: "missing", metadata: {
+    ...h.session.metadata, runtime: { provider: "fixture", model: "missing" },
+  } });
+  await expect(apps.prepare(h.opened.source)).resolves.toMatchObject({ modelReady: false, availability: { canMessage: true } });
+  await expect(apps.prepare({ ...h.opened.source, appId: "missing" })).rejects.toMatchObject({ status: 404 });
+  expect(h.modelCalls()).toBe(0);
+}, 30_000);
+
+it("admits a captured App context only for the staged Desktop document and reconciles it without the lease", async () => {
   const h = await pluginAppHarness("native-tools"); cleanups.push(h.close);
   const origin = "http://127.0.0.1:44100";
-  const claim = async () => (await (await h.raw("/session-access", { origin, includeUnassigned: true,
-    operations: ["prompt", "prompt.reconcile"],
-  })).json()).token as string;
-  const post = (token: string, path: string, body: object) => h.server().app.request(path, {
-    method: "POST", headers: { origin, authorization: `Bearer ${token}`, [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION) },
+  const { url } = await h.server().listen();
+  const claim = () => openDesktopDocument(url, "app-token", origin);
+  const post = ({ headers }: Awaited<ReturnType<typeof claim>>, path: string, body: object) => h.server().app.request(path, {
+    method: "POST", headers: { ...headers, authorization: "Bearer app-token", [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION) },
     body: JSON.stringify(body),
   });
   const writer = await claim();
@@ -29,12 +42,17 @@ it("admits a captured App context only for the staged credential and reconciles 
   const hostPath = `/sessions/${sessionID}/host-prompt-context`;
   const revoke = (captureID: string) => h.server().app.request(hostPath, {
     method: "DELETE", headers: { authorization: "Bearer app-token", [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION) },
-    body: JSON.stringify({ libraryID, inputID, rendererToken: writer, origin, captureID }),
+    body: JSON.stringify({ libraryID, inputID, desktopDocumentId: writer.id, captureID }),
   });
   const displaced = randomUUID();
   const stage = (captureID: string) => h.raw(hostPath, {
-    libraryID, inputID, rendererToken: writer, origin, captureID, contexts: [captured],
+    libraryID, inputID, desktopDocumentId: writer.id, captureID, contexts: [captured],
   });
+  const restricted = await openDesktopDocument(url, "app-token", origin, []);
+  const denied = await h.raw(hostPath, {
+    libraryID, inputID, desktopDocumentId: restricted.id, captureID: randomUUID(), contexts: [captured],
+  });
+  expect(denied.status).toBe(403);
   expect((await stage(displaced)).status).toBe(204);
   expect((await revoke(displaced)).status).toBe(204);
   expect((await post(writer, path, { ...request, appContextCaptureID: displaced })).status).toBe(403);
@@ -66,7 +84,7 @@ it("admits a captured App context only for the staged credential and reconciles 
   expect(h.store().conversations.getInput(inputID)).toBeUndefined();
   const captureID = randomUUID();
   expect((await h.raw(`/sessions/${sessionID}/host-prompt-context`, {
-    libraryID, inputID, rendererToken: writer, origin, captureID, contexts: [captured],
+    libraryID, inputID, desktopDocumentId: writer.id, captureID, contexts: [captured],
   })).status).toBe(204);
   expect((await post(otherWriter, path, { ...request, appContextCaptureID: captureID })).status).toBe(403);
   const submitted = await post(writer, path, { ...request, appContextCaptureID: captureID });

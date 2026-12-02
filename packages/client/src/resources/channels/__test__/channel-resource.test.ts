@@ -74,17 +74,23 @@ describe("ChannelResource runtime and onboarding methods", () => {
 
   it("drives the registration endpoints", async () => {
     const { resource, calls } = makeResource();
-    await resource.startFeishuRegistration({ domain: "lark" });
+    const target = { instanceId: "test-instance", requestId: "original-request", expectedAttempt: 0 };
+    await resource.startFeishuRegistration({ ...target, domain: "lark" });
     await resource.feishuRegistrationStatus();
-    await resource.cancelFeishuRegistration();
+    await resource.getFeishuRegistrationRequest(target);
+    await resource.cancelFeishuRegistration({ instanceId: "test-instance", expectedAttempt: 2 });
     expect(calls[0]).toMatchObject({
       path: "/channels/feishu/registration",
-      options: { method: "POST", body: { domain: "lark" } },
+      options: { method: "POST", body: { ...target, domain: "lark" } },
     });
     expect(calls[1]?.options).toMatchObject({});
     expect(calls[2]).toMatchObject({
+      path: "/channels/feishu/registration/requests/original-request",
+      options: { query: { instanceId: "test-instance", expectedAttempt: 0 } },
+    });
+    expect(calls[3]).toMatchObject({
       path: "/channels/feishu/registration",
-      options: { method: "DELETE" },
+      options: { method: "DELETE", body: { instanceId: "test-instance", expectedAttempt: 2 } },
     });
   });
 });

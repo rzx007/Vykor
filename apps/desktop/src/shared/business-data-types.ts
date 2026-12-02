@@ -25,7 +25,8 @@ export interface DesktopBusinessDataApi extends BusinessDataApi {
     unresolvedSessionIds?: string[]
   ): Promise<BusinessDataRecord>
   acknowledgeUnresolvedComposer(sourceDigest: string): Promise<void>
-  classifySessions(ids: string[]): Promise<Record<string, "persistent" | "memory" | "unknown">>
+  /** Available only in the legacy data root maintenance window. */
+  classifySessions?(ids: string[]): Promise<Record<string, "persistent" | "memory" | "unknown">>
   onFlushRequested(listener: (freeze?: boolean) => Promise<void>, onExportResumed?: () => void): () => void
 }
 export const BusinessDataChannels = {

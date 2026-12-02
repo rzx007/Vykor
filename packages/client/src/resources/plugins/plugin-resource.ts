@@ -85,32 +85,36 @@ export class PluginResource {
 
   /** `POST /plugins/archive/preview` */
   async previewArchive(
-    input: { cwd: string; archivePath: string },
+    { cwd, archive }: { cwd: string; archive: File },
     options: { signal?: AbortSignal } = {},
   ): Promise<PluginArchivePreview> {
-    return await this.transport.request<PluginArchivePreview>("/plugins/archive/preview", {
-      method: "POST",
-      body: input,
-      signal: options.signal,
-    });
+    return this.uploadArchive("/plugins/archive/preview", archive, { cwd }, options.signal);
   }
 
   /** `POST /plugins/archive/install` */
   async installArchive(
-    input: {
+    { archive, ...approval }: {
       cwd: string;
-      archivePath: string;
+      archive: File;
       expectedArchiveDigest: string;
       approvedPermissions: string[];
       allowSourceChange?: boolean;
     },
     options: { signal?: AbortSignal } = {},
   ): Promise<{ message: string }> {
-    return await this.transport.request<{ message: string }>("/plugins/archive/install", {
+    return this.uploadArchive("/plugins/archive/install", archive, approval, options.signal);
+  }
+
+  private async uploadArchive<T>(path: string, archive: File, metadata: object, signal?: AbortSignal): Promise<T> {
+    const body = new FormData();
+    body.set("metadata", JSON.stringify(metadata));
+    body.set("archive", archive);
+    const response = await this.transport.requestResponse(path, {
       method: "POST",
-      body: input,
-      signal: options.signal,
+      body,
+      signal,
     });
+    return await response.json() as T;
   }
 
   /** `POST /plugins/git/preview` */

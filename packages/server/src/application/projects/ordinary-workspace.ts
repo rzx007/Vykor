@@ -7,6 +7,11 @@ import { createDesktopGitWorktree } from "./desktop-git-workspaces.js";
 import { runWorkspaceGit, type WorkspaceGitEnvironment } from "./workspace-git.js";
 
 type GitEnvironment = WorkspaceGitEnvironment;
+export interface WorktreeDirectoryIdentity {
+  device: string;
+  inode: string;
+  created?: string;
+}
 type WorkspaceInput = {
   id: string; cwd: string; settingsRoot?: string; dataRoot: string;
   location: "current" | "worktree"; environment: GitEnvironment; assertCurrent(): void;
@@ -29,6 +34,25 @@ export async function verifyOrdinaryDirectory(path: string): Promise<void> {
     throw new Error("工作目录的实际路径已变化。");
 }
 
+export async function readWorktreeDirectoryIdentity(path: string): Promise<WorktreeDirectoryIdentity | undefined> {
+  try {
+    const stats = await lstat(path, { bigint: true });
+    if (!stats.isDirectory() || stats.isSymbolicLink()) throw new Error("独立工作目录已被替换。");
+    if (stats.ino <= 0n) throw new Error("文件系统无法核对原工作目录身份。");
+    return {
+      device: String(stats.dev), inode: String(stats.ino),
+      ...(stats.birthtimeNs > 0n && { created: String(stats.birthtimeNs) }),
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+export function matchesWorktreeDirectoryIdentity(expected: WorktreeDirectoryIdentity, actual: WorktreeDirectoryIdentity) {
+  return expected.device === actual.device && expected.inode === actual.inode &&
+    (expected.created === undefined || expected.created === actual.created);
+}
+
 export async function inspectOrdinaryWorktreeBase(input: WorkspaceInput): Promise<string | undefined> {
   if (!input.settingsRoot || input.location !== "worktree") return;
   const runGit = ordinaryGitRunner(input);
@@ -41,6 +65,7 @@ export async function inspectOrdinaryWorktreeBase(input: WorkspaceInput): Promis
 
 export async function prepareOrdinaryWorkspace(input: WorkspaceInput & { baseCommit?: string }): Promise<{
   id: string; path: string; branch: string; baseCommit: string; managedByDaemon: true; environment: GitEnvironment;
+  directoryIdentity?: WorktreeDirectoryIdentity;
 } | undefined> {
   if (!input.settingsRoot || input.location === "worktree") {
     const parent = dirname(input.cwd);
@@ -82,7 +107,9 @@ export async function prepareOrdinaryWorkspace(input: WorkspaceInput & { baseCom
       top.stdout.trim().replace(/\\/g, "/").toLowerCase() !== pathForGit(tree.path).replace(/\\/g, "/").toLowerCase() ||
       currentBranch.stdout.trim() !== branch || projectGit.stdout.trim() !== worktreeGit.stdout.trim())
     throw new Error("Git 工作目录、当前分支或主仓库登记无法核对。");
-  return { id: input.id, path: tree.path, branch, baseCommit, managedByDaemon: true, environment: input.environment };
+  const directoryIdentity = await readWorktreeDirectoryIdentity(tree.path).catch(() => undefined);
+  return { id: input.id, path: tree.path, branch, baseCommit, managedByDaemon: true, environment: input.environment,
+    ...(directoryIdentity && { directoryIdentity }) };
 }
 
 function ordinaryGitRunner(input: WorkspaceInput): GitRunner {

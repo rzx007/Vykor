@@ -8,6 +8,9 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@renderer/stores/desktop-session", () => ({
   useDesktopSessionStore: { getState: () => ({ refreshBootstrap: async () => {} }) },
 }))
+vi.mock("@renderer/stores/desktop-session/sidebar-query", () => ({
+  useSidebarConnection: () => connection,
+}))
 import { DefaultPermissionControl, RuntimeDefaultControl } from "../general-quick-controls"
 let container: HTMLDivElement, root: Root
 const permission = { mode: "ask" as const, deniedTools: ["Shell"] }
@@ -21,17 +24,17 @@ const runtime = {
   source: "用户默认",
 }
 const save = vi.fn(async () => ({ ...runtime, restartRequired: true }))
+const connection = {
+  signal: new AbortController().signal,
+  platform: { system: { runtimeEnvironment: async () => runtime, saveRuntimeEnvironment: save,
+    permissionSettings: async () => ({ permission: update.mock.results.at(-1) ? (await update.mock.results.at(-1)!.value).permission : permission }),
+    updatePreferences: update,
+  } },
+}
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   update.mockClear()
   save.mockClear()
-  Object.defineProperty(window, "desktop", {
-    configurable: true,
-    value: {
-      permissionSettings: { snapshot: async () => ({ permission }), update },
-      runtimeSettings: { snapshot: async () => runtime, save },
-    },
-  })
   container = document.createElement("div")
   document.body.append(container)
   root = createRoot(container)
@@ -63,13 +66,13 @@ it("requires confirmation for full access and preserves existing restrictions", 
   expect(update).toHaveBeenCalledWith({
     permission: { ...permission, mode: "full_access" },
     expectedPermission: permission,
-  })
+  }, { signal: connection.signal })
 })
 it("keeps shell and variable settings when changing only the default environment", async () => {
   await act(async () => root.render(<RuntimeDefaultControl />))
   await selectOption("智能体默认环境", "WSL")
-  expect(save).toHaveBeenCalledWith({
-    config: { ...runtime.userConfig, kind: "wsl" },
-    expected: runtime.userConfig,
-  })
+  expect(save).toHaveBeenCalledWith(
+    { config: { ...runtime.userConfig, kind: "wsl" }, expected: runtime.userConfig },
+    { signal: connection.signal }
+  )
 })

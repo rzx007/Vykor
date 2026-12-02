@@ -98,14 +98,16 @@ export class PluginAppResource {
       body: parseOpenPluginAppInput(input),
     })
   }
-  prepare(
+  async prepare(
     source: PluginAppSource,
     options: RequestOptions = {}
-  ): Promise<PluginAppResponse> {
-    return this.transport.request(path(source) + "/prepare", {
+  ): Promise<PluginAppResponse & { modelReady: boolean }> {
+    const response = await this.transport.request<PluginAppResponse & { modelReady: boolean }>(path(source) + "/prepare", {
       ...options,
       method: "POST",
     })
+    if (typeof response?.modelReady !== "boolean") throw new Error("plugin_app_model_readiness_missing")
+    return response
   }
   openToolResult(
     { sessionId, sourcePartId }: { sessionId: string; sourcePartId: string },

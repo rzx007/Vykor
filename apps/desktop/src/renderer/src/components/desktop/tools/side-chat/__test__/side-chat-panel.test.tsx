@@ -73,7 +73,7 @@ beforeEach(() => {
   snapshots.clear()
   parentByChild.clear()
   resetDesktopSessionStore()
-  window.desktop.sessions = { readAccess: vi.fn() } as never
+  window.desktop.sessions = { connect: vi.fn() } as never
   window.desktop.settings = { snapshot: async () => ({ showReasoning: false }), onUpdated: () => () => {} } as never
   window.desktop.clipboard = { writeText: async () => {} } as never
   const lifetime = new AbortController()

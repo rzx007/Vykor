@@ -137,9 +137,10 @@ export interface DesktopRuntimeState {
 
 export interface BootstrapActions {
   initialize: () => Promise<void>
+  attachDaemonEvents: () => () => void
   restoreComposerRecovery: () => Promise<void>
   refreshBootstrap: () => Promise<void>
-  refreshSidebar: (renew?: boolean) => Promise<void>
+  refreshSidebar: () => Promise<void>
 }
 
 export interface ProjectActions {
@@ -273,7 +274,7 @@ export interface PromptActions {
   replyPermission: (
     permissionId: string,
     status: "approved" | "denied",
-    decision?: "once" | "session",
+    decision?: "once",
     answer?: string,
     sessionId?: string,
     target?: { view: DesktopSessionView | null; access?: SessionReadAccess }

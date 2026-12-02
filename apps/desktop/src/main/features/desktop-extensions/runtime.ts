@@ -48,7 +48,7 @@ export function createDesktopExtensions(ctx: AppContext) {
         return {
           client: grant.client,
           signal: grant.signal,
-          readAccessId: grant.credential.readAccessId,
+          readAccessId: grant.connection.connectionId,
           storePath,
           resources: grant.scopedClient.desktopExtensions,
           checkDaemonReplacement: () =>

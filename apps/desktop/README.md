@@ -6,8 +6,8 @@
 
 真正首次安装且尚未开启常驻时，侧边栏底部会显示一次「保持后台运行」引导。开启成功或选择「暂不开启」后该区域永久消失；升级安装不会补发引导。安装身份和引导状态保存在 Desktop 的 `desktop-preferences.json`，与 `daemon.autoStart` 分开管理。
 
-Desktop 和 CLI 可以共用独立 daemon。桌面主进程用 `@rzx/client/service` 查找或按需拉起无窗口后台，通过 `@rzx/client` 处理会话、附件和权限请求并订阅事件。后台声明支持浏览器桥接时，桌面会接入桥接，供 Agent 请求操作本机浏览器标签页。
-普通会话、文件、附件读取和扩展目录由可信桌面界面用限权 SDK 连接直读 daemon。定时任务、设置、渠道、MCP 和插件管理仍经具名 IPC 交给主进程，主进程持有原有管理连接并调用同一 SDK。无窗口入口、登记和系统启动项使用 `@vykor/server/daemon-host`。应用安装包自带后台，窗口关闭后按需进程可继续处理任务。常驻开关控制登录启动与异常恢复。
+Desktop 和 CLI 可以共用独立 daemon。桌面主进程用 `@rzx/client/service` 查找或按需拉起无窗口后台，工作台通过 `@rzx/client` 处理会话、附件和权限请求并订阅事件。后台声明支持浏览器桥接时，桌面会接入桥接，供 Agent 请求操作本机浏览器标签页。
+可信桌面主窗口复用普通会话的 SDK 连接，直接读写定时任务、项目、会话 Git 审阅、附件存储、插件、技能、MCP、渠道和 daemon 设置，也直接订阅定时活动和终端流。Main 为窗口领取和撤销凭据，并执行系统对话框、原生能力、离线文件操作及本机维护。无窗口入口、登记和系统启动项使用 `@vykor/server/daemon-host`。应用安装包自带后台，窗口关闭后按需进程可继续处理任务。常驻开关控制登录启动与异常恢复。
 
 内置便签通过 IPC 读写 `data/desktop/notes/`，关闭后台后仍可以编辑。升级会在保留旧库和 Markdown 的前提下导入。桌面设置可同时备份后台会话和本地便签，或将旧备份恢复到新目录。 [便签主进程说明](src/main/features/notes/README.md)
 
@@ -26,7 +26,9 @@ Electron + React desktop shell for Vykor.
 - [src/main/features/computer](src/main/features/computer/README.md)：电脑操作可信入口、本机后台连接和断线撤权。
 - [src/main/features/daemon-autostart](src/main/features/daemon-autostart/README.md)：无窗口后台启动、系统常驻设置与默认回复语言初始化。
 - [src/main/features/settings](src/main/features/settings/README.md)：桌面设置读写、输入校验和快照。
-- [src/main/features/plugin](src/main/features/plugin/README.md): 插件列表、归档和市场安装、权限确认及操作结果。
+- [插件管理页面](src/renderer/src/components/desktop/plugin-page/plugins/README.md)通过 SDK 查询插件、预览与安装归档或市场插件、确认安装权限。
+- [本机工作区](src/main/features/workspace/README.md)提供离线文件访问和 Git 审阅。
+- 附件另存为通过原会话 SDK 下载，再交给 Chromium 保存。需要用系统关联程序打开时，由 [本机工作区](src/main/features/workspace/README.md) 核对原会话并临时落盘。
 - [桌面窗口扩展](src/main/features/desktop-extensions/README.md)负责挂载插件页面、检查当前授权、导入起始页图片与保存偏好。
 - `src/preload`: safe renderer-facing desktop API exposed as `window.desktop`.
 - [src/renderer](src/renderer/README.md)：主窗口页面入口、镂空名称启动画面、主题恢复与就绪退场。

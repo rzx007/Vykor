@@ -30,6 +30,3 @@ export function sessionUpdateInput(input: Wire.UpdateSessionInput): App.UpdateSe
     ...(input.agent !== undefined ? { agent: input.agent } : {}),
     ...(input.metadata !== undefined ? { metadata: input.metadata } : {}) };
 }
-export function sessionClearWorktreeInput(input: Wire.ClearSessionWorktreeBindingInput): App.ClearSessionWorktreeBindingInput {
-  return { id: input.id, path: input.path, branch: input.branch };
-}

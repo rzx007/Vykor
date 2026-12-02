@@ -35,12 +35,12 @@ it.each(["attachment", "computer-plan", "computer-archived"] as const)(
       ? { items: [], attachments: [file], draftAttachmentIds: ["draft-1"] }
       : { requireComputer: true }) }
     const saved = { ...recovery, submissions: [entry] }
-    const checkPromptAccepted = vi.fn(async () => false)
     const sendPrompt = vi.fn(async () => { throw new Error("当前会话的电脑操作暂不可用") })
     vi.stubGlobal("window", { desktop: {
-      businessData: businessDataFixture, sessions: { ...scoped, checkPromptAccepted, sendPrompt },
+      businessData: businessDataFixture, sessions: { ...scoped, sendPrompt },
     } })
-    const connection = sidebarQuery.connect(await scoped.readAccess())
+    const connection = sidebarQuery.connect(await scoped.connect())
+    const lookup = vi.spyOn(connection, "hasPromptInput")
     const creationReceipt = vi.spyOn(connection, "reconcileCreation").mockResolvedValue({ status: "created", session: view.session })
     const promptReceipt = vi.spyOn(connection, "reconcilePrompt").mockResolvedValue({ status: "admitted", sessionID, inputID, runID: "run" })
     detach = attachDesktopSessionEvents()
@@ -57,7 +57,7 @@ it.each(["attachment", "computer-plan", "computer-archived"] as const)(
     } else {
       await expect(result).rejects.toThrow("当前会话的电脑操作暂不可用")
       expect(promptReceipt).not.toHaveBeenCalled()
-      expect(checkPromptAccepted).toHaveBeenCalledExactlyOnceWith({ sessionId: sessionID, inputId: inputID })
+      expect(lookup).toHaveBeenCalledExactlyOnceWith({ sessionID, inputID }, expect.any(AbortSignal))
       expect(sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: inputID, requireComputer: true }))
       expect(useDesktopSessionStore.getState().sessionRuntimes[sessionID]?.pendingPromptSubmissions[inputID])
         .toMatchObject({ requireComputer: true, phase: "failed" })
@@ -107,7 +107,7 @@ it.each([
       businessData: businessDataFixture,
       sessions: scoped,
     } })
-    sidebarQuery.connect(await scoped.readAccess())
+    sidebarQuery.connect(await scoped.connect())
     detach = attachDesktopSessionEvents()
     await businessDataFixture.write({ kind: "composer" }, recovery, null)
     useDesktopSessionStore.setState({
@@ -138,7 +138,7 @@ it("uses the project's plan default when choosing the first prompt's route", asy
     sessions: { ...scoped, sendPrompt: hostSend },
     computer: { getSettings: async () => ({ enabled: true }) },
   } })
-  const connection = sidebarQuery.connect(await scoped.readAccess())
+  const connection = sidebarQuery.connect(await scoped.connect())
   const prepared = vi.spyOn(connection, "prepare")
   const catalog = vi.spyOn(connection, "models").mockResolvedValue({ models: [], workMode: "plan" })
   vi.spyOn(connection, "writeAccess").mockResolvedValue({

@@ -159,10 +159,10 @@ export function ImageViewerPanel({
               name={name}
               isCurrent={isCurrent}
               onOpenOriginal={
-                source.kind === "attachment" && typeof window.desktop?.attachments?.open === "function"
+                source.kind === "attachment" && typeof window.desktop?.workspace?.openAttachment === "function"
                   ? async () => {
                       if (isCurrent?.())
-                        return window.desktop.attachments.open(attachmentHostInput(source))
+                        return window.desktop.workspace.openAttachment(attachmentHostInput(source))
                     }
                   : undefined
               }

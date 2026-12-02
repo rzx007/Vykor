@@ -1,4 +1,7 @@
-import { useEffect, useId, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
+import { VykorApiError, type ChannelResource, type FeishuRegistrationRequestInput } from "@rzx/client"
+import type { SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
+import QRCode from "qrcode"
 import {
   CircleCheck,
   Clock3,
@@ -48,6 +51,7 @@ import type {
 } from "@shared/channel-types"
 import { FeishuConnectionIcon } from "./connection-channel-row"
 import { errorMessage } from "../shared/settings-error-message"
+import { readChannelSnapshot } from "./channel-snapshot"
 
 const ACTIVE_REGISTRATION = new Set([
   "starting",
@@ -59,13 +63,21 @@ const ACTIVE_REGISTRATION = new Set([
 
 // 注册服务只有一个扫码任务；页面退出后也要等待旧任务取消，才能开启新任务。
 let registrationOperation: Promise<void> = Promise.resolve()
+type Scan = { target: FeishuRegistrationRequestInput; attempt?: number; retry?: boolean; closeRequested?: boolean }
+const scans = new Map<string, Scan>()
 
 export function FeishuConnectionDialog({
+  channels,
+  signal,
+  getLibrary,
   open,
   snapshot,
   onOpenChange,
   onConnected,
 }: {
+  channels: ChannelResource
+  signal: AbortSignal
+  getLibrary: SidebarConnection["library"]
   open: boolean
   snapshot: DesktopConnectionsSnapshot | null
   onOpenChange: (open: boolean) => void
@@ -75,6 +87,8 @@ export function FeishuConnectionDialog({
   const [method, setMethod] = useState<"scan" | "manual">("scan")
   const [attempt, setAttempt] = useState(0)
   const [registration, setRegistration] = useState<DesktopFeishuRegistrationSnapshot | null>(null)
+  const [checkRequired, setCheckRequired] = useState(false)
+  const checkNow = useRef<() => void>(() => {})
   const [error, setError] = useState<string | null>(null)
   const [synced, setSynced] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -88,62 +102,162 @@ export function FeishuConnectionDialog({
 
   useEffect(() => {
     if (!open || method !== "scan") return
-    const connections = window.desktop.connections
+    const options = { signal }
     let cancelled = false
-    let started = false
     let finished = false
+    let checking = false
+    let libraryId: string | undefined
+    let scan: Scan | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
+    let qr: { url: string; dataUrl: string | undefined } | undefined
+    const clearScan = (): void => {
+      if (libraryId && scans.get(libraryId) === scan) scans.delete(libraryId)
+    }
     const accept = async (value: DesktopFeishuRegistrationSnapshot): Promise<void> => {
-      if (cancelled) return
+      if (!scan || signal.aborted || value.instanceId !== scan.target.instanceId ||
+        (scan.attempt !== undefined && value.attempt !== scan.attempt)) throw new Error("原飞书扫码登记无法核对。")
+      scan.attempt = value.attempt
       finished = !ACTIVE_REGISTRATION.has(value.state)
-      setRegistration(value)
+      if (finished) clearScan()
+      if (cancelled) return
+      setCheckRequired(false)
+      setError(null)
+      if (value.qrUrl && qr?.url !== value.qrUrl) {
+        const dataUrl = await QRCode.toDataURL(value.qrUrl, {
+          errorCorrectionLevel: "M", margin: 1, width: 240,
+        }).catch(() => undefined)
+        qr = { url: value.qrUrl, dataUrl }
+      }
+      if (cancelled || signal.aborted) return
+      setRegistration({ ...value, qrDataUrl: value.qrUrl ? qr?.dataUrl : undefined })
       if (value.state === "succeeded") {
-        const next = await connections.snapshot()
-        if (cancelled) return
+        const next = await readChannelSnapshot(channels, signal)
+        if (cancelled || signal.aborted) return
         onConnected(next)
         setSynced(true)
         setError(null)
       }
     }
-    const poll = async (): Promise<void> => {
+    const check = async (): Promise<void> => {
+      if (!scan || signal.aborted) return
+      let receipt
       try {
-        await accept(await connections.registrationStatus())
+        receipt = await channels.getFeishuRegistrationRequest(scan.target, options)
       } catch (cause) {
-        if (!cancelled) setError(errorMessage(cause))
-      } finally {
-        if (!cancelled && !finished) timer = setTimeout(poll, 1000)
+        if (!(cause instanceof VykorApiError) || cause.status !== 409) throw cause
+        const current = await channels.feishuRegistrationStatus(options)
+        if (current.instanceId === scan.target.instanceId) throw cause
+        finished = true
+        clearScan()
+        if (!cancelled && !signal.aborted) {
+          setCheckRequired(false)
+          setRegistration(null)
+          setError("原后台扫码实例已更换。请关闭旧授权页面后重新生成二维码。")
+        }
+        return
+      }
+      if (receipt.status === "accepted") {
+        if (!cancelled && scan.closeRequested && ACTIVE_REGISTRATION.has(receipt.registration.state)) {
+          await accept(await channels.cancelFeishuRegistration({ instanceId: scan.target.instanceId, expectedAttempt: receipt.registration.attempt }, options))
+        } else await accept(receipt.registration)
+        return
+      }
+      if (receipt.status === "not_received" || receipt.status === "replaced") {
+        finished = true
+        if (receipt.status === "not_received") scan.retry = true
+        else clearScan()
+        if (!cancelled && !signal.aborted) {
+          setRegistration(null)
+          setCheckRequired(false)
+          setError(receipt.status === "not_received" ? "后台未受理原扫码登记。" : "原扫码登记已被新的登记替换。")
+        }
+        return
+      }
+      if (!cancelled && !signal.aborted) {
+        setRegistration(null)
+        setCheckRequired(true)
+        setError("正在核对原扫码登记，请稍候。")
       }
     }
+    const poll = async (): Promise<void> => {
+      if (checking || cancelled || signal.aborted || finished) return
+      checking = true
+      clearTimeout(timer)
+      timer = undefined
+      try {
+        await check()
+      } catch (cause) {
+        if (!cancelled && !signal.aborted) {
+          setCheckRequired(!finished)
+          setError(errorMessage(cause))
+        }
+      } finally {
+        checking = false
+        if (!cancelled && !signal.aborted && !finished && timer === undefined) timer = setTimeout(poll, 1000)
+      }
+    }
+    checkNow.current = () => { void poll() }
     const starting = registrationOperation
       .catch(() => {})
       .then(async () => {
-        if (cancelled) return
-        started = true
-        await accept(await connections.startRegistration({ domain: "feishu" }))
-        if (!cancelled && !finished) timer = setTimeout(poll, 1000)
+        if (cancelled || signal.aborted) return
+        libraryId = await getLibrary(options)
+        if (cancelled || signal.aborted) return
+        scan = scans.get(libraryId)
+        if (!scan || scan.retry) {
+          if (!scan) {
+            const baseline = await channels.feishuRegistrationStatus(options)
+            if (cancelled || signal.aborted) return
+            scan = { target: { instanceId: baseline.instanceId, expectedAttempt: baseline.attempt, requestId: crypto.randomUUID() } }
+            scans.set(libraryId, scan)
+          }
+          scan.retry = false
+          scan.closeRequested = false
+          try {
+            await accept(await channels.startFeishuRegistration({ ...scan.target, domain: "feishu" }, options))
+          } catch (cause) {
+            if (signal.aborted) return
+            if (!cancelled) {
+              setCheckRequired(true)
+              setError("扫码登记结果待核对。")
+            }
+            if (cancelled) await check()
+            else await poll()
+          }
+        } else await poll()
+        if (!cancelled && !signal.aborted && !finished && timer === undefined) timer = setTimeout(poll, 1000)
       })
     registrationOperation = starting
     void starting.catch((cause: unknown) => {
-      if (!cancelled) setError(errorMessage(cause))
+      if (!cancelled && !signal.aborted) setError(errorMessage(cause))
     })
     return () => {
       cancelled = true
       clearTimeout(timer)
+      checkNow.current = () => {}
       registrationOperation = starting
         .catch(() => {})
         .then(async () => {
-          if (started && !finished) await connections.cancelRegistration()
+          if (!scan || finished) return
+          scan.closeRequested = true
+          if (signal.aborted) return
+          if (scan.attempt === undefined) await check()
+          if (finished) return
+          if (scan.attempt === undefined) throw new Error("暂未确认原扫码登记，请先核对该请求。")
+          await channels.cancelFeishuRegistration({ instanceId: scan.target.instanceId, expectedAttempt: scan.attempt }, options)
+          clearScan()
         })
       // 手动连接等待这个 Promise 并显示取消失败；卸载时避免未处理的错误。
       void registrationOperation.catch(() => {})
     }
-  }, [open, method, attempt, onConnected])
+  }, [channels, signal, getLibrary, open, method, attempt, onConnected])
 
   const changeOpen = (next: boolean): void => {
     if (manualBusy || refreshing) return
     if (!next) {
       setMethod("scan")
       setRegistration(null)
+      setCheckRequired(false)
       setError(null)
       setSynced(false)
       setShowSecret(false)
@@ -155,12 +269,17 @@ export function FeishuConnectionDialog({
     if (manualBusy) return
     setMethod(next ? "manual" : "scan")
     setRegistration(null)
+    setCheckRequired(false)
     setError(null)
     setSynced(false)
     setShowSecret(false)
     setManual((current) => ({ ...current, appSecret: "" }))
   }
   const retryScan = (): void => {
+    if (checkRequired) {
+      checkNow.current()
+      return
+    }
     setRegistration(null)
     setError(null)
     setSynced(false)
@@ -170,7 +289,7 @@ export function FeishuConnectionDialog({
     setRefreshing(true)
     setError(null)
     try {
-      onConnected(await window.desktop.connections.snapshot())
+      onConnected(await readChannelSnapshot(channels, signal))
       setSynced(true)
     } catch (cause) {
       setError(errorMessage(cause))
@@ -187,13 +306,22 @@ export function FeishuConnectionDialog({
     setError(null)
     try {
       await registrationOperation
-      onConnected(await window.desktop.connections.connect(input))
+      const next = await channels.connectFeishu(input, { signal })
+      if (signal.aborted) return
+      onConnected(next)
       setMethod("scan")
       setManual({ appId: "", appSecret: "", domain: "feishu" })
       setShowSecret(false)
       onOpenChange(false)
     } catch (cause) {
-      setError(errorMessage(cause))
+      if (!signal.aborted) {
+        // A disconnected response may follow successful persistence; keep the original result visible.
+        const current = await readChannelSnapshot(channels, signal).catch(() => undefined)
+        if (!signal.aborted && current?.feishu.configured && current.feishu.appId === input.appId) {
+          onConnected(current)
+        }
+        if (!signal.aborted) setError(errorMessage(cause))
+      }
     } finally {
       setManualBusy(false)
     }
@@ -419,13 +547,13 @@ export function FeishuConnectionDialog({
                     </p>
                   </div>
                   <div className="flex flex-col items-center gap-3">
-                    {expired || terminal || (error && !registration?.qrUrl) ? (
+                    {checkRequired || expired || terminal || (error && !registration?.qrUrl) ? (
                       <div className="flex size-48 flex-col items-center justify-center gap-3 rounded-xl border">
                         <Clock3 className="size-6 text-muted-foreground" />
-                        <p className="text-xs">{expired ? "二维码已过期" : "扫码接入已结束"}</p>
+                        <p className="text-xs">{checkRequired ? "扫码登记结果待核对" : expired ? "二维码已过期" : "扫码接入已结束"}</p>
                         <Button size="sm" shape="pill" onClick={retryScan}>
                           <RefreshCw data-icon="inline-start" />
-                          重新生成
+                          {checkRequired ? "核对扫码登记" : "重新生成"}
                         </Button>
                       </div>
                     ) : registration?.qrDataUrl ? (

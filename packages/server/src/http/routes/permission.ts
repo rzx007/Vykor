@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { isHostPermissionRun, isOrdinaryPermissionRequest, parseReplyPermissionRequest } from "@vykor/protocol";
+import { isOrdinarySessionTool } from "@vykor/domain-contracts/sessions";
 
 import type { StorePermissionBroker } from "../../permissions/index.js";
 import type { RequestTraceRegistry } from "../control/index.js";
@@ -23,24 +24,46 @@ export interface PermissionRoutesContext {
     access: SessionAccess; libraryId: string;
     getRun(id: string): SessionRunRecord | undefined;
     getRequest: StorePermissionBroker["getRequest"];
+    desktopReplyTarget: StorePermissionBroker["desktopReplyTarget"];
+    hasLiveReplyContext: StorePermissionBroker["hasLiveReplyContext"];
   };
 }
 
 export function createPermissionRoutes(context: PermissionRoutesContext): Hono {
+  const revoke = (requestId: string, summary: boolean) => {
+    if (!context.permissions.revokeApproval) return errorResponse(501, "Approval management is unavailable");
+    try {
+      const request = context.permissions.revokeApproval(requestId);
+      return jsonResponse(summary ? { revoked: true } : { request });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return errorResponse(message.includes("not found") ? 404 : 409, message);
+    }
+  };
+  const allowsApproval = (request: Request, sessionId: string) =>
+    !context.scoped?.access.restrictsDesktopProjects(request) ||
+    !context.scoped.access.checkTarget(request, sessionId);
   return new Hono()
     .get("/approvals", () => {
       if (!context.permissions.listApprovals) return errorResponse(501, "Approval management is unavailable");
       return jsonResponse({ requests: context.permissions.listApprovals() });
     })
-    .post("/:requestId/revoke", (c) => {
-      if (!context.permissions.revokeApproval) return errorResponse(501, "Approval management is unavailable");
-      try {
-        return jsonResponse({ request: context.permissions.revokeApproval(c.req.param("requestId")) });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return errorResponse(message.includes("not found") ? 404 : 409, message);
-      }
+    .get("/approvals/summary", c => {
+      if (!context.permissions.listApprovals) return errorResponse(501, "Approval management is unavailable");
+      return jsonResponse({ approvals: context.permissions.listApprovals()
+        .filter(approval => allowsApproval(c.req.raw, approval.sessionId))
+        .map(({ id, sessionId, toolName, updatedAt }) => ({ id, sessionId, toolName, updatedAt })) });
     })
+    .post("/approvals/:requestId/revoke", c => {
+      const requestId = c.req.param("requestId");
+      if (context.scoped?.access.restrictsDesktopProjects(c.req.raw)) {
+        const approval = context.scoped.getRequest(requestId);
+        if (!approval || !allowsApproval(c.req.raw, approval.sessionId))
+          return errorResponse(404, "Approval not found");
+      }
+      return revoke(requestId, true);
+    })
+    .post("/:requestId/revoke", (c) => revoke(c.req.param("requestId"), false))
     .get("/", (c) => {
       let status: HttpPermissionStatus | undefined;
       try {
@@ -75,24 +98,29 @@ export function createPermissionRoutes(context: PermissionRoutesContext): Hono {
           if (Object.keys(body).some(field => !fields.has(field)) ||
               typeof body.sessionID !== "string" || typeof body.runID !== "string" ||
               (input.decision !== undefined && input.decision !== "once") || input.status === "expired")
-            return errorResponse(400, "An ordinary, single-use reply requires the session and Run IDs");
+            return errorResponse(400, "A single-use reply requires the session and Run IDs");
           const current = scoped.getRequest(requestId);
           if (!current || current.sessionId !== body.sessionID)
             return errorResponse(403, "Permission request is outside the credential scope");
           scoped.access.mutationGuard(c.req.raw, current.sessionId, scoped.libraryId, body.libraryID)?.();
-          if (!isOrdinaryPermissionRequest(current))
+          const desktop = scoped.access.isDesktopPlatformRequest(c.req.raw);
+          const target = desktop ? scoped.desktopReplyTarget(current) : isOrdinaryPermissionRequest(current)
+            ? { sessionID: current.sessionId, runID: current.runId! } : undefined;
+          if (!target)
             return errorResponse(403, "This permission requires its owning host");
-          if (current.runId !== body.runID)
+          if (target.runID !== body.runID)
             return errorResponse(409, "Permission request belongs to another Run");
           if (input.answer !== undefined && (current.toolName !== "AskUser" || input.status !== "approved"))
             return errorResponse(400, "Only an approved question may include an answer");
+          const run = scoped.getRun(body.runID);
+          if (!run || run.sessionId !== target.sessionID || (!desktop && isHostPermissionRun(run)) ||
+              (run.metadata.ordinarySessionPrompt === true && !isOrdinarySessionTool(current.toolName)))
+            return errorResponse(409, "Permission request is no longer active");
           if (current.status !== "pending") {
             return current.status === input.status && current.decision === "once" && current.payload.answer === input.answer
               ? jsonResponse({ request: current }) : errorResponse(409, "Permission request already resolved");
           }
-          const run = scoped.getRun(body.runID);
-          if (!run || run.sessionId !== current.sessionId || run.status !== "running" ||
-              isHostPermissionRun(run))
+          if (run.status !== "running" || (run.metadata.pluginAppAction !== undefined && !scoped.hasLiveReplyContext(requestId)))
             return errorResponse(409, "Permission request is no longer active");
           input = { ...input, decision: "once" as const };
         }

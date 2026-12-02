@@ -1,20 +1,12 @@
 import { IpcChannels, type TrayNotificationOptions } from "../../../shared/ipc-channels"
 import type { IpcContribution } from "../../core/ipc/types"
-import { flashTray, sendTrayNotification, stopFlashTray } from "./tray"
+import { sendTrayNotification } from "./tray"
 import { notificationNavigationReady } from "./notification-navigation"
 
 export const trayIpcContribution: IpcContribution = {
   id: "tray",
   register(ctx) {
     return [
-      {
-        channel: IpcChannels.trayFlash,
-        handler: () => flashTray(),
-      },
-      {
-        channel: IpcChannels.trayStopFlash,
-        handler: () => stopFlashTray(),
-      },
       {
         channel: IpcChannels.trayNotificationReady,
         handler: (event) => notificationNavigationReady(event.sender),
@@ -24,7 +16,7 @@ export const trayIpcContribution: IpcContribution = {
         handler: async (event, value) => {
           const options = value as TrayNotificationOptions
           const grant = options.source === "scoped-session" && options.libraryID
-            ? await (await import("../session/renderer-session-access")).desktopRendererSessionAccess(ctx)(event, false)
+            ? await (await import("../session/renderer-session-access")).desktopRendererSessionAccess(ctx)(event)
             : undefined
           const access = grant && { client: grant.scopedClient, signal: grant.signal, libraryID: options.libraryID! }
           if (access) {

@@ -59,7 +59,7 @@ export class VykorClient {
     this.file = new FileReadResource(this.files);
     this.desktopExtensions = new DesktopExtensionResource(transport, sse);
     this.pluginApps = new PluginAppResource(transport);
-    this.schedule = new ScheduleResource(transport, options => this.session.library(options));
+    this.schedule = new ScheduleResource(transport, options => this.session.library(options), sse);
     this.system = new SystemResource(transport);
     this.terminal = new TerminalResource(transport, sse);
     this.auth = new AuthResource(transport);

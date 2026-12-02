@@ -1,8 +1,12 @@
+import type { VykorClient } from "@rzx/client"
 import type {
   DesktopGitChangesInput,
   DesktopGitChangesResult,
   DesktopGitDiffScope,
+  DesktopGitFileDiffInput,
+  DesktopGitIsRepositoryInput,
 } from "@shared/git-types"
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 
 const defaultMaxAgeMs = 1_000
 
@@ -52,6 +56,7 @@ export function normalizedRootPath(rootPath: string): string {
 
 function queryKey(input: DesktopGitChangesInput, options: GitChangesQueryOptions): string {
   return JSON.stringify([input.sessionId, options.connectionVersion,
+    input.sessionId ? sidebarQuery.connection?.readAccessId : undefined,
     normalizedRootPath(input.rootPath), normalizedScope(input.scope), input.ignoreWhitespace === true])
 }
 
@@ -73,10 +78,13 @@ export function queryGitChanges(
     return Promise.resolve(current.result)
   }
 
-  const request = window.desktop.git.changes({
-    ...input,
-    scope: normalizedScope(input.scope),
-  })
+  const { sessionId, rootPath, ignoreWhitespace } = input
+  const scope = normalizedScope(input.scope)
+  const request = sessionId
+    ? readSessionGit((development, signal) => development.changes({
+        sessionId, scope, ...(ignoreWhitespace !== undefined && { ignoreWhitespace }),
+      }, { signal }))
+    : window.desktop.git.changes({ rootPath, scope, ...(ignoreWhitespace !== undefined && { ignoreWhitespace }) })
   const inFlight = request.then(
     (result) => {
       rememberQuery(key, { result, completedAt: Date.now() })
@@ -89,6 +97,28 @@ export function queryGitChanges(
   )
   rememberQuery(key, { ...current, inFlight })
   return inFlight
+}
+
+export function readGitFileDiff({ sessionId, rootPath, ...options }: DesktopGitFileDiffInput) {
+  return sessionId
+    ? readSessionGit((development, signal) => development.fileDiff({ ...options, sessionId }, { signal }))
+    : window.desktop.git.fileDiff({ rootPath, ...options })
+}
+
+export function readGitRepository({ path, sessionId }: DesktopGitIsRepositoryInput) {
+  return sessionId
+    ? readSessionGit((development, signal) => development.isRepository({ sessionId }, { signal }))
+    : window.desktop?.git?.isRepository({ path })
+}
+
+async function readSessionGit<T>(
+  operation: (development: VykorClient["development"], signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const connection = sidebarQuery.connection
+  if (!connection?.platform) throw new Error("后台尚未连接，暂时无法读取会话 Git 状态。")
+  const result = await operation(connection.platform.development, connection.signal)
+  connection.signal.throwIfAborted()
+  return result
 }
 
 export function resetGitChangesQueryCacheForTests(): void {

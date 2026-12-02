@@ -1,18 +1,12 @@
 import { stat } from "node:fs/promises"
 import { isAbsolute } from "node:path"
-import { VykorApiError } from "@rzx/client"
 import { mainDocumentOrigin } from "../../core/ipc/trusted-sender"
 import { IpcChannels } from "../../../shared/ipc-channels"
-import type {
-  CheckoutDesktopProjectBranchInput,
-  BindDesktopAgentSessionInput,
-  CreateDesktopProjectBranchInput,
-  PinDesktopProjectInput,
-  RenameDesktopProjectInput,
-  ReplyDesktopPermissionInput,
-  SetDefaultDesktopProjectShellInput,
-  SendDesktopPromptInput,
-  SetDefaultDesktopModelInput,
+import {
+  isRetryableSessionConnectionError,
+  type BindDesktopAgentSessionInput,
+  type ReplyDesktopComputerPermissionInput,
+  type SendDesktopPromptInput,
 } from "../../../shared/session-types"
 import type { IpcContribution } from "../../core/ipc/types"
 import { assertComputerSender, computerPromptOwner } from "../computer/ipc"
@@ -25,58 +19,13 @@ export const sessionIpcContribution: IpcContribution = {
     const claimSessionAccess = desktopRendererSessionAccess(ctx)
     return [
       {
-        channel: IpcChannels.scheduledActivityOpen,
-        handler: (event) => {
-          if (!mainDocumentOrigin(ctx, event)) throw new Error("只有可信主窗口可以读取定时运行活动。")
-          return desktopSessionService.openScheduledActivity(event.sender)
-        },
-      },
-      {
-        channel: IpcChannels.sessionReadAccess,
-        handler: async (event, renew) => {
-          if (!mainDocumentOrigin(ctx, event)) throw new Error("只有可信主窗口可以申领会话凭据。")
-          const document = desktopSessionService.bindings.documentSignal(event.sender)
-          document.throwIfAborted()
+        channel: IpcChannels.sessionConnect,
+        handler: async (event) => {
           try {
-            return (await claimSessionAccess(event, renew)).credential
+            return (await claimSessionAccess(event)).connection
           } catch (error) {
-            if (
-              renew !== true ||
-              !(
-                error instanceof TypeError ||
-                (error instanceof VykorApiError && error.status === 401)
-              )
-            )
-              throw error
-            document.throwIfAborted()
-            if (!mainDocumentOrigin(ctx, event)) throw error
-            if (error instanceof TypeError) {
-              let retained: Awaited<ReturnType<typeof claimSessionAccess>> | undefined
-              try {
-                retained = await claimSessionAccess(event, undefined)
-                await retained.scopedClient.session.library({
-                  signal: AbortSignal.any([retained.signal, AbortSignal.timeout(5_000)]),
-                })
-                retained.signal.throwIfAborted()
-                if (!mainDocumentOrigin(ctx, event)) throw error
-                return retained.credential
-              } catch (probeError) {
-                document.throwIfAborted()
-                if (retained?.signal.aborted || !mainDocumentOrigin(ctx, event)) throw probeError
-              }
-              const current = await desktopSessionService.connection.getClient()
-              document.throwIfAborted()
-              desktopSessionService.connection.invalidateIfDaemonReplaced?.(current)
-              const discovered = await desktopSessionService.connection.getClient()
-              document.throwIfAborted()
-              if (discovered === current) throw error
-              return (await claimSessionAccess(event, true)).credential
-            }
-            // An external daemon restart can leave Main's native connection stale.
-            // Discovery verifies the new instance before it can issue a new grant.
-            await desktopSessionService.connection.refreshClient()
-            document.throwIfAborted()
-            return (await claimSessionAccess(event, true)).credential
+            if (!isRetryableSessionConnectionError(error)) throw error
+            return { retryableError: error.message }
           }
         },
       },
@@ -117,48 +66,6 @@ export const sessionIpcContribution: IpcContribution = {
           desktopSessionService.readLocalProjectDirectory(String(path ?? "")),
       },
       {
-        channel: IpcChannels.sessionReadProjectGit,
-        handler: (_event, path) => desktopSessionService.readProjectGit(String(path ?? "")),
-      },
-      {
-        channel: IpcChannels.sessionInspectProject,
-        handler: (_event, path) => desktopSessionService.inspectProject(String(path ?? "")),
-      },
-      {
-        channel: IpcChannels.projectRename,
-        handler: (_event, input) =>
-          desktopSessionService.renameProject(input as RenameDesktopProjectInput),
-      },
-      {
-        channel: IpcChannels.projectSetPinned,
-        handler: (_event, input) =>
-          desktopSessionService.setProjectPinned(input as PinDesktopProjectInput),
-      },
-      {
-        channel: IpcChannels.projectSetDefaultShell,
-        handler: (_event, input) =>
-          desktopSessionService.setProjectDefaultShell(input as SetDefaultDesktopProjectShellInput),
-      },
-      {
-        channel: IpcChannels.projectRemove,
-        handler: (_event, path) => desktopSessionService.removeProject(String(path ?? "")),
-      },
-      {
-        channel: IpcChannels.projectRebind,
-        handler: (event, projectId) =>
-          desktopSessionService.rebindProject(event.sender, String(projectId ?? "")),
-      },
-      {
-        channel: IpcChannels.projectCheckoutBranch,
-        handler: (_event, input) =>
-          desktopSessionService.checkoutProjectBranch(input as CheckoutDesktopProjectBranchInput),
-      },
-      {
-        channel: IpcChannels.projectCreateBranch,
-        handler: (_event, input) =>
-          desktopSessionService.createProjectBranch(input as CreateDesktopProjectBranchInput),
-      },
-      {
         channel: IpcChannels.sessionBindHost,
         handler: async (event, sessionId) => {
           if (!mainDocumentOrigin(ctx, event)) throw new Error("只有可信主窗口可以绑定主会话。")
@@ -166,7 +73,7 @@ export const sessionIpcContribution: IpcContribution = {
           const id = sessionId
           desktopSessionService.bindings.documentSignal(event.sender).throwIfAborted()
           await desktopSessionService.subscriptions.bindPrimary(event.sender, id, async () => {
-            const access = await claimSessionAccess(event, undefined)
+            const access = await claimSessionAccess(event)
             const client = access.scopedClient
             return {
               client,
@@ -257,41 +164,20 @@ export const sessionIpcContribution: IpcContribution = {
         },
       },
       {
-        channel: IpcChannels.sessionCheckPromptAccepted,
-        handler: async (event, value) => {
-          const { sessionId, inputId } = value as { sessionId: string; inputId: string }
-          const binding = desktopSessionService.bindings.getOwnerSessionToken(
-            event.sender.id,
-            sessionId
-          )
-          if (!binding) throw new Error("会话绑定已失效，无法核对原请求。")
-          const grant = await claimSessionAccess(event)
-          const signal = AbortSignal.any([grant.signal, binding])
-          const snapshot = await grant.scopedClient.sessions.getState(sessionId, { signal })
-          signal.throwIfAborted()
-          return snapshot.inputs.some((input) => input.id === inputId)
-        },
-      },
-      {
         channel: IpcChannels.sessionCancelPendingComputerPrompt,
         handler: (event, sessionId) =>
           desktopSessionService.cancelPendingComputerPrompt(event.sender, String(sessionId ?? "")),
       },
       {
-        channel: IpcChannels.sessionReplyHostPermission,
+        channel: IpcChannels.sessionReplyComputerPermission,
         handler: (event, input) =>
-          desktopSessionService.replyPermission(
-            input as ReplyDesktopPermissionInput,
+          desktopSessionService.replyComputerPermission(
+            input as ReplyDesktopComputerPermissionInput,
             event.sender,
             () => {
               assertComputerSender(ctx, event, event.senderFrame)
             }
           ),
-      },
-      {
-        channel: IpcChannels.sessionSetDefaultModel,
-        handler: (_event, input) =>
-          desktopSessionService.setDefaultModel(input as SetDefaultDesktopModelInput),
       },
     ]
   },

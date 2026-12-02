@@ -148,6 +148,13 @@ describe("MCP OAuth operation routes", () => {
     expect((await app.request(`/oauth/operations/${body.loginId}`)).status).toBe(200);
     expect((await app.request("/oauth/operations/missing")).status).toBe(404);
 
+    const original = await app.request("/linear/oauth/requests/r1?oauthInstanceId=inst-1");
+    expect(original.headers.get("cache-control")).toBe("no-store");
+    expect(await original.json()).toMatchObject({ loginId: body.loginId, operation: { name: "linear" } });
+    expect((await app.request("/linear/oauth/requests/r1?oauthInstanceId=other")).status).toBe(409);
+    expect((await app.request("/different/oauth/requests/r1?oauthInstanceId=inst-1")).status).toBe(409);
+    expect((await app.request("/linear/oauth/requests/missing?oauthInstanceId=inst-1")).status).toBe(404);
+
     const cancelled = await app.request(`/oauth/operations/${body.loginId}`, { method: "DELETE" });
     expect(await cancelled.json()).toMatchObject({ state: "cancelled" });
 

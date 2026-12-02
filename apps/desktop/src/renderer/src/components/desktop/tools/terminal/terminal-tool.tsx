@@ -9,7 +9,7 @@ import {
   SquareTerminal,
 } from "lucide-react"
 import type * as React from "react"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 
 import { cn } from "@renderer/lib/utils"
 import { Button } from "@renderer/components/ui/button"
@@ -26,6 +26,7 @@ import type {
   DesktopTerminalRecord,
 } from "@shared/terminal-types"
 import type { DesktopAgentEnvironment } from "@shared/settings-types"
+import { useTerminalAccess } from "./terminal-access"
 
 import { openTerminalWebLink } from "./open-terminal-web-link"
 import { userTerminalCreateInput } from "./user-terminal-create-input"
@@ -78,6 +79,11 @@ export function TerminalTool({
   onOpenRequestSettled?: (requestId: number) => void
 }): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const daemonTerminal = useTerminalAccess()
+  const daemonTerminalRef = useRef(daemonTerminal)
+  const [streamRevision, setStreamRevision] = useState(0)
+  const claimedCommandRef = useRef<number | undefined>(undefined)
+  daemonTerminalRef.current = daemonTerminal
   const terminalRef = useRef<XTermTerminal | null>(null)
   const fitAddonRef = useRef<FitAddon | null>(null)
   const activeTerminalIdRef = useRef<string | null>(null)
@@ -191,14 +197,15 @@ export function TerminalTool({
   }, [activeSession?.id, selectedProject?.id])
 
   useEffect(() => {
+    if (!daemonTerminal) return
     let cancelled = false
-    void window.desktop.settings.snapshot().then((snapshot) => {
-      if (!cancelled) setAgentEnvironment(snapshot.agentEnvironment)
+    void daemonTerminal.environment().then((snapshot) => {
+      if (!cancelled && !daemonTerminal.signal.aborted) setAgentEnvironment(snapshot.activeDefault.kind)
     }).catch((caught) => {
-      if (!cancelled) setError(errorMessage(caught))
+      if (!cancelled && !daemonTerminal.signal.aborted) setError(errorMessage(caught))
     })
     return () => { cancelled = true }
-  }, [])
+  }, [daemonTerminal])
 
   useEffect(() => {
     activeTerminalIdRef.current = activeTerminalId
@@ -218,8 +225,11 @@ export function TerminalTool({
       lastSizeRef.current = nextSize
 
       const record = activeRecordRef.current
-      if (record?.status === "running") {
-        void window.desktop.terminal.resize({ terminalId: record.id, ...nextSize })
+      const api = daemonTerminalRef.current
+      if (record?.status === "running" && api) {
+        void api.resize({ terminalId: record.id, ...nextSize }).catch(caught => {
+          if (!api.signal.aborted) setError(errorMessage(caught))
+        })
       }
     } catch {
       // xterm can throw while its container is display:none during panel transitions.
@@ -255,8 +265,11 @@ export function TerminalTool({
     container.addEventListener("paste", handlePaste, true)
     terminal.onData((data) => {
       const record = activeRecordRef.current
-      if (record?.status === "running") {
-        void window.desktop.terminal.write({ terminalId: record.id, data }).catch((caught) => setError(errorMessage(caught)))
+      const api = daemonTerminalRef.current
+      if (record?.status === "running" && api) {
+        void api.write({ terminalId: record.id, data }).catch((caught) => {
+          if (!api.signal.aborted) setError(errorMessage(caught))
+        })
       }
     })
 
@@ -301,7 +314,7 @@ export function TerminalTool({
     ): Promise<void> => {
       const project = selectedProject
       const terminal = terminalRef.current
-      if (!project?.available || !terminal || creatingRef.current) return
+      if (!project?.available || !terminal || !daemonTerminal || creatingRef.current) return
 
       creatingRef.current = true
       setCreating(true)
@@ -313,7 +326,7 @@ export function TerminalTool({
       const name = preferredName ?? (activeSession ? nextTerminalName(currentRecords, activeSession.id) : "Terminal")
 
       try {
-        const nextRecord = await window.desktop.terminal.create(
+        const nextRecord = await daemonTerminal.create(
           userTerminalCreateInput({
             ...target,
             name,
@@ -321,6 +334,7 @@ export function TerminalTool({
             rows: terminal.rows || 24,
           })
         )
+        if (daemonTerminal.signal.aborted) return
         setRecords((current) => [
           ...current.filter((record) => record.id !== nextRecord.id),
           nextRecord,
@@ -331,14 +345,25 @@ export function TerminalTool({
           onActiveTerminalChangeRef.current(nextRecord.id)
         }
       } catch (caught) {
-        setError(errorMessage(caught))
+        if (!daemonTerminal.signal.aborted) setError(errorMessage(caught))
       } finally {
         creatingRef.current = false
         setCreating(false)
       }
     },
-    [activeSession, agentEnvironment, fitAndResize, selectedProject]
+    [activeSession, daemonTerminal, fitAndResize, selectedProject]
   )
+
+  useLayoutEffect(() => {
+    attachGenerationRef.current += 1
+    activeRecordRef.current = null
+    recordsRef.current = []
+    pendingAttachRef.current = null
+    terminalRef.current?.reset()
+    renderedSequenceRef.current.clear()
+    closedTerminalIdsRef.current.clear()
+    setRecords([])
+  }, [daemonTerminal])
 
   useEffect(() => {
     if (!selectedTerminalId) return
@@ -346,32 +371,32 @@ export function TerminalTool({
   }, [selectedTerminalId])
 
   useEffect(() => {
-    if (!terminalReady || !active) return
+    if (!daemonTerminal || !terminalReady || !active) return
     if (!selectedProject?.available) return
 
     let cancelled = false
-    void window.desktop.terminal
+    void daemonTerminal
       .list()
       .then((nextRecords) => {
-        if (cancelled) return
+        if (cancelled || daemonTerminal.signal.aborted) return
         setRecords(visibleRecords(nextRecords))
       })
       .catch((caught) => {
-        if (!cancelled) setError(errorMessage(caught))
+        if (!cancelled && !daemonTerminal.signal.aborted) setError(errorMessage(caught))
       })
 
     return () => {
       cancelled = true
     }
-  }, [active, activeSession, selectedProject?.available, selectedProject?.id, terminalReady, visibleRecords])
+  }, [active, activeSession, daemonTerminal, selectedProject?.available, selectedProject?.id, streamRevision, terminalReady, visibleRecords])
 
   useEffect(() => {
-    if (!openRequest || !terminalReady) return
+    if (!daemonTerminal || !openRequest || !terminalReady) return
     let cancelled = false
-    void window.desktop.terminal
+    void daemonTerminal
       .list()
       .then((nextRecords) => {
-        if (cancelled) return
+        if (cancelled || daemonTerminal.signal.aborted) return
         const requested = nextRecords.find((record) => record.id === openRequest.terminalId)
         if (!requested) throw new Error("Terminal is no longer available.")
         closedTerminalIdsRef.current.delete(requested.id)
@@ -381,7 +406,7 @@ export function TerminalTool({
         onActiveTerminalChangeRef.current(requested.id)
       })
       .catch((caught) => {
-        if (!cancelled) setError(errorMessage(caught))
+        if (!cancelled && !daemonTerminal.signal.aborted) setError(errorMessage(caught))
       })
       .finally(() => {
         if (!cancelled) onOpenRequestSettledRef.current?.(openRequest.id)
@@ -389,10 +414,10 @@ export function TerminalTool({
     return () => {
       cancelled = true
     }
-  }, [openRequest, terminalReady, visibleRecords])
+  }, [daemonTerminal, openRequest, terminalReady, visibleRecords])
 
   useEffect(() => {
-    if (!terminalReady) return
+    if (!daemonTerminal || !terminalReady) return
     const terminal = terminalRef.current
     if (!terminal) return
 
@@ -405,10 +430,10 @@ export function TerminalTool({
     const pending: PendingAttach = { terminalId: activeTerminalId, events: [] }
     pendingAttachRef.current = pending
 
-    void window.desktop.terminal
+    void daemonTerminal
       .read({ terminalId: activeTerminalId })
       .then((snapshot) => {
-        if (generation !== attachGenerationRef.current) return
+        if (generation !== attachGenerationRef.current || daemonTerminal.signal.aborted) return
         terminal.reset()
         if (snapshot.truncated) {
           terminal.writeln("\x1b[2m[Earlier terminal output was trimmed]\x1b[0m")
@@ -426,71 +451,76 @@ export function TerminalTool({
         if (active) terminal.focus()
       })
       .catch((caught) => {
-        if (generation !== attachGenerationRef.current) return
+        if (generation !== attachGenerationRef.current || daemonTerminal.signal.aborted) return
         pendingAttachRef.current = null
         const message = errorMessage(caught)
         setError(message)
         terminal.writeln(`\r\nTerminal attach failed: ${message}`)
       })
-  }, [active, activeTerminalId, fitAndResize, terminalReady])
+  }, [active, activeTerminalId, daemonTerminal, fitAndResize, streamRevision, terminalReady])
 
   useEffect(() => {
-    return window.desktop.terminal.onEvent((event) => {
-      if (event.type === "data") {
-        if (event.terminalId !== activeTerminalIdRef.current) return
-        const renderedSequence = renderedSequenceRef.current.get(event.terminalId) ?? 0
-        if (event.sequence <= renderedSequence) return
-        const pending = pendingAttachRef.current
-        if (pending?.terminalId === event.terminalId) {
-          pending.events.push(event)
-        } else {
-          terminalRef.current?.write(event.data)
-          renderedSequenceRef.current.set(event.terminalId, event.sequence)
+    if (!daemonTerminal || !terminalReady) return
+    return daemonTerminal.onEvents({
+      connected: () => setStreamRevision(revision => revision + 1),
+      failed: caught => setError(errorMessage(caught)),
+      event: (event) => {
+        if (event.type === "data") {
+          if (event.terminalId !== activeTerminalIdRef.current) return
+          const renderedSequence = renderedSequenceRef.current.get(event.terminalId) ?? 0
+          if (event.sequence <= renderedSequence) return
+          const pending = pendingAttachRef.current
+          if (pending?.terminalId === event.terminalId) {
+            pending.events.push(event)
+          } else {
+            terminalRef.current?.write(event.data)
+            renderedSequenceRef.current.set(event.terminalId, event.sequence)
+          }
+          return
         }
-        return
-      }
 
-      if (event.type === "exit") {
-        setRecords((current) =>
-          current.map((record) =>
-            record.id === event.terminalId
-              ? {
-                  ...record,
-                  status:
-                    record.status === "stopping" || record.status === "killed"
-                      ? "killed"
-                      : event.exitCode === 0
-                        ? "completed"
-                        : "failed",
-                  exitedAt: new Date().toISOString(),
-                  exitCode: event.exitCode,
-                }
-              : record
+        if (event.type === "exit") {
+          setRecords((current) =>
+            current.map((record) =>
+              record.id === event.terminalId
+                ? {
+                    ...record,
+                    status:
+                      record.status === "stopping" || record.status === "killed"
+                        ? "killed"
+                        : event.exitCode === 0
+                          ? "completed"
+                          : "failed",
+                    exitedAt: new Date().toISOString(),
+                    exitCode: event.exitCode,
+                  }
+                : record
+            )
           )
-        )
-        if (event.terminalId === activeTerminalIdRef.current) {
-          terminalRef.current?.writeln(
-            `\r\n\x1b[2m[Process exited with code ${event.exitCode ?? "unknown"}]\x1b[0m`
-          )
+          if (event.terminalId === activeTerminalIdRef.current) {
+            terminalRef.current?.writeln(
+              `\r\n\x1b[2m[Process exited with code ${event.exitCode ?? "unknown"}]\x1b[0m`
+            )
+          }
+          return
         }
-        return
-      }
 
-      if (event.type === "status") {
-        setRecords((current) =>
-          current.map((record) =>
-            record.id === event.terminalId ? { ...record, status: event.status } : record
+        if (event.type === "status") {
+          setRecords((current) =>
+            current.map((record) =>
+              record.id === event.terminalId ? { ...record, status: event.status } : record
+            )
           )
-        )
-        return
-      }
+          return
+        }
 
-      if (event.type === "error" && event.terminalId === activeTerminalIdRef.current) {
-        setError(event.message)
-        terminalRef.current?.writeln(`\r\n${event.message}`)
-      }
+        if (event.type === "error" && event.terminalId === activeTerminalIdRef.current) {
+          setError(event.message)
+          terminalRef.current?.writeln(`\r\n${event.message}`)
+        }
+      },
     })
-  }, [])
+  }, [daemonTerminal, terminalReady])
 
   useEffect(() => {
     if (!active) return
@@ -522,6 +552,7 @@ export function TerminalTool({
     terminalId: string,
     options?: { notifyParent?: boolean }
   ): Promise<void> => {
+    if (!daemonTerminal) return
     renderedSequenceRef.current.delete(terminalId)
     closedTerminalIdsRef.current.add(terminalId)
     const remaining = recordsRef.current.filter((record) => record.id !== terminalId)
@@ -530,37 +561,39 @@ export function TerminalTool({
     if (options?.notifyParent !== false) onSessionRemoveRef.current(terminalId)
 
     try {
-      await window.desktop.terminal.kill(terminalId)
+      await daemonTerminal.close(terminalId)
     } catch (caught) {
+      if (daemonTerminal.signal.aborted) return
       setError(errorMessage(caught))
+      const record = await daemonTerminal.get(terminalId).catch(() => undefined)
+      if (!record || daemonTerminal.signal.aborted || (record.status !== "running" && record.status !== "stopping")) return
+      closedTerminalIdsRef.current.delete(terminalId)
+      setRecords(current => [...current.filter(item => item.id !== terminalId), record])
+      onSessionUpsertRef.current(toTabInfo(record), false)
     }
   }
 
   useEffect(() => {
-    if (!command) return
+    if (!command || !daemonTerminal || claimedCommandRef.current === command.id) return
 
     if (command.type === "close") {
-      let cancelled = false
+      claimedCommandRef.current = command.id
       void Promise.all(
         command.terminalIds.map((terminalId) => closeTerminal(terminalId, { notifyParent: false }))
       ).finally(() => {
-        if (!cancelled) onCommandSettledRef.current(command.id)
+        onCommandSettledRef.current(command.id)
       })
-      return () => {
-        cancelled = true
-      }
+      return
     }
 
     if (!terminalReady) return
 
     if (command.type === "create") {
-      let cancelled = false
+      claimedCommandRef.current = command.id
       void createTerminal().finally(() => {
-        if (!cancelled) onCommandSettledRef.current(command.id)
+        onCommandSettledRef.current(command.id)
       })
-      return () => {
-        cancelled = true
-      }
+      return
     }
 
     if (!selectedProject?.available) {
@@ -569,16 +602,17 @@ export function TerminalTool({
     }
 
     let cancelled = false
-    void window.desktop.terminal
+    void daemonTerminal
       .list()
       .then(async (nextRecords) => {
-        if (cancelled) return
+        if (cancelled || daemonTerminal.signal.aborted) return
         const nextVisibleRecords = visibleRecords(nextRecords)
         setRecords(nextVisibleRecords)
         const currentProjectRecords = nextVisibleRecords.filter(
           (record) => recordBelongsToSession(record, activeSession ?? { id: "", projectId: selectedProject.id })
         )
         if (currentProjectRecords.length === 0) {
+          claimedCommandRef.current = command.id
           await createTerminal(undefined, nextRecords)
           return
         }
@@ -592,10 +626,10 @@ export function TerminalTool({
         onActiveTerminalChangeRef.current(firstRecord.id)
       })
       .catch((caught) => {
-        if (!cancelled) setError(errorMessage(caught))
+        if (!cancelled && !daemonTerminal.signal.aborted) setError(errorMessage(caught))
       })
       .finally(() => {
-        if (!cancelled) onCommandSettledRef.current(command.id)
+        if (!cancelled || claimedCommandRef.current === command.id) onCommandSettledRef.current(command.id)
       })
 
     return () => {
@@ -604,6 +638,7 @@ export function TerminalTool({
   }, [
     command,
     createTerminal,
+    daemonTerminal,
     selectedProject?.available,
     selectedProject?.id,
     activeSession,
@@ -614,7 +649,7 @@ export function TerminalTool({
 
   const restartTerminal = async (): Promise<void> => {
     const record = activeRecordRef.current
-    if (!record) return
+    if (!record || !daemonTerminal) return
     renderedSequenceRef.current.delete(record.id)
     const remaining = recordsRef.current.filter((item) => item.id !== record.id)
     setActiveTerminalId(null)
@@ -622,12 +657,14 @@ export function TerminalTool({
     onSessionRemoveRef.current(record.id)
 
     try {
-      await window.desktop.terminal.kill(record.id)
+      await daemonTerminal.close(record.id)
+      if (daemonTerminal.signal.aborted) return
       if (record.command) {
-        const restarted = await window.desktop.terminal.create({
+        const restarted = await daemonTerminal.create({
           scope: record.scope, runtime: record.runtime, source: record.source,
           name: record.name, shell: record.shell, command: record.command, cols: record.cols, rows: record.rows,
         })
+        if (daemonTerminal.signal.aborted) return
         setRecords(current => [...current.filter(item => item.id !== record.id), restarted])
         const ownerId = record.scope.kind === "session" ? record.scope.sessionId : record.scope.projectId
         if (selectedProjectIdRef.current === ownerId) {
@@ -637,7 +674,7 @@ export function TerminalTool({
         }
       } else await createTerminal(record.name, remaining)
     } catch (caught) {
-      setError(errorMessage(caught))
+      if (!daemonTerminal.signal.aborted) setError(errorMessage(caught))
     }
   }
 
@@ -652,8 +689,10 @@ export function TerminalTool({
   const clearTerminal = (): void => {
     const record = activeRecordRef.current
     terminalRef.current?.clear()
-    if (record?.status === "running") {
-      void window.desktop.terminal.write({ terminalId: record.id, data: "\x0c" })
+    if (record?.status === "running" && daemonTerminal) {
+      void daemonTerminal.write({ terminalId: record.id, data: "\x0c" }).catch(caught => {
+        if (!daemonTerminal.signal.aborted) setError(errorMessage(caught))
+      })
     }
   }
 
@@ -779,7 +818,7 @@ export function TerminalTool({
                 默认打开{agentEnvironment === "wsl" ? " WSL 终端" : "本机终端"}。
               </p>
               <div className="mt-4 flex justify-center">
-                <Button type="button" onClick={() => void createTerminal()}>
+                <Button type="button" disabled={!daemonTerminal} onClick={() => void createTerminal()}>
                   <Plus data-icon="inline-start" />
                   新建{agentEnvironment === "wsl" ? " WSL 终端" : "本机终端"}
                 </Button>

@@ -1,11 +1,14 @@
 import { contextBridge } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 
-import { desktopAPI } from './desktop-api'
+import { classifyLegacySessions, desktopAPI } from './desktop-api'
 
 const platformAPI = { ...electronAPI, process: { ...electronAPI.process, arch: process.arch } }
 const maintenanceOnly = process.argv.includes('--data-root-maintenance')
-const exposedAPI = maintenanceOnly ? { businessData: desktopAPI.businessData, dataRootMaintenance: true,
+const exposedAPI = maintenanceOnly ? { businessData: {
+  ...desktopAPI.businessData,
+  classifySessions: classifyLegacySessions,
+}, dataRootMaintenance: true,
   maintenance: Object.fromEntries(['dataRootInfo', 'inspectDataRoot', 'migrateDataRoot', 'recoverDataRoot', 'chooseDirectory'].map(key => [key, desktopAPI.maintenance[key as keyof typeof desktopAPI.maintenance]])) } : desktopAPI
 
 // Use `contextBridge` APIs to expose Electron APIs to

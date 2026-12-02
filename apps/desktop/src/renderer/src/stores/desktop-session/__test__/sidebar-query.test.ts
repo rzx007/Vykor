@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest"
 import { CURRENT_PROTOCOL_VERSION } from "@rzx/client"
+import { DESKTOP_DOCUMENT_HEADER } from "@vykor/protocol"
 import { SidebarQuery } from "../sidebar-query"
 
 const credential = { baseUrl: "http://127.0.0.1:4310", token: ("vks1_" + "a".repeat(64)) }
@@ -7,6 +8,31 @@ const capabilities = (features: Record<string, number> = { scopedSessionReads: 1
   Response.json({ serverVersion: "fixture", protocol: { version }, features })
 const row = (id: string, updatedAt: number, status = "idle", metadata = {}) =>
   ({ id, cwd: "C:\\projects\\a", projectId: "a", status, updatedAt, metadata })
+
+it("checks notification targets with ordinary session access without closing the connection on target denial", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input, request) => {
+    const url = new URL(String(input))
+    if (url.pathname === "/capabilities") return capabilities()
+    const headers = new Headers(request?.headers)
+    expect(headers.get("authorization")).toBe(`Bearer ${credential.token}`)
+    expect(headers.has(DESKTOP_DOCUMENT_HEADER)).toBe(false)
+    expect(url.searchParams.get("partView")).toBe("summary")
+    if (url.pathname === "/sessions/deleted/state") return Response.json({}, { status: 404 })
+    if (url.pathname === "/sessions/hidden/state") return Response.json({}, { status: 403 })
+    if (url.pathname !== "/sessions/a/state") throw new Error(`Unexpected request ${url.pathname}`)
+    return Response.json({
+      cursor: 1,
+      session: { ...row("a", 1), title: "notification target", model: "test", createdAt: 1, storage: "sqlite" },
+      inputs: [], messages: [], parts: [], runs: [], attempts: [], permissions: [], tasks: [],
+    })
+  })
+  const reader = new SidebarQuery(fetch)
+  const connection = reader.connect(credential)
+  await expect(connection.readSession("deleted")).resolves.toBeNull()
+  await expect(connection.readSession("hidden")).rejects.toMatchObject({ status: 403 })
+  expect(reader.connection).toBe(connection)
+  await expect(connection.readSession("a")).resolves.toEqual({ id: "a", storage: "sqlite" })
+})
 
 it("drops an old session file response and keeps file denial in the active preview", async () => {
   let finish!: (response: Response) => void
@@ -96,7 +122,7 @@ it.each([
   await Promise.all([droppedList, droppedSearch])
 })
 
-it.each([401, 403, 426])("closes scoped reads on %i without falling back", async status => {
+it.each([401, 403, 409, 426])("closes scoped Web reads on %i without falling back", async status => {
   const fetch = vi.fn<typeof globalThis.fetch>(async input => {
     if (new URL(String(input)).pathname === "/capabilities") return capabilities()
     return Response.json({ error: "fixture denial" }, { status })
@@ -107,6 +133,26 @@ it.each([401, 403, 426])("closes scoped reads on %i without falling back", async
   expect(reader.reason).toBe("fixture denial")
   expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname).sort())
     .toEqual(["/capabilities", "/session-sidebar/projects", "/sessions"])
+})
+
+it.each([403, 409])("keeps the Desktop connection usable after a request returns %i", async status => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+    const headers = new Headers(init?.headers)
+    expect(headers.get(DESKTOP_DOCUMENT_HEADER)).toBe("main-document")
+    expect(headers.has("authorization")).toBe(false)
+    switch (new URL(String(input)).pathname) {
+      case "/capabilities": return capabilities()
+      case "/sessions/search": return Response.json({ error: "fixture denial" }, { status })
+      case "/session-sidebar/library": return Response.json({ id: "original-library" })
+      default: throw new Error("Unexpected request")
+    }
+  })
+  const reader = new SidebarQuery(fetch)
+  const connection = reader.connect({ baseUrl: credential.baseUrl, connectionId: "main-document" })
+  await expect(connection.search("original query")).rejects.toMatchObject({ status })
+  expect(reader.connection).toBe(connection)
+  expect(connection.signal.aborted).toBe(false)
+  await expect(connection.library()).resolves.toBe("original-library")
 })
 
 it.each([capabilities({}), capabilities(undefined, CURRENT_PROTOCOL_VERSION + 1)])(

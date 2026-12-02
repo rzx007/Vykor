@@ -27,6 +27,14 @@ export interface ClearSessionWorktreeBindingInput {
   branch: string;
 }
 
+/** Durable daemon state tied to one exact session worktree binding. */
+export interface SessionWorktreeCleanupState extends ClearSessionWorktreeBindingInput {
+  disposable: boolean;
+  status: "ready" | "removing" | "removed";
+  identity?: { device: string; inode: string; created?: string };
+  missing?: true;
+}
+
 export interface ListSessionsOptions {
   filter?: (session: SessionRecord) => boolean;
   cwd?: string;

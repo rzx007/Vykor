@@ -7,6 +7,7 @@ import type {
   ApprovalMode,
   WorkMode,
 } from "@rzx/client"
+import { VykorApiError } from "@rzx/client"
 import type { PluginCatalogEntry } from "@vykor/protocol"
 import type { DesktopContextUsageSnapshot } from "./context-usage-types"
 
@@ -238,16 +239,17 @@ export interface DesktopBootstrapData {
   outsideProjectWorkspaceRoot: string
 }
 
-export type DesktopRuntimeBootstrap = Omit<DesktopBootstrapData,
-  "projects" | "sessions" | "archivedSessions" | "outsideProjectWorkspaceRoot">
-
-export const sessionAccessReauthorizeMessage = "后台连接已失效，请重新授权会话。"
-
 export interface DesktopSessionConnection {
   baseUrl: string
-  token: string
-  expiresAt: number
-  readAccessId?: string
+  connectionId: string
+}
+
+export type DesktopSessionConnectResult = DesktopSessionConnection | { retryableError: string }
+
+export function isRetryableSessionConnectionError(error: unknown): error is Error {
+  if (error instanceof VykorApiError) return error.status === 408 || error.status === 429 || error.status >= 500
+  return error instanceof TypeError ||
+    (error instanceof DOMException && (error.name === "TimeoutError" || error.name === "AbortError"))
 }
 
 export interface DesktopSessionHostInfo {
@@ -410,44 +412,10 @@ export interface PinDesktopSessionInput {
   pinned: boolean
 }
 
-export interface RenameDesktopProjectInput {
-  projectId: string
-  name: string
-}
-
-export interface PinDesktopProjectInput {
-  projectId: string
-  pinned: boolean
-}
-
-export interface SetDefaultDesktopProjectShellInput {
-  projectId: string
-  shell: string | null
-}
-
-export interface CheckoutDesktopProjectBranchInput {
-  path: string
-  branch: string
-}
-
-export interface CreateDesktopProjectBranchInput {
-  path: string
-  branch: string
-}
-
-export interface ReplyDesktopPermissionInput {
+export interface ReplyDesktopComputerPermissionInput {
   permissionId: string
   sessionId: string
   status: "approved" | "denied"
-  decision?: "once" | "session"
-  answer?: string
-}
-
-export interface SetDefaultDesktopModelInput {
-  model: string
-  provider: string
-  effort: string | null
-  expectedRevision: string
 }
 
 export interface UpdateDesktopSessionModelInput {

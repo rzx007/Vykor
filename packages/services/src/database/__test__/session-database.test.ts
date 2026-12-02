@@ -91,14 +91,22 @@ describe("SessionDatabase", () => {
       connection.exec("INSERT INTO execution VALUES ('e','s','r','{}')");
       for (const state of ["prepared", "dispatching", "unknown"]) connection.prepare("INSERT INTO tool_operation VALUES (?, 's','r',?, ?, ?)").run(state, state, state, JSON.stringify({ result: { content: "old body" } }));
       connection.exec("INSERT INTO tool_dispatch_attempt VALUES ('a','s','unknown','{}')");
+      connection.exec(`INSERT INTO scheduled_run (id,task_id,cause,status,scheduled_for,unread,created_at,updated_at)
+        VALUES ('old-schedule-run','old-task','manual','failed',1,0,1,1)`);
       migrate(drizzle(connection), { migrationsFolder: fileURLToPath(source) });
       expect(connection.prepare("SELECT name FROM sqlite_master WHERE name IN ('execution','tool_operation','tool_dispatch_attempt')").all()).toEqual([]);
       expect(connection.prepare("SELECT count(*) AS count FROM tool_result").get()).toEqual({ count: 0 });
       for (const [table, rows] of preserved) expect(connection.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).toEqual(rows);
+      expect(connection.prepare("SELECT status, original_target_json FROM scheduled_run WHERE id = 'old-schedule-run'").get())
+        .toEqual({ status: "failed", original_target_json: null });
       const after = inventory(connection), retired = new Set(["execution", "tool_operation", "tool_dispatch_attempt"]);
       const added = new Set(["tool_result", "ordinary_prompt_receipts", "ordinary_session_creations", "scheduled_run_request"]);
-      expect(normalize(after.schema.filter(row => !added.has(row.tbl_name)))).toEqual(normalize(before.schema.filter(row => !retired.has(row.tbl_name))));
-      expect(normalize(after.tables.filter(row => !added.has(row.name)))).toEqual(normalize(before.tables.filter(row => !retired.has(row.name))));
+      const priorSchema = after.schema.filter(row => !added.has(row.tbl_name)).map(row => row.name === "scheduled_run"
+        ? { ...row, sql: row.sql.replace(", `original_target_json` text", "") } : row);
+      const priorTables = after.tables.filter(row => !added.has(row.name)).map(row => row.name === "scheduled_run"
+        ? { ...row, columns: (row.columns as Array<{ name: string }>).filter(column => column.name !== "original_target_json") } : row);
+      expect(normalize(priorSchema)).toEqual(normalize(before.schema.filter(row => !retired.has(row.tbl_name))));
+      expect(normalize(priorTables)).toEqual(normalize(before.tables.filter(row => !retired.has(row.name))));
       expect(normalize(after)).toEqual(normalize(expected));
     } finally { connection.close(); rmSync(directory, { recursive: true, force: true }); }
   });
@@ -208,7 +216,7 @@ describe("SessionDatabase", () => {
         expect(normalize(inventory(first.connection))).toEqual(normalize(expected));
         first.connection.prepare("UPDATE session_event_sequence SET reserved_through = 42 WHERE id = 1").run();
         journal = first.connection.prepare("SELECT * FROM __drizzle_migrations").all();
-        expect(journal).toHaveLength(14);
+        expect(journal).toHaveLength(15);
       } finally {
         first.close();
       }
@@ -236,6 +244,7 @@ describe("SessionDatabase", () => {
       "0011_ordinary_prompt_receipts.sql",
       "0012_ordinary_session_creations.sql",
       "0013_scheduled_run_requests.sql",
+      "0014_scheduled_run_targets.sql",
     ]);
     const journal = JSON.parse(readFileSync(new URL("meta/_journal.json", directory), "utf8"));
     expect(journal.entries.map((entry: { tag: string }) => entry.tag).sort()).toEqual([
@@ -253,6 +262,7 @@ describe("SessionDatabase", () => {
       "0011_ordinary_prompt_receipts",
       "0012_ordinary_session_creations",
       "0013_scheduled_run_requests",
+      "0014_scheduled_run_targets",
     ]);
   });
 

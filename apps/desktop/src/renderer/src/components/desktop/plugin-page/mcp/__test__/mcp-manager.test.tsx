@@ -3,11 +3,18 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type {
-  DesktopMcpOperationResult,
   DesktopMcpServer,
   DesktopMcpSnapshot,
 } from "@shared/mcp-types"
+import type { McpConfigOperationResult } from "@rzx/client"
 import { McpManager, type McpManagerProps } from "../mcp-manager"
+
+const renderer = vi.hoisted(() => ({ connection: undefined as unknown }))
+vi.mock("@renderer/stores/desktop-session/sidebar-query", () => ({
+  useSidebarConnection: () => renderer.connection,
+}))
+
+type FixtureOperation = McpConfigOperationResult & { snapshot: DesktopMcpSnapshot }
 
 function server(overrides: Partial<DesktopMcpServer> = {}): DesktopMcpServer {
   return {
@@ -29,8 +36,8 @@ function snapshot(...servers: DesktopMcpServer[]): DesktopMcpSnapshot {
 
 function operation(
   next: DesktopMcpSnapshot,
-  overrides: Partial<DesktopMcpOperationResult> = {}
-): DesktopMcpOperationResult {
+  overrides: Partial<FixtureOperation> = {}
+): FixtureOperation {
   return {
     persisted: true,
     credentialRemoved: false,
@@ -52,6 +59,8 @@ function installDesktop(
     login?: ReturnType<typeof vi.fn>
     loginStatus?: ReturnType<typeof vi.fn>
     cancelLogin?: ReturnType<typeof vi.fn>
+    getLogin?: ReturnType<typeof vi.fn>
+    openExternal?: ReturnType<typeof vi.fn>
     logout?: ReturnType<typeof vi.fn>
   } = {}
 ) {
@@ -76,14 +85,8 @@ function installDesktop(
           authorizationReady: true,
         })),
       loginStatus:
-        overrides.loginStatus ??
-        vi.fn(async () => ({
-          loginId: "login-1",
-          name: "linear",
-          state: "completed",
-          credentialCommitted: true,
-          authorizationReady: true,
-        })),
+        overrides.loginStatus ?? vi.fn(),
+      getLogin: overrides.getLogin ?? vi.fn(),
       cancelLogin:
         overrides.cancelLogin ??
         vi.fn(async () => ({
@@ -95,12 +98,54 @@ function installDesktop(
         })),
       logout: overrides.logout ?? vi.fn(async () => snapshot(server())),
     },
+    window: { openExternal: overrides.openExternal ?? vi.fn(async () => {}) },
   }
-  Object.defineProperty(window, "desktop", { configurable: true, value: desktop })
+  const { mcp } = desktop
+  let next: DesktopMcpSnapshot | undefined
+  let accepted: Awaited<ReturnType<typeof mcp.login>> | undefined
+  const update = async (action: ReturnType<typeof vi.fn>, ...args: unknown[]) => {
+    const { snapshot: current, ...result } = await action(...args)
+    next = current
+    return result
+  }
+  renderer.connection = {
+    signal: new AbortController().signal,
+    readAccessId: "mcp-grant",
+    capabilities: async () => ({ mcpOAuth: { instanceId: "test-instance" } }),
+    platform: { mcp: {
+      list: async (options: unknown) => {
+        if (!next) return mcp.snapshot(options)
+        const result = next
+        next = undefined
+        return result
+      },
+      getConfig: mcp.getConfig,
+      exportConfig: mcp.exportConfig,
+      add: (...args: unknown[]) => update(mcp.add, ...args),
+      update: (...args: unknown[]) => update(mcp.update, ...args),
+      remove: (...args: unknown[]) => update(mcp.remove, ...args),
+      setEnabled: (...args: unknown[]) => update(mcp.setEnabled, ...args),
+      startLogin: async (...args: unknown[]) => {
+        const operation = await mcp.login(...args)
+        accepted = operation
+        return { loginId: operation.loginId, operation }
+      },
+      getLoginRequest: async (...args: unknown[]) => {
+        const operation = await mcp.loginStatus(...args) ?? accepted
+        return { loginId: operation.loginId, operation }
+      },
+      getLogin: async (...args: unknown[]) => await mcp.getLogin(...args) ?? accepted,
+      cancelLogin: mcp.cancelLogin,
+      logout: async (...args: unknown[]) => { next = await mcp.logout(...args) },
+    } },
+  }
+  Object.defineProperty(window, "desktop", { configurable: true, value: {
+    window: desktop.window,
+  } })
   return desktop
 }
 
-describe("MCP manager against the desktop API", () => {
+describe("MCP manager against the scoped daemon connection", () => {
   let root: Root
   let container: HTMLDivElement
   let notify: ReturnType<typeof vi.fn>
@@ -270,7 +315,7 @@ describe("MCP manager against the desktop API", () => {
       await Promise.resolve()
     })
 
-    expect(desktop.mcp.setEnabled).toHaveBeenCalledWith({ name: "alpha", enabled: false })
+    expect(desktop.mcp.setEnabled).toHaveBeenCalledWith({ name: "alpha", enabled: false }, { signal: expect.any(AbortSignal) })
     expect(container.textContent).toContain("已停用")
   })
 
@@ -345,7 +390,9 @@ describe("MCP manager against the desktop API", () => {
     await click("查看 linear 的 MCP 配置")
     await click("浏览器授权")
 
-    expect(desktop.mcp.login).toHaveBeenCalledWith({ name: "linear", scopes: [] })
+    expect(desktop.mcp.login).toHaveBeenCalledExactlyOnceWith("linear", {
+      scopes: [], oauthInstanceId: "test-instance", requestId: expect.any(String), callbackMode: "local",
+    }, { signal: expect.any(AbortSignal) })
     expect(document.body.textContent).toContain("已授权")
   })
 
@@ -364,7 +411,25 @@ describe("MCP manager against the desktop API", () => {
     await click("浏览器授权")
     expect(document.body.textContent).toContain("等待浏览器授权")
     await click("取消授权")
-    expect(desktop.mcp.cancelLogin).toHaveBeenCalledWith({ loginId: "login-1" })
+    expect(desktop.mcp.cancelLogin).toHaveBeenCalledWith("login-1", { signal: expect.any(AbortSignal) })
+  })
+
+  it("opens the browser for the original OAuth request when the POST response is lost", async () => {
+    const pending = { loginId: "login-1", name: "linear", state: "pending", credentialCommitted: false, authorizationReady: true }
+    const url = "https://mcp.linear.app/authorize?state=original"
+    const desktop = installDesktop({
+      login: vi.fn(async () => { throw new TypeError("Failed to fetch") }),
+      loginStatus: vi.fn(async () => pending),
+      getLogin: vi.fn(async () => ({ ...pending, authorizationUrl: url })),
+    })
+    await render()
+    await click("查看 linear 的 MCP 配置")
+    await click("浏览器授权")
+    const { requestId } = desktop.mcp.login.mock.calls[0]![1]
+    expect(desktop.mcp.login).toHaveBeenCalledOnce()
+    expect(desktop.mcp.loginStatus).toHaveBeenCalledWith({ name: "linear", requestId, oauthInstanceId: "test-instance" }, { signal: expect.any(AbortSignal) })
+    expect(desktop.window.openExternal).toHaveBeenCalledExactlyOnceWith(url)
+    expect(document.body.textContent).toContain("等待浏览器授权")
   })
 
   it("reports a committed login truthfully when cancel arrives after commit", async () => {
@@ -406,7 +471,7 @@ describe("MCP manager against the desktop API", () => {
     expect(desktop.mcp.add).toHaveBeenCalledWith({
       name: "beui",
       config: { type: "stdio", command: "npx" },
-    })
+    }, { signal: expect.any(AbortSignal) })
   })
 
   it("exports the real global config from the desktop API", async () => {

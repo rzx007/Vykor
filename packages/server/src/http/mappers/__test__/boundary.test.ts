@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { sessionCreateInput, sessionForkInput, sessionUpdateInput, sessionClearWorktreeInput } from "../session.js";
+import { sessionCreateInput, sessionForkInput, sessionUpdateInput } from "../session.js";
 import { pluginAppToolInput, pluginAppConversationInput } from "../plugin-apps.js";
 import { createSystemRoutes, type SystemRoutesContext } from "../../routes/system.js";
 import { createMaintenanceRoutes } from "../../routes/maintenance.js";
@@ -45,7 +45,6 @@ it("selects application intent fields and constructs plugin identity from the ch
   expect(sessionCreateInput(create)).toEqual({ cwd: "/repo", model: "m", storage: "memory", metadata: { custom: true } });
   expect(sessionForkInput({ copyHistory: false, futureTransportField: "discard" } as Parameters<typeof sessionForkInput>[0])).toEqual({ copyHistory: false });
   expect(sessionUpdateInput({ agent: null, futureTransportField: "discard" } as Parameters<typeof sessionUpdateInput>[0])).toEqual({ agent: null });
-  expect(sessionClearWorktreeInput({ id: "w", path: "/repo", branch: "work", futureTransportField: "discard" } as Parameters<typeof sessionClearWorktreeInput>[0])).toEqual({ id: "w", path: "/repo", branch: "work" });
   const source = { sessionId: "owner", appId: "route-app" };
   const request = { source: { sessionId: "claimed", appId: "claimed" }, lease: { token: "t", backendGeneration: "g", clientHint: "discard" },
     requestId: "r", expectedRevision: 2, toolName: "save", args: { value: "keep" }, futureTransportField: "discard" };

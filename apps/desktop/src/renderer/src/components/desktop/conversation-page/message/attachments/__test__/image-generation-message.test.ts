@@ -57,8 +57,8 @@ describe("GeneratedImageMessage", () => {
     imageAccess = { id: "image-scope", sessionId: "session-1", attachmentRead: { connection, signal },
       isCurrent: () => !signal.aborted, subscribe: () => () => {},
     }
-    Object.defineProperty(window, "desktop", { configurable: true, value: { attachments: {
-      open: vi.fn(async () => undefined), saveAs: vi.fn(async () => undefined),
+    Object.defineProperty(window, "desktop", { configurable: true, value: { workspace: {
+      openAttachment: vi.fn(async () => undefined),
     } } })
     Object.defineProperty(URL, "createObjectURL", {
       configurable: true,
@@ -276,6 +276,7 @@ describe("GeneratedImageMessage", () => {
   })
 
   it("replaces the transitional status with acquired images and their original attachment actions", async () => {
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
     const completed = imageCall({ status: "completed" })
     act(() => root.render(toolImage(completed, { streaming: true })))
     expect(container.textContent).toContain("正在整理生成结果")
@@ -288,8 +289,11 @@ describe("GeneratedImageMessage", () => {
       container.querySelector<HTMLButtonElement>('button[aria-label="打开 image-1.png"]')!.click()
       container.querySelector<HTMLButtonElement>('button[aria-label="另存为 image-1.png"]')!.click()
     })
-    expect(window.desktop.attachments.open).toHaveBeenCalledExactlyOnceWith({ assetId: "asset-1", sessionId: "session-1" })
-    expect(window.desktop.attachments.saveAs).toHaveBeenCalledExactlyOnceWith({ assetId: "asset-1", sessionId: "session-1" })
+    expect(window.desktop.workspace.openAttachment).toHaveBeenCalledExactlyOnceWith({ assetId: "asset-1", sessionId: "session-1" })
+    expect(imageAccess.attachmentRead?.connection.attachments.downloadScoped).toHaveBeenLastCalledWith(
+      { assetID: "asset-1", sessionID: "session-1" }, expect.anything()
+    )
+    expect(download).toHaveBeenCalledOnce()
   })
 
   it.each([

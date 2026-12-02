@@ -1,4 +1,3 @@
-import { classifyRecoverySessions } from "./legacy-composer"
 import { app } from "electron"
 import type { LegacyDesktopSourceReceipt } from "@vykor/server/daemon-host"
 import { BusinessDataChannels, type BusinessDataKey } from "../../../shared/business-data-types"
@@ -59,16 +58,10 @@ export function createBusinessDataIpcContribution(
         handler: (event, requestId, success) =>
           acknowledgeBusinessDataFlush(event.sender.id, requestId, success),
       },
-      {
+      ...(lookup ? [{
         channel: BusinessDataChannels.classifySessions,
-        handler: async (_event, ids) => {
-          if (lookup) return lookup(ids as string[])
-          const client = await (
-            await import("../session/session-service")
-          ).desktopSessionService.agentClient()
-          return classifyRecoverySessions(ids, (id) => client.sessions.get(id))
-        },
-      },
+        handler: (_event: unknown, ids: unknown) => lookup(ids as string[]),
+      }] : []),
     ],
   }
 }

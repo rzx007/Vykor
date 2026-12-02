@@ -1,6 +1,7 @@
 import type {
   ChannelRuntimeControlInput, ChannelRuntimeStatus, ChannelStatusSnapshot, FeishuAllowInput, FeishuChannelSnapshot,
   FeishuComposedSnapshot, FeishuConnectInput, FeishuPatchInput, FeishuRegistrationSnapshot, FeishuRegistrationStartInput,
+  FeishuRegistrationRequestInput, FeishuRegistrationRequestResult,
 } from "@vykor/protocol";
 import type { HttpTransport } from "../../transport/http-transport.js";
 
@@ -103,7 +104,7 @@ export class ChannelResource {
   }
 
   async startFeishuRegistration(
-    input: FeishuRegistrationStartInput = {},
+    input: FeishuRegistrationStartInput,
     options: { signal?: AbortSignal } = {},
   ): Promise<FeishuRegistrationSnapshot> {
     return await this.transport.request<FeishuRegistrationSnapshot>(
@@ -121,12 +122,22 @@ export class ChannelResource {
     );
   }
 
+  getFeishuRegistrationRequest(
+    { requestId, instanceId, expectedAttempt }: FeishuRegistrationRequestInput,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<FeishuRegistrationRequestResult> {
+    return this.transport.request(`/channels/feishu/registration/requests/${encodeURIComponent(requestId)}`, {
+      query: { instanceId, expectedAttempt }, signal: options.signal,
+    });
+  }
+
   async cancelFeishuRegistration(
+    input: { instanceId: string; expectedAttempt: number },
     options: { signal?: AbortSignal } = {},
   ): Promise<FeishuRegistrationSnapshot> {
     return await this.transport.request<FeishuRegistrationSnapshot>(
       "/channels/feishu/registration",
-      { method: "DELETE", signal: options.signal },
+      { method: "DELETE", body: input, signal: options.signal },
     );
   }
 }

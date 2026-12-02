@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { Button } from "@renderer/components/ui/button"
 import { usePluginApps, usePluginAppPages } from "./provider"
-import { appPanelMode, type AppDisplayMode, type ResidentAppPage } from "./page-manager"
-import type { DesktopPluginAppsAPI } from "@shared/plugin-app-types"
+import { appPanelMode, type AppDisplayMode, type PluginAppPageManager, type ResidentAppPage } from "./page-manager"
+import { useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 /** A measurement-only anchor. The frame remains attached to the root owner for its entire life. */
 export function PluginAppAnchor({ pageId, visible, mode = "inline" }: { pageId: string; visible: boolean; mode?: AppDisplayMode }) {
   const ref = useRef<HTMLDivElement>(null), manager = usePluginApps()
@@ -36,15 +36,19 @@ export function PluginAppPanel({ page, visible }: { page: ResidentAppPage; visib
 }
 export function PluginAppCatalog({ sessionId, onSelect }: { sessionId: string | null; onSelect(id: string): void }) {
   const manager = usePluginApps(), pages = usePluginAppPages()
+  const connection = useSidebarConnection()
   const rejected = pages.filter(page => page.menuRejection && page.controller.state.source.sessionId === sessionId)
-  const [catalog, setCatalog] = useState<Awaited<ReturnType<DesktopPluginAppsAPI["catalog"]>>>()
+  const [catalog, setCatalog] = useState<Awaited<ReturnType<PluginAppPageManager["readCatalog"]>>>()
   const [error, setError] = useState<string>(), [busy, setBusy] = useState(false)
   useEffect(() => {
-    let current = true
+    const controller = new AbortController()
     setCatalog(undefined); setError(undefined)
-    if (manager && sessionId) void manager.api.catalog({ sessionId }).then(value => { if (current) setCatalog(value) }, () => { if (current) setError("暂时无法读取插件应用。") })
-    return () => { current = false }
-  }, [manager, sessionId])
+    if (manager && sessionId) void manager.readCatalog(sessionId, controller.signal).then(
+      (value) => { if (!controller.signal.aborted) setCatalog(value) },
+      () => { if (!controller.signal.aborted) setError("暂时无法读取插件应用。") },
+    )
+    return () => controller.abort()
+  }, [manager, sessionId, connection])
   return <div className="flex h-full flex-col gap-3 overflow-auto p-4">
     <h2 className="text-sm font-medium">应用</h2>
     <p className="text-xs text-muted-foreground">应用在右侧打开。切换标签或收起面板会保留当前草稿。</p>

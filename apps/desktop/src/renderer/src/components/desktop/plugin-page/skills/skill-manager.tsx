@@ -5,6 +5,7 @@ import { Alert, AlertDescription } from "@renderer/components/ui/alert"
 import { Empty, EmptyHeader, EmptyTitle } from "@renderer/components/ui/empty"
 import { Skeleton } from "@renderer/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@renderer/components/motion/tabs"
+import { sidebarQuery, useSidebarConnection, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { SkillIcon } from "./skill-controls"
 import { SkillDetail } from "./skill-detail"
 import { SkillMarketplace } from "./skill-marketplace"
@@ -22,14 +23,22 @@ type SkillCategory =
   | { kind: "personal"; name: "个人" }
   | { kind: "project"; name: string; path: string }
 
-export function SkillManager({
+export function SkillManager(props: SkillManagerProps): React.JSX.Element {
+  const connection = useSidebarConnection()
+  return connection?.platform
+    ? <ConnectedSkillManager key={sidebarQuery.revision()} platform={connection.platform} signal={connection.signal} {...props} />
+    : <p role="status">技能暂不可用。{sidebarQuery.reason}</p>
+}
+
+function ConnectedSkillManager({
+  platform,
+  signal,
   query,
   refreshRequest,
   projectPath,
   notify,
   onTry,
-}: SkillManagerProps): React.JSX.Element {
-  const api = window.desktop.skills
+}: SkillManagerProps & { platform: NonNullable<SidebarConnection["platform"]>; signal: AbortSignal }): React.JSX.Element {
   const [snapshot, setSnapshot] = useState<DesktopSkillSnapshot | null>(null)
   const [error, setError] = useState("")
   const [loading, setLoading] = useState(true)
@@ -44,22 +53,21 @@ export function SkillManager({
     async (announce = false, errorToKeep?: string): Promise<void> => {
       const id = ++requestId.current
       try {
-        const result = await api.snapshot({ projectPath })
-        if (id !== requestId.current) return
+        const result = await platform.runtime.listSkills({ signal })
+        if (signal.aborted || id !== requestId.current) return
         setSnapshot(result)
         setError(errorToKeep ?? "")
         if (announce) notify("技能目录已重新加载。")
       } catch (cause) {
-        if (id === requestId.current) setError(errorToKeep ?? message(cause))
+        if (!signal.aborted && id === requestId.current) setError(errorToKeep ?? message(cause))
       } finally {
-        if (id === requestId.current) setLoading(false)
+        if (!signal.aborted && id === requestId.current) setLoading(false)
       }
     },
-    [api, notify, projectPath]
+    [platform, notify, signal]
   )
 
   useEffect(() => {
-    // The first read synchronizes this view with the main-process filesystem service.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load()
   }, [load])
@@ -106,17 +114,15 @@ export function SkillManager({
   async function remove(skill: DesktopSkillInfo): Promise<string | null> {
     try {
       ++requestId.current
-      const next = await api.remove({
-        id: skill.id,
-        expectedContent: skill.content,
-        projectPath,
-      })
+      const next = await platform.skills.removeSkill(skill.id, { expectedContent: skill.content }, { signal })
+      if (signal.aborted) return null
       ++requestId.current
       setSnapshot(next)
       setSelectedId(null)
       notify(`${skill.name} ${skill.marketplace ? "已卸载" : "已删除"}。`)
       return null
     } catch (cause) {
+      if (signal.aborted) return null
       const failure = message(cause)
       await load(false, failure)
       return failure
@@ -144,6 +150,8 @@ export function SkillManager({
       ) : null}
       <TabsContent value="marketplace" className="mt-0">
         <SkillMarketplace
+          platform={platform}
+          signal={signal}
           project={project}
           snapshot={snapshot}
           query={query}
@@ -153,7 +161,7 @@ export function SkillManager({
             setSnapshot(result)
             setError("")
             setLoading(false)
-            notify(status)
+            if (status) notify(status)
           }}
         />
       </TabsContent>

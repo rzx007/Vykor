@@ -12,7 +12,9 @@ describe("TerminalHttpEventHub", () => {
   it("closes active terminal SSE clients during daemon shutdown", async () => {
     let listener: TerminalEventListener | undefined;
     const unsubscribe = vi.fn();
+    const get = vi.fn();
     const terminals = {
+      get,
       subscribe(next: TerminalEventListener) {
         listener = next;
         return unsubscribe;
@@ -27,12 +29,50 @@ describe("TerminalHttpEventHub", () => {
     expect(new TextDecoder().decode(connected.value)).toContain("connected");
     expect(listener).toBeTypeOf("function");
     expect(hub.clientCount).toBe(1);
+    listener?.({ type: "data", terminalId: "unrestricted", data: "output", sequence: 1 });
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain("output");
+    expect(get).not.toHaveBeenCalled();
 
     hub.closeClients();
 
     expect(unsubscribe).toHaveBeenCalledOnce();
     expect(hub.clientCount).toBe(0);
     await expect(reader.read()).resolves.toMatchObject({ done: true });
+  });
+
+  it("drops frames for removed terminal records and checks the live owner of each new frame", async () => {
+    let emit!: TerminalEventListener;
+    const get = vi.fn(async (id: string) => {
+      const owner = owners.get(id);
+      if (!owner) throw new Error("Terminal has been removed");
+      return { id, projectId: owner } as TerminalSessionInfo;
+    });
+    const owners = new Map([["removed", "own"], ["sentinel", "own"], ["moved", "own"]]);
+    const terminals = {
+      get,
+      subscribe(listener: TerminalEventListener) {
+        emit = listener;
+        return () => {};
+      },
+    } as unknown as DaemonTerminalService;
+    const hub = new TerminalHttpEventHub(terminals);
+    const reader = hub.createStream(undefined, terminal => terminal.projectId === "own").body!.getReader();
+    const read = async () => new TextDecoder().decode((await reader.read()).value);
+    try {
+      expect(await read()).toContain("connected");
+      emit({ type: "data", terminalId: "removed", data: "authorized at first", sequence: 1 });
+      expect(await read()).toContain("authorized at first");
+      emit({ type: "data", terminalId: "moved", data: "currently authorized", sequence: 1 });
+      expect(await read()).toContain("currently authorized");
+      owners.delete("removed");
+      owners.set("moved", "foreign");
+      emit({ type: "exit", terminalId: "removed", exitCode: 0 });
+      emit({ type: "data", terminalId: "moved", data: "must stay private after ownership changes", sequence: 2 });
+      emit({ type: "exit", terminalId: "sentinel", exitCode: 0 });
+      expect(await read()).toContain('"terminalId":"sentinel"');
+    } finally {
+      await reader.cancel();
+    }
   });
 });
 

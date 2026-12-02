@@ -1,4 +1,4 @@
-import { getSessionStorage } from "@vykor/domain-contracts/sessions";
+import { desktopPermissionReplyTarget, getSessionStorage } from "@vykor/domain-contracts/sessions";
 import type { ApprovalMode, ApprovalReviewOutcome } from "@vykor/agent-contracts/permissions";
 import type { ApprovalReviewRecord } from "@vykor/domain-contracts/approvals";
 import type { PermissionRequestRecord, PermissionStatus } from "@vykor/domain-contracts/sessions";
@@ -235,6 +235,20 @@ export class StorePermissionBroker implements PermissionBroker {
 
   getRequest(requestId: string): PermissionRequestRecord | undefined {
     return this.permissions.get(requestId);
+  }
+
+  desktopReplyTarget(request: PermissionRequestRecord): ReturnType<typeof desktopPermissionReplyTarget> {
+    const target = desktopPermissionReplyTarget(request);
+    if (!target || target.sessionID === request.sessionId) return target;
+    const child = this.getSession(target.sessionID);
+    const owner = this.getSession(request.sessionId);
+    if (child && owner && (child.projectId === undefined || child.projectId === owner.projectId) &&
+      this.resolvePermissionSessionId(child.id) === owner.id) return target;
+    return undefined;
+  }
+
+  hasLiveReplyContext(requestId: string): boolean {
+    return this.currentChecks.has(requestId) && this.isCurrent(requestId);
   }
 
   listRequests(input: ListPermissionRequestsInput = {}): PermissionRequestRecord[] {

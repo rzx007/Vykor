@@ -11,6 +11,10 @@ vi.mock("@renderer/lib/toast", () => ({ toast: { error: mocks.toastError, succes
 vi.mock("@renderer/stores/desktop-session", () => ({
   useDesktopSessionStore: { getState: () => ({ refreshBootstrap: mocks.refreshBootstrap }) },
 }))
+vi.mock("@renderer/stores/desktop-session/sidebar-query", () => ({ useSidebarConnection: () => connection }))
+vi.mock("../provider-settings-service", () => ({ DesktopProviderService: class { snapshot = readProviders; removeCustom = removeCustom } }))
+vi.mock("../provider-defaults-service", () => ({ readProviderDefaults: (...args: unknown[]) => readDefaults(...args) }))
+const connection = { signal: new AbortController().signal, platform: { providers: {} } }
 vi.mock("../provider-defaults-control", () => ({ ProviderDefaultsControl: () => null }))
 vi.mock("../provider-brand-icons", () => ({ resolveProviderBrandIcon: () => undefined }))
 
@@ -43,10 +47,6 @@ let root: Root
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
-  vi.stubGlobal("desktop", {
-    providers: { snapshot: readProviders, removeCustom },
-    providerDefaults: { snapshot: readDefaults },
-  })
   readProviders.mockReset().mockResolvedValue({ providers: [provider] })
   readDefaults.mockReset().mockResolvedValue(defaults)
   removeCustom.mockReset()

@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { isAbsolute, relative, sep } from "node:path";
+
 export interface DaemonOperationScope {
   sessionId: string;
   cwd: string;
@@ -6,6 +9,7 @@ export interface DaemonOperationScope {
 export type DaemonOperationBarrier =
   | { kind: "global" }
   | { kind: "cwd"; cwd: string }
+  | { kind: "cwd-tree"; cwd: string }
   | { kind: "session"; sessionId: string; cwd: string };
 
 export interface DaemonOperationLease {
@@ -155,12 +159,16 @@ export class DaemonOperationGate {
 
 function conflictsWithScope(barrier: DaemonOperationBarrier, scope: DaemonOperationScope): boolean {
   if (barrier.kind === "global") return true;
+  if (barrier.kind === "cwd-tree") return atOrBelow(barrier.cwd, scope.cwd);
   if (barrier.kind === "cwd") return barrier.cwd === scope.cwd;
   return barrier.sessionId === scope.sessionId;
 }
 
 function barriersConflict(left: DaemonOperationBarrier, right: DaemonOperationBarrier): boolean {
   if (left.kind === "global" || right.kind === "global") return true;
+  if (left.kind === "cwd-tree")
+    return atOrBelow(left.cwd, right.cwd) || (right.kind === "cwd-tree" && atOrBelow(right.cwd, left.cwd));
+  if (right.kind === "cwd-tree") return atOrBelow(right.cwd, left.cwd);
   if (left.kind === "cwd" && right.kind === "cwd") return left.cwd === right.cwd;
   if (left.kind === "session" && right.kind === "session")
     return left.sessionId === right.sessionId;
@@ -168,4 +176,8 @@ function barriersConflict(left: DaemonOperationBarrier, right: DaemonOperationBa
   const session = left.kind === "session" ? left : right.kind === "session" ? right : undefined;
   return !!cwd && !!session && cwd === session.cwd;
 }
-import { randomUUID } from "node:crypto";
+
+function atOrBelow(root: string, cwd: string): boolean {
+  const fromRoot = relative(root, cwd);
+  return fromRoot !== ".." && !fromRoot.startsWith(".." + sep) && !isAbsolute(fromRoot);
+}

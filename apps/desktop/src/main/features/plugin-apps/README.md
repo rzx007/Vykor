@@ -1,10 +1,12 @@
 # Desktop MCP Apps Main 宿主
 
-`plugin-app-service.ts` 保存窗口归属、原会话与经过服务端验证的应用来源、租约和工具目录。renderer 只得到挂载 ID、一次性文档 URL 和去掉租约的状态。目录查询与首次挂载从 [Main 会话绑定](../session/window-session-bindings.ts)取得原引用，异步步骤完成后复验。已挂载应用固定原会话，应用准备和执行继续由 daemon 核验自身租约和授权。
+`plugin-app-service.ts` 保存窗口归属、原会话与经过服务端验证的应用来源、租约和工具目录。可信页面直接用 `client.pluginApps.catalog` 读取选中会话的应用，daemon 核对会话访问范围。首次挂载从 [Main 会话绑定](../session/window-session-bindings.ts) 取得原引用，异步步骤完成后复验。renderer 得到挂载 ID、一次性文档 URL 和去掉租约的挂载状态。已挂载应用固定原会话，应用准备和执行继续由 daemon 核验自身租约和授权。
 
 `plugin-app-client.ts` 描述宿主使用的 SDK 方法。宿主从当前 daemon 连接取得稳定客户端身份，通过 `client.pluginApps` 读应用状态、资源和操作回执；`plugin-app-policy.ts` 在读取后校验后台保存的策略。新增窗口隔离和确认逻辑放在本目录，新测试放在 `__test__/`。
 
-[isolated-documents.ts](./isolated-documents.ts) 为两个隔离文档协议验证摘要、记录真实子 frame 并共享每窗口八页预算。`document-store.ts` 对 MCP Apps 附加会话归属及每会话四页限制；`resources.ts` 检查官方资源结构、URI、MIME、base64 和解码大小。`document-security.ts` 是整个 Electron session 唯一 onBeforeRequest owner，旧、新 scheme 显式注册，避免互相覆盖安全策略。原 window-policy 接受两个 store 的结构接口，保留导航、下载与退役 frame 限制。
+宿主从应用 `prepare` 的响应取得原会话模型是否可用。daemon 按同一个模型规则核对消息派发，并另行核对应用的当前授权。插件页面只收到合并后的发送状态。记录待提交的上下文只需要应用授权。
+
+[isolated-documents.ts](./isolated-documents.ts) 为两个隔离文档协议验证摘要、记录真实子 frame 并共享每窗口八页预算。`document-store.ts` 对 MCP Apps 附加会话归属及每会话四页限制，`resources.ts` 检查官方资源结构、URI、MIME、base64 和解码大小。插件协议向 [Main 网络规则](../../core/services/document-security.ts) 登记隔离检查。`window-policy.ts` 继续处理导航、下载与已撤销 frame 的限制。
 
 `ipc.ts` 只接收已注册窗口的 mainFrame 调用。请求参数不能指定后台、lease、运行函数。工具参数在确认前独立有限 JSON 复制，Main 产生 requestId 并固定 controlRevision。invoke 丢失回应后只查原 receipt。`release` 只撤窗口 mount；只有 `close` 才用固定 expectedRevision 关闭 durable app。关闭时先暂停新准入/待确认，成功后再取消旧工作并销毁 frame；版本冲突保留草稿和原 frame，刷新回执但不自动换版本重放关闭。
 

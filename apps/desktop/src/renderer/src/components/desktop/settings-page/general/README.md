@@ -21,6 +21,7 @@
 - [general-settings.tsx](general-settings.tsx)
 - [general-display-controls.tsx](general-display-controls.tsx)
 - [editor-settings.tsx](editor-settings.tsx)
+- [git-settings.tsx](git-settings.tsx) 用当前会话 SDK 读取 Agent Git、项目与 WSL 提交身份，并核对原库和目录后保存。回包失败只读回同一目标。Electron Main 负责本机全局 Git 和离线偏好。新任务使用 daemon 管理的目录，已保存的旧目录仍可查看。独立工作目录的列表、清理标记及清理请求通过同一 SDK。切库或离开页面时，旧清理确认失效。
 
 ## 维护约定
 

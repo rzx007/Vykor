@@ -58,6 +58,7 @@ export type FeishuRegistrationState =
   | "error";
 
 export interface FeishuRegistrationSnapshot {
+  instanceId: string;
   state: FeishuRegistrationState;
   attempt: number;
   domain: ChannelDomain;
@@ -68,6 +69,10 @@ export interface FeishuRegistrationSnapshot {
   error?: { code: string; message: string };
   warning?: string;
 }
+
+export type FeishuRegistrationRequestResult =
+  | { status: "not_received" | "pending" | "replaced" | "unknown" }
+  | { status: "accepted"; registration: FeishuRegistrationSnapshot };
 
 export interface ChannelRuntimeControlInput {
   connector?: string;

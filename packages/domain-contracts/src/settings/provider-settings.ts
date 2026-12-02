@@ -77,6 +77,20 @@ export interface CustomProviderModelInput {
   maxOutputTokens?: number;
 }
 
+export interface ProviderConfigurationSnapshot {
+  provider?: string;
+  model?: string;
+  modelDisabled: boolean;
+  customProviders: Array<{
+    id: string;
+    baseUrl: string;
+    source?: string;
+    headers?: Record<string, string>;
+    secretHeaderNames?: string[];
+    models: Array<Pick<CustomProviderModelInput, "id" | "contextWindow" | "maxOutputTokens">>;
+  }>;
+}
+
 export interface ConnectCatalogProviderInput {
   apiKey: string;
   headers?: Record<string, string>;
@@ -99,3 +113,7 @@ export interface AuthStatus {
   storedProviders: string[];
   envProviders: Array<{ name: string; envKey: string }>;
 }
+
+export type ProviderAuthConnectionStatus = Pick<AuthStatus, "storedProviders" | "envProviders"> & {
+  codex: Pick<AuthStatus["codex"], "configured" | "profileLabel">;
+};

@@ -15,7 +15,8 @@ import { DesktopEmptyState } from "@renderer/components/desktop/shared/desktop-e
 import { collectChangedFiles } from "@renderer/components/desktop/conversation-page/message/models/message-render-model"
 import { Button } from "@renderer/components/ui/button"
 import { Spinner } from "@renderer/components/ui/spinner"
-import { queryGitChanges } from "@renderer/lib/git-changes-query"
+import { useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
+import { queryGitChanges, readGitFileDiff } from "@renderer/lib/git-changes-query"
 import { cn } from "@renderer/lib/utils"
 import { toast } from "@renderer/lib/toast"
 import { MainLayoutContext } from "@renderer/components/desktop/layout/main-layout/main-layout-context"
@@ -62,6 +63,7 @@ export function ReviewTool({
     providedScopeId ?? (activeSessionId ? `session:${activeSessionId}` : "draft:review")
   const sessionView = useDesktopSessionStore((state) => state.sessionView)
   const sessionId = scopeId.startsWith("session:") ? scopeId.slice("session:".length) : undefined
+  const connection = useSidebarConnection()
   const connectionVersion = useDesktopSessionStore((state) => sessionId ? state.daemonStatus?.updatedAt : undefined)
   const selectedProjectPath = openRequest?.rootPath ??
     (sessionView && sessionView.session.id === sessionId ? sessionView.session.cwd : selectedProject?.path)
@@ -91,7 +93,7 @@ export function ReviewTool({
     () => ({ scopeId, rootPath: selectedProjectPath ?? "", range: reviewRange, ignoreWhitespace }),
     [scopeId, selectedProjectPath, reviewRange, ignoreWhitespace]
   )
-  const changesKey = JSON.stringify([scopeId, selectedProjectPath, reviewRange, ignoreWhitespace, connectionVersion])
+  const changesKey = JSON.stringify([scopeId, selectedProjectPath, reviewRange, ignoreWhitespace, connectionVersion, sessionId ? connection?.readAccessId : undefined])
   const visibleChanges = loadedChangesKey === changesKey ? changes : null
   const marks = useReviewedFiles((state) => state.marks)
   const reviewedPaths = useMemo(
@@ -176,7 +178,7 @@ export function ReviewTool({
           nextActive,
           async (path) =>
             (
-              await window.desktop.git.fileDiff({
+              await readGitFileDiff({
                 rootPath: selectedProjectPath,
                 ...(sessionId ? { sessionId } : {}),
                 path,
@@ -274,8 +276,7 @@ export function ReviewTool({
           ? { ...current, refreshing: true, error: null }
           : { key: diffKey, patch: "", state: "loading", error: null, refreshing: true }
       )
-      void window.desktop.git
-        .fileDiff({
+      void readGitFileDiff({
           rootPath: selectedProjectPath,
           ...(sessionId ? { sessionId } : {}),
           path: activePath,
@@ -353,7 +354,7 @@ export function ReviewTool({
         file.path === activePath
           ? currentDiff.patch
           : (
-              await window.desktop.git.fileDiff({
+              await readGitFileDiff({
                 rootPath: selectedProjectPath,
                 ...(sessionId ? { sessionId } : {}),
                 path: file.path,

@@ -724,6 +724,7 @@ export const scheduledRuns = sqliteTable(
     cause: text("cause").notNull(),
     status: text("status").notNull(),
     scheduledFor: integer("scheduled_for").notNull(),
+    originalTargetJson: text("original_target_json"),
     sessionId: text("session_id"),
     runId: text("run_id"),
     summary: text("summary"),

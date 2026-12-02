@@ -204,11 +204,14 @@ function MountedFrame({
       const { host, collapsed, sessionViews, onClose, replaced, workbenchPaused } = current.current
       const rect = frame.getBoundingClientRect()
       const entry = findEntry(host.snapshot, pinned, pinned.placement)
+      const followingSession = pinned.placement === "shell.floating" && pinned.followSession === true
+      const routeReady = sessionViews?.sessionRouteReady === true
       return {
         catalog: host.snapshot,
         context: host.context,
         scope: sessionId || pinned.followSession ? sessionViews?.sessionId : undefined,
         sessionSignal: sessionId || pinned.followSession ? sessionViews?.sessionSignal : undefined,
+        emptySessionRoute: followingSession && routeReady && sessionViews?.sessionId === null,
         handleAction: sessionViews?.handleAction,
         open: async (
           key: Parameters<typeof host.open>[0],
@@ -241,7 +244,8 @@ function MountedFrame({
           else await host.close(key)
         },
         collapsed,
-        connected: !workbenchPaused && !replaced && !!entry && sameExtensionDocument(entry, pinned),
+        connected: !workbenchPaused && !replaced && !!entry && sameExtensionDocument(entry, pinned) &&
+          (!followingSession || routeReady),
         surface: {
           width: Math.round(rect.width),
           height: Math.round(rect.height),

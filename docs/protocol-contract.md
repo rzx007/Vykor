@@ -29,7 +29,7 @@ Client 的源码导出名有一项迁移：旧 `PLUGIN_APP_LIMITS` 聚合对象�
 
 ## 当前版本
 
-当前精确协议版本是 `7`。客户端先读取：
+当前精确协议版本是 `8`。飞书扫码登记的发起和取消必须携带原后台实例与尝试编号，发起时还需要请求编号。客户端先读取能力。
 
 ```http
 GET /capabilities
@@ -40,7 +40,7 @@ GET /capabilities
 ```json
 {
   "serverVersion": "0.1.0",
-  "protocol": { "version": 7 },
+  "protocol": { "version": 8 },
   "features": {
     "steer": 2,
     "runAttempts": 1,
@@ -87,7 +87,7 @@ Client 提交 `outputSchema` 前检查该附加能力，不支持时不发送 Pr
 
 `AskUser` 与普通审批共用请求列表、`permission.asked` 与 `permission.replied` 事件和 `POST /permissions/:id/reply`。客户端用 `toolName: "AskUser"` 与 `payload.input.kind: "question"` 识别提问，按请求 ID 用 `status: "approved"`、`decision: "once"` 和字符串 `answer` 提交用户回复。会话级工具批准无法代答后续提问。Goal 等待用户的回答走 Goal action，提交当前 `questionId`、目标版本和 `response`。
 
-管理连接通过 `client.projects.clearWorktreeBinding` 确认已清理工作目录的绑定。`POST /sessions/:sessionId/worktree-cleared` 接收原绑定 `{id, path, branch}`，要求会话已归档、绑定匹配且目录确实不存在（`ENOENT`）。它只移除 `metadata.desktop.worktree`，保留 `settingsRoot` 和其余元数据，持久保存并发布会话更新；已无绑定时返回同一会话。客户端检查返回的会话身份、归档状态和绑定已移除。目录已删但更新失败时保留待刷新记录，重试只更新绑定。
+工作目录管理使用 `client.projects.listWorktrees`、`setWorktreeDisposable` 和 `cleanupWorktree`。客户端提供 daemon 返回的工作目录 ID。daemon 核对当前项目范围、原会话与目录归属、归档状态、活跃任务和终端，再运行 Git 清理。确认原目录消失后持久保存结果，移除原工作目录绑定并发布会话更新。原分支、`settingsRoot` 和其余会话元数据继续保留。若 Git 已完成而绑定更新失败，按原 ID 显式重试只核对目录并更新绑定。
 
 项目记忆管理使用附加能力 `features.memoryManagement = 1`。记忆记录增加可选 `revision`（持久内容与元数据的 SHA-256 指纹）；`PATCH /memory/:entryId` 必须携带 `cwd`、`content` 和 `expectedRevision`，`DELETE /memory/:entryId` 可携带查询参数 `expectedRevision`，`POST /memory/clear` 必须携带该项目所有当前条目的 `expectedEntries: [{id, revision}]`。修改前检查项目任务和版本，冲突保持原内容；后台未提供此能力时，客户端不发起编辑或清空请求。
 

@@ -7,7 +7,7 @@ import {
 } from "@rzx/client"
 import type { ScheduledRunRecord } from "@vykor/protocol"
 import { WindowManager } from "../core/services/window-manager"
-import { projectScheduledActivity } from "../features/activity/activity-projection"
+import { projectScheduledActivity } from "../../shared/scheduled-activity-view"
 import { projectSessionActivity } from "../features/activity/__test__/activity-fixtures"
 import {
   applyActivityUpdate,
@@ -97,7 +97,7 @@ function permissionFlow(
     focused: focus === "main",
   }
   const windowActions: string[] = []
-  const rendererMessages: Array<{ channel: string; sessionId: string }> = []
+  const rendererMessages: Array<{ channel: string; sessionId: string; libraryID: string }> = []
   const main = {
     isDestroyed: () => false,
     isVisible: () => mainState.visible,
@@ -118,9 +118,9 @@ function permissionFlow(
       runtime.focusedWindow = main
     },
     webContents: {
-      send(channel: string, sessionId: string) {
+      send(channel: string, sessionId: string, libraryID: string) {
         windowActions.push("send")
-        rendererMessages.push({ channel, sessionId })
+        rendererMessages.push({ channel, sessionId, libraryID })
       },
     },
   } as unknown as BrowserWindow
@@ -429,7 +429,7 @@ describe("notification clicks return to the originating conversation", () => {
       expect(flow.mainState).toEqual({ visible: true, minimized: false, focused: true })
       expect(flow.windowActions).toEqual(["restore", "show", "focus", "send"])
       expect(flow.rendererMessages).toEqual([
-        { channel: IpcEvents.trayNotificationClicked, sessionId: "session" },
+        { channel: IpcEvents.trayNotificationClicked, sessionId: "session", libraryID: "library-A" },
       ])
     }
   )
@@ -445,7 +445,7 @@ describe("notification clicks return to the originating conversation", () => {
     expect(flow.mainState).toEqual({ visible: true, minimized: false, focused: true })
     expect(flow.windowActions).toEqual(["show", "focus", "send"])
     expect(flow.rendererMessages).toEqual([
-      { channel: IpcEvents.trayNotificationClicked, sessionId: "session" },
+      { channel: IpcEvents.trayNotificationClicked, sessionId: "session", libraryID: "library-A" },
     ])
   })
 })
@@ -482,7 +482,7 @@ describe.each(["external", "pet", "hidden", "minimized", "main"] as const)(
             focus === "minimized" ? ["restore", "show", "focus", "send"] : ["show", "focus", "send"]
           )
           expect(flow.rendererMessages).toEqual([
-            { channel: IpcEvents.trayNotificationClicked, sessionId: "session" },
+            { channel: IpcEvents.trayNotificationClicked, sessionId: "session", libraryID: "library-A" },
           ])
         }
       }
@@ -579,7 +579,7 @@ describe("Windows notification activation reaches the original backend request",
     runtime.scopedClient = {
       sessions: { getState: async () => ({ session: { id: "session", status: "idle" },
         permissions: [{ id: "approval", sessionId: "session", runId: "run", status: "pending", toolName: "Shell", payload: {} }],
-        runs: [{ id: "run", metadata: {} }] }) },
+        runs: [{ id: "run", sessionId: "session", status: "running", metadata: {} }] }) },
       session: {
         library,
         replyPermission: async ({ requestID, ...input }: Record<string, unknown>) => {

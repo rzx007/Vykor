@@ -22,6 +22,8 @@ import type {
 } from "@shared/maintenance-settings-types"
 import { AttachmentStorageSettings } from "./attachment-storage-settings"
 import { maintenanceApi } from "../usage/usage-settings"
+import { withDaemonMaintenance } from "../shared/daemon-maintenance"
+import { useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { errorMessage } from "../shared/settings-error-message"
 import { formatBytes } from "./attachment-storage-format"
 import { Badge } from "@renderer/components/ui/badge"
@@ -31,6 +33,7 @@ import { StorageSpaceOverview, StorageRestoreSteps } from "./storage-visuals"
 import { DataRootSettings } from "./data-root-settings"
 
 export function StorageSettings() {
+  const connection = useSidebarConnection()
   const [report, setReport] = useState<StorageReport | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
@@ -75,24 +78,31 @@ export function StorageSettings() {
   }
   async function scan(notify = true) {
     await act(
-      async () => setReport(await maintenanceApi().storage()),
+      async () => setReport(await withDaemonMaintenance(connection, (maintenance, options) => maintenance.storage(options))),
       notify ? "空间统计已刷新" : ""
     )
   }
   useEffect(() => {
+    setReport(null)
+    setPreview(null)
+    setSelected([])
+    setCleanupResult(null)
+    setPolicy(null)
+    setAudits([])
+    setConfirmation(null)
     void scan(false)
     void Promise.resolve()
-      .then(() => maintenanceApi().cleanupAudits())
+      .then(() => withDaemonMaintenance(connection, (maintenance, options) => maintenance.cleanupAudits(options)))
       .then((result) => setAudits(result.audits))
       .catch(() => {})
     void Promise.resolve()
-      .then(() => maintenanceApi().storagePolicy())
+      .then(() => withDaemonMaintenance(connection, (maintenance, options) => maintenance.storagePolicy(options)))
       .then((value) => {
         setPolicy(value)
         setDays(String(value.days))
       })
       .catch(() => {})
-  }, [])
+  }, [connection])
   return (
     <div className="flex flex-col gap-10">
       <DataRootSettings />
@@ -193,11 +203,11 @@ export function StorageSettings() {
                           detail: `桌面运行时，超过 ${days} 天的非活动会话及子会话将被自动删除，无法撤销；活动、待批准和待收束记录保留。请先备份需要保留的内容。`,
                           apply: async () => {
                             setPolicy(
-                              await maintenanceApi().updateStoragePolicy({
+                              await withDaemonMaintenance(connection, (maintenance, options) => maintenance.updateStoragePolicy({
                                 enabled: true,
                                 days: Number(days),
                                 expected: { enabled: policy.enabled, days: policy.days },
-                              })
+                              }, options))
                             )
                             setRetentionEditing(false)
                           },
@@ -217,11 +227,11 @@ export function StorageSettings() {
                         }
                         void act(async () => {
                           setPolicy(
-                            await maintenanceApi().updateStoragePolicy({
+                            await withDaemonMaintenance(connection, (maintenance, options) => maintenance.updateStoragePolicy({
                               enabled: false,
                               days: policy.days,
                               expected: { enabled: policy.enabled, days: policy.days },
-                            })
+                            }, options))
                           )
                           setRetentionEditing(false)
                         }, "自动清理已关闭")
@@ -297,10 +307,10 @@ export function StorageSettings() {
               onClick={() =>
                 void act(async () => {
                   setPreview(
-                    await maintenanceApi().cleanupPreview({
+                    await withDaemonMaintenance(connection, (maintenance, options) => maintenance.cleanupPreview({
                       kind: cleanupKind,
                       olderThan: Date.now() - Number(days) * 86400000,
-                    })
+                    }, options))
                   )
                   setSelected([])
                   setCleanupResult(null)
@@ -373,15 +383,15 @@ export function StorageSettings() {
                       detail: `将删除 ${selected.length} 个所选对象。历史会话包含子会话，删除后不能从本机撤销。附件物理文件单独按引用保护规则清理。执行时再次核对状态；已改变对象跳过。`,
                       apply: async () => {
                         setCleanupResult(
-                          await maintenanceApi().cleanupExecute({
+                          await withDaemonMaintenance(connection, (maintenance, options) => maintenance.cleanupExecute({
                             previewId: preview.id,
                             ids: selected,
-                          })
+                          }, options))
                         )
                         setPreview(null)
                         setSelected([])
-                        setAudits((await maintenanceApi().cleanupAudits()).audits)
-                        setReport(await maintenanceApi().storage())
+                        setAudits((await withDaemonMaintenance(connection, (maintenance, options) => maintenance.cleanupAudits(options))).audits)
+                        setReport(await withDaemonMaintenance(connection, (maintenance, options) => maintenance.storage(options)))
                       },
                     })
                   }
@@ -487,7 +497,7 @@ export function StorageSettings() {
                   })
                   setBackup(result)
                   setSource(result.path)
-                  setReport(await maintenanceApi().storage())
+                  setReport(await withDaemonMaintenance(connection, (maintenance, options) => maintenance.storage(options)))
                 }, "备份操作结束")
               }
             >

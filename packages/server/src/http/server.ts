@@ -4,10 +4,10 @@ import { serve } from "@hono/node-server";
 import { Hono, type Context } from "hono";
 
 import { SessionStore } from "@vykor/services";
-import type { Settings } from "@vykor/host-config";
+import { normalizeApprovalMode, type Settings } from "@vykor/host-config";
 import { getDataRoot, getWorkspacesDir } from "@vykor/host-config/paths";
 import type { ChannelConfigStore } from "@vykor/auth";
-import { SESSION_ACCESS_TOKEN_PATTERN, type AttachmentLimits } from "@vykor/protocol";
+import { DESKTOP_DOCUMENT_HEADER, DESKTOP_SESSION_ORIGIN, SESSION_ACCESS_TOKEN_PATTERN, type AttachmentLimits } from "@vykor/protocol";
 import { isDesktopExtensionReadPath, isHiddenSidebarProject, isSessionReadPath, SessionAccess, SessionAccessDenied, sessionWriteOperation } from "./control/session-access.js";
 import { createAuxiliarySessionRoutes } from "./routes/auxiliary-sessions.js";
 import { readInstalledPluginStore } from "@vykor/plugins";
@@ -71,7 +71,7 @@ import { createBrowserHostRoutes } from "./routes/browser-host.js";
 import { createComputerHostRoutes } from "./routes/computer-host.js";
 import { createChannelRoutes } from "./routes/channel.js";
 import { createChannelControlRoutes } from "./routes/channel-control.js";
-import { createScheduleRoutes } from "./routes/schedules.js";
+import { createScheduleRoutes, scheduleActivity, type ScheduleScope } from "./routes/schedules.js";
 import { createEnvironmentSettingsRoutes } from "./routes/environment-settings.js";
 import { createPersonalizationSettingsRoutes } from "./routes/personalization-settings.js";
 import { createRetiredNotesRoutes } from "./routes/notes.js";
@@ -89,6 +89,9 @@ import { createMemoryRoutes } from "./routes/memory.js";
 import { createFactsRoutes } from "./routes/facts.js";
 import { createPermissionRoutes } from "./routes/permission.js";
 import { createProjectRoutes } from "./routes/project.js";
+import { createProjectGitSettingsRoutes } from "./routes/project-git-settings.js";
+import { ApplicationError } from "../shared/application-error.js";
+import { createTaskWorktreeRoutes } from "./routes/task-worktrees.js";
 import { admitComputerPrompt, createRunExecutionRoutes } from "./routes/run-execution.js";
 import { createServiceRoutes } from "./routes/service.js";
 import { createSessionRoutes } from "./routes/session.js";
@@ -405,19 +408,6 @@ export class VykorHttpServer {
       }
     });
 
-    this.app.use("/mcp/configuration/*", async (c, next) => {
-      // Same-origin browser reads can omit Origin. Node fetch also sends
-      // Sec-Fetch-Mode, so distinguish the browser using Sec-Fetch-Site.
-      if (c.req.header("origin") !== undefined || c.req.header("sec-fetch-site") !== undefined) {
-        c.res = errorResponse(403, "MCP configuration requires a native management connection");
-      } else if (!this.token) {
-        c.res = errorResponse(401, "MCP configuration requires an authenticated management connection");
-      } else {
-        await next();
-      }
-      c.res.headers.set("cache-control", "no-store");
-    });
-
     this.app.use("*", async (c, next) => {
       const origin = c.req.header("origin");
       if (!origin || c.req.path.startsWith("/browser-host/")
@@ -425,12 +415,18 @@ export class VykorHttpServer {
         await next();
         return;
       }
-      if (!this.allowedOrigins.has(origin) && !access.allowsOrigin(origin, c.req.path))
+      const method = c.req.method === "OPTIONS"
+        ? c.req.header("access-control-request-method") ?? "GET" : c.req.method;
+      const mcpConfiguration = c.req.path === "/mcp/configuration" || c.req.path.startsWith("/mcp/configuration/");
+      if (mcpConfiguration && !access.allowsDesktopPlatformOrigin(origin, method, c.req.path))
+        return errorResponse(403, "MCP configuration requires a trusted management connection");
+      if (!this.allowedOrigins.has(origin) && !access.allowsOrigin(origin, c.req.path, method))
         return errorResponse(403, "Origin is not allowed");
       const headers = {
         "access-control-allow-origin": origin,
         "access-control-allow-methods": CORS_METHODS,
-        "access-control-allow-headers": CORS_HEADERS,
+        "access-control-allow-headers": access.hasDesktopOrigin(origin)
+          ? `${CORS_HEADERS}, ${DESKTOP_DOCUMENT_HEADER}` : CORS_HEADERS,
         "access-control-expose-headers": CORS_EXPOSE_HEADERS,
         "access-control-max-age": "600",
         vary: "Origin",
@@ -454,9 +450,18 @@ export class VykorHttpServer {
       }
       const authorization = c.req.header("authorization");
       const bearer = authorization?.startsWith("Bearer ") ? authorization.slice("Bearer ".length) : undefined;
-      if (bearer && SESSION_ACCESS_TOKEN_PATTERN.test(bearer)) {
-        const denied = access.verify(c.req.raw, bearer, c.req.path);
-        if (denied) return errorResponse(denied, denied === 401 ? "Session credential is invalid, expired or revoked" : "Session credential does not allow this request");
+      const scopedToken = bearer && SESSION_ACCESS_TOKEN_PATTERN.test(bearer) ? bearer : undefined;
+      const documentId = c.req.header(DESKTOP_DOCUMENT_HEADER);
+      const origin = c.req.header("origin");
+      const desktopRequest = documentId !== undefined || (!scopedToken && origin !== undefined &&
+        (origin === DESKTOP_SESSION_ORIGIN || access.hasDesktopOrigin(origin)));
+      if (desktopRequest || scopedToken) {
+        if (desktopRequest && (!this.token || !this.authorized(c))) return errorResponse(401, "Unauthorized");
+        const denied = desktopRequest
+          ? documentId === undefined ? errorResponse(403, "Session credential does not allow this request")
+            : await access.verifyDesktop(c.req.raw, documentId, c.req.path)
+          : access.verify(c.req.raw, scopedToken!, c.req.path);
+        if (denied) return denied;
         await next();
         if (c.res.headers.get("cache-control") !== "private, no-store")
           c.res.headers.set("cache-control", "no-store");
@@ -467,6 +472,16 @@ export class VykorHttpServer {
           return errorResponse(401, "Unauthorized");
       }
       await next();
+    });
+
+    this.app.use("/mcp/configuration/*", async (c, next) => {
+      const browser = c.req.header("origin") !== undefined || c.req.header("sec-fetch-site") !== undefined;
+      if (browser && !access.isDesktopPlatformRequest(c.req.raw))
+        c.res = errorResponse(403, "MCP configuration requires a trusted management connection");
+      else if (!this.token)
+        c.res = errorResponse(401, "MCP configuration requires an authenticated management connection");
+      else await next();
+      c.res.headers.set("cache-control", "no-store");
     });
 
     for (const path of ["/providers/connection-test", "/providers/default-model", "/providers/:id/removal"]) {
@@ -488,6 +503,50 @@ export class VykorHttpServer {
       } catch (error) {
         return error instanceof SessionAccessDenied ? error.response
           : errorResponse(400, error instanceof Error ? error.message : "Invalid session grant");
+      }
+    });
+    this.app.post("/session-access/desktop", async c => {
+      if (!this.token || !this.authorized(c) || c.req.header("origin") || c.req.header("sec-fetch-site"))
+        return errorResponse(403, "Desktop documents require an authenticated native host");
+      const requestSignal = c.req.raw.signal;
+      try {
+        const input = await readJson(c);
+        requestSignal.throwIfAborted();
+        const document = access.registerDesktop(input);
+        const release = () => void document.close().catch(error =>
+          this.log({ level: "warn", event: "desktop-document.cleanup.failed", error: String(error) }));
+        const encoder = new TextEncoder();
+        const heartbeatFrame = encoder.encode("\n");
+        let heartbeat: ReturnType<typeof setInterval> | undefined;
+        let finish: () => void;
+        const stop = () => {
+          clearInterval(heartbeat);
+          document.signal.removeEventListener("abort", finish);
+          requestSignal.removeEventListener("abort", release);
+        };
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            finish = () => {
+              stop();
+              controller.close();
+            };
+            requestSignal.addEventListener("abort", release, { once: true });
+            document.signal.addEventListener("abort", finish, { once: true });
+            controller.enqueue(encoder.encode("ready\n"));
+            heartbeat = setInterval(() => {
+              if ((controller.desiredSize ?? 0) > 0) controller.enqueue(heartbeatFrame);
+            }, 15_000);
+            heartbeat.unref();
+          },
+          cancel() {
+            stop();
+            release();
+          },
+        });
+        return new Response(body, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+      } catch (error) {
+        return error instanceof SessionAccessDenied ? error.response
+          : errorResponse(400, error instanceof Error ? error.message : "Invalid Desktop document");
       }
     });
     this.app.delete("/session-access/:id", async c => {
@@ -522,7 +581,7 @@ export class VykorHttpServer {
     this.app.on(["POST", "DELETE"], "/sessions/:sessionId/host-prompt-context", async c => {
       if (!this.token || c.req.header("origin") || access.isScoped(c.req.raw))
         return errorResponse(403, "App contexts require a trusted native host");
-      try { return appContexts.record(c.req.raw, c.req.param("sessionId"), await readJson(c)); }
+      try { return appContexts.record(c.req.param("sessionId"), c.req.method === "DELETE", await readJson(c)); }
       catch (error) { return protocolValidationErrorResponse(error); }
     });
     this.app.get("/session-sidebar/activity", c =>
@@ -596,6 +655,8 @@ export class VykorHttpServer {
         resolveRuntimeSettings,
         settingsService: this.services.settings,
         settingsLibraryID: this.store.libraryId,
+        settingsTransferAccess: request => access.checkLifetime(request) ?? access.checkAdmission(request),
+        desktopScoped: request => access.isScoped(request),
         providerService: this.services.provider,
         modelService: this.services.model,
         control: this.application.control,
@@ -627,15 +688,24 @@ export class VykorHttpServer {
         },
       }));
     }
-    this.app.route("/", createMaintenanceRoutes({ maintenance: this.application.createMaintenanceService?.({ settings: this.services.settings, logs: () => this.maintenanceLogs,
-      beforeClose: () => {
-        access.retireForApplicationClose();
-        this.closeDesktopBridges();
-        this.restartPreparedHealth = { ok: true, ...(this.version ? { version: this.version } : {}),
-          ...this.application.control.healthSnapshot(),
-          ready: false, accepting: false, restartPrepared: true };
-      },
-    }) }));
+    this.app.route("/", createMaintenanceRoutes({
+      maintenance: this.application.createMaintenanceService?.({
+        settings: this.services.settings, logs: () => this.maintenanceLogs,
+        beforeClose: () => {
+          access.retireForApplicationClose();
+          this.closeDesktopBridges();
+          this.restartPreparedHealth = { ok: true, ...(this.version ? { version: this.version } : {}),
+            ...this.application.control.healthSnapshot(),
+            ready: false, accepting: false, restartPrepared: true };
+        },
+      }),
+      usageScope: request => access.restrictsDesktopProjects(request)
+        ? sessionId => !access.checkTarget(request, sessionId)
+        : undefined,
+      desktopScoped: request => access.isScoped(request),
+      checkLifetime: request => access.checkLifetime(request),
+      requestSignal: request => access.streamSignal(request),
+    }));
     if (this.browserBridge) {
       this.app.route("/browser-host", createBrowserHostRoutes(this.browserBridge, () => this.browserBridgeListening));
     }
@@ -699,6 +769,7 @@ export class VykorHttpServer {
         runtimes: this.application.mcpRuntimes,
         oauth: this.application.mcpOAuth,
         operations: this.application.mcpOAuthOperations,
+        checkLifetime: request => access.checkLifetime(request),
       }),
     );
     this.app.route("/mcp/configuration", createMcpConfigurationRoutes(
@@ -736,9 +807,37 @@ export class VykorHttpServer {
         tokenConfigured: Boolean(this.token),
       }),
     );
+    const scheduleScope: ScheduleScope = request => {
+      if (!access.restrictsDesktopProjects(request)) return undefined;
+      const allowsRunSession = (sessionId: string) => !access.checkTarget(request, sessionId);
+      return {
+        allowsRunSession,
+        allowsRunTarget: ({ projectIds }) => !access.checkLifetime(request) &&
+          projectIds.length > 0 && projectIds.every(id => !!access.creationProject(request, id)),
+        allowsTask: ({ destination, sessionId, createdFromSessionId, projectPaths = [] }) =>
+          !access.checkLifetime(request) &&
+          projectPaths.every(path => access.permitsDesktopProjectPath(request, path)) &&
+          (!sessionId || allowsRunSession(sessionId)) &&
+          (!createdFromSessionId || allowsRunSession(createdFromSessionId)) &&
+          (destination === "chat" ? !!sessionId : projectPaths.length > 0),
+        checkEffect: async task => {
+          if (task.destination === "chat") return;
+          const mode = task.permissionProfile?.mode ?? "workspace_write";
+          const settings = await resolveRuntimeSettings(task.projectPaths?.[0]);
+          const permission = settings.permission as { mode?: unknown } | undefined;
+          if ((mode === "full_access" && normalizeApprovalMode(permission?.mode) !== "full_access") ||
+              (mode !== "read_only" && permission?.mode === "plan"))
+            return errorResponse(403, "定时任务的执行权限超出当前项目允许的范围。");
+          return access.checkLifetime(request);
+        },
+      };
+    };
+    this.app.get("/schedules/activity", c => scheduleActivity(
+      c.req.raw, this.eventHub, access, this.application.schedules, this.store.libraryId, scheduleScope,
+    ));
     this.app.route(
       "/schedules",
-      createScheduleRoutes({ schedules: this.application.schedules, libraryId: this.store.libraryId }),
+      createScheduleRoutes({ schedules: this.application.schedules, libraryId: this.store.libraryId, scope: scheduleScope }),
     );
     this.app.route("/notes", createRetiredNotesRoutes());
     this.app.route(
@@ -777,13 +876,39 @@ export class VykorHttpServer {
           access, libraryId: this.store.libraryId,
           getRun: id => this.store.runs.getRun(id),
           getRequest: id => this.application.permissions.getRequest(id),
+          desktopReplyTarget: request => this.application.permissions.desktopReplyTarget(request),
+          hasLiveReplyContext: id => this.application.permissions.hasLiveReplyContext(id),
         },
       }),
     );
     this.app.route(
       "/terminals",
-      createTerminalRoutes(this.terminals, this.terminalEvents),
+      createTerminalRoutes(
+        this.terminals, this.terminalEvents, request => access.streamSignal(request),
+        request => {
+          if (!access.restrictsDesktopProjects(request)) return undefined;
+          return ({ scope, projectId }) => {
+            if (access.checkLifetime(request)) return false;
+            if (scope.kind === "project") return !!access.creationProject(request, scope.projectId);
+            return !!projectId && !!access.creationProject(request, projectId) &&
+              !access.checkTarget(request, scope.sessionId);
+          };
+        },
+      ),
     );
+    if (this.application.taskWorktrees)
+      this.app.route("/worktrees", createTaskWorktreeRoutes(this.application.taskWorktrees, access, Boolean(this.token)));
+    this.app.route("/projects/git", createProjectGitSettingsRoutes({
+      projects: this.application.projects, access, libraryID: this.store.libraryId, tokenConfigured: Boolean(this.token),
+      agentEnvironment: async path => {
+        if (nativeOnly) return { kind: "native" };
+        const settings = await resolveRuntimeSettings(path);
+        return { ...readWorkspaceGitEnvironment(settings), env: (settings.agentEnvironment as { env?: Record<string, string> } | undefined)?.env };
+      },
+      assertWriteReady: () => {
+        if (!this.application.diagnosticState?.accepting) throw new ApplicationError(409, "后台尚未就绪，暂不能保存 Git 身份。");
+      },
+    }));
     this.app.route("/projects", createProjectRoutes(this.application.projects,
       async path => nativeOnly ? { kind: "native" } : readWorkspaceGitEnvironment(await resolveRuntimeSettings(path))));
     this.app.route("/sessions", createSessionFileRoutes(this.application.files, access));

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ordinarySessionView as emptySessionView, resetDesktopSessionStore } from "./store-test-fixtures"
 import { attachDesktopSessionEvents, useDesktopSessionStore } from "./store"
 import { createActivityState } from "./activity-state"
+import { sidebarQuery, type SidebarConnection } from "./sidebar-query"
 beforeEach(() => {
   vi.unstubAllGlobals()
   resetDesktopSessionStore()
@@ -26,46 +27,43 @@ describe("desktop session store composition", () => {
 })
 
 describe("desktop session store event lifecycle", () => {
-  it("shares one Activity listener under two mounted bridges and removes it on final detach", async () => {
-    const listeners = new Set<
-      (value: import("@shared/activity-types").DesktopActivityUpdate) => void
-    >()
-    const open = vi.fn(async () => ({
-      cursor: 0,
-      delivery: "baseline" as const,
-      sessions: [],
-      scheduled: [],
-    }))
+  it("shares one direct scheduled activity stream until the final bridge detaches", async () => {
+    const document = new AbortController()
+    const activity = vi.fn(async function* ({ signal }: { signal: AbortSignal }) {
+      yield { libraryID: "scheduled-library", cursor: 2, delivery: "baseline" as const, runs: [] }
+      if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }))
+    })
+    const connection = vi.spyOn(sidebarQuery, "connection", "get").mockReturnValue({
+      signal: document.signal, platform: { schedule: { activity } },
+      observeActivity: async function* () {},
+    } as unknown as SidebarConnection)
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
         sessions: {
-          onUpdated: () => () => undefined,
           onDaemonStatusChanged: () => () => undefined,
           onDataDirectoryChanged: () => () => undefined,
-          onDaemonRestarted: () => () => undefined,
-        },
-        scheduledActivity: {
-          open,
-          onUpdated: (
-            listener: (value: import("@shared/activity-types").DesktopActivityUpdate) => void
-          ) => {
-            listeners.add(listener)
-            return () => {
-              listeners.delete(listener)
-            }
-          },
+          onConnectionClosed: () => () => undefined,
         },
       },
     })
     useDesktopSessionStore.setState({ activity: createActivityState() })
     const first = attachDesktopSessionEvents()
     const second = attachDesktopSessionEvents()
-    expect(listeners.size).toBe(1)
-    expect(open).toHaveBeenCalledOnce()
-    first()
-    expect(listeners.size).toBe(1)
-    second()
-    expect(listeners.size).toBe(0)
+    try {
+      expect(activity).toHaveBeenCalledOnce()
+      await vi.waitFor(() => {
+        expect(useDesktopSessionStore.getState().activity.scheduledCursor).toBe(2)
+      })
+      const { signal } = activity.mock.calls[0]![0]
+      first()
+      expect(signal.aborted).toBe(false)
+      second()
+      expect(signal.aborted).toBe(true)
+    } finally {
+      first()
+      second()
+      connection.mockRestore()
+    }
   })
 
   it("shares daemon listeners until final cleanup without subscribing to upload IPC", () => {
@@ -74,7 +72,7 @@ describe("desktop session store event lifecycle", () => {
     const onUploadEvent = vi.fn()
     vi.stubGlobal("window", {
       desktop: { businessData: businessDataFixture,
-        sessions: { onDaemonStatusChanged, onDataDirectoryChanged: () => () => {}, onDaemonRestarted: () => () => {} },
+        sessions: { onDaemonStatusChanged, onDataDirectoryChanged: () => () => {}, onConnectionClosed: () => () => {} },
         attachments: { onUploadEvent },
       },
     })

@@ -16,6 +16,7 @@ import {
 import type { DesktopSessionRuntime } from "./types"
 import { composerDocument, emptyComposerDocument } from "./composer-document"
 import { readPersistedActiveSessionId, writePersistedActiveSessionId } from "./persistence"
+import { sidebarQuery } from "./sidebar-query"
 
 function viewContainingInput(
   sessionId: string,
@@ -85,18 +86,54 @@ describe("prompt actions session runtime", () => {
     vi.unstubAllGlobals()
   })
 
-  it.each([{ hostPrivate: true }, { pluginAppAction: "action" }])("replies to an AskUser on a host Run through Desktop (%j)", async metadata => {
-    const replyHostPermission = vi.fn(async () => undefined)
-    const replyPermission = vi.fn()
-    stubOrdinaryPromptWindow({ desktop: { sessions: { replyHostPermission, replyPermission } } })
+  it.each([
+    { metadata: { hostPrivate: true }, toolName: "AskUser", answer: "yes" },
+    { metadata: { pluginAppAction: "action" }, toolName: "AskUser", answer: "yes" },
+    { metadata: {}, toolName: "McpConfigure", answer: undefined },
+    { metadata: {}, toolName: "BrowserDeveloper", answer: undefined },
+  ])("answers a managed Run approval for $toolName through the existing SDK", async ({ metadata, toolName, answer }) => {
+    const replyComputerPermission = vi.fn()
+    const replyPermission = vi.fn(async () => undefined)
+    stubOrdinaryPromptWindow({ desktop: { sessions: { replyComputerPermission, replyPermission } } })
     const view = viewWithPermission("main", "question")
     view.runs[0]!.metadata = metadata
+    view.permissions[0]!.toolName = toolName
     useDesktopSessionStore.setState({ activeSessionId: "main", sessionView: view })
-    await useDesktopSessionStore.getState().replyPermission("question", "approved", "once", "yes")
-    expect(replyHostPermission).toHaveBeenCalledExactlyOnceWith({
-      sessionId: "main", permissionId: "question", status: "approved", decision: "once", answer: "yes",
+    await useDesktopSessionStore.getState().replyPermission("question", "approved", "once", answer)
+    expect(replyPermission).toHaveBeenCalledExactlyOnceWith({
+      permissionId: "question", status: "approved", decision: "once", ...(answer && { answer }),
+    })
+    expect(replyComputerPermission).not.toHaveBeenCalled()
+  })
+
+  it("keeps actual Computer authorization on Main", async () => {
+    const replyComputerPermission = vi.fn(async () => undefined)
+    const replyPermission = vi.fn()
+    stubOrdinaryPromptWindow({ desktop: { sessions: { replyComputerPermission, replyPermission } } })
+    const view = viewWithPermission("main", "question")
+    Object.assign(view.permissions[0]!, { toolName: "Computer", payload: { computerApproval: true } })
+    useDesktopSessionStore.setState({ activeSessionId: "main", sessionView: view })
+    await useDesktopSessionStore.getState().replyPermission("question", "approved")
+    expect(replyComputerPermission).toHaveBeenCalledExactlyOnceWith({
+      sessionId: "main", permissionId: "question", status: "approved",
     })
     expect(replyPermission).not.toHaveBeenCalled()
+  })
+
+  it("rechecks the original decision after a lost reply before another click can send", async () => {
+    const replyPermission = vi.fn(async () => { throw new Error("response lost") })
+    stubOrdinaryPromptWindow({ desktop: { sessions: { replyPermission } } })
+    const view = viewWithPermission("main", "question")
+    const connection = sidebarQuery.connection!
+    const read = vi.spyOn(connection, "readPermission").mockResolvedValue({ ...view.permissions[0]!, status: "approved" })
+    vi.spyOn(connection, "library").mockResolvedValue("fixture-library")
+    useDesktopSessionStore.setState({ activeSessionId: "main", sessionView: view })
+    const actions = useDesktopSessionStore.getState()
+    await actions.replyPermission("question", "approved")
+    expect(read).not.toHaveBeenCalled()
+    await actions.replyPermission("question", "denied")
+    expect(read).toHaveBeenCalledOnce()
+    expect(replyPermission).toHaveBeenCalledOnce()
   })
 
   it.each(["full_access", "ask"] as const)("binds a main-chat follow-up in %s mode to its selected Run", async (mode) => {
@@ -1378,6 +1415,7 @@ describe("desktop session store prompt intent boundaries", () => {
       sourceMessageId: "message-1",
       items: [{ type: "text", text: "replacement" }],
       attachments: [],
+      recovery: "fixture-scope",
     })
   })
 
@@ -1475,6 +1513,7 @@ describe("desktop session store prompt intent boundaries", () => {
         { assetId: "asset-b", intent: "auto", displayName: "b.png" },
         { assetId: "asset-a", intent: "auto", displayName: "a.pdf" },
       ],
+      recovery: "fixture-scope",
     })
   })
 
@@ -1523,6 +1562,7 @@ describe("desktop session store prompt intent boundaries", () => {
     })
 
     const editing = useDesktopSessionStore.getState().editLatestMessage("message-1", "replacement")
+    await vi.waitFor(() => expect(resolveEdit).toBeTypeOf("function"))
     useDesktopSessionStore.setState({
       activeSessionId: "session-2",
     })

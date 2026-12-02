@@ -19,7 +19,6 @@ describe("MessageAttachment", () => {
   let root: Root
   let readPreview: ReturnType<typeof vi.fn>
   let open: ReturnType<typeof vi.fn>
-  let saveAs: ReturnType<typeof vi.fn>
   let createObjectURL: ReturnType<typeof vi.fn>
   let revokeObjectURL: ReturnType<typeof vi.fn>
   let read: SessionReadAccess
@@ -52,10 +51,9 @@ describe("MessageAttachment", () => {
     read = { sessionID: "session-1", signal: controller.signal, connection }
     access = { id: "test-scope", sessionId: "session-1", attachmentRead: read, isCurrent: () => !controller.signal.aborted, subscribe: () => () => {} }
     open = vi.fn(async () => undefined)
-    saveAs = vi.fn(async () => undefined)
     Object.defineProperty(window, "desktop", {
       configurable: true,
-      value: { attachments: { open, saveAs } },
+      value: { workspace: { openAttachment: open } },
     })
     createObjectURL = vi.fn(
       (blob: Blob) => `blob:${blob.size}:${createObjectURL.mock.calls.length}`
@@ -186,6 +184,7 @@ describe("MessageAttachment", () => {
   })
 
   it("falls back to an icon when preview loading fails and exposes safe open/save actions", async () => {
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
     readPreview.mockRejectedValueOnce(new Error("preview failed"))
     await act(async () => root.render(scoped(createElement(MessageAttachment, { part: imagePart("a") }))))
 
@@ -198,7 +197,43 @@ describe("MessageAttachment", () => {
       buttons.find((button) => button.getAttribute("aria-label") === "另存为 a.png")?.click()
     )
     expect(open).toHaveBeenCalledWith({ assetId: "asset-a", sessionId: "session-1" })
-    expect(saveAs).toHaveBeenCalledWith({ assetId: "asset-a", sessionId: "session-1" })
+    expect(readPreview).toHaveBeenCalledTimes(2)
+    expect(download).toHaveBeenCalledOnce()
+    expect(download.mock.contexts[0]).toMatchObject({ download: "image.png", href: "blob:68:1" })
+  })
+
+  it("does not dispatch a download after the attachment's original scope expires", async () => {
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+    const pending = Promise.withResolvers<Response>()
+    const downloadScoped = vi.spyOn(read.connection.attachments, "downloadScoped").mockReturnValueOnce(pending.promise)
+    const part = imagePart("report", "application/pdf", "report.pdf")
+    await act(async () => root.render(scoped(createElement(MessageAttachment, { part }))))
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="另存为 report.pdf"]')!.click())
+    expect(downloadScoped).toHaveBeenCalledWith({ assetID: part.assetId, sessionID: part.sessionId }, expect.anything())
+
+    access.isCurrent = () => false
+    await act(async () => pending.resolve(new Response(new Uint8Array(68).buffer)))
+
+    expect(download).not.toHaveBeenCalled()
+    expect(createObjectURL).not.toHaveBeenCalled()
+  })
+
+  it("passes the original session to native open without a renderer preview scope", async () => {
+    const part = imagePart("report", "application/pdf", "report.pdf")
+    await act(async () => root.render(createElement(MessageAttachment, { part })))
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="打开 report.pdf"]')!.click())
+    expect(open).toHaveBeenCalledExactlyOnceWith({ assetId: part.assetId, sessionId: part.sessionId })
+  })
+
+  it("downloads a ready empty attachment through the original scope", async () => {
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+    readPreview.mockResolvedValueOnce({ bytes: new ArrayBuffer(0), mediaType: "text/plain" })
+    const part = imagePart("empty", "text/plain", "empty.txt")
+    await act(async () => root.render(scoped(createElement(MessageAttachment, { part }))))
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="另存为 empty.txt"]')!.click())
+    expect(readPreview).toHaveBeenCalledExactlyOnceWith({ assetId: part.assetId })
+    expect(download).toHaveBeenCalledOnce()
+    expect(createObjectURL.mock.calls[0]?.[0]).toMatchObject({ size: 0 })
   })
 
   it("falls back to an icon when the browser cannot decode the preview", async () => {
@@ -213,6 +248,7 @@ describe("MessageAttachment", () => {
   })
 
   it("keeps document attachment actions available inside a scoped conversation", async () => {
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
     const part = imagePart("notes", "application/pdf", "notes.pdf")
     const before = useDesktopSessionStore.getState()
     useDesktopSessionStore.setState({
@@ -234,8 +270,8 @@ describe("MessageAttachment", () => {
         container.querySelector<HTMLButtonElement>('[aria-label="另存为 notes.pdf"]')!.click()
       })
       expect(open).toHaveBeenCalledExactlyOnceWith({ assetId: part.assetId, sessionId: part.sessionId })
-      expect(saveAs).toHaveBeenCalledExactlyOnceWith({ assetId: part.assetId, sessionId: part.sessionId })
-      expect(readPreview).not.toHaveBeenCalled()
+      expect(readPreview).toHaveBeenCalledExactlyOnceWith({ assetId: part.assetId })
+      expect(download).toHaveBeenCalledOnce()
     } finally {
       await act(async () => useDesktopSessionStore.setState(before))
     }

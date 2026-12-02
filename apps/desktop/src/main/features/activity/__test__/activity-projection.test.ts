@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import type { VykorClientState, SessionEventRecord } from "@rzx/client"
 import { createInitialClientState } from "@rzx/client"
-import { projectScheduledActivity } from "../activity-projection"
+import { projectScheduledActivity } from "@shared/scheduled-activity-view"
 import { projectSessionActivity } from "./activity-fixtures"
 import { applyActivityUpdate, createActivityState } from "../../../../renderer/src/stores/desktop-session/activity-state"
 

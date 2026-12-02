@@ -3,7 +3,7 @@ import {
   ScheduleConflictError,
   validateScheduledRecurrence,
 } from "@vykor/services";
-import type { CreateScheduledRunInput, UpdateScheduledRunInput, CreateScheduledTaskInput as CreateScheduledTaskCommand, UpdateScheduledTaskInput as UpdateScheduledTaskCommand } from "@vykor/services";
+import type { CreateScheduledRunInput, ScheduledRunTarget, UpdateScheduledRunInput, CreateScheduledTaskInput as CreateScheduledTaskCommand, UpdateScheduledTaskInput as UpdateScheduledTaskCommand } from "@vykor/services";
 import type { CreateScheduledTaskInput, UpdateScheduledTaskInput } from "../application/schedule/inputs.js";
 import type { ScheduledRunRecord, ScheduledRunRequestAccepted, ScheduledRunRequestResult, ScheduledTaskRecord, ScheduledTaskStatusSummary } from "@vykor/domain-contracts/schedules";
 
@@ -24,9 +24,12 @@ export interface ScheduleOperations {
   deleteTask(id: string): boolean;
   createRun(input: CreateScheduledRunInput): ScheduledRunRecord;
   getManualRunRequest(taskId: string, requestId: string): ScheduledRunRequestAccepted | undefined;
-  createManualRunRequest(taskId: string, requestId: string, scheduledFor: number):
+  createManualRunRequest(taskId: string, requestId: string, scheduledFor: number, originalTarget?: ScheduledRunTarget):
     { created: true; run: ScheduledRunRecord } | { created: false; receipt: ScheduledRunRequestAccepted };
-  listRuns(options?: { taskId?: string; unread?: boolean; limit?: number }): ScheduledRunRecord[];
+  getRun(id: string): ScheduledRunRecord | undefined;
+  getRunTarget?(id: string): ScheduledRunTarget | undefined;
+  listRuns(options?: { taskId?: string; unread?: boolean; limit?: number; includes?: (run: ScheduledRunRecord) => boolean }): ScheduledRunRecord[];
+  listActivityRuns(): ScheduledRunRecord[];
   updateRun(id: string, patch: UpdateScheduledRunInput): ScheduledRunRecord;
   linkRunSession(id: string, sessionId: string): ScheduledRunRecord;
   interruptActiveRuns(reason: string): number;
@@ -37,12 +40,15 @@ export interface ScheduledTaskServiceOptions {
   deferStart?: boolean;
   latestEventSeq?: () => number;
   onDurableEvent?: (previousEventSeq: number) => void;
+  resolveRunTarget?: (task: ScheduledTaskRecord) => ScheduledRunTarget;
   execute(
     task: ScheduledTaskRecord,
     run: ScheduledRunRecord,
     onSessionReady: (sessionId: string) => void,
   ): Promise<ScheduledTaskExecutionResult>;
 }
+
+type ScheduledDispatchCheck = (task: ScheduledTaskRecord) => Promise<boolean>;
 
 export class ScheduledTaskService {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -74,15 +80,19 @@ export class ScheduledTaskService {
     for (const task of this.options.schedules.listTasks()) this.install(task);
   }
 
-  status(): ScheduledTaskStatusSummary {
-    const tasks = this.listTasks();
+  status(scope?: { allowsTask: (task: ScheduledTaskRecord) => boolean; allowsRun: (run: ScheduledRunRecord) => boolean }): ScheduledTaskStatusSummary {
+    const tasks = scope ? this.listTasks().filter(scope.allowsTask) : this.listTasks();
+    const executing = scope ? new Set(this.listActivityRuns()
+      .filter(run => (run.status === "queued" || run.status === "running") &&
+        this.active.has(run.taskId) && scope.allowsRun(run))
+      .map(run => run.taskId)).size : this.active.size;
     return {
       running: true,
       tasks: tasks.length,
       active: tasks.filter((task) => task.status === "active").length,
       paused: tasks.filter((task) => task.status === "paused").length,
-      executing: this.active.size,
-      unread: this.options.schedules.listRuns({ unread: true, limit: 500 })
+      executing,
+      unread: this.options.schedules.listRuns({ unread: true, limit: 500, ...(scope && { includes: scope.allowsRun }) })
         .length,
     };
   }
@@ -100,9 +110,23 @@ export class ScheduledTaskService {
   }
 
   listRuns(
-    options: { taskId?: string; unread?: boolean; limit?: number } = {},
+    options: Parameters<ScheduleOperations["listRuns"]>[0] = {},
   ): ScheduledRunRecord[] {
     return this.options.schedules.listRuns(options);
+  }
+
+  getRun(id: string): ScheduledRunRecord {
+    const run = this.options.schedules.getRun(id);
+    if (!run) throw new Error(`Scheduled run not found: ${id}`);
+    return run;
+  }
+
+  getRunTarget(id: string): ScheduledRunTarget | undefined {
+    return this.options.schedules.getRunTarget?.(id);
+  }
+
+  listActivityRuns(): ScheduledRunRecord[] {
+    return this.options.schedules.listActivityRuns();
   }
 
   createTask(input: CreateScheduledTaskInput): ScheduledTaskRecord {
@@ -183,18 +207,26 @@ export class ScheduledTaskService {
     return await this.startRun(task, "manual", Date.now());
   }
 
-  requestRun(taskId: string, requestId: string): ScheduledRunRequestAccepted {
+  requestRun(taskId: string, requestId: string, checkQueuedDispatch?: ScheduledDispatchCheck): ScheduledRunRequestAccepted {
     const existing = this.options.schedules.getManualRunRequest(taskId, requestId);
     if (existing) return existing;
     this.assertAvailable();
     const task = this.getTask(taskId);
     const scheduledFor = Date.now();
+    const queued = this.active.has(taskId) && task.overlapPolicy === "queue";
+    const target = !queued || checkQueuedDispatch ? this.options.resolveRunTarget?.(task) : undefined;
     const result = this.commitScheduleChange(() =>
-      this.options.schedules.createManualRunRequest(taskId, requestId, scheduledFor));
+      this.options.schedules.createManualRunRequest(taskId, requestId, scheduledFor, target));
     if (!result.created) return result.receipt;
 
     const { run } = result;
-    void this.startRun(task, "manual", scheduledFor, run).catch(error => {
+    const checkDispatch = checkQueuedDispatch && (async (latest: ScheduledTaskRecord) => {
+      const latestTarget = this.options.resolveRunTarget?.(latest);
+      return task.destination === latest.destination && task.sessionId === latest.sessionId &&
+        task.projectPaths[0] === latest.projectPaths[0] &&
+        JSON.stringify(target) === JSON.stringify(latestTarget) && await checkQueuedDispatch(latest);
+    });
+    void this.startRun(task, "manual", scheduledFor, run, checkDispatch).catch(error => {
       const current = this.options.schedules.getManualRunRequest(taskId, requestId)?.run;
       if (current?.status === "queued" || current?.status === "running") {
         this.commitScheduleChange(() => this.options.schedules.updateRun(run.id, {
@@ -266,17 +298,18 @@ export class ScheduledTaskService {
     cause: ScheduledRunRecord["cause"],
     scheduledFor: number,
     acceptedRun?: ScheduledRunRecord,
+    checkQueuedDispatch?: ScheduledDispatchCheck,
   ): Promise<ScheduledRunRecord> {
     const existing = this.active.get(task.id);
     if (existing) {
       if (task.overlapPolicy === "queue") {
-        return await existing.then(() => {
+        return await existing.then(async () => {
           const latest = this.options.schedules.getTask(task.id);
           if (!latest)
             throw new Error(`Scheduled task not found: ${task.id}`);
           if (this.shuttingDown || latest.status !== "active") {
             return this.skipRun(
-              task.id,
+              task,
               cause,
               scheduledFor,
               this.shuttingDown
@@ -285,11 +318,15 @@ export class ScheduledTaskService {
               acceptedRun,
             );
           }
-          return this.startRun(latest, cause, scheduledFor, acceptedRun);
+          if (checkQueuedDispatch && (!await checkQueuedDispatch(latest) ||
+            this.options.schedules.getTask(task.id)?.updatedAt !== latest.updatedAt)) {
+            return this.skipRun(task, cause, scheduledFor, "Skipped because the scheduled target could not be authorized", acceptedRun);
+          }
+          return this.startRun(latest, cause, scheduledFor, acceptedRun, checkQueuedDispatch);
         });
       }
       return this.skipRun(
-        task.id,
+        task,
         cause,
         scheduledFor,
         "Skipped because the previous scheduled run is still active",
@@ -300,6 +337,7 @@ export class ScheduledTaskService {
       taskId: task.id,
       cause,
       scheduledFor,
+      originalTarget: this.options.resolveRunTarget?.(task),
     }));
     const promise = this.executeRun(task, run);
     this.active.set(task.id, promise);
@@ -319,6 +357,7 @@ export class ScheduledTaskService {
     this.commitScheduleChange(() => this.options.schedules.updateRun(run.id, {
       status: "running",
       startedAt: Date.now(),
+      ...(this.options.resolveRunTarget && { originalTarget: this.options.resolveRunTarget(task) }),
     }));
     try {
       const result = await this.options.execute(task, run, (sessionId) => {
@@ -419,19 +458,20 @@ export class ScheduledTaskService {
   }
 
   private skipRun(
-    taskId: string,
+    task: ScheduledTaskRecord,
     cause: ScheduledRunRecord["cause"],
     scheduledFor: number,
     summary: string,
     acceptedRun?: ScheduledRunRecord,
   ): ScheduledRunRecord {
     const skipped = acceptedRun ?? this.commitScheduleChange(() => this.options.schedules.createRun({
-      taskId,
+      taskId: task.id,
       cause,
       scheduledFor,
     }));
     return this.commitScheduleChange(() => this.options.schedules.updateRun(skipped.id, {
       status: "skipped",
+      ...(this.options.resolveRunTarget && { originalTarget: this.options.resolveRunTarget(task) }),
       summary,
       unread: true,
       finishedAt: Date.now(),

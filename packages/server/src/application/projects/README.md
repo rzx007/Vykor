@@ -1,6 +1,6 @@
 # 项目与工作目录
 
-管理项目列表、属性、工作目录重绑定和桌面 Git 工作树创建。
+管理项目列表、属性、工作目录重绑定，以及会话 Git 工作树的创建和清理。
 
 ## 入口与流程
 
@@ -18,7 +18,9 @@
 | --- | --- |
 | [desktop-git-workspaces.ts](./desktop-git-workspaces.ts) | `createDesktopGitWorktree` |
 | [project-application-service.ts](./project-application-service.ts) | `ProjectOperations`、`ProjectApplicationService` |
+| [task-worktrees.ts](./task-worktrees.ts) | 按原会话绑定核实独立工作目录，在其 Git 执行环境中清理 |
 | [workspace-git.ts](./workspace-git.ts) | 将 Git 操作发往对应的执行环境，禁用交互和 Git hooks，读取和切换分支 |
+| [git-identity.ts](./git-identity.ts) | 在原生或 WSL Git 环境读取提交身份，用 Git 配置锁一次写入姓名和邮箱 |
 
 ## 测试与维护
 
@@ -28,3 +30,7 @@
 普通会话工作区由 [ordinary-workspace.ts](./ordinary-workspace.ts) 准备。后台提供已核验的项目路径、受管目录根和稳定会话 ID。Git 工作树复用已有创建器，接回目录前检查主仓库、工作树顶层和分支。原有 Desktop 工作树登记继续由会话仓库读取。
 
 创建路由持久保存目录计划及首次核实的 Git 起点；项目外目录计划必须仍属于当前受管根。Git 只建出分支而未完成检出时，同 ID 重试仅复用仍指向所记起点的分支，不覆盖或删除被用户修改的分支。缺少起点的旧未完成计划不能据此接管遗留分支。
+
+后台用会话绑定和已完成的创建记录核对工作目录；旧桌面登记须与当前项目和会话的原绑定完全对应。清理前先拦住仍在使用该目录的任务和终端，再核对目录、Git 登记、分支和未提交修改。后台只移除工作树，分支继续保留。
+
+会话数据库保存允许清理标记、原目录身份和处理结果。Git 已移除目录而解绑失败时，下次先读取原状态，只补做解绑；目录重新出现时保留绑定。桌面的旧登记文件只在核对旧记录时读取。

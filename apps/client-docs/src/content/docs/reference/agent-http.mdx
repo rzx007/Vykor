@@ -5,12 +5,12 @@ description: 公开 Agent 操作的 OpenAPI 3.1 契约，以及直接连接 daem
 
 <a href={`${import.meta.env.BASE_URL}agent-openapi.json`} download>下载 OpenAPI 3.1 JSON</a>
 
-契约覆盖 `@rzx/client` 的八个资源。每条操作的 `operationId` 对应一个资源方法，例如 `sessions.admitPrompt`。JSON 的路径从 daemon 的 HTTP 地址开始。TypeScript 应用可直接使用[生成的 SDK 参考](../../api/index/)。
+契约收录会话、事件、权限、附件、文件、作业和任务工作目录等 Agent HTTP 操作。每条操作的 `operationId` 对应一个资源方法，例如 `sessions.admitPrompt`。JSON 的路径从 daemon 的 HTTP 地址开始。公开 SDK 方法和数据类型见[生成的 SDK 参考](../../api/index/)。
 
 ## 连接与错误
 
-1. 请求 `GET /capabilities`，比较返回的 `protocol.version`。当前版本是 `7`，`features` 中的值表示功能版本，缺失表示实例未声明。先确认所需能力，例如 `steer >= 2` 支持把补充输入绑定到指定活动 Run，`structuredDelivery >= 1` 支持 `outputSchema`，`sessionFiles >= 1` 表示可读取会话工作区。附件的单请求上传上限在 `attachments.limits`。
-2. `GET /health` 与能力查询无需凭据和协议头。其他操作发送 `x-vykor-protocol-version: 7`。实例配置了 token 时，同时发送 `Authorization: Bearer <token>`。
+1. 请求 `GET /capabilities`，比较返回的 `protocol.version`。当前版本是 `8`，`features` 中的值表示功能版本，缺失表示实例未声明。先确认所需能力，例如 `steer >= 2` 支持把补充输入绑定到指定活动 Run，`structuredDelivery >= 1` 支持 `outputSchema`，`sessionFiles >= 1` 表示可读取会话工作区。附件的单请求上传上限在 `attachments.limits`。
+2. `GET /health` 与能力查询无需凭据和协议头。其他操作发送 `x-vykor-protocol-version: 8`。实例配置了 token 时，同时发送 `Authorization: Bearer <token>`。
 3. 协议版本缺失或不匹配返回 `426`，包括 `expected` 和 `received`。凭据不符返回 `401`。操作错误可能包含 `error`，也可能使用 `code`、`message` 和可选的 `details`，例如请求字段校验。`409` 提示重新读取当前资源，再决定是否重试。
 
 ## 会话与人机交互
@@ -18,6 +18,18 @@ description: 公开 Agent 操作的 OpenAPI 3.1 契约，以及直接连接 daem
 `POST /sessions/{sessionId}/prompts` 返回 `202` 和输入受理回执。客户端使用稳定的输入 ID 重试同一次提交。收到 Run ID 后，从会话状态、消息和事件读取执行结果。退出观察只取消客户端请求。中断指定的 Run 使用 `expectedRunId`，已经结束的旧 Run ID 返回 `interrupted: false`，后续 Run 继续执行。
 
 常规审批用 `POST /permissions/{requestId}/reply` 提交明确授权决定。`toolName` 为 `AskUser` 且 `payload.input.kind` 为 `question` 时，回复一次批准并把答案写入 `answer`。Goal 自己等待的用户问题通过 Goal 操作回复，附上相应的 `questionId`、`objectiveVersion` 和 `expectedRevision`。
+
+## 飞书扫码登记
+
+通过 `GET /channels/feishu/registration` 读取当前 daemon 实例和尝试编号。发起登记时用 `POST /channels/feishu/registration` 提交原 `instanceId`、`expectedAttempt` 和本次生成的 `requestId`。回包丢失后，用 `GET /channels/feishu/registration/requests/{requestId}` 携带同一实例和原尝试编号查询结果。确认未受理后，才可沿用同一请求编号重新提交。取消时用 `DELETE /channels/feishu/registration` 指定已经核实的实例和本次登记编号。
+
+## 独立任务工作目录
+
+使用实例管理凭据或获准调用桌面平台的窗口凭据，通过 `client.projects.listWorktrees()` 读取 daemon 登记的独立 Git 工作目录。限定项目的窗口只看到该项目范围内的记录。操作的目标超出范围或找不到时，daemon 返回 `404`。
+
+清理使用列表中的 ID 调用 `client.projects.cleanupWorktree({ id })`。daemon 重新检查项目与会话归属、活动任务和终端、未提交改动及 Git 提交是否有保留，再执行 Git 清理并更新会话绑定。需要允许清理尚未合并的提交时，调用 `client.projects.setWorktreeDisposable({ id, disposable: true })`。标记后仍会检查活动任务和未提交改动。
+
+写入回包丢失或返回 `409` 时，先在原连接上重新读取工作目录列表。已删除的目录可能暂时带有 `directoryRemoved: true`，表示会话绑定还待更新。再次清理同一个记录时，daemon 只核对和更新该绑定。
 
 ## SSE 游标和续订
 

@@ -9,3 +9,21 @@ export interface ProjectGitState {
 }
 
 export type ManagedProjectInspection = ProjectGitState & { project: ManagedProjectRecord };
+
+export interface ManagedGitWorktree {
+  id: string;
+  projectId: string;
+  projectPath: string;
+  path: string;
+  branch: string;
+  sessionId?: string;
+  task?: string;
+  bytes: number | null;
+  dirty: boolean | null;
+  active: boolean;
+  preserved: boolean;
+  disposable: boolean;
+  cleanupAllowed: boolean;
+  directoryRemoved?: boolean;
+  reason?: string;
+}

@@ -8,6 +8,8 @@
 
 `preferences.ts` 将经核对的数据位置映射为稳定的随机 ID。桌面用户配置的 `desktop-extensions` 目录按来源分别保存选择、浮窗布局和当前插件版本的视图状态。新版第一次成功保存时替换该插件的上一版本状态；视图的状态格式改变时，只替换该视图的状态。写成功后才发出更新通知。`start-visual-assets.ts` 从原生文件选择结果校验图像和动画负载，以内容摘要保存图片与首帧 PNG，后续读取与导入源文件无关。
 
+`icon-loader.ts` 为扩展列表读取图标，限制响应类型和字节数，向界面返回图像数据。缓存保存在 Main 内存中。插件预览、确认权限和安装由[插件管理页面](../../../renderer/src/components/desktop/plugin-page/plugins/README.md)调用 daemon。
+
 新增窗口 SDK 校验放在本目录。相关回归在 [__test__/](./__test__/README.md)。
 
 `service.ts` 的 `mount` 处理隔离 HTML 页面，读取前后都核对安装身份、授权及绑定的会话。核对通过后，检查同一窗口与会话是否已打开该页面，再生成供子 frame 加载的地址。

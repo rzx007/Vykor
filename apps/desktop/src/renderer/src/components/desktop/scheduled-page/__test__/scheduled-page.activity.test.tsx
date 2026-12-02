@@ -7,6 +7,21 @@ import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import type { DesktopScheduledActivity } from "@shared/activity-types"
 import { ScheduledPage } from "../scheduled-page"
 
+const grant = vi.hoisted(() => ({ connection: undefined as unknown }))
+vi.mock("@renderer/stores/desktop-session/sidebar-query", async importOriginal => ({
+  ...await importOriginal<typeof import("@renderer/stores/desktop-session/sidebar-query")>(),
+  useSidebarConnection: () => grant.connection,
+}))
+let scheduleApi: Record<string, ReturnType<typeof vi.fn>>
+let controller: AbortController | undefined
+let librarySequence = 0
+let originalLibrary: string
+function connectSchedule(libraryId: string, schedule = scheduleApi) {
+  controller?.abort()
+  controller = new AbortController()
+  grant.connection = { library: async () => libraryId, signal: controller.signal, platform: { schedule } }
+}
+
 vi.mock("@renderer/components/appearance/appearance-provider", () => ({
   useAppearance: () => ({ resolvedReducedMotion: true }),
 }))
@@ -111,35 +126,33 @@ describe("Scheduled detail read semantics", () => {
       daemonStatus: { phase: "idle", message: "test", updatedAt: 0 },
       selectedScheduledTaskId: null,
     })
-    Object.defineProperty(window, "desktop", {
-      configurable: true,
-      value: {
-        schedules: {
-          status: vi.fn(async () => ({ unread: runs.filter((run) => run.unread).length })),
-          list: vi.fn(async () => tasks.map((task) => ({ ...task }))),
-          runNow: vi.fn(async () => ({ status: "accepted", runId: "fixture-run" })),
-          pendingRuns: vi.fn(async () => []),
-          reconcileRun: vi.fn(),
-          listRuns: vi.fn(async (options: { taskId?: string; unread?: boolean; limit?: number }) =>
-            runs
-              .filter(
-                (run) =>
-                  (!options?.taskId || run.taskId === options.taskId) &&
-                  (options?.unread === undefined || run.unread === options.unread)
-              )
-              .slice(0, options?.limit ?? 50)
-          ),
-          setRunUnread: vi.fn(async (id: string, unread: boolean) => {
-            runs.find((run) => run.id === id)!.unread = unread
-          }),
-        },
-      },
-    })
+    originalLibrary = "fixture-library-" + ++librarySequence
+    scheduleApi = {
+      getStatus: vi.fn(async () => ({ unread: runs.filter((run) => run.unread).length })),
+      list: vi.fn(async () => tasks.map((task) => ({ ...task }))),
+      trigger: vi.fn(async () => ({ status: "accepted", runId: "fixture-run" })),
+      prepareRun: vi.fn(async ({ taskId }) => ({ taskId, recovery: "original-request" })),
+      reconcileRun: vi.fn(async () => { throw new Error("offline") }),
+      listRuns: vi.fn(async (options: { taskId?: string; unread?: boolean; limit?: number }) =>
+        runs
+          .filter(
+            (run) =>
+              (!options?.taskId || run.taskId === options.taskId) &&
+              (options?.unread === undefined || run.unread === options.unread)
+          )
+          .slice(0, options?.limit ?? 50)
+      ),
+      setRunUnread: vi.fn(async ({ runId, unread }: { runId: string; unread: boolean }) => {
+        runs.find((run) => run.id === runId)!.unread = unread
+      }),
+    }
+    connectSchedule(originalLibrary)
   })
 
   afterEach(() => {
     act(() => root.unmount())
     container.remove()
+    controller?.abort()
     vi.clearAllMocks()
   })
 
@@ -149,7 +162,7 @@ describe("Scheduled detail read semantics", () => {
         <ScheduledPage
           onStartConversation={vi.fn()}
           onOpenConversation={vi.fn()}
-          onSessionListChanged={vi.fn()}
+
         />
       )
     })
@@ -184,7 +197,7 @@ describe("Scheduled detail read semantics", () => {
         <ScheduledPage
           onStartConversation={vi.fn()}
           onOpenConversation={vi.fn()}
-          onSessionListChanged={vi.fn()}
+
         />
       )
     })
@@ -203,107 +216,69 @@ describe("Scheduled detail read semantics", () => {
     expect(runs.find((run) => run.id === "b-0")?.unread).toBe(true)
   })
 
-  it("checks the triggered task when its response is lost while another task is selected", async () => {
-    const api = window.desktop.schedules
-    const runNow = vi.mocked(api.runNow)
+  it("reconciles a lost response for the original task and retries it only after a fresh check", async () => {
+    const { trigger, reconcileRun, listRuns, setRunUnread } = scheduleApi
     const target = { taskId: "a", recovery: "original-request" }
-    runNow.mockResolvedValueOnce({ status: "pending", target })
-    const reconcile = vi.mocked(api.reconcileRun)
-    reconcile.mockRejectedValueOnce(new Error("offline"))
+    trigger.mockRejectedValueOnce(new Error("response lost"))
+    await act(async () => { root.render(<ScheduledPage onStartConversation={vi.fn()} onOpenConversation={vi.fn()} />) })
+    await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 0)) })
     await act(async () => {
-      root.render(<ScheduledPage onStartConversation={vi.fn()} onOpenConversation={vi.fn()} onSessionListChanged={vi.fn()} />)
+      Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === "b")!.click()
     })
-    await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 0)) })
-    await act(async () => {
-      const taskB = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent === "b")!
-      taskB.click()
-    })
-    await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 0)) })
-    expect(useDesktopSessionStore.getState().selectedScheduledTaskId).toBe("b")
-    vi.mocked(api.listRuns).mockClear()
-    vi.mocked(api.setRunUnread).mockClear()
+    await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 0)) })
+    listRuns.mockClear()
+    setRunUnread.mockClear()
     await act(async () => { container.querySelector<HTMLButtonElement>('[data-run-now="a"]')!.click() })
 
-    expect(runNow).toHaveBeenCalledExactlyOnceWith({ taskId: "a" })
-    expect(api.listRuns).not.toHaveBeenCalled()
-    expect(api.setRunUnread).not.toHaveBeenCalled()
+    expect(trigger).toHaveBeenCalledExactlyOnceWith(target, { signal: controller!.signal })
+    expect(listRuns).not.toHaveBeenCalled()
+    expect(setRunUnread).not.toHaveBeenCalled()
     expect(container.textContent).toContain("run-b:succeeded")
     expect(container.textContent).toContain("暂未确认定时任务操作结果")
 
     const click = async (label: string) => act(async () => {
-      Array.from(container.querySelectorAll("button")).find((button) => button.textContent === label)!.click()
+      Array.from(container.querySelectorAll("button")).find(button => button.textContent === label)!.click()
     })
+    reconcileRun.mockResolvedValueOnce({ status: "not_received" })
     await click("核对运行")
-    expect(reconcile).toHaveBeenCalledExactlyOnceWith(target)
-    expect(container.textContent).toContain("暂未确认定时任务操作结果")
-    expect(runNow).toHaveBeenCalledTimes(1)
-
-    reconcile.mockResolvedValueOnce({ status: "not_received" })
-    vi.mocked(api.pendingRuns).mockResolvedValue([target])
-    await act(async () => {
-      useDesktopSessionStore.setState({ daemonStatus: { phase: "ready", message: "test", updatedAt: 1 } })
-    })
-    expect(reconcile).toHaveBeenLastCalledWith(target)
-    expect(runNow).toHaveBeenCalledTimes(1)
-
-    runNow.mockResolvedValueOnce({ status: "accepted", runId: "original-run" })
+    expect(reconcileRun).toHaveBeenLastCalledWith(target, { signal: controller!.signal })
+    expect(trigger).toHaveBeenCalledTimes(1)
+    reconcileRun.mockResolvedValueOnce({ status: "not_received" })
     await click("重试原请求")
-    expect(runNow).toHaveBeenLastCalledWith(target)
+    expect(trigger).toHaveBeenCalledTimes(2)
+    expect(trigger).toHaveBeenLastCalledWith(target, { signal: controller!.signal })
     expect(container.textContent).toContain("run-b:succeeded")
     expect(container.textContent).not.toContain("重试原请求")
   })
 
-  it("checks the earlier request instead of triggering again after leaving and returning to the page", async () => {
-    const api = window.desktop.schedules
+  it("keeps a pending request across route changes and same-library reconnect but isolates another library", async () => {
+    const { trigger, reconcileRun } = scheduleApi
     const target = { taskId: "a", recovery: "original-request" }
-    const page = () => <ScheduledPage onStartConversation={vi.fn()} onOpenConversation={vi.fn()} onSessionListChanged={vi.fn()} />
-    vi.mocked(api.runNow).mockResolvedValueOnce({ status: "pending", target })
-    vi.mocked(api.reconcileRun).mockResolvedValueOnce({ status: "accepted", runId: "original-run" })
+    const page = () => <ScheduledPage onStartConversation={vi.fn()} onOpenConversation={vi.fn()} />
+    const render = async () => {
+      await act(async () => { root.render(page()) })
+      await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 0)) })
+    }
 
-    await act(async () => { root.render(page()) })
-    await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 0)) })
+    trigger.mockRejectedValueOnce(new Error("response lost"))
+    await render()
     await act(async () => { container.querySelector<HTMLButtonElement>('[data-run-now="a"]')!.click() })
     expect(container.textContent).toContain("暂未确认定时任务操作结果")
-
     await act(async () => { root.render(<div>Another route</div>) })
-    vi.mocked(api.pendingRuns).mockResolvedValue([target])
-    await act(async () => { root.render(page()) })
-    await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 0)) })
-    expect(container.textContent).toContain("暂未确认定时任务操作结果")
-    await act(async () => { container.querySelector<HTMLButtonElement>('[data-run-now="a"]')!.click() })
 
-    expect(api.reconcileRun).toHaveBeenCalledExactlyOnceWith(target)
-    expect(api.runNow).toHaveBeenCalledExactlyOnceWith({ taskId: "a" })
+    connectSchedule(originalLibrary + "-replacement")
+    reconcileRun.mockClear()
+    await render()
     expect(container.textContent).not.toContain("暂未确认定时任务操作结果")
-  })
+    expect(reconcileRun).not.toHaveBeenCalled()
 
-  it("keeps the original pending run out of a replacement library with the same task ID", async () => {
-    const api = window.desktop.schedules
-    const target = { taskId: "a", recovery: "original-request" }
-    const runNow = vi.mocked(api.runNow)
-    runNow.mockResolvedValueOnce({ status: "pending", target })
-    await act(async () => {
-      root.render(<ScheduledPage onStartConversation={vi.fn()} onOpenConversation={vi.fn()} onSessionListChanged={vi.fn()} />)
-    })
-    await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 0)) })
-    await act(async () => { container.querySelector<HTMLButtonElement>('[data-run-now="a"]')!.click() })
-    expect(container.textContent).toContain("暂未确认定时任务操作结果")
-
-    await act(async () => {
-      useDesktopSessionStore.setState({ daemonStatus: { phase: "ready", message: "other library", updatedAt: 1 } })
-    })
+    connectSchedule(originalLibrary)
+    reconcileRun.mockResolvedValueOnce({ status: "accepted", runId: "original-run" })
+    act(() => useDesktopSessionStore.setState({ daemonStatus: { phase: "ready", message: "restored", updatedAt: 1 } }))
+    await render()
+    expect(reconcileRun).toHaveBeenCalledExactlyOnceWith(target, { signal: controller!.signal })
+    expect(trigger).toHaveBeenCalledTimes(1)
     expect(container.textContent).not.toContain("暂未确认定时任务操作结果")
-    expect(api.reconcileRun).not.toHaveBeenCalled()
-    await act(async () => { container.querySelector<HTMLButtonElement>('[data-run-now="a"]')!.click() })
-    expect(runNow.mock.calls).toEqual([[{ taskId: "a" }], [{ taskId: "a" }]])
-
-    vi.mocked(api.pendingRuns).mockResolvedValue([target])
-    vi.mocked(api.reconcileRun).mockRejectedValueOnce(new Error("offline"))
-    await act(async () => {
-      useDesktopSessionStore.setState({ daemonStatus: { phase: "ready", message: "original library", updatedAt: 2 } })
-    })
-    expect(container.textContent).toContain("暂未确认定时任务操作结果")
-    expect(api.reconcileRun).toHaveBeenCalledExactlyOnceWith(target)
   })
 
   it("shows a long-running task even when later runs push it out of the latest 50", async () => {
@@ -342,7 +317,7 @@ describe("Scheduled detail read semantics", () => {
         <ScheduledPage
           onStartConversation={vi.fn()}
           onOpenConversation={vi.fn()}
-          onSessionListChanged={vi.fn()}
+
         />
       )
     })
@@ -379,7 +354,7 @@ describe("Scheduled detail read semantics", () => {
         <ScheduledPage
           onStartConversation={vi.fn()}
           onOpenConversation={vi.fn()}
-          onSessionListChanged={vi.fn()}
+
         />
       )
     })
@@ -393,9 +368,9 @@ describe("Scheduled detail read semantics", () => {
     await act(async () => {
       await new Promise<void>((resolve) => window.setTimeout(resolve, 0))
     })
-    const list = window.desktop.schedules.list as ReturnType<typeof vi.fn>
-    const status = window.desktop.schedules.status as ReturnType<typeof vi.fn>
-    const listRuns = window.desktop.schedules.listRuns as ReturnType<typeof vi.fn>
+    const list = scheduleApi.list as ReturnType<typeof vi.fn>
+    const status = scheduleApi.getStatus as ReturnType<typeof vi.fn>
+    const listRuns = scheduleApi.listRuns as ReturnType<typeof vi.fn>
     const beforeList = list.mock.calls.length
     const beforeStatus = status.mock.calls.length
     const beforeListRuns = listRuns.mock.calls.length
@@ -438,7 +413,7 @@ describe("Scheduled detail read semantics", () => {
         <ScheduledPage
           onStartConversation={vi.fn()}
           onOpenConversation={vi.fn()}
-          onSessionListChanged={vi.fn()}
+
         />
       )
     })
@@ -455,8 +430,8 @@ describe("Scheduled detail read semantics", () => {
       await new Promise<void>((resolve) => window.setTimeout(resolve, 0))
     })
     await vi.waitFor(() => expect(container.textContent).toContain("run-a:succeeded"))
-    const list = window.desktop.schedules.list as ReturnType<typeof vi.fn>
-    const status = window.desktop.schedules.status as ReturnType<typeof vi.fn>
+    const list = scheduleApi.list as ReturnType<typeof vi.fn>
+    const status = scheduleApi.getStatus as ReturnType<typeof vi.fn>
     const beforeList = list.mock.calls.length
     const beforeStatus = status.mock.calls.length
     runs.find((run) => run.id === "run-a")!.status = "failed"
@@ -520,7 +495,7 @@ describe("Scheduled detail read semantics", () => {
         <ScheduledPage
           onStartConversation={vi.fn()}
           onOpenConversation={vi.fn()}
-          onSessionListChanged={vi.fn()}
+
         />
       )
     })
@@ -562,7 +537,7 @@ describe("Scheduled detail read semantics", () => {
         <ScheduledPage
           onStartConversation={vi.fn()}
           onOpenConversation={vi.fn()}
-          onSessionListChanged={vi.fn()}
+
         />
       )
     })
@@ -573,7 +548,7 @@ describe("Scheduled detail read semantics", () => {
       expect(container.querySelector('button[data-run-count="0"]')).not.toBeNull()
     )
     tasks[0]!.runCount = 1
-    const list = window.desktop.schedules.list as ReturnType<typeof vi.fn>
+    const list = scheduleApi.list as ReturnType<typeof vi.fn>
     list.mockRejectedValueOnce(new Error("temporary list error"))
     const run: DesktopScheduledActivity = {
       taskId: "a",
@@ -614,7 +589,7 @@ describe("Scheduled detail read semantics", () => {
         <ScheduledPage
           onStartConversation={vi.fn()}
           onOpenConversation={vi.fn()}
-          onSessionListChanged={vi.fn()}
+
         />
       )
     })
@@ -624,7 +599,7 @@ describe("Scheduled detail read semantics", () => {
     await vi.waitFor(() =>
       expect(container.querySelector('button[data-run-count="0"]')).not.toBeNull()
     )
-    const list = window.desktop.schedules.list as ReturnType<typeof vi.fn>
+    const list = scheduleApi.list as ReturnType<typeof vi.fn>
     let resolveOld!: (rows: typeof tasks) => void
     const oldList = new Promise<typeof tasks>((resolve) => {
       resolveOld = resolve
@@ -679,7 +654,7 @@ describe("Scheduled detail read semantics", () => {
         <ScheduledPage
           onStartConversation={vi.fn()}
           onOpenConversation={vi.fn()}
-          onSessionListChanged={vi.fn()}
+
         />
       )
     })
@@ -689,7 +664,7 @@ describe("Scheduled detail read semantics", () => {
     await vi.waitFor(() =>
       expect(container.querySelector('button[data-run-count="0"]')).not.toBeNull()
     )
-    const list = window.desktop.schedules.list as ReturnType<typeof vi.fn>
+    const list = scheduleApi.list as ReturnType<typeof vi.fn>
     let resolveOld!: (rows: typeof tasks) => void
     let resolveNew!: (rows: typeof tasks) => void
     list.mockImplementationOnce(
@@ -756,7 +731,7 @@ describe("Scheduled detail read semantics", () => {
         <ScheduledPage
           onStartConversation={vi.fn()}
           onOpenConversation={vi.fn()}
-          onSessionListChanged={vi.fn()}
+
         />
       )
     })
@@ -766,7 +741,7 @@ describe("Scheduled detail read semantics", () => {
     await vi.waitFor(() =>
       expect(container.querySelector('button[data-run-count="0"]')).not.toBeNull()
     )
-    const list = window.desktop.schedules.list as ReturnType<typeof vi.fn>
+    const list = scheduleApi.list as ReturnType<typeof vi.fn>
     list.mockRejectedValueOnce(new Error("event list failed"))
     list.mockRejectedValueOnce(new Error("manual list failed"))
     tasks[0]!.runCount = 1
@@ -826,29 +801,26 @@ describe("Scheduled task delete confirmation", () => {
     document.body.append(container)
     root = createRoot(container)
     remove = vi.fn(async () => undefined)
-    Object.defineProperty(window, "desktop", {
-      configurable: true,
-      value: {
-        schedules: {
-          status: vi.fn(async () => ({ unread: 0 })),
-          list: vi.fn(async () => [
-            {
-              id: "a",
-              name: "每晚汇总",
-              prompt: "汇总今天的提交",
-              projectPaths: [],
-              status: "active",
-              runCount: 0,
-            },
-          ]),
-          runNow: vi.fn(async () => undefined),
-          pendingRuns: vi.fn(async () => []),
-          listRuns: vi.fn(async () => []),
-          setRunUnread: vi.fn(async () => undefined),
-          remove,
+    originalLibrary = "fixture-library-" + ++librarySequence
+    scheduleApi = {
+      getStatus: vi.fn(async () => ({ unread: 0 })),
+      list: vi.fn(async () => [
+        {
+          id: "a",
+          name: "每晚汇总",
+          prompt: "汇总今天的提交",
+          projectPaths: [],
+          status: "active",
+          runCount: 0,
         },
-      },
-    })
+      ]),
+      trigger: vi.fn(async () => undefined),
+      prepareRun: vi.fn(async ({ taskId }) => ({ taskId, recovery: "original-request" })),
+      listRuns: vi.fn(async () => []),
+      setRunUnread: vi.fn(async () => undefined),
+      remove,
+    }
+    connectSchedule(originalLibrary)
     useDesktopSessionStore.setState({
       activity: createActivityState(),
       selectedScheduledTaskId: null,
@@ -858,6 +830,7 @@ describe("Scheduled task delete confirmation", () => {
   afterEach(() => {
     act(() => root.unmount())
     container.remove()
+    controller?.abort()
     vi.clearAllMocks()
   })
 
@@ -867,7 +840,7 @@ describe("Scheduled task delete confirmation", () => {
         <ScheduledPage
           onStartConversation={vi.fn()}
           onOpenConversation={vi.fn()}
-          onSessionListChanged={vi.fn()}
+
         />
       )
     })
@@ -902,7 +875,7 @@ describe("Scheduled task delete confirmation", () => {
       dialogButton("删除任务").click()
     })
 
-    expect(remove).toHaveBeenCalledWith("a")
+    expect(remove).toHaveBeenCalledWith({ taskId: "a" }, { signal: controller!.signal })
   })
 
   it("asks for confirmation before removing the task shown in the detail panel", async () => {
@@ -925,7 +898,7 @@ describe("Scheduled task delete confirmation", () => {
       dialogButton("删除任务").click()
     })
 
-    expect(remove).toHaveBeenCalledWith("a")
+    expect(remove).toHaveBeenCalledWith({ taskId: "a" }, { signal: controller!.signal })
   })
 
   it("keeps the task when the confirmation is dismissed", async () => {

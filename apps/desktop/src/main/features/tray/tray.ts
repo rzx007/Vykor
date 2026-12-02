@@ -11,9 +11,6 @@ import { IpcEvents, type TrayNotificationOptions } from "../../../shared/ipc-cha
 import { notificationInteractionOptions, notificationLibraryAvailable, type NotificationSessionAccess } from "./notification-actions"
 
 let tray: Tray | null = null
-let normalIcon: Electron.NativeImage | null = null
-let notifyIcon: Electron.NativeImage | null = null
-let flashTimer: ReturnType<typeof setInterval> | null = null
 const pendingNotificationIds = new Set<string>()
 const pendingNotifications = new Set<Notification>()
 const notificationAcknowledgementTimeoutMs = 5000
@@ -22,52 +19,22 @@ export function createTray(ctx: AppContext): void {
   if (tray || shouldSkipTray()) return
 
   const baseIcon = nativeImage.createFromPath(ctx.paths.iconPath)
-  normalIcon = prepareTrayIcon(baseIcon)
-  notifyIcon = createNotifyIcon(normalIcon)
+  const icon = prepareTrayIcon(baseIcon)
 
   try {
-    tray = new Tray(normalIcon)
+    tray = new Tray(icon)
     tray.setToolTip(app.getName())
     tray.setContextMenu(createTrayMenu(ctx))
     tray.on("double-click", () => showMainFromTray(ctx))
   } catch (error) {
     console.error("[tray] failed to create tray", error)
     tray = null
-    normalIcon = null
-    notifyIcon = null
   }
 }
 
 export function showMainFromTray(ctx: AppContext): void {
   const mainWindow = ctx.windowManager.getMain() ?? ctx.createMainWindow()
   showMainWindow(mainWindow)
-  stopFlashTray()
-}
-
-export function flashTray(): void {
-  if (!tray || !normalIcon || !notifyIcon || flashTimer) return
-
-  let active = false
-  flashTimer = setInterval(() => {
-    if (!tray || tray.isDestroyed()) {
-      stopFlashTray()
-      return
-    }
-
-    tray.setImage(active ? normalIcon! : notifyIcon!)
-    active = !active
-  }, 500)
-}
-
-export function stopFlashTray(): void {
-  if (flashTimer) {
-    clearInterval(flashTimer)
-    flashTimer = null
-  }
-
-  if (tray && normalIcon && !tray.isDestroyed()) {
-    tray.setImage(normalIcon)
-  }
 }
 
 export function sendTrayNotification(
@@ -162,8 +129,9 @@ export function sendTrayNotification(
         const win = getMainWindow()
         if (!win || win.isDestroyed()) return
         showMainWindow(win)
-        if (options.sessionId) void notificationLibraryAvailable(options.libraryID).then(available => {
-          if (available && !win.isDestroyed()) win.webContents.send(IpcEvents.trayNotificationClicked, options.sessionId)
+        const { sessionId, libraryID } = options
+        if (sessionId && libraryID) void notificationLibraryAvailable(libraryID).then(available => {
+          if (available && !win.isDestroyed()) win.webContents.send(IpcEvents.trayNotificationClicked, sessionId, libraryID)
         })
       })
       timer = setTimeout(() => finish("unconfirmed"), notificationAcknowledgementTimeoutMs)
@@ -187,11 +155,8 @@ export function sendTrayNotification(
 }
 
 export function destroyTray(): void {
-  stopFlashTray()
   if (tray && !tray.isDestroyed()) tray.destroy()
   tray = null
-  normalIcon = null
-  notifyIcon = null
 }
 
 function createTrayMenu(ctx: AppContext): Electron.Menu {
@@ -229,44 +194,6 @@ function prepareTrayIcon(image: Electron.NativeImage): Electron.NativeImage {
   const resized = image.resize({ width: 18, height: 18 })
   resized.setTemplateImage(true)
   return resized
-}
-
-function createNotifyIcon(image: Electron.NativeImage): Electron.NativeImage {
-  if (process.platform === "darwin") return image
-
-  const size = 20
-  const source = image.resize({ width: size, height: size })
-  const canvasSize = size + 4
-  const canvas = Buffer.alloc(canvasSize * canvasSize * 4)
-  const bitmap = source.toBitmap()
-
-  for (let y = 0; y < size; y += 1) {
-    for (let x = 0; x < size; x += 1) {
-      const src = (y * size + x) * 4
-      const dst = ((y + 2) * canvasSize + x + 2) * 4
-      canvas[dst] = bitmap[src + 2]
-      canvas[dst + 1] = bitmap[src + 1]
-      canvas[dst + 2] = bitmap[src]
-      canvas[dst + 3] = bitmap[src + 3]
-    }
-  }
-
-  for (let y = 0; y < 6; y += 1) {
-    for (let x = 0; x < 6; x += 1) {
-      const dx = canvasSize - 7 + x
-      const dy = 1 + y
-      const dst = (dy * canvasSize + dx) * 4
-      canvas[dst] = 235
-      canvas[dst + 1] = 84
-      canvas[dst + 2] = 70
-      canvas[dst + 3] = 255
-    }
-  }
-
-  return nativeImage.createFromBuffer(canvas, {
-    width: canvasSize,
-    height: canvasSize,
-  })
 }
 
 function shouldSkipTray(): boolean {

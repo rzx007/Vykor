@@ -14,7 +14,6 @@ import { allIpcContributions } from "./features"
 import { createMainWindow, showMainWindow } from "./features/main-window/window"
 import { createPetWindow } from "./features/pet/window"
 import { desktopSessionService } from "./features/session/session-service"
-import { desktopTerminalService } from "./features/terminal/terminal-service"
 import { desktopNoteService } from "./features/notes/note-service"
 import { createTray, destroyTray } from "./features/tray/tray"
 import { initializeNotificationActions } from "./features/tray/notification-actions"
@@ -32,7 +31,6 @@ import {
 } from "./features/plugin-apps/document-protocol"
 import { createDesktopExtensions } from "./features/desktop-extensions/runtime"
 import { desktopExtensionsIpc } from "./features/desktop-extensions/ipc"
-import { pluginAppMessageReady } from "./features/plugin-apps/message-ready"
 import { DesktopPluginAppService } from "./features/plugin-apps/plugin-app-service"
 import {
   setDesktopPluginAppService,
@@ -101,7 +99,6 @@ function startDesktopApplication(): void {
     desktopSessionService.sessionHostInfo()
 
     const pluginApps = new DesktopPluginAppService({
-      messageReady: pluginAppMessageReady,
       documents: desktopPluginAppDocuments,
       getClient: () => desktopSessionService.agentClient(),
       getOwnerSessionToken: (id, sessionId) =>
@@ -133,9 +130,10 @@ function startDesktopApplication(): void {
     const appContext = ctx
     initializeNotificationActions(
       () => desktopSessionService.agentClient(),
-      (sessionId) =>
+      (sessionId, libraryID) =>
         openNotificationSession(
           sessionId,
+          libraryID,
           () => appContext.windowManager.getMain() ?? appContext.createMainWindow()
         )
     )
@@ -191,7 +189,7 @@ function startDesktopApplication(): void {
       desktopPluginAppDocuments.clear()
       updaterRuntime?.service.dispose()
       updaterRuntime = null
-      await Promise.all([desktopTerminalService.dispose(), desktopSessionService.dispose()])
+      await desktopSessionService.dispose()
       destroyTray()
       shutdownComplete = true
       setForceQuit(true)

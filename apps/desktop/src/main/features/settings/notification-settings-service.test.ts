@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 let directory = ""
-const { shown, mode, sessionGet } = vi.hoisted(() => ({ shown: vi.fn(), mode: { value: "show" }, sessionGet: vi.fn() }))
+const { shown, mode } = vi.hoisted(() => ({ shown: vi.fn(), mode: { value: "show" } }))
 vi.mock("node:child_process", () => ({ execFile: (_command: unknown, _args: unknown, _options: unknown, callback: (error: null, stdout: string, stderr: string) => void) => callback(null, "Enabled REG_DWORD 0x1", "") }))
 vi.mock("electron", () => ({
   app: { getPath: () => directory, isPackaged: false }, shell: { openExternal: vi.fn(async () => {}) },
@@ -16,10 +16,9 @@ vi.mock("electron", () => ({
     show() { shown(); this.listeners.get(mode.value)?.() }
   },
 }))
-vi.mock("../session/session-service", () => ({ desktopSessionService: { agentClient: async () => ({ sessions: { get: sessionGet } }) } }))
 
 describe("notification settings", () => {
-  beforeEach(async () => { directory = await mkdtemp(join(tmpdir(), "vykor-notifications-")); mode.value = "show"; shown.mockClear(); sessionGet.mockReset() })
+  beforeEach(async () => { directory = await mkdtemp(join(tmpdir(), "vykor-notifications-")); mode.value = "show"; shown.mockClear() })
   afterEach(async () => { await rm(directory, { recursive: true, force: true }); vi.resetModules() })
 
   it("persists each event switch without changing sounds and rejects stale writes", async () => {
@@ -41,13 +40,4 @@ describe("notification settings", () => {
     expect(shown).toHaveBeenCalledTimes(2)
   })
 
-  it("distinguishes missing sessions from connection failures when opening a notification", async () => {
-    const { desktopNotificationSettingsService: service } = await import("./notification-settings-service")
-    sessionGet.mockRejectedValueOnce({ status: 404, message: "missing" })
-    await expect(service.resolveSession("deleted")).resolves.toBeNull()
-    sessionGet.mockRejectedValueOnce(new Error("ECONNREFUSED"))
-    await expect(service.resolveSession("offline")).rejects.toThrow("ECONNREFUSED")
-    sessionGet.mockResolvedValueOnce({ id: "existing", projectId: "p1" })
-    await expect(service.resolveSession("existing")).resolves.toEqual({ id: "existing", projectId: "p1" })
-  })
 })

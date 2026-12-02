@@ -42,3 +42,18 @@ it("rejects invalid fixed arguments before networking", async () => {
   await expect(resource.invoke({ source: { sessionId: "s", appId: "a" }, lease: { token: "t", backendGeneration: "g" },
     requestId: "r", expectedRevision: 0, toolName: "save", args: { value: NaN } })).rejects.toThrow("invalid_json");
 });
+
+it("requires an explicit model readiness result when preparing an app", async () => {
+  const source = { sessionId: "session", appId: "app" };
+  let response: object = { source };
+  const resource = new VykorClient({ baseUrl: "http://daemon.test", fetch: async (url, init) => {
+    if (new URL(String(url)).pathname === "/capabilities")
+      return Response.json({ serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { pluginApps: 1 } });
+    expect(new URL(String(url)).pathname).toBe("/sessions/session/plugin-apps/app/prepare");
+    expect(init?.method).toBe("POST");
+    return Response.json(response);
+  } }).pluginApps;
+  await expect(resource.prepare(source)).rejects.toThrow("plugin_app_model_readiness_missing");
+  response = { source, modelReady: false };
+  await expect(resource.prepare(source)).resolves.toMatchObject({ source, modelReady: false });
+});

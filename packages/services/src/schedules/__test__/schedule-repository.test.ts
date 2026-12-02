@@ -452,6 +452,9 @@ describe("ScheduleRepository", () => {
       expect(repository.listRuns()).toHaveLength(50);
       expect(repository.listRuns({ limit: 0 })).toHaveLength(1);
       expect(repository.listRuns({ limit: 999 })).toHaveLength(500);
+      expect(repository.listRuns({ limit: 1, includes: run => run.id === "run-0" }))
+        .toMatchObject([{ id: "run-0" }]);
+      expect(repository.listRuns({ includes: () => false })).toEqual([]);
       expect(repository.interruptActiveRuns("restart")).toBe(500);
       expect(repository.getRun("run-0")).toMatchObject({
         status: "interrupted",

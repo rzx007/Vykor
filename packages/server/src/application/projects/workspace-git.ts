@@ -45,7 +45,7 @@ export async function runWorkspaceGit(
       { env, windowsHide: true, timeout: 30_000, maxBuffer });
     return {
       code: 0, stderr,
-      stdout: wsl && args[0] === "worktree" && args[1] === "list" ? stdout.replace(/^worktree (.+)$/gm, (line, path: string) => {
+      stdout: wsl && args[0] === "worktree" && args[1] === "list" && !args.includes("-z") ? stdout.replace(/^worktree (.+)$/gm, (line, path: string) => {
         const hostPath = wslPathToHostPath(path.trim());
         return hostPath ? `worktree ${hostPath}` : line;
       }) : stdout,

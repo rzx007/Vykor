@@ -1,9 +1,10 @@
 import { Hono } from "hono";
 import { DESKTOP_ID } from "@vykor/plugin-contracts/desktop";
+import { MAX_PLUGIN_ARCHIVE_BYTES, pluginArchiveExtension } from "@vykor/plugin-sources";
 import { DESKTOP_CATALOG_VERSION, parseSkillMarketplaceInstall } from "@vykor/protocol";
 import { createMarketplaceRoutes } from "./marketplace.js";
 
-import { errorResponse, jsonResponse, readJson } from "../support.js";
+import { errorResponse, isRecord, jsonResponse, MAX_JSON_BODY_BYTES, readJson } from "../support.js";
 import type {
   AgentPersonaService,
   ContextService,
@@ -17,6 +18,7 @@ import type {
 } from "../../application/index.js";
 import type { DaemonControlService } from "../../application/control/index.js";
 import type { DaemonOperationLease } from "../../application/control/daemon-operation-gate.js";
+import { withStagedPluginArchive } from "../../application/default-services/extensions/plugin-archive-upload.js";
 import type { PluginLifecycle, PluginLifecycleScope } from "../../application/session/plugins/plugin-lifecycle.js";
 import type { SessionAccess } from "../control/session-access.js";
 
@@ -323,47 +325,8 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
       installLocalPlugin(context, c, false),
     )
     .post("/plugins/link-local", (c) => installLocalPlugin(context, c, true))
-    .post("/plugins/archive/preview", async (c) => {
-      if (!context.pluginService?.previewArchive) return pluginArchiveErrorResponse(501, "plugin_archive_not_configured", "Plugin archive preview is not configured");
-      let body: Record<string, unknown>;
-      try {
-        body = await readJson(c);
-      } catch (error) {
-        return pluginArchiveErrorResponse(400, "plugin_archive_invalid_request", error instanceof Error ? error.message : String(error));
-      }
-      const cwd = typeof body.cwd === "string" ? body.cwd : undefined;
-      const archivePath = typeof body.archivePath === "string" ? body.archivePath : undefined;
-      if (!cwd || !archivePath) return pluginArchiveErrorResponse(400, "plugin_archive_invalid_request", "cwd and archivePath are required");
-      try {
-        return jsonResponse(await context.pluginService.previewArchive({ cwd, archivePath }));
-      } catch (error) {
-        return pluginArchiveFailureResponse(error);
-      }
-    })
-    .post("/plugins/archive/install", async (c) => {
-      if (!context.pluginService?.installArchive) return pluginArchiveErrorResponse(501, "plugin_archive_not_configured", "Plugin archive installation is not configured");
-      let body: Record<string, unknown>;
-      try {
-        body = await readJson(c);
-      } catch (error) {
-        return pluginArchiveErrorResponse(400, "plugin_archive_invalid_request", error instanceof Error ? error.message : String(error));
-      }
-      const cwd = typeof body.cwd === "string" ? body.cwd : undefined;
-      const archivePath = typeof body.archivePath === "string" ? body.archivePath : undefined;
-      const expectedArchiveDigest = typeof body.expectedArchiveDigest === "string" ? body.expectedArchiveDigest : undefined;
-      const approvedPermissions = Array.isArray(body.approvedPermissions) && body.approvedPermissions.every((item) => typeof item === "string")
-        ? body.approvedPermissions as string[]
-        : undefined;
-      if (!cwd || !archivePath || !expectedArchiveDigest || !approvedPermissions) {
-        return pluginArchiveErrorResponse(400, "plugin_archive_invalid_request", "cwd, archivePath, expectedArchiveDigest and approvedPermissions are required");
-      }
-      try {
-        const result = await context.pluginService.installArchive({ cwd, archivePath, expectedArchiveDigest, approvedPermissions, ...(body.allowSourceChange === true ? { allowSourceChange: true } : {}) });
-        return await pluginInstalledResponse(context, result);
-      } catch (error) {
-        return pluginArchiveFailureResponse(error);
-      }
-    })
+    .post("/plugins/archive/preview", c => handlePluginArchiveUpload(context, c.req.raw, "preview"))
+    .post("/plugins/archive/install", c => handlePluginArchiveUpload(context, c.req.raw, "install"))
     .post("/plugins/git/preview", async (c) => {
       if (!context.pluginService?.previewGit) return pluginArchiveErrorResponse(501, "plugin_git_not_configured", "Plugin Git preview is not configured");
       let body: Record<string, unknown>;
@@ -597,6 +560,92 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
     });
 }
 
+async function handlePluginArchiveUpload(context: ServiceRoutesContext, request: Request, action: "preview" | "install"): Promise<Response> {
+  const service = context.pluginService;
+  if (!(action === "preview" ? service?.previewArchive : service?.installArchive))
+    return pluginArchiveErrorResponse(501, "plugin_archive_not_configured", "Plugin archive operation is not configured");
+  const contentType = request.headers.get("content-type");
+  if (!request.body || !contentType || !/^multipart\/form-data\s*;/i.test(contentType))
+    return pluginArchiveErrorResponse(400, "plugin_archive_invalid_request", "Expected a multipart plugin archive upload");
+  const access = context.sessionAccess;
+  const scope = access?.scopeSignal(request);
+  const signal = scope ? AbortSignal.any([scope, request.signal]) : request.signal;
+  const uploadLimit = MAX_PLUGIN_ARCHIVE_BYTES + MAX_JSON_BODY_BYTES;
+  const tooLarge = () => pluginArchiveErrorResponse(413, "plugin_archive_too_large", "The plugin archive exceeds the upload size limit");
+  if (Number(request.headers.get("content-length")) > uploadLimit) return tooLarge();
+
+  let received = 0;
+  let form: FormData;
+  try {
+    const boundedBody = request.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        received += chunk.byteLength;
+        if (received > uploadLimit) throw new Error("Plugin archive upload too large");
+        controller.enqueue(chunk);
+      },
+    }), { signal });
+    form = await new Response(boundedBody, { headers: { "content-type": contentType } }).formData();
+  } catch {
+    return access?.checkLifetime(request) ?? access?.checkAdmission(request) ??
+      (received > uploadLimit ? tooLarge() : pluginArchiveErrorResponse(400, "plugin_archive_invalid_request", "Invalid multipart plugin archive upload"));
+  }
+
+  const metadata = form.get("metadata");
+  const archive = form.get("archive");
+  let body: unknown;
+  try {
+    if (typeof metadata === "string" && Buffer.byteLength(metadata) <= MAX_JSON_BODY_BYTES) body = JSON.parse(metadata);
+  } catch { /* Invalid metadata is handled below. */ }
+  if (!isRecord(body) || typeof body.cwd !== "string" || !body.cwd.trim() ||
+    !archive || typeof archive === "string" || form.getAll("archive").length !== 1 ||
+    form.getAll("metadata").length !== 1 || "archivePath" in body)
+    return pluginArchiveErrorResponse(400, "plugin_archive_invalid_request", "A file and valid plugin archive metadata are required");
+  if (archive.size > MAX_PLUGIN_ARCHIVE_BYTES) return tooLarge();
+  const extension = pluginArchiveExtension(archive.name);
+  if (!extension)
+    return pluginArchiveErrorResponse(400, "plugin_archive_invalid_extension", "The plugin archive must be ZIP, TAR, TAR.GZ or TGZ");
+
+  const { cwd, expectedArchiveDigest, approvedPermissions, allowSourceChange } = body;
+  if (action === "install" && (typeof expectedArchiveDigest !== "string" || !expectedArchiveDigest ||
+    !Array.isArray(approvedPermissions) || !approvedPermissions.every(item => typeof item === "string") ||
+    (allowSourceChange !== undefined && typeof allowSourceChange !== "boolean")))
+    return pluginArchiveErrorResponse(400, "plugin_archive_invalid_request", "Valid expectedArchiveDigest and approvedPermissions are required");
+  const admissionDenied = (): Response | undefined => {
+    const denied = access?.checkLifetime(request) ?? access?.checkAdmission(request);
+    if (denied) return denied;
+    if (access?.restrictsDesktopProjects(request) && !access.permitsDesktopProjectPath(request, cwd))
+      return errorResponse(403, "The Desktop credential does not allow this project directory");
+    return undefined;
+  };
+
+  try {
+    const beforeWriting = admissionDenied();
+    if (beforeWriting) return beforeWriting;
+    return await withStagedPluginArchive(archive, extension, signal, async archivePath => {
+      const beforeDispatch = admissionDenied();
+      if (beforeDispatch) return beforeDispatch;
+      if (action === "preview") {
+        const preview = await service!.previewArchive!({ cwd, archivePath });
+        const diagnostics = scope ? preview.diagnostics.map(({ code, severity, phase }) =>
+          ({ code, severity, phase, message: "The plugin archive reported a diagnostic." })) : preview.diagnostics;
+        return access?.checkLifetime(request) ?? jsonResponse({ ...preview, diagnostics });
+      }
+      const result = await service!.installArchive!({
+        cwd, archivePath, expectedArchiveDigest: expectedArchiveDigest as string, approvedPermissions: approvedPermissions as string[],
+        ...(allowSourceChange === true && { allowSourceChange: true }),
+        ...(scope && {
+          validateBeforeCommit: async () => {
+            if (admissionDenied()) throw new Error("Plugin archive installation grant lost");
+          },
+        }),
+      });
+      return await pluginInstalledResponse(context, result);
+    });
+  } catch (error) {
+    return admissionDenied() ?? pluginArchiveFailureResponse(error, Boolean(scope));
+  }
+}
+
 function pluginArchiveErrorResponse(
   status: number,
   code: string,
@@ -606,16 +655,24 @@ function pluginArchiveErrorResponse(
   return jsonResponse({ code, message, ...(Array.isArray(diagnostics) ? { diagnostics } : {}) }, status);
 }
 
-function pluginArchiveFailureResponse(error: unknown): Response {
+function pluginArchiveFailureResponse(error: unknown, redactArchiveDetails = false): Response {
+  const fallback = "The plugin archive could not be processed.";
   if (error && typeof error === "object" && "body" in error) {
     const body = (error as { body?: unknown }).body;
     if (body && typeof body === "object" && typeof (body as { code?: unknown }).code === "string" && typeof (body as { message?: unknown }).message === "string") {
       const archive = body as { code: string; message: string; diagnostics?: unknown };
       const status = archive.code === "plugin_archive_changed" || archive.code === "plugin_archive_managed_conflict" || archive.code === "plugin_archive_permissions_not_approved" ? 409 : 400;
+      if (redactArchiveDetails) {
+        const message = archive.code === "plugin_archive_changed" ? "The plugin archive changed after preview. Select it again." : fallback;
+        const diagnostics = Array.isArray(archive.diagnostics)
+          ? archive.diagnostics.filter(item => isRecord(item) && typeof item.code === "string").map(item => ({ code: item.code }))
+          : undefined;
+        return pluginArchiveErrorResponse(status, archive.code, message, diagnostics);
+      }
       return pluginArchiveErrorResponse(status, archive.code, archive.message, archive.diagnostics);
     }
   }
-  return pluginArchiveErrorResponse(400, "plugin_archive_failed", error instanceof Error ? error.message : String(error));
+  return pluginArchiveErrorResponse(400, "plugin_archive_failed", redactArchiveDetails ? fallback : error instanceof Error ? error.message : String(error));
 }
 
 async function setPluginEnabled(

@@ -29,10 +29,11 @@ HTTP 提交成功表示输入已被接纳。任务可能已经开始、正在排
 | --- | --- |
 | 创建、继续或中断会话任务 | [会话与输入](./guides/sessions/) |
 | 列目录、读取 UTF-8 文件或搜索内容 | [会话工作区文件](./guides/files/) |
+| 查看和清理 daemon 管理的独立任务工作目录 | [独立任务工作目录](./reference/agent-http/#独立任务工作目录) |
 | 上传附件、查询后台任务及子任务 | [附件与 Jobs](./guides/attachments-jobs/) |
 | 要求固定格式的交付数据 | [结构化交付](./guides/structured-delivery/) |
 | 处理请求失败和版本不兼容 | [错误与兼容性](./guides/errors-compatibility/) |
 | 在 Node 程序中查找或启动本机 daemon | [可选本机服务管理](./guides/local-service/) |
 | 查方法签名和公开类型 | [API 参考](./reference/overview/) |
 
-本站只介绍公开 SDK 的 Agent 生命周期能力。应用业务和 daemon 管理配置不属于这个 SDK；本机进程管理从单独的 Node 入口 `@rzx/client/service` 显式使用。
+本站介绍公开 SDK 的 Agent 生命周期和 daemon 平台能力。查找、启动和停止本机 daemon 使用独立的 Node 入口 `@rzx/client/service`。

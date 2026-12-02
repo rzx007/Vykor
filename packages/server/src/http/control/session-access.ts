@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { clearTimeout, setTimeout } from "node:timers";
+import { setTimeout as delay } from "node:timers/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { isHiddenManagedProjectPath } from "@vykor/host-config/paths";
 import {
@@ -16,13 +17,14 @@ import {
   type SessionWriteOperation,
 } from "@vykor/protocol";
 import { errorResponse } from "../support.js";
+import { isDesktopPlatformOperation, matchDesktopPlatformOperation } from "./desktop-platform-access.js";
 
 type Scope = Omit<SessionAccessGrant, "token"> & {
-  origin?: string; client: ClientSessions; digest: string; revoked: AbortController;
+  origin?: string; client: ClientSessions; digest?: string; revoked: AbortController;
   expiration?: ReturnType<typeof setTimeout>;
 };
 type TemporarySessionOwner = { parentId?: string; projectId?: string; nonce: string };
-type ClientSessions = { key: string; id: string; sessions: Map<string, TemporarySessionOwner>; closed: boolean; cleanup?: Promise<void> };
+type ClientSessions = { key: string; id: string; kind: "ordinary" | "desktop"; sessions: Map<string, TemporarySessionOwner>; closed: boolean; cleanup?: Promise<void> };
 type TemporaryCleanup = {
   children(id: string): SessionRecord[];
   remove(id: string, guard: () => void): Promise<string[]>;
@@ -121,8 +123,8 @@ export class SessionAccess {
     if (this.disposed) throw new SessionAccessDenied(errorResponse(503, "Session access is shutting down"));
     const { projectIds, allRegisteredProjects, includeUnassigned, allowManagedOutsideProject, ttlSeconds = 900, origin, operations, readDesktopExtensions } = input;
     const { clientId } = input;
-    if (input.desktopDocumentId !== undefined)
-      throw new Error("Use clientId to identify an ordinary client");
+    if (input.desktopDocumentId !== undefined || input.desktopPlatform !== undefined)
+      throw new Error("Desktop document access requires a live host connection");
     if (clientId !== undefined && (typeof clientId !== "string" || !clientIdPattern.test(clientId)))
       throw new Error("Invalid ordinary client identity");
     if (readDesktopExtensions !== undefined && typeof readDesktopExtensions !== "boolean")
@@ -130,11 +132,7 @@ export class SessionAccess {
     if (operations !== undefined && (!Array.isArray(operations)
       || operations.some(operation => !SESSION_WRITE_OPERATIONS.includes(operation))))
       throw new Error("operations must contain supported ordinary session operations");
-    if (allRegisteredProjects !== undefined && (allRegisteredProjects !== true || projectIds !== undefined))
-      throw new Error("allRegisteredProjects must be true and may not be combined with projectIds");
-    if (projectIds !== undefined && (!Array.isArray(projectIds)
-      || projectIds.some(id => typeof id !== "string" || !id)))
-      throw new Error("projectIds must be an array of project IDs");
+    const ids = this.projectScope(projectIds, allRegisteredProjects);
     if (includeUnassigned !== undefined && typeof includeUnassigned !== "boolean")
       throw new Error("includeUnassigned must be a boolean");
     if (allowManagedOutsideProject !== undefined && typeof allowManagedOutsideProject !== "boolean")
@@ -143,9 +141,6 @@ export class SessionAccess {
       throw new Error("ttlSeconds must be between 1 and 3600");
     if (origin !== undefined && (typeof origin !== "string" || !isGrantOrigin(origin)))
       throw new Error("origin must be an exact HTTP(S) or Desktop origin");
-    const known = new Set(this.projects().map(project => project.id));
-    const ids = [...new Set<string>((projectIds as string[] | undefined) ?? known)];
-    if (ids.some(id => !known.has(id))) throw new Error("Unknown project ID");
     for (const scope of this.byId.values()) {
       if (scope.expiresAt <= Date.now()) this.expire(scope.id);
     }
@@ -159,18 +154,54 @@ export class SessionAccess {
       ...(readDesktopExtensions === true ? { readDesktopExtensions: true } : {}),
     };
     const key = typeof clientId === "string" ? clientId : grant.id;
-    const client = this.clients.get(key) ?? { key, id: randomUUID(), sessions: new Map(), closed: false };
-    if (client.closed) throw new SessionAccessDenied(errorResponse(409, "The original client cleanup is still pending"));
-    this.clients.set(key, client);
+    const client = this.openClient(key, "ordinary");
     const { token: _, ...scopeData } = grant;
+    const tokenDigest = digest(token);
     const scope: Scope = { ...scopeData, origin: origin as string | undefined, client,
-      digest: digest(token), revoked: new AbortController() };
+      digest: tokenDigest, revoked: new AbortController() };
     this.byId.set(scope.id, scope);
-    this.byDigest.set(scope.digest, scope);
+    this.byDigest.set(tokenDigest, scope);
     scope.expiration = setTimeout(() => this.expire(scope.id), Math.max(0, scope.expiresAt - Date.now()));
     scope.expiration.unref();
     if (scope.origin) this.origins.add(scope.origin);
     return grant;
+  }
+
+  registerDesktop(input: Record<string, unknown>): { signal: AbortSignal; close: () => Promise<void> } {
+    if (this.disposed) throw new SessionAccessDenied(errorResponse(503, "Session access is shutting down"));
+    const { origin, clientId: id, projectIds } = input;
+    if (typeof origin !== "string" || !isGrantOrigin(origin) || !isDesktopPlatformOrigin(origin) ||
+        typeof id !== "string" || !clientIdPattern.test(id))
+      throw new Error("Desktop access requires an identified local document");
+    if (this.byId.has(id)) throw new SessionAccessDenied(errorResponse(409, "Desktop document is already connected"));
+    const allRegisteredProjects = projectIds === undefined ? true : undefined;
+    const projects = this.projectScope(projectIds, allRegisteredProjects);
+    const scope: Scope = {
+      id, origin, client: this.openClient(`desktop:${id}`, "desktop"), expiresAt: Infinity,
+      projectIds: projects, allRegisteredProjects, includeUnassigned: allRegisteredProjects === true,
+      allowManagedOutsideProject: allRegisteredProjects, readDesktopExtensions: true,
+      operations: [...SESSION_READ_OPERATIONS, ...SESSION_WRITE_OPERATIONS], revoked: new AbortController(),
+    };
+    this.byId.set(id, scope);
+    return { signal: scope.revoked.signal, close: () => this.closeClientOwner(scope.client) };
+  }
+
+  private projectScope(projectIds: unknown, allRegisteredProjects: unknown): string[] {
+    if (allRegisteredProjects !== undefined && (allRegisteredProjects !== true || projectIds !== undefined))
+      throw new Error("allRegisteredProjects must be true and may not be combined with projectIds");
+    if (projectIds !== undefined && (!Array.isArray(projectIds) || projectIds.some(id => typeof id !== "string" || !id)))
+      throw new Error("projectIds must be an array of project IDs");
+    const known = new Set(this.projects().map(project => project.id));
+    const ids = [...new Set<string>((projectIds as string[] | undefined) ?? known)];
+    if (ids.some(id => !known.has(id))) throw new Error("Unknown project ID");
+    return ids;
+  }
+
+  private openClient(key: string, kind: ClientSessions["kind"]): ClientSessions {
+    const client = this.clients.get(key) ?? { key, id: randomUUID(), kind, sessions: new Map(), closed: false };
+    if (client.closed) throw new SessionAccessDenied(errorResponse(409, "The original client cleanup is still pending"));
+    this.clients.set(key, client);
+    return client;
   }
 
   async revoke(id: string): Promise<void> {
@@ -183,7 +214,7 @@ export class SessionAccess {
 
   private revokeScope(scope: Scope): void {
     clearTimeout(scope.expiration);
-    this.byDigest.delete(scope.digest);
+    if (scope.digest) this.byDigest.delete(scope.digest);
     this.byId.delete(scope.id);
     scope.revoked.abort();
   }
@@ -244,7 +275,11 @@ export class SessionAccess {
       if (this.clients.get(client.key) === client) this.clients.delete(client.key);
     };
     // Revocation is immediate. Keep failed ownership records for a retry by the original host.
-    client.cleanup = cleanup().finally(() => { client.cleanup = undefined; });
+    const pending = cleanup();
+    client.cleanup = (client.kind === "desktop" ? pending.catch(async () => {
+      await delay(250, undefined, { ref: false });
+      await cleanup();
+    }) : pending).finally(() => { client.cleanup = undefined; });
     return client.cleanup;
   }
 
@@ -321,29 +356,32 @@ export class SessionAccess {
 
   streamSignal(request: Request): AbortSignal {
     const scope = this.authorized.get(request);
-    return scope ? AbortSignal.any([
-      request.signal, scope.revoked.signal, AbortSignal.timeout(Math.max(0, scope.expiresAt - Date.now())),
-    ]) : request.signal;
+    return scope ? AbortSignal.any([request.signal, scope.revoked.signal]) : request.signal;
   }
 
   checkTarget(request: Request, sessionId?: string): Response | undefined {
     const scope = this.authorized.get(request);
     if (!scope) return;
-    const expired = this.checkLifetime(request);
-    if (expired) return expired;
-    const session = sessionId ? this.getSession(sessionId) : undefined;
-    if (!session || !(this.sessionFilter(request)?.(session) || this.ownsTemporaryTarget(request, session))) {
-      return errorResponse(403, "Session is outside the credential scope");
-    }
+    return this.checkScopeTarget(scope, sessionId);
   }
 
-  private ownsTemporaryTarget(request: Request, session: SessionRecord): boolean {
-    if (!matchesTemporaryOwner(session, this.temporaryOwner(request, session.id))) return false;
-    if (!session.parentId) return session.projectId !== undefined && !!this.creationProject(request, session.projectId);
+  private checkScopeTarget(scope: Scope, sessionId?: string): Response | undefined {
+    const expired = this.checkScopeLifetime(scope);
+    if (expired) return expired;
+    const session = sessionId ? this.getSession(sessionId) : undefined;
+    if (session) {
+      const allowed = this.filterScope(scope);
+      if (allowed(session) || this.ownsTemporaryTarget(scope, session, allowed)) return;
+    }
+    return errorResponse(403, "Session is outside the credential scope");
+  }
+
+  private ownsTemporaryTarget(scope: Scope, session: SessionRecord, allowed: (session: SessionRecord) => boolean): boolean {
+    if (scope.client.closed || !matchesTemporaryOwner(session, scope.client.sessions.get(session.id))) return false;
+    if (!session.parentId) return session.projectId !== undefined && !!this.projectForCreation(scope, session.projectId);
     const parent = this.getSession(session.parentId);
     if (!parent || parent.id === session.id) return false;
-    return this.sessionFilter(request)?.(parent) === true ||
-      parent.parentId === undefined && this.ownsTemporaryTarget(request, parent);
+    return allowed(parent) || parent.parentId === undefined && this.ownsTemporaryTarget(scope, parent, allowed);
   }
 
   /** Agent data is available only on view routes that explicitly verify the relationship. */
@@ -372,12 +410,21 @@ export class SessionAccess {
 
   checkLifetime(request: Request): Response | undefined {
     const scope = this.authorized.get(request);
-    if (scope && (this.byId.get(scope.id) !== scope || scope.expiresAt <= Date.now()))
+    return scope && this.checkScopeLifetime(scope);
+  }
+
+  private checkScopeLifetime(scope: Scope): Response | undefined {
+    if (this.byId.get(scope.id) !== scope || scope.expiresAt <= Date.now())
       return errorResponse(401, "Session credential is invalid, expired or revoked");
   }
 
   creationProject(request: Request, projectId: string): ProjectRecord | undefined {
-    return this.scopedProjects(request).find(project => project.id === projectId && !project.archivedAt &&
+    const scope = this.authorized.get(request);
+    return scope && this.projectForCreation(scope, projectId);
+  }
+
+  private projectForCreation(scope: Scope, projectId: string): ProjectRecord | undefined {
+    return this.projectsInScope(scope).find(project => project.id === projectId && !project.archivedAt &&
       !isHiddenSidebarProject(project.path));
   }
 
@@ -385,26 +432,70 @@ export class SessionAccess {
     return !!this.managedOutsideRoot && this.authorized.get(request)?.allowManagedOutsideProject === true;
   }
 
-  allowsOrigin(origin: string, path: string): boolean {
-    if (path !== "/health" && path !== "/capabilities" && !isSessionReadPath(path) &&
-      !isDesktopExtensionReadPath(path) && !sessionWriteOperation(path)) return false;
-    return this.origins.has(origin);
+  hasDesktopOrigin(origin: string): boolean {
+    return [...this.byId.values()].some(scope => scope.client.kind === "desktop" && scope.origin === origin);
   }
 
-  verify(request: Request, token: string, path: string): 401 | 403 | undefined {
-    const scope = this.byDigest.get(digest(token));
-    if (!scope) return 401;
-    if (scope.expiresAt <= Date.now()) {
-      return 401;
-    }
+  allowsDesktopPlatformOrigin(origin: string, method: string, path: string): boolean {
+    return isDesktopPlatformOperation(method, path) && this.hasDesktopOrigin(origin);
+  }
+
+  allowsOrigin(origin: string, path: string, method = "GET"): boolean {
+    if (this.allowsDesktopPlatformOrigin(origin, method, path)) return true;
+    if (path !== "/health" && path !== "/capabilities" && !isSessionReadPath(path) &&
+      !isDesktopExtensionReadPath(path) && !sessionWriteOperation(path)) return false;
+    return this.origins.has(origin) || this.hasDesktopOrigin(origin);
+  }
+
+  verify(request: Request, token: string, path: string): Response | undefined {
+    return this.authorize(request, this.byDigest.get(digest(token)), path);
+  }
+
+  async verifyDesktop(request: Request, id: string, path: string): Promise<Response | undefined> {
+    const scope = this.desktopScope(id);
+    const operation = scope && matchDesktopPlatformOperation(request.method, path);
+    const denied = this.authorize(request, scope, path, !!operation);
+    return denied ?? operation?.check?.(this, request, operation.match);
+  }
+
+  desktopPromptCapture(id: string, sessionId?: string): AbortSignal | Response {
+    const scope = this.desktopScope(id);
+    if (!scope) return errorResponse(401, "The Desktop document cannot submit this App context");
+    if (!this.mayWrite(scope, "prompt")) return errorResponse(403, "The Desktop document cannot submit this App context");
+    return (sessionId === undefined ? undefined : this.checkScopeTarget(scope, sessionId)) ?? scope.revoked.signal;
+  }
+
+  private desktopScope(id: string): Scope | undefined {
+    const scope = this.byId.get(id);
+    return scope?.client.kind === "desktop" ? scope : undefined;
+  }
+
+  private authorize(request: Request, scope: Scope | undefined, path: string, mayUsePlatform = false): Response | undefined {
+    if (!scope || scope.expiresAt <= Date.now()) return errorResponse(401, "Session credential is invalid, expired or revoked");
     const mayRead = request.method === "GET" && (isSessionReadPath(path) ||
       (scope.readDesktopExtensions && isDesktopExtensionReadPath(path)));
-    if (!mayRead) {
+    if (!mayRead && !mayUsePlatform) {
       const operation = request.method === "POST" ? sessionWriteOperation(path) : undefined;
-      if (!operation || !scope.operations.includes(operation) || this.writeDisabled(operation)) return 403;
+      if (!operation || !this.mayWrite(scope, operation)) return errorResponse(403, "Session credential does not allow this request");
     }
-    if (scope.origin && request.headers.get("origin") !== scope.origin) return 403;
+    if (scope.origin && request.headers.get("origin") !== scope.origin)
+      return errorResponse(403, "Session credential does not allow this request");
     this.authorized.set(request, scope);
+  }
+
+  isDesktopPlatformRequest(request: Request): boolean {
+    return this.authorized.get(request)?.client.kind === "desktop";
+  }
+
+  restrictsDesktopProjects(request: Request): boolean {
+    const scope = this.authorized.get(request);
+    return scope?.client.kind === "desktop" && scope.allRegisteredProjects !== true;
+  }
+
+  permitsDesktopProjectPath(request: Request, cwd: string): boolean {
+    return this.scopedProjects(request).some(project =>
+      !project.archivedAt && !isHiddenSidebarProject(project.path) &&
+      isAbsolute(cwd) && relative(project.path, cwd) === "");
   }
 
   isScoped(request: Request): boolean {
@@ -431,7 +522,11 @@ export class SessionAccess {
 
   writeOperations(request: Request): SessionWriteOperation[] {
     const scope = this.authorized.get(request);
-    return SESSION_WRITE_OPERATIONS.filter(operation => scope?.operations.includes(operation) && !this.writeDisabled(operation));
+    return scope ? SESSION_WRITE_OPERATIONS.filter(operation => this.mayWrite(scope, operation)) : [];
+  }
+
+  private mayWrite(scope: Scope, operation: SessionWriteOperation): boolean {
+    return scope.operations.includes(operation) && !this.writeDisabled(operation);
   }
 
   private writeDisabled(operation: SessionWriteOperation): boolean {
@@ -441,12 +536,19 @@ export class SessionAccess {
 
   scopedProjects(request: Request): ProjectRecord[] {
     const scope = this.authorized.get(request);
-    return scope ? this.projects().filter(project => scope.allRegisteredProjects || scope.projectIds.includes(project.id)) : [];
+    return scope ? this.projectsInScope(scope) : [];
+  }
+
+  private projectsInScope(scope: Scope): ProjectRecord[] {
+    return this.projects().filter(project => scope.allRegisteredProjects || scope.projectIds.includes(project.id));
   }
 
   sessionFilter(request: Request): ((session: SessionRecord) => boolean) | undefined {
     const scope = this.authorized.get(request);
-    if (!scope) return;
+    return scope && this.filterScope(scope);
+  }
+
+  private filterScope(scope: Scope): (session: SessionRecord) => boolean {
     const projects = this.projects();
     const ids = new Set(scope.allRegisteredProjects ? projects.map(project => project.id) : scope.projectIds);
     return session => {
@@ -495,6 +597,13 @@ function isGrantOrigin(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+function isDesktopPlatformOrigin(origin: string): boolean {
+  if (origin === DESKTOP_SESSION_ORIGIN) return true;
+  const url = new URL(origin);
+  return ["http:", "https:"].includes(url.protocol) &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
 }
 
 function record(value: unknown): Record<string, unknown> {

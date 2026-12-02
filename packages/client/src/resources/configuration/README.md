@@ -8,7 +8,7 @@
 
 运行环境和权限页面使用 `runtimeEnvironment`、`checkRuntimeEnvironment`、`permissionSettings` 和 `checkPermissionSettings`。daemon 用实际的 Agent 工作目录检查环境、隔离和路径规则。保存运行环境时，`saveRuntimeEnvironment` 同时核对读取时的配置和凭据版本。
 
-`exportPortable` 从 daemon 获取可导出的设置数据。导入时先用 `previewPortable` 解析文件数据并读取当前基线，再用 `applyPortable` 提交选中的分类、原库和基线。daemon 核对当前配置后保存。选择和写本机文件由 Desktop 负责。
+`exportPortable` 从 daemon 获取可导出的设置数据。导入时先用 `previewPortable` 解析文件数据并读取当前基线，再用 `applyPortable` 提交选中的分类、原库和基线。daemon 核对当前配置后保存，并返回可迁移字段。可信 Desktop 页面用覆盖全部项目的凭据调用这组方法，选择和读写本机文件由 Electron 负责。
 
 `personalization({ projectId })` 读取个性化设置。有项目 ID 时，daemon 用该 ID 核对项目并读取该项目的记忆和规则。`updatePersonalization` 写入新配置前核对调用方最后读取的原配置。编辑记忆条目使用 [项目知识资源](../knowledge/README.md)。
 

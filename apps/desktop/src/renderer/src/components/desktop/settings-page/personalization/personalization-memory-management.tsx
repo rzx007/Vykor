@@ -25,6 +25,7 @@ import {
   AlertDialogAction,
 } from "@renderer/components/ui/alert-dialog"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import type {
   PersonalizationMemoryPreferences,
   PersonalizationManagementSnapshot,
@@ -55,6 +56,9 @@ const toggles = [
 ] as const
 
 export function PersonalizationMemoryManagement() {
+  const connection = useSidebarConnection()
+  const platform = connection?.platform
+  const signal = connection?.signal
   const projects = useDesktopSessionStore((state) => state.projects)
   const [projectId, setProjectId] = useState<string | undefined>()
   const [snapshot, setSnapshot] = useState<PersonalizationManagementSnapshot | null>(null)
@@ -72,22 +76,32 @@ export function PersonalizationMemoryManagement() {
   const request = useRef(0)
   const locked = useRef(false)
   function accept(value: PersonalizationManagementSnapshot) {
+    if (!signal || signal.aborted) return
     setSnapshot(value)
     setHours(String(value.effective.autoDreamMinHours))
     setSessions(String(value.effective.autoDreamMinSessions))
   }
   const reload = useCallback(async () => {
-    if (!window.desktop.personalizationManagement)
-      throw new Error("记忆管理接口不可用，请重新连接后台服务。")
     const version = ++request.current
-    const result = await window.desktop.personalizationManagement.snapshot({ projectId })
-    if (version === request.current) accept(result)
-  }, [projectId])
+    if (!platform || !signal)
+      throw new Error("记忆管理接口不可用，请重新连接后台服务。")
+    const result = await platform.system.personalization({ projectId }, { signal })
+    if (version === request.current && !signal.aborted) accept(result)
+  }, [projectId, platform, signal])
+  async function currentProjectPath(id: string): Promise<string> {
+    if (!platform || !signal) throw new Error("记忆管理接口不可用，请重新连接后台服务。")
+    const { projectPath } = await platform.system.personalization({ projectId: id }, { signal })
+    signal.throwIfAborted()
+    if (!projectPath || projectPath !== snapshot?.projectPath)
+      throw new Error("选定项目已变化，请重新读取后保存。")
+    return projectPath
+  }
   useEffect(() => {
     const version = request.current + 1
     setSnapshot(null)
     setSelected(null)
     setEditing(false)
+    setConfirmation(null)
     setError("")
     void reload().catch((failure) => {
       if (request.current === version) setError(errorMessage(failure))
@@ -97,16 +111,17 @@ export function PersonalizationMemoryManagement() {
     }
   }, [reload])
   async function run(operation: () => Promise<void>, message: string) {
-    if (locked.current) return false
+    if (locked.current || !signal || signal.aborted) return false
     locked.current = true
     setBusy(true)
     setError("")
     try {
       await operation()
+      signal.throwIfAborted()
       if (message) toast.success(message)
       return true
     } catch (failure) {
-      setError(errorMessage(failure))
+      if (!signal.aborted) setError(errorMessage(failure))
       return false
     } finally {
       locked.current = false
@@ -114,15 +129,15 @@ export function PersonalizationMemoryManagement() {
     }
   }
   function configure(patch: Partial<PersonalizationMemoryPreferences>) {
-    if (!snapshot) return
+    if (!snapshot || !platform || !signal) return
     void run(
       async () =>
         accept(
-          await window.desktop.personalizationManagement.updateConfiguration({
+          await platform.system.updatePersonalization({
             projectId,
             value: { ...snapshot.effective, ...patch },
             expected: snapshot.configured,
-          })
+          }, { signal })
         ),
       "已保存，后续任务生效。"
     )
@@ -262,7 +277,7 @@ export function PersonalizationMemoryManagement() {
               </>
             ) : null}
           </SettingsGroup>
-          {projectId && snapshot.configured && (
+          {projectId && snapshot.configured && platform && signal && (
             <Button
               variant="ghost"
               className="self-start"
@@ -271,11 +286,11 @@ export function PersonalizationMemoryManagement() {
                 void run(
                   async () =>
                     accept(
-                      await window.desktop.personalizationManagement.updateConfiguration({
+                      await platform.system.updatePersonalization({
                         projectId,
                         value: null,
                         expected: snapshot.configured,
-                      })
+                      }, { signal })
                     ),
                   "已移除项目覆盖，重新继承用户默认。"
                 )
@@ -373,15 +388,16 @@ export function PersonalizationMemoryManagement() {
                         setConfirmation({
                           text: `清空所选项目 ${snapshot.projectPath} 的 ${snapshot.entries.length} 条记忆？只删除清单里的当前版本条目，不影响源码、其他项目或用户指令。`,
                           apply: async () => {
-                            accept(
-                              await window.desktop.personalizationManagement.clearEntries({
-                                projectId,
+                            if (!platform || !signal) return
+                            await platform.knowledge.clearMemory({
+                                cwd: await currentProjectPath(projectId),
                                 expectedEntries: snapshot.entries.map((entry) => ({
                                   id: entry.id,
                                   revision: entry.revision!,
                                 })),
-                              })
-                            )
+                              }, { signal })
+                            await reload()
+                            signal.throwIfAborted()
                             setSelected(null)
                           },
                         })
@@ -439,13 +455,14 @@ export function PersonalizationMemoryManagement() {
                           setConfirmation({
                             text: `删除这条项目记忆？${entry.content.slice(0, 100)}。删除前再次核对版本，只影响这一条。`,
                             apply: async () => {
-                              accept(
-                                await window.desktop.personalizationManagement.removeEntry({
-                                  projectId,
-                                  id: entry.id,
+                              if (!platform || !signal) return
+                              await platform.knowledge.removeMemory(entry.id, {
+                                  cwd: await currentProjectPath(projectId),
                                   expectedRevision: entry.revision!,
+                                  signal,
                                 })
-                              )
+                              await reload()
+                              signal.throwIfAborted()
                               if (selected?.id === entry.id) setSelected(null)
                             },
                           })
@@ -503,14 +520,15 @@ export function PersonalizationMemoryManagement() {
                           }
                           onClick={() =>
                             void run(async () => {
-                              accept(
-                                await window.desktop.personalizationManagement.updateEntry({
-                                  projectId,
+                              if (!platform || !signal) return
+                              await platform.knowledge.updateMemory({
+                                  cwd: await currentProjectPath(projectId),
                                   id: selected.id,
                                   content: draft,
                                   expectedRevision: selected.revision!,
-                                })
-                              )
+                                }, { signal })
+                              await reload()
+                              signal.throwIfAborted()
                               setSelected(null)
                               setEditing(false)
                             }, "记忆已保存，后续请求生效。")

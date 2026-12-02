@@ -1,5 +1,5 @@
 import { pluginAppModelContexts } from "@renderer/components/desktop/shell/plugin-apps/plugin-app-model-context"
-import { isHostPermissionRun, isOrdinaryPermissionRequest } from "@vykor/protocol"
+import { desktopPermissionReplyTarget } from "@vykor/protocol"
 import { isComputerPromptSession } from "@shared/computer-types"
 import {
   formatBrowserAnnotationContext,
@@ -79,11 +79,13 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
               "not_admitted"
           )
             return false
-        } else if (
-          usesDirectSessionRead(view.session) ||
-          (await window.desktop.sessions.checkPromptAccepted({ sessionId, inputId }))
-        )
-          return false
+        } else {
+          const access = get().sessionReadAccess
+          if (usesDirectSessionRead(view.session) || access?.sessionID !== sessionId || access.signal.aborted)
+            return false
+          if (await access.connection.hasPromptInput({ sessionID: sessionId, inputID: inputId }, access.signal))
+            return false
+        }
         if (get().sessionRuntimes[sessionId]?.pendingPromptSubmissions[inputId]?.phase !== "failed")
           return false
       }
@@ -529,7 +531,8 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
           ? view.permissions.find((item) => item.id === permissionId)
           : undefined
       if (!permission || permission.status !== "pending") return
-      if (getSessionRuntime(get(), sessionId).operations[operationId]?.phase === "pending") return
+      const previous = getSessionRuntime(get(), sessionId).operations[operationId]
+      if (previous?.phase === "pending") return
       replaceRuntime(sessionId, (runtime) =>
         beginOperation(runtime, {
           id: operationId,
@@ -540,12 +543,13 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
         })
       )
       try {
-        const run = view?.runs.find((item) => item.id === permission.runId)
-        if (
-          isOrdinaryPermissionRequest(permission) &&
-          !isHostPermissionRun(run) &&
-          decision === "once"
-        ) {
+        if (decision !== "once") throw new Error("审批仅支持本次批准或拒绝。")
+        if (permission.payload.computerApproval === true) {
+          access?.signal.throwIfAborted()
+          await window.desktop.sessions.replyComputerPermission({ sessionId, permissionId, status })
+        } else {
+          const origin = desktopPermissionReplyTarget(permission)
+          if (!origin) throw new Error("无法核对这项审批的原始运行。")
           await ordinarySessionWrite(
             sessionId,
             "permission.reply",
@@ -553,28 +557,30 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
               access,
               isCurrent: () => !!target || get().activeSessionId === sessionId,
             },
-            (connection, input, options) =>
-              connection.replyPermission(
+            async (connection, input, options) => {
+              if (previous?.phase === "failed") {
+                if (!view?.libraryID || await connection.library(options) !== view.libraryID)
+                  throw new Error("无法核对原会话库的审批结果。")
+                const latest = await connection.readPermission(sessionId, permissionId, options.signal)
+                const latestOrigin = latest && desktopPermissionReplyTarget(latest)
+                if (latest?.status !== "pending" || latestOrigin?.runID !== origin.runID ||
+                    latestOrigin.sessionID !== origin.sessionID)
+                  throw new Error("原审批已处理或失效，等待会话更新。")
+                options.signal.throwIfAborted()
+              }
+              return connection.replyPermission(
                 {
                   ...input,
                   requestID: permissionId,
-                  runID: permission.runId!,
+                  runID: origin.runID,
                   status,
                   decision,
                   ...(answer !== undefined ? { answer } : {}),
                 },
                 options
               )
+            }
           )
-        } else {
-          access?.signal.throwIfAborted()
-          await window.desktop.sessions.replyHostPermission({
-            sessionId,
-            permissionId,
-            status,
-            decision,
-            ...(answer !== undefined ? { answer } : {}),
-          })
         }
         if (!get().sessionRuntimes[sessionId]) return
         replaceRuntime(sessionId, (runtime) => removeOperation(runtime, operationId))

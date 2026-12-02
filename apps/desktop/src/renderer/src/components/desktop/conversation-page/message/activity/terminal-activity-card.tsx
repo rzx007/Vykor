@@ -4,6 +4,8 @@ import type { DesktopTerminalRecord } from "@shared/terminal-types"
 import { Button } from "@renderer/components/ui/button"
 import { cn } from "@renderer/lib/utils"
 import { terminalStatusLabel, terminalErrorMessage } from "../../../tools/terminal/terminal-display"
+import { useTerminalAccess } from "../../../tools/terminal/terminal-access"
+import type { TerminalEvent } from "@rzx/client"
 
 export type TerminalActivityInfo = Pick<
   DesktopTerminalRecord,
@@ -29,7 +31,7 @@ export function TerminalActivityCard({
   const refreshRef = useRef(() => {})
   initialTerminalRef.current = terminal
   const terminalId = terminal.id
-  const terminalApi = typeof window === "undefined" ? undefined : window.desktop?.terminal
+  const terminalApi = useTerminalAccess()
 
   useEffect(() => {
     if (!terminalApi) return
@@ -41,21 +43,24 @@ export function TerminalActivityCard({
     const refresh = () => {
       const requestRevision = ++revision
       void terminalApi
-        .list()
-        .then((records) => {
-          if (disposed || requestRevision !== revision) return
-          const record = records.find((item) => item.id === terminalId) ?? null
+        .get(terminalId)
+        .then((record) => {
+          if (disposed || terminalApi.signal.aborted || requestRevision !== revision) return
           setCurrent(record)
-          setAvailability(record ? "ready" : "missing")
+          setAvailability("ready")
           setError(null)
         })
         .catch((caught) => {
-          if (disposed || requestRevision !== revision) return
-          setAvailability("error")
-          setError(terminalErrorMessage(caught))
+          if (disposed || terminalApi.signal.aborted || requestRevision !== revision) return
+          if (typeof caught === "object" && caught !== null && "status" in caught && caught.status === 404) {
+            setAvailability("missing")
+          } else {
+            setAvailability("error")
+            setError(terminalErrorMessage(caught))
+          }
         })
     }
-    const unsubscribe = terminalApi.onEvent((event) => {
+    const accept = (event: TerminalEvent) => {
       if (event.terminalId !== terminalId || (event.type !== "exit" && event.type !== "status"))
         return
       revision += 1
@@ -72,7 +77,8 @@ export function TerminalActivityCard({
                 : "failed"
         return { ...previous, status }
       })
-    })
+    }
+    const unsubscribe = terminalApi.onEvents({ event: accept, connected: refresh, failed: () => {} })
     refreshRef.current = refresh
     refresh()
     window.addEventListener("focus", refresh)
@@ -94,13 +100,14 @@ export function TerminalActivityCard({
           ? "状态查询失败"
           : terminalStatusLabel(info.status)
   const stop = async () => {
+    if (!terminalApi) return
     setStopping(true)
     setError(null)
     try {
-      await window.desktop.terminal.kill(terminal.id)
-      refreshRef.current()
+      await terminalApi.close(terminal.id)
+      if (!terminalApi.signal.aborted) refreshRef.current()
     } catch (caught) {
-      setError(terminalErrorMessage(caught))
+      if (!terminalApi.signal.aborted) setError(terminalErrorMessage(caught))
     } finally {
       setStopping(false)
     }

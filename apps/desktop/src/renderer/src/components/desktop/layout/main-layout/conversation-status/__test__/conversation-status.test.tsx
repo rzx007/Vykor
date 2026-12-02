@@ -164,7 +164,7 @@ it("uses the existing interrupt action, targets the current run and disables dup
   const pending = Promise.withResolvers<void>()
   const requests: unknown[] = []
   const sessions = sidebarFixture(undefined, () => snapshot())
-  const credential = await sessions.readAccess()
+  const credential = await sessions.connect()
   const readRequest = globalThis.fetch
   vi.stubGlobal("fetch", async (url: string, options?: RequestInit) => {
     const path = new URL(url).pathname
@@ -174,7 +174,7 @@ it("uses the existing interrupt action, targets the current run and disables dup
     }
     if (path === "/sessions/chat/interrupt") {
       expect(options?.method).toBe("POST")
-      expect(new Headers(options?.headers).get("authorization")).toBe(`Bearer ${credential.token}`)
+      expect(new Headers(options?.headers).get("authorization")).toBeNull()
       requests.push(JSON.parse(String(options?.body)))
       await pending.promise
       return Response.json({ interrupted: true, queuedRunIds: [] })

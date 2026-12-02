@@ -4,7 +4,11 @@ import type { AttachmentSource } from "./image-source"
 export type AttachmentRead = { connection: SidebarConnection; signal: AbortSignal }
 
 /** Every step uses the captured credential; late responses cannot cross a connection change. */
-export async function readAttachmentBytes(source: AttachmentSource, maximum: number, signal?: AbortSignal) {
+export async function readAttachmentBytes(
+  source: AttachmentSource,
+  maximum: number,
+  { signal, allowEmpty = false }: { signal?: AbortSignal; allowEmpty?: boolean } = {}
+) {
   const read = source.access?.attachmentRead
   const current = () => source.access?.isCurrent(source) !== false
   if (!read || !current()) throw new Error("附件所属会话已失效。")
@@ -20,7 +24,7 @@ export async function readAttachmentBytes(source: AttachmentSource, maximum: num
   }
   const asset = await read.connection.attachments.getScoped(target, { signal: active })
   check()
-  if (asset.id !== source.assetId || asset.status !== "ready" || typeof asset.sizeBytes !== "number" || !Number.isSafeInteger(asset.sizeBytes) || asset.sizeBytes < 1)
+  if (asset.id !== source.assetId || asset.status !== "ready" || typeof asset.sizeBytes !== "number" || !Number.isSafeInteger(asset.sizeBytes) || asset.sizeBytes < (allowEmpty ? 0 : 1))
     throw new Error("附件来源无效。")
   if (asset.sizeBytes > maximum) throw new RangeError("附件超过预览大小限制。")
   const response = await read.connection.attachments.downloadScoped(target, { signal: active })
@@ -31,7 +35,10 @@ export async function readAttachmentBytes(source: AttachmentSource, maximum: num
     void response.body?.cancel()
     throw new Error("附件内容大小与记录不符。")
   }
-  if (!response.body) throw new Error("附件内容为空。")
+  if (!response.body) {
+    if (asset.sizeBytes === 0) return { asset, bytes: new ArrayBuffer(0) }
+    throw new Error("附件内容为空。")
+  }
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
   let total = 0

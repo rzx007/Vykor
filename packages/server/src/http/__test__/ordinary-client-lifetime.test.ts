@@ -3,10 +3,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { CURRENT_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, type SessionRecord } from "@vykor/protocol";
+import { CURRENT_PROTOCOL_VERSION, DESKTOP_DOCUMENT_HEADER, DESKTOP_SESSION_ORIGIN, PROTOCOL_VERSION_HEADER, type SessionRecord } from "@vykor/protocol";
 import { VykorHttpServer } from "../server.js";
 import { DaemonAgentEventProjector } from "../../application/agent/daemon-agent-event-projector.js";
 import type { AgentEvent } from "@vykor/agent-contracts";
+import { openDesktopDocument } from "./desktop-document-fixture.js";
 
 async function fixture(settings = async () => ({ model: "test" })) {
   const directory = mkdtempSync(join(tmpdir(), "vykor-ordinary-client-"));
@@ -60,6 +61,72 @@ it("creates ordinary temporary sessions without Desktop and rejects a forged cli
     expect((await f.request("/sessions/temporary", owner.token, { ...input, clientID: undefined })).status).toBe(409);
     expect(f.server.store.sessions.get(session.id)).toBeDefined();
   } finally { await f.close(); }
+});
+
+it("releases only the Desktop window whose host connection closed", async () => {
+  const f = await fixture();
+  const remove = vi.spyOn(f.server.application.commands, "deleteReleasedTemporaryTree")
+    .mockRejectedValueOnce(new Error("Temporary cleanup was interrupted"));
+  try {
+    const { url } = await f.server.listen();
+    const nativeHeaders = { authorization: "Bearer instance", [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION) };
+    const openWindow = async () => {
+      const id = randomUUID();
+      const connection = await fetch(url + "/session-access/desktop", {
+        method: "POST", headers: nativeHeaders, body: JSON.stringify({ clientId: id, origin: DESKTOP_SESSION_ORIGIN }),
+      });
+      expect(connection.status).toBe(200);
+      const lease = connection.body!.getReader();
+      expect(new TextDecoder().decode((await lease.read()).value)).toBe("ready\n");
+      const headers = { ...nativeHeaders, origin: DESKTOP_SESSION_ORIGIN, [DESKTOP_DOCUMENT_HEADER]: id };
+      const access = await (await fetch(url + "/session-sidebar/write-access", { headers })).json();
+      const sessionId = "temporary-" + randomUUID();
+      const created = await fetch(url + "/sessions/temporary", { method: "POST", headers, body: JSON.stringify({
+        id: sessionId, projectId: f.project.id, libraryID: access.libraryID, clientID: access.clientID,
+      }) });
+      expect(created.status).toBe(201);
+      return { headers, lease, sessionId };
+    };
+    const first = await openWindow();
+    const second = await openWindow();
+    const state = (target: string, headers: HeadersInit) => fetch(url + `/sessions/${target}/state`, { headers });
+    expect((await state(first.sessionId, second.headers)).status).toBe(403);
+    await first.lease.cancel();
+    await expect.poll(() => f.server.store.sessions.get(first.sessionId)).toBeUndefined();
+    expect(remove.mock.calls.map(([id]) => id)).toEqual([first.sessionId, first.sessionId]);
+    expect((await state(second.sessionId, first.headers)).status).toBe(401);
+    expect((await state(second.sessionId, second.headers)).status).toBe(200);
+    await second.lease.cancel();
+  } finally { remove.mockRestore(); await f.close(); }
+});
+
+it("keeps the Desktop registration stream alive without buffering unread heartbeats", async () => {
+  const f = await fixture();
+  const request = new AbortController();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const response = await f.request("/session-access/desktop", "instance", {
+      clientId: randomUUID(), origin: DESKTOP_SESSION_ORIGIN,
+    }, "POST", request.signal);
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    expect(decoder.decode((await reader.read()).value)).toBe("ready\n");
+
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(await Promise.race([reader.read(), Promise.resolve(null)])).toEqual({
+      done: false, value: new TextEncoder().encode("\n"),
+    });
+    const next = reader.read();
+    expect(await Promise.race([next, Promise.resolve("pending")])).toBe("pending");
+    request.abort();
+    await expect(next).resolves.toEqual({ done: true, value: undefined });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    request.abort();
+    vi.useRealTimers();
+    await f.close();
+  }
 });
 
 it("retains a client through overlapping renewal and cleans it after its last grant is revoked", async () => {
@@ -306,6 +373,27 @@ it("closes only its own temporary clients before releasing a shared application 
     await new Promise(resolve => setTimeout(resolve, 1_100));
     expect(logs.filter(log => log.event === "session-client.cleanup.failed")).toEqual([]);
   } finally { await shared.close(); await f.close(); }
+});
+
+it("retries Desktop owner cleanup when a daemon stops with its window still registered", async () => {
+  const f = await fixture();
+  const shared = new VykorHttpServer({ application: f.server.application, closeApplication: false, token: "shared-instance",
+    logger: () => {}, getSettingsForCwd: async () => ({ model: "test" }) as never });
+  const remove = vi.spyOn(f.server.application.commands, "deleteReleasedTemporaryTree")
+    .mockRejectedValueOnce(new Error("Temporary cleanup was interrupted"));
+  try {
+    const { url } = await shared.listen();
+    const window = await openDesktopDocument(url, "shared-instance", DESKTOP_SESSION_ORIGIN, [f.project.id]);
+    const headers = { ...window.headers, authorization: "Bearer shared-instance", [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION) };
+    const { libraryID, clientID } = await (await fetch(url + "/session-sidebar/write-access", { headers })).json();
+    const id = "temporary-" + randomUUID();
+    expect((await fetch(url + "/sessions/temporary", { method: "POST", headers,
+      body: JSON.stringify({ libraryID, clientID, id, projectId: f.project.id }),
+    })).status).toBe(201);
+    await shared.close();
+    expect(remove.mock.calls.map(([sessionId]) => sessionId)).toEqual([id, id]);
+    expect(f.server.store.sessions.get(id)).toBeUndefined();
+  } finally { remove.mockRestore(); await shared.close().catch(() => undefined); await f.close(); }
 });
 
 it("reports unverified temporary cleanup after closing its listener and preserves a shared application", async () => {

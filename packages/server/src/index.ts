@@ -8,6 +8,7 @@ export {
   type VykorRuntimeSnapshot,
 } from "./http/index.js";
 export { localGitReviewService } from "./application/default-services/projects/git-review-service.js";
+export { detectGit, readGitIdentity, writeGitIdentity } from "./application/projects/git-identity.js";
 export type {
   BrowserAction,
   BrowserDeveloperAction,

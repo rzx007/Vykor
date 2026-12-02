@@ -1,4 +1,4 @@
-import { parseChannelRuntimeControlInput, parseFeishuAllowInput, parseFeishuConnectInput, parseFeishuPatchInput, parseFeishuRegistrationStartInput, ProtocolValidationError } from "@vykor/protocol";
+import { parseChannelRuntimeControlInput, parseFeishuAllowInput, parseFeishuConnectInput, parseFeishuPatchInput, parseFeishuRegistrationCancelInput, parseFeishuRegistrationRequestInput, parseFeishuRegistrationStartInput, ProtocolValidationError } from "@vykor/protocol";
 import { Hono } from "hono";
 
 import type { ChannelRuntimeService } from "../../daemon/channel-runtime-service.js";
@@ -45,7 +45,7 @@ function controlError(
     return errorResponse(status, error.message);
   }
   if (error instanceof ChannelOnboardingError) {
-    const status = error.code === "not_configured" ? 409 : 400;
+    const status = error.code === "not_configured" || error.code === "registration_changed" ? 409 : 400;
     return errorResponse(status, error.message);
   }
   if (error instanceof ProtocolValidationError || error instanceof SyntaxError) {
@@ -57,6 +57,12 @@ function controlError(
   const message = error instanceof Error ? error.message : String(error);
   if (isValidationMessage(message)) return protocolValidationErrorResponse(error);
   return applicationErrorResponse(error);
+}
+
+function registrationResponse(data: Parameters<typeof jsonResponse>[0]): Response {
+  const response = jsonResponse(data);
+  response.headers.set("cache-control", "no-store");
+  return response;
 }
 
 export function createChannelControlRoutes(
@@ -161,7 +167,7 @@ export function createChannelControlRoutes(
       const missing = requireOnboarding() ?? requireWritable();
       if (missing) return missing;
       try {
-        return jsonResponse(
+        return registrationResponse(
           await context.onboarding!.startRegistration(
             parseFeishuRegistrationStartInput(await readJson(c)),
           ),
@@ -172,10 +178,30 @@ export function createChannelControlRoutes(
     })
     .get("/feishu/registration", () => {
       const missing = requireOnboarding();
-      return missing ?? jsonResponse(context.onboarding!.registrationStatus());
+      return missing ?? registrationResponse(context.onboarding!.registrationStatus());
     })
-    .delete("/feishu/registration", () => {
+    .get("/feishu/registration/requests/:requestId", (c) => {
+      const missing = requireOnboarding();
+      if (missing) return missing;
+      try {
+        const { instanceId, expectedAttempt } = c.req.query();
+        const input = parseFeishuRegistrationRequestInput({
+          instanceId, requestId: c.req.param("requestId"),
+          expectedAttempt: /^\d+$/.test(expectedAttempt ?? "") ? Number(expectedAttempt) : undefined,
+        });
+        return registrationResponse(context.onboarding!.registrationRequest(input));
+      } catch (error) {
+        return controlError(error);
+      }
+    })
+    .delete("/feishu/registration", async (c) => {
       const missing = requireOnboarding() ?? requireWritable();
-      return missing ?? jsonResponse(context.onboarding!.cancelRegistration());
+      if (missing) return missing;
+      try {
+        const input = parseFeishuRegistrationCancelInput(await readJson(c));
+        return registrationResponse(context.onboarding!.cancelRegistration(input));
+      } catch (error) {
+        return controlError(error);
+      }
     });
 }

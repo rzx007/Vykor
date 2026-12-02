@@ -1,219 +1,172 @@
 import type { IpcMainInvokeEvent, WebContents } from "electron"
 import { randomUUID } from "node:crypto"
-import { setTimeout as delay } from "node:timers/promises"
-import { SESSION_WRITE_OPERATIONS } from "@vykor/protocol"
-import {
-  sessionAccessReauthorizeMessage,
-  type DesktopSessionConnection,
-} from "@shared/session-types"
+import { DESKTOP_DOCUMENT_HEADER } from "@vykor/protocol"
+import { VykorClient, type HttpTransport } from "@rzx/client"
+import { IpcEvents } from "@shared/ipc-channels"
+import type { DesktopSessionConnection } from "@shared/session-types"
 import type { AppContext } from "../../core/app-context"
 import { mainDocumentOrigin } from "../../core/ipc/trusted-sender"
 import { isLoopbackDaemonUrl } from "../daemon-autostart/daemon-surface"
-import { setRendererConnection } from "../plugin-apps/document-security"
-import { SessionAccessResource, VykorApiError, VykorClient, type HttpTransport } from "@rzx/client"
-import type { DaemonConnectionService } from "./daemon-connection-service"
-import { desktopSessionService } from "./session-service"
+import { setRendererConnection } from "@main/core/services/document-security"
+import { desktopSessionService, type DesktopSessionConnection as MainDaemonConnection } from "./session-service"
 
-interface RendererSessionGrant {
-  credential: DesktopSessionConnection
+interface RendererSessionAccess {
+  connection: DesktopSessionConnection
   client: VykorClient
   scopedClient: VykorClient
   signal: AbortSignal
+  projectRestricted: boolean
 }
 
-async function closeClient(resource: SessionAccessResource, id: string): Promise<void> {
-  try {
-    await resource.closeClient({ id }, { signal: AbortSignal.timeout(5_000) })
-  } catch {
-    await delay(250, undefined, { ref: false })
-    await resource.closeClient({ id }, { signal: AbortSignal.timeout(5_000) })
+async function readRegistration(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
+  const expected = "ready\n"
+  const decoder = new TextDecoder()
+  let reply = ""
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) throw new TypeError("后台在确认桌面窗口连接前断开。")
+    reply += decoder.decode(value)
+    if (reply.startsWith(expected)) return
+    if (!expected.startsWith(reply)) throw new Error("后台返回的桌面连接状态无效。")
+  }
+}
+
+async function waitForClose(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
+  for (;;) {
+    if ((await reader.read()).done) return
   }
 }
 
 export function rendererSessionAccess(
   ctx: AppContext,
-  connection: Pick<DaemonConnectionService, "getClient" | "onInvalidated">,
+  connection: Pick<MainDaemonConnection, "getClient" | "onInvalidated" | "invalidateIfDaemonReplaced">,
   getTransport: (client: VykorClient) => Promise<HttpTransport>,
   documentSignal: (owner: WebContents) => AbortSignal,
   observeNativeRevocations?: (owner: WebContents, client: VykorClient, document: AbortSignal) => void
 ) {
-  const grants = new Map<
-    WebContents,
-    {
-      release: () => void
-      result: Promise<RendererSessionGrant>
-      signal: AbortSignal
-      pending: boolean
-    }
-  >()
-  const documents = new WeakMap<AbortSignal, { id: string; resource?: SessionAccessResource }>()
+  const documents = new Map<WebContents, { release: () => void; result: Promise<RendererSessionAccess> }>()
   connection.onInvalidated(() => {
-    for (const grant of grants.values()) grant.release()
+    for (const entry of documents.values()) entry.release()
   })
+  const recheckDaemon = (client: VykorClient): void => {
+    try {
+      connection.invalidateIfDaemonReplaced?.(client)
+    } catch (error) {
+      console.warn("未能核对后台登记。", error)
+    }
+  }
 
-  return (
-    event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">,
-    renew?: unknown
-  ): Promise<RendererSessionGrant> => {
+  return (event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">): Promise<RendererSessionAccess> => {
     const origin = mainDocumentOrigin(ctx, event)
-    if (!origin) throw new Error("只有可信主窗口的顶层页面可以申领会话凭据。")
+    if (!origin) throw new Error("只有可信主窗口的顶层页面可以连接后台。")
     const owner = event.sender
     const document = documentSignal(owner)
     document.throwIfAborted()
-    let desktopDocument = documents.get(document)
-    if (!desktopDocument) {
-      const entry = { id: randomUUID(), resource: undefined as SessionAccessResource | undefined }
-      documents.set(document, entry)
-      document.addEventListener(
-        "abort",
-        () => {
-          if (entry.resource)
-            void closeClient(entry.resource, entry.id).catch((error) =>
-              console.warn("未能确认原桌面文档的临时会话已清理。", error)
-            )
-        },
-        { once: true }
-      )
-      desktopDocument = entry
-    }
-    const currentDocument = desktopDocument
-    const current = grants.get(owner)
-    if (current && (renew !== true || current.pending)) {
-      if (renew !== false) return current.result
-      return current.result.then(async (grant) => {
-        try {
-          const transport = await getTransport(grant.client)
-          await new SessionAccessResource(transport).check({ signal: AbortSignal.timeout(5_000) })
-        } catch (error) {
-          if (!(error instanceof VykorApiError) || error.status !== 401) throw error
-          current.release()
-          throw new Error(sessionAccessReauthorizeMessage)
-        }
-        if (grants.get(owner) !== current || mainDocumentOrigin(ctx, event) !== origin)
-          throw new DOMException("This operation was aborted", "AbortError")
-        return grant
-      })
-    }
-    let previous = current
+    const current = documents.get(owner)
+    if (current) return current.result
+
     const lifetime = new AbortController()
-    let released = false
-    let revoke: (() => void) | undefined
-    let expiration: ReturnType<typeof setTimeout> | undefined
-    const dispose = (releasePrevious: boolean): void => {
-      if (released) return
-      released = true
-      if (grants.get(owner)?.release === release) {
-        grants.delete(owner)
+    const signal = lifetime.signal
+    const connectionId = randomUUID()
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    let registered = false
+    const release = () => {
+      const current = documents.get(owner)?.release === release
+      if (current) {
+        documents.delete(owner)
         setRendererConnection(owner, origin)
       }
       lifetime.abort()
-      clearTimeout(expiration)
+      void reader?.cancel().catch(() => undefined)
       document.removeEventListener("abort", release)
-      revoke?.()
-      const prior = previous
-      previous = undefined
-      if (releasePrevious) prior?.release()
+      if (current && registered && !document.aborted && mainDocumentOrigin(ctx, event) === origin)
+        owner.send(IpcEvents.sessionConnectionClosed, connectionId)
     }
-    const release = () => dispose(true)
     document.addEventListener("abort", release, { once: true })
+
     const result = (async () => {
       const client = await connection.getClient()
-      const transport = await getTransport(client)
-      if (grants.get(owner)?.release !== release)
-        throw new DOMException("This operation was aborted", "AbortError")
-      if (!isLoopbackDaemonUrl(transport.baseUrl))
-        throw new Error("Desktop 只向已核实的本机 daemon 申领普通凭据。")
-      const resource = new SessionAccessResource(transport)
-      currentDocument.resource = resource
-      const configured = process.env.VYKOR_DESKTOP_SESSION_PROJECTS
-      const projectIds = configured
-        ?.split(",")
-        .map((id) => id.trim())
-        .filter(Boolean)
-      const grant = await resource.issue(
-        {
-          origin,
-          clientId: currentDocument.id,
-          readDesktopExtensions: true,
-          operations: [...SESSION_WRITE_OPERATIONS],
-          ...(projectIds === undefined
-            ? {
-                allRegisteredProjects: true,
-                includeUnassigned: true,
-                allowManagedOutsideProject: true,
-              }
-            : { projectIds }),
-        },
-        { signal: AbortSignal.timeout(15_000) }
-      )
-      revoke = () => {
-        revoke = undefined
-        void resource.revoke({ id: grant.id }, { signal: AbortSignal.timeout(5_000) }).catch(() => undefined)
-      }
-      if (grants.get(owner)?.release !== release || mainDocumentOrigin(ctx, event) !== origin) {
-        revoke()
-        throw new Error("主窗口页面已切换，请从当前页面重新连接。")
-      }
-      // The daemon keeps temporary ownership while at least one grant remains valid.
-      // Complete the replacement before revoking the previous grant.
-      previous?.release()
-      previous = undefined
-      expiration = setTimeout(release, Math.max(0, grant.expiresAt - Date.now()))
-      expiration.unref()
-      setRendererConnection(owner, origin, new URL(transport.baseUrl).origin)
-      const credential = {
-        baseUrl: transport.baseUrl,
-        token: grant.token,
-        expiresAt: grant.expiresAt,
-        readAccessId: grant.id,
-      }
-      observeNativeRevocations?.(owner, client, document)
-      return {
-        client,
-        signal: lifetime.signal,
-        credential,
-        scopedClient: new VykorClient({
-          ...credential,
-          handshakeTimeoutMs: 10_000,
-          fetch: (url, init) => {
-            const headers = new Headers(init?.headers)
-            headers.set("origin", origin)
-            return fetch(url, { ...init, headers })
-          },
-        }),
-      }
-    })()
-      .then((grant) => {
-        const entry = grants.get(owner)
-        if (entry?.release === release) entry.pending = false
-        return grant
-      })
-      .catch((error) => {
-        if (
-          previous &&
-          !previous.signal.aborted &&
-          !document.aborted &&
-          grants.get(owner)?.release === release &&
-          mainDocumentOrigin(ctx, event) === origin
-        ) {
-          grants.set(owner, previous)
-          dispose(false)
-        } else release()
+      try {
+        const transport = await getTransport(client)
+        signal.throwIfAborted()
+        const { baseUrl, token } = transport
+        if (!isLoopbackDaemonUrl(baseUrl) || !token)
+          throw new Error("桌面窗口需要已核实的本机后台连接。")
+        const projectIds = process.env.VYKOR_DESKTOP_SESSION_PROJECTS?.split(",")
+          .map(id => id.trim()).filter(Boolean)
+        // Bound registration setup only. The acknowledged stream lives as long as its window document.
+        const opening = setTimeout(
+          () => lifetime.abort(new DOMException("连接后台窗口超时。", "TimeoutError")), 15_000
+        ).unref()
+        try {
+          const response = await transport.requestResponse("/session-access/desktop", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ origin, clientId: connectionId, projectIds }),
+            redirect: "error",
+            signal,
+          })
+          reader = response.body?.getReader()
+          if (!reader) throw new Error("后台未建立桌面窗口连接。")
+          await readRegistration(reader)
+        } finally {
+          clearTimeout(opening)
+        }
+        signal.throwIfAborted()
+        if (mainDocumentOrigin(ctx, event) !== origin)
+          throw new Error("主窗口页面已切换，请从当前页面重新连接。")
+        const daemon = new URL(baseUrl).origin
+        setRendererConnection(owner, origin, {
+          daemon, token, connectionId,
+          matches: (frame) => !signal.aborted && mainDocumentOrigin(ctx, { sender: owner, senderFrame: frame }) === origin,
+        })
+        registered = true
+        void waitForClose(reader).catch(() => undefined).then(() => {
+          if (signal.aborted) return
+          release()
+          recheckDaemon(client)
+        })
+        observeNativeRevocations?.(owner, client, document)
+        return {
+          client,
+          signal,
+          connection: { baseUrl, connectionId },
+          projectRestricted: projectIds !== undefined,
+          scopedClient: new VykorClient({
+            baseUrl, token,
+            handshakeTimeoutMs: 10_000,
+            fetch: (url, init) => {
+              const headers = new Headers(init?.headers)
+              headers.set("origin", origin)
+              headers.set(DESKTOP_DOCUMENT_HEADER, connectionId)
+              return fetch(url, {
+                ...init, headers, redirect: "error", credentials: "omit", cache: "no-store",
+                signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
+              })
+            },
+          }),
+        }
+      } catch (error) {
+        if (!signal.aborted) recheckDaemon(client)
         throw error
-      })
-    grants.set(owner, { release, result, signal: lifetime.signal, pending: true })
+      }
+    })().catch((error: unknown) => {
+      release()
+      throw error
+    })
+    documents.set(owner, { release, result })
     return result
   }
 }
 
-const desktopClaims = new WeakMap<AppContext, ReturnType<typeof rendererSessionAccess>>()
+const desktopConnections = new WeakMap<AppContext, ReturnType<typeof rendererSessionAccess>>()
 
 export function desktopRendererSessionAccess(
   ctx: AppContext
 ): ReturnType<typeof rendererSessionAccess> {
-  let claim = desktopClaims.get(ctx)
-  if (!claim) {
-    claim = rendererSessionAccess(
+  let connect = desktopConnections.get(ctx)
+  if (!connect) {
+    connect = rendererSessionAccess(
       ctx,
       desktopSessionService.connection,
       (client) => desktopSessionService.daemonTransport(client),
@@ -222,7 +175,7 @@ export function desktopRendererSessionAccess(
         void desktopSessionService.activitySubscriptions.open(client, owner, document).catch(() => undefined)
       }
     )
-    desktopClaims.set(ctx, claim)
+    desktopConnections.set(ctx, connect)
   }
-  return claim
+  return connect
 }

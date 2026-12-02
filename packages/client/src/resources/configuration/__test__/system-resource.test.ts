@@ -60,7 +60,6 @@ it("passes settings checks and import baselines to the daemon", async () => {
     ["/settings/permissions/check", decision],
     ["/settings/portable", baseline],
     ["/settings/portable/preview", preview],
-    ["/settings", { settings: { executionEnvironment: config } }],
   ]);
   const client = new VykorClient({
     baseUrl: "http://daemon.test",
@@ -72,7 +71,9 @@ it("passes settings checks and import baselines to the daemon", async () => {
       }
       expect(init?.signal).toBe(signal);
       requests.push([request.method, pathname + search, request.body ? await request.json() : undefined]);
-      return Response.json(responses.get(pathname));
+      return Response.json(request.method === "PATCH" && pathname === "/settings/portable"
+        ? { settings: { executionEnvironment: config } }
+        : responses.get(pathname));
     },
   });
 
@@ -92,7 +93,7 @@ it("passes settings checks and import baselines to the daemon", async () => {
     ["POST", "/settings/permissions/check", checkPermissions],
     ["GET", "/settings/portable", undefined],
     ["POST", "/settings/portable/preview", value],
-    ["PATCH", "/settings", { importConfiguration: apply }],
+    ["PATCH", "/settings/portable", apply],
   ]);
 });
 

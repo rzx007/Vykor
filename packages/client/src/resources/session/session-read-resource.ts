@@ -403,6 +403,7 @@ export class SessionReadResource {
     return this.sessions.interrupt(sessionID, { ...await this.writeInput(input, options), ...options });
   }
 
+  /** Reply once to the original request, using the originating Run ID for an approval forwarded to its parent session. */
   async replyPermission({ requestID, ...input }: {
     sessionID: string; requestID: string; runID: string; recovery?: string;
     status: "approved" | "denied"; decision?: "once"; answer?: string;
@@ -436,8 +437,6 @@ export class SessionReadResource {
     const capabilities = await this.transport.ensureProtocol(signal);
     if ((capabilities.features[feature] ?? 0) < minimum)
       throw new VykorApiError("当前 daemon 版本缺少所需的普通会话操作。请更新 daemon。", 426, null);
-    if (!this.transport.token || !SESSION_ACCESS_TOKEN_PATTERN.test(this.transport.token))
-      throw new VykorApiError("普通会话操作需要限权凭据。", 403, null);
   }
 
   async messagePart({ sessionID, messageID, partID, agent }: {

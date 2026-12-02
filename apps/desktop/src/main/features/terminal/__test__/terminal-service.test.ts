@@ -1,115 +1,88 @@
-import { EventEmitter } from "node:events"
-import { afterEach, describe, expect, it, vi } from "vitest"
-import type { WebContents } from "electron"
+import { afterEach, expect, it, vi } from "vitest"
 
 const state = vi.hoisted(() => ({
-  invalidated: undefined as (() => void) | undefined,
-  streams: [] as Array<{ signal: AbortSignal; finish: () => void; emit: (value: unknown) => void }>,
-  write: vi.fn(),
   create: vi.fn(),
-  read: vi.fn(),
-  refresh: vi.fn(),
+  library: vi.fn(async () => "original-library"),
+  projectList: vi.fn(),
+  sessionState: vi.fn(),
+  launchEnvironment: vi.fn(() => ({ MODE: "desktop-terminal" })),
   preferences: {} as Record<string, unknown>,
 }))
-vi.mock("../../session/session-service", () => {
-  const client = { terminal: {
-    list: async () => [],
-    write: state.write,
-    create: state.create,
-    read: state.read,
-    subscribeEvents({ signal }: { signal: AbortSignal }) {
-      return { [Symbol.asyncIterator]() {
-        let complete = false
-        let pending: ((value: IteratorResult<unknown>) => void) | undefined
-        state.streams.push({ signal, finish: () => { complete = true; pending?.({ done: true, value: undefined }) }, emit: value => pending?.({ done: false, value }) })
-        return { next: () => complete ? Promise.resolve({ done: true, value: undefined }) : new Promise<IteratorResult<unknown>>(resolve => { pending = resolve }) }
-      } }
-    },
-  } }
-  return { desktopSessionService: {
-    onDaemonInvalidated: (callback: () => void) => { state.invalidated = callback; return () => {} },
-    refreshAgentClient: () => state.refresh().then(() => { state.invalidated?.(); return client }),
-    agentClient: async () => client,
-  } }
-})
 vi.mock("../../settings/desktop-preferences", () => ({ getDesktopPreferences: () => state.preferences }))
-vi.mock("../../settings/terminal-settings-service", () => ({ desktopTerminalSettingsService: { launchEnvironment: () => ({ MODE: "desktop-terminal" }) } }))
-import { desktopTerminalService } from "../terminal-service"
+vi.mock("../../settings/terminal-settings-service", () => ({
+  desktopTerminalSettingsService: { launchEnvironment: state.launchEnvironment },
+}))
+import { createDesktopTerminal } from "../terminal-service"
 
-function owner() {
-  return Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false, send: vi.fn() }) as unknown as WebContents
-}
-afterEach(async () => {
-  await desktopTerminalService.dispose()
-  for (const stream of state.streams) stream.finish()
-  state.streams = []
+afterEach(() => {
+  state.create.mockReset()
+  state.library.mockClear()
+  state.projectList.mockReset()
+  state.sessionState.mockReset()
+  state.launchEnvironment.mockClear()
   state.preferences = {}
-  for (const mock of [state.write, state.create, state.read, state.refresh]) mock.mockReset()
 })
-const createInput = { scope: { kind: "session", sessionId: "session" }, runtime: "environment", cols: 80, rows: 24 } as const
+const input = { scope: { kind: "session", sessionId: "session" }, runtime: "environment", cols: 80, rows: 24 } as const
+const signal = new AbortController().signal
+const client = { terminal: { create: state.create }, session: { library: state.library } } as unknown as Parameters<typeof createDesktopTerminal>[0]
+const scoped = {
+  session: { projects: state.projectList }, sessions: { getState: state.sessionState },
+} as unknown as NonNullable<Parameters<typeof createDesktopTerminal>[4]>
 
-it.each(["create", "write"] as const)("marks lost terminal %s responses unknown without replaying the action", async action => {
-  state[action].mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce({})
-  const contents = owner()
-  const result = action === "create" ? desktopTerminalService.create(contents, createInput)
-    : desktopTerminalService.write(contents, { terminalId: "t1", data: "run once\r" })
-  await expect(result).rejects.toThrow(/待核对/)
-  expect(state[action]).toHaveBeenCalledOnce()
-  expect(state.refresh).not.toHaveBeenCalled()
+it("marks a lost create response unknown without replaying it", async () => {
+  state.create.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+  await expect(createDesktopTerminal(client, input, "original-library", signal)).rejects.toThrow(/待核对/)
+  expect(state.create).toHaveBeenCalledOnce()
 })
 
-it("passes shell preferences without deciding which execution environment the daemon will use", async () => {
+it("injects native preferences and environment only into the daemon request", async () => {
   state.preferences = {
     defaultTerminalShellId: "pwsh",
     terminal: { wslShell: "/bin/bash", wslShellArgs: ["--noprofile"] },
   }
   state.create.mockResolvedValueOnce({ id: "created" })
-  await desktopTerminalService.create(owner(), createInput)
+  await expect(createDesktopTerminal(client, input, "original-library", signal)).resolves.toEqual({ id: "created" })
   expect(state.create).toHaveBeenCalledWith({
-    ...createInput, env: { MODE: "desktop-terminal" }, shellPreferences: {
+    ...input, env: { MODE: "desktop-terminal" }, shellPreferences: {
       nativeId: "pwsh", wsl: { executable: "/bin/bash", args: ["--noprofile"] },
     },
-  })
+  }, { signal })
 })
-describe("terminal events after daemon replacement", () => {
-  it("reconnects concurrent failed snapshot reads once and uses the replacement stream", async () => {
-    const contents = owner()
-    state.refresh.mockResolvedValueOnce(undefined)
-    state.read.mockRejectedValueOnce(new TypeError("fetch failed"))
-      .mockRejectedValueOnce(new TypeError("fetch failed"))
-      .mockResolvedValue({ data: "snapshot" })
-    const input = { terminalId: "t1", after: 12 }
-    await expect(Promise.all([
-      desktopTerminalService.read(contents, input), desktopTerminalService.read(contents, input),
-    ])).resolves.toEqual([{ data: "snapshot" }, { data: "snapshot" }])
-    expect(state.read.mock.calls).toEqual([[input], [input], [input], [input]])
-    expect(state.refresh).toHaveBeenCalledOnce()
-    expect(state.streams.map(stream => stream.signal.aborted)).toEqual([true, false])
+
+it("rejects a replacement library before decrypting device preferences or dispatching", async () => {
+  await expect(createDesktopTerminal(client, input, "replacement-library", signal)).rejects.toThrow("终端连接已变化")
+  expect(state.launchEnvironment).not.toHaveBeenCalled()
+  expect(state.create).not.toHaveBeenCalled()
+})
+
+it("starts a session terminal only after checking the window's scoped session and project", async () => {
+  state.sessionState.mockResolvedValue({ session: { projectId: "admitted" } })
+  state.projectList.mockResolvedValue([{ id: "admitted" }])
+  state.create.mockResolvedValue({ id: "created" })
+  await expect(createDesktopTerminal(client, input, "original-library", signal, scoped)).resolves.toEqual({ id: "created" })
+  expect(state.sessionState).toHaveBeenCalledExactlyOnceWith("session", { signal, partView: "summary" })
+  expect(state.projectList).toHaveBeenCalledExactlyOnceWith({ signal })
+  expect(state.create).toHaveBeenCalledOnce()
+})
+
+it("rejects a foreign project and a session whose owning project cannot be established", async () => {
+  const foreign = { ...input, scope: { kind: "project", projectId: "foreign" } } as const
+  state.projectList.mockResolvedValue([{ id: "admitted" }])
+  await expect(createDesktopTerminal(client, foreign, "original-library", signal, scoped)).rejects.toThrow("未获准")
+  state.sessionState.mockResolvedValue({ session: {} })
+  await expect(createDesktopTerminal(client, input, "original-library", signal, scoped)).rejects.toThrow("未获准")
+  expect(state.launchEnvironment).not.toHaveBeenCalled()
+  expect(state.create).not.toHaveBeenCalled()
+})
+
+it("stops before decrypting or dispatching if the document is invalidated during scope confirmation", async () => {
+  const controller = new AbortController()
+  const owned = { ...input, scope: { kind: "project", projectId: "admitted" } } as const
+  state.projectList.mockImplementation(async () => {
+    controller.abort()
+    return [{ id: "admitted" }]
   })
-  it("synchronously aborts the old connection and keeps the replacement subscription when the old pump finishes", async () => {
-    const contents = owner()
-    await desktopTerminalService.list(contents)
-    await vi.waitFor(() => expect(state.streams).toHaveLength(1))
-    state.invalidated?.()
-    expect(state.streams[0]!.signal.aborted).toBe(true)
-    await desktopTerminalService.list(contents)
-    await vi.waitFor(() => expect(state.streams).toHaveLength(2))
-    state.streams[0]!.finish()
-    await new Promise(resolve => setTimeout(resolve, 0))
-    await desktopTerminalService.list(contents)
-    expect(state.streams).toHaveLength(2)
-    state.streams[1]!.emit({ type: "data", terminalId: "new", data: "output" })
-    await vi.waitFor(() => expect(contents.send).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ data: "output" })))
-    state.streams[1]!.finish()
-  })
-  it("allows a fresh subscription after a stream ends normally", async () => {
-    const contents = owner()
-    await desktopTerminalService.list(contents)
-    await vi.waitFor(() => expect(state.streams).toHaveLength(1))
-    state.streams[0]!.finish()
-    await new Promise(resolve => setTimeout(resolve, 0))
-    await desktopTerminalService.list(contents)
-    await vi.waitFor(() => expect(state.streams).toHaveLength(2))
-    state.streams[1]!.finish()
-  })
+  await expect(createDesktopTerminal(client, owned, "original-library", controller.signal, scoped)).rejects.toMatchObject({ name: "AbortError" })
+  expect(state.launchEnvironment).not.toHaveBeenCalled()
+  expect(state.create).not.toHaveBeenCalled()
 })

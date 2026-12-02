@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import type { IsolatedDocumentRequest } from "../plugin-apps/document-security"
+import type { IsolatedDocumentRequest } from "@main/core/services/document-security"
 
 export const COMPONENT_SCHEME = "vykor-desktop-component"
 const runtimePrefix = COMPONENT_SCHEME + "://runtime/"

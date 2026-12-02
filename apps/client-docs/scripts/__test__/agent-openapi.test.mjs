@@ -10,11 +10,27 @@ const assetId = "asset/1";
 const requestId = "request/1";
 const target = { kind: "agent", jobId: "job/1", runId: "run/1" };
 const items = [{ type: "text", text: "Continue" }];
+const registration = { instanceId: "feishu-instance-1", requestId: "feishu-request-1", expectedAttempt: 0 };
+const oauth = { name: "linear/team", oauthInstanceId: "oauth-instance-1", requestId: "oauth-request-1" };
+const worktreeId = "ordinary-1";
 const pathValues = { sessionId, assetId, requestId, runId: target.runId, jobId: target.jobId,
-  inputId: "input/1", messageId: "message/1", partId: "part/1", goalId: "goal/1" };
+  inputId: "input/1", messageId: "message/1", partId: "part/1", goalId: "goal/1",
+  registrationRequestId: registration.requestId, oauthRequestId: oauth.requestId, mcpName: oauth.name, id: worktreeId };
 
 const argumentsByMethod = {
   protocol: { capabilities: [], health: [] },
+  channels: {
+    feishuRegistrationStatus: [],
+    startFeishuRegistration: [{ ...registration, domain: "lark" }],
+    getFeishuRegistrationRequest: [registration],
+    cancelFeishuRegistration: [{ instanceId: registration.instanceId, expectedAttempt: 1 }],
+  },
+  mcp: { getLoginRequest: [oauth] },
+  projects: {
+    listWorktrees: [],
+    cleanupWorktree: [{ id: worktreeId }],
+    setWorktreeDisposable: [{ id: worktreeId, disposable: true }],
+  },
   runtime: {
     getDefaults: [{ cwd: "/workspace" }],
     listCommands: [{ cwd: "/workspace" }],
@@ -72,24 +88,26 @@ const loadJson = async url => JSON.parse(await readFile(url, "utf8"));
 const resolveRef = (document, value) => value.$ref
   ? value.$ref.slice(2).split("/").reduce((parent, key) => parent[key], document) : value;
 
-test("OpenAPI covers the actual requests of every public SDK resource method", async () => {
+test("every documented Agent HTTP operation matches the actual request from a public SDK method", async () => {
   const document = await loadJson(documentUrl);
   const { resourceMethods } = await loadJson(contractUrl);
   const operations = new Map(Object.entries(document.paths).flatMap(([path, methods]) =>
     Object.entries(methods).map(([verb, operation]) => [operation.operationId, { path, verb, operation }])));
 
   assert.equal(document.openapi, "3.1.0");
+  assert.equal(document.info.version, String(CURRENT_PROTOCOL_VERSION));
   assert.equal(document["x-vykor-protocol-version"], CURRENT_PROTOCOL_VERSION);
-  assert.deepEqual(Object.keys(argumentsByMethod).sort(), Object.keys(resourceMethods).sort());
-  assert.deepEqual([...operations.keys()].sort(), Object.entries(resourceMethods)
-    .flatMap(([resource, methods]) => methods.map(method => `${resource}.${method}`)).sort());
+  assert.deepEqual(document.tags.map(tag => tag.name).sort(), Object.keys(argumentsByMethod).sort());
+  assert.deepEqual([...operations.keys()].sort(), Object.entries(argumentsByMethod)
+    .flatMap(([resource, methods]) => Object.keys(methods).map(method => `${resource}.${method}`)).sort());
   assert.equal(operations.size, Object.values(document.paths).reduce((total, methods) => total + Object.keys(methods).length, 0));
 
-  for (const [resource, methods] of Object.entries(resourceMethods)) {
-    assert.deepEqual(Object.keys(argumentsByMethod[resource]).sort(), [...methods].sort());
-    for (const method of methods) {
+  for (const [resource, methods] of Object.entries(argumentsByMethod)) {
+    for (const [method, args] of Object.entries(methods)) {
       const id = `${resource}.${method}`;
+      assert.ok(resourceMethods[resource]?.includes(method), `${id} must be a public SDK method`);
       const { verb, path, operation } = operations.get(id);
+      assert.deepEqual(operation.tags, [resource], id);
       const calls = [];
       const client = new VykorClient({
         baseUrl: "http://daemon.test", token: "example-token",
@@ -103,7 +121,7 @@ test("OpenAPI covers the actual requests of every public SDK resource method", a
         },
       });
       const invoke = async () => {
-        const result = client[resource][method](...argumentsByMethod[resource][method]);
+        const result = client[resource][method](...args);
         if (result[Symbol.asyncIterator]) await result[Symbol.asyncIterator]().next();
         else await result;
       };
@@ -125,6 +143,12 @@ test("OpenAPI covers the actual requests of every public SDK resource method", a
       for (const name of url.searchParams.keys()) assert.ok(parameters.some(parameter => parameter.in === "query" && parameter.name === name), `${id} query ${name}`);
       for (const parameter of parameters.filter(value => value.in === "query" && value.required)) assert.ok(url.searchParams.has(parameter.name), `${id} requires ${parameter.name}`);
       for (const parameter of parameters.filter(value => value.in === "header" && value.required)) assert.ok(request.headers.has(parameter.name), `${id} requires ${parameter.name}`);
+      if (id === "channels.getFeishuRegistrationRequest") {
+        assert.deepEqual(Object.fromEntries(url.searchParams), {
+          instanceId: registration.instanceId, expectedAttempt: String(registration.expectedAttempt),
+        });
+      }
+      if (id === "mcp.getLoginRequest") assert.deepEqual(Object.fromEntries(url.searchParams), { oauthInstanceId: oauth.oauthInstanceId });
 
       if (resource === "protocol") {
         assert.deepEqual(operation.security, [], id);
@@ -142,16 +166,62 @@ test("OpenAPI covers the actual requests of every public SDK resource method", a
         assert.equal(new URL(calls[0].url).pathname, "/capabilities", id);
       }
 
-      if (request.headers.get("content-type") === "application/json") {
+      const contentType = request.headers.get("content-type");
+      if (resource === "projects" && method !== "listWorktrees")
+        assert.equal(contentType, "application/json", id);
+      if (contentType === "application/json") {
         const body = await request.json();
         const schema = resolveRef(document, operation.requestBody.content["application/json"].schema);
         for (const name of Object.keys(body)) assert.ok(Object.hasOwn(schema.properties, name), `${id} body ${name}`);
         for (const name of schema.required ?? []) assert.ok(Object.hasOwn(body, name), `${id} requires body property ${name}`);
         if (id === "permissions.reply") assert.equal(body.answer, "Continue");
+        if (id === "channels.startFeishuRegistration") assert.deepEqual(body, { ...registration, domain: "lark" });
+        if (id === "channels.cancelFeishuRegistration") assert.deepEqual(body, { instanceId: registration.instanceId, expectedAttempt: 1 });
+        if (id === "projects.cleanupWorktree") assert.deepEqual(body, {});
+        if (id === "projects.setWorktreeDisposable") assert.deepEqual(body, { disposable: true });
       }
       assert.ok(Object.keys(operation.responses).some(code => /^2\d\d$/.test(code)), id);
     }
   }
+});
+
+test("OpenAPI describes worktree scope, removal and the result after cleanup", async () => {
+  const document = await loadJson(documentUrl);
+  const list = document.paths["/worktrees"].get;
+  const cleanup = document.paths["/worktrees/{id}/cleanup"].post;
+  const disposable = document.paths["/worktrees/{id}/disposable"].patch;
+  const worktrees = resolveRef(document, list.responses[200].content["application/json"].schema);
+  assert.deepEqual(worktrees.required, ["worktrees"]);
+  const worktree = resolveRef(document, worktrees.properties.worktrees.items);
+  assert.equal(worktree.properties.cleanupAllowed.type, "boolean");
+  assert.equal(worktree.properties.directoryRemoved.type, "boolean");
+  assert.ok(worktree.required.includes("id"));
+  const outcome = resolveRef(document, cleanup.responses[200].content["application/json"].schema);
+  assert.equal(outcome.properties.removed.const, true);
+  assert.deepEqual(outcome.required, ["removed"]);
+  assert.ok(disposable.responses[204]);
+  for (const operation of [cleanup, disposable]) {
+    for (const status of [404, 409]) assert.ok(operation.responses[status]);
+  }
+  for (const operation of [list, cleanup, disposable]) assert.ok(operation.responses[403]);
+});
+
+test("OpenAPI describes the authorization receipts, changed targets and optional channel services", async () => {
+  const document = await loadJson(documentUrl);
+  const registrationPath = document.paths["/channels/feishu/registration"];
+  const lookup = document.paths["/channels/feishu/registration/requests/{registrationRequestId}"].get;
+  const receipt = resolveRef(document, lookup.responses[200].content["application/json"].schema);
+  for (const operation of [...Object.values(registrationPath), lookup]) assert.ok(operation.responses[503]);
+  for (const operation of [registrationPath.post, registrationPath.delete, lookup]) assert.ok(operation.responses[409]);
+  assert.equal(lookup.responses[200].headers["Cache-Control"].schema.const, "no-store");
+  assert.deepEqual(receipt.oneOf[0].required, ["status", "registration"]);
+  assert.equal(receipt.oneOf[0].properties.status.const, "accepted");
+  assert.deepEqual(receipt.oneOf[1].properties.status.enum, ["not_received", "pending", "replaced", "unknown"]);
+  const oauthLookup = document.paths["/mcp/{mcpName}/oauth/requests/{oauthRequestId}"].get;
+  for (const status of [400, 404, 409, 501]) assert.ok(oauthLookup.responses[status]);
+  const oauthReceipt = resolveRef(document, oauthLookup.responses[200].content["application/json"].schema);
+  assert.deepEqual(oauthReceipt.required, ["loginId", "operation"]);
+  assert.ok(!Object.hasOwn(oauthReceipt.properties.operation.properties, "authorizationUrl"));
 });
 
 test("OpenAPI keeps event replay, replies and public projections explicit", async () => {

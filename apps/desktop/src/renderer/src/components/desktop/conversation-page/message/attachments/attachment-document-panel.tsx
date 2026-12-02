@@ -23,7 +23,7 @@ export function AttachmentDocumentPanel({ source }: { source: AttachmentSource }
     }
     const unsubscribe = source.access?.subscribe(invalidate)
     invalidate()
-    if (!cancelled) void readAttachmentBytes(source, MAX_DOCUMENT_PREVIEW_BYTES, controller.signal).then(
+    if (!cancelled) void readAttachmentBytes(source, MAX_DOCUMENT_PREVIEW_BYTES, { signal: controller.signal }).then(
       ({ asset, bytes }) => {
         invalidate()
         const format = documentFormat(asset.displayName)

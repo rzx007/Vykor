@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { normalizeApprovalMode } from "@vykor/host-config";
@@ -30,7 +30,8 @@ import type { AttachmentLimits, RuntimeDefaults, ServerCapabilities } from "@vyk
 import { settingsPatchRuntimeImpact } from "../../application/default-services/configuration/settings-service.js";
 import { readProviderDefaultModel, updateProviderDefaultModel } from "../../application/default-services/configuration/default-model-selection.js";
 import type { PluginLifecycle } from "../../application/session/plugins/plugin-lifecycle.js";
-import { exportPortableSettings, parsePortableSettings } from "../../application/settings/settings-transfer.js";
+import { exportPortableSettings, parsePortableSettings, portableSettingsFrom } from "../../application/settings/settings-transfer.js";
+import { isSettingsPreferencesPatch, providerConfiguration, settingsPreferences } from "./settings-projections.js";
 
 export interface SystemRoutesContext {
   restartPreparedHealth?: () => (VykorServerHealth & { ready: false; accepting: false; restartPrepared: true }) | undefined;
@@ -44,6 +45,8 @@ export interface SystemRoutesContext {
   resolveRuntimeSettings?: (cwd?: string) => Promise<Record<string, unknown>>;
   settingsService?: SettingsService;
   settingsLibraryID?: string;
+  settingsTransferAccess?: (request: Request) => Response | undefined;
+  desktopScoped?: (request: Request) => boolean;
   providerService?: ProviderService;
   modelService?: ModelService;
   control: Pick<
@@ -76,6 +79,63 @@ function withSessionFiles(capabilities: ServerCapabilities, ready = false): Serv
 
 export function createSystemRoutes(context: SystemRoutesContext): Hono {
   const defaultModelBootId = randomUUID();
+  const patchSettings = async (c: Context, kind?: "preferences" | "portable") => {
+    if (!context.settingsService)
+      return errorResponse(501, "Settings service is not configured");
+    let input;
+    try { input = await readJson(c); }
+    catch (error) {
+      if (kind !== "portable") throw error;
+      return errorResponse(400, error instanceof Error ? error.message : String(error));
+    }
+    if (kind === "portable") {
+      const denied = context.settingsTransferAccess?.(c.req.raw);
+      if (denied) return denied;
+    }
+    if (kind === "preferences" && !isSettingsPreferencesPatch(input))
+      return errorResponse(400, "设置请求不属于可编辑偏好，或缺少原值。");
+    if (kind !== "portable" && Object.hasOwn(input, "importConfiguration"))
+      return errorResponse(400, "请通过配置迁移入口导入设置。");
+    if (kind === "portable" && (!context.settingsLibraryID || input.libraryID !== context.settingsLibraryID))
+      return errorResponse(409, "导入预览所属的后台数据库已变化，请重新选择文件。");
+    const body = kind === "portable" ? { importConfiguration: input } : input;
+    const impact = settingsPatchRuntimeImpact(body);
+    const lease = context.control.acquireGlobalMutation();
+    if (!lease && impact === "restart")
+      return errorResponse(409, "Cannot update daemon settings while session runs are active");
+    let saved = false;
+    try {
+      const result = await context.settingsService.patch(body);
+      saved = true;
+      if (result.restartRuntimes) {
+        if (!lease)
+          return errorResponse(409, "Cannot update daemon settings while session runs are active");
+        await context.control.closeAllRuntimes();
+      } else if (result.invalidateRuntimes) {
+        await context.control.invalidateRuntimes();
+      }
+      if (kind === "portable") {
+        const portable = portableSettingsFrom(result.settings);
+        return jsonResponse({ settings: Object.assign({}, ...Object.values(portable.groups)) });
+      }
+      if (kind !== "preferences") return jsonResponse({ settings: result.settings });
+      try {
+        return jsonResponse(settingsPreferences(await context.settingsService.get()));
+      } catch {
+        return jsonResponse({ code: "settings_preferences_saved", error: "设置已保存，但读取最新状态失败。请重新读取。" }, 500);
+      }
+    } catch (error) {
+      if (kind === "portable" && (saved ||
+        error instanceof Error && "code" in error && error.code === "portable_settings_saved"))
+        return jsonResponse({ code: "portable_settings_saved", error: "配置已保存，请重新读取后核对运行状态。" }, 500);
+      return errorResponse(
+        error instanceof Error && "code" in error && error.code === "settings_conflict" ? 409 : 400,
+        error instanceof Error && "code" in error && error.code === "settings_conflict" ? "权限或访问边界已被其他入口修改。请重新读取后保存。" : error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      lease?.release();
+    }
+  };
   return new Hono()
     .use("/providers/*", async (c, next) => {
       if (c.req.method === "GET" || c.req.path === "/providers/connection-test") return next();
@@ -149,9 +209,14 @@ export function createSystemRoutes(context: SystemRoutesContext): Hono {
       } satisfies VykorServerHealth);
     })
     .get("/debug/process", () => jsonResponse({ pid: process.pid }))
-    .get("/debug/runtime", () =>
-      jsonResponse(context.control.runtimeSnapshot()),
-    )
+    .get("/debug/runtime", (c) => {
+      const snapshot = context.control.runtimeSnapshot();
+      if (!context.desktopScoped?.(c.req.raw)) return jsonResponse(snapshot);
+      return jsonResponse({
+        coordinator: snapshot.coordinator,
+        permissions: { byStatus: { pending: snapshot.permissions.byStatus.pending ?? 0 } },
+      });
+    })
     .get("/debug/runs/:runId", (c) => {
       const inspection = context.control.inspectRun(c.req.param("runId"), {
         includeContent: c.req.query("includeContent") === "true",
@@ -274,6 +339,16 @@ export function createSystemRoutes(context: SystemRoutesContext): Hono {
         );
       }
     })
+    .get("/settings/preferences", async () => {
+      if (!context.settingsService)
+        return errorResponse(501, "Settings service is not configured");
+      try {
+        return jsonResponse(settingsPreferences(await context.settingsService.get()));
+      } catch (error) {
+        return errorResponse(500, error instanceof Error ? error.message : String(error));
+      }
+    })
+    .patch("/settings/preferences", (c) => patchSettings(c, "preferences"))
     .get("/settings/portable", async () => {
       if (!context.settingsService || !context.settingsLibraryID)
         return errorResponse(501, "Settings service is not configured");
@@ -289,39 +364,15 @@ export function createSystemRoutes(context: SystemRoutesContext): Hono {
         return errorResponse(400, error instanceof Error ? error.message : String(error));
       }
     })
-    .patch("/settings", async (c) => {
+    .patch("/settings/portable", (c) => patchSettings(c, "portable"))
+    .patch("/settings", (c) => patchSettings(c))
+    .get("/providers/configuration", async () => {
       if (!context.settingsService)
         return errorResponse(501, "Settings service is not configured");
-      const body = await readJson(c);
-      const transfer = body.importConfiguration;
-      if (transfer && typeof transfer === "object" &&
-        (!context.settingsLibraryID || !("libraryID" in transfer) || transfer.libraryID !== context.settingsLibraryID))
-        return errorResponse(409, "导入预览所属的后台数据库已变化，请重新选择文件。");
-      const impact = settingsPatchRuntimeImpact(
-        body && typeof body === "object" && !Array.isArray(body)
-          ? (body as Record<string, unknown>)
-          : {},
-      );
-      const lease = context.control.acquireGlobalMutation();
-      if (!lease && impact === "restart")
-        return errorResponse(409, "Cannot update daemon settings while session runs are active");
       try {
-        const result = await context.settingsService.patch(body);
-        if (result.restartRuntimes) {
-          if (!lease)
-            return errorResponse(409, "Cannot update daemon settings while session runs are active");
-          await context.control.closeAllRuntimes();
-        } else if (result.invalidateRuntimes) {
-          await context.control.invalidateRuntimes();
-        }
-        return jsonResponse({ settings: result.settings });
+        return jsonResponse(providerConfiguration(await context.settingsService.get()));
       } catch (error) {
-        return errorResponse(
-          error instanceof Error && "code" in error && error.code === "settings_conflict" ? 409 : 400,
-          error instanceof Error && "code" in error && error.code === "settings_conflict" ? "权限或访问边界已被其他入口修改。请重新读取后保存。" : error instanceof Error ? error.message : String(error),
-        );
-      } finally {
-        lease?.release();
+        return errorResponse(500, error instanceof Error ? error.message : String(error));
       }
     })
     .get("/providers", async () => {

@@ -54,16 +54,22 @@ export function parsePortableSettings(value: unknown): PortableSettings {
 }
 
 export async function exportPortableSettings(): Promise<PortableSettings> {
-  const settings = await loadSettings(undefined, { includeEnvironment: false });
+  return portableSettingsFrom(await loadSettings(undefined, { includeEnvironment: false }));
+}
+
+export function portableSettingsFrom(settings: Partial<Settings> | Readonly<Record<string, unknown>>): PortableSettings {
   const groups: PortableSettings["groups"] = {};
   for (const [category, fields] of Object.entries(SETTINGS_TRANSFER_GROUPS)) {
     const group: Record<string, unknown> = {};
     for (const field of fields) {
       const value = settings[field as keyof Settings];
       if (value === undefined) continue;
-      group[field] = field === "agentEnvironment" ? { kind: settings.agentEnvironment!.kind,
-        ...(settings.agentEnvironment!.distribution ? { distribution: settings.agentEnvironment!.distribution } : {}),
-        ...(settings.agentEnvironment!.shell ? { shell: settings.agentEnvironment!.shell } : {}) } : structuredClone(value);
+      if (field === "agentEnvironment") {
+        const environment = value as NonNullable<Settings["agentEnvironment"]>;
+        group[field] = { kind: environment.kind,
+          ...(environment.distribution ? { distribution: environment.distribution } : {}),
+          ...(environment.shell ? { shell: environment.shell } : {}) };
+      } else group[field] = structuredClone(value);
     }
     groups[category as keyof typeof groups] = group;
   }

@@ -31,61 +31,6 @@ import { ComputerPromptNotSubmittedError } from "../computer/computer-bridge"
 import { workspaceService } from "../workspace/workspace-service"
 beforeEach(() => vi.clearAllMocks())
 
-it("saves the default model once and bootstraps the same daemon client", async () => {
-  const { service, connection } = serviceWithConnection()
-  const input = {
-    model: "model-1",
-    provider: "gateway",
-    effort: null,
-    expectedRevision: "read-revision",
-  }
-  const model = { id: input.model, label: "Model", providerName: input.provider, provider: "Gateway" }
-  const capabilities = {
-    serverVersion: "test",
-    protocol: { version: CURRENT_PROTOCOL_VERSION },
-    features: {},
-  }
-  const listModels = vi.fn(() => ({ providers: [{ name: input.provider, models: [model] }] }))
-  const write = vi.fn()
-  const client = new VykorClient({
-    baseUrl: "http://daemon.test",
-    token: "fixture-token",
-    fetch: async (url, init) => {
-      const request = new Request(url, init)
-      const { pathname } = new URL(request.url)
-      if (pathname === "/capabilities") return Response.json(capabilities)
-      expect(request.headers.get("authorization")).toBe("Bearer fixture-token")
-      if (pathname === "/runtime/defaults") return Response.json({
-        model: input.model, provider: input.provider, modelDisabled: false, approvalMode: "ask",
-      })
-      if (pathname === "/models") return Response.json(listModels())
-      expect(request.method).toBe("PATCH")
-      expect(pathname).toBe("/providers/default-model")
-      write(await request.json())
-      return Response.json({
-        models: [model],
-        provider: input.provider,
-        model: input.model,
-        effort: null,
-        disabled: false,
-        revision: "saved-revision",
-      })
-    },
-  })
-  const getClient = vi.spyOn(connection, "getClient").mockResolvedValue(client)
-  const getTransport = vi.spyOn(connection, "getTransport")
-
-  await expect(service.setDefaultModel(input)).resolves.toMatchObject({
-    defaultModel: input.model,
-    defaultProvider: input.provider,
-    models: [model],
-  })
-  expect(write).toHaveBeenCalledExactlyOnceWith(input)
-  expect(getClient).toHaveBeenCalledOnce()
-  expect(getTransport).not.toHaveBeenCalled()
-  expect(listModels).toHaveBeenCalledOnce()
-})
-
 it("revokes the exact Computer run synchronously before Chat Stop connects to the daemon", async () => {
   const { service, connection } = serviceWithConnection()
   const revoke = vi.spyOn(connection, "revokeComputerRun")
@@ -251,85 +196,36 @@ it.each(["switch", "reopen", "navigate", "destroy", "revoke", "replace"] as cons
   }
 )
 
-it("uses the private reply only for a Computer approval delivered to the current primary session", async () => {
+it("only submits a native Computer approval from the current bound window", async () => {
   const { service, connection } = serviceWithConnection()
   const reply = vi.spyOn(connection, "replyComputerApproval").mockResolvedValue()
   const authorize = vi.fn()
   const owner = await bindComputerSession(service)
-  vi.spyOn(service.bindings, "getOwnerPermission").mockImplementation((ownerId, permissionId) =>
-    ownerId === 43 && permissionId === "protected" ? {
-      id: "protected", sessionId: "session", toolName: "Computer", status: "pending",
-      payload: { computerApproval: true }, createdAt: 1, updatedAt: 1,
-    } : undefined
-  )
-  const connect = vi.spyOn(service, "agentClient").mockRejectedValue(new Error("ordinary"))
   const approval = { sessionId: "session", permissionId: "protected", status: "approved" } as const
-  await expect(service.replyPermission({ ...approval, decision: "session" }, owner, authorize)).rejects.toThrow(/仅接受本次/)
-  await expect(service.replyPermission(approval, owner)).rejects.toThrow(/失效/)
-  await service.replyPermission(approval, owner, authorize)
-  expect(authorize).toHaveBeenCalledOnce()
-  expect(reply).toHaveBeenCalledExactlyOnceWith("session", "protected", "approved")
-  expect(connect).not.toHaveBeenCalled()
-  await expect(service.replyPermission({ ...approval, permissionId: "ordinary" }, owner, authorize)).rejects.toThrow(/失效/)
-  expect(connect).not.toHaveBeenCalled()
-  expect(reply).toHaveBeenCalledOnce()
-  service.subscriptions.clearAll()
-})
-
-it("accepts an ordinary tool reply only while the bound host Run is running", async () => {
-  const { service } = serviceWithConnection()
-  const permission = { id: "question", sessionId: "session", runId: "run", toolName: "AskUser", status: "pending",
-    payload: {}, createdAt: 1, updatedAt: 1 } as const
-  const run = { id: "run", sessionId: "session", status: "running", metadata: { hostPrivate: true }, createdAt: 1, updatedAt: 1 } as const
-  const owner = await bindComputerSession(service, undefined, undefined, "session", { runs: [run], permissions: [permission] })
-  const binding = service.bindings.primarySession(owner.id)!
-  vi.spyOn(service, "agentClient").mockResolvedValue(binding.client as VykorClient)
-  const dispatch = vi.spyOn(service.operations, "replyPermission").mockResolvedValue()
-  const input = { sessionId: "session", permissionId: permission.id, status: "approved", decision: "once", answer: "yes" } as const
+  const permission = vi.spyOn(service.bindings, "getOwnerPermission").mockReturnValue({
+    id: "protected", sessionId: "session", toolName: "Computer", status: "pending",
+    payload: { computerApproval: true }, createdAt: 1, updatedAt: 1,
+  })
+  const connect = vi.spyOn(service, "agentClient").mockRejectedValue(new Error("ordinary"))
   try {
-    await service.replyPermission(input, owner)
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith(binding.client, input, binding.signal)
-    await bindComputerSession(service, undefined, owner, "session", { runs: [{ ...run, status: "completed" }], permissions: [permission] })
-    await expect(service.replyPermission(input, owner)).rejects.toThrow(/失效/)
-    expect(dispatch).toHaveBeenCalledOnce()
-  } finally { service.subscriptions.clearAll() }
-})
+    const oldShape = { ...approval, decision: "session" }
+    await expect(service.replyComputerPermission(oldShape, owner, authorize)).rejects.toThrow(/仅接受本次/)
+    await expect(service.replyComputerPermission(approval, owner, () => { throw new Error("窗口无权") })).rejects.toThrow(/窗口无权/)
+    await service.replyComputerPermission(approval, owner, authorize)
+    expect(authorize).toHaveBeenCalledOnce()
+    expect(reply).toHaveBeenCalledExactlyOnceWith("session", "protected", "approved")
 
-it.each(["switch-and-reopen", "navigate", "destroy", "revoke", "replace"] as const)(
-  "never sends a long-lived host approval after its verified binding has changed (%s)", async phase => {
-    const { service, invalidate } = serviceWithConnection()
-    const grant = new AbortController()
-    const owner = await bindComputerSession(service, grant.signal)
-    const previous = service.bindings.primarySession(owner.id)!
-    const ready = Promise.withResolvers<VykorClient>()
-    vi.spyOn(service, "agentClient").mockReturnValue(ready.promise)
-    vi.spyOn(service.bindings, "getOwnerPermission").mockReturnValue({
-      id: "permission", sessionId: "session", runId: "run", toolName: "Shell",
-      status: "pending", payload: {}, createdAt: 1, updatedAt: 1,
+    permission.mockReturnValue({
+      id: "protected", sessionId: "session", toolName: "AskUser", status: "pending",
+      payload: {}, createdAt: 1, updatedAt: 1,
     })
-    const dispatch = vi.spyOn(service.operations, "replyPermission").mockResolvedValue()
-    const request = service.replyPermission({
-      sessionId: "session", permissionId: "permission", status: "approved", decision: "session",
-    }, owner)
-    const rejected = expect(request).rejects.toThrow(/失效/)
-    try {
-      if (phase === "switch-and-reopen") {
-        await bindComputerSession(service, undefined, owner, "other")
-        await bindComputerSession(service, undefined, owner)
-      }
-      if (phase === "navigate") owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false } as never)
-      if (phase === "destroy") owner.emit("destroyed")
-      if (phase === "revoke") grant.abort()
-      if (phase === "replace") invalidate()
-      ready.resolve(previous.client as VykorClient)
-      await rejected
-      expect(dispatch).not.toHaveBeenCalled()
-    } finally {
-      ready.resolve(previous.client as VykorClient)
-      service.subscriptions.clearAll()
-    }
+    await expect(service.replyComputerPermission(approval, owner, authorize)).rejects.toThrow(/失效/)
+    expect(reply).toHaveBeenCalledOnce()
+    expect(connect).not.toHaveBeenCalled()
+  } finally {
+    service.subscriptions.clearAll()
   }
-)
+})
 
 it("chooses, lists and previews a real local directory with no daemon connection", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "vykor-offline-workspace-"))

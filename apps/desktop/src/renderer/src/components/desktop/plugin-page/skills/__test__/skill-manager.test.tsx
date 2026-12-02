@@ -8,6 +8,10 @@ import { SkillManager, type SkillManagerProps } from "../skill-manager"
 vi.mock("streamdown", () => ({
   Streamdown: ({ children }: { children: string }) => <div>{children}</div>,
 }))
+vi.mock("@renderer/stores/desktop-session/sidebar-query", () => ({
+  sidebarQuery: { revision: () => 0 },
+  useSidebarConnection: () => connection,
+}))
 
 const snapshot = {
   projects: [
@@ -104,6 +108,14 @@ const api = {
   ]),
   installMarketplace: vi.fn(async () => filteredSnapshot()),
 }
+const signal = new AbortController().signal
+const connection = {
+  signal,
+  platform: {
+    runtime: { listSkills: api.snapshot },
+    skills: { removeSkill: api.remove, listSkillMarketplace: api.marketplace, installMarketplaceSkill: api.installMarketplace },
+  },
+}
 const openExternal = vi.fn(async () => {})
 const revealPath = vi.fn(async () => {})
 const trySkill = vi.fn(async () => {})
@@ -135,7 +147,7 @@ it("passes the selected personal or current project scope to the skill installer
     version: "1.0.0",
     sha256: "a".repeat(64),
     scope: "personal",
-  })
+  }, { signal })
   await click(section.querySelector('[aria-label="当前项目 · Vykor"]'))
   expect(section.textContent).toContain(props.projectPath)
   await click(install())
@@ -145,7 +157,7 @@ it("passes the selected personal or current project scope to the skill installer
     sha256: "a".repeat(64),
     scope: "project",
     projectPath: props.projectPath,
-  })
+  }, { signal })
 })
 
 it("shows the current marketplace error and lets the user read the catalog again", async () => {
@@ -184,7 +196,6 @@ beforeEach(() => {
   Object.defineProperty(window, "desktop", {
     configurable: true,
     value: {
-      skills: api,
       window: { openExternal },
       workspace: { revealPath },
     },
@@ -245,7 +256,7 @@ describe("SkillManager filesystem management", () => {
 
   it("loads all real sources and offers standard separately from personal", async () => {
     await render()
-    expect(api.snapshot).toHaveBeenCalledWith({ projectPath: "D:/Vykor" })
+    expect(api.snapshot).toHaveBeenCalledWith({ signal })
     expect(host.querySelector('[aria-label="已安装技能"]')?.textContent).toContain("agent-browser")
     expect(host.querySelector('[aria-label="已安装技能"]')?.textContent).toContain("docs")
     expect(host.querySelector('[aria-label="已安装技能"]')?.textContent).toContain("archify")
@@ -313,11 +324,9 @@ describe("SkillManager filesystem management", () => {
     await click(
       [...document.querySelectorAll("button")].find((node) => node.textContent === "确认删除")
     )
-    expect(api.remove).toHaveBeenCalledWith({
-      id: "project",
+    expect(api.remove).toHaveBeenCalledWith("project", {
       expectedContent: snapshot.skills[2].content,
-      projectPath: "D:/Client",
-    })
+    }, { signal })
   })
 
   it.each([true, false])("rereads after an unknown removal and preserves the original error (reread %s)", async (readSucceeds) => {
@@ -338,7 +347,7 @@ describe("SkillManager filesystem management", () => {
 
     expect(api.remove).toHaveBeenCalledOnce()
     expect(api.snapshot).toHaveBeenCalledTimes(2)
-    expect(api.snapshot).toHaveBeenLastCalledWith({ projectPath: "D:/Client" })
+    expect(api.snapshot).toHaveBeenLastCalledWith({ signal })
     expect(host.textContent).toContain(failure)
     expect(host.textContent).not.toContain("暂时无法读取安装列表")
     expect(host.querySelector('[aria-label*="release"]') === null).toBe(readSucceeds)

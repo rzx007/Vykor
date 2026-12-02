@@ -18,9 +18,13 @@
 
 定时任务写入沿用管理连接。`PATCH /schedules/tasks/:id` 核对 `expectedUpdatedAt`。`POST /schedules/tasks/:id/run` 持久化受理记录后返回 202，`GET /schedules/tasks/:id/run-requests/:requestId` 核对相同库和任务的请求。`not_received` 表示查询时尚未受理，原 POST 仍可能在途，因此再发时必须沿用同一个标识。已受理的运行可以仍在排队，实际结果以运行记录为准。
 
+ 只覆盖指定项目的桌面窗口修改或立即运行独立任务时，daemon 核对任务的执行级别是否符合项目的当前设置。暂停、查询原请求和删除仍可用。运行历史、未读状态和活动流从原始执行项目判断归属，工作树另建的会话不改变这份记录。早期记录用仍可读取的会话核对归属。
+
 ## 状态归属
 
 `ordinary-prompt.ts` 从已授权项目或会话受理普通文本，按原输入和内容指纹核对持久回执。`ordinary-session-creation.ts` 负责确认原项目、持有创建期间的并发锁并调用目录准备，创建事实由 SessionRepository 随会话提交。运行控制和审批仍走原有路由，限权入口在派发前检查会话及实际目标。
+
+`POST /permissions/:id/reply` 核对凭据、会话库以及 daemon 保存的审批与 Run。可信桌面页面可提交受管理 Run 的一次性工具答复。子会话的审批由父会话展示时，提交父会话 ID 和原子 Run ID，daemon 复核当前归属。插件 App 审批还需通过原 App 操作的实时检查。电脑输入审批由私有宿主核对实际目标和授权。
 
 请求数据属于当前调用；会话和运行状态由应用服务维护，路由不直接接管存储。
 
@@ -29,6 +33,8 @@
 `ordinary-session-operations.ts` 为普通凭据提供输入目录、上下文用量、改名、置顶、会话配置、持久分支、归档和删除。请求指明会话或已获准的项目，daemon 用保存的会话和项目解析工作目录。写入核对库身份，仅接受各动作定义的字段。归档或删除前读取真实子会话关系，结果只返回调用者有权看到的记录。工作流路由还核对编排和原执行的归属。Goal、最新消息编辑和压缩沿用原领域服务，限权入口在派发前重新检查凭据。
 
 普通凭据明确获准 `readDesktopExtensions` 后可读 `/plugins/desktop` 和指定版本资源。返回前复核凭据及读取期间的安装目录变化。专用 `/plugins/desktop/revisions` 先接入后台事件流，再报告当前修订。此连接只交付 `{ revision }` 和 SSE 心跳，到期或撤销时关闭。
+
+`POST /plugins/archive/preview` 和 `POST /plugins/archive/install` 接收 `multipart/form-data`。`archive` 是最多 100 MiB 的 ZIP、TAR、TAR.GZ 或 TGZ 文件，`metadata` 是包含 `cwd` 的 JSON 文本。安装还需提供 `expectedArchiveDigest` 和 `approvedPermissions`，来源替换确认使用 `allowSourceChange`。daemon 为本次请求创建临时文件，校验完成后清理。受项目限制的桌面凭据只能提交授权项目路径，安装写入前再次核对授权。
 
 `GET /session-sidebar/activity` 订阅已获准会话的活动摘要。后台先接入实时通知，再查询当前会话、最近运行、目标及待处理审批，返回同一库的基线和此后的变化。删除通知仅包含该连接此前已核实的会话。断线后从当前基线补收状态，撤权时关闭流。
 
@@ -61,6 +67,7 @@
 | [permission.ts](./permission.ts) | `PermissionRoutesContext`、`createPermissionRoutes` |
 | [personalization-settings.ts](./personalization-settings.ts) | 用登记项目读取指令、记忆和整理状态，核对读到的原配置后保存 |
 | [project.ts](./project.ts) | 管理连接登记项目，读取目录与 Git 分支，切换或新建分支 |
+| [task-worktrees.ts](./task-worktrees.ts) | 按项目授权列出独立工作目录，标记和清理指定目录 |
 | [run-execution.ts](./run-execution.ts) | `RunExecutionRoutesContext`、`createRunExecutionRoutes` |
 | [schedules.ts](./schedules.ts) | `ScheduleRoutesContext`、`createScheduleRoutes` |
 | [service.ts](./service.ts) | `ServiceRoutesContext`、`createServiceRoutes` |

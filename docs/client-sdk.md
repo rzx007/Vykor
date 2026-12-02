@@ -29,6 +29,8 @@ console.log(await client.sessions.list());
 
 浏览器使用同一个主入口，由应用提供地址与 token。服务端需通过 `--allow-origin` 配置网页的准确来源。远程连接直接传远端地址；`cwd` 指向服务端机器的工作目录。构造参数也允许自定义 `fetch`，例如接入应用自己的传输处理。
 
+Vykor Desktop 的可信主页面只向 SDK 传本机 daemon 地址。Electron Main 为该页面发往当前 daemon 的请求补鉴权头，daemon 按登记的窗口和项目范围校验。独立浏览器和 CLI 仍通过 `token` 参数传入凭据。
+
 ## 定时任务
 
 把已有的 daemon 管理凭据传给 `VykorClient`。daemon 核对权限并返回任务状态、任务列表和运行历史。
@@ -43,7 +45,7 @@ const runs = tasks[0]
 console.log(status, tasks, runs);
 ```
 
-`list()` 可以省略状态筛选。`listRuns()` 可以按任务和未读状态筛选，`unread: false` 表示只看已读记录。Desktop 定时页通过 Main 已持有的管理连接调用这些方法。 [定时任务资源](../packages/client/src/resources/schedule/README.md)
+`list()` 可以省略状态筛选。`listRuns()` 可以按任务和未读状态筛选，`unread: false` 表示只看已读记录。Desktop 定时页通过可信窗口的限权连接直接调用这些方法。侧栏使用 `schedule.activity()` 获取当前活动基线和后续变化。 [定时任务资源](../packages/client/src/resources/schedule/README.md)
 
 同一连接也可创建、编辑、暂停、恢复、删除任务和更新未读状态。编辑、暂停和恢复时，把读取任务得到的 `updatedAt` 作为 `expectedUpdatedAt` 传给 `schedule.update`。收到 409 时重新读取目标任务，核对并发修改。
 
@@ -303,7 +305,7 @@ pnpm release:client:dry -- 0.1.0
 - [产品接入](./product-surface-integration.md)：各产品共用会话与执行记录的规则。
 
 
-## Jobs 协议 7
+## Jobs 协议 8
 
 `client.jobs.list` 返回 `{jobs,errors}`；read/wait/send/cancel 的首参数为快照中的完整 target。Agent target 含 kind、jobId、runId，其他类型含 kind、jobId。send 可返回新轮接纳 receipt。具体请求见 [Jobs 协议](./jobs-protocol.md)，旧版连接会被明确拒绝。
 

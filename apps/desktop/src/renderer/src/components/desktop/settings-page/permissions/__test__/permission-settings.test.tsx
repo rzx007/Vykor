@@ -12,6 +12,8 @@ vi.mock("@renderer/stores/desktop-session", () => ({
     getState: () => ({ refreshBootstrap: async () => {}, sessions: [] }),
   },
 }))
+vi.mock("@renderer/stores/desktop-session/sidebar-query", () => ({ useSidebarConnection: () => connection }))
+let connection: unknown
 import { PermissionSettings } from "../permission-settings"
 
 const saved: DesktopPermissionSettingsSnapshot = {
@@ -52,7 +54,7 @@ describe("PermissionSettings", () => {
     sandbox: input.sandbox,
   }))
   const updateBrowserDeveloperMode = vi.fn(async () => ({ browserDeveloperMode: true }))
-  const revoke = vi.fn(async () => saved)
+  const revoke = vi.fn(async (_id: string) => saved)
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
     update.mockReset().mockResolvedValue(saved)
@@ -66,10 +68,26 @@ describe("PermissionSettings", () => {
     container = document.createElement("div")
     document.body.append(container)
     root = createRoot(container)
+    connection = {
+      signal: new AbortController().signal,
+      platform: {
+        system: { permissionSettings: read, updatePreferences: async (input: { sandbox?: typeof saved.sandbox }) => {
+          if (!input.sandbox) return update()
+          const result = await updateIsolation(input as { sandbox: typeof saved.sandbox })
+          read.mockResolvedValue(result)
+          return result
+        } },
+        permissions: { listApprovalSummaries: async () => (await read()).toolApprovals,
+          revokeSavedApproval: async (id: string) => { const result = await revoke(id); read.mockResolvedValue(result); return { revoked: true } }, },
+      },
+    }
     Object.defineProperty(window, "desktop", {
       configurable: true,
       value: {
-        permissionSettings: { snapshot: read, update, updateIsolation, revoke },
+        permissionSettings: { browserSnapshot: async () => {
+          const next = await read()
+          return { browserDeveloperMode: next.browserDeveloperMode, browserApprovals: next.browserApprovals }
+        } },
         settings: { updateBrowserDeveloperMode },
       },
     })
@@ -166,7 +184,7 @@ describe("PermissionSettings", () => {
     await act(async () => revokeButton!.click())
     expect(revoke).not.toHaveBeenCalled()
     await clickButton("确认撤销")
-    expect(revoke).toHaveBeenCalledWith({ kind: "tool", id: "grant-1" })
+    expect(revoke).toHaveBeenCalledWith("grant-1")
     expect(document.querySelector('button[aria-label="撤销 Shell 授权"]')).toBeNull()
   })
   it("shows a read failure without inventing editable defaults", async () => {

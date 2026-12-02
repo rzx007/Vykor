@@ -9,3 +9,5 @@
 新增通用窗口规则放在本目录，具体功能窗口仍放在 `features/` 所属分类。新测试放同层 `__test__/`；跨通知、窗口与活动状态的回归位于 `main/__test__/permission-notifications.integration.test.ts`。
 
 `renderer-origin.ts` 生成开发或安装入口。安装版协议只服务应用的静态文件，主窗口、插件所有者和电脑入口都从这里核对文档。旧文件页面只用于迁移浏览器业务存储。
+
+`document-security.ts` 管主窗口网络请求。窗口创建时安装请求限制，会话连接登记当前 daemon 和连接编号后，Main 才为匹配的顶层页面补鉴权。隔离文档按自己的协议登记规则，复用同一个 Electron 请求监听器。

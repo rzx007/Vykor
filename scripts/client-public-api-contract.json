@@ -3,9 +3,9 @@
   "version": 1,
   "resourceMethods": {
     "attachments": ["delete", "discardDraft", "download", "downloadScoped", "draftStatus", "gcStorage", "get", "getScoped", "repairStorage", "scanStorage", "upload", "uploadDraft"],
-    "auth": ["getStatus", "login", "logout"],
+    "auth": ["getStatus", "login", "logout", "providerConnections"],
     "channels": [
-      "addFeishuAllow", "cancelFeishuRegistration", "connectFeishu", "feishuRegistrationStatus", "getFeishu",
+      "addFeishuAllow", "cancelFeishuRegistration", "connectFeishu", "feishuRegistrationStatus", "getFeishu", "getFeishuRegistrationRequest",
       "getStatus", "patchFeishu", "removeFeishu", "removeFeishuAllow", "runtimeStatus", "startFeishuRegistration",
       "startRuntime", "stopRuntime"
     ],
@@ -20,10 +20,10 @@
       "listFacts", "listMemory", "removeMemory", "replaceFact", "startDream", "updateMemory"
     ],
     "mcp": [
-      "add", "authStatus", "cancelLogin", "exportConfig", "getConfig", "getLogin", "list", "logout", "reconcileGlobal",
-      "remove", "runtimeStatus", "setEnabled", "startLogin", "submitCallback", "synchronize", "update", "watchLogin"
+      "add", "authStatus", "cancelLogin", "exportConfig", "getConfig", "getLogin", "getLoginRequest", "list", "logout",
+      "reconcileGlobal", "remove", "runtimeStatus", "setEnabled", "startLogin", "submitCallback", "synchronize", "update", "watchLogin"
     ],
-    "permissions": ["list", "listApprovals", "reply", "revokeApproval"],
+    "permissions": ["list", "listApprovalSummaries", "listApprovals", "reply", "revokeApproval", "revokeSavedApproval"],
     "pluginApps": ["cancelAction", "catalog", "close", "getAction", "getConversationSubmission", "initialResult", "invoke", "listResourceTemplates", "listResources", "notifications", "open", "openToolResult", "prepare", "readResource", "submitConversation"],
     "maintenance": ["addUsagePrice","cleanupAudits","cleanupExecute","cleanupPreview","createBackup","diagnosticDetails","environment","errors","logs","prepareRestart","prepareRootMigration","processIdentity","readiness","restartPreview","restoreBackup","runStoragePolicy","runtimeSnapshot","storage","storageHealth","storagePolicy","updateDiagnosticDetails","updateStoragePolicy","updateUsageBudget","usage","usageSettings","verifyBackup"],
     "plugins": [
@@ -31,16 +31,16 @@
       "marketplaceCancel", "marketplaceCatalog", "marketplaceInstall", "marketplaceOperation", "marketplacePreview",
       "marketplaceRemoveSource", "marketplaceSetSourceEnabled", "previewArchive", "previewGit", "reload", "uninstall"
     ],
-    "projects": ["archive", "checkoutBranch", "clearWorktreeBinding", "createBranch", "gitState", "init", "inspect", "list", "rebind", "rename", "setDefaultShell", "setPinned"],
+    "projects": ["archive", "checkoutBranch", "cleanupWorktree", "createBranch", "gitSettings", "gitState", "init", "inspect", "list", "listWorktrees", "rebind", "rename", "setDefaultShell", "setPinned", "setWorktreeDisposable", "updateGitIdentity"],
     "protocol": ["capabilities", "health"],
     "sessionAccess": ["check", "closeClient", "issue", "revoke"],
     "providers": [
-      "connectCatalogProvider", "createCustomProvider", "getDefaultModel", "listProviders",
+      "configuration", "connectCatalogProvider", "createCustomProvider", "getDefaultModel", "listProviders",
       "listVerifiedConnections", "refreshModels", "removeConnection", "testConnection",
       "updateCatalogProviderHeaders", "updateCustomProvider", "updateDefaultModel"
     ],
     "runtime": ["getDefaults", "getSessionMcp", "listAgentPersonas", "listCommands", "listModels", "listSkills"],
-    "schedule": ["create", "getStatus", "list", "listRuns", "prepareRun", "reconcileRun", "remove", "setRunUnread", "trigger", "update"],
+    "schedule": ["activity", "create", "getStatus", "list", "listRuns", "prepareRun", "reconcileRun", "remove", "setRunUnread", "trigger", "update"],
     "session": [
       "activity", "agentStatus", "applyGoalAction", "archive", "cancelQueuedPrompt", "cancelWorkflow",
       "compact", "composerCatalog", "configure", "contextUsage", "create", "createGoal",
@@ -60,7 +60,8 @@
     "system": [
       "applyPortable", "checkPermissionSettings", "checkRuntimeEnvironment", "exportPortable", "getProfileStatus",
       "getSettings", "initProfile", "listOutputStyles", "patchSettings", "permissionSettings", "personalization",
-      "previewPortable", "runtimeEnvironment", "saveRuntimeEnvironment", "updatePersonalization"
+      "preferences", "previewPortable", "runtimeEnvironment", "saveRuntimeEnvironment", "updatePersonalization",
+      "updatePreferences"
     ],
     "terminal": ["close", "create", "get", "list", "read", "resize", "signal", "subscribeEvents", "write"]
   },
@@ -102,6 +103,8 @@
     { "name": "CustomProviderInput", "kind": "type-export" },
     { "name": "CustomProviderModelInput", "kind": "type-export" },
     { "name": "ProviderConnectionTestResult", "kind": "type-export" },
+    { "name": "ProviderAuthConnectionStatus", "kind": "type-export" },
+    { "name": "ProviderConfigurationSnapshot", "kind": "type-export" },
     { "name": "ProviderDefaultModelSnapshot", "kind": "type-export" },
     { "name": "ProviderInfo", "kind": "type-export" },
     { "name": "RemoveProviderConnectionInput", "kind": "type-export" },
@@ -118,6 +121,7 @@
     { "name": "DesktopContributionResource", "kind": "type-export" },
     { "name": "schedule", "kind": "client-resource" },
     { "name": "ScheduleResource", "kind": "runtime-export" },
+    { "name": "ScheduledActivityUpdate", "kind": "type-export" },
     { "name": "CreateScheduledTaskInput", "kind": "type-export" },
     { "name": "PreparedScheduleRun", "kind": "type-export" },
     { "name": "ScheduledRunRecord", "kind": "type-export" },
@@ -158,6 +162,9 @@
     { "name": "RuntimeEnvironmentConfig", "kind": "type-export" },
     { "name": "RuntimeEnvironmentSettingsSnapshot", "kind": "type-export" },
     { "name": "SaveRuntimeEnvironmentInput", "kind": "type-export" },
+    { "name": "SettingsPreferences", "kind": "type-export" },
+    { "name": "SavedApprovalSummary", "kind": "type-export" },
+    { "name": "UpdateSettingsPreferences", "kind": "type-export" },
     { "name": "knowledge", "kind": "client-resource" },
     { "name": "KnowledgeResource", "kind": "runtime-export" },
     { "name": "ClearMemoryInput", "kind": "type-export" },
@@ -166,11 +173,14 @@
     { "name": "MemoryListResponse", "kind": "type-export" },
     { "name": "MemoryRevision", "kind": "type-export" },
     { "name": "ProjectFactRecord", "kind": "type-export" },
+    { "name": "ProjectGitSettings", "kind": "type-export" },
+    { "name": "ProjectGitSettingsInput", "kind": "type-export" },
     { "name": "StartDreamResponse", "kind": "type-export" },
     { "name": "UpdateMemoryEntryInput", "kind": "type-export" },
     { "name": "PersonalizationManagementSnapshot", "kind": "type-export" },
     { "name": "PersonalizationMemoryPreferences", "kind": "type-export" },
     { "name": "UpdatePersonalizationInput", "kind": "type-export" },
+    { "name": "UpdateProjectGitIdentityInput", "kind": "type-export" },
     { "name": "development", "kind": "client-resource" },
     { "name": "projects", "kind": "client-resource" },
     { "name": "DevelopmentResource", "kind": "runtime-export" },
@@ -186,6 +196,7 @@
     { "name": "HookInfo", "kind": "type-export" },
     { "name": "ManagedProjectInspection", "kind": "type-export" },
     { "name": "ManagedProjectRecord", "kind": "type-export" },
+    { "name": "ManagedGitWorktree", "kind": "type-export" },
     { "name": "ProjectGitState", "kind": "type-export" },
     { "name": "channels", "kind": "client-resource" },
     { "name": "ChannelResource", "kind": "runtime-export" },
@@ -198,6 +209,8 @@
     { "name": "FeishuComposedSnapshot", "kind": "type-export" },
     { "name": "FeishuConnectInput", "kind": "type-export" },
     { "name": "FeishuPatchInput", "kind": "type-export" },
+    { "name": "FeishuRegistrationRequestInput", "kind": "type-export" },
+    { "name": "FeishuRegistrationRequestResult", "kind": "type-export" },
     { "name": "FeishuRegistrationSnapshot", "kind": "type-export" },
     { "name": "FeishuRegistrationStartInput", "kind": "type-export" },
     { "name": "mcp", "kind": "client-resource" },
@@ -600,6 +613,9 @@
       "name": "ForkClientSessionInput",
       "kind": "type-export"
     },
+    { "name": "GitDetection", "kind": "type-export" },
+    { "name": "GitIdentity", "kind": "type-export" },
+    { "name": "GitIdentityEdit", "kind": "type-export" },
     {
       "name": "GoalActionInput",
       "kind": "type-export"

@@ -21,8 +21,9 @@ import {
 import type { DesktopNotificationMode } from "@shared/settings-types"
 import { isDesktopNotificationMode } from "@shared/settings-types"
 import type { DesktopPermissionRules } from "@shared/permission-settings-types"
-import type { RuntimeSettingsSnapshot } from "@shared/runtime-settings-types"
+import type { RuntimeEnvironmentSettingsSnapshot } from "@rzx/client"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { errorMessage } from "../shared/settings-error-message"
 
 const notificationModes: Record<DesktopNotificationMode, string> = {
@@ -113,36 +114,50 @@ export function NotificationModeControl() {
 }
 
 export function DefaultPermissionControl({ disabled = false }: { disabled?: boolean } = {}) {
+  const connection = useSidebarConnection()
+  const system = connection?.platform?.system
+  const signal = connection?.signal
   const [permission, setPermission] = useState<DesktopPermissionRules | null>(null)
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const [error, setError] = useState("")
   const locked = useRef(false)
   useEffect(() => {
+    setPermission(null)
+    setConfirm(false)
+    setError("")
+    if (!system || !signal) return
     let alive = true
-    void window.desktop.permissionSettings.snapshot().then(
+    void system.permissionSettings({}, { signal }).then(
       (value) => {
-        if (alive) setPermission(value.permission)
+        if (alive && !signal.aborted) setPermission(value.permission)
       },
       (failure) => {
-        if (alive) setError(errorMessage(failure))
+        if (alive && !signal.aborted) setError(errorMessage(failure))
       }
     )
     return () => {
       alive = false
     }
-  }, [])
+  }, [system, signal])
   async function save(mode: DesktopPermissionRules["mode"]) {
-    if (!permission || disabled || locked.current || mode === permission.mode) return
+    if (!permission || disabled || locked.current || mode === permission.mode || !system || !signal || signal.aborted) return
     locked.current = true
     setBusy(true)
     setError("")
     setConfirm(false)
     try {
-      const saved = await window.desktop.permissionSettings.update({
+      await system.updatePreferences({
         permission: { ...permission, mode },
         expectedPermission: permission,
-      })
+      }, { signal })
+      let saved
+      try {
+        saved = await system.permissionSettings({}, { signal })
+      } catch (failure) {
+        throw new Error("权限已保存，但状态刷新失败。请重新读取后继续编辑。", { cause: failure })
+      }
+      signal.throwIfAborted()
       setPermission(saved.permission)
       try {
         await useDesktopSessionStore.getState().refreshBootstrap()
@@ -150,7 +165,7 @@ export function DefaultPermissionControl({ disabled = false }: { disabled?: bool
         setError("权限已保存，会话列表刷新失败，请重新打开设置。")
       }
     } catch (failure) {
-      setError(errorMessage(failure))
+      if (!signal.aborted) setError(errorMessage(failure))
     } finally {
       locked.current = false
       setBusy(false)
@@ -214,36 +229,41 @@ export function DefaultPermissionControl({ disabled = false }: { disabled?: bool
 }
 
 export function RuntimeDefaultControl() {
-  const [snapshot, setSnapshot] = useState<RuntimeSettingsSnapshot | null>(null)
+  const connection = useSidebarConnection()
+  const system = connection?.platform?.system
+  const signal = connection?.signal
+  const [snapshot, setSnapshot] = useState<RuntimeEnvironmentSettingsSnapshot | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   useEffect(() => {
+    setSnapshot(null)
+    setError("")
+    if (!system || !signal) return
     let alive = true
-    void window.desktop.runtimeSettings.snapshot().then(
+    void system.runtimeEnvironment({}, { signal }).then(
       (value) => {
-        if (alive) setSnapshot(value)
+        if (alive && !signal.aborted) setSnapshot(value)
       },
       (failure) => {
-        if (alive) setError(errorMessage(failure))
+        if (alive && !signal.aborted) setError(errorMessage(failure))
       }
     )
     return () => {
       alive = false
     }
-  }, [])
+  }, [system, signal])
   async function save(kind: "native" | "wsl") {
-    if (!snapshot || busy || kind === snapshot.userConfig.kind) return
+    if (!snapshot || busy || kind === snapshot.userConfig.kind || !system || !signal || signal.aborted) return
     setBusy(true)
     setError("")
     try {
-      setSnapshot(
-        await window.desktop.runtimeSettings.save({
-          config: { ...snapshot.userConfig, kind },
-          expected: snapshot.userConfig,
-        })
+      const next = await system.saveRuntimeEnvironment(
+        { config: { ...snapshot.userConfig, kind }, expected: snapshot.userConfig },
+        { signal }
       )
+      if (!signal.aborted) setSnapshot(next)
     } catch (failure) {
-      setError(errorMessage(failure))
+      if (!signal.aborted) setError(errorMessage(failure))
     } finally {
       setBusy(false)
     }

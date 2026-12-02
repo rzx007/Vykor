@@ -21,7 +21,7 @@
 | [marketplace.ts](./marketplace.ts) | `marketplaceSourcesDto`、`marketplaceCatalogDto`、`marketplacePreviewDto`、`marketplaceOperationDto` |
 | [part-wire-view.ts](./part-wire-view.ts) | `publicPart`、`summarizePart`、`publicPartEvent`、`summarizePartEvent` |
 | [plugin-apps.ts](./plugin-apps.ts) | `pluginAppToolInput`、`pluginAppConversationInput` |
-| [session.ts](./session.ts) | `publicSessionRecord`、`sessionCreateInput`、`sessionForkInput`、`sessionUpdateInput`、`sessionClearWorktreeInput` |
+| [session.ts](./session.ts) | `publicSessionRecord`、`sessionCreateInput`、`sessionForkInput`、`sessionUpdateInput` |
 
 ## 测试与维护
 

@@ -28,7 +28,9 @@ describe("public Agent lifecycle boundary", () => {
     }
     for (const name of ["scanStorage", "repairStorage", "gcStorage"]) expect(name in client.attachments).toBe(true);
     expect(client.pluginApps).toBeInstanceOf(sdk.PluginAppResource);
-    expect("clearWorktreeBinding" in client.projects).toBe(true);
+    for (const name of ["listWorktrees", "cleanupWorktree", "setWorktreeDisposable"])
+      expect(name in client.projects).toBe(true);
+    expect("clearWorktreeBinding" in client.projects).toBe(false);
     expect("clearWorktreeBinding" in client.sessions).toBe(false);
   });
 

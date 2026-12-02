@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { SessionMessagePartRecord, VykorClientState } from "@rzx/client"
-import { CURRENT_PROTOCOL_VERSION, type DesktopContributionCatalog, type DesktopContributionEntry, type DesktopContributionResource } from "@vykor/protocol"
+import { CURRENT_PROTOCOL_VERSION, DESKTOP_DOCUMENT_HEADER, type DesktopContributionCatalog, type DesktopContributionEntry, type DesktopContributionResource } from "@vykor/protocol"
 import { IpcChannels } from "../../../../shared/ipc-channels"
 import { sessionIpcContribution } from "../../session/ipc"
 import { desktopSessionService } from "../../session/session-service"
@@ -305,17 +305,29 @@ it("binds a scoped primary opened through IPC to extension reads without forward
   const mainFrame = { url: "vykor-desktop://app/index.html#/" }
   const owner = Object.assign(new EventEmitter(), {
     id: 5, mainFrame, isDestroyed: () => false, send: vi.fn(),
+    session: { webRequest: {
+      onBeforeRequest: vi.fn(), onBeforeSendHeaders: vi.fn(), onHeadersReceived: vi.fn(), onErrorOccurred: vi.fn(),
+    } },
   })
   const connections = desktopSessionService.connection
   const nativeClient = {}
   vi.spyOn(connections, "getClient").mockResolvedValue(nativeClient as never)
-  const token = "vks1_" + "a".repeat(64)
-  const revoke = vi.fn(async () => new Response(null, { status: 204 }))
+  const token = "instance-token"
+  let connectionId: string
+  let closeRegistration: () => void
   vi.spyOn(desktopSessionService, "daemonTransport").mockResolvedValue({
     baseUrl: "http://127.0.0.1:4310",
-    ensureProtocol: async () => ({ features: { scopedSessionReads: 2 } }),
-    request: async () => ({ id: "grant", token, expiresAt: Date.now() + 60_000 }),
-    requestResponse: revoke,
+    token,
+    requestResponse: async (path: string, init: RequestInit) => {
+      expect(path).toBe("/session-access/desktop")
+      connectionId = JSON.parse(String(init.body)).clientId
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("ready\n"))
+          closeRegistration = () => controller.close()
+        },
+      }))
+    },
   } as never)
   const { subscriptions, bindings } = desktopSessionService
   const snapshots = vi.fn()
@@ -349,6 +361,7 @@ it("binds a scoped primary opened through IPC to extension reads without forward
     const url = new URL(input)
     const headers = new Headers(init.headers)
     expect(headers.get("origin")).toBe("vykor-desktop://app")
+    expect(headers.get(DESKTOP_DOCUMENT_HEADER)).toBe(connectionId)
     if (url.pathname === "/capabilities") return Response.json({
       serverVersion: "fixture", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { scopedSessionReads: 2 },
     })
@@ -434,8 +447,13 @@ it("binds a scoped primary opened through IPC to extension reads without forward
   await expect(h.request(binding, "session.readMessages", { cursor: page.nextCursor })).rejects.toThrow()
   await expect(h.request(binding, "session.readSummary")).resolves.toMatchObject({ title: "标题" })
 
-  const renew = handlers.find(item => item.channel === IpcChannels.sessionReadAccess)!
-  await renew.handler(event, true)
+  const connect = handlers.find(item => item.channel === IpcChannels.sessionConnect)!
+  const connected = await connect.handler(event)
+  const previousId = connectionId!
+  expect(connected).toEqual({ baseUrl: "http://127.0.0.1:4310", connectionId: previousId })
+  closeRegistration!()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(await connect.handler(event)).not.toEqual(connected)
   expect(bindings.getOwnerSessionToken(owner.id, session.id)).toBeUndefined()
   await expect(h.request(binding, "session.readSummary")).rejects.toThrow()
   await expect(openSession.handler(event, "outside")).rejects.toMatchObject({ status: 403 })

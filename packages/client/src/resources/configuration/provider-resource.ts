@@ -1,6 +1,6 @@
 import type {
   ConnectCatalogProviderInput, CustomProviderInput, ModelProviderInfo, ProviderConnectionTestResult,
-  ProviderDefaultModelSnapshot, ProviderInfo, RemoveProviderConnectionInput,
+  ProviderConfigurationSnapshot, ProviderDefaultModelSnapshot, ProviderInfo, RemoveProviderConnectionInput,
   UpdateCatalogProviderHeadersInput, UpdateProviderDefaultModelInput,
 } from "@vykor/protocol";
 import type { HttpTransport } from "../../transport/http-transport.js";
@@ -9,6 +9,10 @@ type RequestOptions = { signal?: AbortSignal };
 
 export class ProviderResource {
   constructor(private readonly transport: HttpTransport) {}
+
+  configuration(options: RequestOptions = {}): Promise<ProviderConfigurationSnapshot> {
+    return this.transport.request("/providers/configuration", options);
+  }
 
   async listProviders(options: RequestOptions = {}): Promise<ProviderInfo[]> {
     const { providers } = await this.transport.request<{ providers: ProviderInfo[] }>("/providers", options);

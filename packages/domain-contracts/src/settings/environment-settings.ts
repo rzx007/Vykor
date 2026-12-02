@@ -87,3 +87,10 @@ export interface CheckPermissionSettingsInput {
   command?: string;
   cwd: string;
 }
+
+export interface SavedApprovalSummary {
+  id: string;
+  sessionId: string;
+  toolName: string;
+  updatedAt: number;
+}

@@ -8,7 +8,7 @@ import { PluginAppDocumentStore } from "./document-store"
 import { createPluginAppsIpcContribution } from "./ipc"
 import { IpcChannels } from "../../../shared/ipc-channels"
 const source = { sessionId: "session", appId: "app" }
-const initial: PluginAppResponse = { source, app: { id: "app", sessionId: "session", pluginId: "example.test", pluginVersion: "1", pluginDigest: "a".repeat(64),
+const initial: PluginAppResponse & { modelReady: boolean } = { source, modelReady: true, app: { id: "app", sessionId: "session", pluginId: "example.test", pluginVersion: "1", pluginDigest: "a".repeat(64),
   definitionDigest: "b".repeat(64), backendId: "native", backendKind: "native-tools", resourceUri: "ui://test/panel", origin: { kind: "surface", surfaceId: "editor" },
   logicalKey: "editor", status: "open", controlRevision: 0, createdAt: 1, updatedAt: 1 }, lease: { token: "secret", backendGeneration: "g" },
   availability: { canInvokeTools: true, canReadResource: true, canMessage: true }, tools: [{ name: "save", description: "save", inputSchema: { type: "object" } }] }
@@ -31,8 +31,7 @@ function fixture() {
   let currentClient: PluginAppClient = client
   let token = {}
   const documents = new PluginAppDocumentStore()
-  const messageReady = vi.fn(async () => true)
-  const service = new DesktopPluginAppService({ messageReady, documents, getClient: async () => currentClient, getOwnerSessionToken: (_id, session) => session === active ? token : undefined })
+  const service = new DesktopPluginAppService({ documents, getClient: async () => currentClient, getOwnerSessionToken: (_id, session) => session === active ? token : undefined })
   const owner = Object.assign(new EventEmitter(), { id: 42, isDestroyed: () => false, getURL: () => "file:///trusted.html" })
   service.registerOwner(owner as never, "file:///trusted.html")
   const mount = async (ownerId = 42) => {
@@ -40,21 +39,23 @@ function fixture() {
     documents.authorizeRequest({ ownerId, url: mounted.url, resourceType: "subFrame", method: "GET", frameTreeNodeId: ownerId + 1, parentFrameTreeNodeId: 1, mainFrameTreeNodeId: 1 })
     documents.respond(new Request(mounted.url)); return mounted
   }
-  return { service, owner, mount, requests, messageReady, close, client, reconnect: () => { currentClient = Object.create(client) as PluginAppClient }, state: () => state, setState: (next: PluginAppResponse) => { state = next }, switchSession: () => { active = "other" }, reopenSession: () => { active = "session"; token = {} } }
+  return { service, owner, mount, requests, close, client, reconnect: () => { currentClient = Object.create(client) as PluginAppClient }, state: () => state, setState: (next: typeof initial) => { state = next }, switchSession: () => { active = "other" }, reopenSession: () => { active = "session"; token = {} } }
 }
 it("drops a late initial mount after reopening the same session", async () => {
   const f = fixture()
-  const ready = Promise.withResolvers<boolean>()
-  f.messageReady.mockReturnValueOnce(ready.promise)
+  const ready = Promise.withResolvers<typeof initial>()
+  const prepare = f.client.pluginApps.prepare.bind(f.client.pluginApps)
+  const received = vi.spyOn(f.client.pluginApps, "prepare").mockImplementationOnce(prepare).mockReturnValueOnce(ready.promise)
   const opening = expect(f.service.mount(42, source)).rejects.toThrow("plugin_app_owner_changed")
-  await vi.waitFor(() => expect(f.messageReady).toHaveBeenCalledOnce())
+  await vi.waitFor(() => expect(received).toHaveBeenCalledTimes(2))
   f.reopenSession()
-  ready.resolve(true)
+  ready.resolve(initial)
   await opening
   await expect(f.mount()).resolves.toMatchObject({ state: { online: true } })
 })
 it.each([false, true])("cleans up only a new tool result mount if its reply is late (existing=%s)", async existing => {
   const f = fixture()
+  const prepare = vi.spyOn(f.client.pluginApps, "prepare")
   if (existing) await f.mount()
   vi.spyOn(f.client.pluginApps, "openToolResult").mockResolvedValue(initial)
   const read = vi.spyOn(f.client.pluginApps, "initialResult")
@@ -71,7 +72,7 @@ it.each([false, true])("cleans up only a new tool result mount if its reply is l
   finish.resolve({} as never)
   await opening
   await f.mount()
-  expect(f.messageReady).toHaveBeenCalledTimes(existing ? 1 : 2)
+  expect(prepare).toHaveBeenCalledTimes(existing ? 2 : 4)
 })
 it("returns only the refreshed host tool policy and admits its declared argument budget", async () => {
   const f = fixture(), { mountId } = await f.mount()
@@ -186,9 +187,11 @@ it("rejects unsupported roles, content, missing model, closing and revoked messa
   const send = { mountId, role: "user", content: [{ type: "text", text: "hello" }] }
   await expect(f.service.prepareMessage(42, { ...send, role: "assistant" })).rejects.toThrow("unsupported_role")
   await expect(f.service.prepareMessage(42, { ...send, content: [{ type: "image", data: "image" }] })).rejects.toThrow("unsupported_content")
-  f.messageReady.mockResolvedValue(false)
+  f.setState({ ...f.state(), modelReady: false })
+  await expect(f.service.refresh(42, { mountId })).resolves.toMatchObject({ availability: { canMessage: false } })
   await expect(f.service.prepareMessage(42, send)).rejects.toThrow("message_unavailable")
-  f.messageReady.mockResolvedValue(true)
+  await expect(f.service.updateModelContext(42, { mountId, content: send.content })).resolves.toMatchObject({ source })
+  f.setState({ ...f.state(), modelReady: true })
   const message = await f.service.prepareMessage(42, send)
   f.setState({ ...f.state(), lease: undefined, availability: { canReadResource: true, canInvokeTools: false, canMessage: false } })
   await expect(f.service.submitMessage(42, { mountId, requestId: message.requestId })).rejects.toThrow("message_unavailable")

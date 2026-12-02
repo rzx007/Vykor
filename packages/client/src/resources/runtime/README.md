@@ -4,7 +4,7 @@
 | --- | --- |
 | [runtime-resource.ts](./runtime-resource.ts) | `RuntimeResource` 只读查询运行默认值、命令目录、模型、Agent persona、技能和会话 MCP 状态 |
 | [job-resource.ts](./job-resource.ts) | `JobResource` 查询、读取、等待、输入和取消后台任务及子任务 |
-| [maintenance-resource.ts](./maintenance-resource.ts) | `MaintenanceResource` 通过现有管理连接获取服务、存储、诊断与用量，并执行备份和清理 |
+| [maintenance-resource.ts](./maintenance-resource.ts) | `MaintenanceResource` 获取服务、存储、诊断与用量，并执行备份和清理。可信桌面页面使用原会话连接读取获准的维护数据 |
 
 `client.runtime.getDefaults` 调用 `GET /runtime/defaults`，从 daemon 读取全局或指定工作目录的运行默认值。`client.runtime.listCommands` 调用 `GET /commands`，返回指定目录的命令说明。模板条目带技能引用，会话条目由调用方映射到界面动作或对应的会话方法。调用方可结合模型、Agent persona、技能和会话 MCP 状态选择合适的运行能力。
 

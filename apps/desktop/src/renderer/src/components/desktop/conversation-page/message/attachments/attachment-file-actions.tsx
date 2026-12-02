@@ -17,19 +17,23 @@ export function AttachmentFileActions({
   onOpen?: () => void
 }): React.JSX.Element | null {
   if (typeof window === "undefined") return null
-  const native = window.desktop?.attachments
+  const openOriginal = window.desktop?.workspace?.openAttachment
+  const canOpenOriginal = typeof openOriginal === "function"
   const { access, name } = source
   const className = preview ? attachmentImageActionClassName : undefined
   return (
     <>
-      {(native || onOpen) && <AttachmentAction
+      {(canOpenOriginal || onOpen) && <AttachmentAction
         aria-label={`打开 ${name}`}
         title="打开"
         className={className}
         onClick={() => {
           if (access?.isCurrent(source) === false) return
           if (onOpen) onOpen()
-          else void native?.open(attachmentHostInput(source))
+          else void openOriginal?.(attachmentHostInput(source)).catch((error: unknown) => {
+            if (access?.isCurrent(source) !== false)
+              toast.error(error instanceof Error ? error.message : "无法打开附件。")
+          })
         }}
       >
         <ExternalLink />
@@ -40,8 +44,10 @@ export function AttachmentFileActions({
         className={className}
         onClick={() => {
           if (access?.isCurrent(source) === false) return
-          if (native) void native.saveAs(attachmentHostInput(source))
-          else void downloadAttachment(source).catch(error => toast.error(error instanceof Error ? error.message : "无法下载附件。"))
+          void downloadAttachment(source).catch((error: unknown) => {
+            if (access?.isCurrent(source) !== false)
+              toast.error(error instanceof Error ? error.message : "无法下载附件。")
+          })
         }}
       >
         <Download />
@@ -52,13 +58,16 @@ export function AttachmentFileActions({
 
 async function downloadAttachment(source: Extract<ImageSource, { kind: "attachment" }>): Promise<void> {
   // Blob downloads are buffered by the browser; keep the allocation explicitly bounded.
-  const { asset, bytes } = await readAttachmentBytes(source, 128 * 1024 * 1024)
+  const { asset, bytes } = await readAttachmentBytes(source, 128 * 1024 * 1024, { allowEmpty: true })
   if (source.access?.isCurrent(source) === false) return
   const url = URL.createObjectURL(new Blob([bytes], { type: asset.mediaType }))
-  const link = document.createElement("a")
-  link.href = url
-  link.download = asset.displayName
-  link.click()
-  // Browsers consume the URL asynchronously after the click.
-  window.setTimeout(() => URL.revokeObjectURL(url), 0)
+  try {
+    const link = document.createElement("a")
+    link.href = url
+    link.download = asset.displayName
+    if (source.access?.isCurrent(source)) link.click()
+  } finally {
+    // Browsers consume the URL asynchronously after the click.
+    window.setTimeout(() => URL.revokeObjectURL(url), 0)
+  }
 }

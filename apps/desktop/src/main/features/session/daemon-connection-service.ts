@@ -70,7 +70,8 @@ export class DaemonConnectionService {
 
   getClient(): Promise<VykorClient> {
     if (this.pairingRestart) return this.pairingRestart.catch(() => {}).then(() => this.getClient())
-    if (this.restarting) return Promise.reject(new Error("后台服务正在重启或切换数据，请稍候。"))
+    if (this.restarting)
+      return Promise.reject(new VykorApiError("后台服务正在重启或切换数据，请稍候。", 503, null))
     return this.getOrConnectClient()
   }
 
@@ -108,7 +109,7 @@ export class DaemonConnectionService {
 
   async getTransport(client?: VykorClient): Promise<HttpTransport> {
     const agent = client ?? (await this.getClient())
-    if (this.restarting) throw new Error("后台服务正在重启或切换数据，请稍候。")
+    if (this.restarting) throw new VykorApiError("后台服务正在重启或切换数据，请稍候。", 503, null)
     return this.connectedTransport(agent)
   }
 
@@ -330,21 +331,7 @@ export class DaemonConnectionService {
           )
             throw new Error("后台未确认安全收尾。")
         } catch (error) {
-          if (error instanceof VykorApiError && error.status < 500) throw error
-          if (!(
-            error instanceof VykorApiError ||
-            error instanceof TypeError ||
-            (error instanceof DOMException && ["TimeoutError", "AbortError"].includes(error.name))
-          ))
-            throw error
-          // The response can be lost after the daemon sealed admission and started to close.
-          const recovery = AbortSignal.any([controllerSignal, AbortSignal.timeout(8_000)])
-          const recovered = await this.confirmPreparedRestart(
-            endpoint,
-            original,
-            recovery
-          ).catch(() => false)
-          if (!recovered) throw error
+          await this.recoverPreparedRestart(error, endpoint, original, controllerSignal)
         }
         this.invalidateClient()
         await stopRegisteredDaemon(async (candidate) => {
@@ -380,6 +367,15 @@ export class DaemonConnectionService {
       await delay(100, undefined, { signal })
     }
     return false
+  }
+
+  private async recoverPreparedRestart(error: unknown, endpoint: ServiceEndpoint, client: VykorClient, signal: AbortSignal) {
+    if (!(error instanceof VykorApiError ? error.status >= 500 :
+      error instanceof TypeError || (error instanceof DOMException && ["TimeoutError", "AbortError"].includes(error.name))))
+      throw error
+    // A lost response can follow successful preparation. Check the same process without sending another write.
+    const recovery = AbortSignal.any([signal, AbortSignal.timeout(8_000)])
+    if (!(await this.confirmPreparedRestart(endpoint, client, recovery).catch(() => false))) throw error
   }
 
   private async isPreparedRestartComplete(client: VykorClient, pid: number, signal: AbortSignal): Promise<boolean> {
@@ -426,13 +422,22 @@ export class DaemonConnectionService {
     return this.getClient()
   }
 
-  async restart(options: { stopActive?: boolean } = {}): Promise<VykorClient> {
+  async restart(options: { stopActive?: boolean; expected?: { client: VykorClient; signal: AbortSignal } } = {}): Promise<VykorClient> {
+    const expected = options.expected
+    let original: typeof this.connection
+    if (expected) {
+      expected.signal.throwIfAborted()
+      this.assertLocalDaemon(expected.client)
+      original = this.connection
+    }
     this.beginMaintenance()
     try {
       const endpoint = await Service.discover({
         file: getDaemonRegistryPath(),
         timeoutMs: probeTimeoutMs,
       })
+      if (original && !sameRegistration(original.endpoint, endpoint ?? undefined))
+        throw new Error("后台连接已变化，请重新检查后再重启。")
       if (!endpoint) {
         this.invalidateClient()
         return await this.getOrConnectClient()
@@ -442,16 +447,17 @@ export class DaemonConnectionService {
       await withDaemonControlLock(async (signal) => {
         if (!sameRegistration(registry, readDaemonRegistry()))
           throw new Error("后台连接已变化，请重新连接后重试。")
+        expected?.signal.throwIfAborted()
         const client = new VykorClient(Service.clientOptions(endpoint))
         if (options.stopActive) await this.stopActiveWork(client)
-        if (
-          (
-            await client.maintenance.prepareRestart({
-              signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
-            })
-          ).prepared !== true
-        )
-          throw new Error("后台未确认安全收尾。")
+        const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(60_000)])
+        requestSignal.throwIfAborted()
+        try {
+          if ((await client.maintenance.prepareRestart({ signal: requestSignal })).prepared !== true)
+            throw new Error("后台未确认安全收尾。")
+        } catch (error) {
+          await this.recoverPreparedRestart(error, endpoint, client, signal)
+        }
         if (!sameRegistration(registry, readDaemonRegistry()))
           throw new Error("后台连接在准备期间发生变化，请重新连接后重试。")
         this.invalidateClient()
@@ -583,7 +589,7 @@ export class DaemonConnectionService {
             if (error instanceof IncompatibleProtocolError) throw error
           })
       }
-      throw new Error("已登记的后台暂时不可达，请稍后重试。")
+      throw new VykorApiError("已登记的后台暂时不可达，请稍后重试。", 503, null)
     }
     this.setDaemonStatus("starting", "正在启动独立 daemon")
     if (await shouldStartManagedDaemon()) {

@@ -5,14 +5,15 @@ export * from "./session/activity-projection.js";
 export * from "./runtime/maintenance.js";
 export * from "./runtime/runtime-config.js";
 export type * from "@vykor/domain-contracts/settings";
-export type { ManagedProjectInspection, ManagedProjectRecord, ProjectGitState } from "@vykor/domain-contracts/sessions";
+export type { ManagedGitWorktree, ManagedProjectInspection, ManagedProjectRecord, ProjectGitState } from "@vykor/domain-contracts/sessions";
+export type { GitDetection, GitIdentity, GitIdentityEdit, ProjectGitSettings, ProjectGitSettingsInput, UpdateProjectGitIdentityInput } from "@vykor/domain-contracts/sessions";
 export type { CommandCatalogEntry, CommandKind, CommandSelection, CommandSource, ProviderConnectionTestResult, RuntimeDefaults } from "@vykor/domain-contracts/sessions";
 export type { ApprovalMode, WorkMode } from "./permissions/approval-mode.js";
 export type { ApprovalReviewEvidence, ApprovalReviewInput, ApprovalReviewOutcome, ApprovalReviewRecord, ApprovalReviewResult } from "./permissions/approval-review.js";
 export * from "./requests/requests.js";
 export type { JobCapabilities, JobTarget, JobInputReceipt, JobListResult, JobKind, JobReadResult, JobSnapshot, JobStatus, JobWaitResult } from "./runtime/job.js";
 export type { TerminalCreateRequest, TerminalEvent, TerminalReadRequest, TerminalReadResult, TerminalResizeRequest, TerminalRuntime, TerminalSessionInfo, TerminalSessionStatus, TerminalShellPreferences, TerminalSignal, TerminalSignalRequest, TerminalScope, TerminalSource, TerminalWaitResult, TerminalWriteRequest } from "./runtime/terminal.js";
-export type { ScheduledRunRequestAccepted, ScheduledRunRequestResult, UpdateScheduledTaskRequest } from "./runtime/scheduled.js";
+export type { ScheduledActivityUpdate, ScheduledRunRequestAccepted, ScheduledRunRequestResult, UpdateScheduledTaskRequest } from "./runtime/scheduled.js";
 export type { OutputStyleInfo, PortableSettings, PortableSettingsPreview, PortableSettingsApplyInput } from "@vykor/domain-contracts/sessions";
 export type { AttachmentGcResult, AttachmentIntegrityIssue, AttachmentIntegrityReport, AttachmentStorageRepairResult } from "@vykor/domain-contracts/attachments";
 export type {

@@ -24,6 +24,8 @@ ScheduleRepository 管理计划和运行记录；recurrence 校验一次性时�
 | [schedule-records.ts](./schedule-records.ts) | `encodeScheduleValue`、`withoutUndefined`、`scheduledTaskFromRow` 等 |
 | [schedule-repository.ts](./schedule-repository.ts) | `ScheduleRepository` |
 
+运行记录保存执行前核实的原始项目标识。即使运行失败没有创建会话、另建工作树会话或之后删除了会话，daemon 仍可以用原始项目核对受限窗口能否读取或删除这段历史。旧记录保留空值，读取时可用其仍存在的会话核对。
+
 ## 测试与维护
 
 计划存储、重复规则和记录转换放在这里，何时唤醒及如何进入会话由应用层处理。

@@ -1,6 +1,6 @@
 import type { McpRuntimeConnectionCoordinator } from "@vykor/mcp";
 import type { McpServerIdentity } from "@vykor/host-config";
-import { MCP_OAUTH_LOGIN_COMPLETED_EVENT, parseMcpOAuthCallbackInput, parseMcpOAuthLoginInput } from "@vykor/protocol";
+import { MAX_OAUTH_ID_LENGTH, MCP_OAUTH_LOGIN_COMPLETED_EVENT, parseMcpOAuthCallbackInput, parseMcpOAuthLoginInput } from "@vykor/protocol";
 import type { OAuthOperationEvent } from "@vykor/protocol";
 import { Hono, type Context } from "hono";
 
@@ -19,6 +19,7 @@ export interface McpRoutesContext {
   /** Optional for Runtime-only embeddings/tests. */
   oauth?: Pick<McpOAuthApplicationService, "snapshot" | "logout">;
   operations?: McpOAuthOperationService;
+  checkLifetime?: (request: Request) => Response | undefined;
 }
 
 const FINGERPRINT_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -38,10 +39,11 @@ export function createMcpRoutes(context: McpRoutesContext): Hono {
     return response;
   };
 
-  app.get("/oauth/status", async () => {
+  app.get("/oauth/status", async (c) => {
     const oauth = requireOAuth(context);
     if (oauth instanceof Response) return oauth;
-    return noStore(jsonResponse(await oauth.snapshot()));
+    const snapshot = await oauth.snapshot();
+    return context.checkLifetime?.(c.req.raw) ?? noStore(jsonResponse(snapshot));
   });
 
   app.post("/oauth/operations/:loginId/callback", async (c) => {
@@ -80,6 +82,22 @@ export function createMcpRoutes(context: McpRoutesContext): Hono {
     const view = await context.operations.cancel(c.req.param("loginId"));
     if (!view) return errorResponse(404, "MCP OAuth operation was not found");
     return noStore(jsonResponse(view));
+  });
+
+  app.get("/:name/oauth/requests/:requestId", (c) => {
+    if (!context.operations) return errorResponse(501, "MCP OAuth operations are not configured");
+    const { name, requestId } = c.req.param();
+    const oauthInstanceId = c.req.query("oauthInstanceId");
+    if (!oauthInstanceId || oauthInstanceId.length > MAX_OAUTH_ID_LENGTH || requestId.length > MAX_OAUTH_ID_LENGTH)
+      return errorResponse(400, "Invalid MCP OAuth request identity");
+    try {
+      const operation = context.operations.getByRequest({ oauthInstanceId, name, requestId });
+      return noStore(operation
+        ? jsonResponse({ loginId: operation.loginId, operation })
+        : errorResponse(404, "MCP OAuth request was not received or has expired"));
+    } catch (error) {
+      return operationErrorResponse(error);
+    }
   });
 
   app.post("/:name/oauth/login", async (c) => {

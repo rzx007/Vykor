@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest"
 import { sidebarQuery } from "../sidebar-query"
 import { attachDesktopSessionEvents, useDesktopSessionStore } from "../store"
-import { emptySessionView, resetDesktopSessionStore, sidebarFixture } from "../store-test-fixtures"
+import { emptySessionView, refreshedBootstrap, resetDesktopSessionStore, sidebarFixture } from "../store-test-fixtures"
 
 it("requires a fresh snapshot before restoring access after a stale manual refresh", async () => {
   resetDesktopSessionStore()
@@ -23,7 +23,7 @@ it("requires a fresh snapshot before restoring access after a stale manual refre
       ? staleStream() : original(url, init)
   })
   vi.stubGlobal("window", { desktop: { ...window.desktop, sessions } })
-  const credential = await sessions.readAccess()
+  const credential = await sessions.connect()
   sidebarQuery.connect(credential)
   const detach = attachDesktopSessionEvents()
   const { getState } = useDesktopSessionStore
@@ -60,11 +60,49 @@ it("requires a fresh snapshot before restoring access after a stale manual refre
     expect(getState().sessionReadAccess).toBeUndefined()
 
     cursor = 2
-    sidebarQuery.connect({ ...credential, token: "vks1_" + "b".repeat(64) })
+    sidebarQuery.connect({ ...credential, connectionId: "replacement-connection" })
     await vi.waitFor(() => expect(getState().sessionView).toMatchObject({ cursor: 2, syncStatus: "connected" }))
     cursor = 0
     await getState().openSession("s2")
     expect(getState().sessionView).toMatchObject({ cursor: 0, session: { id: "s2" }, syncStatus: "connected" })
+  } finally {
+    detach()
+    resetDesktopSessionStore()
+    vi.unstubAllGlobals()
+  }
+})
+
+it("clears the old selection and keeps the new library's sidebar after a same-address replacement", async () => {
+  resetDesktopSessionStore()
+  const view = emptySessionView("s1", 5)
+  const sessions = {
+    ...sidebarFixture(() => ({ ...refreshedBootstrap, sessions: [view.session] }), () => view),
+    bindHostSession: vi.fn(async () => {}),
+    unbindHostSession: vi.fn(async () => {}),
+  }
+  let libraryID = "original-library"
+  const fetch = globalThis.fetch
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) =>
+    new URL(url).pathname === "/session-sidebar/library"
+      ? Promise.resolve(Response.json({ id: libraryID }))
+      : fetch(url, init)
+  )
+  vi.stubGlobal("window", { desktop: { ...window.desktop, sessions } })
+  const detach = attachDesktopSessionEvents()
+  const { getState } = useDesktopSessionStore
+  try {
+    await getState().refreshBootstrap()
+    await getState().openSession("s1")
+    expect(getState().sessionReadAccess?.sessionID).toBe("s1")
+    const original = sidebarQuery.connection!
+    libraryID = "replacement-library"
+    sessions.connect.mockResolvedValueOnce({ baseUrl: original.baseUrl, connectionId: "replacement-connection" })
+    await getState().refreshBootstrap()
+    await vi.waitFor(() => expect(getState().activeSessionId).toBeNull())
+    expect(sessions.unbindHostSession).toHaveBeenCalled()
+    expect(getState().sessionView).toBeNull()
+    expect(sidebarQuery.connection?.readAccessId).toBe("replacement-connection")
+    expect(getState().sessions.map(session => session.id)).toEqual(["s1"])
   } finally {
     detach()
     resetDesktopSessionStore()

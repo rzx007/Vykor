@@ -2,9 +2,12 @@
 import { act, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { RuntimeSettingsSnapshot } from "@shared/runtime-settings-types"
+import type { RuntimeEnvironmentSettingsSnapshot } from "@rzx/client"
 const scopeStore = vi.hoisted(() => ({
   projects: [{ id: "project", name: "Project", path: "D:/project" }],
+}))
+vi.mock("@renderer/stores/desktop-session/sidebar-query", () => ({
+  useSidebarConnection: () => connection,
 }))
 vi.mock("@tanstack/react-router", () => ({
   Link: ({ children }: { children: ReactNode }) => <a>{children}</a>,
@@ -16,7 +19,7 @@ vi.mock("@renderer/stores/desktop-session", () => ({
 }))
 import { RuntimeSettings } from "../runtime-settings"
 
-const snapshot: RuntimeSettingsSnapshot = {
+const snapshot: RuntimeEnvironmentSettingsSnapshot = {
   userConfig: { kind: "native", env: { NODE_ENV: "development" }, secretEnv: ["API_TOKEN"] },
   projectConfig: null,
   activeDefault: { kind: "native" },
@@ -28,19 +31,17 @@ const snapshot: RuntimeSettingsSnapshot = {
   distributions: [],
   secretRevision: "saved-revision",
 }
+const save = vi.fn(async () => snapshot)
+const read = vi.fn(async (_input?: { cwd?: string }, _options?: { signal: AbortSignal }) => snapshot)
+let connection: { signal: AbortSignal; platform: { system: { runtimeEnvironment: typeof read; saveRuntimeEnvironment: typeof save } } }
 describe("runtime settings aligned fields", () => {
   let container: HTMLDivElement, root: Root
-  const save = vi.fn(async () => snapshot)
-  const read = vi.fn(async (_input?: { cwd?: string }) => snapshot)
   beforeEach(async () => {
     scopeStore.projects = [{ id: "project", name: "Project", path: "D:/project" }]
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
     save.mockClear()
     read.mockClear()
-    Object.defineProperty(window, "desktop", {
-      configurable: true,
-      value: { runtimeSettings: { snapshot: read, save } },
-    })
+    connection = { signal: new AbortController().signal, platform: { system: { runtimeEnvironment: read, saveRuntimeEnvironment: save } } }
     container = document.createElement("div")
     document.body.append(container)
     root = createRoot(container)
@@ -97,7 +98,8 @@ describe("runtime settings aligned fields", () => {
           secretEnv: ["API_TOKEN"],
         }),
         secrets: {},
-      })
+      }),
+      { signal: connection.signal }
     )
   })
   it("does not offer to save an unchanged form, and cancelling restores saved values", async () => {
@@ -157,7 +159,7 @@ describe("runtime settings aligned fields", () => {
         .find((item) => item.textContent === "放弃修改并切换")!
         .click()
     )
-    expect(read).toHaveBeenLastCalledWith({ cwd: "D:/project" })
+    expect(read).toHaveBeenLastCalledWith({ cwd: "D:/project" }, { signal: connection.signal })
     expect(save).not.toHaveBeenCalled()
   })
   it("does not silently fall back to editing user defaults when a project disappears", async () => {

@@ -16,7 +16,8 @@ import { VykorClient, CURRENT_PROTOCOL_VERSION, checkProtocolCompatibility, supp
   type PermissionSettingsSnapshot, type PortableSettings, type PortableSettingsPreview,
   type RuntimeEnvironmentSettingsSnapshot,
   KnowledgeResource, type MemoryListResponse, type ProjectFactRecord,
-  DevelopmentResource, ProjectResource, type GitReviewChangesResult, type ManagedProjectRecord,
+  DevelopmentResource, ProjectResource, type GitReviewChangesResult, type ManagedGitWorktree, type ManagedProjectRecord,
+  type ProjectGitSettings, type UpdateProjectGitIdentityInput,
   ChannelResource, type ChannelRuntimeStatus, type ChannelStatusSnapshot,
   McpResource, type McpServerSummary, type OAuthOperationEvent,
   PluginResource, type MarketplaceCatalog, type PluginArchivePreview, type PluginInfo,
@@ -144,6 +145,12 @@ export async function consumeSystemSettings(client: VykorClient, signal: AbortSi
   const system: SystemResource = client.system;
   const settings: Record<string, unknown> = await system.getSettings({ signal });
   const updated = await system.patchSettings({ path: "plugins.enabled", value: false }, { signal });
+  const preferences = await system.preferences({ signal });
+  await system.updatePreferences({ showReasoning: !preferences.showReasoning }, { signal });
+  const approvals = await client.permissions.listApprovalSummaries({ signal });
+  if (approvals[0]) await client.permissions.revokeSavedApproval(approvals[0].id, { signal });
+  const providerConfiguration = await client.providers.configuration({ signal });
+  const providerConnections = await client.auth.providerConnections({ signal });
   const profile: string = await system.getProfileStatus({ signal });
   const initialized: string = await system.initProfile({ signal });
   const styles: OutputStyleInfo[] = await system.listOutputStyles({ signal });
@@ -164,7 +171,7 @@ export async function consumeSystemSettings(client: VykorClient, signal: AbortSi
   await system.updatePersonalization({
     projectId: personalization.projectId, value: personalization.effective, expected: personalization.configured,
   }, { signal });
-  return { settings, updated, profile, initialized, styles, decision };
+  return { settings, updated, profile, initialized, styles, decision, providerConfiguration, providerConnections };
 }
 
 export async function consumeProjectKnowledge(client: VykorClient, cwd: string, signal: AbortSignal) {
@@ -179,20 +186,34 @@ export async function consumeWorkspace(client: VykorClient, sessionId: string, s
   const projects: ProjectResource = client.projects;
   const development: DevelopmentResource = client.development;
   const records: ManagedProjectRecord[] = await projects.list({ signal });
+  const worktrees: ManagedGitWorktree[] = await projects.listWorktrees({ signal });
   const changes: GitReviewChangesResult = await development.changes({ sessionId, scope: "staged" }, { signal });
-  return { records, changes };
+  return { records, worktrees, changes };
+}
+
+export async function consumeDesktopGitSettings(client: VykorClient, projectId: string, signal: AbortSignal) {
+  const selection = { projectId, environment: "native" } as const;
+  const settings: ProjectGitSettings = await client.projects.gitSettings(selection, { signal });
+  if (!settings.projectIdentity) return settings;
+  const update: UpdateProjectGitIdentityInput = { ...selection, target: settings.target, scope: "project",
+    expectedName: settings.projectIdentity.configuredName, expectedEmail: settings.projectIdentity.configuredEmail,
+    name: "Example", email: "git@example.com" };
+  return client.projects.updateGitIdentity(update, { signal });
 }
 
 export async function consumeChannels(client: VykorClient, signal: AbortSignal) {
   const channels: ChannelResource = client.channels;
   const runtime: ChannelRuntimeStatus = await channels.runtimeStatus({ signal });
   const status: ChannelStatusSnapshot = await channels.getStatus({ connector: "feishu", limit: 10 }, { signal });
+  await channels.getFeishuRegistrationRequest({ instanceId: "instance", requestId: "original", expectedAttempt: 0 }, { signal });
+  await channels.cancelFeishuRegistration({ instanceId: "instance", expectedAttempt: 1 }, { signal });
   return { runtime, status };
 }
 
 export async function consumeMcp(client: VykorClient, loginId: string, signal: AbortSignal) {
   const mcp: McpResource = client.mcp;
   const servers: McpServerSummary[] = (await mcp.list({ signal })).servers;
+  await mcp.getLoginRequest({ name: "example", requestId: "request", oauthInstanceId: "instance" }, { signal });
   for await (const event of mcp.watchLogin(loginId, { signal })) {
     const update: OAuthOperationEvent = event;
     if (update.event === "mcp.oauth.login.completed") break;
@@ -200,12 +221,15 @@ export async function consumeMcp(client: VykorClient, loginId: string, signal: A
   return servers;
 }
 
-export async function consumePlugins(client: VykorClient, cwd: string, signal: AbortSignal) {
+export async function consumePlugins(client: VykorClient, cwd: string, archive: File, signal: AbortSignal) {
   const resource: PluginResource = client.plugins;
   const plugins: PluginInfo[] = (await resource.list({ cwd, signal })).plugins;
-  const preview: PluginArchivePreview = await resource.previewArchive({ cwd, archivePath: "/plugin.zip" }, { signal });
+  const preview: PluginArchivePreview = await resource.previewArchive({ cwd, archive }, { signal });
+  const installed = await resource.installArchive({
+    cwd, archive, expectedArchiveDigest: preview.archiveDigest, approvedPermissions: preview.requestedPermissions,
+  }, { signal });
   const catalog: MarketplaceCatalog = await resource.marketplaceCatalog({ cwd, refresh: true }, { signal });
-  return { plugins, preview, catalog };
+  return { plugins, preview, installed, catalog };
 }
 
 export async function consumeSkillMarketplace(client: VykorClient, signal: AbortSignal) {

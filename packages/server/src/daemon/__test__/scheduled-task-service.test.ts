@@ -35,6 +35,7 @@ function createHarness(
       summary: "Agent completed the scheduled work.",
     };
   }),
+  resolveRunTarget?: ScheduledTaskServiceOptions["resolveRunTarget"],
 ) {
   const dir = mkdtempSync(join(tmpdir(), "vk-scheduled-service-"));
   const store = new SessionStore({ path: join(dir, "store.db") });
@@ -46,6 +47,7 @@ function createHarness(
   const service = new ScheduledTaskService({
     schedules: store.schedules,
     execute,
+    resolveRunTarget,
   });
   cleanups.push(async () => {
     await service.shutdown();
@@ -97,6 +99,34 @@ describe("ScheduledTaskService", () => {
         status: "accepted", runId: receipt.runId, run: { id: receipt.runId, status: "succeeded" },
       });
     } finally { finishScheduled(); }
+  });
+
+  it.each(["retargeted", "revoked"])("keeps the original project and skips a %s fixed-window queued request", async change => {
+    let finishFirst!: () => void;
+    const first = new Promise<void>(resolve => { finishFirst = resolve; });
+    const execute = vi.fn(async () => {
+      await first;
+      return { runId: "agent-run", summary: "done" };
+    });
+    const { service, store } = createHarness(execute, task => ({ projectIds: task.projectPaths }));
+    const task = service.createTask({
+      name: "Queued report", prompt: "Generate a report", recurrence: "FREQ=DAILY", recurrenceFormat: "rrule",
+      timezone: "UTC", destination: "standalone", overlapPolicy: "queue", projectPaths: ["/original"],
+    });
+    const running = service.trigger(task.id);
+    try {
+      let allowed = true;
+      const receipt = service.requestRun(task.id, "queued-fixed", async () => allowed);
+      expect(store.schedules.getRun(receipt.runId)?.status).toBe("queued");
+      expect(store.schedules.getRunTarget(receipt.runId)).toEqual({ projectIds: ["/original"] });
+      if (change === "retargeted") service.updateTask(task.id, { projectPaths: ["/new-target"] });
+      else allowed = false;
+      finishFirst();
+      await running;
+      await vi.waitFor(() => expect(store.schedules.getRun(receipt.runId)?.status).toBe("skipped"));
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(store.schedules.getRunTarget(receipt.runId)).toEqual({ projectIds: ["/original"] });
+    } finally { finishFirst(); }
   });
 
   it("waits for activation before starting a missed occurrence", async () => {
@@ -339,6 +369,8 @@ describe("ScheduledTaskService", () => {
         return [];
       },
       listRuns: () => [],
+      getRun: () => undefined,
+      listActivityRuns: () => [],
       getTask: () => undefined,
       createTask: () => {
         throw new Error("unused");
@@ -420,6 +452,8 @@ describe("ScheduledTaskService", () => {
       getManualRunRequest: vi.fn(),
       createManualRunRequest: vi.fn(() => ({ created: true as const, run })),
       listRuns: vi.fn(() => []),
+      getRun: vi.fn(() => run),
+      listActivityRuns: vi.fn(() => []),
       updateRun: vi.fn(
         (_id, patch) => ({ ...run, ...patch }) as ScheduledRunRecord,
       ),
@@ -440,6 +474,8 @@ describe("ScheduledTaskService", () => {
     service.listTasks();
     service.getTask(task.id);
     service.listRuns();
+    service.getRun(run.id);
+    service.listActivityRuns();
     service.createTask(task);
     service.updateTask(task.id, { name: "updated" });
     service.removeTask(task.id);

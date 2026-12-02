@@ -1,4 +1,28 @@
 export interface StorageRetentionPolicy { version: 1; enabled: boolean; days: number; lastRunAt: number | null }
+
+export interface DiagnosticLog {
+  time: number;
+  level: string;
+  module: string;
+  event: string;
+  runId?: string;
+  sessionId?: string;
+  traceId?: string;
+  status?: string;
+  durationMs?: number;
+  requestId?: string;
+  toolName?: string;
+  method?: string;
+}
+export interface DiagnosticRunError {
+  timestamp: number;
+  category: string;
+  sessionId: string;
+  runId: string;
+  level: "error" | "warn";
+  event: string;
+}
+
 type BackupDirectories = Record<"artifacts" | "memory" | "execution-output", boolean>;
 
 interface BackupManifestFields {

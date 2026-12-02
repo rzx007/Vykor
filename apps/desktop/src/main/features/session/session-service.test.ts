@@ -4,7 +4,7 @@ import type { DesktopModel } from "../../../shared/session-types"
 import {
   resolveBootstrapRuntimeSelection,
   resolveDesktopRuntimeSnapshot,
-} from "./runtime-selection"
+} from "../../../shared/runtime-selection"
 
 const models: DesktopModel[] = [
   {

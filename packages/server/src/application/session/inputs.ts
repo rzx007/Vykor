@@ -28,12 +28,6 @@ export interface UpdateSessionInput {
   metadata?: Record<string, unknown>;
 }
 
-export interface ClearSessionWorktreeBindingInput {
-  id: string;
-  path: string;
-  branch: string;
-}
-
 export interface AdmitPromptInput {
   pluginAppContexts?: import("@vykor/domain-contracts/plugin-apps").PluginAppConversationInput[];
   id?: string;

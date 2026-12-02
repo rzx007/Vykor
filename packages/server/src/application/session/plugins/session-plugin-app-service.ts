@@ -144,6 +144,12 @@ export class SessionPluginAppService {
     const facts = await this.options.resolveCurrent(this.session(before.sessionId), before);
     return this.response(this.app(source), facts);
   }
+  async prepareForHost(source: PluginAppSource, modelReady: (sessionId: string) => Promise<boolean>): Promise<PluginAppResponse & { modelReady: boolean }> {
+    const app = this.app(source);
+    const ready = app.status === "open" && await modelReady(app.sessionId);
+    const prepared = await this.prepare(source);
+    return { ...prepared, modelReady: ready && prepared.availability.canMessage && !!prepared.lease };
+  }
   async currentFacts(source: PluginAppSource): Promise<{ app: PluginAppRecord; facts: PluginAppCurrentFacts; availability: PluginAppAvailability }> {
     const before = this.app(source);
     const facts = await this.options.resolveCurrent(this.session(before.sessionId), before);

@@ -114,12 +114,6 @@ export function saveGitPreferences(preferences: GitPreferences, expected: GitPre
   writeGitSettingsAt(getDesktopDataDir(), file)
   return file.preferences
 }
-export function updateGitWorktrees(update: (records: GitWorktreeRecord[]) => GitWorktreeRecord[]) {
-  const file = getGitSettings()
-  file.worktrees = update(file.worktrees)
-  writeGitSettingsAt(getDesktopDataDir(), file)
-}
-
 export function importLegacyGitSettings(
   legacyDirectory: string,
   directory: string,

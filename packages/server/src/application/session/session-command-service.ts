@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { CreateSessionInput, ForkSessionInput, ClearSessionWorktreeBindingInput } from "./inputs.js";
+import type { CreateSessionInput, ForkSessionInput } from "./inputs.js";
 import type { SessionMessagePartRecord, SessionMessageRecord, SessionMessageRole, SessionRecord } from "@vykor/domain-contracts/sessions";
 import type { UpsertMessagePartInput } from "@vykor/services";
 import { changedSessionRuntimeKeys, readSessionRuntimeConfig } from "./configuration/runtime-configuration.js";
@@ -30,10 +30,6 @@ export interface SessionCommandStoreOperations {
       agent?: string | null;
       metadata?: Record<string, unknown>;
     },
-  ): SessionRecord;
-  clearWorktreeBinding?(
-    sessionId: string,
-    input: ClearSessionWorktreeBindingInput,
   ): SessionRecord;
   archiveSession(sessionId: string): SessionRecord;
   beginArchive(sessionId: string): SessionRecord;
@@ -316,54 +312,6 @@ export class SessionCommandService {
     return this.enqueueUpdateSession(sessionId, input, guard);
   }
 
-  async clearWorktreeBinding(
-    sessionId: string,
-    input: ClearSessionWorktreeBindingInput,
-  ): Promise<SessionRecord> {
-    this.assertReady();
-    const session = this.options.sessions.getSession(sessionId);
-    if (!session) throw new SessionApplicationError(404, "Session not found");
-    if (!this.options.sessions.clearWorktreeBinding)
-      throw new SessionApplicationError(
-        500,
-        "Worktree binding maintenance is unavailable",
-      );
-    const lease = this.options.operationGate.tryEnterBarrier(
-      { kind: "session", sessionId, cwd: session.cwd },
-      () =>
-        !this.options.runtimeControl.hasLiveChild(sessionId) &&
-        !this.options.runtimeControl.hasRunWork(sessionId) &&
-        !this.options.runtimeControl.hasActiveWorkForSession(sessionId),
-      {
-        operationId: randomUUID(),
-        operationName: "刷新已清理的工作目录绑定",
-        startedAt: Date.now(),
-      },
-    );
-    if (!lease)
-      throw new SessionApplicationError(
-        409,
-        "Cannot clear a worktree binding while session work is active",
-      );
-    try {
-      const checkpoint = this.options.events.checkpoint();
-      const result = this.options.sessions.clearWorktreeBinding(
-        sessionId,
-        input,
-      );
-      this.options.events.publishSince(checkpoint);
-      return result;
-    } catch (error) {
-      if ((error as { code?: string })?.code === "worktree_binding_conflict")
-        throw new SessionApplicationError(
-          409,
-          error instanceof Error ? error.message : String(error),
-        );
-      throw error;
-    } finally {
-      lease.release();
-    }
-  }
   private async enqueueUpdateSession(
     sessionId: string,
     input: UpdateSessionCommand,

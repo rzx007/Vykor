@@ -7,6 +7,7 @@ import { expect, it, vi } from "vitest";
 import { hostPathToWslPath } from "@vykor/sandbox";
 import { CURRENT_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "@vykor/protocol";
 import { VykorHttpServer } from "../server.js";
+import { openDesktopDocument } from "./desktop-document-fixture.js";
 
 it("only admits scoped prompts with explicit permission and recovers the same receipt after restart", async () => {
   const root = mkdtempSync(join(tmpdir(), "vykor-ordinary-prompt-"));
@@ -236,6 +237,134 @@ it("does not let a scoped approval impersonate Desktop or target another Run", a
     expect((await call(path, renewed, { ...body, status: "denied" })).status).toBe(409);
     await held;
   } finally {
+    await server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("accepts single-use Desktop replies for the original managed Run", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vykor-ordinary-computer-reply-"));
+  const server = new VykorHttpServer({ storePath: join(root, "sessions.db"), token: "instance", logger: () => {} });
+  const pending = new AbortController();
+  const origin = "vykor-desktop://app";
+  const call = (path: string, token: string, body: object, method = "POST", headers?: Record<string, string>) => server.app.request(path, {
+    method, ...(method === "POST" && { body: JSON.stringify(body) }),
+    headers: { [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), authorization: `Bearer ${token}`,
+      ...headers },
+  });
+  try {
+    const { url } = await server.listen();
+    const project = await server.application.projects.inspect(root);
+    const session = server.application.commands.createSession({ cwd: root, projectId: project.id, model: "test" });
+    const desktop = await openDesktopDocument(url, "instance", origin, [project.id]);
+    const run = server.store.runs.createRun({ sessionId: session.id, metadata: { hostPrivate: true } });
+    server.store.runs.updateRun(run.id, { status: "running" });
+    const ask = (runId: string, toolName: string, payload?: Record<string, unknown>) => {
+      const waiting = server.application.permissions.ask({
+        sessionId: session.id, runId, toolName, payload, signal: pending.signal,
+      });
+      const request = server.application.permissions.listRequests({ sessionId: session.id, status: "pending" })
+        .find(item => item.runId === runId && item.toolName === toolName)!;
+      return { request, waiting };
+    };
+    const reply = (requestId: string, runID: string, extras?: object) => call(`/permissions/${requestId}/reply`, "instance", {
+      libraryID: server.store.libraryId, sessionID: session.id, runID, status: "approved", decision: "once", ...extras,
+    }, "POST", desktop.headers);
+    const question = ask(run.id, "AskUser");
+    const mcp = ask(run.id, "McpConfigure");
+    const computer = ask(run.id, "Computer", { computerApproval: true });
+    const oldWrite = ask(run.id, "Write");
+    const appRun = server.store.runs.createRun({ sessionId: session.id, metadata: { pluginAppAction: {} } });
+    server.store.runs.updateRun(appRun.id, { status: "running" });
+    const app = ask(appRun.id, "AskUser");
+
+    expect((await reply(computer.request.id, run.id)).status).toBe(403);
+    expect((await reply(app.request.id, appRun.id, { answer: "yes" })).status).toBe(409);
+    expect((await reply(question.request.id, appRun.id, { answer: "yes" })).status).toBe(409);
+    expect((await reply(question.request.id, run.id, { answer: "yes", decision: "session" })).status).toBe(400);
+    expect((await reply(question.request.id, run.id, { answer: "yes" })).status).toBe(200);
+    expect((await reply(mcp.request.id, run.id)).status).toBe(200);
+    await mcp.waiting;
+    const appliedMcp = server.application.permissions.getRequest(mcp.request.id);
+    expect((await reply(mcp.request.id, run.id)).status).toBe(200);
+    expect((await reply(mcp.request.id, run.id, { status: "denied" })).status).toBe(409);
+    expect(server.application.permissions.getRequest(mcp.request.id)).toEqual(appliedMcp);
+    await question.waiting;
+    expect(server.application.permissions.getRequest(question.request.id)?.payload.answer).toBe("yes");
+
+    server.store.runs.updateRun(run.id, { status: "completed" });
+    expect((await reply(oldWrite.request.id, run.id)).status).toBe(409);
+    expect(server.application.permissions.getRequest(oldWrite.request.id)?.status).toBe("pending");
+    const nextRun = server.store.runs.createRun({ sessionId: session.id, metadata: { hostPrivate: true } });
+    server.store.runs.updateRun(nextRun.id, { status: "running" });
+    const next = ask(nextRun.id, "Write");
+    expect((await reply(next.request.id, nextRun.id, { status: "denied" })).status).toBe(200);
+    await next.waiting;
+    const browser = ask(nextRun.id, "BrowserDeveloper");
+    expect((await reply(browser.request.id, nextRun.id)).status).toBe(200);
+    await browser.waiting;
+    const ordinaryRun = server.store.runs.createRun({ sessionId: session.id, metadata: { ordinarySessionPrompt: true } });
+    server.store.runs.updateRun(ordinaryRun.id, { status: "running" });
+    const unavailable = ask(ordinaryRun.id, "PluginInstall");
+    expect((await reply(unavailable.request.id, ordinaryRun.id)).status).toBe(409);
+    expect(server.application.permissions.getRequest(unavailable.request.id)?.status).toBe("pending");
+
+    let appOpen = true;
+    const appReply = server.application.permissions.ask({
+      sessionId: session.id, runId: appRun.id, toolName: "Write", signal: pending.signal, isCurrent: () => appOpen,
+    });
+    const appRequest = server.application.permissions.listRequests({ sessionId: session.id, status: "pending" })
+      .find(item => item.runId === appRun.id && item.toolName === "Write")!;
+    appOpen = false;
+    expect((await reply(appRequest.id, appRun.id)).status).toBe(409);
+    appOpen = true;
+    expect((await reply(appRequest.id, appRun.id)).status).toBe(200);
+    await appReply;
+
+    const child = server.store.sessions.create({ cwd: root, model: "test", parentId: session.id, projectId: project.id });
+    const childRun = server.store.runs.createRun({ sessionId: child.id });
+    server.store.runs.updateRun(childRun.id, { status: "running" });
+    const childReply = server.application.permissions.ask({
+      sessionId: child.id, runId: childRun.id, toolName: "Write", signal: pending.signal,
+    });
+    const childRequest = server.application.permissions.listRequests({ sessionId: session.id, status: "pending" })
+      .find(item => item.payload.childRunId === childRun.id)!;
+    expect((await reply(childRequest.id, nextRun.id)).status).toBe(409);
+    expect((await reply(childRequest.id, childRun.id, { sessionID: child.id })).status).toBe(403);
+    expect((await reply(childRequest.id, childRun.id)).status).toBe(200);
+    await childReply;
+    const beforeRevoke = ask(nextRun.id, "Shell");
+    const reading = Promise.withResolvers<void>();
+    const finishBody = Promise.withResolvers<void>();
+    const body = {
+      libraryID: server.store.libraryId, sessionID: session.id, runID: nextRun.id, status: "approved", decision: "once",
+    };
+    const unresolved = new Request("http://localhost/permissions/" + beforeRevoke.request.id + "/reply", {
+      method: "POST", duplex: "half", headers: {
+        [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), authorization: "Bearer instance", ...desktop.headers,
+      },
+      body: new ReadableStream({
+        async pull(controller) {
+          reading.resolve();
+          await finishBody.promise;
+          controller.enqueue(new TextEncoder().encode(JSON.stringify(body)));
+          controller.close();
+        },
+      }, { highWaterMark: 0 }),
+    } as RequestInit & { duplex: "half" });
+    const request = server.app.fetch(unresolved);
+    try {
+      await Promise.race([reading.promise, Promise.resolve(request).then(response => {
+        throw new Error("Pending reply did not reach the daemon: " + response.status);
+      })]);
+      expect((await call(`/session-access/${desktop.id}`, "instance", {}, "DELETE")).status).toBe(204);
+    } finally {
+      finishBody.resolve();
+    }
+    expect((await request).status).toBe(401);
+    expect(server.application.permissions.getRequest(beforeRevoke.request.id)?.status).toBe("pending");
+  } finally {
+    pending.abort();
     await server.close();
     rmSync(root, { recursive: true, force: true });
   }

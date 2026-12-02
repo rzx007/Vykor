@@ -6,6 +6,10 @@ import { errorResponse, jsonResponse, readJson } from "../support.js";
 
 export function createMaintenanceRoutes(context: {
   maintenance?: MaintenanceApplicationService;
+  usageScope?: (request: Request) => ((sessionId: string) => boolean) | undefined;
+  desktopScoped?: (request: Request) => boolean;
+  checkLifetime?: (request: Request) => Response | undefined;
+  requestSignal?: (request: Request) => AbortSignal;
 }) {
   const service = context.maintenance;
   if (!service)
@@ -16,11 +20,13 @@ export function createMaintenanceRoutes(context: {
     (action: (c: Context) => unknown | Promise<unknown>) =>
     async (c: Context) => {
       try {
-        return jsonResponse(await action(c));
+        const result = await action(c);
+        return context.checkLifetime?.(c.req.raw) ?? jsonResponse(result);
       } catch (error) {
-        return failure(error);
+        return context.checkLifetime?.(c.req.raw) ?? failure(error);
       }
     };
+  const readSignal = (c: Context) => context.requestSignal?.(c.req.raw) ?? c.req.raw.signal;
   return new Hono()
     .use("/maintenance/*", async (c, next) => {
       try {
@@ -33,15 +39,20 @@ export function createMaintenanceRoutes(context: {
     })
     .get(
       "/maintenance/readiness",
-      reply((c) => service.getReadiness(undefined, c.req.raw.signal)),
+      reply((c) => service.getReadiness(undefined, readSignal(c))),
     )
     .get(
       "/maintenance/storage/health",
-      reply((c) => service.getStorageHealth(undefined, c.req.raw.signal)),
+      reply(async (c) => {
+        const health = await service.getStorageHealth(undefined, readSignal(c));
+        if (!context.desktopScoped?.(c.req.raw)) return health;
+        const { writable, availableBytes } = health;
+        return { writable, availableBytes };
+      }),
     )
     .get(
       "/maintenance/restart-preview",
-      reply((c) => service.getRestartPreview(undefined, c.req.raw.signal)),
+      reply((c) => service.getRestartPreview(undefined, readSignal(c))),
     )
     .post(
       "/maintenance/prepare-restart",
@@ -64,11 +75,11 @@ export function createMaintenanceRoutes(context: {
     )
     .get(
       "/maintenance/errors",
-      reply((c) => service.readErrors(undefined, c.req.raw.signal)),
+      reply((c) => service.readErrors(undefined, readSignal(c))),
     )
     .get(
       "/maintenance/environment",
-      reply((c) => service.inspectEnvironment(undefined, c.req.raw.signal)),
+      reply((c) => service.inspectEnvironment(undefined, readSignal(c))),
     )
     .post(
       "/maintenance/cleanup/preview",
@@ -98,13 +109,13 @@ export function createMaintenanceRoutes(context: {
     )
     .get(
       "/maintenance/logs",
-      reply((c) => service.readLogs(undefined, c.req.raw.signal)),
+      reply((c) => service.readLogs(undefined, readSignal(c))),
     )
     .post(
       "/maintenance/usage",
-      reply(async (c) =>
-        usageReportDto(await service.readUsage(await readJson(c), c.req.raw.signal)),
-      ),
+      reply(async c => usageReportDto(await service.readUsage(
+        await readJson(c), c.req.raw.signal, context.usageScope?.(c.req.raw),
+      ))),
     )
     .get(
       "/maintenance/usage/settings",

@@ -4,7 +4,7 @@
 
 `business-data-service.ts` 将记录保存在 `dataRoot/data/desktop/`。每次写入携带读取时的 revision（版本号）；单一队列先比对版本，再写临时文件并替换目标。旧版本或写盘失败会拒绝请求，`flush()` 等待队列并报告未解决的写入失败。
 
-`legacy-composer.ts` 通过既有 session get 入口仅判定会话是否持久、临时或不存在。renderer 在导出前过滤临时和 linked-chat 正文；不存在的会话仅留下 ID，原旧键保留。在用户启动旧数据根维护时，如果 daemon 不可用，导出会保留旧源并返回错误，连接恢复后可再从维护入口执行。主进程允许用旧内容修复未确认的空草稿文件，已导入的记录可凭本机收据离线读取。
+工作台显式导出旧草稿时通过当前 SDK 连接核对会话是否持久、临时或不存在。页面在导出前过滤临时和 linked-chat 正文，不存在的会话仅留下 ID，原旧键保留。连接失效时保留旧源，回到原库后可再执行。主进程允许用旧内容修复未确认的空草稿文件，已导入的记录可凭本机收据离线读取。
 
 `legacy-import.ts` 管理 `legacy-import.json`：来源原文 SHA-256、目标规范值摘要、revision 和确认状态。目标写入后重新读取并核对摘要才写确认。来源相同的旧副本不会覆盖后来更新的目标；来源改变会失败。Git JSON 同用这个同步原子确认入口，保留原 worktree 路径。
 
@@ -20,7 +20,7 @@ T10/T11 可在取得迁移互斥并冻结编辑之后调用 `prepareDesktopBusin
 
 根迁移使用 `prepareDesktopRootMigration(pauseConnections)`：先拒绝新增普通 IPC 并等完整异步调用（含 Git 子进程）结束；要求所有主业务 renderer 冻结编辑、完成业务写队列及新扫描；随后封住业务 IPC、暂停连接重试，最后释放 Desktop 的根写资格。未知/未就绪窗口不能充当完成证明。freeze 失败后仍保持冻结，调用方应关闭并重新启动 Desktop，不能把持旧路径的对象原地转到新根。
 
-本机旧布局维护使用 createBusinessDataIpcContribution(lookup)，分类函数来自已核对的真实旧数据集；默认窗口继续通过已有 daemon 分类。最终 flush 失败且尚未 seal 时，只有设置宿主确认原根恢复和无 pending 后才能通知 renderer 恢复交互；已 seal 窗口退出时不再二次 flush。
+本机旧布局维护使用 `createBusinessDataIpcContribution(lookup)`。只有旧布局维护窗口注册分类 IPC，分类函数来自宿主核实的旧数据集，可从可用的旧 daemon 或停写的数据库副本读取。最终 flush 失败且尚未 seal 时，只有设置宿主确认原根恢复和无 pending 后才能通知 renderer 恢复交互。已 seal 窗口退出时不再二次 flush。
 
 legacy-import.json 的顶层 legacySources 只由本机维护宿主提供已核实路径和身份，renderer 只能提交支持键摘要。普通 scan 失效不会删除这份来源证据；目标迁移副本置 consumed 后继续保留审计，不作为下次迁移输入。
 

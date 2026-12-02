@@ -8,7 +8,11 @@ const runtime = vi.hoisted(() => ({
 
 vi.mock("electron", () => ({
   BrowserWindow: class {
-    webContents = { session: { clearCache: runtime.clearCache }, on: vi.fn() }
+    webContents = {
+      session: { clearCache: runtime.clearCache, webRequest: { onBeforeRequest: vi.fn() } },
+      on: vi.fn(),
+      isDestroyed: () => false,
+    }
     loadURL = runtime.loadURL
     loadFile = runtime.loadFile
     on = vi.fn()

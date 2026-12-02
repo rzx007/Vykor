@@ -62,6 +62,7 @@ export type FeishuRegistrationState =
   | "error";
 
 export interface FeishuRegistrationSnapshot {
+  instanceId: string;
   state: FeishuRegistrationState;
   attempt: number;
   domain: ChannelDomain;
@@ -94,9 +95,19 @@ export interface FeishuPatchInput {
   sendToolHints?: boolean;
 }
 
-export interface FeishuRegistrationStartInput {
+export interface FeishuRegistrationRequestInput {
+  instanceId: string;
+  requestId: string;
+  expectedAttempt: number;
+}
+
+export interface FeishuRegistrationStartInput extends FeishuRegistrationRequestInput {
   domain?: ChannelDomain;
 }
+
+export type FeishuRegistrationRequestResult =
+  | { status: "not_received" | "pending" | "replaced" | "unknown" }
+  | { status: "accepted"; registration: FeishuRegistrationSnapshot };
 
 export function parseChannelRuntimeControlInput(
   value: unknown,
@@ -153,10 +164,32 @@ export function parseFeishuPatchInput(value: unknown): FeishuPatchInput {
 export function parseFeishuRegistrationStartInput(
   value: unknown,
 ): FeishuRegistrationStartInput {
-  if (value === undefined || value === null) return {};
   const row = record(value);
   const domain = optionalDomain(row);
-  return { ...(domain ? { domain } : {}) };
+  return { ...parseFeishuRegistrationRequestInput(row), ...(domain ? { domain } : {}) };
+}
+
+export function parseFeishuRegistrationRequestInput(value: unknown): FeishuRegistrationRequestInput {
+  const row = record(value);
+  return { ...registrationTarget(row, 0), requestId: registrationId(row, "requestId") };
+}
+
+export function parseFeishuRegistrationCancelInput(value: unknown): { instanceId: string; expectedAttempt: number } {
+  return registrationTarget(record(value), 1);
+}
+
+function registrationTarget(row: Record<string, unknown>, minimum: number) {
+  const { expectedAttempt } = row;
+  if (typeof expectedAttempt !== "number" || !Number.isSafeInteger(expectedAttempt) || expectedAttempt < minimum) {
+    throw new Error("expectedAttempt must be a valid registration attempt");
+  }
+  return { instanceId: registrationId(row, "instanceId"), expectedAttempt };
+}
+
+function registrationId(row: Record<string, unknown>, key: "instanceId" | "requestId"): string {
+  const id = row[key];
+  if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new Error(`${key} must be a valid identifier`);
+  return id;
 }
 
 function optionalDomain(row: Record<string, unknown>): ChannelDomain | undefined {

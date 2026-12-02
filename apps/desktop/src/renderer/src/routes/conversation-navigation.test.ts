@@ -49,7 +49,7 @@ describe("conversation navigation", () => {
       const match = /^\/sessions\/([^/]+)\/state$/.exec(new URL(url).pathname)
       return match ? readState(decodeURIComponent(match[1]!), init.signal!) : otherRequests(url, init)
     })
-    sidebarQuery.connect(await sessions.readAccess())
+    sidebarQuery.connect(await sessions.connect())
     useDesktopSessionStore.setState({ loadStatus: "ready" })
   })
 

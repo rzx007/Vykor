@@ -44,6 +44,3 @@ export interface DesktopActivityUpdate {
   removedSessionIds?: string[]
   outsideScopeSessionIds?: string[]
 }
-
-export type DesktopScheduledActivityUpdate = Pick<DesktopActivityUpdate,
-  "libraryID" | "cursor" | "delivery" | "scheduled" | "eventType" | "previousStatus" | "removedTaskId">

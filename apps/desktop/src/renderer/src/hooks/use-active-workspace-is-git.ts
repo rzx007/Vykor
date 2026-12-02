@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 
+import { useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { probeWorkspaceGit } from "@renderer/lib/workspace-git-probe"
 import {
   selectActiveWorkspaceProject,
@@ -24,14 +25,15 @@ export function useActiveWorkspaceIsGit(): boolean | null {
   const activeSession = useDesktopSessionStore(selectActiveSessionRecord)
   const selectedProject = useDesktopSessionStore((state) => state.selectedProject)
   const sessionId = activeSession?.id
+  const connection = useSidebarConnection()
   const connectionVersion = useDesktopSessionStore((state) => sessionId ? state.daemonStatus.updatedAt : undefined)
   const selectedDraftProject = !activeSession && selectedProject !== null
   const workspacePath = activeSession?.cwd ?? workspaceProject?.path ?? null
-  const targetKey = JSON.stringify([workspacePath, sessionId, connectionVersion])
+  const targetKey = JSON.stringify([workspacePath, sessionId, connectionVersion, sessionId ? connection?.readAccessId : undefined])
   const [probed, setProbed] = useState<{ targetKey: string; value: boolean } | null>(null)
 
   useEffect(() => {
-    if (selectedDraftProject || !workspacePath) return
+    if (selectedDraftProject || !workspacePath || (sessionId && !connection?.platform)) return
     let cancelled = false
     void probeWorkspaceGit(workspacePath, sessionId, connectionVersion).then((value) => {
       if (!cancelled) setProbed({ targetKey, value })
@@ -39,7 +41,7 @@ export function useActiveWorkspaceIsGit(): boolean | null {
     return () => {
       cancelled = true
     }
-  }, [selectedDraftProject, workspacePath, sessionId, connectionVersion, targetKey])
+  }, [selectedDraftProject, workspacePath, sessionId, connectionVersion, targetKey, connection])
 
   if (selectedDraftProject) return selectedProjectGit
   if (!workspacePath) return false

@@ -6,26 +6,18 @@ const captureTtlMs = 15_000;
 
 export function ordinaryAppContexts(access: SessionAccess, libraryId: string) {
   type Capture = { sessionId: string; inputID: string; expiresAt: number; contexts?: PluginAppConversationRequest[] };
-  const byGrant = new WeakMap<AbortSignal, Map<string, Capture>>();
+  const byDocument = new WeakMap<AbortSignal, Map<string, Capture>>();
 
   return {
-    record(request: Request, sessionId: string, body: Record<string, unknown>): Response {
-      const { inputID, rendererToken, origin, captureID } = body;
+    record(sessionId: string, revoking: boolean, body: Record<string, unknown>): Response {
+      const { inputID, desktopDocumentId, captureID } = body;
       if (body.libraryID !== libraryId) return errorResponse(409, "Session library has changed");
       if (typeof inputID !== "string" || !ORDINARY_PROMPT_ID_PATTERN.test(inputID) ||
-          typeof rendererToken !== "string" || typeof origin !== "string" || !isUuid(captureID))
+          !isUuid(desktopDocumentId) || !isUuid(captureID))
         return errorResponse(400, "An original ordinary prompt identity is required");
-      const url = new URL(`/sessions/${encodeURIComponent(sessionId)}/prompts`, request.url);
-      const promptRequest = new Request(url.toString(), { method: "POST", headers: { origin }, signal: request.signal });
-      const rejected = access.verify(promptRequest, rendererToken, url.pathname);
-      if (rejected) return errorResponse(rejected, "The session credential cannot submit this App context");
-      const revoking = request.method === "DELETE";
-      if (!revoking) {
-        const denied = access.checkTarget(promptRequest, sessionId);
-        if (denied) return denied;
-      }
-      const scope = access.scopeSignal(promptRequest)!;
-      const captures = byGrant.get(scope) ?? new Map<string, Capture>();
+      const scope = access.desktopPromptCapture(desktopDocumentId, revoking ? undefined : sessionId);
+      if (scope instanceof Response) return scope;
+      const captures = byDocument.get(scope) ?? new Map<string, Capture>();
       const prior = captures.get(captureID);
       if (prior && (!revoking || prior.sessionId !== sessionId || prior.inputID !== inputID))
         return errorResponse(409, "This App context capture is no longer available");
@@ -38,7 +30,7 @@ export function ordinaryAppContexts(access: SessionAccess, libraryId: string) {
       }
       // Keep a tombstone for this one attempt so a late registration cannot revive it.
       captures.set(captureID, capture);
-      byGrant.set(scope, captures);
+      byDocument.set(scope, captures);
       // The host prepares immediately before an attempted submit. Retry must reverify the mount.
       setTimeout(() => {
         if (captures.get(captureID) === capture) captures.delete(captureID);
@@ -47,7 +39,7 @@ export function ordinaryAppContexts(access: SessionAccess, libraryId: string) {
     },
     resolve(request: Request, sessionId: string, inputID: string, captureID: string | undefined, ids: string[]) {
       const scope = access.scopeSignal(request);
-      const capture = scope && !scope.aborted && captureID ? byGrant.get(scope)?.get(captureID) : undefined;
+      const capture = scope && !scope.aborted && captureID ? byDocument.get(scope)?.get(captureID) : undefined;
       if (capture?.sessionId === sessionId && capture.inputID === inputID && capture.expiresAt > Date.now() &&
           capture.contexts?.length === ids.length &&
           capture.contexts.every((context, index) => context.requestId === ids[index])) return capture.contexts;

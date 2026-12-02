@@ -546,7 +546,7 @@ describe("desktop slash command actions", () => {
     const record = session(sessionId, "idle")
     const sessions = sidebarFixture(undefined, id => sessionView(id, "idle"))
     const readRequest = globalThis.fetch
-    const credential = await sessions.readAccess()
+    const credential = await sessions.connect()
     const writes: { path: string; body: Record<string, unknown> }[] = []
     vi.stubGlobal("fetch", async (url: string, options?: RequestInit) => {
       const path = new URL(url).pathname
@@ -556,7 +556,7 @@ describe("desktop slash command actions", () => {
       }
       if (path === "/session-sidebar/composer-catalog") return Response.json({ commands: [], plugins: [] })
       if (options?.method === "POST") {
-        expect(new Headers(options.headers).get("authorization")).toBe(`Bearer ${credential.token}`)
+        expect(new Headers(options.headers).get("authorization")).toBeNull()
         const body = JSON.parse(String(options.body))
         writes.push({ path, body })
         if (path === `/sessions/${sessionId}/configuration`) return Response.json({

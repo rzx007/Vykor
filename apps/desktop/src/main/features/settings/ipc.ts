@@ -3,66 +3,27 @@ import { IpcChannels, IpcEvents } from "../../../shared/ipc-channels"
 import type {
   UpdateDesktopBrowserDeveloperModeInput,
   UpdateDesktopLinkOpeningModeInput,
-  UpdateDesktopCustomInstructionsInput,
   UpdateDesktopDefaultOpenerInput,
   UpdateDesktopDefaultTerminalShellInput,
   UpdateDesktopNotificationModeInput,
   UpdateDesktopNotificationSoundsInput,
-  UpdateDesktopReasoningVisibilityInput,
 } from "../../../shared/settings-types"
 import type { IpcContribution } from "../../core/ipc/types"
 import { desktopSettingsService } from "./settings-service"
-import { desktopPermissionSettingsService } from "./permission-settings-service"
-import type {
-  CheckDesktopPermissionInput,
-  DesktopIsolationSettings,
-  RevokeDesktopApprovalInput,
-  UpdateDesktopPermissionSettingsInput,
-} from "../../../shared/permission-settings-types"
+import { readBrowserPermissionSettings, revokeBrowserApproval } from "./permission-settings-service"
 
 export const settingsIpcContribution: IpcContribution = {
   id: "settings",
   register() {
     return [
+      { channel: IpcChannels.browserPermissionSettings, handler: () => readBrowserPermissionSettings() },
       {
-        channel: IpcChannels.permissionSettingsSnapshot,
-        handler: () => desktopPermissionSettingsService.snapshot(),
-      },
-      {
-        channel: IpcChannels.permissionSettingsUpdate,
-        handler: (_event, input) =>
-          desktopPermissionSettingsService.update(input as UpdateDesktopPermissionSettingsInput),
-      },
-      {
-        channel: IpcChannels.permissionSettingsUpdateIsolation,
-        handler: (_event, input) =>
-          desktopPermissionSettingsService.updateIsolation(
-            input as {
-              sandbox: DesktopIsolationSettings
-              expectedSandbox: DesktopIsolationSettings
-            }
-          ),
-      },
-      {
-        channel: IpcChannels.permissionSettingsCheck,
-        handler: (_event, input) =>
-          desktopPermissionSettingsService.check(input as CheckDesktopPermissionInput),
-      },
-      {
-        channel: IpcChannels.permissionSettingsRevoke,
-        handler: (_event, input) =>
-          desktopPermissionSettingsService.revoke(input as RevokeDesktopApprovalInput),
+        channel: IpcChannels.browserRevokeApproval,
+        handler: (_event, input) => revokeBrowserApproval(input as Parameters<typeof revokeBrowserApproval>[0]),
       },
       {
         channel: IpcChannels.settingsSnapshot,
         handler: () => desktopSettingsService.snapshot(),
-      },
-      {
-        channel: IpcChannels.settingsUpdateCustomInstructions,
-        handler: (_event, input) =>
-          desktopSettingsService.updateCustomInstructions(
-            input as UpdateDesktopCustomInstructionsInput
-          ),
       },
       {
         channel: IpcChannels.settingsUpdateNotificationMode,
@@ -76,13 +37,6 @@ export const settingsIpcContribution: IpcContribution = {
         handler: (_event, input) =>
           desktopSettingsService.updateNotificationSounds(
             input as UpdateDesktopNotificationSoundsInput
-          ),
-      },
-      {
-        channel: IpcChannels.settingsUpdateReasoningVisibility,
-        handler: (_event, input) =>
-          desktopSettingsService.updateReasoningVisibility(
-            input as UpdateDesktopReasoningVisibilityInput
           ),
       },
       {

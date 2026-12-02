@@ -21,6 +21,10 @@ const toastMocks = vi.hoisted(() => ({
   dismiss: vi.fn(),
 }))
 
+const connection = vi.hoisted(() => ({ current: undefined as unknown }))
+vi.mock("@renderer/stores/desktop-session/sidebar-query", () => ({
+  useSidebarConnection: () => connection.current,
+}))
 vi.mock("@renderer/lib/toast", () => ({ toast: toastMocks }))
 
 import { AttachmentStorageSettings } from "../attachment-storage-settings"
@@ -170,7 +174,7 @@ describe("AttachmentStorageSettings", () => {
     expect(toastMocks.success).not.toHaveBeenCalled()
   })
 
-  it("renders an unsupported state when the Desktop diagnostics API is missing", async () => {
+  it("renders an unsupported state when the Desktop platform connection is missing", async () => {
     setAttachmentApi(undefined)
 
     await renderPage()
@@ -201,10 +205,11 @@ function setAttachmentApi(
       }
     | undefined
 ): void {
-  Object.defineProperty(window, "desktop", {
-    configurable: true,
-    value: attachments ? { attachments } : {},
-  })
+  connection.current = attachments ? {
+    readAccessId: "fixture-grant",
+    signal: new AbortController().signal,
+    platform: { attachments },
+  } : undefined
 }
 
 function issue(

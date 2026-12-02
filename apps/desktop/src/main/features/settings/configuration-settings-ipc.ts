@@ -7,30 +7,13 @@ import { configurationSettingsService as service } from "./configuration-setting
 export const configurationSettingsIpcContribution: IpcContribution = {
   id: "configuration-settings",
   register: () => [
-    { channel: ConfigurationSettingsChannels.review, handler: () => service.review() },
-    { channel: ConfigurationSettingsChannels.limits, handler: () => service.limits() },
     {
-      channel: ConfigurationSettingsChannels.updateLimits,
-      handler: (_event, input) =>
-        service.updateLimits(input as Parameters<ConfigurationSettingsAPI["updateLimits"]>[0]),
+      channel: ConfigurationSettingsChannels.saveFile,
+      handler: (_event, input) => service.saveFile(input as Parameters<ConfigurationSettingsAPI["saveFile"]>[0]),
     },
     {
-      channel: ConfigurationSettingsChannels.updateReview,
-      handler: (_event, input) =>
-        service.updateReview(input as Parameters<ConfigurationSettingsAPI["updateReview"]>[0]),
-    },
-    {
-      channel: ConfigurationSettingsChannels.exportFile,
-      handler: (_event, input) => service.exportFile(input as string[]),
-    },
-    {
-      channel: ConfigurationSettingsChannels.previewImport,
-      handler: () => service.previewImport(),
-    },
-    {
-      channel: ConfigurationSettingsChannels.applyImport,
-      handler: (_event, input) =>
-        service.applyImport(input as Parameters<ConfigurationSettingsAPI["applyImport"]>[0]),
+      channel: ConfigurationSettingsChannels.readFile,
+      handler: () => service.readFile(),
     },
   ],
 }

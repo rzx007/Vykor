@@ -77,7 +77,8 @@ export function createSessionPluginAppsRoutes(runtime: ReturnType<typeof assembl
         || Object.keys(input).some(key => !["lease", "sourcePartId"].includes(key))) throw new ApplicationError(400, "工具结果请求无效");
       return jsonResponse(await runtime.initialResult(source(c), { token: input.lease.token, backendGeneration: input.lease.backendGeneration }, input.sourcePartId));
     })
-    .post("/:sessionId/plugin-apps/:appId/prepare", async c => jsonResponse(await runtime.apps.prepare(source(c))))
+    .post("/:sessionId/plugin-apps/:appId/prepare", async c =>
+      jsonResponse(await runtime.apps.prepareForHost(source(c), sessionId => conversation.modelReady(sessionId))))
     .post("/:sessionId/plugin-apps/:appId/close", async c => {
       const input = await readJson(c), from = source(c);
       return jsonResponse({ app: await runtime.mutate(from.sessionId, async () => runtime.apps.close(from, input)) });

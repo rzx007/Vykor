@@ -48,7 +48,6 @@ it("shows the saved grants and lets users revoke them while control is disabled"
 it("keeps the page and saved grants usable with the older preload bridge", async () => {
   vi.stubGlobal("desktop", { computer: {
     isAvailable: async () => true,
-    getAvailability: async () => "ready",
     listAppGrants: async () => [{ id: "calc", name: "计算器" }],
     revokeAppGrant: async () => [],
   } })

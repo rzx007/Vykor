@@ -3,50 +3,23 @@ import {
   type PersonalizationManagementAPI,
 } from "../../../shared/personalization-management-types"
 import type { IpcContribution } from "../../core/ipc/types"
+import { desktopRendererSessionAccess } from "../session/renderer-session-access"
 import { personalizationManagementService as service } from "./personalization-management-service"
 export const personalizationManagementIpcContribution: IpcContribution = {
   id: "personalization-management",
-  register() {
+  register(ctx) {
+    const claimSessionAccess = desktopRendererSessionAccess(ctx)
     return [
       {
-        channel: PersonalizationManagementChannels.snapshot,
-        handler: (_event, input) =>
-          service.snapshot(input as Parameters<PersonalizationManagementAPI["snapshot"]>[0]),
-      },
-      {
-        channel: PersonalizationManagementChannels.updateConfiguration,
-        handler: (_event, input) =>
-          service.updateConfiguration(
-            input as Parameters<PersonalizationManagementAPI["updateConfiguration"]>[0]
-          ),
-      },
-      {
-        channel: PersonalizationManagementChannels.updateEntry,
-        handler: (_event, input) =>
-          service.updateEntry(input as Parameters<PersonalizationManagementAPI["updateEntry"]>[0]),
-      },
-      {
-        channel: PersonalizationManagementChannels.removeEntry,
-        handler: (_event, input) =>
-          service.removeEntry(input as Parameters<PersonalizationManagementAPI["removeEntry"]>[0]),
-      },
-      {
-        channel: PersonalizationManagementChannels.clearEntries,
-        handler: (_event, input) =>
-          service.clearEntries(
-            input as Parameters<PersonalizationManagementAPI["clearEntries"]>[0]
-          ),
-      },
-      {
         channel: PersonalizationManagementChannels.openRule,
-        handler: (_event, input) =>
-          service.openRule(input as Parameters<PersonalizationManagementAPI["openRule"]>[0]),
+        handler: async (event, input) =>
+          service.openRule(input as Parameters<PersonalizationManagementAPI["openRule"]>[0], await claimSessionAccess(event)),
       },
       {
         channel: PersonalizationManagementChannels.openDirectory,
-        handler: (_event, input) =>
+        handler: async (event, input) =>
           service.openDirectory(
-            input as Parameters<PersonalizationManagementAPI["openDirectory"]>[0]
+            input as Parameters<PersonalizationManagementAPI["openDirectory"]>[0], await claimSessionAccess(event)
           ),
       },
     ]

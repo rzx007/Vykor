@@ -45,20 +45,9 @@ export interface DesktopDaemonAutoStartSnapshot {
 export interface DesktopSettingsSnapshot {
   notificationMode: DesktopNotificationMode
   notificationSounds: DesktopNotificationSounds
-  agentEnvironment: DesktopAgentEnvironment
-  showReasoning: boolean
   browserDeveloperMode: boolean
-  restartRequired: boolean
   defaultOpenerId: string | null
   defaultTerminalShellId: string | null
-  customInstructions: string
-  memoryEnabled: boolean
-  autoExtractEnabled: boolean
-  wslSupported?: boolean
-}
-
-export interface UpdateDesktopCustomInstructionsInput {
-  content: string
 }
 
 export interface UpdateDesktopNotificationModeInput {
@@ -81,10 +70,6 @@ export function normalizeNotificationSounds(value: unknown): DesktopNotification
     needs_input: read("needs_input"),
     failed: read("failed"),
   }
-}
-
-export interface UpdateDesktopReasoningVisibilityInput {
-  showReasoning: boolean
 }
 
 export interface UpdateDesktopBrowserDeveloperModeInput {
@@ -121,37 +106,23 @@ export function normalizeDefaultTerminalShellId(value: unknown): string | null {
 }
 
 export function buildDesktopSettingsSnapshot(
-  settings: Record<string, unknown>,
   preferences: Partial<{
     notificationMode: unknown
     notificationSounds: unknown
     defaultOpenerId: unknown
     defaultTerminalShellId: unknown
     browserDeveloperMode: unknown
-  }> = {},
-  options: Partial<{ restartRequired: boolean; wslSupported: boolean }> = {}
+  }> = {}
 ): DesktopSettingsSnapshot {
-  const memory = isRecord(settings.memory) ? settings.memory : {}
   return {
     notificationMode: isDesktopNotificationMode(preferences.notificationMode)
       ? preferences.notificationMode
       : "when_unfocused",
     notificationSounds: normalizeNotificationSounds(preferences.notificationSounds),
-    agentEnvironment: resolveDesktopAgentEnvironment(settings.agentEnvironment),
-    showReasoning: settings.showReasoning === true,
     browserDeveloperMode: preferences.browserDeveloperMode === true,
-    restartRequired: options.restartRequired ?? false,
     defaultOpenerId: normalizeDefaultOpenerId(preferences.defaultOpenerId),
     defaultTerminalShellId: normalizeDefaultTerminalShellId(preferences.defaultTerminalShellId),
-    customInstructions: typeof settings.systemPrompt === "string" ? settings.systemPrompt : "",
-    memoryEnabled: memory.enabled !== false,
-    autoExtractEnabled: memory.autoExtractEnabled !== false,
-    wslSupported: options.wslSupported ?? false,
   }
-}
-
-function resolveDesktopAgentEnvironment(value: unknown): DesktopAgentEnvironment {
-  return isRecord(value) && value.kind === "wsl" ? "wsl" : "native"
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -6,6 +6,12 @@ import type { DesktopSessionPart, DesktopSessionView } from "@shared/session-typ
 import type { DesktopTerminalEvent, DesktopTerminalRecord } from "@shared/terminal-types"
 import { useSessionSummaryTerminals } from "../use-session-summary-terminals"
 
+const direct = vi.hoisted(() => ({ access: undefined as unknown }))
+vi.mock("@renderer/components/desktop/tools/terminal/terminal-access", () => ({
+  useTerminalAccess: () => direct.access,
+}))
+
+
 const terminal: DesktopTerminalRecord = {
   id: "terminal-1",
   name: "preview",
@@ -114,7 +120,11 @@ beforeEach(() => {
     listeners.add(listener)
     return () => listeners.delete(listener)
   })
-  vi.stubGlobal("desktop", { terminal: { list, onEvent } })
+  direct.access = {
+    signal: new AbortController().signal,
+    list,
+    onEvents: ({ event }: { event: (value: DesktopTerminalEvent) => void }) => onEvent(event),
+  }
   container = document.createElement("div")
   document.body.append(container)
   root = createRoot(container)

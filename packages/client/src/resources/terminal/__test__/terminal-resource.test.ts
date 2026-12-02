@@ -30,3 +30,39 @@ it("uses the management credential for terminal output, input acknowledgements a
   } finally { await events.return?.(); }
   expect(calls).toEqual(["GET /terminals/run%2Fone/output", "POST /terminals/run%2Fone/input", "GET /terminals/stream"]);
 });
+
+it("signals each real stream connection so callers can recover output without replaying input", async () => {
+  let streams = 0;
+  let writes = 0;
+  const client = new VykorClient({ baseUrl: "http://daemon.test", token: "management", fetch: async (url) => {
+    const { pathname } = new URL(String(url));
+    if (pathname === "/capabilities") return Response.json({
+      serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: {},
+    });
+    if (pathname.endsWith("/input")) {
+      writes++;
+      return Response.json({ written: true });
+    }
+    if (pathname.endsWith("/output")) return Response.json({
+      snapshot: { terminalId: "t", data: "missed output", sequence: 2, truncated: false },
+    });
+    streams++;
+    const sequence = streams === 1 ? 1 : 3;
+    return new Response(`data: ${JSON.stringify({ type: "data", terminalId: "t", data: "live", sequence })}\n\n`);
+  } });
+  await client.terminal.write({ terminalId: "t", data: "run once\r" });
+  const reads = [] as Array<ReturnType<typeof client.terminal.read>>;
+  const events = client.terminal.subscribeEvents({
+    onConnected() {
+      if (streams === 2) reads.push(client.terminal.read({ terminalId: "t", after: 1 }));
+    },
+  })[Symbol.asyncIterator]();
+  try {
+    expect(await events.next()).toMatchObject({ value: { sequence: 1 } });
+    expect(await events.next()).toMatchObject({ value: { sequence: 3 } });
+    expect(await Promise.all(reads)).toMatchObject([{ data: "missed output", sequence: 2 }]);
+    expect(writes).toBe(1);
+  } finally {
+    await events.return?.();
+  }
+});

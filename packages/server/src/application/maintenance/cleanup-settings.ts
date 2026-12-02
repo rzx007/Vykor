@@ -38,7 +38,7 @@ export class MaintenanceCleanupService {
     this.previews.set(result.id, result);
     return result;
   }
-  async execute(input: { previewId: string; ids: string[] }): Promise<CleanupResult> {
+  async execute(input: { previewId: string; ids: string[] }, policyStillApplies?: () => boolean): Promise<CleanupResult> {
     const preview = this.previews.get(input.previewId);
     if (!preview || Date.now() - preview.createdAt > 600_000) throw new Error("清理预览已过期，请重新扫描");
     if (!Array.isArray(input.ids) || !input.ids.length || input.ids.some(id => typeof id !== "string" || !preview.candidates.some(item => item.id === id))) throw new Error("清理对象不在预览中");
@@ -59,6 +59,10 @@ export class MaintenanceCleanupService {
           if (!session || session.updatedAt !== candidate.updatedAt) { result.skipped.push({ id: candidate.id, reason: "会话已改变或不存在" }); continue; }
           const reason = this.protection(this.tree(candidate.id));
           if (reason) { result.skipped.push({ id: candidate.id, reason }); continue; }
+          if (policyStillApplies && !policyStillApplies()) {
+            result.skipped.push({ id: candidate.id, reason: "保留策略已修改或后台已停止接收操作" });
+            continue;
+          }
           // No await between the latest guard and the shared command's synchronous barrier acquisition.
           await this.commands.deleteSessionTree(candidate.id);
         } else {

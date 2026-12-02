@@ -138,11 +138,11 @@ async function mount() {
     bytes: new Uint8Array([7, 8, 9]).buffer,
     mediaType: "image/png",
   }
-  const storageKey = await imageAnnotationKey(source.bytes)
-  localStorage.setItem(
-    storageKey,
-    JSON.stringify([{ id: "one", x: 20, y: 10, width: 40, height: 30, comment: "A" }])
-  )
+  const key = {
+    kind: "image-annotations",
+    imageKey: (await imageAnnotationKey(source.bytes)).slice("vykor-image-annotations-v1:".length),
+  } as const
+  await businessDataFixture.write(key, [{ id: "one", x: 20, y: 10, width: 40, height: 30, comment: "A" }], null)
   writeUtilityPanelRuntimeState(scopeId, {
     ...defaultUtilityPanelRuntimeState(),
     tabs: [
@@ -247,10 +247,7 @@ async function mount() {
   })
   expect(host.querySelector("textarea")).not.toBeNull()
   return {
-    key: {
-      kind: "image-annotations" as const,
-      imageKey: storageKey.slice("vykor-image-annotations-v1:".length),
-    },
+    key,
     layout: () => layout,
   }
 }
@@ -308,13 +305,13 @@ it("hands off the actual generated card to the panel and browses unmounted attac
   const upload = vi.fn()
   Object.assign(window, { desktop: {
     ...window.desktop, sessions,
-    attachments: { open: vi.fn(), saveAs: vi.fn() },
+    workspace: { ...window.desktop.workspace, openAttachment: vi.fn() },
   } })
   useDesktopSessionStore.setState({
     activeSessionId: sessionId,
     daemonStatus: { phase: "ready", message: "connected", updatedAt: 1 },
   })
-  sidebarQuery.connect(await sessions.readAccess())
+  sidebarQuery.connect(await sessions.connect())
   const detach = attachDesktopSessionEvents()
   detachSessionEvents = detach
   vi.spyOn(sidebarQuery.connection!.attachments, "uploadDraft").mockImplementation(upload)
@@ -406,7 +403,7 @@ it("revokes the original attachment preview on SDK reconnect and permits a newly
       controller.enqueue(new TextEncoder().encode(": connected\n\n"))
     } }))
   })
-  Object.assign(window, { desktop: { ...window.desktop, sessions, attachments: { open: vi.fn(), saveAs: vi.fn() } } })
+  Object.assign(window, { desktop: { ...window.desktop, sessions, workspace: { ...window.desktop.workspace, openAttachment: vi.fn() } } })
   useDesktopSessionStore.setState({ daemonStatus: { phase: "ready", message: "connected", updatedAt: 1 } })
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600)
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(800)
@@ -427,7 +424,7 @@ it("revokes the original attachment preview on SDK reconnect and permits a newly
       {opened && <ImageViewerPanel source={opened} scopeId={sessionId} />}
     </ImageViewerProvider>
   }
-  sidebarQuery.connect(await sessions.readAccess())
+  sidebarQuery.connect(await sessions.connect())
   const detach = attachDesktopSessionEvents()
   detachSessionEvents = detach
   try {

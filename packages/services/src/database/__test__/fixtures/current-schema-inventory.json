@@ -436,7 +436,7 @@
       "type": "table",
       "name": "scheduled_run",
       "tbl_name": "scheduled_run",
-      "sql": "CREATE TABLE `scheduled_run` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`task_id` text NOT NULL,\n\t`cause` text NOT NULL,\n\t`status` text NOT NULL,\n\t`scheduled_for` integer NOT NULL,\n\t`session_id` text,\n\t`run_id` text,\n\t`summary` text,\n\t`error` text,\n\t`unread` integer NOT NULL,\n\t`attention_reason` text,\n\t`created_at` integer NOT NULL,\n\t`started_at` integer,\n\t`finished_at` integer,\n\t`updated_at` integer NOT NULL\n)"
+      "sql": "CREATE TABLE `scheduled_run` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`task_id` text NOT NULL,\n\t`cause` text NOT NULL,\n\t`status` text NOT NULL,\n\t`scheduled_for` integer NOT NULL,\n\t`session_id` text,\n\t`run_id` text,\n\t`summary` text,\n\t`error` text,\n\t`unread` integer NOT NULL,\n\t`attention_reason` text,\n\t`created_at` integer NOT NULL,\n\t`started_at` integer,\n\t`finished_at` integer,\n\t`updated_at` integer NOT NULL\n, `original_target_json` text)"
     },
     {
       "type": "table",
@@ -1994,6 +1994,14 @@
           "name": "updated_at",
           "type": "INTEGER",
           "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 15,
+          "name": "original_target_json",
+          "type": "TEXT",
+          "notnull": 0,
           "dflt_value": null,
           "pk": 0
         }

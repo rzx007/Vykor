@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -6,6 +7,269 @@ import { CURRENT_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "@vykor/protoc
 import { expect, it, vi } from "vitest";
 
 import { VykorHttpServer } from "../server.js";
+import { openDesktopDocument } from "./desktop-document-fixture.js";
+
+it("scopes scheduled targets and history before limiting a fixed-project Desktop response", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vk-schedule-project-scope-"));
+  const token = "restricted-schedule-management";
+  const origin = "vykor-desktop://app";
+  let permission: "ask" | "plan" | "full_access" = "ask";
+  const server = new VykorHttpServer({
+    storePath: join(root, "store.db"), token, logger: () => {},
+    getSettingsForCwd: async () => ({ apiFormat: "openai", model: "fixture", maxTurns: 1, permission: { mode: permission } }),
+  });
+  const signal = AbortSignal.timeout(15_000);
+  try {
+    const cwd = join(root, "own");
+    const other = join(root, "foreign");
+    mkdirSync(cwd);
+    mkdirSync(other);
+    const project = await server.application.projects.inspect(cwd);
+    const foreign = await server.application.projects.inspect(other);
+    const ownSession = server.store.sessions.create({ cwd, projectId: project.id, model: "fixture" });
+    const foreignSession = server.store.sessions.create({ cwd: other, projectId: foreign.id, model: "fixture" });
+    const { url } = await server.listen();
+    const request = (path: string, options: { method?: string; body?: object; headers?: Record<string, string> } = {}) =>
+      fetch(url + path, {
+        method: options.method, signal,
+        headers: {
+          [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION),
+          authorization: "Bearer " + token,
+          ...options.headers,
+          ...(options.body && { "content-type": "application/json" }),
+        },
+        ...(options.body && { body: JSON.stringify(options.body) }),
+      });
+    const desktop = await openDesktopDocument(url, token, origin, [project.id]);
+    const scoped = (path: string, method = "GET", body?: object) => request(path, { headers: desktop.headers, method, body });
+    const task = {
+      name: "Fixture", prompt: "Generate a report", recurrence: "FREQ=DAILY", recurrenceFormat: "rrule",
+      timezone: "UTC", status: "paused", destination: "standalone",
+    };
+    const create = (id: string, paths: string[]) =>
+      request("/schedules/tasks", { method: "POST", body: { ...task, id, projectPaths: paths } });
+    expect((await create("visible", [cwd])).status).toBe(201);
+    expect((await create("hidden", [other])).status).toBe(201);
+    expect((await create("unassigned", [])).status).toBe(201);
+    const history = server.store.schedules;
+    history.createRun({ id: "own-run", taskId: "visible", cause: "manual", scheduledFor: 1 });
+    history.linkRunSession("own-run", ownSession.id);
+    history.updateRun("own-run", { status: "succeeded", unread: true, summary: "authorized summary" });
+    const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+    try {
+      history.createRun({ id: "foreign-history", taskId: "visible", cause: "manual", scheduledFor: 2 });
+      history.linkRunSession("foreign-history", foreignSession.id);
+      history.updateRun("foreign-history", { status: "succeeded", unread: true, summary: "private summary" });
+      history.createRun({ id: "unknown-history", taskId: "visible", cause: "manual", scheduledFor: 3 });
+      history.updateRun("unknown-history", { status: "failed", unread: true, error: "private error" });
+    } finally { later.mockRestore(); }
+    expect(await (await scoped("/schedules/tasks")).json()).toMatchObject({ tasks: [{ id: "visible" }] });
+    expect(await (await scoped("/schedules/status")).json()).toMatchObject({ tasks: 1, unread: 1 });
+    expect(await (await scoped("/schedules/runs?limit=1")).json()).toMatchObject({
+      runs: [{ id: "own-run", summary: "authorized summary" }],
+    });
+    expect(await (await request("/schedules/runs")).json()).toMatchObject({
+      runs: expect.arrayContaining([expect.objectContaining({ id: "foreign-history" })]),
+    });
+    for (const body of [
+      { projectPaths: [] },
+      { projectPaths: [cwd, other] },
+      { projectPaths: [cwd], destination: "chat", sessionId: foreignSession.id },
+      { projectPaths: [cwd], createdFromSessionId: foreignSession.id },
+    ]) expect((await scoped("/schedules/tasks", "POST", { ...task, ...body })).status).toBe(403);
+    expect((await scoped("/schedules/tasks/visible", "PATCH", {
+      expectedUpdatedAt: history.getTask("visible")!.updatedAt, projectPaths: [other],
+    })).status).toBe(403);
+    expect((await scoped("/schedules/tasks/hidden", "PATCH", {
+      expectedUpdatedAt: history.getTask("hidden")!.updatedAt, projectPaths: [cwd],
+    })).status).toBe(404);
+    expect((await scoped("/schedules/tasks/visible", "DELETE")).status).toBe(403);
+    expect((await scoped("/schedules/runs/foreign-history/read", "PATCH", { unread: false })).status).toBe(404);
+    expect(history.getRun("foreign-history")?.unread).toBe(true);
+    const created = await scoped("/schedules/tasks", "POST", { ...task, id: "new-visible", projectPaths: [cwd] });
+    expect(created.status).toBe(201);
+    const { task: createdTask } = await created.json() as { task: { updatedAt: number } };
+    expect((await scoped("/schedules/tasks/new-visible", "PATCH", {
+      expectedUpdatedAt: createdTask.updatedAt, name: "Allowed edit",
+    })).status).toBe(200);
+    expect((await scoped("/schedules/tasks/new-visible", "DELETE")).status).toBe(200);
+
+    const stream = await scoped("/schedules/activity");
+    expect(stream.status).toBe(200);
+    const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      const baseline = String((await reader.read()).value);
+      expect(baseline).toContain("own-run");
+      expect(baseline).not.toMatch(/foreign-history|unknown-history|private summary/);
+      expect((await request("/schedules/runs/foreign-history/read", { method: "PATCH", body: { unread: false } })).status).toBe(200);
+      expect((await scoped("/schedules/runs/own-run/read", "PATCH", { unread: false })).status).toBe(200);
+      let update = "";
+      while (!update.includes("data:")) {
+        const chunk = await reader.read();
+        if (chunk.done) throw new Error("Scheduled activity stream ended before the authorized update");
+        update += chunk.value;
+      }
+      expect(update).toContain("own-run");
+      expect(update).not.toContain("foreign-history");
+    } finally { await reader.cancel(); }
+
+    const libraryID = (await (await scoped("/session-sidebar/library")).json() as { id: string }).id;
+    const run = { libraryID, requestId: "fixed-window-request" };
+    expect((await scoped("/schedules/tasks/hidden/run", "POST", run)).status).toBe(404);
+    const submitted = await scoped("/schedules/tasks/visible/run", "POST", run);
+    expect(submitted.status).toBe(202);
+    const receipt = await submitted.json();
+    expect(receipt).toEqual({ status: "accepted", runId: expect.any(String) });
+    expect(await (await scoped("/schedules/tasks/visible/run-requests/fixed-window-request?libraryID=" + libraryID)).json()).toEqual(receipt);
+    expect((await scoped("/schedules/tasks/hidden/run-requests/fixed-window-request?libraryID=" + libraryID)).status).toBe(404);
+
+    const worktree = { ...task, id: "own-worktree", projectPaths: [cwd], executionMode: "worktree" };
+    expect((await scoped("/schedules/tasks", "POST", worktree)).status).toBe(201);
+    const failed = await scoped("/schedules/tasks/own-worktree/run", "POST", { libraryID, requestId: "worktree-setup" });
+    expect(failed.status).toBe(202);
+    const { runId: failedRunId } = await failed.json() as { runId: string };
+    // The actual executor fails while setting up this non-Git directory, before a session exists.
+    await vi.waitFor(() => expect(history.getRun(failedRunId)?.status).toBe("needs_attention"));
+    expect(history.getRunTarget(failedRunId)).toEqual({ projectIds: [project.id] });
+    expect(await (await scoped("/schedules/runs?taskId=own-worktree")).json()).toMatchObject({
+      runs: [{ id: failedRunId, status: "needs_attention" }],
+    });
+    history.createRun({ id: "internal-worktree", taskId: "own-worktree", cause: "scheduled", scheduledFor: 4 });
+    history.linkRunSession("internal-worktree", foreignSession.id);
+    history.updateRun("internal-worktree", {
+      originalTarget: { projectIds: [project.id] }, status: "succeeded", unread: true,
+      runId: "internal-run-id", summary: "owned worktree result",
+    });
+    history.updateRun("internal-worktree", { originalTarget: { projectIds: [foreign.id] } });
+    const updated = await scoped("/schedules/runs/internal-worktree/read", "PATCH", { unread: false });
+    expect(updated.status).toBe(200);
+    const { run: publicRun } = await updated.json() as { run: Record<string, unknown> };
+    expect(publicRun).toMatchObject({ id: "internal-worktree", summary: "owned worktree result", unread: false });
+    expect(publicRun).not.toHaveProperty("sessionId");
+    expect(publicRun).not.toHaveProperty("runId");
+
+    execFileSync("git", ["init", "--quiet", cwd]);
+    execFileSync("git", ["-C", cwd, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+      "-c", "commit.gpgsign=false", "commit", "--allow-empty", "--quiet", "-m", "fixture"]);
+    const dispatched = await scoped("/schedules/tasks/own-worktree/run", "POST", { libraryID, requestId: "actual-worktree" });
+    expect(dispatched.status).toBe(202);
+    const { runId: worktreeRunId } = await dispatched.json() as { runId: string };
+    await vi.waitFor(() => expect(history.getRun(worktreeRunId)?.finishedAt).toEqual(expect.any(Number)), { timeout: 5_000 });
+    const worktreeSessionId = history.getRun(worktreeRunId)?.sessionId;
+    expect(worktreeSessionId).toEqual(expect.any(String));
+    expect(server.store.sessions.get(worktreeSessionId!)?.projectId).not.toBe(project.id);
+    expect(history.getRunTarget(worktreeRunId)).toEqual({ projectIds: [project.id] });
+    expect(await (await scoped("/schedules/runs?taskId=own-worktree")).json()).toMatchObject({
+      runs: expect.arrayContaining([expect.objectContaining({ id: worktreeRunId })]),
+    });
+    expect((await request(`/sessions/${worktreeSessionId}/hard`, { method: "DELETE" })).status).toBe(200);
+    expect(history.getRun(worktreeRunId)?.sessionId).toBeUndefined();
+    expect(await (await scoped("/schedules/runs?taskId=own-worktree")).json()).toMatchObject({
+      runs: expect.arrayContaining([expect.objectContaining({ id: worktreeRunId })]),
+    });
+    expect((await scoped("/schedules/tasks/own-worktree", "DELETE")).status).toBe(200);
+
+    const fullAccess = { ...task, id: "own-full-access", projectPaths: [cwd], permissionProfile: { mode: "full_access" } };
+    expect((await scoped("/schedules/tasks", "POST", fullAccess)).status).toBe(403);
+    permission = "full_access";
+    expect((await scoped("/schedules/tasks", "POST", fullAccess)).status).toBe(201);
+    permission = "plan";
+    const runRequest = { libraryID, requestId: "denied-by-current-policy" };
+    expect((await scoped("/schedules/tasks/own-full-access/run", "POST", runRequest)).status).toBe(403);
+    expect(await (await scoped(`/schedules/tasks/own-full-access/run-requests/${runRequest.requestId}?libraryID=${libraryID}`)).json())
+      .toEqual({ status: "not_received" });
+    expect((await scoped("/schedules/tasks", "POST", { ...task, id: "own-execute", projectPaths: [cwd] })).status).toBe(403);
+    expect((await scoped("/schedules/tasks", "POST", {
+      ...task, id: "own-read-only", projectPaths: [cwd], permissionProfile: { mode: "read_only" },
+    })).status).toBe(201);
+    expect((await scoped("/schedules/tasks/own-full-access", "PATCH", {
+      expectedUpdatedAt: history.getTask("own-full-access")!.updatedAt, status: "paused",
+    })).status).toBe(200);
+    expect((await scoped("/schedules/tasks/own-full-access", "DELETE")).status).toBe(200);
+    expect((await request("/schedules/tasks", { method: "POST", body: fullAccess })).status).toBe(201);
+  } finally {
+    await server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 20_000);
+
+it("streams schedule state to two authorized windows and closes a revoked window independently", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vk-schedule-activity-"));
+  const instanceToken = "schedule-activity-management";
+  const origin = "vykor-desktop://app";
+  const server = new VykorHttpServer({ storePath: join(root, "store.db"), token: instanceToken, logger: () => {} });
+  const signal = AbortSignal.timeout(15_000);
+  try {
+    const { url } = await server.listen();
+    const request = (path: string, method: string, token: string, body?: object, headers?: Record<string, string>) =>
+      fetch(url + path, {
+        method, signal,
+        headers: {
+          [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION),
+          authorization: "Bearer " + token,
+          ...headers,
+          ...(body && { "content-type": "application/json" }),
+        },
+        ...(body && { body: JSON.stringify(body) }),
+      });
+    const ordinary = await (await request("/session-access", "POST", instanceToken, { origin })).json() as { token: string };
+    const [first, second] = await Promise.all([
+      openDesktopDocument(url, instanceToken, origin), openDesktopDocument(url, instanceToken, origin),
+    ]);
+    expect((await request("/schedules/activity", "GET", ordinary.token, undefined, { origin })).status).toBe(403);
+    const listen = async (headers: Record<string, string>) => {
+      const response = await request("/schedules/activity", "GET", instanceToken, undefined, headers);
+      expect(response.status).toBe(200);
+      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+      let queued = "";
+      return async () => {
+        for (;;) {
+          const end = queued.indexOf("\n\n");
+          if (end >= 0) {
+            const frame = queued.slice(0, end);
+            queued = queued.slice(end + 2);
+            if (frame.startsWith("data: ")) return JSON.parse(frame.slice(6));
+          } else {
+            const result = await reader.read();
+            if (result.done) return;
+            queued += result.value;
+          }
+        }
+      };
+    };
+    const [nextFirst, nextSecond] = await Promise.all([listen(first.headers), listen(second.headers)]);
+    const baseline = await nextFirst();
+    expect(baseline).toMatchObject({ delivery: "baseline", cursor: expect.any(Number), runs: [] });
+    expect(await nextSecond()).toMatchObject({ delivery: "baseline", libraryID: baseline.libraryID, runs: [] });
+    const create = await request("/schedules/tasks", "POST", instanceToken, {
+      id: "report", name: "Report", prompt: "Generate a report", recurrence: "FREQ=DAILY",
+      recurrenceFormat: "rrule", timezone: "UTC", status: "paused", destination: "standalone",
+    }, second.headers);
+    expect(create.status).toBe(201);
+    const trigger = await request("/schedules/tasks/report/run", "POST", instanceToken, {
+      libraryID: baseline.libraryID, requestId: "window-one-run",
+    }, first.headers);
+    expect(trigger.status).toBe(202);
+    const { runId } = await trigger.json() as { runId: string };
+    for (const next of [nextFirst, nextSecond]) {
+      expect(await next()).toMatchObject({
+        delivery: "live", libraryID: baseline.libraryID, eventType: "scheduled.run.created",
+        runs: [expect.objectContaining({ id: runId, taskId: "report" })],
+      });
+    }
+    expect((await request("/session-access/" + first.id, "DELETE", instanceToken)).status).toBe(204);
+    while (await nextFirst()) { /* drain any frames sent before the revocation */ }
+    expect((await request("/schedules/status", "GET", instanceToken, undefined, second.headers)).status).toBe(200);
+    const recovered = await request(
+      "/schedules/tasks/report/run-requests/window-one-run?libraryID=" + baseline.libraryID, "GET",
+      instanceToken, undefined, second.headers,
+    );
+    expect(await recovered.json()).toMatchObject({ status: "accepted", runId });
+  } finally {
+    await server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 it("reconciles the original manual request after a lost response and daemon restart", async () => {
   const root = mkdtempSync(join(tmpdir(), "vk-schedule-receipt-"));

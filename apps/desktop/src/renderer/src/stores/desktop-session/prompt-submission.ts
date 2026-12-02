@@ -129,13 +129,17 @@ export function createPromptSubmissionSender(
           pending.interactiveUiEnabled === true || (mode !== "retry" &&
             (await window.desktop.settings?.getInteractiveUiEnabled?.().catch(() => false)) === true)
         )
-        if (mode === "retry" && pending.requireComputer && pending.libraryID) await checkComputerLibrary()
-        const accepted =
-          mode === "retry" &&
-          (await window.desktop.sessions.checkPromptAccepted({
-            sessionId: pending.sessionId,
-            inputId: pending.id,
-          }))
+        let accepted = false
+        if (mode === "retry") {
+          const access = assertComputerSelection()
+          if (!pending.libraryID) throw new Error("旧发送记录缺少原会话库身份。请核对历史，原草稿已保留。")
+          await checkComputerLibrary()
+          accepted = await access.connection.hasPromptInput({
+            sessionID: pending.sessionId,
+            inputID: pending.id,
+          }, access.signal)
+          assertComputerSelection()
+        }
         if (!get().sessionRuntimes[pending.sessionId]) return
         const current =
           get().sessionRuntimes[pending.sessionId]?.pendingPromptSubmissions[pending.id]

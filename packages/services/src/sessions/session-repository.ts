@@ -7,7 +7,7 @@ import { eq } from "drizzle-orm";
 import { ordinarySessionCreations } from "../session-runtime/schema.js";
 
 import type { AppendEventInput } from "../conversations/commands.js";
-import type { CreateSessionInput, ListSessionsOptions, UpdateSessionInput, ClearSessionWorktreeBindingInput } from "./commands.js";
+import type { CreateSessionInput, ListSessionsOptions, UpdateSessionInput, ClearSessionWorktreeBindingInput, SessionWorktreeCleanupState } from "./commands.js";
 import type { ProjectRecord, SessionEventRecord, SessionRecord } from "@vykor/domain-contracts/sessions";
 
 import { atomicWrite } from "../database/transactions/atomic-write.js";
@@ -35,6 +35,14 @@ class SessionWorktreeBindingError extends Error {
 
 function isOutsideDirectory(pathFromRoot: string): boolean {
   return pathFromRoot === ".." || pathFromRoot.startsWith(`..${sep}`) || isAbsolute(pathFromRoot);
+}
+
+function object(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function matchesWorktree(value: Record<string, unknown> | undefined, expected: ClearSessionWorktreeBindingInput): boolean {
+  return value?.id === expected.id && value.path === expected.path && value.branch === expected.branch;
 }
 
 function isRegisteredDesktopWorktree(input: CreateSessionInput, project: ProjectRecord, cwd: string): boolean {
@@ -191,9 +199,32 @@ export class SessionRepository {
   }
 
   /** This maintenance exception never unlocks ordinary edits to archived sessions. */
+  getWorktreeCleanupState(sessionId: string): SessionWorktreeCleanupState | undefined {
+    const session = this.storage.state.sessions[sessionId];
+    const state = object(object(session?.metadata.desktop)?.worktreeCleanup);
+    if (!state || typeof state.id !== "string" || typeof state.path !== "string" ||
+        typeof state.branch !== "string" || typeof state.disposable !== "boolean" ||
+        (state.status !== "ready" && state.status !== "removing" && state.status !== "removed")) return;
+    return clone(state) as unknown as SessionWorktreeCleanupState;
+  }
+
+  recordWorktreeCleanupState(sessionId: string, state: SessionWorktreeCleanupState): void {
+    atomicWrite(this.storage, () => {
+      this.storage.assertWritable();
+      const session = assertSession(this.storage.state, sessionId);
+      const desktop = object(session.metadata.desktop);
+      if (session.status !== "archived" || !matchesWorktree(object(desktop?.worktree), state) || state.status === "removed")
+        throw new SessionWorktreeBindingError("Worktree binding changed before recording cleanup");
+      this.storage.rollback?.capture(this.storage.state.sessions, sessionId);
+      session.metadata = { ...session.metadata, desktop: { ...desktop, worktreeCleanup: clone(state) } };
+      this.storage.mutations.sessions.add(sessionId);
+    }, this.saveChanges);
+  }
+
   clearWorktreeBinding(
     sessionId: string,
     expected: ClearSessionWorktreeBindingInput,
+    cleanup?: SessionWorktreeCleanupState,
   ): SessionRecord {
     const session = assertSession(this.storage.state, sessionId);
     if (session.status !== "archived")
@@ -214,11 +245,7 @@ export class SessionRepository {
         "Worktree binding metadata cannot be verified",
       );
     const binding = current as Record<string, unknown>;
-    if (
-      binding.id !== expected.id ||
-      binding.path !== expected.path ||
-      binding.branch !== expected.branch
-    )
+    if (!matchesWorktree(binding, expected))
       throw new SessionWorktreeBindingError(
         "Worktree binding changed; refresh before clearing it",
       );
@@ -248,7 +275,10 @@ export class SessionRepository {
       this.storage.assertWritable();
       this.storage.rollback?.capture(this.storage.state.sessions, sessionId);
       const { worktree: _worktree, ...retained } = fields;
-      session.metadata = { ...session.metadata, desktop: retained };
+      session.metadata = { ...session.metadata, desktop: {
+        ...retained,
+        ...(cleanup && { worktreeCleanup: { ...cleanup, status: "removed" } satisfies SessionWorktreeCleanupState }),
+      } };
       session.updatedAt = now();
       this.storage.mutations.sessions.add(sessionId);
       this.appendEvent?.({

@@ -2,6 +2,7 @@ import type {
   CheckPermissionSettingsInput, CheckRuntimeEnvironmentInput, OutputStyleInfo, PermissionDecision,
   PermissionSettingsSnapshot, PersonalizationManagementSnapshot, PortableSettings, PortableSettingsApplyInput, PortableSettingsPreview,
   RuntimeEnvironmentCheck, RuntimeEnvironmentSettingsSnapshot, SaveRuntimeEnvironmentInput, UpdatePersonalizationInput,
+  SettingsPreferences, UpdateSettingsPreferences,
 } from "@vykor/protocol";
 import type { HttpTransport } from "../../transport/http-transport.js";
 
@@ -25,6 +26,14 @@ export class SystemResource {
       "/settings", { method: "PATCH", body: patch, signal: options.signal },
     );
     return settings;
+  }
+
+  preferences(options: RequestOptions = {}): Promise<SettingsPreferences> {
+    return this.transport.request("/settings/preferences", options);
+  }
+
+  updatePreferences(input: UpdateSettingsPreferences, options: RequestOptions = {}): Promise<SettingsPreferences> {
+    return this.transport.request("/settings/preferences", { ...options, method: "PATCH", body: input });
   }
 
   async getProfileStatus(options: RequestOptions = {}): Promise<string> {
@@ -99,8 +108,11 @@ export class SystemResource {
     });
   }
 
-  applyPortable(input: PortableSettingsApplyInput, options: RequestOptions = {}): Promise<Record<string, unknown>> {
-    return this.patchSettings({ importConfiguration: input }, options);
+  async applyPortable(input: PortableSettingsApplyInput, options: RequestOptions = {}): Promise<Record<string, unknown>> {
+    const { settings } = await this.transport.request<{ settings: Record<string, unknown> }>("/settings/portable", {
+      method: "PATCH", body: input, signal: options.signal,
+    });
+    return settings;
   }
 
   personalization(

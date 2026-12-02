@@ -16,7 +16,7 @@ function mountSplash(): void {
 function stubDesktopSessions(sessions: {
   bootstrap?: () => Promise<unknown>
   daemonStatus?: () => Promise<unknown>
-  readAccess?: () => Promise<unknown>
+  connect?: () => Promise<unknown>
 }): void {
   Object.defineProperty(window, "desktop", {
     configurable: true,
@@ -25,7 +25,7 @@ function stubDesktopSessions(sessions: {
       businessData: businessDataFixture,
       sessions: {
         ...sidebarFixture(),
-        ...(sessions.readAccess ? { readAccess: sessions.readAccess } : {}),
+        ...(sessions.connect ? { connect: sessions.connect } : {}),
         daemonStatus:
           sessions.daemonStatus ??
           vi.fn(async () => ({
@@ -51,14 +51,14 @@ describe("desktop session initialize splash", () => {
     vi.unstubAllGlobals()
   })
 
-  it("returns the local shell before a daemon credential becomes available", async () => {
-    let finish!: (value: { baseUrl: string; token: string; expiresAt: number }) => void
-    stubDesktopSessions({ readAccess: () => new Promise(resolve => { finish = resolve }) })
+  it("returns the local shell before the daemon connection is ready", async () => {
+    let finish!: (value: { baseUrl: string; connectionId: string }) => void
+    stubDesktopSessions({ connect: () => new Promise(resolve => { finish = resolve }) })
     const store = useDesktopSessionStore.getState()
     await store.initialize()
     expect(useDesktopSessionStore.getState().outsideProjectWorkspaceRoot).toBe(refreshedBootstrap.outsideProjectWorkspaceRoot)
     expect(useDesktopSessionStore.getState().loadStatus).toBe("loading")
-    finish({ baseUrl: "http://127.0.0.1:4310", token: ("vks1_" + "a".repeat(64)), expiresAt: Date.now() + 60_000 })
+    finish({ baseUrl: "http://127.0.0.1:4310", connectionId: "fixture-connection" })
     await vi.waitFor(() => expect(useDesktopSessionStore.getState().loadStatus).toBe("ready"))
     expect(document.getElementById("startup-loading")?.dataset.startupReady).toBeUndefined()
   })
@@ -139,7 +139,7 @@ describe("desktop session initialize splash", () => {
 
   it("keeps the splash until the error page has rendered after initialize fails", async () => {
     stubDesktopSessions({
-      readAccess: vi.fn(async () => {
+      connect: vi.fn(async () => {
         throw new Error("bootstrap unavailable")
       }),
     })

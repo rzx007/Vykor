@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import { app, Notification, shell } from "electron"
-import type { DesktopSessionRecord } from "../../../shared/session-types"
 import {
   normalizeNotificationEvents,
   type DesktopNotificationEvents,
@@ -10,7 +9,6 @@ import {
   type NotificationTestResult,
 } from "../../../shared/notification-settings-types"
 import { getDesktopPreferences, patchDesktopPreferences } from "./desktop-preferences"
-import { desktopSessionService } from "../session/session-service"
 import {
   isDesktopNotificationMode,
   type DesktopNotificationMode,
@@ -152,21 +150,5 @@ export const desktopNotificationSettingsService = {
     if (process.platform === "darwin")
       return shell.openExternal("x-apple.systempreferences:com.apple.preference.notifications")
     throw new Error("此桌面环境没有统一通知设置入口，请从系统设置手动打开通知设置。")
-  },
-  async resolveSession(sessionId: string): Promise<DesktopSessionRecord | null> {
-    if (typeof sessionId !== "string" || !sessionId.trim()) throw new Error("会话标识无效。")
-    try {
-      return (await (
-        await desktopSessionService.agentClient()
-      ).sessions.get(sessionId)) as DesktopSessionRecord
-    } catch (error) {
-      const value = error as { status?: number; message?: string }
-      if (
-        value.status === 404 ||
-        /session.*not found|session.*does not exist|会话.*不存在|\b404\b/i.test(value.message ?? "")
-      )
-        return null
-      throw error
-    }
   },
 }

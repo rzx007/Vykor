@@ -128,10 +128,9 @@ export function sidebarFixture(
       managedWorkspaceRoots: [],
       outsideProjectWorkspaceRoot: data().outsideProjectWorkspaceRoot,
     })),
-    readAccess: vi.fn(async () => ({
+    connect: vi.fn(async () => ({
       baseUrl,
-      token: "vks1_" + "a".repeat(64),
-      expiresAt: Date.now() + 60_000,
+      connectionId: "fixture-connection",
     })),
     daemonStatus: vi.fn(async () => ({
       phase: "ready",
@@ -141,7 +140,7 @@ export function sidebarFixture(
     })),
     onUpdated: () => () => {},
     onDaemonStatusChanged: () => () => {},
-    onDaemonRestarted: () => () => {},
+    onConnectionClosed: () => () => {},
     onDataDirectoryChanged: () => () => {},
   }
 }
@@ -301,13 +300,13 @@ export function connectSessionCreationFixture(): void {
       input: import("@shared/session-types").EditLatestDesktopPromptInput
     ) => Promise<void>
   }
-  const credential = { baseUrl: "http://127.0.0.1:4310", token: "vks1_" + "a".repeat(64) }
+  const descriptor = { baseUrl: "http://127.0.0.1:4310", connectionId: "fixture-connection" }
   const send = desktop.sendPrompt
   const snapshot = desktop.openTemporary
-  desktop.readAccess = async () => ({ ...credential, expiresAt: Date.now() + 60_000 })
+  desktop.connect = async () => descriptor
   desktop.onDaemonStatusChanged ??= () => () => {}
   desktop.onDataDirectoryChanged ??= () => () => {}
-  desktop.onDaemonRestarted ??= () => () => {}
+  desktop.onConnectionClosed ??= () => () => {}
   const applied = new Set<string>()
   vi.stubGlobal(
     "fetch",
@@ -398,7 +397,7 @@ export function connectSessionCreationFixture(): void {
       return Response.json({ error: "Unexpected session fixture request" }, { status: 404 })
     })
   )
-  sidebarQuery.connect(credential)
+  sidebarQuery.connect(descriptor)
   const detach = attachDesktopSessionEvents()
   onTestFinished(() => {
     detach()
@@ -413,6 +412,7 @@ export function stubOrdinaryPromptWindow(
   const sessions = windowValue.desktop.sessions as
     | (Partial<Window["desktop"]["sessions"]> & {
         openTemporary?: (id: string) => Promise<DesktopSessionView>
+        checkPromptAccepted?: (input: { sessionId: string; inputId: string }) => Promise<boolean>
       })
     | undefined
   const { sendPrompt, checkPromptAccepted, openTemporary, ...native } = sessions ?? {}
@@ -473,6 +473,11 @@ export function stubOrdinaryPromptWindow(
       })
       admitted.add(inputID)
       return { status: "admitted", sessionID, inputID }
+    },
+    async hasPromptInput({ sessionID, inputID }) {
+      return checkPromptAccepted
+        ? await checkPromptAccepted({ sessionId: sessionID, inputId: inputID })
+        : admitted.has(inputID)
     },
     async reconcilePrompt({ sessionID, inputID }) {
       if (!inputID) throw new Error("The fixture requires the original input ID")

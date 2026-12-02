@@ -7,6 +7,7 @@ import type {
 export interface ActivityState {
   cursor: number
   libraryID?: string
+  scheduledLibraryID?: string
   scheduledCursor?: number
   scheduledInitialized?: boolean
   lastScheduledNotifiedCursor?: number

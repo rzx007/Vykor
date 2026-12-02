@@ -1,5 +1,5 @@
 import type {
-  CleanupPreview, CleanupResult, MaintenanceBackupManifest, RuntimeEnvironmentCheck, StorageReport,
+  CleanupPreview, CleanupResult, DiagnosticLog, DiagnosticRunError, MaintenanceBackupManifest, RuntimeEnvironmentCheck, StorageReport,
   StorageRetentionPolicy, UsageFilter, UsagePrice, UsageReport, UsageSettings,
 } from "@vykor/protocol";
 import type { HttpTransport } from "../../transport/http-transport.js";
@@ -28,7 +28,7 @@ export class MaintenanceResource {
     return this.transport.request("/maintenance/readiness", { signal: options.signal });
   }
 
-  storageHealth(options: RequestOptions = {}): Promise<{ writable: boolean; availableBytes: number | null; logsDirectory: string }> {
+  storageHealth(options: RequestOptions = {}): Promise<{ writable: boolean; availableBytes: number | null; logsDirectory?: string }> {
     return this.transport.request("/maintenance/storage/health", { signal: options.signal });
   }
 
@@ -64,7 +64,7 @@ export class MaintenanceResource {
     return this.transport.request("/maintenance/cleanup/policy/run", { method: "POST", signal: options.signal });
   }
 
-  errors(options: RequestOptions = {}): Promise<{ errors: unknown[] }> {
+  errors(options: RequestOptions = {}): Promise<{ errors: DiagnosticRunError[] }> {
     return this.transport.request("/maintenance/errors", { signal: options.signal });
   }
 
@@ -92,7 +92,7 @@ export class MaintenanceResource {
     return this.transport.request("/maintenance/diagnostics/details", { method: "POST", body: input, signal: options.signal });
   }
 
-  logs(options: RequestOptions = {}): Promise<{ logs: unknown[] }> {
+  logs(options: RequestOptions = {}): Promise<{ logs: DiagnosticLog[] }> {
     return this.transport.request("/maintenance/logs", { signal: options.signal });
   }
 

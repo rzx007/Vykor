@@ -18,7 +18,7 @@
 | CLI 单次执行 | `@rzx/client`，本机后台管理使用 `@rzx/client/service` | 参数、终端输出、退出码 | 临时 JSON Session、独立 Run 状态机 |
 | TUI | `@rzx/client` 会话与同步，斜杠管理命令使用内部资源 | 键盘、布局、选择、权限与提问弹框 | 后台 Task/Workflow 真相、第二个 Agent |
 | Web | 浏览器安全的生命周期 SDK + HTTP/SSE | Web 路由、渲染、断线提示 | Node polyfill、直接访问文件和数据库 |
-| Desktop | 普通会话由 renderer 通过 `@rzx/client` 直连 daemon。具名 IPC 提供连接授权、管理操作和原生能力 | 窗口、系统集成、桌面产品操作 | renderer 直连 SQLite、第二份 Run 状态 |
+| Desktop | 普通会话和获准的后台平台操作由可信主窗口通过 `@rzx/client` 直连 daemon。具名 IPC 提供连接授权和原生能力 | 窗口、系统集成、离线桌面产品操作 | renderer 直连 SQLite、第二份 Run 状态 |
 | IDE | 生命周期 SDK + IDE 宿主桥接 | 编辑器选择、diff、workspace 体验 | 绕过 Permission 直接写文件 |
 | Bot | Channel adapter + DurableChannelBridge | 平台鉴权、message ID、ACL、发送 | 独立 Agent history、失败后重跑 Agent |
 | Workflow | Application 提供 repository 和 child host | DAG 计划、task snapshot、重试策略 | 第二套 Session/Job/child 所有权 |
@@ -26,7 +26,7 @@
 
 ## 共享 client 的标准流程
 
-CLI、TUI、Desktop、Web 和 IDE 的普通 Agent 会话直接使用 `@rzx/client`。定时任务、项目、设置和扩展等 daemon 平台能力也使用 SDK 的具名资源，按调用方已有的凭据授权。Desktop 主进程保有管理连接和原生宿主能力，可信页面用限权连接直读普通会话和获准的扩展。 [SDK 资源](../packages/client/src/resources/README.md) · [迁移验收](./superpowers/plans/2026-12-02-daemon-platform-client-unification.md)
+CLI、TUI、Desktop、Web 和 IDE 的普通 Agent 会话直接使用 `@rzx/client`。可信桌面主窗口沿用同一个会话连接，请求定时任务、项目、设置及扩展等获准的 daemon 平台操作。主进程领取和撤销窗口凭据，并处理需要系统或本机状态的操作。 [SDK 资源](../packages/client/src/resources/README.md) · [迁移验收](./superpowers/plans/2026-12-02-daemon-platform-client-unification.md)
 
 1. 调 `/capabilities`，协议版本必须完全匹配。
 2. 获取 Session snapshot。

@@ -1,6 +1,7 @@
 import { registerBusinessDataFlusher } from "@renderer/lib/business-data"
 import { create } from "zustand"
 import type { DesktopActivityUpdate } from "@shared/activity-types"
+import { projectScheduledActivity } from "@shared/scheduled-activity-view"
 import { playNotificationSound } from "@renderer/lib/notification-sound"
 import { normalizeNotificationSounds } from "@shared/settings-types"
 
@@ -20,7 +21,7 @@ import {
   removeBrowserAnnotation,
   updateBrowserAnnotationComment,
 } from "./composer-draft-state"
-import { attachDesktopDaemonStatusEvents, createBootstrapActions } from "./bootstrap-actions"
+import { createBootstrapActions } from "./bootstrap-actions"
 import { createInitialState } from "./initial-state"
 import { createProjectActions } from "./project-actions"
 import { createProjectDetailsCoordinator } from "./project-details-coordinator"
@@ -33,7 +34,6 @@ import { selectActiveSessionRecord } from "./selectors"
 import { createGoalActions } from "./goal-actions"
 import { createApplySessionUpdate } from "./session-view-actions"
 import type { DesktopSessionState } from "./types"
-import { sessionAccessReauthorizeMessage } from "@shared/session-types"
 
 const selectedProjectGitRefreshScheduler = createSelectedProjectGitRefreshScheduler(
   (options) => useDesktopSessionStore.getState().refreshSelectedProjectGit(options),
@@ -46,12 +46,11 @@ const goalRefreshScheduler = createGoalRefreshScheduler(
 let desktopSessionEventSubscriptionCount = 0
 let directObservation: ReturnType<typeof attachDirectSessionObservation> | undefined
 let detachDesktopDaemonStatus: (() => void) | null = null
-let detachDesktopActivity: (() => void) | null = null
+let detachScheduledActivity: (() => void) | null = null
 let detachScopedActivity: (() => void) | null = null
 let refreshSidebarTimer: ReturnType<typeof setTimeout> | undefined
 let activitySidebarRevision = -1
 const seenActivitySessions = new Set<string>()
-let activityAttachGeneration = 0
 const projectDetailsCoordinator = createProjectDetailsCoordinator()
 
 export const useDesktopSessionStore = create<DesktopSessionState>((set, get) => {
@@ -162,7 +161,7 @@ export const useDesktopSessionStore = create<DesktopSessionState>((set, get) => 
       saveActivityPersistence(activity)
       const settingsApi = typeof window === "undefined" ? undefined : window.desktop?.settings
       if ((sounds.length || notifications.length) && settingsApi?.snapshot) {
-        const connection = scoped ? sidebarQuery.connection : undefined
+        const connection = scoped || update.source === "scheduled" ? sidebarQuery.connection : undefined
         void settingsApi
           .snapshot()
           .then((settings) => {
@@ -270,7 +269,6 @@ function attachDirectSessionObservation() {
     const replacedConnection = previous?.connection !== connection
     if (replacedConnection) setState({ sessionView: null, sessionReadAccess: undefined, sessionReadError: undefined })
     void window.desktop?.sessions?.bindHostSession?.(sessionId).catch(() => undefined)
-    let checkingAccess = false
     void observeSession(connection, sessionId, (view, access) => {
       const latest = getState()
       if (latest.activeSessionId !== sessionId || controller.signal.aborted) return
@@ -279,21 +277,9 @@ function attachDirectSessionObservation() {
         clearPersistedActiveSessionId()
         setState({ activeSessionId: null, sessionView: null, sessionReadAccess: undefined, sessionReadError: undefined })
         void window.desktop?.sessions?.unbindHostSession?.().catch(() => undefined)
-        sidebarQuery.disconnect("会话库已变化，请重新授权并选择会话。")
         return
       }
       libraryId = view.libraryID
-      // After an external restart CORS can hide the HTTP 401. Main can verify
-      // the registered instance without broadening the renderer's origin access.
-      if (view.status === "reconnecting" && !checkingAccess) {
-        checkingAccess = true
-        void window.desktop?.sessions?.readAccess?.(false).catch(error => {
-          if (!controller.signal.aborted && sidebarQuery.connection === connection &&
-            error instanceof Error && error.message.includes(sessionAccessReauthorizeMessage)) {
-            sidebarQuery.disconnect(sessionAccessReauthorizeMessage)
-          }
-        }).finally(() => { checkingAccess = false })
-      }
       const current = latest.sessionView
       if (view.event?.type === "session.message.part.delta" && current?.session.id === sessionId) {
         setState({ sessionView: { ...current, cursor: view.cursor, parts: view.parts as typeof current.parts } })
@@ -358,6 +344,7 @@ export function attachScopedSessionActivity(options: {
         ...createActivityState(libraryID ? readActivityPersistence(libraryID) : undefined),
         libraryID,
         scheduledRuns: activity.scheduledRuns,
+        scheduledLibraryID: activity.scheduledLibraryID,
         scheduledCursor: activity.scheduledCursor,
         scheduledInitialized: activity.scheduledInitialized,
         lastScheduledNotifiedCursor: activity.lastScheduledNotifiedCursor,
@@ -415,32 +402,54 @@ export function attachScopedSessionActivity(options: {
   }
 }
 
+function attachScheduledActivity(): () => void {
+  let controller: AbortController | undefined
+  const synchronize = () => {
+    controller?.abort()
+    const connection = sidebarQuery.connection
+    const schedule = connection?.platform?.schedule
+    useDesktopSessionStore.setState(({ activity }) => ({
+      activity: { ...activity, scheduledRuns: {}, scheduledInitialized: false },
+    }))
+    if (!connection || !schedule) return
+    controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, connection.signal])
+    void (async () => {
+      for await (const { runs, ...change } of schedule.activity({ signal })) {
+        if (signal.aborted || sidebarQuery.connection !== connection) return
+        const state = useDesktopSessionStore.getState()
+        if (change.libraryID !== state.activity.scheduledLibraryID) {
+          useDesktopSessionStore.setState(({ activity }) => ({
+            activity: {
+              ...activity, scheduledLibraryID: change.libraryID, scheduledCursor: 0, scheduledInitialized: false,
+              lastScheduledNotifiedCursor: 0, deletedTaskSeqById: {}, lastDeletedTaskId: undefined,
+            },
+          }))
+        }
+        state.applyActivityUpdate({
+          ...change, source: "scheduled", sessions: [],
+          scheduled: runs.map(run => projectScheduledActivity(run, change.cursor)),
+        })
+      }
+    })().catch(() => undefined)
+  }
+  const unsubscribe = sidebarQuery.subscribe(synchronize)
+  synchronize()
+  return () => {
+    controller?.abort()
+    unsubscribe()
+  }
+}
+
 export function attachDesktopSessionEvents(): () => void {
   if (desktopSessionEventSubscriptionCount === 0) {
-    detachDesktopDaemonStatus = attachDesktopDaemonStatusEvents({
-      set: useDesktopSessionStore.setState,
-      get: useDesktopSessionStore.getState,
-      projectDetailsCoordinator,
-    })
+    detachDesktopDaemonStatus = useDesktopSessionStore.getState().attachDaemonEvents()
     detachScopedActivity = attachScopedSessionActivity()
     if (!directObservation) {
       directObservation = attachDirectSessionObservation()
       void directObservation.synchronize()
     }
-    if (typeof window.desktop.scheduledActivity?.onUpdated === "function") {
-      const generation = ++activityAttachGeneration
-      detachDesktopActivity = window.desktop.scheduledActivity.onUpdated((update) => {
-        useDesktopSessionStore.getState().applyActivityUpdate({ ...update, source: "scheduled", sessions: [] })
-      })
-      void window.desktop.scheduledActivity
-        .open()
-        .then((baseline) => {
-          if (generation === activityAttachGeneration) {
-            useDesktopSessionStore.getState().applyActivityUpdate({ ...baseline, source: "scheduled", sessions: [] })
-          }
-        })
-        .catch(() => undefined)
-    }
+    detachScheduledActivity = attachScheduledActivity()
 
   }
   desktopSessionEventSubscriptionCount += 1
@@ -455,11 +464,10 @@ export function attachDesktopSessionEvents(): () => void {
     directObservation?.dispose()
     directObservation = undefined
     detachDesktopDaemonStatus?.()
-    detachDesktopActivity?.()
+    detachScheduledActivity?.()
     detachScopedActivity?.()
-    activityAttachGeneration += 1
     detachDesktopDaemonStatus = null
-    detachDesktopActivity = null
+    detachScheduledActivity = null
     detachScopedActivity = null
     selectedProjectGitRefreshScheduler.reset()
     goalRefreshScheduler.reset()

@@ -3,6 +3,7 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ProviderDefaultsSnapshot } from "@shared/provider-defaults-types"
+import { VykorApiError } from "@rzx/client"
 
 const mocks = vi.hoisted(() => ({ toastError: vi.fn(), toastSuccess: vi.fn(), setState: vi.fn() }))
 vi.mock("@renderer/lib/toast", () => ({
@@ -11,6 +12,8 @@ vi.mock("@renderer/lib/toast", () => ({
 vi.mock("@renderer/stores/desktop-session", () => ({
   useDesktopSessionStore: { setState: mocks.setState },
 }))
+vi.mock("@renderer/stores/desktop-session/sidebar-query", () => ({ useSidebarConnection: () => connection }))
+let connection: unknown
 vi.mock("../provider-brand-icons", () => ({ resolveProviderBrandIcon: () => undefined }))
 import { ProviderDefaultsControl } from "../provider-defaults-control"
 
@@ -22,7 +25,7 @@ const initial: ProviderDefaultsSnapshot = {
   revision: "original",
   verified: {},
   fastModeAvailable: false,
-  fastModeReason: "当前服务未提供独立加速参数",
+  fastModeReason: "当前连接没有提供模型服务加速；快速回答偏好只调整回答方式，不代表请求加速。",
   models: [
     {
       id: "model-a",
@@ -48,6 +51,7 @@ describe("automatic model defaults", () => {
       }) => Promise<ProviderDefaultsSnapshot>
     >()
   const setDefaultModel = vi.fn()
+  const listVerified = vi.fn(async () => ({}))
   const onChanged = vi.fn(async () => {})
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
@@ -59,10 +63,20 @@ describe("automatic model defaults", () => {
       .mockReset()
       .mockImplementation(async (input) => ({ ...initial, effort: input.effort, revision: "next" }))
     setDefaultModel.mockReset()
-    Object.defineProperty(window, "desktop", {
-      configurable: true,
-      value: { providerDefaults: { snapshot, updateEffort }, sessions: { setDefaultModel } },
-    })
+    listVerified.mockReset().mockResolvedValue({})
+    connection = {
+      signal: new AbortController().signal,
+      platform: { providers: {
+        getDefaultModel: () => snapshot(),
+        listVerifiedConnections: listVerified,
+        updateDefaultModel: async (input: { provider?: string; effort: string | null; expectedRevision: string }) => {
+          if (!input.provider) return updateEffort(input)
+          const result = await setDefaultModel(input)
+          return result?.defaultModel ? { ...initial, models: result.models, model: result.defaultModel,
+            provider: result.defaultProvider, revision: "next", effort: input.effort } : snapshot()
+        },
+      } },
+    }
     container = document.createElement("div")
     document.body.append(container)
     root = createRoot(container)
@@ -155,7 +169,7 @@ describe("automatic model defaults", () => {
   })
 
   it("rolls back failed changes, does not retry automatically, and allows a fresh read", async () => {
-    updateEffort.mockRejectedValueOnce(new Error("设置已被修改，请重新读取"))
+    updateEffort.mockRejectedValueOnce(new VykorApiError("设置已被修改，请重新读取", 409, null))
     await render()
     await choose("深入思考")
     await advance()
@@ -173,7 +187,7 @@ describe("automatic model defaults", () => {
 
   it("shows active-work rejection as a toast and restores the actual saved choice", async () => {
     const message = "当前有任务正在运行。请等待任务结束或停止任务后，再修改该设置。"
-    updateEffort.mockRejectedValueOnce(new Error(message))
+    updateEffort.mockRejectedValueOnce(new VykorApiError(message, 409, null))
     await render()
     await choose("深入思考")
     await advance()
@@ -237,7 +251,7 @@ describe("automatic model defaults", () => {
       root!.unmount()
       root = null
     })
-    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith("网络不可用")
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith("默认模型变更结果待核对。请重新读取后再操作。")
   })
 
   it("waits for a save from the previous mount before reading defaults again", async () => {
@@ -291,7 +305,7 @@ describe("automatic model defaults", () => {
         await act(async () => option.click())
       }
       await advance()
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain("写入后的读取失败")
+      expect(container.querySelector('[role="alert"]')).toBeNull()
       if (kind === "effort") expect(button("深入思考")?.getAttribute("aria-pressed")).toBe("true")
       else expect(container.querySelector("p")?.textContent).not.toBe("Model A")
       expect(container.textContent).toContain(kind === "effort" ? "Model A" : "Model B")
@@ -309,7 +323,7 @@ describe("automatic model defaults", () => {
   })
 
   it("retains a reread action if active work rejects the save and recovery cannot read", async () => {
-    updateEffort.mockRejectedValueOnce(new Error("当前有任务正在运行，请稍后重试"))
+    updateEffort.mockRejectedValueOnce(new VykorApiError("当前有任务正在运行，请稍后重试", 409, null))
     snapshot.mockResolvedValueOnce(initial).mockRejectedValueOnce(new Error("读取失败"))
     await render()
     await choose("深入思考")
@@ -465,9 +479,8 @@ describe("automatic model defaults", () => {
 
   it("requires a fresh read instead of showing stale defaults if the model saved but its snapshot failed", async () => {
     const models = [...initial.models, { ...initial.models[0]!, id: "model-b", label: "Model B" }]
-    snapshot
-      .mockResolvedValueOnce({ ...initial, models })
-      .mockRejectedValueOnce(new Error("读取失败"))
+    snapshot.mockResolvedValueOnce({ ...initial, models })
+    listVerified.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("读取失败"))
     setDefaultModel.mockResolvedValueOnce({
       models,
       defaultModel: "model-b",

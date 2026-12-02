@@ -81,7 +81,7 @@ beforeEach(async () => {
   lifetime = new AbortController()
   scopedClient = {
     sessions: { getState: async () => ({ session: { id: "original", status: "idle" }, permissions: pending,
-      runs: [{ id: "run-1", metadata: {} }] }) },
+      runs: [{ id: "run-1", sessionId: "original", status: "running", metadata: {} }] }) },
     session: {
       library: async () => currentLibrary,
       goal: async () => goal,
@@ -160,10 +160,22 @@ describe("native notification actions", () => {
     expect(state.shown.at(-1)?.body).toContain("先用原文字核对")
   })
 
-  it.each([{ hostPrivate: true }, { pluginAppAction: true }])("only opens host Run approvals (%j)", async metadata => {
+  it("offers approval for an ordinary request on a Computer Run", async () => {
     vi.spyOn(scopedClient.sessions, "getState").mockResolvedValue({
       session: { id: "original", status: "idle" }, permissions: pending,
-      runs: [{ id: "run-1", metadata }],
+      runs: [{ id: "run-1", sessionId: "original", status: "running", metadata: { hostPrivate: true } }],
+    } as never)
+    const native = (await notice({ title: "Vykor", body: "", sessionId: "original", permissionId: "p1" }, "审批"))!
+    expect(native.toastXml).toContain('content="允许本次"')
+    await actions.handleNotificationActivation(activation(native, "action", { actionIndex: 0 }))
+    expect(approvals).toMatchObject([{ id: "p1", input: { runID: "run-1", decision: "once" } }])
+  })
+
+  it("leaves private Computer approval to the window host", async () => {
+    vi.spyOn(scopedClient.sessions, "getState").mockResolvedValue({
+      session: { id: "original", status: "idle" },
+      permissions: pending.map(request => ({ ...request, toolName: "Computer", payload: { computerApproval: true } })),
+      runs: [{ id: "run-1", sessionId: "original", status: "running", metadata: { hostPrivate: true } }],
     } as never)
     const native = (await notice({ title: "Vykor", body: "", sessionId: "original", permissionId: "p1" }, "审批"))!
     expect(native.toastXml).not.toContain('content="允许本次"')

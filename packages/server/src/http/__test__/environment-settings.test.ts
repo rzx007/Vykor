@@ -61,6 +61,31 @@ it("uses the daemon project and active default for environment and permission se
     });
     expect(rejected.status).toBe(400);
     expect(await (await call(permissions)).json()).toMatchObject({ sandbox: { enabled: false } });
+    const narrow = "/settings/preferences";
+    const preferences = await (await call(narrow)).json();
+    expect(preferences).toMatchObject({ maxTurns: expect.any(Number), autoReview: { mode: expect.any(String) } });
+    expect(preferences).not.toHaveProperty("sandbox");
+    expect(preferences).not.toHaveProperty("agentEnvironment");
+    expect((await call(narrow, "PATCH", { showReasoning: true, provider: "custom" })).status).toBe(400);
+    expect((await call(narrow, "PATCH", { maxTurns: 3 })).status).toBe(400);
+    const changed = await call(narrow, "PATCH", { maxTurns: 3, expectedMaxTurns: preferences.maxTurns });
+    expect(changed.status).toBe(200);
+    expect(await changed.json()).toMatchObject({ maxTurns: 3 });
+    expect((await call(narrow, "PATCH", { maxTurns: 4, expectedMaxTurns: preferences.maxTurns })).status).toBe(409);
+
+    const session = daemon.server.application.commands.createSession({ cwd, model: "fixture" });
+    const broker = daemon.server.application.permissions;
+    const pending = broker.ask({ sessionId: session.id, toolName: "Write", input: { path: "private-fixture.txt" } });
+    const request = broker.listRequests({ sessionId: session.id, status: "pending" })[0]!;
+    broker.reply({ requestId: request.id, status: "approved", decision: "session" });
+    await pending;
+    const summaries = "/permissions/approvals/summary";
+    expect(await (await call(summaries)).json()).toEqual({ approvals: [{
+      id: request.id, sessionId: session.id, toolName: "Write", updatedAt: expect.any(Number),
+    }] });
+    const revoked = await call(`/permissions/approvals/${request.id}/revoke`, "POST");
+    expect(await revoked.json()).toEqual({ revoked: true });
+    expect(await (await call(summaries)).json()).toEqual({ approvals: [] });
   } finally {
     await daemon?.server.close();
     vi.unstubAllEnvs();

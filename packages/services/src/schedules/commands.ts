@@ -38,9 +38,15 @@ export interface CreateScheduledRunInput {
   taskId: string;
   cause: ScheduledRunCause;
   scheduledFor: number;
+  originalTarget?: ScheduledRunTarget;
+}
+
+export interface ScheduledRunTarget {
+  projectIds: string[];
 }
 
 export interface UpdateScheduledRunInput {
+  originalTarget?: ScheduledRunTarget;
   status?: ScheduledRunStatus;
   sessionId?: string;
   runId?: string;

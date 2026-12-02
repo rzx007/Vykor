@@ -1,6 +1,7 @@
-import { decodeClearedSessionWorktreeBinding } from "@vykor/protocol";
+import { ProtocolDataError } from "@vykor/protocol";
 import type {
-  ClearSessionWorktreeBindingInput, ManagedProjectInspection, ManagedProjectRecord, ProjectGitState, SessionRecord,
+  ManagedGitWorktree, ManagedProjectInspection, ManagedProjectRecord, ProjectGitState,
+  ProjectGitSettings, ProjectGitSettingsInput, UpdateProjectGitIdentityInput,
 } from "@vykor/protocol";
 import type { HttpTransport } from "../../transport/http-transport.js";
 
@@ -61,6 +62,14 @@ export class ProjectResource {
     return this.transport.request("/projects/git", { query: { path }, signal: options.signal });
   }
 
+  gitSettings({ projectId, environment }: ProjectGitSettingsInput, options: RequestOptions = {}): Promise<ProjectGitSettings> {
+    return this.transport.request("/projects/git/settings", { query: { projectId, environment }, signal: options.signal });
+  }
+
+  updateGitIdentity(input: UpdateProjectGitIdentityInput, options: RequestOptions = {}): Promise<ProjectGitSettings> {
+    return this.transport.request("/projects/git/identity", { method: "PATCH", body: input, signal: options.signal });
+  }
+
   checkoutBranch(input: BranchInput, options: RequestOptions = {}): Promise<ManagedProjectInspection> {
     return this.transport.request("/projects/branches/checkout", {
       method: "POST", body: input, signal: options.signal,
@@ -73,15 +82,24 @@ export class ProjectResource {
     });
   }
 
-  async clearWorktreeBinding(
-    { sessionId, ...body }: ClearSessionWorktreeBindingInput & { sessionId: string },
-    options: RequestOptions = {},
-  ): Promise<SessionRecord> {
-    const { session } = await this.transport.request<{ session: SessionRecord }>(
-      `/sessions/${encodeURIComponent(sessionId)}/worktree-cleared`,
-      { method: "POST", body, signal: options.signal },
+  async listWorktrees(options: RequestOptions = {}): Promise<ManagedGitWorktree[]> {
+    const result = await this.transport.request<{ worktrees: ManagedGitWorktree[] }>("/worktrees", options);
+    if (!Array.isArray(result?.worktrees)) throw new ProtocolDataError("Worktree list must contain worktrees", "worktrees");
+    return result.worktrees;
+  }
+
+  async cleanupWorktree({ id }: { id: string }, options: RequestOptions = {}): Promise<void> {
+    const result = await this.transport.request<{ removed: boolean }>(
+      `/worktrees/${encodeURIComponent(id)}/cleanup`, { ...options, method: "POST", body: {} },
     );
-    return decodeClearedSessionWorktreeBinding(session, sessionId);
+    if (result?.removed !== true) throw new ProtocolDataError("Worktree cleanup was not confirmed", "removed");
+  }
+
+  async setWorktreeDisposable({ id, disposable }: { id: string; disposable: boolean }, options: RequestOptions = {}): Promise<void> {
+    await this.transport.requestResponse(
+      `/worktrees/${encodeURIComponent(id)}/disposable`,
+      { ...options, method: "PATCH", body: JSON.stringify({ disposable }), headers: { "content-type": "application/json" } },
+    );
   }
 
   private async patch(

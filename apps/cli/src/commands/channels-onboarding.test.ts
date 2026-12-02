@@ -9,17 +9,21 @@ import {
 function fakeClient(overrides: Partial<Record<string, unknown>> = {}) {
   const channels = {
     startFeishuRegistration: vi.fn(async () => ({
+      instanceId: "test-instance",
       state: "qr_ready",
       attempt: 1,
       domain: "feishu",
       qrUrl: "https://open.feishu.cn/x",
     })),
     feishuRegistrationStatus: vi.fn(async () => ({
+      instanceId: "test-instance",
       state: "succeeded",
       attempt: 1,
       domain: "feishu",
-    })),
+    })).mockResolvedValueOnce({ instanceId: "test-instance", state: "idle", attempt: 0, domain: "feishu" }),
+    getFeishuRegistrationRequest: vi.fn(async () => ({ status: "not_received" })),
     cancelFeishuRegistration: vi.fn(async () => ({
+      instanceId: "test-instance",
       state: "cancelled",
       attempt: 1,
       domain: "feishu",
@@ -61,7 +65,9 @@ describe("runChannelsAddFeishu", () => {
     } as never);
 
     expect(result).toMatchObject({ ok: true, appId: "cli_scanned", domain: "feishu" });
-    expect(client.channels.startFeishuRegistration).toHaveBeenCalledWith({ domain: "feishu" });
+    expect(client.channels.startFeishuRegistration).toHaveBeenCalledWith({
+      domain: "feishu", instanceId: "test-instance", expectedAttempt: 0, requestId: expect.any(String),
+    });
     const logs = log.mock.calls.map(([message]) => String(message)).join("\n");
     expect(logs).toContain("vk channels serve");
     expect(logs).toContain("使用长连接接收事件");
@@ -70,6 +76,7 @@ describe("runChannelsAddFeishu", () => {
   it("scan path surfaces a missing-open-id warning", async () => {
     const client = fakeClient({
       feishuRegistrationStatus: vi.fn(async () => ({
+        instanceId: "test-instance",
         state: "succeeded",
         attempt: 1,
         domain: "feishu",
@@ -96,6 +103,7 @@ describe("runChannelsAddFeishu", () => {
   it("reports a lost registration when the daemon forgets an active scan", async () => {
     const client = fakeClient({
       feishuRegistrationStatus: vi.fn(async () => ({
+        instanceId: "test-instance",
         state: "idle",
         attempt: 1,
         domain: "feishu",

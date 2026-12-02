@@ -1,9 +1,11 @@
 import { normalizeApprovalMode } from "@rzx/client"
-import type {
-  DesktopBootstrapData,
-  DesktopProject,
-  DesktopSessionHostInfo,
-  DesktopWorkspaceMode,
+import {
+  isRetryableSessionConnectionError,
+  type DesktopBootstrapData,
+  type DesktopProject,
+  type DesktopSessionConnectResult,
+  type DesktopSessionHostInfo,
+  type DesktopWorkspaceMode,
 } from "@shared/session-types"
 import { normalizeDesktopAttachmentSupport, resolveDesktopAttachmentSupport } from "@shared/attachment-types"
 
@@ -27,13 +29,15 @@ import { usesDirectSessionRead } from "./session-observation"
 import { selectActiveSessionRecord } from "./selectors"
 
 const emptySidebarScope = { sessions: new Set<string>(), projects: new Set<string>() }
-let storageGeneration = 0
-
 export function createBootstrapActions(context: DesktopStoreContext): BootstrapActions {
   const { get, set } = context
   let generation = 0
   let runtimeGeneration = 0
+  let storageGeneration = 0
   let startup: { dataRootGeneration: number; result: Promise<void> } | undefined
+  let needsInitialSnapshot = true
+  let pendingClosures: Set<string> | undefined
+  let requestRecovery: (() => void) | undefined
 
   let recovery: typeof startup
   let recoveredInputs: { dataRootGeneration: number; ids: Set<string> } | undefined
@@ -78,7 +82,7 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
     return result
   }
 
-  const refresh = async (initial = false, initialHost?: DesktopSessionHostInfo, sidebarOnly = false, renew = false): Promise<void> => {
+  const refresh = async (initial = false, initialHost?: DesktopSessionHostInfo, sidebarOnly = false): Promise<void> => {
     const revision = ++generation
     const runtimeRevision = sidebarOnly ? undefined : ++runtimeGeneration
     const dataRootGeneration = storageGeneration
@@ -93,10 +97,19 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
     try {
       const api = window.desktop.sessions
       const host = initialHost ?? await api.hostInfo()
-      if (renew) sidebarQuery.disconnect("正在重新申领会话凭据。")
-      const credential = await api.readAccess(renew)
-      if (revision !== generation) return
-      const connection = sidebarQuery.connect(credential)
+      if (revision !== generation || dataRootGeneration !== storageGeneration) return
+      const closed = new Set<string>()
+      pendingClosures = closed
+      let descriptor: DesktopSessionConnectResult
+      try {
+        descriptor = await api.connect()
+      } finally {
+        if (pendingClosures === closed) pendingClosures = undefined
+      }
+      if (revision !== generation || dataRootGeneration !== storageGeneration) return
+      if ("retryableError" in descriptor) throw new TypeError(descriptor.retryableError)
+      if (closed.has(descriptor.connectionId)) throw new TypeError("后台窗口连接已关闭。")
+      const connection = sidebarQuery.connect(descriptor)
       const directoryCursor = get().activity.cursor
       const listsReady = connection.list(host)
       const runtimeReady = sidebarOnly ? undefined : listsReady.then(async lists => {
@@ -133,7 +146,7 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
         })
       }).catch(() => undefined)
       const received = await listsReady
-      if (revision !== generation || connection.signal.aborted) return
+      if (revision !== generation || dataRootGeneration !== storageGeneration || connection.signal.aborted) return
       set(state => {
         const current = (row: { id: string }) => acceptSidebarRow(state.activity, row.id, directoryCursor)
         const lists = { ...received, sessions: received.sessions.filter(current), archivedSessions: received.archivedSessions.filter(current) }
@@ -180,6 +193,7 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
       }
       if (initial) {
         if (revision !== generation || connection.signal.aborted) return
+        needsInitialSnapshot = false
         const sessionId = !get().activeSessionId && restoredSessionId === readPersistedActiveSessionId()
           ? restoredSessionId : null
         const selectedProject = get().selectedProject
@@ -200,7 +214,7 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
       }
       if (!initial) await runtimeReady
     } catch (error) {
-      if (revision !== generation) return
+      if (revision !== generation || dataRootGeneration !== storageGeneration) return
       const message = errorMessage(error)
       sidebarQuery.disconnect(message)
       set(state => ({
@@ -211,6 +225,7 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
         archivedSessions: [],
         appOperations: failScopedOperation(state.appOperations, operationId, message, Date.now()),
       }))
+      if (isRetryableSessionConnectionError(error)) requestRecovery?.()
       throw error
     } finally {
       set(state => {
@@ -218,6 +233,103 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
         if (operation?.phase !== "pending") return state
         return { appOperations: removeScopedOperation(state.appOperations, operationId) }
       })
+    }
+  }
+
+  function attachDaemonEvents(): () => void {
+    let retry: ReturnType<typeof setTimeout> | undefined
+    let retryDelay = 1_500
+    let running: Promise<void> | undefined
+    let queued = false
+    let detached = false
+    let connectionId = sidebarQuery.connection?.readAccessId
+
+    const scheduleReconnect = (immediate = false) => {
+      if (detached || sidebarQuery.connection) return
+      queued = true
+      if (retry || running) return
+      retry = setTimeout(reconnect, immediate ? 0 : retryDelay)
+      if (!immediate) retryDelay = Math.min(retryDelay * 2, 15_000)
+    }
+
+    function reconnect(): void {
+      retry = undefined
+      queued = false
+      if (detached || sidebarQuery.connection) return
+      const generation = storageGeneration
+      const attempt = refresh(needsInitialSnapshot).then(async () => {
+        const state = get()
+        if (!detached && generation === storageGeneration &&
+            !usesDirectSessionRead(selectActiveSessionRecord(state) ?? undefined))
+          await state.resyncActiveSessionSnapshot()
+      }).catch(() => undefined).finally(() => {
+        if (running !== attempt) return
+        running = undefined
+        if (sidebarQuery.connection) retryDelay = 1_500
+        if (queued) scheduleReconnect()
+      })
+      running = attempt
+    }
+
+    requestRecovery = scheduleReconnect
+    const clearLists = (): void => set({
+      sidebarScope: emptySidebarScope, projects: [], sessions: [], archivedSessions: [],
+    })
+
+    const detachSidebar = sidebarQuery.subscribe(() => {
+      const connection = sidebarQuery.connection
+      if (connection) {
+        connectionId = connection.readAccessId
+        queued = false
+        clearTimeout(retry)
+        retry = undefined
+        if (!running) retryDelay = 1_500
+      } else clearLists()
+    })
+
+    const detachStatus = window.desktop.sessions.onDaemonStatusChanged((daemonStatus) => {
+      set({ daemonStatus })
+      if (daemonStatus.phase === "ready" && !get().composerRecoveryReady) {
+        const generation = storageGeneration
+        void restoreComposerRecovery().then(async () => {
+          if (generation === storageGeneration) await restoreComposerRecovery()
+        })
+      }
+    })
+
+    const detachData = window.desktop.sessions.onDataDirectoryChanged(() => {
+      storageGeneration += 1
+      needsInitialSnapshot = true
+      connectionId = undefined
+      pendingClosures = undefined
+      running = undefined
+      queued = false
+      clearTimeout(retry)
+      retry = undefined
+      retryDelay = 1_500
+      sidebarQuery.disconnect("后台数据目录已变化。")
+      clearPersistedActiveSessionId()
+      clearComposerRecovery()
+      set({ ...createInitialState(), sidebarScope: emptySidebarScope })
+      void get().initialize()
+    })
+
+    const detachConnectionClosed = window.desktop.sessions.onConnectionClosed(closedId => {
+      pendingClosures?.add(closedId)
+      if (connectionId !== closedId) return
+      connectionId = undefined
+      sidebarQuery.disconnect("后台连接已关闭，正在重新连接。")
+      scheduleReconnect(true)
+    })
+
+    return () => {
+      detached = true
+      requestRecovery = undefined
+      clearTimeout(retry)
+      detachSidebar()
+      detachStatus()
+      detachData()
+      detachConnectionClosed()
     }
   }
 
@@ -236,7 +348,9 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
         const host = await api.hostInfo()
         if (dataRootGeneration !== storageGeneration) return
         set({ outsideProjectWorkspaceRoot: host.outsideProjectWorkspaceRoot })
-        void api.daemonStatus().then(daemonStatus => set({ daemonStatus })).catch(() => undefined)
+        void api.daemonStatus().then(daemonStatus => {
+          if (dataRootGeneration === storageGeneration) set({ daemonStatus })
+        }).catch(() => undefined)
         void restoreComposerRecovery()
         void refresh(true, host).catch(() => undefined)
       })().catch(() => {
@@ -247,53 +361,10 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
       startup = { dataRootGeneration, result }
       return result
     },
+    attachDaemonEvents,
     restoreComposerRecovery,
     refreshBootstrap: () => refresh(),
-    refreshSidebar: renew => refresh(false, undefined, true, renew),
-  }
-}
-
-export function attachDesktopDaemonStatusEvents(context: DesktopStoreContext): () => void {
-  const clearLists = (): void => context.set({
-    sidebarScope: emptySidebarScope, projects: [], sessions: [], archivedSessions: [],
-  })
-  const detachSidebar = sidebarQuery.subscribe(() => {
-    if (!sidebarQuery.connection) clearLists()
-  })
-  const detachStatus = window.desktop.sessions.onDaemonStatusChanged((daemonStatus) => {
-    const connection = sidebarQuery.connection
-    if (connection && (daemonStatus.phase !== "ready" || daemonStatus.url !== connection.baseUrl))
-      sidebarQuery.disconnect("后台连接已变化。")
-    context.set({ daemonStatus })
-    if (daemonStatus.phase === "ready" && !context.get().composerRecoveryReady) {
-      const generation = storageGeneration
-      void context.get().restoreComposerRecovery().then(async () => {
-        if (generation === storageGeneration) await context.get().restoreComposerRecovery()
-      })
-    }
-  })
-  const detachData = window.desktop.sessions.onDataDirectoryChanged(() => {
-    storageGeneration += 1
-    sidebarQuery.disconnect("后台数据目录已变化。")
-    clearPersistedActiveSessionId()
-    clearComposerRecovery()
-    context.set({ ...createInitialState(), sidebarScope: emptySidebarScope })
-    void context.get().initialize()
-  })
-  const detachRestart = window.desktop.sessions.onDaemonRestarted(() => {
-    sidebarQuery.disconnect("后台已重启。")
-    void context.get().refreshBootstrap().then(async () => {
-      const state = context.get()
-      // Ordinary views already observe the replacement SDK connection.
-      if (!usesDirectSessionRead(selectActiveSessionRecord(state) ?? undefined))
-        await state.resyncActiveSessionSnapshot()
-    }, () => undefined)
-  })
-  return () => {
-    detachSidebar()
-    detachStatus()
-    detachData()
-    detachRestart()
+    refreshSidebar: () => refresh(false, undefined, true),
   }
 }
 

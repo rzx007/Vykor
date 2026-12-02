@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest"
+import { VykorApiError } from "@rzx/client"
 import {
   businessDataFixture,
   businessDataSnapshot,
@@ -12,6 +13,7 @@ import {
 import { attachDesktopSessionEvents, useDesktopSessionStore } from "../store"
 import { emptySessionView, resetDesktopSessionStore, refreshedBootstrap, sidebarFixture } from "../store-test-fixtures"
 import { decodeComposerRecovery, exportComposerRecovery, importLegacyComposerRecovery, readComposerRecovery } from "../composer-recovery"
+import { sidebarQuery, type SidebarConnection } from "../sidebar-query"
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -337,7 +339,7 @@ it("reads an already imported composer while offline without classifying legacy 
   }
 })
 
-it("filters old memory and linked-chat bodies before import and preserves the source", async () => {
+it("uses the current workbench connection to classify legacy drafts and preserves private source data", async () => {
   resetDesktopSessionStore()
   localStorage.clear()
   const source = JSON.stringify({
@@ -346,18 +348,24 @@ it("filters old memory and linked-chat bodies before import and preserves the so
       "session:persistent-child": draft("persist"),
       "session:memory": draft("PRIVATE"),
       "session:missing": draft("UNKNOWN PRIVATE"),
+      "session:inaccessible": draft("UNAVAILABLE PRIVATE"),
       "linked-chat:source": draft("LINKED PRIVATE"),
       "new-conversation": draft("new"),
     },
     submissions: [],
   })
   localStorage.setItem("vykor.desktop.composer-recovery.v1", source)
-  vi.spyOn(businessDataFixture, "classifySessions").mockResolvedValue({
-    "persistent-child": "persistent",
-    memory: "memory",
-    missing: "unknown",
-  })
-  const imported = vi.spyOn(businessDataFixture, "importLegacy")
+  const { classifySessions: _legacy, ...businessData } = businessDataFixture
+  vi.stubGlobal("window", { desktop: { businessData } })
+  const readSession = vi.fn<SidebarConnection["readSession"]>()
+    .mockResolvedValueOnce({ id: "persistent-child", storage: "sqlite" })
+    .mockResolvedValueOnce({ id: "memory", storage: "memory" })
+    .mockResolvedValueOnce(null)
+    .mockRejectedValueOnce(new VykorApiError("Session target unavailable", 403, {}))
+  vi.spyOn(sidebarQuery, "connection", "get").mockReturnValue({
+    signal: new AbortController().signal, readSession,
+  } as unknown as SidebarConnection)
+  const imported = vi.spyOn(businessData, "importLegacy")
   await importLegacyComposerRecovery()
   const restored = await readComposerRecovery()
   expect(Object.keys(restored.composerDraftsByScope).sort()).toEqual([
@@ -365,7 +373,8 @@ it("filters old memory and linked-chat bodies before import and preserves the so
     "session:persistent-child",
   ])
   expect(JSON.stringify(imported.mock.calls)).not.toContain("PRIVATE")
-  expect(imported.mock.calls[0]?.[3]).toEqual(["missing"])
+  expect(readSession.mock.calls.flat()).toEqual(["persistent-child", "memory", "missing", "inaccessible"])
+  expect(imported.mock.calls[0]?.[3]).toEqual(["missing", "inaccessible"])
   expect(localStorage.getItem("vykor.desktop.composer-recovery.v1")).toBe(source)
 })
 it("exports only known note and SHA-256 image keys and retains all legacy copies", async () => {

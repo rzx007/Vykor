@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { createInitialClientState, type SessionGoal } from "@rzx/client"
-import { projectScheduledActivity } from "../activity-projection"
+import { projectScheduledActivity } from "@shared/scheduled-activity-view"
 import { projectSessionActivity } from "./activity-fixtures"
 
 const session = {

@@ -214,6 +214,7 @@ export interface PluginService {
     archivePath: string;
     expectedArchiveDigest: string;
     approvedPermissions: string[];
+    validateBeforeCommit?: () => Promise<void>;
   }): Promise<{ message: string }>;
   previewGit?(input: {
     cwd: string;

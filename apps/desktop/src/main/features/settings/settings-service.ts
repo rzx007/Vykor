@@ -1,5 +1,3 @@
-import type { ProtocolClient, VykorClient } from "@rzx/client"
-
 import {
   buildDesktopSettingsSnapshot,
   isDesktopNotificationMode,
@@ -13,36 +11,23 @@ import type {
   DesktopLinkOpeningMode,
   UpdateDesktopBrowserDeveloperModeInput,
   UpdateDesktopLinkOpeningModeInput,
-  UpdateDesktopCustomInstructionsInput,
   UpdateDesktopDefaultOpenerInput,
   UpdateDesktopDefaultTerminalShellInput,
   UpdateDesktopNotificationModeInput,
   UpdateDesktopNotificationSoundsInput,
-  UpdateDesktopReasoningVisibilityInput,
 } from "../../../shared/settings-types"
-import { desktopSessionService } from "../session/session-service"
 import { browserAgentService } from "../browser/browser-agent-service"
 import {
   getDesktopPreferences,
   patchDesktopPreferences,
-  type DesktopPreferences,
 } from "./desktop-preferences"
 
-interface SettingsClient {
-  protocol: Pick<ProtocolClient, "capabilities">
-  system: Pick<VykorClient["system"], "getSettings" | "patchSettings">
-}
-
 export interface DesktopSettingsServiceDependencies {
-  daemonClient(): Promise<SettingsClient>
-  refreshDaemonClient(): Promise<SettingsClient>
   getPreferences: typeof getDesktopPreferences
   patchPreferences: typeof patchDesktopPreferences
 }
 
 const defaultDependencies: DesktopSettingsServiceDependencies = {
-  daemonClient: () => desktopSessionService.agentClient(),
-  refreshDaemonClient: () => desktopSessionService.refreshAgentClient(),
   getPreferences: getDesktopPreferences,
   patchPreferences: patchDesktopPreferences,
 }
@@ -52,28 +37,8 @@ export class DesktopSettingsService {
     private readonly dependencies: DesktopSettingsServiceDependencies = defaultDependencies
   ) {}
 
-  snapshot(): Promise<DesktopSettingsSnapshot> {
-    return this.snapshotWithPreferences(this.dependencies.getPreferences())
-  }
-
-  async updateCustomInstructions(
-    input: UpdateDesktopCustomInstructionsInput
-  ): Promise<DesktopSettingsSnapshot> {
-    if (typeof input.content !== "string") throw new Error("自定义指令必须是文本。")
-    const { system } = await this.dependencies.daemonClient()
-    const settings = await system.patchSettings({ systemPrompt: input.content })
-    return buildDesktopSettingsSnapshot(settings, this.dependencies.getPreferences())
-  }
-
-  async updateReasoningVisibility(
-    input: UpdateDesktopReasoningVisibilityInput
-  ): Promise<DesktopSettingsSnapshot> {
-    if (typeof input.showReasoning !== "boolean") {
-      throw new Error("思考过程展示开关必须是布尔值。")
-    }
-    const { system } = await this.dependencies.daemonClient()
-    const settings = await system.patchSettings({ showReasoning: input.showReasoning })
-    return buildDesktopSettingsSnapshot(settings, this.dependencies.getPreferences())
+  snapshot(): DesktopSettingsSnapshot {
+    return buildDesktopSettingsSnapshot(this.dependencies.getPreferences())
   }
 
   async updateBrowserDeveloperMode(
@@ -88,7 +53,7 @@ export class DesktopSettingsService {
     // Turning the switch off must immediately tear down any active capture,
     // not just block the next tool call.
     if (!input.enabled) browserAgentService.stopDeveloperDiagnostics()
-    return this.snapshotWithPreferences(preferences)
+    return buildDesktopSettingsSnapshot(preferences)
   }
 
   async updateNotificationMode(
@@ -100,7 +65,7 @@ export class DesktopSettingsService {
     const preferences = this.dependencies.patchPreferences({
       notificationMode: input.notificationMode,
     })
-    return this.snapshotWithPreferences(preferences)
+    return buildDesktopSettingsSnapshot(preferences)
   }
 
   async updateDefaultOpener(
@@ -109,7 +74,7 @@ export class DesktopSettingsService {
     const defaultOpenerId = normalizeDefaultOpenerId(input.defaultOpenerId)
     if (!defaultOpenerId) throw new Error("打开方式不能为空。")
     const preferences = this.dependencies.patchPreferences({ defaultOpenerId })
-    return this.snapshotWithPreferences(preferences)
+    return buildDesktopSettingsSnapshot(preferences)
   }
 
   getLinkOpeningMode(): DesktopLinkOpeningMode {
@@ -152,7 +117,7 @@ export class DesktopSettingsService {
       throw new Error("请选择列表中的音效，或选择无声音。")
     }
     const preferences = this.dependencies.patchPreferences({ notificationSounds: sounds })
-    return this.snapshotWithPreferences(preferences)
+    return buildDesktopSettingsSnapshot(preferences)
   }
 
   async updateDefaultTerminalShell(
@@ -160,43 +125,7 @@ export class DesktopSettingsService {
   ): Promise<DesktopSettingsSnapshot> {
     const defaultTerminalShellId = normalizeDefaultTerminalShellId(input.defaultTerminalShellId)
     const preferences = this.dependencies.patchPreferences({ defaultTerminalShellId })
-    return this.snapshotWithPreferences(preferences)
-  }
-
-  private async snapshotWithPreferences(
-    preferences: DesktopPreferences
-  ): Promise<DesktopSettingsSnapshot> {
-    try {
-      return await this.withDaemonRetry(async (client) => {
-        const [settings, capabilities] = await Promise.all([
-          client.system.getSettings(),
-          client.protocol.capabilities(),
-        ])
-        return buildDesktopSettingsSnapshot(settings, preferences, {
-          wslSupported: capabilities.agentEnvironments?.wsl ?? false,
-        })
-      })
-    } catch {
-      return buildDesktopSettingsSnapshot({}, preferences, {
-        wslSupported: false,
-      })
-    }
-  }
-
-  private async withDaemonRetry<T>(operation: (client: SettingsClient) => Promise<T>): Promise<T> {
-    try {
-      return await operation(await this.dependencies.daemonClient())
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      if (
-        !message.includes("Failed to fetch") &&
-        !message.includes("ECONNREFUSED") &&
-        !message.includes("ECONNRESET")
-      ) {
-        throw error
-      }
-      return await operation(await this.dependencies.refreshDaemonClient())
-    }
+    return buildDesktopSettingsSnapshot(preferences)
   }
 }
 

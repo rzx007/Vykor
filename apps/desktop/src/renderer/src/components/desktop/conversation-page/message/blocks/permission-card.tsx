@@ -75,7 +75,7 @@ export function PermissionCard({
   replyError = null,
 }: {
   permission: DesktopPermissionRequest
-  onReply: (status: "approved" | "denied", decision?: "once" | "session") => void
+  onReply: (status: "approved" | "denied", decision?: "once") => void
   replyPending?: boolean
   replyError?: string | null
 }): React.JSX.Element | null {

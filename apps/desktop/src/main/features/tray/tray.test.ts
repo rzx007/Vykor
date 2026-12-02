@@ -179,6 +179,6 @@ describe("sendTrayNotification", () => {
     expect(win.restore).toHaveBeenCalledOnce()
     expect(win.show).toHaveBeenCalledOnce()
     expect(win.focus).toHaveBeenCalledOnce()
-    expect(win.webContents.send).toHaveBeenCalledWith("tray:notification-clicked", "chat-2")
+    expect(win.webContents.send).toHaveBeenCalledWith("tray:notification-clicked", "chat-2", "library-A")
   })
 })

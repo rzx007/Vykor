@@ -59,6 +59,7 @@ import type { DesktopSidebarIcon } from "@vykor/protocol"
 import { useSessionActionDialogs } from "../../../conversation-page/session/session-action-dialogs"
 import { DaemonAutoStartCard } from "../daemon-autostart-card"
 import { SidebarNavigationButton, SidebarSectionHeader } from "./sidebar-controls"
+import { SidebarConnectionBanner } from "./sidebar-connection-banner"
 import {
   ArchivedSessionList,
   ImSessionGroup,
@@ -384,14 +385,6 @@ export function Sidebar({
           viewportClassName="px-2 pt-4"
           contentClassName="pb-4"
         >
-          {hasScopedSidebar && loadStatus !== "loading" ? (
-            <div className="px-2.5">
-              {!sidebarQuery.connection ? <p role="status" className="text-xs text-sidebar-muted">{sidebarQuery.reason}</p> : null}
-              <Button variant="ghost" size="sm" onClick={() => void refreshSidebar(true).catch(() => undefined)}>
-                重新授权会话列表
-              </Button>
-            </div>
-          ) : null}
           {archiveMode ? (
             <ArchivedSessionList
               sessions={archivedSessions}
@@ -545,6 +538,10 @@ export function Sidebar({
         </ScrollArea>
 
         <DaemonAutoStartCard />
+
+        {hasScopedSidebar && loadStatus !== "loading" && !sidebarQuery.connection ? (
+          <SidebarConnectionBanner reason={sidebarQuery.reason} onRetry={refreshSidebar} />
+        ) : null}
 
         <div className="flex min-w-0 items-center justify-between border-t border-sidebar-border/80 px-2 py-2">
           <Button

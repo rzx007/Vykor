@@ -1,11 +1,11 @@
 # 桌面设置服务
 
-此目录负责桌面设置的读取、校验和保存，不持有智能体运行状态。`ipc.ts` 注册渲染页面的调用入口；`settings-service.ts` 经已认证连接读写后台配置，将本机偏好交给 `desktop-preferences.ts` 保存，最后返回标准桌面快照。工作树清理在主进程核对本机路径，使用 SDK 的 `client.projects.clearWorktreeBinding` 更新 daemon 保存的关联。
+此目录负责本机设置、文件和系统操作。`ipc.ts` 注册本机入口，`settings-service.ts` 通过 `desktop-preferences.ts` 读取和保存离线偏好。Git 设置页通过会话连接读取和清理 daemon 管理的独立工作目录。
 
 
 其他设置服务分别处理权限、终端、Git、通知、配置迁移和数据维护。同类设置的输入校验与后台调用放在对应服务，纯桌面字段及调用类型放在 `src/shared`。新测试放在同级 `__test__`。
 
-运行环境、权限检查、个性化和非机密配置经 Main 现有管理连接调用 `@rzx/client`，由 daemon 根据实际项目和运行环境检查并保存。Main 负责选择及读写导入导出文件、打开已登记本机 daemon 的规则及记忆目录、重启和撤销浏览器授权。配置预览带原数据库标识和字段原值，导入由后台核对两者。
+[桌面设置页](../../../renderer/src/components/desktop/settings-page/README.md) 从获准的主窗口通过 `@rzx/client` 读写运行环境、权限和隔离、个性化、用量与预算、清理和诊断详情。daemon 在原项目和运行环境核对设置版本并保存。Main 负责选择及读写导入导出文件、打开已登记本机 daemon 的规则及记忆目录、重启和撤销浏览器授权。配置迁移页面直连 daemon 获取预览、导出数据及应用配置，Main 提供文件选择和读写。用量导出直接格式化并保存页面已读取的报告。Main 每分钟从后台读取预算和本月用量，按会话库、月份和阈值对系统通知去重。
 
 消息链接打开方式通过 `getLinkOpeningMode`、`updateLinkOpeningMode` 直接读写本机 `desktop-preferences.json`，取值为询问、内置或系统浏览器；不访问 daemon，也不修改其配置。旧配置和无效值回退为询问，写入时拒绝未知值；其他偏好保存不会清除该选择。
 
@@ -13,11 +13,11 @@
 
 `desktop-preferences-storage.ts` 同时保存最近的原生通知目标，供桌面重启后的通知激活查找原会话和待处理请求。只保留最近 1,000 条，读取时丢弃结构无效的目标；未确认的回复文字仅在本机保存，后台确认后清除。通知动作仍由 `../tray/notification-actions.ts` 处理，设置目录不执行授权。`__test__/notification-targets.test.ts` 使用实际文件验证无关设置保存不会丢失目标，成功后可清除回复文字。
 
-`git-settings-service.ts` 的任务 worktree 默认传数据根给共同 manager；manager 自己追加 `worktrees/<仓库标识>`，登记中的 configDir 保留此含义。旧 worktreeRoot 为 null 或与当前数据根等价时允许新建，其他旧根给出具体迁移提示；已有登记仍按原路径保留和清理。Git 设置 JSON 的存放迁入由后续桌面业务存储任务处理，本层不改 Electron 外壳 userData。
+`git-settings-service.ts` 读取 Git 版本和提交身份，保存显示偏好及目录选择。项目 Git 使用调用窗口的会话凭据读取登记路径和实际运行环境。Main 确认同一个本机 daemon，提交前再次核对项目路径和窗口授权。纯本机全局 Git 身份可离线保存。任务新建的工作目录由 daemon 管理，旧目录位置偏好按保存值显示。
 
-`git-settings-storage.ts` 将 Git 偏好和 worktree 登记保存在数据根的 desktop 分类；只迁 JSON 记录，不更改实际 worktree 路径。旧 userData 文件经摘要核对后确认导入，默认保留。
+`personalization-management-service.ts` 用调用窗口的会话凭据向 daemon 查询项目规则和记忆目录。Main 在授权有效且确认本机路径后，才打开规则文件或创建并打开记忆目录。
 
-启用自动清理时，保存 Git 偏好的 IPC 会等待本次 worktree 清理和登记更新结束才返回；迁移冻结因此能排空已取得 daemon client 的异步 Git 操作，再 flush 和释放 Desktop 写资格。`__test__/git-cleanup-drain.test.ts` 覆盖这条实际调用链。
+`git-settings-storage.ts` 将 Git 偏好保存在数据根的 desktop 分类。旧 userData 文件经摘要核对后导入，旧工作目录登记保留在同一份文件中供 daemon 核对。设置页在用户明确保存启用了自动清理的偏好后，通过当前会话连接提交清理。
 
 备份从 `maintenance-settings-service.ts` 进入 `desktop-backup-service.ts`。先等窗口提交便签与恢复稿，再把 Electron 便签快照和 daemon 会话快照写入目标旁的暂存目录。两个组件都通过校验后，主进程才写成对的清单、发布目录并更新备份历史。恢复同样通过暂存目录发布。旧版清单先走后台备份验证并解包，再由 Electron 将旧便签导入 `data/desktop/notes/`。恢复内容保存在选定的空目录，正使用的数据和旧备份原件按原路径保留。
 

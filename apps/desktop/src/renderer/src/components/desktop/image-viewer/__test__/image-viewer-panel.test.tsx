@@ -55,7 +55,8 @@ beforeEach(() => {
   Object.defineProperty(window, "desktop", {
     configurable: true,
     value: {
-      attachments: { uploadClipboardImage: vi.fn(async () => {}), readPreview, open: openOriginal },
+      attachments: { uploadClipboardImage: vi.fn(async () => {}), readPreview },
+      workspace: { openAttachment: openOriginal },
     },
   })
   readPreview.mockReset()

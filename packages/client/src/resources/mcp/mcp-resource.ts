@@ -111,6 +111,15 @@ export class McpResource {
     );
   }
 
+  getLoginRequest(
+    { name, requestId, oauthInstanceId }: { name: string; requestId: string; oauthInstanceId: string },
+    options: { signal?: AbortSignal } = {},
+  ): Promise<McpOAuthLoginResponse> {
+    return this.transport.request(`/mcp/${encodeURIComponent(name)}/oauth/requests/${encodeURIComponent(requestId)}`, {
+      query: { oauthInstanceId }, signal: options.signal,
+    });
+  }
+
   async submitCallback(
     loginId: string,
     callbackUrl: string,

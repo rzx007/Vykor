@@ -1,28 +1,21 @@
 import type {
-  CheckPermissionSettingsInput,
   IsolationSettings,
   PermissionSettingsRules,
   PermissionSettingsSnapshot,
+  SavedApprovalSummary,
 } from "@vykor/protocol"
 
 export type DesktopPermissionRules = PermissionSettingsRules
 export type DesktopIsolationSettings = IsolationSettings
-export type CheckDesktopPermissionInput = CheckPermissionSettingsInput
-
-export interface DesktopPermissionSettingsSnapshot extends PermissionSettingsSnapshot {
+export interface BrowserPermissionSettings {
   browserDeveloperMode: boolean
-  toolApprovals: Array<{ id: string; sessionId: string; toolName: string; updatedAt: number }>
   browserApprovals: Array<{ sessionId: string; origin: string }>
 }
 
-export interface UpdateDesktopPermissionSettingsInput {
-  permission: DesktopPermissionRules
-  expectedPermission: DesktopPermissionRules
+export interface DesktopPermissionSettingsSnapshot extends PermissionSettingsSnapshot, BrowserPermissionSettings {
+  toolApprovals: SavedApprovalSummary[]
 }
 
-export interface RevokeDesktopApprovalInput {
-  kind: "tool" | "browser"
-  id?: string
-  sessionId?: string
-  origin?: string
-}
+export type RevokeDesktopApprovalInput =
+  | { kind: "tool"; id: string }
+  | { kind: "browser"; sessionId: string; origin: string }

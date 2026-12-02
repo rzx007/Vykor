@@ -1,9 +1,9 @@
 import { Hono } from "hono";
-import { publicSessionRecord, sessionCreateInput, sessionForkInput, sessionUpdateInput, sessionClearWorktreeInput } from "../mappers/session.js";
+import { publicSessionRecord, sessionCreateInput, sessionForkInput, sessionUpdateInput } from "../mappers/session.js";
 import { publicPart, summarizePart } from "../mappers/part-wire-view.js";
 import { readGeneratedImage } from "../../application/session/transcript/native-generated-image.js";
 import { readToolImage, readToolImageSource } from "../../application/session/transcript/read-tool-image.js";
-import { parseCreateSessionRequest, parseForkSessionRequest, parseUpdateSessionRequest, parseClearSessionWorktreeBindingRequest } from "@vykor/protocol";
+import { parseCreateSessionRequest, parseForkSessionRequest, parseUpdateSessionRequest } from "@vykor/protocol";
 
 import {
   applicationErrorResponse,
@@ -39,7 +39,6 @@ export interface SessionRoutesContext {
     | "deleteSessionTree"
     | "forkSession"
     | "updateSession"
-    | "clearWorktreeBinding"
   >;
   interactions: Pick<SessionInteractionService, "warmSession">;
   traces: Pick<RequestTraceRegistry, "get">;
@@ -136,13 +135,6 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
           sessionMutationErrorStatus(error),
         );
       }
-    })
-    .post("/:sessionId/worktree-cleared", async (c) => {
-      let input;
-      try { input = parseClearSessionWorktreeBindingRequest(await readJson(c)); }
-      catch (error) { return protocolValidationErrorResponse(error); }
-      try { return jsonResponse({ session: publicSessionRecord(await context.commands.clearWorktreeBinding(c.req.param("sessionId"), sessionClearWorktreeInput(input))) }); }
-      catch (error) { return applicationErrorResponse(error, sessionMutationErrorStatus(error)); }
     })
     .get("/:sessionId/state", (c) => {
       const sessionId = c.req.param("sessionId");

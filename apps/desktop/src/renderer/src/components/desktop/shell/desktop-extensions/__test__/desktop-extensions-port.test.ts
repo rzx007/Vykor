@@ -135,6 +135,43 @@ it("keeps a visible floating frame from reading Main without a current SDK sessi
   expect(request).toHaveBeenCalledOnce()
 })
 
+it("lets a following floating frame read and subscribe to the confirmed empty route", async () => {
+  Object.assign(inputs, { scope: null, emptySessionRoute: true })
+  session.update()
+  announce(frame.contentWindow)
+  await flush()
+  request.mockResolvedValueOnce(null).mockResolvedValueOnce({ cursor: null })
+
+  port.onmessage!({ data: { id: "summary", version: 1, method: "session.readSummary" } } as MessageEvent)
+  port.onmessage!({ data: { id: "subscribe", version: 1, method: "session.subscribe" } } as MessageEvent)
+  port.onmessage!({ data: { id: "messages", version: 1, method: "session.readMessages" } } as MessageEvent)
+  await flush()
+
+  expect(request.mock.calls.map(([input]) => input.request.method)).toEqual([
+    "session.readSummary", "session.subscribe",
+  ])
+  expect(port.postMessage).toHaveBeenCalledWith({ id: "summary", version: 1, result: null })
+  expect(port.postMessage).toHaveBeenCalledWith({ id: "subscribe", version: 1, result: { cursor: null } })
+  expect(port.postMessage).toHaveBeenCalledWith({ id: "messages", version: 1, error: expect.any(String) })
+})
+
+it("keeps an old summary and cursor out of the confirmed empty route", async () => {
+  Object.assign(inputs, { scope: null, emptySessionRoute: true })
+  session.update()
+  announce(frame.contentWindow)
+  await flush()
+  request.mockResolvedValueOnce({ title: "old chat" }).mockResolvedValueOnce({ cursor: 17 })
+
+  port.onmessage!({ data: { id: "summary", version: 1, method: "session.readSummary" } } as MessageEvent)
+  port.onmessage!({ data: { id: "subscribe", version: 1, method: "session.subscribe" } } as MessageEvent)
+  await flush()
+
+  expect(port.postMessage.mock.calls).toEqual([
+    [{ id: "summary", version: 1, error: expect.any(String) }],
+    [{ id: "subscribe", version: 1, error: expect.any(String) }],
+  ])
+})
+
 it("remembers a ready frame while the catalog is offline and connects it on resume", async () => {
   inputs.connected = false
   session.update()

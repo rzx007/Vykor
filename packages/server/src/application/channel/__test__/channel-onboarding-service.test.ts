@@ -1,4 +1,5 @@
 import { mkdtempSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -14,6 +15,11 @@ import {
   ChannelOnboardingService,
   type RegistrationLike,
 } from "../channel-onboarding-service.js";
+
+function start(service: ChannelOnboardingService, domain?: "feishu" | "lark") {
+  const { instanceId, attempt: expectedAttempt } = service.registrationStatus();
+  return service.startRegistration({ instanceId, expectedAttempt, requestId: randomUUID(), domain });
+}
 
 function makeStore() {
   const path = join(mkdtempSync(join(tmpdir(), "vk-onboarding-")), "channel-credentials.json");
@@ -174,7 +180,7 @@ describe("ChannelOnboardingService", () => {
   it("writes scanner credentials, merges the scanner open_id and clears the old app allowlist", async () => {
     const store = await seededStore(feishu());
     const { service, fake } = makeService({ store });
-    await service.startRegistration({ domain: "feishu" });
+    await start(service, "feishu");
     await fake.succeed({
       appId: "cli_scanned",
       appSecret: "scanned-secret",
@@ -202,7 +208,7 @@ describe("ChannelOnboardingService", () => {
         throw new Error("runtime boom");
       },
     });
-    await service.startRegistration();
+    await start(service);
     await fake.succeed({
       appId: "cli_scanned",
       appSecret: "scanned-secret",
@@ -217,7 +223,7 @@ describe("ChannelOnboardingService", () => {
   it("warns and leaves the allowlist empty when the scanner open_id is missing", async () => {
     const store = await seededStore();
     const { service, fake } = makeService({ store });
-    await service.startRegistration();
+    await start(service);
     await fake.succeed({
       appId: "cli_scanned",
       appSecret: "scanned-secret",
@@ -229,11 +235,34 @@ describe("ChannelOnboardingService", () => {
 
   it("increments the attempt on repeated starts and cancels idempotently", async () => {
     const { service } = makeService();
-    await service.startRegistration();
-    await service.startRegistration();
+    await start(service);
+    const { instanceId } = await start(service);
     expect(service.registrationStatus()).toMatchObject({ attempt: 2, state: "qr_ready" });
-    expect(service.cancelRegistration().state).toBe("cancelled");
-    expect(service.cancelRegistration().state).toBe("cancelled");
+    expect(() => service.cancelRegistration({ instanceId, expectedAttempt: 1 })).toThrow("飞书扫码登记已变化");
+    expect(service.registrationStatus()).toMatchObject({ attempt: 2, state: "qr_ready" });
+    expect(service.cancelRegistration({ instanceId, expectedAttempt: 2 }).state).toBe("cancelled");
+    expect(service.cancelRegistration({ instanceId, expectedAttempt: 2 }).state).toBe("cancelled");
+  });
+
+  it("recognizes the original start request and keeps a replacement's registration separate", async () => {
+    const { service } = makeService();
+    const { instanceId, attempt: expectedAttempt } = service.registrationStatus();
+    const original = { instanceId, expectedAttempt, requestId: "original-start" };
+    expect(service.registrationRequest(original)).toEqual({ status: "not_received" });
+    const [first, retry] = await Promise.all([service.startRegistration(original), service.startRegistration(original)]);
+    expect(first.attempt).toBe(1);
+    expect(retry.attempt).toBe(first.attempt);
+    expect(service.registrationRequest(original)).toMatchObject({ status: "accepted", registration: { attempt: 1 } });
+
+    const replacement = { instanceId, expectedAttempt: first.attempt, requestId: "replacement-start" };
+    await expect(service.startRegistration(replacement)).resolves.toMatchObject({ attempt: 2 });
+    expect(service.registrationRequest(original)).toEqual({ status: "replaced" });
+    expect(service.registrationRequest({ ...original, requestId: "another-start" })).toEqual({ status: "unknown" });
+    expect(() => service.registrationRequest({ ...original, instanceId: "replacement-daemon" })).toThrow("飞书扫码登记已变化");
+    expect(() => service.cancelRegistration({ instanceId, expectedAttempt: 1 })).toThrow("飞书扫码登记已变化");
+    expect(service.registrationRequest(replacement)).toMatchObject({ status: "accepted", registration: { attempt: 2 } });
+    service.cancelRegistration({ instanceId, expectedAttempt: 2 });
+    await expect(service.startRegistration(replacement)).resolves.toMatchObject({ attempt: 2, state: "cancelled" });
   });
 
   it("reports idle from a fresh instance", () => {
@@ -273,9 +302,10 @@ describe("ChannelOnboardingService", () => {
         return fake.registration;
       },
     });
-    await Promise.all([service.startRegistration(), service.startRegistration()]);
+    const results = await Promise.allSettled([start(service), start(service)]);
+    expect(results.map(({ status }) => status)).toEqual(["fulfilled", "rejected"]);
     expect(factoryCalls).toBe(1);
-    expect(service.registrationStatus().attempt).toBe(2);
+    expect(service.registrationStatus().attempt).toBe(1);
   });
 
   it("removes the channel and reports unconfigured", async () => {
