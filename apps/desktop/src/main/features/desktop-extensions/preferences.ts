@@ -18,10 +18,13 @@ export interface LocalAsset {
 interface SourcePreferences {
   prefs: DesktopExtensionPreferences
   localAssets: LocalAsset[]
-  state: Record<string, {
-    version: string
-    views: Record<string, { stateVersion: number; values: Record<string, unknown> }>
-  }>
+  state: Record<
+    string,
+    {
+      version: string
+      views: Record<string, { stateVersion: number; values: Record<string, unknown> }>
+    }
+  >
 }
 
 export function atomicSave(path: string, bytes: string | Buffer): void {
@@ -68,7 +71,10 @@ export class ExtensionPreferences {
     const path = this.path(sourceKey)
     return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : defaults()
   }
-  save(sourceKey: string, change: Exclude<DesktopExtensionPreferenceChange, { kind: "saveBrand" }>): void {
+  save(
+    sourceKey: string,
+    change: Exclude<DesktopExtensionPreferenceChange, { kind: "saveBrand" }>
+  ): void {
     const current = this.read(sourceKey)
     if (change.kind === "floating") {
       const key = desktopExtensionKey(change.key)
@@ -91,12 +97,20 @@ export class ExtensionPreferences {
     else if (change.kind === "brand") current.prefs.brand = change.value
     this.commit(this.path(sourceKey), JSON.stringify(current))
   }
-  savePersonalBrand(sourceKey: string, id: string | undefined, name: string, iconDigest?: string): void {
+  savePersonalBrand(
+    sourceKey: string,
+    id: string | undefined,
+    name: string,
+    iconDigest?: string
+  ): void {
     const current = this.read(sourceKey)
     const brands = current.prefs.personalBrands ?? []
-    if (id !== undefined && !brands.some(brand => brand.id === id)) throw new Error("品牌已移除。")
+    if (id !== undefined && !brands.some((brand) => brand.id === id))
+      throw new Error("品牌已移除。")
     const brand: PersonalBrand = { id: id ?? randomUUID(), name, ...(iconDigest && { iconDigest }) }
-    current.prefs.personalBrands = id ? brands.map(item => item.id === id ? brand : item) : [...brands, brand]
+    current.prefs.personalBrands = id
+      ? brands.map((item) => (item.id === id ? brand : item))
+      : [...brands, brand]
     current.prefs.brand = { localId: brand.id }
     this.commit(this.path(sourceKey), JSON.stringify(current))
   }

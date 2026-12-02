@@ -27,8 +27,7 @@ export const channelIpcContribution: IpcContribution = {
       },
       {
         channel: IpcChannels.connectionsFeishuPatch,
-        handler: (_event, input) =>
-          desktopChannelService.patch(input as DesktopFeishuPatchInput),
+        handler: (_event, input) => desktopChannelService.patch(input as DesktopFeishuPatchInput),
       },
       {
         channel: IpcChannels.connectionsFeishuRemove,

@@ -1,8 +1,8 @@
-import { join } from 'path'
+import { join } from "path"
 
-import type { BrowserWindow } from 'electron'
+import type { BrowserWindow } from "electron"
 
-import type { WindowManager } from './services/window-manager'
+import type { WindowManager } from "./services/window-manager"
 
 export interface RuntimePaths {
   readonly mainDirname: string
@@ -34,9 +34,9 @@ export function createRuntimePaths(options: {
   return {
     mainDirname: options.mainDirname,
     rendererUrl: options.rendererUrl,
-    indexHtml: join(options.mainDirname, '../renderer/index.html'),
-    preloadPath: join(options.mainDirname, '../preload/index.js'),
-    iconPath: options.iconPath
+    indexHtml: join(options.mainDirname, "../renderer/index.html"),
+    preloadPath: join(options.mainDirname, "../preload/index.js"),
+    iconPath: options.iconPath,
   }
 }
 
@@ -44,6 +44,6 @@ export function createAppContext(options: CreateAppContextOptions): AppContext {
   return {
     paths: createRuntimePaths(options),
     windowManager: options.windowManager,
-    createMainWindow: options.createMainWindow
+    createMainWindow: options.createMainWindow,
   }
 }

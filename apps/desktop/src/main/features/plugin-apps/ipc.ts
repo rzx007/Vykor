@@ -12,16 +12,22 @@ export function createPluginAppsIpcContribution(
 ): IpcContribution {
   return {
     id: "plugin-apps",
-    register: ctx => [
+    register: (ctx) => [
       {
         channel: IpcChannels.pluginAppsPreparePromptContexts,
         async handler(event, value) {
           const origin = mainDocumentOrigin(ctx, event)
           if (!origin) throw new Error("plugin_app_owner_unavailable")
-          const { sessionID, libraryID, inputID, contextIDs } = value as Parameters<DesktopPluginAppsAPI["preparePromptContexts"]>[0]
+          const { sessionID, libraryID, inputID, contextIDs } = value as Parameters<
+            DesktopPluginAppsAPI["preparePromptContexts"]
+          >[0]
           const apps = getService()
-          const binding = desktopSessionService.bindings.getOwnerSessionToken(event.sender.id, sessionID)
-          if (!binding || !apps.isOwner(event.sender.id)) throw new Error("plugin_app_context_expired")
+          const binding = desktopSessionService.bindings.getOwnerSessionToken(
+            event.sender.id,
+            sessionID
+          )
+          if (!binding || !apps.isOwner(event.sender.id))
+            throw new Error("plugin_app_context_expired")
           const captured = apps.captureComposerContext(event.sender.id, sessionID, contextIDs)
           const grant = await desktopRendererSessionAccess(ctx)(event)
           const signal = AbortSignal.any([grant.signal, binding, captured.signal])
@@ -29,7 +35,13 @@ export function createPluginAppsIpcContribution(
           signal.throwIfAborted()
           const captureID = randomUUID()
           const path = `/sessions/${encodeURIComponent(sessionID)}/host-prompt-context`
-          const identity = { libraryID, inputID, origin, rendererToken: grant.credential.token, captureID }
+          const identity = {
+            libraryID,
+            inputID,
+            origin,
+            rendererToken: grant.credential.token,
+            captureID,
+          }
           const headers = { "content-type": "application/json" }
           let confirmed = false
           let cleanup: Promise<void> | undefined
@@ -41,20 +53,33 @@ export function createPluginAppsIpcContribution(
           }
           const revoke = (): Promise<void> => {
             if (confirmed) return Promise.resolve()
-            return cleanup ??= transport.requestResponse(path, { method: "DELETE", headers,
-              body: JSON.stringify(identity), signal: AbortSignal.timeout(5_000),
-            }).then(response => {
-              if (response.status !== 204) throw new Error("daemon 未确认撤销插件上下文。")
-              confirmed = true
-              forget()
-            }).finally(() => { cleanup = undefined })
+            return (cleanup ??= transport
+              .requestResponse(path, {
+                method: "DELETE",
+                headers,
+                body: JSON.stringify(identity),
+                signal: AbortSignal.timeout(5_000),
+              })
+              .then((response) => {
+                if (response.status !== 204) throw new Error("daemon 未确认撤销插件上下文。")
+                confirmed = true
+                forget()
+              })
+              .finally(() => {
+                cleanup = undefined
+              }))
           }
           const unregister = captured.registerRevocation(revoke)
-          const onRevoke = () => { void revoke().catch(() => undefined) }
+          const onRevoke = () => {
+            void revoke().catch(() => undefined)
+          }
           signal.addEventListener("abort", onRevoke, { once: true })
           timer = setTimeout(forget, 25_000).unref()
           try {
-            await transport.requestResponse(path, { method: "POST", signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]), headers,
+            await transport.requestResponse(path, {
+              method: "POST",
+              signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+              headers,
               body: JSON.stringify({ ...identity, contexts: captured.contexts }),
             })
             signal.throwIfAborted()
@@ -63,8 +88,11 @@ export function createPluginAppsIpcContribution(
             timer = setTimeout(forget, 15_000).unref()
             return captureID
           } catch (error) {
-            try { await revoke() }
-            catch (cause) { throw new Error("插件上下文撤销结果待核对。", { cause }) }
+            try {
+              await revoke()
+            } catch (cause) {
+              throw new Error("插件上下文撤销结果待核对。", { cause })
+            }
             throw error
           }
         },

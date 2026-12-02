@@ -4,7 +4,10 @@ import { PluginAppDocumentStore, PLUGIN_APP_SCHEME } from "./document-store"
 import { DesktopExtensionDocumentStore } from "../desktop-extensions/documents"
 import { DESKTOP_EXTENSION_SCHEME, WindowDocumentBudget } from "./isolated-documents"
 import { registerIsolatedDocumentPolicy } from "./document-security"
-import { COMPONENT_SCHEME, type ComponentModuleStore } from "../desktop-extensions/component-modules"
+import {
+  COMPONENT_SCHEME,
+  type ComponentModuleStore,
+} from "../desktop-extensions/component-modules"
 
 const budget = new WindowDocumentBudget()
 export const desktopPluginAppDocuments = new PluginAppDocumentStore((mountId, ownerId) => {
@@ -27,10 +30,7 @@ export function registerPluginAppScheme(): void {
     })),
   ])
 }
-export function installComponentProtocol(
-  session: Session,
-  modules: ComponentModuleStore
-): void {
+export function installComponentProtocol(session: Session, modules: ComponentModuleStore): void {
   session.protocol.handle(COMPONENT_SCHEME, (request) => modules.respond(request))
   registerIsolatedDocumentPolicy(session, COMPONENT_SCHEME, modules)
 }

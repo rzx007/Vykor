@@ -3,7 +3,7 @@ import type { CommandLine } from "electron"
 /** Must run before app.whenReady(): Chromium selects the input method at startup. */
 export function configureLinuxInputMethod(
   commandLine: Pick<CommandLine, "appendSwitch">,
-  platform: NodeJS.Platform,
+  platform: NodeJS.Platform
 ): void {
   if (platform !== "linux") return
 

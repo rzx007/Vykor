@@ -64,9 +64,14 @@ export function startBrowserBridge(options: BrowserBridgeOptions): () => void {
     }
     const { sessionId, cwd } = command
     const scope = {
-      getOwnerSessionToken: options.getOwnerSessionToken, signal,
-      onBinding: (binding: AbortSignal) => { boundSignal = AbortSignal.any([signal, binding]) },
-      onDispatch: () => { dispatched = true },
+      getOwnerSessionToken: options.getOwnerSessionToken,
+      signal,
+      onBinding: (binding: AbortSignal) => {
+        boundSignal = AbortSignal.any([signal, binding])
+      },
+      onDispatch: () => {
+        dispatched = true
+      },
       releaseComputerInput: () => options.releaseComputerInput?.(sessionId),
     }
     let body: object
@@ -115,7 +120,10 @@ export function startBrowserBridge(options: BrowserBridgeOptions): () => void {
       let payload = JSON.stringify(result)
       // The server can close the upload before an oversized POST receives its 413.
       if (Buffer.byteLength(payload) > BROWSER_BRIDGE_MAX_RESULT_BODY_BYTES) {
-        payload = JSON.stringify({ error: BROWSER_BRIDGE_RESULT_TOO_LARGE, executionState: "unknown" })
+        payload = JSON.stringify({
+          error: BROWSER_BRIDGE_RESULT_TOO_LARGE,
+          executionState: "unknown",
+        })
       }
       const response = await http.requestResponse(path + "/result", {
         method: "POST",
@@ -127,11 +135,12 @@ export function startBrowserBridge(options: BrowserBridgeOptions): () => void {
     }
     try {
       if (boundSignal.aborted) await postResult(invalidated(), signal)
-      else await postResult(body, "result" in body ? boundSignal : signal).catch(error => {
-        if (!signal.aborted && boundSignal.aborted && "result" in body)
-          return postResult(invalidated(), signal)
-        throw error
-      })
+      else
+        await postResult(body, "result" in body ? boundSignal : signal).catch((error) => {
+          if (!signal.aborted && boundSignal.aborted && "result" in body)
+            return postResult(invalidated(), signal)
+          throw error
+        })
     } catch (error) {
       // A retired request (404) or an oversized result (413) is already settled by the daemon.
       if (!(error instanceof VykorApiError && (error.status === 404 || error.status === 413)))

@@ -3,7 +3,12 @@ import { createHash } from "node:crypto"
 import { realpath, stat } from "node:fs/promises"
 import { win32 as path } from "node:path"
 import { promisify } from "node:util"
-import { ComputerAppUnavailableError, type ComputerApp, type ComputerApps, type ComputerWindow } from "./computer-platform"
+import {
+  ComputerAppUnavailableError,
+  type ComputerApp,
+  type ComputerApps,
+  type ComputerWindow,
+} from "./computer-platform"
 import { windowsActivatePackagedApp, windowsWindowQuery } from "./windows-window-query"
 
 export interface WindowsAppWindow extends ComputerWindow {
@@ -41,7 +46,17 @@ const notepadId = "microsoft.windowsnotepad_8wekyb3d8bbwe!app"
 const calculatorId = "microsoft.windowscalculator_8wekyb3d8bbwe!app"
 const packagedId = /^[a-z\d][a-z\d.-]*_[a-z\d]+![a-z\d][a-z\d.-]*$/i
 const aliases = new Map<string, readonly string[]>([
-  [explorerId, ["File Explorer", "Windows Explorer", "Explorer", "资源管理器", "文件资源管理器", "explorer.exe"]],
+  [
+    explorerId,
+    [
+      "File Explorer",
+      "Windows Explorer",
+      "Explorer",
+      "资源管理器",
+      "文件资源管理器",
+      "explorer.exe",
+    ],
+  ],
   ["microsoft.paint_8wekyb3d8bbwe!app", ["Paint", "MS Paint", "画图", "mspaint.exe"]],
   [notepadId, ["Notepad", "记事本", "notepad.exe"]],
   [calculatorId, ["Calculator", "计算器", "calc", "calc.exe"]],
@@ -105,54 +120,93 @@ function applicationNames(entry: RegistryEntry): string[] {
 function isUsableEntry(value: unknown): value is RegistryEntry {
   if (!value || typeof value !== "object") return false
   const entry = value as Partial<RegistryEntry>
-  return typeof entry.name === "string" && entry.name.trim().length > 0 && entry.name.length <= 256 &&
-    typeof entry.registration === "string" && entry.registration.trim().length > 0 && entry.registration.length <= 512 &&
-    typeof entry.target === "string" && (entry.arguments === undefined ||
-      typeof entry.arguments === "string" && !entry.arguments.includes("\x00"))
+  return (
+    typeof entry.name === "string" &&
+    entry.name.trim().length > 0 &&
+    entry.name.length <= 256 &&
+    typeof entry.registration === "string" &&
+    entry.registration.trim().length > 0 &&
+    entry.registration.length <= 512 &&
+    typeof entry.target === "string" &&
+    (entry.arguments === undefined ||
+      (typeof entry.arguments === "string" && !entry.arguments.includes("\x00")))
+  )
 }
 
 function isUsableWindow(value: unknown): value is WindowsAppWindow {
   if (!value || typeof value !== "object") return false
   const window = value as Partial<WindowsAppWindow>
-  return [window.windowId, window.pid, window.threadId, window.sessionId, window.processStartedAt, window.applicationPid]
-    .every(field => Number.isSafeInteger(field) && Number(field) > 0) &&
-    typeof window.processStartKey === "string" && /^\d+$/.test(window.processStartKey) &&
-    typeof window.applicationStartKey === "string" && /^\d+$/.test(window.applicationStartKey) &&
-    typeof window.title === "string" && window.title.trim().length > 0
+  return (
+    [
+      window.windowId,
+      window.pid,
+      window.threadId,
+      window.sessionId,
+      window.processStartedAt,
+      window.applicationPid,
+    ].every((field) => Number.isSafeInteger(field) && Number(field) > 0) &&
+    typeof window.processStartKey === "string" &&
+    /^\d+$/.test(window.processStartKey) &&
+    typeof window.applicationStartKey === "string" &&
+    /^\d+$/.test(window.applicationStartKey) &&
+    typeof window.title === "string" &&
+    window.title.trim().length > 0
+  )
 }
 
 function isLocalExecutable(candidate: string): boolean {
   return /^[a-z]:[/\\]/i.test(candidate) && /\.exe$/i.test(candidate) && !candidate.includes("\x00")
 }
 
-async function classicAppId(registration: string, executable: string, argumentsText: string): Promise<string | undefined> {
+async function classicAppId(
+  registration: string,
+  executable: string,
+  argumentsText: string
+): Promise<string | undefined> {
   try {
     const file = await stat(executable, { bigint: true })
     if (!file.isFile()) return
-    return createHash("sha256").update(JSON.stringify([
-      "desktop", normalized(registration), normalized(executable),
-      String(file.ino), String(file.birthtimeNs), String(file.mtimeNs), String(file.size),
-      // Keep previous permission IDs for shortcuts with no extra arguments.
-      ...(argumentsText ? [argumentsText] : []),
-    ])).digest("hex")
+    return createHash("sha256")
+      .update(
+        JSON.stringify([
+          "desktop",
+          normalized(registration),
+          normalized(executable),
+          String(file.ino),
+          String(file.birthtimeNs),
+          String(file.mtimeNs),
+          String(file.size),
+          // Keep previous permission IDs for shortcuts with no extra arguments.
+          ...(argumentsText ? [argumentsText] : []),
+        ])
+      )
+      .digest("hex")
   } catch {
     return
   }
 }
 
-async function resolveEntry(entry: RegistryEntry, systemRoot: string): Promise<ResolvedApp | undefined> {
+async function resolveEntry(
+  entry: RegistryEntry,
+  systemRoot: string
+): Promise<ResolvedApp | undefined> {
   const registration = entry.registration.trim()
   const explorer = normalized(registration) === explorerId
   const digest = createHash("sha256")
   if (packagedId.test(registration) && !explorer) {
-    return { id: digest.update("package:" + normalized(registration)).digest("hex"), name: entry.name, registration, explorer }
+    return {
+      id: digest.update("package:" + normalized(registration)).digest("hex"),
+      name: entry.name,
+      registration,
+      explorer,
+    }
   }
   const target = explorer ? path.join(systemRoot, "explorer.exe") : entry.target
   if (!isLocalExecutable(target)) return
   try {
     const executable = await realpath(target)
     if (!isLocalExecutable(executable)) return
-    const argumentsText = explorer ? "" : entry.arguments ?? ""
+    const argumentsText = explorer ? "" : (entry.arguments ?? "")
     if (executable.length + argumentsText.length + 4 > 32_767) return
     const id = await classicAppId(registration, executable, argumentsText)
     if (!id) return
@@ -163,34 +217,65 @@ async function resolveEntry(entry: RegistryEntry, systemRoot: string): Promise<R
   }
 }
 
-function localLaunch(executable: string, argumentsText: string, signal: AbortSignal): Promise<void> {
+function localLaunch(
+  executable: string,
+  argumentsText: string,
+  signal: AbortSignal
+): Promise<void> {
   signal.throwIfAborted()
   return new Promise((success, fail) => {
     // The shortcut already supplies a Windows command-line tail. Keep its quoting
     // for the registered executable's own parser and never route through a shell.
     const child = spawn(executable, argumentsText ? [argumentsText] : [], {
-      cwd: path.dirname(executable), detached: true, windowsHide: false, stdio: "ignore", shell: false,
+      cwd: path.dirname(executable),
+      detached: true,
+      windowsHide: false,
+      stdio: "ignore",
+      shell: false,
       ...(argumentsText ? { argv0: '"' + executable + '"', windowsVerbatimArguments: true } : {}),
     })
     child.once("error", fail)
-    child.once("spawn", () => { child.unref(); success() })
+    child.once("spawn", () => {
+      child.unref()
+      success()
+    })
   })
 }
 
-export function createWindowsApps(): ComputerApps<WindowsAppWindow> & { visibleWindows(signal: AbortSignal): Promise<WindowsAppWindow[]> } {
+export function createWindowsApps(): ComputerApps<WindowsAppWindow> & {
+  visibleWindows(signal: AbortSignal): Promise<WindowsAppWindow[]>
+} {
   const systemRoot = process.env.SystemRoot ?? "C:\\Windows"
   const system32 = path.join(systemRoot, "System32")
   const powershell = path.join(system32, "WindowsPowerShell", "v1.0", "powershell.exe")
   const issued = new WeakMap<ComputerApp, ResolvedApp>()
 
-  const runPowerShell = async (script: string, env: Record<string, string>, signal: AbortSignal): Promise<string> => {
+  const runPowerShell = async (
+    script: string,
+    env: Record<string, string>,
+    signal: AbortSignal
+  ): Promise<string> => {
     signal.throwIfAborted()
-    const { stdout } = await run(powershell, [
-      "-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-Command",
-      "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); " + script,
-    ], {
-      env: { ...process.env, ...env }, signal, encoding: "utf8", windowsHide: true, timeout: 7_000, maxBuffer: 1024 * 1024,
-    })
+    const { stdout } = await run(
+      powershell,
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-STA",
+        "-Command",
+        "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); " +
+          script,
+      ],
+      {
+        env: { ...process.env, ...env },
+        signal,
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 7_000,
+        maxBuffer: 1024 * 1024,
+      }
+    )
     return stdout.trim()
   }
   const catalog = async (signal: AbortSignal): Promise<RegistryEntry[]> => {
@@ -204,22 +289,35 @@ export function createWindowsApps(): ComputerApps<WindowsAppWindow> & { visibleW
     return known
   }
   const assertExecutable = async (known: ResolvedApp): Promise<void> => {
-    if (known.executable && await classicAppId(known.registration, known.executable, known.arguments ?? "") !== known.id) {
+    if (
+      known.executable &&
+      (await classicAppId(known.registration, known.executable, known.arguments ?? "")) !== known.id
+    ) {
       throw new ComputerAppUnavailableError(appChanged, "app_changed")
     }
   }
   const scan = async (signal: AbortSignal, application?: ResolvedApp) => {
-    const result = JSON.parse(await runPowerShell(windowScript, {
-      VYKOR_COMPUTER_WINDOW_CODE: windowsWindowQuery,
-      VYKOR_COMPUTER_APP_REGISTRATION: application?.registration ?? "",
-      VYKOR_COMPUTER_APP_EXECUTABLE: application?.executable ?? "",
-      VYKOR_COMPUTER_FRAME_IMAGE: path.join(system32, "ApplicationFrameHost.exe"),
-      VYKOR_COMPUTER_APP_EXPLORER: application?.explorer ? "1" : "0",
-    }, signal)) as { desktopAvailable?: boolean; restricted?: boolean; windows?: unknown[] }
+    const result = JSON.parse(
+      await runPowerShell(
+        windowScript,
+        {
+          VYKOR_COMPUTER_WINDOW_CODE: windowsWindowQuery,
+          VYKOR_COMPUTER_APP_REGISTRATION: application?.registration ?? "",
+          VYKOR_COMPUTER_APP_EXECUTABLE: application?.executable ?? "",
+          VYKOR_COMPUTER_FRAME_IMAGE: path.join(system32, "ApplicationFrameHost.exe"),
+          VYKOR_COMPUTER_APP_EXPLORER: application?.explorer ? "1" : "0",
+        },
+        signal
+      )
+    ) as { desktopAvailable?: boolean; restricted?: boolean; windows?: unknown[] }
     if (!result.desktopAvailable)
-      throw new ComputerAppUnavailableError("Windows 桌面当前不可用。请解锁或回到桌面后重试。", "desktop_unavailable")
-    if (!Array.isArray(result.windows)) throw new Error("Windows returned an invalid window inventory")
-    const windows = result.windows.filter(isUsableWindow).map(window => ({
+      throw new ComputerAppUnavailableError(
+        "Windows 桌面当前不可用。请解锁或回到桌面后重试。",
+        "desktop_unavailable"
+      )
+    if (!Array.isArray(result.windows))
+      throw new Error("Windows returned an invalid window inventory")
+    const windows = result.windows.filter(isUsableWindow).map((window) => ({
       windowId: window.windowId,
       pid: window.pid,
       sessionId: window.sessionId,
@@ -230,10 +328,17 @@ export function createWindowsApps(): ComputerApps<WindowsAppWindow> & { visibleW
       applicationStartKey: window.applicationStartKey,
       title: window.title,
       ...(window.blocked === true ? { blocked: true } : {}),
-      ...(Number.isSafeInteger(window.ownerWindowId) ? { ownerWindowId: window.ownerWindowId } : {}),
-      ...(typeof window.document === "string" && window.document.length <= 1024 ? { document: window.document } : {}),
-      ...(window.position && Number.isSafeInteger(window.position.left) && Number.isSafeInteger(window.position.top)
-        ? { position: { left: window.position.left, top: window.position.top } } : {}),
+      ...(Number.isSafeInteger(window.ownerWindowId)
+        ? { ownerWindowId: window.ownerWindowId }
+        : {}),
+      ...(typeof window.document === "string" && window.document.length <= 1024
+        ? { document: window.document }
+        : {}),
+      ...(window.position &&
+      Number.isSafeInteger(window.position.left) &&
+      Number.isSafeInteger(window.position.top)
+        ? { position: { left: window.position.left, top: window.position.top } }
+        : {}),
     }))
     return { windows, restricted: result.restricted }
   }
@@ -241,29 +346,40 @@ export function createWindowsApps(): ComputerApps<WindowsAppWindow> & { visibleW
     catalogName: "开始菜单",
     async visibleWindows(signal) {
       const { windows } = await scan(signal)
-      const withDialog = new Set(windows.map(window => window.ownerWindowId))
-      return windows.filter(window => window.ownerWindowId === undefined && !window.blocked &&
-        !withDialog.has(window.windowId) && window.pid !== process.pid)
+      const withDialog = new Set(windows.map((window) => window.ownerWindowId))
+      return windows.filter(
+        (window) =>
+          window.ownerWindowId === undefined &&
+          !window.blocked &&
+          !withDialog.has(window.windowId) &&
+          window.pid !== process.pid
+      )
     },
     async discover(name, signal) {
       const query = normalized(name)
       if (!query || query.length > 160) return []
       const entries = await catalog(signal)
-      const exact = entries.filter(entry => applicationNames(entry).includes(query))
-      const candidates = exact.length ? exact : entries.filter(entry => applicationNames(entry).some(alias => alias.includes(query)))
+      const exact = entries.filter((entry) => applicationNames(entry).includes(query))
+      const candidates = exact.length
+        ? exact
+        : entries.filter((entry) => applicationNames(entry).some((alias) => alias.includes(query)))
       const apps = new Map<string, ComputerApp>()
       for (const candidate of candidates) {
         signal.throwIfAborted()
         const known = await resolveEntry(candidate, systemRoot)
         if (!known || apps.has(known.id)) continue
         const app: ComputerApp = Object.freeze({
-          id: known.id, name: known.name, detail: known.executable ?? known.registration,
+          id: known.id,
+          name: known.name,
+          detail: known.executable ?? known.registration,
           ...(known.arguments ? { confirmExistingWindow: true } : {}),
         })
         issued.set(app, known)
         apps.set(app.id, app)
       }
-      return [...apps.values()].sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
+      return [...apps.values()].sort(
+        (left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id)
+      )
     },
     async windows(app, signal) {
       const known = resolved(app)
@@ -271,26 +387,36 @@ export function createWindowsApps(): ComputerApps<WindowsAppWindow> & { visibleW
       const { windows, restricted } = await scan(signal, known)
       await assertExecutable(known)
       if (!windows.length && restricted) {
-        throw new ComputerAppUnavailableError("Windows 限制了当前窗口。请检查应用是否以管理员身份运行，或是否显示系统安全提示。", "window_restricted")
+        throw new ComputerAppUnavailableError(
+          "Windows 限制了当前窗口。请检查应用是否以管理员身份运行，或是否显示系统安全提示。",
+          "window_restricted"
+        )
       }
       return windows
     },
     async launch(app, signal) {
       const known = resolved(app)
       // Re-resolve by its original registration after the user has granted permission.
-      const currentEntries = (await catalog(signal)).filter(entry =>
-        normalized(entry.registration) === normalized(known.registration))
-      const current = await Promise.all(currentEntries.map(entry => resolveEntry(entry, systemRoot)))
-      if (!current.some(candidate => candidate?.id === known.id)) {
+      const currentEntries = (await catalog(signal)).filter(
+        (entry) => normalized(entry.registration) === normalized(known.registration)
+      )
+      const current = await Promise.all(
+        currentEntries.map((entry) => resolveEntry(entry, systemRoot))
+      )
+      if (!current.some((candidate) => candidate?.id === known.id)) {
         throw new ComputerAppUnavailableError(appChanged, "app_changed")
       }
       if (known.executable) {
         await localLaunch(known.executable, known.arguments ?? "", signal)
       } else {
-        await runPowerShell(activateScript, {
-          VYKOR_COMPUTER_ACTIVATE_CODE: windowsActivatePackagedApp,
-          VYKOR_COMPUTER_APP_REGISTRATION: known.registration,
-        }, signal)
+        await runPowerShell(
+          activateScript,
+          {
+            VYKOR_COMPUTER_ACTIVATE_CODE: windowsActivatePackagedApp,
+            VYKOR_COMPUTER_APP_REGISTRATION: known.registration,
+          },
+          signal
+        )
       }
     },
   }

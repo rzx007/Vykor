@@ -29,13 +29,24 @@ export interface HostSessionStatus {
 }
 
 export class SessionSubscriptionService {
-  private readonly documentCursors = new WeakMap<AbortSignal, {
-    grant: AbortSignal; client: object; sessions: Map<string, { cursor: number }>
-  }>()
-  private readonly pendingPrimaryOpens = new Map<number, {
-    source: SessionSubscription; promise: Promise<HostSessionStatus>
-  }>()
-  private readonly snapshotListeners = new Set<(ownerId: number, status: HostSessionStatus) => void>()
+  private readonly documentCursors = new WeakMap<
+    AbortSignal,
+    {
+      grant: AbortSignal
+      client: object
+      sessions: Map<string, { cursor: number }>
+    }
+  >()
+  private readonly pendingPrimaryOpens = new Map<
+    number,
+    {
+      source: SessionSubscription
+      promise: Promise<HostSessionStatus>
+    }
+  >()
+  private readonly snapshotListeners = new Set<
+    (ownerId: number, status: HostSessionStatus) => void
+  >()
   private readonly agentBindings = new WeakMap<SessionSubscription, string>()
 
   constructor(readonly bindings = new WindowSessionBindings()) {}
@@ -86,15 +97,25 @@ export class SessionSubscriptionService {
       if (access.client !== root.client) throw new Error("原主会话连接已切换。")
       const current = AbortSignal.any([selectionSignal, access.signal, root.signal])
       current.throwIfAborted()
-      const stream = access.scopedClient.session.observeAgentStatus({
-        sessionID: sessionId,
-        agent: { parentSessionID: parentSessionId, taskID: taskId },
-      }, { signal: current })[Symbol.asyncIterator]()
+      const stream = access.scopedClient.session
+        .observeAgentStatus(
+          {
+            sessionID: sessionId,
+            agent: { parentSessionID: parentSessionId, taskID: taskId },
+          },
+          { signal: current }
+        )
+        [Symbol.asyncIterator]()
       const first = await stream.next()
       current.throwIfAborted()
-      if (first.done || first.value.sessionID !== sessionId) throw new Error("原子智能体会话不可用。")
-      if (!this.bindings.verifyAgent(owner, source, root, taskId)) throw new Error("子智能体的会话关系已变化。")
-      const publish = (status: SessionRecord["status"], syncStatus: "connected" | "reconnecting") => {
+      if (first.done || first.value.sessionID !== sessionId)
+        throw new Error("原子智能体会话不可用。")
+      if (!this.bindings.verifyAgent(owner, source, root, taskId))
+        throw new Error("子智能体的会话关系已变化。")
+      const publish = (
+        status: SessionRecord["status"],
+        syncStatus: "connected" | "reconnecting"
+      ) => {
         this.publish(owner, { session: { id: sessionId, status }, runs: [], syncStatus })
       }
       publish(first.value.status, "connected")
@@ -128,16 +149,27 @@ export class SessionSubscriptionService {
 
   pendingPrimaryOpen(ownerId: number, sessionId: string): Promise<HostSessionStatus> | undefined {
     const pending = this.pendingPrimaryOpens.get(ownerId)
-    if (pending?.source.sessionId === sessionId && this.bindings.isCurrent(ownerId, primarySubscriptionSlot, pending.source))
+    if (
+      pending?.source.sessionId === sessionId &&
+      this.bindings.isCurrent(ownerId, primarySubscriptionSlot, pending.source)
+    )
       return pending.promise
   }
 
-  async waitForPendingHostBinding(ownerId: number, sessionId: string, caller?: AbortSignal): Promise<void> {
+  async waitForPendingHostBinding(
+    ownerId: number,
+    sessionId: string,
+    caller?: AbortSignal
+  ): Promise<void> {
     const source = this.bindings.source(ownerId, primarySubscriptionSlot)
     const pending = this.pendingPrimaryOpen(ownerId, sessionId)
     if (!source || !pending) return
     const timer = new AbortController()
-    const signal = AbortSignal.any([source.controller.signal, timer.signal, ...(caller ? [caller] : [])])
+    const signal = AbortSignal.any([
+      source.controller.signal,
+      timer.signal,
+      ...(caller ? [caller] : []),
+    ])
     try {
       // A new selection, even for the same ID, cannot take over this request.
       const view = await Promise.race([pending, delay(5_000, undefined, { signal, ref: false })])
@@ -166,8 +198,10 @@ export class SessionSubscriptionService {
     // Concurrent opens of the same view share its initial snapshot instead of
     // replacing the subscription and aborting a request another caller awaits.
     const sessionId = requireString(sessionIdInput, "会话 ID")
-    return this.pendingPrimaryOpen(webContents.id, sessionId) ??
+    return (
+      this.pendingPrimaryOpen(webContents.id, sessionId) ??
       this.selectPrimary(webContents, sessionId, prepare)
+    )
   }
 
   async bindPrimary(
@@ -207,8 +241,17 @@ export class SessionSubscriptionService {
     try {
       const { client, access } = await prepare(controller.signal)
       this.bindings.usePrimaryAccess(ownerId, source, access)
-      const stream = this.sessionStream(client, source, this.primaryCursor(webContents, sessionId, access))
-      const { snapshot, iterator } = await this.readInitial(stream, ownerId, primarySubscriptionSlot, source)
+      const stream = this.sessionStream(
+        client,
+        source,
+        this.primaryCursor(webContents, sessionId, access)
+      )
+      const { snapshot, iterator } = await this.readInitial(
+        stream,
+        ownerId,
+        primarySubscriptionSlot,
+        source
+      )
       controller.signal.throwIfAborted()
       this.observeBinding(ownerId, primarySubscriptionSlot, source, snapshot)
       const initialView = this.hostStatus(snapshot, sessionId)
@@ -239,15 +282,25 @@ export class SessionSubscriptionService {
     return position
   }
 
-  private sessionStream(client: SessionSubscriptionClient, source: SessionSubscription, position = { cursor: 0 }) {
+  private sessionStream(
+    client: SessionSubscriptionClient,
+    source: SessionSubscription,
+    position = { cursor: 0 }
+  ) {
     const verified = {
       events: client.events,
       sessions: {
-        getState: async (...args: Parameters<SessionSubscriptionClient["sessions"]["getState"]>) => {
+        getState: async (
+          ...args: Parameters<SessionSubscriptionClient["sessions"]["getState"]>
+        ) => {
           const snapshot = await client.sessions.getState(...args)
           // syncEvents keeps its old reducer state when a snapshot moves the cursor backwards.
           // The Main host needs a newly verified snapshot before issuing another binding.
-          if (snapshot.session.id !== source.sessionId || !Number.isSafeInteger(snapshot.cursor) || snapshot.cursor < position.cursor)
+          if (
+            snapshot.session.id !== source.sessionId ||
+            !Number.isSafeInteger(snapshot.cursor) ||
+            snapshot.cursor < position.cursor
+          )
             throw new Error("后台快照与当前会话不同步。")
           return snapshot
         },
@@ -255,7 +308,9 @@ export class SessionSubscriptionService {
     }
     return async function* () {
       for await (const update of syncEvents(verified, {
-        partView: "summary", sessionId: source.sessionId, signal: source.controller.signal,
+        partView: "summary",
+        sessionId: source.sessionId,
+        signal: source.controller.signal,
       })) {
         position.cursor = Math.max(position.cursor, update.state.lastSeq)
         yield update
@@ -270,7 +325,10 @@ export class SessionSubscriptionService {
     source: SessionSubscription
   ) {
     const first = await readSubscriptionSnapshot(
-      this.bindings, ownerId, slot, source,
+      this.bindings,
+      ownerId,
+      slot,
+      source,
       stream,
       "无法加载会话状态。"
     )
@@ -279,17 +337,40 @@ export class SessionSubscriptionService {
     return first
   }
 
-  private observeBinding(ownerId: number, slot: string, source: SessionSubscription, update: SyncEventUpdate) {
-    this.bindings.observe(ownerId, slot, source, update.source === "reconnecting" ? undefined : update.state)
+  private observeBinding(
+    ownerId: number,
+    slot: string,
+    source: SessionSubscription,
+    update: SyncEventUpdate
+  ) {
+    this.bindings.observe(
+      ownerId,
+      slot,
+      source,
+      update.source === "reconnecting" ? undefined : update.state
+    )
   }
 
-  private retireFailedSource(ownerId: number, slot: string, source: SessionSubscription, error: unknown) {
-    if (slot === primarySubscriptionSlot && error instanceof VykorApiError &&
-        (error.status === 401 || error.status === 403) &&
-        this.bindings.isCurrent(ownerId, slot, source)) {
+  private retireFailedSource(
+    ownerId: number,
+    slot: string,
+    source: SessionSubscription,
+    error: unknown
+  ) {
+    if (
+      slot === primarySubscriptionSlot &&
+      error instanceof VykorApiError &&
+      (error.status === 401 || error.status === 403) &&
+      this.bindings.isCurrent(ownerId, slot, source)
+    ) {
       this.bindings.closeOwner(ownerId)
     } else {
-      this.bindings.retireSource(ownerId, slot, source, error instanceof VykorApiError && [404, 410].includes(error.status))
+      this.bindings.retireSource(
+        ownerId,
+        slot,
+        source,
+        error instanceof VykorApiError && [404, 410].includes(error.status)
+      )
     }
   }
 
@@ -322,9 +403,11 @@ export class SessionSubscriptionService {
       initialIterator: iterator,
       initialValue: initialUpdate,
       createIterator: stream,
-      isActive: () => !controller.signal.aborted && !webContents.isDestroyed() &&
+      isActive: () =>
+        !controller.signal.aborted &&
+        !webContents.isDestroyed() &&
         this.bindings.isCurrent(owner, slot, source),
-      onUpdate: update => {
+      onUpdate: (update) => {
         if (update.state.buckets[sessionId]?.session?.id !== sessionId) {
           this.bindings.retireSource(owner, slot, source, true)
           return
@@ -333,12 +416,12 @@ export class SessionSubscriptionService {
         if (update.event?.type !== "session.message.part.delta")
           this.publish(owner, this.hostStatus(update, sessionId))
       },
-      onReconnecting: last => {
+      onReconnecting: (last) => {
         const update: SyncEventUpdate = { state: last.state, source: "reconnecting" }
         this.observeBinding(owner, slot, source, update)
         this.publish(owner, this.hostStatus(update, sessionId))
       },
-      onError: error => {
+      onError: (error) => {
         if (error instanceof VykorApiError && [401, 403, 404, 410].includes(error.status)) {
           this.retireFailedSource(owner, slot, source, error)
           return

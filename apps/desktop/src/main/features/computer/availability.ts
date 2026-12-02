@@ -1,9 +1,15 @@
 import { app } from "electron"
-import type { DesktopComputerAvailability, DesktopComputerSettings } from "../../../shared/computer-types"
+import type {
+  DesktopComputerAvailability,
+  DesktopComputerSettings,
+} from "../../../shared/computer-types"
 import { getDesktopPreferences } from "../settings/desktop-preferences"
 import { assertBundledWindowsDriverIntegrity } from "./windows-driver"
 
-export function computerSettingsPolicy(): Pick<DesktopComputerSettings, "enabled" | "alwaysForeground" | "locked"> {
+export function computerSettingsPolicy(): Pick<
+  DesktopComputerSettings,
+  "enabled" | "alwaysForeground" | "locked"
+> {
   const { computerEnabled, computerAlwaysForeground } = getDesktopPreferences()
   const alwaysForeground = computerAlwaysForeground === true
   if (process.platform !== "win32" || process.arch !== "x64")
@@ -18,13 +24,17 @@ export function computerPlatformAvailability(): "unsupported" | "disabled" | "en
   return locked === "unsupported" ? "unsupported" : enabled ? "enabled" : "disabled"
 }
 
-export async function computerAvailability(signal?: AbortSignal): Promise<DesktopComputerAvailability> {
+export async function computerAvailability(
+  signal?: AbortSignal
+): Promise<DesktopComputerAvailability> {
   const platform = computerPlatformAvailability()
   if (platform !== "enabled") return platform
   return computerDriverAvailability(signal)
 }
 
-export async function computerDriverAvailability(signal?: AbortSignal): Promise<"missing_driver" | "ready"> {
+export async function computerDriverAvailability(
+  signal?: AbortSignal
+): Promise<"missing_driver" | "ready"> {
   try {
     await assertBundledWindowsDriverIntegrity(signal)
     return "ready"

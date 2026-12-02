@@ -1,9 +1,9 @@
-import { existsSync, readFileSync, writeFileSync } from 'fs'
-import { join } from 'path'
+import { existsSync, readFileSync, writeFileSync } from "fs"
+import { join } from "path"
 
-import { app } from 'electron'
+import { app } from "electron"
 
-import type { PetPosition } from '../../../shared/ipc-channels'
+import type { PetPosition } from "../../../shared/ipc-channels"
 
 interface PetPreferences {
   alwaysOnTop: boolean
@@ -14,7 +14,7 @@ interface PetPreferences {
 const defaults: PetPreferences = {
   alwaysOnTop: true,
   ignoreMouseEvents: false,
-  position: null
+  position: null,
 }
 
 export function getPetPreferences(): PetPreferences {
@@ -22,14 +22,14 @@ export function getPetPreferences(): PetPreferences {
   if (!existsSync(filePath)) return defaults
 
   try {
-    const raw = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<PetPreferences>
+    const raw = JSON.parse(readFileSync(filePath, "utf8")) as Partial<PetPreferences>
     return {
-      alwaysOnTop: typeof raw.alwaysOnTop === 'boolean' ? raw.alwaysOnTop : defaults.alwaysOnTop,
+      alwaysOnTop: typeof raw.alwaysOnTop === "boolean" ? raw.alwaysOnTop : defaults.alwaysOnTop,
       ignoreMouseEvents:
-        typeof raw.ignoreMouseEvents === 'boolean'
+        typeof raw.ignoreMouseEvents === "boolean"
           ? raw.ignoreMouseEvents
           : defaults.ignoreMouseEvents,
-      position: isPetPosition(raw.position) ? raw.position : defaults.position
+      position: isPetPosition(raw.position) ? raw.position : defaults.position,
     }
   } catch {
     return defaults
@@ -41,20 +41,20 @@ export function patchPetPreferences(patch: Partial<PetPreferences>): PetPreferen
   const filePath = getPetPreferencesPath()
 
   try {
-    writeFileSync(filePath, JSON.stringify(next, null, 2), 'utf8')
+    writeFileSync(filePath, JSON.stringify(next, null, 2), "utf8")
   } catch (error) {
-    console.warn('[pet] failed to persist preferences', error)
+    console.warn("[pet] failed to persist preferences", error)
   }
 
   return next
 }
 
 function getPetPreferencesPath(): string {
-  return join(app.getPath('userData'), 'desktop-pet.json')
+  return join(app.getPath("userData"), "desktop-pet.json")
 }
 
 function isPetPosition(value: unknown): value is PetPosition {
-  if (!value || typeof value !== 'object') return false
+  if (!value || typeof value !== "object") return false
   const position = value as Partial<PetPosition>
-  return typeof position.x === 'number' && typeof position.y === 'number'
+  return typeof position.x === "number" && typeof position.y === "number"
 }

@@ -10,10 +10,17 @@ export const agentsSlot = auxiliarySubscriptionSlot("agents:details")
 export interface PrimarySessionAccess {
   client: object
   scopedSignal?: AbortSignal
-  getMessagePart?(messageId: string, partId: string, signal: AbortSignal): Promise<SessionMessagePartRecord>
+  getMessagePart?(
+    messageId: string,
+    partId: string,
+    signal: AbortSignal
+  ): Promise<SessionMessagePartRecord>
 }
 
-export interface WindowPrimarySession extends Pick<PrimarySessionAccess, "client" | "getMessagePart"> {
+export interface WindowPrimarySession extends Pick<
+  PrimarySessionAccess,
+  "client" | "getMessagePart"
+> {
   sessionId: string
   token: AbortSignal
   signal: AbortSignal
@@ -77,22 +84,40 @@ export class WindowSessionBindings {
     if (root?.sessionId === sessionId) return root.signal
     const child = this.sources.get(ownerId, agentsSlot)
     const proof = child && this.agents.get(child)
-    if (child?.sessionId === sessionId && proof && proof.root === root &&
-        !proof.token.aborted && this.matchesAgent(root, sessionId, proof.taskId)) return proof.token
+    if (
+      child?.sessionId === sessionId &&
+      proof &&
+      proof.root === root &&
+      !proof.token.aborted &&
+      this.matchesAgent(root, sessionId, proof.taskId)
+    )
+      return proof.token
   }
 
-  private matchesAgent(root: WindowPrimarySession, childSessionId: string, taskId: string): boolean {
+  private matchesAgent(
+    root: WindowPrimarySession,
+    childSessionId: string,
+    taskId: string
+  ): boolean {
     const task = root.state.buckets[root.sessionId]?.tasks[taskId]
-    return task?.type === "agent" && task.sessionId === root.sessionId && task.childSessionId === childSessionId
+    return (
+      task?.type === "agent" &&
+      task.sessionId === root.sessionId &&
+      task.childSessionId === childSessionId
+    )
   }
   onOwnerInvalidated(listener: (id: number) => void): () => void {
     this.invalidations.add(listener)
-    return () => { this.invalidations.delete(listener) }
+    return () => {
+      this.invalidations.delete(listener)
+    }
   }
 
   onPrimaryUpdate(listener: (id: number) => void): () => void {
     this.updates.add(listener)
-    return () => { this.updates.delete(listener) }
+    return () => {
+      this.updates.delete(listener)
+    }
   }
 
   startPrimary(owner: WebContents, source: SessionSubscription) {
@@ -107,15 +132,21 @@ export class WindowSessionBindings {
     source.controller.signal.throwIfAborted()
     access.scopedSignal?.throwIfAborted()
     const previous = this.selections.get(id)
-    const selection = previous?.sessionId === source.sessionId &&
-      previous.access.client === access.client && previous.access.scopedSignal === access.scopedSignal
-      ? previous
-      : { sessionId: source.sessionId, access }
+    const selection =
+      previous?.sessionId === source.sessionId &&
+      previous.access.client === access.client &&
+      previous.access.scopedSignal === access.scopedSignal
+        ? previous
+        : { sessionId: source.sessionId, access }
     selection.access = access
     this.selections.set(id, selection)
-    access.scopedSignal?.addEventListener("abort", () => {
-      if (this.sources.isCurrent(id, primarySubscriptionSlot, source)) this.closeOwner(id)
-    }, { once: true, signal: source.controller.signal })
+    access.scopedSignal?.addEventListener(
+      "abort",
+      () => {
+        if (this.sources.isCurrent(id, primarySubscriptionSlot, source)) this.closeOwner(id)
+      },
+      { once: true, signal: source.controller.signal }
+    )
   }
 
   startAuxiliary(owner: WebContents, slot: string, source: SessionSubscription) {
@@ -123,9 +154,18 @@ export class WindowSessionBindings {
     this.sources.set(owner.id, slot, source)
   }
 
-  verifyAgent(ownerId: number, source: SessionSubscription, root: WindowPrimarySession, taskId: string): boolean {
-    if (!this.sources.isCurrent(ownerId, agentsSlot, source) || this.primarySession(ownerId) !== root ||
-      !this.matchesAgent(root, source.sessionId, taskId)) return false
+  verifyAgent(
+    ownerId: number,
+    source: SessionSubscription,
+    root: WindowPrimarySession,
+    taskId: string
+  ): boolean {
+    if (
+      !this.sources.isCurrent(ownerId, agentsSlot, source) ||
+      this.primarySession(ownerId) !== root ||
+      !this.matchesAgent(root, source.sessionId, taskId)
+    )
+      return false
     const token = AbortSignal.any([root.signal, source.controller.signal])
     this.agents.set(source, { root, taskId, token })
     return !token.aborted
@@ -142,7 +182,15 @@ export class WindowSessionBindings {
       const lifetime = new AbortController()
       const signal = AbortSignal.any([lifetime.signal, source.controller.signal])
       const { client, getMessagePart } = selection.access
-      selection.binding = { client, getMessagePart, sessionId: source.sessionId, state, token: signal, signal, lifetime }
+      selection.binding = {
+        client,
+        getMessagePart,
+        sessionId: source.sessionId,
+        state,
+        token: signal,
+        signal,
+        lifetime,
+      }
     }
     const child = this.sources.get(ownerId, agentsSlot)
     const proof = child && this.agents.get(child)
@@ -220,7 +268,10 @@ export class WindowSessionBindings {
   private revokeImageAccess(source: SessionSubscription) {
     const owner = this.owners.get(source)
     if (!owner || owner.isDestroyed()) return
-    try { owner.send(IpcEvents.sessionImageAccessRevoked, source.sessionId) }
-    catch { /* The window may already be closing. */ }
+    try {
+      owner.send(IpcEvents.sessionImageAccessRevoked, source.sessionId)
+    } catch {
+      /* The window may already be closing. */
+    }
   }
 }

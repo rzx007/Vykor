@@ -3,10 +3,7 @@ import { open, readFile, mkdir } from "node:fs/promises"
 import { basename, join } from "node:path"
 import sharp from "sharp"
 import { evaluateInspectedImagePreview } from "../image-preview/inspect-safe-image-layout"
-import {
-  maxImagePreviewPixels,
-  safeImageMediaTypeFromName,
-} from "@vykor/protocol"
+import { maxImagePreviewPixels, safeImageMediaTypeFromName } from "@vykor/protocol"
 import { atomicSave, type LocalAsset } from "./preferences"
 
 const byteLimit = 16 * 1024 * 1024
@@ -41,11 +38,16 @@ export async function localVisualImage(
   asset: LocalAsset,
   kind: "image" | "cover"
 ): Promise<string | null> {
-  return kind === "image" ? readLocalImage(directory, asset.id, asset.mime) :
-    readLocalImage(directory, asset.coverDigest, "image/png")
+  return kind === "image"
+    ? readLocalImage(directory, asset.id, asset.mime)
+    : readLocalImage(directory, asset.coverDigest, "image/png")
 }
 
-export async function readLocalImage(directory: string, digest: string, mime: LocalAsset["mime"]): Promise<string | null> {
+export async function readLocalImage(
+  directory: string,
+  digest: string,
+  mime: LocalAsset["mime"]
+): Promise<string | null> {
   if (!/^[a-f0-9]{64}$/.test(digest)) return null
   try {
     const bytes = await readFile(join(directory, digest))

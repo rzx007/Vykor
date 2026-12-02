@@ -1,6 +1,10 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { AttachmentFileService } from "./attachment-file-service"
-import type { AttachmentFileSystem, AttachmentReadAccess, AttachmentStorageClient } from "./attachment-support"
+import type {
+  AttachmentFileSystem,
+  AttachmentReadAccess,
+  AttachmentStorageClient,
+} from "./attachment-support"
 
 export { DesktopAttachmentServiceError } from "./attachment-support"
 export type { AttachmentFileSystem } from "./attachment-support"
@@ -19,16 +23,33 @@ export interface AttachmentServiceDependencies {
 export class DesktopAttachmentService {
   private readonly files: AttachmentFileService
   constructor(private readonly dependencies: AttachmentServiceDependencies) {
-    this.files = new AttachmentFileService({ ...dependencies, fileSystem: { mkdtemp, rm, writeFile, ...dependencies.fileSystem } })
+    this.files = new AttachmentFileService({
+      ...dependencies,
+      fileSystem: { mkdtemp, rm, writeFile, ...dependencies.fileSystem },
+    })
   }
-  openAttachment(assetId: string, access: AttachmentReadAccess) { return this.files.openAttachment(assetId, access) }
-  saveAs(assetId: string, access: AttachmentReadAccess) { return this.files.saveAs(assetId, access) }
-  cleanupTemporaryFiles() { return this.files.cleanupTemporaryFiles() }
-  async scanStorage() { return (await this.dependencies.getStorageClient()).scanStorage() }
-  async repairStorage() { return (await this.dependencies.getStorageClient()).repairStorage() }
-  async gcStorage() { return (await this.dependencies.getStorageClient()).gcStorage() }
+  openAttachment(assetId: string, access: AttachmentReadAccess) {
+    return this.files.openAttachment(assetId, access)
+  }
+  saveAs(assetId: string, access: AttachmentReadAccess) {
+    return this.files.saveAs(assetId, access)
+  }
+  cleanupTemporaryFiles() {
+    return this.files.cleanupTemporaryFiles()
+  }
+  async scanStorage() {
+    return (await this.dependencies.getStorageClient()).scanStorage()
+  }
+  async repairStorage() {
+    return (await this.dependencies.getStorageClient()).repairStorage()
+  }
+  async gcStorage() {
+    return (await this.dependencies.getStorageClient()).gcStorage()
+  }
 }
 
-export function createAttachmentService(dependencies: AttachmentServiceDependencies): DesktopAttachmentService {
+export function createAttachmentService(
+  dependencies: AttachmentServiceDependencies
+): DesktopAttachmentService {
   return new DesktopAttachmentService(dependencies)
 }
