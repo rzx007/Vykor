@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { SessionStore } from "../../session-runtime/store.js";
 import {
@@ -1356,7 +1356,7 @@ describe("ConversationTransactions.admitPrompt", () => {
             model: "m",
           });
           store.sessions.create({ id: "outside", cwd: dir, model: "m" });
-          store.schedules.createTask({
+          const chatTask = store.schedules.createTask({
             id: "chat-task",
             name: "Chat task",
             prompt: "work",
@@ -1367,7 +1367,7 @@ describe("ConversationTransactions.admitPrompt", () => {
             sessionId: "child",
             nextRunAt: 100,
           });
-          store.schedules.createTask({
+          const standaloneTask = store.schedules.createTask({
             id: "standalone-task",
             name: "Standalone task",
             prompt: "work",
@@ -1394,11 +1394,15 @@ describe("ConversationTransactions.admitPrompt", () => {
           store.schedules.updateRun(deletedRun.id, { sessionId: "root" });
           store.schedules.updateRun(outsideRun.id, { sessionId: "outside" });
 
-          createTransactions(store).deleteSessionTree("root");
+          const clock = vi.spyOn(Date, "now").mockReturnValue(Math.min(chatTask.updatedAt, standaloneTask.updatedAt));
+          try { createTransactions(store).deleteSessionTree("root"); }
+          finally { clock.mockRestore(); }
 
           expect(store.schedules.getTask("chat-task")).toMatchObject({
             status: "paused",
+            updatedAt: chatTask.updatedAt + 1,
           });
+          expect(store.schedules.getTask("standalone-task")?.updatedAt).toBe(standaloneTask.updatedAt + 1);
           expect(
             store.schedules.getTask("chat-task")?.sessionId,
           ).toBeUndefined();

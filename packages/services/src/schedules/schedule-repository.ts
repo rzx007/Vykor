@@ -2,17 +2,19 @@ import { randomUUID } from "node:crypto";
 
 import type { AppendEventInput } from "../conversations/commands.js";
 import type { CreateScheduledRunInput, CreateScheduledTaskInput, UpdateScheduledRunInput, UpdateScheduledTaskInput } from "./commands.js";
-import type { ScheduledRunRecord, ScheduledTaskRecord } from "@vykor/domain-contracts/schedules";
+import type { ScheduledRunRecord, ScheduledRunRequestAccepted, ScheduledTaskRecord } from "@vykor/domain-contracts/schedules";
 import { and, desc, eq, exists, inArray, placeholder } from "drizzle-orm";
 
 import type { StorageContext } from "../database/storage-context.js";
-import { scheduledRuns, scheduledTasks, sessions } from "../session-runtime/schema.js";
+import { scheduledRunRequests, scheduledRuns, scheduledTasks, sessions } from "../session-runtime/schema.js";
 import {
   encodeScheduleValue as encode,
   scheduledRunFromRow,
   scheduledTaskFromRow,
   withoutUndefined,
 } from "./schedule-records.js";
+
+export class ScheduleConflictError extends Error {}
 
 export class ScheduleRepository {
   constructor(
@@ -77,15 +79,18 @@ export class ScheduleRepository {
       .all()
       .map(scheduledTaskFromRow);
   }
-  updateTask(id: string, patch: UpdateScheduledTaskInput): ScheduledTaskRecord {
+  updateTask(id: string, patch: UpdateScheduledTaskInput, expectedUpdatedAt?: number): ScheduledTaskRecord {
     return this.storage.database.connection.transaction(() => {
       this.storage.assertWritable();
       const current = this.getTask(id);
       if (!current) throw new Error(`Scheduled task not found: ${id}`);
+      if (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt) {
+        throw new ScheduleConflictError("Scheduled task changed since it was read");
+      }
       const updated = {
         ...current,
         ...withoutUndefined(patch),
-        updatedAt: Date.now(),
+        updatedAt: Math.max(Date.now(), current.updatedAt + 1),
       } as ScheduledTaskRecord;
       if (patch.lastRunAt === null) delete updated.lastRunAt;
       if (patch.nextRunAt === null) delete updated.nextRunAt;
@@ -155,6 +160,26 @@ export class ScheduleRepository {
       const run = this.getRun(id)!;
       this.appendEvent?.({ type: "scheduled.run.created", payload: { run } });
       return run;
+    });
+  }
+  getManualRunRequest(taskId: string, requestId: string): ScheduledRunRequestAccepted | undefined {
+    const request = this.database.select().from(scheduledRunRequests)
+      .where(eq(scheduledRunRequests.requestId, requestId)).get();
+    if (!request) return undefined;
+    if (request.taskId !== taskId) {
+      throw new ScheduleConflictError("Scheduled run request already belongs to another task");
+    }
+    const run = this.getRun(request.runId);
+    return { status: "accepted", runId: request.runId, ...(run ? { run } : {}) };
+  }
+  createManualRunRequest(taskId: string, requestId: string, scheduledFor: number):
+    { created: true; run: ScheduledRunRecord } | { created: false; receipt: ScheduledRunRequestAccepted } {
+    return this.storage.atomic(() => {
+      const existing = this.getManualRunRequest(taskId, requestId);
+      if (existing) return { created: false, receipt: existing };
+      const run = this.createRun({ taskId, cause: "manual", scheduledFor });
+      this.database.insert(scheduledRunRequests).values({ requestId, taskId, runId: run.id }).run();
+      return { created: true, run };
     });
   }
   getRun(id: string): ScheduledRunRecord | undefined {

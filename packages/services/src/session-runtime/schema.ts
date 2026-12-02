@@ -742,6 +742,12 @@ export const scheduledRuns = sqliteTable(
   ],
 );
 
+export const scheduledRunRequests = sqliteTable("scheduled_run_request", {
+  requestId: text("request_id").primaryKey(),
+  taskId: text("task_id").notNull(),
+  runId: text("run_id").notNull(),
+});
+
 export const notes = sqliteTable(
   "note",
   {

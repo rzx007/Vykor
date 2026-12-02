@@ -96,7 +96,7 @@ describe("SessionDatabase", () => {
       expect(connection.prepare("SELECT count(*) AS count FROM tool_result").get()).toEqual({ count: 0 });
       for (const [table, rows] of preserved) expect(connection.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).toEqual(rows);
       const after = inventory(connection), retired = new Set(["execution", "tool_operation", "tool_dispatch_attempt"]);
-      const added = new Set(["tool_result", "ordinary_prompt_receipts", "ordinary_session_creations"]);
+      const added = new Set(["tool_result", "ordinary_prompt_receipts", "ordinary_session_creations", "scheduled_run_request"]);
       expect(normalize(after.schema.filter(row => !added.has(row.tbl_name)))).toEqual(normalize(before.schema.filter(row => !retired.has(row.tbl_name))));
       expect(normalize(after.tables.filter(row => !added.has(row.name)))).toEqual(normalize(before.tables.filter(row => !retired.has(row.name))));
       expect(normalize(after)).toEqual(normalize(expected));
@@ -208,7 +208,7 @@ describe("SessionDatabase", () => {
         expect(normalize(inventory(first.connection))).toEqual(normalize(expected));
         first.connection.prepare("UPDATE session_event_sequence SET reserved_through = 42 WHERE id = 1").run();
         journal = first.connection.prepare("SELECT * FROM __drizzle_migrations").all();
-        expect(journal).toHaveLength(13);
+        expect(journal).toHaveLength(14);
       } finally {
         first.close();
       }
@@ -235,6 +235,7 @@ describe("SessionDatabase", () => {
       "0010_tool_results.sql",
       "0011_ordinary_prompt_receipts.sql",
       "0012_ordinary_session_creations.sql",
+      "0013_scheduled_run_requests.sql",
     ]);
     const journal = JSON.parse(readFileSync(new URL("meta/_journal.json", directory), "utf8"));
     expect(journal.entries.map((entry: { tag: string }) => entry.tag).sort()).toEqual([
@@ -251,6 +252,7 @@ describe("SessionDatabase", () => {
       "0010_tool_results",
       "0011_ordinary_prompt_receipts",
       "0012_ordinary_session_creations",
+      "0013_scheduled_run_requests",
     ]);
   });
 

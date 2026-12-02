@@ -1,10 +1,11 @@
 import {
   computeNextScheduledTime,
+  ScheduleConflictError,
   validateScheduledRecurrence,
 } from "@vykor/services";
 import type { CreateScheduledRunInput, UpdateScheduledRunInput, CreateScheduledTaskInput as CreateScheduledTaskCommand, UpdateScheduledTaskInput as UpdateScheduledTaskCommand } from "@vykor/services";
 import type { CreateScheduledTaskInput, UpdateScheduledTaskInput } from "../application/schedule/inputs.js";
-import type { ScheduledRunRecord, ScheduledTaskRecord } from "@vykor/domain-contracts/schedules";
+import type { ScheduledRunRecord, ScheduledRunRequestAccepted, ScheduledRunRequestResult, ScheduledTaskRecord, ScheduledTaskStatusSummary } from "@vykor/domain-contracts/schedules";
 
 const MAX_TIMER_DELAY_MS = 2_147_000_000;
 const DAEMON_RESTART_REASON =
@@ -19,9 +20,12 @@ export interface ScheduleOperations {
   createTask(input: CreateScheduledTaskCommand): ScheduledTaskRecord;
   getTask(id: string): ScheduledTaskRecord | undefined;
   listTasks(options?: { status?: ScheduledTaskRecord["status"] }): ScheduledTaskRecord[];
-  updateTask(id: string, patch: UpdateScheduledTaskCommand): ScheduledTaskRecord;
+  updateTask(id: string, patch: UpdateScheduledTaskCommand, expectedUpdatedAt?: number): ScheduledTaskRecord;
   deleteTask(id: string): boolean;
   createRun(input: CreateScheduledRunInput): ScheduledRunRecord;
+  getManualRunRequest(taskId: string, requestId: string): ScheduledRunRequestAccepted | undefined;
+  createManualRunRequest(taskId: string, requestId: string, scheduledFor: number):
+    { created: true; run: ScheduledRunRecord } | { created: false; receipt: ScheduledRunRequestAccepted };
   listRuns(options?: { taskId?: string; unread?: boolean; limit?: number }): ScheduledRunRecord[];
   updateRun(id: string, patch: UpdateScheduledRunInput): ScheduledRunRecord;
   linkRunSession(id: string, sessionId: string): ScheduledRunRecord;
@@ -70,14 +74,7 @@ export class ScheduledTaskService {
     for (const task of this.options.schedules.listTasks()) this.install(task);
   }
 
-  status(): {
-    running: true;
-    tasks: number;
-    active: number;
-    paused: number;
-    executing: number;
-    unread: number;
-  } {
+  status(): ScheduledTaskStatusSummary {
     const tasks = this.listTasks();
     return {
       running: true,
@@ -131,9 +128,12 @@ export class ScheduledTaskService {
     return task;
   }
 
-  updateTask(id: string, patch: UpdateScheduledTaskInput): ScheduledTaskRecord {
+  updateTask(id: string, patch: UpdateScheduledTaskInput, expectedUpdatedAt?: number): ScheduledTaskRecord {
     this.assertAvailable();
     const current = this.getTask(id);
+    if (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt) {
+      throw new ScheduleConflictError("Scheduled task changed since it was read");
+    }
     const candidate = { ...current, ...patch } as ScheduledTaskRecord;
     const scheduleChanged =
       patch.recurrence !== undefined ||
@@ -162,7 +162,7 @@ export class ScheduledTaskService {
     const task = this.options.schedules.updateTask(id, {
       ...patch,
       ...(scheduleChanged ? { nextRunAt } : {}),
-    });
+    }, expectedUpdatedAt);
     this.install(task);
     return task;
   }
@@ -181,6 +181,34 @@ export class ScheduledTaskService {
     this.assertAvailable();
     const task = this.getTask(id);
     return await this.startRun(task, "manual", Date.now());
+  }
+
+  requestRun(taskId: string, requestId: string): ScheduledRunRequestAccepted {
+    const existing = this.options.schedules.getManualRunRequest(taskId, requestId);
+    if (existing) return existing;
+    this.assertAvailable();
+    const task = this.getTask(taskId);
+    const scheduledFor = Date.now();
+    const result = this.commitScheduleChange(() =>
+      this.options.schedules.createManualRunRequest(taskId, requestId, scheduledFor));
+    if (!result.created) return result.receipt;
+
+    const { run } = result;
+    void this.startRun(task, "manual", scheduledFor, run).catch(error => {
+      const current = this.options.schedules.getManualRunRequest(taskId, requestId)?.run;
+      if (current?.status === "queued" || current?.status === "running") {
+        this.commitScheduleChange(() => this.options.schedules.updateRun(run.id, {
+          status: "interrupted", error: String(error), unread: true, finishedAt: Date.now(),
+        }));
+      }
+    }).catch(() => {
+      // If storage is unavailable, startup will mark the remaining queued or running record interrupted.
+    });
+    return { status: "accepted", runId: run.id, run };
+  }
+
+  getRunRequest(taskId: string, requestId: string): ScheduledRunRequestResult {
+    return this.options.schedules.getManualRunRequest(taskId, requestId) ?? { status: "not_received" };
   }
 
   markRunRead(id: string, unread = false): ScheduledRunRecord {
@@ -237,6 +265,7 @@ export class ScheduledTaskService {
     task: ScheduledTaskRecord,
     cause: ScheduledRunRecord["cause"],
     scheduledFor: number,
+    acceptedRun?: ScheduledRunRecord,
   ): Promise<ScheduledRunRecord> {
     const existing = this.active.get(task.id);
     if (existing) {
@@ -253,9 +282,10 @@ export class ScheduledTaskService {
               this.shuttingDown
                 ? "Skipped because the scheduled task service is shutting down"
                 : `Skipped because the scheduled task is ${latest.status}`,
+              acceptedRun,
             );
           }
-          return this.startRun(latest, cause, scheduledFor);
+          return this.startRun(latest, cause, scheduledFor, acceptedRun);
         });
       }
       return this.skipRun(
@@ -263,9 +293,10 @@ export class ScheduledTaskService {
         cause,
         scheduledFor,
         "Skipped because the previous scheduled run is still active",
+        acceptedRun,
       );
     }
-    const run = this.commitScheduleChange(() => this.options.schedules.createRun({
+    const run = acceptedRun ?? this.commitScheduleChange(() => this.options.schedules.createRun({
       taskId: task.id,
       cause,
       scheduledFor,
@@ -392,8 +423,9 @@ export class ScheduledTaskService {
     cause: ScheduledRunRecord["cause"],
     scheduledFor: number,
     summary: string,
+    acceptedRun?: ScheduledRunRecord,
   ): ScheduledRunRecord {
-    const skipped = this.commitScheduleChange(() => this.options.schedules.createRun({
+    const skipped = acceptedRun ?? this.commitScheduleChange(() => this.options.schedules.createRun({
       taskId,
       cause,
       scheduledFor,

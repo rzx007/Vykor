@@ -48,13 +48,14 @@ export class SqliteChatPersistence implements ChatPersistence {
   deleteSessions(sessionIds: string[]): void {
     const database = this.database.orm;
     const timestamp = Date.now();
+    const nextScheduleRevision = sql<number>`max(${scheduledTasks.updatedAt} + 1, ${timestamp})`;
     database.update(scheduledRuns).set({ sessionId: null, updatedAt: timestamp }).where(inArray(scheduledRuns.sessionId, sessionIds)).run();
     database.update(scheduledTasks).set({
       status: sql`CASE WHEN ${scheduledTasks.destination} = 'chat' THEN 'paused' ELSE ${scheduledTasks.status} END`,
       nextRunAt: sql`CASE WHEN ${scheduledTasks.destination} = 'chat' THEN NULL ELSE ${scheduledTasks.nextRunAt} END`,
-      sessionId: null, updatedAt: timestamp,
+      sessionId: null, updatedAt: nextScheduleRevision,
     }).where(inArray(scheduledTasks.sessionId, sessionIds)).run();
-    database.update(scheduledTasks).set({ createdFromSessionId: null, updatedAt: timestamp })
+    database.update(scheduledTasks).set({ createdFromSessionId: null, updatedAt: nextScheduleRevision })
       .where(inArray(scheduledTasks.createdFromSessionId, sessionIds)).run();
     database.delete(permissionRequests).where(inArray(permissionRequests.sessionId, sessionIds)).run();
     database.delete(toolResults).where(inArray(toolResults.sessionId, sessionIds)).run();

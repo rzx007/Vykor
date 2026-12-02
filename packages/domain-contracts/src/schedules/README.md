@@ -5,7 +5,7 @@
 | 文件 | 用途 |
 | --- | --- |
 | [index.ts](index.ts) | `@vykor/domain-contracts/schedules` 公开入口 |
-| [records.ts](records.ts) | 计划任务、执行记录、权限范围、重叠与错过执行策略、停止条件 |
+| [records.ts](records.ts) | 计划任务、状态汇总、执行记录、立即运行回执、权限范围、重叠与错过执行策略、停止条件 |
 
 消费方读取 `ScheduledTaskRecord` 中的时间规则、时区、目标聊天或项目等字段，安排执行后用 `ScheduledRunRecord` 描述结果。这里仅定义数据，没有解析时间规则或启动任务的运行流程。
 

@@ -306,6 +306,10 @@ describe("ScheduledTaskService", () => {
       createRun: () => {
         throw new Error("unused");
       },
+      getManualRunRequest: () => undefined,
+      createManualRunRequest: () => {
+        throw new Error("unused");
+      },
       updateRun: () => {
         throw new Error("unused");
       },
@@ -369,6 +373,8 @@ describe("ScheduledTaskService", () => {
       ),
       deleteTask: vi.fn(() => true),
       createRun: vi.fn(() => run),
+      getManualRunRequest: vi.fn(),
+      createManualRunRequest: vi.fn(() => ({ created: true as const, run })),
       listRuns: vi.fn(() => []),
       updateRun: vi.fn(
         (_id, patch) => ({ ...run, ...patch }) as ScheduledRunRecord,
@@ -395,6 +401,8 @@ describe("ScheduledTaskService", () => {
     service.removeTask(task.id);
     service.markRunRead(run.id);
     await service.trigger(task.id);
+    service.requestRun(task.id, "manual-fixture");
+    await service.shutdown();
 
     for (const operation of Object.values(schedules)) {
       expect(operation).toHaveBeenCalled();
