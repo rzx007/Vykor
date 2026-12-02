@@ -1,8 +1,5 @@
 export { createBrowserTool, type BrowserScreenshotStore } from "./browser-tool.js";
-export {
-  createBrowserDeveloperTool,
-  BROWSER_DEVELOPER_MAX_RESULT_BYTES,
-} from "./browser-developer-tool.js";
+export { createBrowserDeveloperTool } from "./browser-developer-tool.js";
 export type {
   BrowserAction,
   BrowserDeveloperAction,

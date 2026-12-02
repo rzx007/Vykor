@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { inspectImagePreviewLayout, type SafeImageMediaType } from "@vykor/protocol"
 
 import { inspectSafeImageLayout } from "./inspect-safe-image-layout"
 import {
@@ -16,6 +17,22 @@ import {
 } from "./safe-image-test-bytes"
 
 describe("inspectSafeImageLayout", () => {
+  it("uses the same layout bounds as the daemon for the same files", async () => {
+    const samples: Array<[SafeImageMediaType, Uint8Array]> = [
+      ["image/png", await createSolidPng(32, 24)],
+      ["image/jpeg", await createSolidJpeg(64, 48)],
+      ["image/webp", await createSolidWebp(16, 12)],
+      ["image/avif", await createSolidAvif(16, 12)],
+      ["image/gif", createAnimatedGif(65)],
+      ["image/bmp", createBmpDeclaringSize(48, 32)],
+      ["image/png", await createPngDeclaringSize(32_768, 32_768)],
+      ["image/avif", await createAvifDeclaringSize(32_768, 32_768)],
+      ["image/gif", createGifDeclaringSize(16, 12, 2).subarray(0, -1)],
+    ]
+    for (const [mediaType, bytes] of samples)
+      expect(await inspectSafeImageLayout(bytes, mediaType), mediaType).toEqual(inspectImagePreviewLayout(bytes, mediaType))
+  })
+
   it("reads ordinary preview-sized images through sharp", async () => {
     expect(await inspectSafeImageLayout(await createSolidPng(32, 24), "image/png")).toEqual({
       width: 32,

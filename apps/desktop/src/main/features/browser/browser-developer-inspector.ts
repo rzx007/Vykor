@@ -13,7 +13,7 @@ import {
 } from "./browser-developer-projection"
 import { resolveDeveloperScope } from "./browser-developer-scope"
 
-export { DEVELOPER_MAX_RESULT_BYTES, sanitizeUrl } from "./browser-developer-projection"
+export { sanitizeUrl } from "./browser-developer-projection"
 export { describeDeveloperAction, resolveDeveloperScope } from "./browser-developer-scope"
 
 /** Hard limits for one developer inspection. */
@@ -143,7 +143,12 @@ export class BrowserDeveloperInspector {
   async inspectDom(
     guest: DeveloperGuest,
     selector?: string
-  ): Promise<{ selector?: string; found?: boolean; node?: DeveloperDomView; document?: DeveloperDomView }> {
+  ): Promise<{
+    selector?: string
+    found?: boolean
+    node?: DeveloperDomView
+    document?: DeveloperDomView
+  }> {
     return await this.withReadConnection(guest, async (debuggerClient) => {
       const document = (await debuggerClient.sendCommand("DOM.getDocument", {
         depth: MAX_DOM_DEPTH + 1,
@@ -394,8 +399,7 @@ export class BrowserDeveloperInspector {
   ): Promise<T> {
     const debuggerClient = guest.debugger
     if (!debuggerClient) throw new Error("This browser tab cannot be inspected.")
-    const leaseOwnsDebugger =
-      this.lease?.webContentsId === guest.id && this.lease.approvedByUs
+    const leaseOwnsDebugger = this.lease?.webContentsId === guest.id && this.lease.approvedByUs
     if (!leaseOwnsDebugger) {
       if (debuggerClient.isAttached()) {
         throw new Error("The browser page is already being debugged by another owner.")
@@ -504,10 +508,7 @@ export class BrowserDeveloperInspector {
     }
   }
 
-  private onFrameNavigated(
-    lease: DeveloperLease,
-    data: Record<string, unknown> | undefined
-  ): void {
+  private onFrameNavigated(lease: DeveloperLease, data: Record<string, unknown> | undefined): void {
     const frame = asRecord(data?.frame)
     if (!frame || typeof frame.id !== "string") return
     // Only main-frame navigation has no parent; subframes must never resume capture.
@@ -585,7 +586,10 @@ export class BrowserDeveloperInspector {
       type: (readString(data?.type) ?? "Other").slice(0, 32),
       ...(typeof data?.timestamp === "number" ? { startedAt: data.timestamp } : {}),
     }
-    if (!lease.pendingRequests.has(requestId) && lease.pendingRequests.size >= DEVELOPER_MAX_EVENTS) {
+    if (
+      !lease.pendingRequests.has(requestId) &&
+      lease.pendingRequests.size >= DEVELOPER_MAX_EVENTS
+    ) {
       const oldest = lease.pendingRequests.keys().next().value
       if (oldest !== undefined) lease.pendingRequests.delete(oldest)
       lease.droppedNetwork += 1

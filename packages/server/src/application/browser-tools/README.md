@@ -25,8 +25,8 @@ Electron 管理浏览器标签页与页面状态。独立 daemon 在内存中保
 | 文件 | 主要接口或用途 |
 | --- | --- |
 | [browser-bridge.ts](./browser-bridge.ts) | 把浏览器调用转给已连接的桌面，匹配审批和结果 |
-| [browser-bridge-protocol.ts](./browser-bridge-protocol.ts) | 定义并解析桌面接收的连接、命令和取消消息 |
-| [browser-developer-tool.ts](./browser-developer-tool.ts) | `BROWSER_DEVELOPER_MAX_RESULT_BYTES`、`createBrowserDeveloperTool` |
+| [browser-bridge-protocol.ts](./browser-bridge-protocol.ts) | 定义并解析连接、命令和取消消息，提供桌面与后台共用的输入和结果上限 |
+| [browser-developer-tool.ts](./browser-developer-tool.ts) | 转换开发工具调用，检查宿主返回的结果大小 |
 | [browser-host.ts](./browser-host.ts) | `BrowserAction`、`BrowserObservation`、`BrowserDeveloperAction`、`BrowserDeveloperResult` 等 |
 | [browser-tool.ts](./browser-tool.ts) | `BrowserScreenshotStore`、`createBrowserTool` |
 | [index.ts](./index.ts) | 汇总本分类的公开接口 |

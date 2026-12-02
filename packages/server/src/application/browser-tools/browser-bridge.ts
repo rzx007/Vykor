@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { ToolResult } from "@vykor/agent-contracts";
 import type { BrowserApproval, BrowserDeveloperExecuteInput, BrowserDeveloperResult, BrowserHost, BrowserObservation } from "./browser-host.js";
-import type { BrowserBridgeCommand, BrowserBridgeEvent } from "./browser-bridge-protocol.js";
+import { BROWSER_BRIDGE_MAX_SCREENSHOT_BYTES, type BrowserBridgeCommand, type BrowserBridgeEvent } from "./browser-bridge-protocol.js";
 
 const maxPending = 16;
 const maxExecutionMs = 5 * 60_000;
-export const BROWSER_BRIDGE_MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 export const BROWSER_BRIDGE_MAX_RESULT_BODY_BYTES = 12 * 1024 * 1024;
 export const BROWSER_BRIDGE_RESULT_TOO_LARGE = "The browser result was too large to return. The operation may already have run.";
 

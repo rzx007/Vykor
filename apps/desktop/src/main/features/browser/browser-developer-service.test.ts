@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { BrowserDeveloperAction, BrowserDeveloperExecuteInput } from "@vykor/server"
+import { BROWSER_DEVELOPER_MAX_RESULT_BYTES } from "@vykor/server/daemon-host"
 
 const electronState = vi.hoisted(() => ({ fromId: vi.fn() }))
 
@@ -338,7 +339,7 @@ describe("BrowserAgentService developer mode gate", () => {
     const result = await service.executeDeveloper(developerInput({ action: "inspect_dom" }))
 
     expect(result.truncated).toBe(true)
-    expect(Buffer.byteLength(JSON.stringify(result), "utf8")).toBeLessThanOrEqual(48 * 1024)
+    expect(Buffer.byteLength(JSON.stringify(result), "utf8")).toBeLessThanOrEqual(BROWSER_DEVELOPER_MAX_RESULT_BYTES)
   })
 
   it("returns truncated computed styles when their values exceed the result limit", async () => {
@@ -360,7 +361,7 @@ describe("BrowserAgentService developer mode gate", () => {
     )
 
     expect(result.truncated).toBe(true)
-    expect(Buffer.byteLength(JSON.stringify(result), "utf8")).toBeLessThanOrEqual(48 * 1024)
+    expect(Buffer.byteLength(JSON.stringify(result), "utf8")).toBeLessThanOrEqual(BROWSER_DEVELOPER_MAX_RESULT_BYTES)
   })
 })
 
@@ -390,7 +391,7 @@ describe("BrowserAgentService developer diagnostics", () => {
     const read = await service.executeDeveloper(developerInput({ action: "read_diagnostics" }))
 
     for (const result of [started, read]) {
-      expect(Buffer.byteLength(JSON.stringify(result), "utf8")).toBeLessThanOrEqual(48 * 1024)
+      expect(Buffer.byteLength(JSON.stringify(result), "utf8")).toBeLessThanOrEqual(BROWSER_DEVELOPER_MAX_RESULT_BYTES)
       expect(JSON.stringify(result)).not.toContain("private")
     }
     service.stopDeveloperDiagnostics()
@@ -553,7 +554,7 @@ describe("BrowserAgentService developer diagnostics", () => {
     const result = await service.executeDeveloper(developerInput({ action: "read_diagnostics" }))
 
     expect(result.truncated).toBe(true)
-    expect(Buffer.byteLength(JSON.stringify(result), "utf8")).toBeLessThanOrEqual(48 * 1024)
+    expect(Buffer.byteLength(JSON.stringify(result), "utf8")).toBeLessThanOrEqual(BROWSER_DEVELOPER_MAX_RESULT_BYTES)
     service.stopDeveloperDiagnostics()
   })
 
