@@ -261,6 +261,12 @@
         "@vykor/terminal"
       ]
     },
+    "@rzx/plugin-view": {
+      "directory": "packages/plugin-view",
+      "allowed": [],
+      "removeByPhase": "P13",
+      "migrationId": "M40"
+    },
     "@vykor/plugins": {
       "directory": "packages/plugins",
       "allowed": [
@@ -405,6 +411,15 @@
       "targetPackages": ["@vykor/coordinator"],
       "allowTargetPaths": ["packages/coordinator/src/workflow/path-relocation.ts"],
       "forbidSpecifiers": ["^@vykor/coordinator(?:/(?!workflow-relocation$).*)?$"],
+      "removeByPhase": "P13",
+      "migrationId": "M40"
+    },
+    {
+      "id": "plugin-view-browser",
+      "fromPaths": ["packages/plugin-view/src/"],
+      "allowed": [],
+      "allowExternal": [],
+      "forbidBuiltins": true,
       "removeByPhase": "P13",
       "migrationId": "M40"
     },
