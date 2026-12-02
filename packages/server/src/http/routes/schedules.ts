@@ -1,9 +1,11 @@
-import { parseCreateScheduledTaskRequest, parseUpdateScheduledTaskRequest, ProtocolValidationError } from "@vykor/protocol";
-import type { ScheduledActivityUpdate, ScheduledPermissionProfile, ScheduledRunRecord, ScheduledRunRequestResult, ScheduledTaskRecord, SessionEventRecord } from "@vykor/protocol";
-import { ScheduleConflictError, type ScheduledRunTarget } from "@vykor/services";
+import { createHash } from "node:crypto";
+import { parseCreateScheduledTaskRequest, parseUpdateScheduledTaskRequest, ProtocolValidationError, stringifyCanonicalJson } from "@vykor/protocol";
+import type { ScheduledActivityUpdate, ScheduledPermissionProfile, ScheduledRunRecord, ScheduledRunRequestResult, ScheduledTaskCreateRequestResult, ScheduledTaskRecord, SessionEventRecord } from "@vykor/protocol";
+import { ScheduleConflictError, type ScheduledRunTarget, type ScheduledTaskCreationReceipt } from "@vykor/services";
 import { Hono } from "hono";
 
 import type { ScheduledTaskService } from "../../daemon/scheduled-task-service.js";
+import { ApplicationError } from "../../shared/application-error.js";
 import { SessionAccessDenied, type SessionAccess } from "../control/session-access.js";
 import type { HttpEventHub } from "./events.js";
 import {
@@ -17,9 +19,12 @@ import {
 export interface ScheduleRoutesContext {
   libraryId: string;
   scope?: ScheduleScope;
+  admit?: (request: Request) => Response | undefined;
   schedules: Pick<
     ScheduledTaskService,
     | "createTask"
+    | "createTaskForRequest"
+    | "getTaskCreationRequest"
     | "getTask"
     | "getRun"
     | "getRunRequest"
@@ -59,7 +64,7 @@ function scheduleError(error: unknown, fallbackStatus = 400): Response {
   return errorResponse(status, message);
 }
 
-function runRequestId(value: unknown): string {
+function scheduleRequestId(value: unknown): string {
   if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value)) {
     throw new ProtocolValidationError("A valid requestId is required", "requestId");
   }
@@ -68,6 +73,10 @@ function runRequestId(value: unknown): string {
 
 export function createScheduleRoutes(context: ScheduleRoutesContext): Hono {
   const scopeFor = (request: Request) => context.scope?.(request);
+  const requireAdmission = (request: Request): void => {
+    const denied = context.admit?.(request);
+    if (denied) throw new SessionAccessDenied(denied);
+  };
   const getTask = (id: string, scope?: ScopedSchedule): ScheduledTaskRecord => {
     const task = context.schedules.getTask(id);
     if (scope && !scope.allowsTask(task))
@@ -86,6 +95,10 @@ export function createScheduleRoutes(context: ScheduleRoutesContext): Hono {
     const denied = await scope.checkEffect(target);
     if (denied) throw new SessionAccessDenied(denied);
     requireTarget(scope, target);
+  };
+  const requireVisibleReceipt = (scope: ScopedSchedule | undefined, receipt: ScheduledTaskCreationReceipt): void => {
+    if (scope && receipt.task && !scope.allowsTask(receipt.task))
+      throw new SessionAccessDenied(errorResponse(404, "Scheduled task request not found"));
   };
   const requireUnchanged = (task: ScheduledTaskRecord, scope: ScopedSchedule): void => {
     if (getTask(task.id, scope).updatedAt !== task.updatedAt)
@@ -123,6 +136,7 @@ export function createScheduleRoutes(context: ScheduleRoutesContext): Hono {
         const scope = scopeFor(c.req.raw);
         requireTarget(scope, input);
         if (scope) await requireEffect(scope, input);
+        requireAdmission(c.req.raw);
         return jsonResponse(
           {
             task: context.schedules.createTask(input),
@@ -131,6 +145,52 @@ export function createScheduleRoutes(context: ScheduleRoutesContext): Hono {
         );
       } catch (error) {
         return scheduleError(error);
+      }
+    })
+    .get("/task-requests/:requestId", c => {
+      try {
+        const wrong = checkLibrary(c.req.query("libraryID"));
+        if (wrong) return wrong;
+        requireAdmission(c.req.raw);
+        const receipt = context.schedules.getTaskCreationRequest(scheduleRequestId(c.req.param("requestId")));
+        if (receipt) requireVisibleReceipt(scopeFor(c.req.raw), receipt);
+        const result: ScheduledTaskCreateRequestResult = receipt
+          ? { status: "accepted", ...(receipt.task && { task: receipt.task }) }
+          : { status: "not_received" };
+        return jsonResponse(result);
+      } catch (error) {
+        return scheduleError(error);
+      }
+    })
+    .post("/task-requests/:requestId", async c => {
+      try {
+        const body = await readJson(c);
+        const wrong = checkLibrary(body.libraryID);
+        if (wrong) return wrong;
+        const requestId = scheduleRequestId(c.req.param("requestId"));
+        const input = parseCreateScheduledTaskRequest(body);
+        const fingerprint = createHash("sha256").update(stringifyCanonicalJson(input)).digest("hex");
+        const scope = scopeFor(c.req.raw);
+        requireAdmission(c.req.raw);
+        let receipt = context.schedules.getTaskCreationRequest(requestId);
+        if (!receipt) {
+          requireTarget(scope, input);
+          if (scope) await requireEffect(scope, input);
+          requireAdmission(c.req.raw);
+          requireTarget(scope, input);
+          receipt = context.schedules.createTaskForRequest(input, { requestId, fingerprint });
+        }
+        requireVisibleReceipt(scope, receipt);
+        if (receipt.fingerprint !== fingerprint)
+          throw new ScheduleConflictError("Scheduled task creation request already has different input");
+        if (!receipt.task)
+          throw new ScheduleConflictError("Scheduled task created by this request has been deleted");
+        return jsonResponse({ task: receipt.task }, 201);
+      } catch (error) {
+        if (error instanceof ApplicationError && error.code === "invalid_request") return errorResponse(400, error.message);
+        if (error instanceof ProtocolValidationError || error instanceof SessionAccessDenied || error instanceof ScheduleConflictError)
+          return scheduleError(error);
+        return errorResponse(500, "Could not confirm scheduled task creation");
       }
     })
     .get("/tasks/:id", (c) => {
@@ -186,7 +246,7 @@ export function createScheduleRoutes(context: ScheduleRoutesContext): Hono {
         if (wrong) return wrong;
         const id = c.req.param("id");
         const scope = scopeFor(c.req.raw);
-        const requestId = runRequestId(body.requestId);
+        const requestId = scheduleRequestId(body.requestId);
         if (!scope) return jsonResponse(context.schedules.requestRun(id, requestId), 202);
         const task = getTask(id, scope);
         const current = context.schedules.getRunRequest(id, requestId);
@@ -207,7 +267,7 @@ export function createScheduleRoutes(context: ScheduleRoutesContext): Hono {
         const id = c.req.param("id");
         const scope = scopeFor(c.req.raw);
         if (scope) getTask(id, scope);
-        return jsonResponse(receiptFor(scope, context.schedules.getRunRequest(id, runRequestId(c.req.param("requestId")))));
+        return jsonResponse(receiptFor(scope, context.schedules.getRunRequest(id, scheduleRequestId(c.req.param("requestId")))));
       } catch (error) {
         return scheduleError(error, 500);
       }

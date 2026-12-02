@@ -11,7 +11,7 @@ import { VykorClient, CURRENT_PROTOCOL_VERSION, checkProtocolCompatibility, supp
   type SessionFileSearchOptions, type SessionFileErrorCode,
   ScheduleResource, type ScheduledRunRecord, type ScheduledTaskRecord, type ScheduledTaskStatusSummary,
   type CreateScheduledTaskInput, type PreparedScheduleRun, type ScheduledRunRequestAccepted, type ScheduledRunRequestResult,
-  type UpdateScheduledTaskRequest,
+  type ScheduledTaskCreateRequest, type ScheduledTaskCreateRequestResult, type UpdateScheduledTaskRequest,
   SystemResource, type OutputStyleInfo, type PermissionDecision,
   type PermissionSettingsSnapshot, type PortableSettings, type PortableSettingsPreview,
   type RuntimeEnvironmentSettingsSnapshot,
@@ -128,7 +128,9 @@ export async function readScheduledTasks(client: VykorClient, signal: AbortSigna
 }
 
 export async function writeScheduledTask(client: VykorClient, input: CreateScheduledTaskInput, signal: AbortSignal) {
-  const task = await client.schedule.create(input, { signal });
+  const creation: ScheduledTaskCreateRequest = { libraryID: await client.session.library({ signal }), requestId: crypto.randomUUID() };
+  const task = await client.schedule.create(input, { signal, creation });
+  const creationReceipt: ScheduledTaskCreateRequestResult = await client.schedule.reconcileCreate(creation, { signal });
   const edit: UpdateScheduledTaskRequest = { status: "paused", expectedUpdatedAt: task.updatedAt };
   const updated = await client.schedule.update({ taskId: task.id, ...edit }, { signal });
   const prepared: PreparedScheduleRun = await client.schedule.prepareRun({ taskId: updated.id }, { signal });
@@ -138,7 +140,7 @@ export async function writeScheduledTask(client: VykorClient, input: CreateSched
   await client.schedule.remove({ taskId: task.id }, { signal });
   // @ts-expect-error editing must match the revision of the task read by the caller
   await client.schedule.update({ taskId: task.id, name: "changed" }, { signal });
-  return checked;
+  return { checked, creationReceipt };
 }
 
 export async function consumeSystemSettings(client: VykorClient, signal: AbortSignal) {

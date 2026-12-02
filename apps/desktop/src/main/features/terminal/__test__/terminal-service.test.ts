@@ -1,24 +1,31 @@
 import { afterEach, expect, it, vi } from "vitest"
+import { IpcChannels } from "../../../../shared/ipc-channels"
 
 const state = vi.hoisted(() => ({
   create: vi.fn(),
   library: vi.fn(async () => "original-library"),
   projectList: vi.fn(),
   sessionState: vi.fn(),
+  claim: vi.fn(),
   launchEnvironment: vi.fn(() => ({ MODE: "desktop-terminal" })),
   preferences: {} as Record<string, unknown>,
 }))
+vi.mock("electron", () => ({ net: {}, protocol: {} }))
+vi.mock("@vykor/server", () => ({ listDetectedTerminalShells: vi.fn(), toPublicTerminalShells: vi.fn() }))
+vi.mock("../../session/renderer-session-access", () => ({ desktopRendererSessionAccess: () => state.claim }))
 vi.mock("../../settings/desktop-preferences", () => ({ getDesktopPreferences: () => state.preferences }))
 vi.mock("../../settings/terminal-settings-service", () => ({
   desktopTerminalSettingsService: { launchEnvironment: state.launchEnvironment },
 }))
 import { createDesktopTerminal } from "../terminal-service"
+import { terminalIpcContribution } from "../ipc"
 
 afterEach(() => {
   state.create.mockReset()
   state.library.mockClear()
   state.projectList.mockReset()
   state.sessionState.mockReset()
+  state.claim.mockReset()
   state.launchEnvironment.mockClear()
   state.preferences = {}
 })
@@ -53,6 +60,27 @@ it("rejects a replacement library before decrypting device preferences or dispat
   await expect(createDesktopTerminal(client, input, "replacement-library", signal)).rejects.toThrow("终端连接已变化")
   expect(state.launchEnvironment).not.toHaveBeenCalled()
   expect(state.create).not.toHaveBeenCalled()
+})
+
+it("rejects a replaced renderer connection in the same library before starting a terminal", async () => {
+  const url = "http://127.0.0.1:5173/index.html"
+  const frame = { url }
+  const sender = { mainFrame: frame }
+  const ctx = { paths: { rendererUrl: url }, windowManager: { getMain: () => ({ webContents: sender }) } } as never
+  const event = { sender, senderFrame: frame } as never
+  const { handler } = terminalIpcContribution.register(ctx).find(({ channel }) => channel === IpcChannels.terminalCreate)!
+  state.claim.mockResolvedValue({ client, signal, connection: { connectionId: "current" } })
+  state.create.mockResolvedValue({ id: "created" })
+
+  await expect(handler(event, input, "original-library", "previous")).rejects.toThrow("终端连接已变化")
+  expect(state.library).not.toHaveBeenCalled()
+  expect(state.launchEnvironment).not.toHaveBeenCalled()
+  expect(state.create).not.toHaveBeenCalled()
+
+  await expect(handler(event, input, "original-library", "current")).resolves.toEqual({ id: "created" })
+  expect(state.library).toHaveBeenCalledOnce()
+  expect(state.launchEnvironment).toHaveBeenCalledOnce()
+  expect(state.create).toHaveBeenCalledOnce()
 })
 
 it("starts a session terminal only after checking the window's scoped session and project", async () => {

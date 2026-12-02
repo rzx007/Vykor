@@ -749,6 +749,12 @@ export const scheduledRunRequests = sqliteTable("scheduled_run_request", {
   runId: text("run_id").notNull(),
 });
 
+export const scheduledTaskCreateRequests = sqliteTable("scheduled_task_create_request", {
+  requestId: text("request_id").primaryKey(),
+  taskId: text("task_id").notNull(),
+  fingerprint: text("fingerprint").notNull(),
+}, table => [uniqueIndex("scheduled_task_create_request_task_idx").on(table.taskId)]);
+
 export const notes = sqliteTable(
   "note",
   {

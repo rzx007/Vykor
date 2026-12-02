@@ -1,16 +1,17 @@
 import { errorResponse } from "../support.js";
 import type { SessionAccess } from "./session-access.js";
 
-type TargetCheck = (access: SessionAccess, request: Request, match: RegExpExecArray) =>
+type ReadTarget = (field: string) => Promise<unknown>;
+type TargetCheck = (access: SessionAccess, request: Request, match: RegExpExecArray, readTarget: ReadTarget) =>
   Response | undefined | Promise<Response | undefined>;
 
 /** Operations and target checks for a registered Desktop document. */
 const desktopPlatformOperations: readonly [methods: readonly string[], path: RegExp, check?: TargetCheck][] = [
-  [["GET"], /^\/projects\/git$/, (access, request) => checkDirectory(access, request, "path")],
+  [["GET"], /^\/projects\/git$/, (access, request, _match, readTarget) => checkDirectory(access, request, readTarget, "path")],
   [["GET"], /^\/projects\/git\/settings$/],
   [["PATCH"], /^\/projects\/git\/identity$/],
-  [["POST"], /^\/projects\/(?:inspect|branches\/(?:create|checkout))$/, (access, request) =>
-    access.restrictsDesktopProjects(request) ? checkDirectory(access, request, "path") : undefined],
+  [["POST"], /^\/projects\/(?:inspect|branches\/(?:create|checkout))$/, (access, request, _match, readTarget) =>
+    access.restrictsDesktopProjects(request) ? checkDirectory(access, request, readTarget, "path") : undefined],
   [["POST"], /^\/projects\/([^/]+)\/rebind$/, (access, request, match) => access.restrictsDesktopProjects(request)
     ? errorResponse(403, "更改项目目录需要全部项目的桌面授权。") : checkProject(access, request, match)],
   [["PATCH", "DELETE"], /^\/projects\/([^/]+)$/, checkProject],
@@ -22,6 +23,7 @@ const desktopPlatformOperations: readonly [methods: readonly string[], path: Reg
   [["DELETE"], /^\/terminals\/[^/]+$/],
   [["GET"], /^\/schedules\/(?:status|tasks|runs|activity)$/],
   [["POST"], /^\/schedules\/tasks$/],
+  [["GET", "POST"], /^\/schedules\/task-requests\/[^/]+$/],
   [["PATCH", "DELETE"], /^\/schedules\/tasks\/[^/]+$/],
   [["POST"], /^\/schedules\/tasks\/[^/]+\/run$/],
   [["GET"], /^\/schedules\/tasks\/[^/]+\/run-requests\/[^/]+$/],
@@ -100,32 +102,25 @@ function checkProject(access: SessionAccess, request: Request, match: RegExpExec
   if (!access.creationProject(request, match[1]!)) return errorResponse(403, "The Desktop credential does not allow this project");
 }
 
-async function checkDirectory(access: SessionAccess, request: Request, field: "path" | "cwd", optional = false) {
-  const directory = await targetField(request, field);
+async function checkDirectory(access: SessionAccess, request: Request, readTarget: ReadTarget, field: "path" | "cwd", optional = false) {
+  const directory = await readTarget(field);
   if ((!optional || directory !== undefined) &&
       (typeof directory !== "string" || !access.permitsDesktopProjectPath(request, directory)))
     return errorResponse(403, "The Desktop credential does not allow this project directory");
   return access.checkLifetime(request);
 }
 
-function checkEnvironment(access: SessionAccess, request: Request) {
-  return checkDirectory(access, request, "cwd", true);
+function checkEnvironment(access: SessionAccess, request: Request, _match: RegExpExecArray, readTarget: ReadTarget) {
+  return checkDirectory(access, request, readTarget, "cwd", true);
 }
 
-function checkMemory(access: SessionAccess, request: Request) {
-  return checkDirectory(access, request, "cwd");
+function checkMemory(access: SessionAccess, request: Request, _match: RegExpExecArray, readTarget: ReadTarget) {
+  return checkDirectory(access, request, readTarget, "cwd");
 }
 
-async function checkPersonalization(access: SessionAccess, request: Request) {
-  const projectId = await targetField(request, "projectId");
+async function checkPersonalization(access: SessionAccess, request: Request, _match: RegExpExecArray, readTarget: ReadTarget) {
+  const projectId = await readTarget("projectId");
   if (projectId !== undefined && (typeof projectId !== "string" || !access.creationProject(request, projectId)))
     return errorResponse(403, "The Desktop credential does not allow this project");
   return access.checkLifetime(request);
-}
-
-async function targetField(request: Request, name: string): Promise<unknown> {
-  if (request.method === "GET" || request.method === "DELETE")
-    return new URL(request.url).searchParams.get(name) ?? undefined;
-  const body = await request.clone().json().catch(() => undefined);
-  return body && typeof body === "object" ? (body as Record<string, unknown>)[name] : undefined;
 }

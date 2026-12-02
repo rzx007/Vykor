@@ -46,6 +46,7 @@ import {
   dispatchScheduleRun, readManualScheduleRun, reconcileScheduleRun, scheduleWrite, useManualScheduleRuns,
   type PendingManualRun,
 } from "./manual-runs"
+import { dispatchScheduleCreation, reconcileScheduleCreation, useScheduleCreation } from "./task-creation"
 
 const easeOutQuint = [0.22, 1, 0.36, 1] as const
 const splitEase = "cubic-bezier(0.22, 1, 0.36, 1)"
@@ -61,6 +62,7 @@ const listWidthStore = createPanelWidthStore({
 
 export function ScheduledPage(props: ScheduledPageProps): React.JSX.Element {
   const connection = useSidebarConnection()
+  const [lookupAttempt, setLookupAttempt] = useState(0)
   const [access, setAccess] = useState<{
     connection: NonNullable<typeof connection>
     libraryId?: string
@@ -76,13 +78,18 @@ export function ScheduledPage(props: ScheduledPageProps): React.JSX.Element {
       if (!signal.aborted) setAccess({ connection, error: cause instanceof Error ? cause.message : String(cause) })
     })
     return () => controller.abort()
-  }, [connection])
-  if (!connection?.platform)
+  }, [connection, lookupAttempt])
+  if (!connection?.platform || connection.signal.aborted)
     return <p role="status" className="p-6 text-muted-foreground">等待后台连接后可管理定时任务。</p>
   if (!access || access.connection !== connection || !access.libraryId) {
-    return <p role="status" className="p-6 text-muted-foreground">
-      {access?.connection === connection && access.error ? access.error : "正在连接定时任务…"}
-    </p>
+    const error = access?.connection === connection ? access.error : undefined
+    return <div className="space-y-3 p-6 text-muted-foreground">
+      <p role="status">{error ?? "正在连接定时任务…"}</p>
+      {error && <Button size="sm" variant="outline" onClick={() => {
+        setAccess(undefined)
+        setLookupAttempt(attempt => attempt + 1)
+      }}>重试连接</Button>}
+    </div>
   }
   return <ConnectedScheduledPage {...props} libraryId={access.libraryId}
     schedule={connection.platform.schedule} signal={connection.signal} />
@@ -109,6 +116,7 @@ function ConnectedScheduledPage({
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [creationNotice, setCreationNotice] = useState<string | null>(null)
   const [editorOpen, setEditorOpen] = useState(false)
   const [editorTask, setEditorTask] = useState<DesktopScheduledTask | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<DesktopScheduledTask | null>(null)
@@ -126,6 +134,7 @@ function ConnectedScheduledPage({
     state.daemonStatus.phase === "ready" ? state.daemonStatus.updatedAt : null
   )
   const pendingManualRuns = useManualScheduleRuns(libraryId)
+  const pendingCreation = useScheduleCreation(libraryId)
   const activityInitialized = useDesktopSessionStore((state) => state.activity.scheduledInitialized ?? state.activity.initialized)
   const lastDeletedTaskId = useDesktopSessionStore((state) => state.activity.lastDeletedTaskId)
   const runningTaskIds = useMemo(
@@ -292,6 +301,35 @@ function ConnectedScheduledPage({
     if (selectedIdRef.current) await refreshSelectedRuns(selectedIdRef.current)
   }, [refresh, refreshSelectedRuns])
 
+  const showCreatedTask = useCallback(async (task?: DesktopScheduledTask) => {
+    if (signal.aborted) return
+    if (!task) setCreationNotice("后台已受理新建，任务已不存在。")
+    await refresh()
+    if (!signal.aborted && task) selectTask(task.id)
+  }, [refresh, selectTask, signal])
+
+  useEffect(() => {
+    if (daemonReadyAt === null) return
+    void reconcileScheduleCreation(schedule, libraryId, signal).then(async result => {
+      if (result?.status === "accepted") await showCreatedTask(result.task)
+    }).catch(() => {})
+  }, [daemonReadyAt, libraryId, schedule, showCreatedTask, signal])
+
+  async function recoverCreation(retry = false) {
+    setBusy("create-recovery")
+    setError(null)
+    try {
+      const result = retry
+        ? await dispatchScheduleCreation(schedule, libraryId, signal)
+        : await reconcileScheduleCreation(schedule, libraryId, signal)
+      if (result?.status === "accepted") await showCreatedTask(result.task)
+    } catch (cause) {
+      if (!signal.aborted) setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      if (!signal.aborted) setBusy(null)
+    }
+  }
+
   const reconcileManualRun = useCallback(async (entry: PendingManualRun): Promise<void> => {
     const { target } = entry
     if (await reconcileScheduleRun(schedule, libraryId, entry, signal) &&
@@ -448,6 +486,8 @@ function ConnectedScheduledPage({
   }, [deleteTarget, mutate, schedule, signal])
 
   const openCreateEditor = (): void => {
+    if (pendingCreation) return
+    setCreationNotice(null)
     setEditorTask(null)
     setEditorOpen(true)
   }
@@ -462,9 +502,13 @@ function ConnectedScheduledPage({
   ): Promise<void> => {
     setBusy("save")
     try {
-      const saved = await scheduleWrite(() => editorTask
-        ? schedule.update({ ...input, taskId: editorTask.id, expectedUpdatedAt: editorTask.updatedAt }, { signal })
-        : schedule.create(input as CreateDesktopScheduledTaskInput, { signal }))
+      if (!editorTask) {
+        const result = await dispatchScheduleCreation(schedule, libraryId, signal, input as CreateDesktopScheduledTaskInput)
+        if (result?.status === "accepted") await showCreatedTask(result.task)
+        setError(null)
+        return
+      }
+      const saved = await scheduleWrite(() => schedule.update({ ...input, taskId: editorTask.id, expectedUpdatedAt: editorTask.updatedAt }, { signal }))
       signal.throwIfAborted()
       await refresh()
       selectTask(saved.id)
@@ -498,6 +542,20 @@ function ConnectedScheduledPage({
           >
             <X className="size-3.5" />
           </button>
+        </div>
+      ) : null}
+
+      {creationNotice ? <p role="status" className="mx-8 mt-3 text-xs">{creationNotice}</p> : null}
+      {pendingCreation ? (
+        <div className="mx-8 mt-3 flex items-center justify-between gap-2 text-xs">
+          <span role="status">
+            {pendingCreation.input.name}：{pendingCreation.status === "not_received"
+              ? "后台尚未受理这次新建。" : "暂未确认新建结果。"}
+          </span>
+          <Button size="sm" variant="outline" disabled={busy !== null}
+            onClick={() => void recoverCreation(pendingCreation.status === "not_received")}>
+            {pendingCreation.status === "not_received" ? "重试原新建请求" : "核对新建请求"}
+          </Button>
         </div>
       ) : null}
 
@@ -558,6 +616,7 @@ function ConnectedScheduledPage({
                 onSearchChange={setSearch}
                 onRefresh={refreshAll}
                 onCreateManual={openCreateEditor}
+                createManualDisabled={Boolean(pendingCreation)}
                 onStartConversation={onStartConversation}
                 loading={loading}
               />

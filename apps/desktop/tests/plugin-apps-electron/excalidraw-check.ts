@@ -8,7 +8,6 @@ import { VykorApiError, HttpTransport, VykorClient } from "@rzx/client"
 import type { PluginAppListResponse } from "@vykor/protocol"
 import { DesktopPluginAppService } from "../../src/main/features/plugin-apps/plugin-app-service"
 import { createPluginAppsIpcContribution } from "../../src/main/features/plugin-apps/ipc"
-import { pluginAppMessageReady } from "../../src/main/features/plugin-apps/message-ready"
 import type { PluginAppDocumentStore } from "../../src/main/features/plugin-apps/document-store"
 import { attachPluginAppWindowPolicy } from "../../src/main/features/plugin-apps/window-policy"
 
@@ -65,7 +64,7 @@ export async function checkExcalidrawApp(root: string, documents: PluginAppDocum
     contextIsolation: true, sandbox: false, backgroundThrottling: false,
   } })
   const token = {}; let selectedSession = ready.sessionId
-  const service = new DesktopPluginAppService({ documents, getClient: async () => client, messageReady: pluginAppMessageReady,
+  const service = new DesktopPluginAppService({ documents, getClient: async () => client,
     getOwnerSessionToken: (ownerId, sessionId) => ownerId === owner.webContents.id && sessionId === selectedSession ? token : undefined })
   let resourceReads = 0
   const originalRead = service.readResource.bind(service)

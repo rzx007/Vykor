@@ -32,6 +32,7 @@ interface DesktopBackupManifest {
 }
 interface Dependencies {
   liveRoot(): string
+  assertCurrent(): void
   createDaemon(input: BackupOptions & { recordAudit: false }): Promise<MaintenanceBackupResult>
   verifyDaemon(source: string): Promise<MaintenanceBackupResult>
   restoreDaemon(source: string, target: string): Promise<MaintenanceBackupResult>
@@ -50,20 +51,25 @@ export class DesktopBackupService {
   constructor(private readonly deps: Dependencies) {}
 
   async backup(input: BackupOptions): Promise<MaintenanceBackupResult> {
+    this.deps.assertCurrent()
     const liveRoot = await realpath(this.deps.liveRoot())
     const result = await publishToEmptyDirectory(
       input.destination,
       [liveRoot],
+      this.deps.assertCurrent,
       async (stage, destination) => {
         await this.deps.flushDesktop()
+        this.deps.assertCurrent()
         const notes = join(stage, "notes")
         await this.deps.backupNotes(notes)
+        this.deps.assertCurrent()
         const daemon = join(stage, "daemon")
         const created = await this.deps.createDaemon({
           ...input,
           destination: daemon,
           recordAudit: false,
         })
+        this.deps.assertCurrent()
         const verified = await this.deps.verifyDaemon(daemon)
         if (created.manifest.backupId !== verified.manifest.backupId)
           throw new Error("后台备份标识校验失败。")
@@ -96,19 +102,25 @@ export class DesktopBackupService {
   }
 
   async verify(source: string): Promise<MaintenanceBackupResult> {
-    return (await this.verifySource(await existingDirectory(source))).result
+    this.deps.assertCurrent()
+    const { result } = await this.verifySource(await existingDirectory(source))
+    this.deps.assertCurrent()
+    return result
   }
 
   async restore(input: { source: string; target: string }): Promise<MaintenanceBackupResult> {
+    this.deps.assertCurrent()
     const source = await existingDirectory(input.source)
     const liveRoot = await realpath(this.deps.liveRoot())
     if (!relative(liveRoot, source)) throw new Error("备份、恢复目标与活动数据根必须完全分离。")
     const verified = await this.verifySource(source)
-    return publishToEmptyDirectory(input.target, [source, liveRoot], async (stage, target) => {
+    return publishToEmptyDirectory(input.target, [source, liveRoot], this.deps.assertCurrent, async (stage, target) => {
       const data = join(stage, "data")
       await mkdir(data)
       const runtime = join(data, "session-runtime")
+      this.deps.assertCurrent()
       const restored = await this.deps.restoreDaemon(verified.daemon, runtime)
+      this.deps.assertCurrent()
       if (restored.manifest.backupId !== verified.result.manifest.backupId)
         throw new Error("后台恢复标识校验失败。")
       for (const directory of ["memory", "session-memory", "tasks"]) {
@@ -152,7 +164,10 @@ export class DesktopBackupService {
 
   private async verifySource(source: string) {
     const metadata = await statIfPresent(join(source, manifestFile))
-    if (!metadata) return { daemon: source, result: await this.deps.verifyDaemon(source) }
+    if (!metadata) {
+      this.deps.assertCurrent()
+      return { daemon: source, result: await this.deps.verifyDaemon(source) }
+    }
     if (!metadata.isFile()) throw new Error("桌面备份清单必须是普通文件。")
     const manifest: DesktopBackupManifest = JSON.parse(
       await readFile(join(source, manifestFile), "utf8")
@@ -175,6 +190,7 @@ export class DesktopBackupService {
       throw new Error("桌面备份文件校验失败。")
     }
     await this.deps.validateNotes(notes)
+    this.deps.assertCurrent()
     const result = await this.deps.verifyDaemon(daemon)
     if (result.manifest.backupId !== manifest.daemon.id) throw new Error("后台备份标识校验失败。")
     return {
@@ -248,6 +264,7 @@ async function existingDirectory(path: string): Promise<string> {
 async function publishToEmptyDirectory<T>(
   requested: string,
   protectedDirectories: string[],
+  assertCurrent: () => void,
   work: (stage: string, destination: string) => Promise<T>
 ): Promise<T> {
   if (!isCompleteAbsolutePath(requested)) throw new Error("请选择完整的目标目录路径。")
@@ -259,12 +276,15 @@ async function publishToEmptyDirectory<T>(
   for (const protectedDirectory of protectedDirectories)
     assertSeparate(canonical, protectedDirectory)
   if (target && (await readdir(canonical)).length > 0) throw new Error("只允许写入空目录。")
+  assertCurrent()
   const stage = await mkdtemp(join(dirname(canonical), ".vykor-desktop-backup-"))
   let removedEmptyDirectory = false
   let published = false
   try {
+    assertCurrent()
     const result = await work(stage, canonical)
     const current = await statIfPresent(canonical)
+    assertCurrent()
     if (target && !current) throw new Error("目标目录在操作期间发生变化。")
     if (current) {
       if (!target || current.dev !== target.dev || current.ino !== target.ino)
@@ -272,6 +292,7 @@ async function publishToEmptyDirectory<T>(
       await rmdir(canonical)
       removedEmptyDirectory = true
     }
+    assertCurrent()
     await rename(stage, canonical)
     published = true
     return result

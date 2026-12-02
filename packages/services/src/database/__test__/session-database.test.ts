@@ -100,7 +100,7 @@ describe("SessionDatabase", () => {
       expect(connection.prepare("SELECT status, original_target_json FROM scheduled_run WHERE id = 'old-schedule-run'").get())
         .toEqual({ status: "failed", original_target_json: null });
       const after = inventory(connection), retired = new Set(["execution", "tool_operation", "tool_dispatch_attempt"]);
-      const added = new Set(["tool_result", "ordinary_prompt_receipts", "ordinary_session_creations", "scheduled_run_request"]);
+      const added = new Set(["tool_result", "ordinary_prompt_receipts", "ordinary_session_creations", "scheduled_run_request", "scheduled_task_create_request"]);
       const priorSchema = after.schema.filter(row => !added.has(row.tbl_name)).map(row => row.name === "scheduled_run"
         ? { ...row, sql: row.sql.replace(", `original_target_json` text", "") } : row);
       const priorTables = after.tables.filter(row => !added.has(row.name)).map(row => row.name === "scheduled_run"
@@ -216,7 +216,7 @@ describe("SessionDatabase", () => {
         expect(normalize(inventory(first.connection))).toEqual(normalize(expected));
         first.connection.prepare("UPDATE session_event_sequence SET reserved_through = 42 WHERE id = 1").run();
         journal = first.connection.prepare("SELECT * FROM __drizzle_migrations").all();
-        expect(journal).toHaveLength(15);
+        expect(journal).toHaveLength(16);
       } finally {
         first.close();
       }
@@ -245,6 +245,7 @@ describe("SessionDatabase", () => {
       "0012_ordinary_session_creations.sql",
       "0013_scheduled_run_requests.sql",
       "0014_scheduled_run_targets.sql",
+      "0015_scheduled_task_create_requests.sql",
     ]);
     const journal = JSON.parse(readFileSync(new URL("meta/_journal.json", directory), "utf8"));
     expect(journal.entries.map((entry: { tag: string }) => entry.tag).sort()).toEqual([
@@ -263,6 +264,7 @@ describe("SessionDatabase", () => {
       "0012_ordinary_session_creations",
       "0013_scheduled_run_requests",
       "0014_scheduled_run_targets",
+      "0015_scheduled_task_create_requests",
     ]);
   });
 

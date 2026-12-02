@@ -36,6 +36,13 @@ import {
 import { SettingsStatus } from "../shared/settings-status"
 import { errorMessage } from "../shared/settings-error-message"
 
+type GitIdentityTarget = { connection: SidebarConnection; target: string }
+type GitIdentityDraft = {
+  scope: "global" | "project"
+  expected: GitIdentity
+  target?: GitIdentityTarget
+}
+
 function worktreeSignal(connection: SidebarConnection | undefined, page: AbortSignal | undefined) {
   if (
     !connection?.platform ||
@@ -59,11 +66,15 @@ export function GitSettings() {
   const worktreePage = useRef<AbortSignal>(undefined)
   const [projectId, setProjectId] = useState<string | undefined>()
   const [environment, setEnvironment] = useState<"native" | "wsl">("native")
-  const [snapshot, setSnapshot] = useState<GitSettingsSnapshot | null>(null)
+  const [snapshot, setSnapshot] = useState<(GitSettingsSnapshot & { identityTarget?: GitIdentityTarget }) | null>(null)
   const [draft, setDraft] = useState<GitPreferences | null>(null)
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("")
-  const [identityEditing, setIdentityEditing] = useState(false)
+  const [identityDraft, setIdentityDraft] = useState<GitIdentityDraft | null>(null)
+  const identityTarget = snapshot?.identityTarget?.connection === connection && !connection?.signal.aborted
+    ? snapshot?.identityTarget : undefined
+  const identityEditing = identityDraft && (!identityDraft.target || identityDraft.target === identityTarget)
+    ? identityDraft : null
   const [confirmation, setConfirmation] = useState<{
     title?: string
     text: string
@@ -115,17 +126,21 @@ export function GitSettings() {
           )
         : undefined,
     ])
-    if (request !== version.current) return
-    const source = remote?.value
-    setSnapshot({
+    if (request !== version.current || connection !== sidebarQuery.connection) return
+    const source = signal?.aborted ? undefined : remote?.value
+    setSnapshot(current => ({
       ...local,
       agentGit: { environment, available: false, error: "后台尚未提供此范围的 Git 状态。" },
       agentEnvironmentSource: "后台不可用", identityEnvironment: environment,
       repository: false, projectIdentity: null,
       ...source,
+      identityTarget: connection && source?.target
+        ? current?.identityTarget?.connection === connection && current.identityTarget.target === source.target
+          ? current.identityTarget : { connection, target: source.target }
+        : undefined,
       globalIdentity: environment === "native" ? local.globalIdentity : source?.globalIdentity ?? null,
       errors: [...local.errors, ...(source?.errors ?? []), ...(remote?.error ? [remote.error] : [])],
-    })
+    }))
     setDraft(local.preferences)
     setError("")
   }, [projectId, environment, connection])
@@ -175,7 +190,7 @@ export function GitSettings() {
       preferences: { ...snapshot.preferences, ...patch },
       expected: snapshot.preferences,
     })
-    setSnapshot({ ...snapshot, preferences })
+    setSnapshot(current => current && { ...current, preferences })
     setDraft((current) => ({
       ...preferences,
       branchPrefix:
@@ -220,23 +235,32 @@ export function GitSettings() {
   async function saveIdentity(
     scope: "global" | "project",
     name: string,
-    email: string,
-    expected: GitIdentity
+    email: string
   ) {
-    return run(async () => {
-      const original = snapshot
-      if (!original) throw new Error("请先读取当前 Git 身份。")
+    const draft = identityEditing
+    if (!draft || draft.scope !== scope) return
+    const saved = await run(async () => {
+      const { expected } = draft
       const edit = { name, email, expectedName: expected.configuredName, expectedEmail: expected.configuredEmail }
-      if (scope === "global" && environment === "native") {
+      if (!draft.target) {
         const local = await window.desktop.gitSettings.updateLocalIdentity(edit)
         setSnapshot(current => current && { ...current, ...local })
         return
       }
-      const signal = worktreeSignal(connection, worktreePage.current)
-      const projects = connection?.platform?.projects
-      const target = original.target
-      if (!signal || !projects || !target) throw new Error("后台连接已变化，请重新读取 Git 身份。")
+      const { connection: originalConnection, target } = draft.target
+      const signal = worktreeSignal(originalConnection, worktreePage.current)
+      const projects = originalConnection.platform?.projects
+      if (!signal || !projects) throw new Error("后台连接已变化，请重新读取 Git 身份。")
       const selection = { projectId, environment }
+      const invalidate = () => setSnapshot(current => current?.identityTarget === draft.target && current
+        ? { ...current, identityTarget: undefined, target: undefined, projectIdentity: null,
+          globalIdentity: environment === "native" ? current.globalIdentity : null }
+        : current)
+      const applyReadback = (readback: Awaited<ReturnType<typeof projects.gitSettings>>) => {
+        setSnapshot(current => current?.identityTarget === draft.target && current
+          ? { ...current, ...readback, globalIdentity: environment === "native" ? current.globalIdentity : readback.globalIdentity }
+          : current)
+      }
       let next: Awaited<ReturnType<typeof projects.gitSettings>>
       try {
         next = await projects.updateGitIdentity({ ...edit, ...selection, scope, target }, { signal })
@@ -247,22 +271,27 @@ export function GitSettings() {
         const readback = await projects.gitSettings(selection, { signal }).catch(() => undefined)
         signal.throwIfAborted()
         if (!readback || readback.target !== target) {
-          setSnapshot(current => current && { ...current, target: undefined, projectIdentity: null,
-            globalIdentity: environment === "native" ? current.globalIdentity : null })
+          invalidate()
           throw new Error("提交身份结果待核对，请重新读取原库和目录后再操作。", { cause: failure })
         }
         const saved = scope === "project" ? readback.projectIdentity : readback.globalIdentity
         if (failure instanceof VykorApiError && failure.status === 409 ||
             saved?.configuredName !== name.trim() || saved?.configuredEmail !== email.trim()) {
-          setSnapshot({ ...original, ...readback, globalIdentity: environment === "native" ? original.globalIdentity : readback.globalIdentity })
+          applyReadback(readback)
+          if (saved?.configuredName !== expected.configuredName || saved.configuredEmail !== expected.configuredEmail)
+            setIdentityDraft(current => current === draft ? null : current)
           throw new Error("提交身份已重新读取，请核对当前值后再编辑。", { cause: failure })
         }
         next = readback
       }
       signal.throwIfAborted()
-      if (next.target !== target) throw new Error("原 Git 设置目标已变化，请重新读取。")
-      setSnapshot({ ...original, ...next, globalIdentity: environment === "native" ? original.globalIdentity : next.globalIdentity })
+      if (next.target !== target) {
+        invalidate()
+        throw new Error("原 Git 设置目标已变化，请重新读取。")
+      }
+      applyReadback(next)
     }, "提交身份已保存。")
+    if (saved) setIdentityDraft(current => current === draft ? null : current)
   }
   return (
     <div className="settings-content-column" aria-busy={busy}>
@@ -280,7 +309,7 @@ export function GitSettings() {
               { value: "global", label: "用户默认" },
               ...projects.map((project) => ({ value: project.id, label: project.name })),
             ]}
-            disabled={busy || identityEditing}
+            disabled={busy || !!identityEditing}
             onChange={changeProject}
           />
         }
@@ -297,7 +326,7 @@ export function GitSettings() {
           <Button
             size="sm"
             variant="ghost"
-            disabled={busy || identityEditing}
+            disabled={busy || !!identityEditing}
             onClick={() => {
               if (prefixDirty)
                 setConfirmation({
@@ -399,7 +428,7 @@ export function GitSettings() {
                     { value: "native", label: "本机 Git" },
                     { value: "wsl", label: "WSL Git" },
                   ]}
-                  disabled={busy || identityEditing}
+                  disabled={busy || !!identityEditing}
                   onChange={(value) => selectScope(projectId, value as typeof environment)}
                 />
               }
@@ -407,22 +436,26 @@ export function GitSettings() {
             <IdentityEditor
               key={`global-${environment}-${projectId}`}
               label="用户全局身份"
-              identity={snapshot.globalIdentity}
+              identity={environment === "native" || identityTarget ? snapshot.globalIdentity : null}
               busy={busy}
-              onEditingChange={setIdentityEditing}
-              editingLocked={identityEditing}
-              save={(name, email, expected) => saveIdentity("global", name, email, expected)}
+              editing={identityEditing?.scope === "global"}
+              editingLocked={!!identityEditing}
+              startEditing={expected => setIdentityDraft({ scope: "global", expected, target: environment === "native" ? undefined : identityTarget })}
+              cancel={() => setIdentityDraft(null)}
+              save={(name, email) => saveIdentity("global", name, email)}
             />
             {projectId ? (
-              snapshot.repository ? (
+              identityTarget && snapshot.repository ? (
                 <IdentityEditor
                   key={`project-${environment}-${projectId}`}
                   label="项目提交身份"
                   identity={snapshot.projectIdentity}
                   busy={busy}
-                  onEditingChange={setIdentityEditing}
-                  editingLocked={identityEditing}
-                  save={(name, email, expected) => saveIdentity("project", name, email, expected)}
+                  editing={identityEditing?.scope === "project"}
+                  editingLocked={!!identityEditing}
+                  startEditing={expected => setIdentityDraft({ scope: "project", expected, target: identityTarget })}
+                  cancel={() => setIdentityDraft(null)}
+                  save={(name, email) => saveIdentity("project", name, email)}
                 />
               ) : (
                 <p className="py-3 text-xs text-muted-foreground">
@@ -649,23 +682,22 @@ function IdentityEditor({
   identity,
   busy,
   save,
-  onEditingChange,
+  startEditing,
+  cancel,
+  editing,
   editingLocked,
 }: {
   label: string
   identity: GitIdentity | null
   busy: boolean
-  save(name: string, email: string, expected: GitIdentity): Promise<boolean | undefined>
-  onEditingChange(editing: boolean): void
+  save(name: string, email: string): Promise<void>
+  startEditing(expected: GitIdentity): void
+  cancel(): void
+  editing: boolean
   editingLocked: boolean
 }) {
-  const [editing, setEditing] = useState(false),
-    [name, setName] = useState(""),
+  const [name, setName] = useState(""),
     [email, setEmail] = useState("")
-  function close() {
-    setEditing(false)
-    onEditingChange(false)
-  }
   return (
     <div className="py-3">
       <SettingsRow
@@ -684,8 +716,7 @@ function IdentityEditor({
               onClick={() => {
                 setName(identity.configuredName)
                 setEmail(identity.configuredEmail)
-                setEditing(true)
-                onEditingChange(true)
+                startEditing(identity)
               }}
             >
               编辑
@@ -728,15 +759,11 @@ function IdentityEditor({
             <Button
               size="sm"
               disabled={busy || !name.trim() || !email.trim()}
-              onClick={() =>
-                void save(name, email, identity).then((saved) => {
-                  if (saved) close()
-                })
-              }
+              onClick={() => void save(name, email)}
             >
               保存身份
             </Button>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={close}>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={cancel}>
               取消
             </Button>
           </div>

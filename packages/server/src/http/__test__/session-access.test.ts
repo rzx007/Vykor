@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { CURRENT_PROTOCOL_VERSION, DESKTOP_DOCUMENT_HEADER, PROTOCOL_VERSION_HEADER } from "@vykor/protocol";
 import { VykorHttpServer } from "../server.js";
+import { MAX_JSON_BODY_BYTES } from "../support.js";
 import { openDesktopDocument } from "./desktop-document-fixture.js";
 
 it("scopes list, project metadata and search before limiting, and fails closed", async () => {
@@ -289,6 +290,7 @@ it("authorizes only named platform operations for the trusted Desktop document",
     });
     expect(create.status).toBe(201);
     expect((await desktop("/projects/inspect", "POST", { path: firstPath })).status).toBe(200);
+    expect((await desktop("/projects/inspect", "POST", { path: firstPath, extra: "a".repeat(MAX_JSON_BODY_BYTES) })).status).toBe(400);
     expect((await desktop("/projects/inspect", "POST", { path: otherPath })).status).toBe(403);
     expect((await desktop("/projects/branches/create", "POST", { path: otherPath, branch: "new" })).status).toBe(403);
     expect((await desktop("/projects/git?path=" + encodeURIComponent(otherPath), "GET")).status).toBe(403);

@@ -50,6 +50,7 @@ export type {
   OrdinarySessionCreation, OrdinarySessionCreationReconciliation, OrdinarySessionModels,
   SessionActivityUpdate, SessionActivitySummary, SessionActivityState,
   CreateScheduledTaskInput, ScheduledActivityUpdate, ScheduledRunRecord, ScheduledRunRequestAccepted, ScheduledRunRequestResult,
+  ScheduledTaskCreateRequest, ScheduledTaskCreateRequestResult,
   ScheduledTaskRecord, ScheduledTaskStatusSummary, UpdateScheduledTaskRequest,
   CheckPermissionSettingsInput, CheckRuntimeEnvironmentInput, IsolationSettings, OutputStyleInfo, PermissionDecision,
   PermissionSettingsRules, PermissionSettingsSnapshot, PortableSettings, PortableSettingsApplyInput, PortableSettingsPreview,

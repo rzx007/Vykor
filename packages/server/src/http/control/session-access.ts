@@ -6,6 +6,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { isHiddenManagedProjectPath } from "@vykor/host-config/paths";
 import {
   DESKTOP_SESSION_ORIGIN,
+  ProtocolValidationError,
   SESSION_ACCESS_TOKEN_PREFIX,
   SESSION_READ_OPERATIONS,
   SESSION_WRITE_OPERATIONS,
@@ -16,7 +17,7 @@ import {
   type SessionRecord,
   type SessionWriteOperation,
 } from "@vykor/protocol";
-import { errorResponse } from "../support.js";
+import { errorResponse, protocolValidationErrorResponse, type JsonRecord } from "../support.js";
 import { isDesktopPlatformOperation, matchDesktopPlatformOperation } from "./desktop-platform-access.js";
 
 type Scope = Omit<SessionAccessGrant, "token"> & {
@@ -451,11 +452,20 @@ export class SessionAccess {
     return this.authorize(request, this.byDigest.get(digest(token)), path);
   }
 
-  async verifyDesktop(request: Request, id: string, path: string): Promise<Response | undefined> {
+  async verifyDesktop(request: Request, id: string, path: string, readBody: () => Promise<JsonRecord>): Promise<Response | undefined> {
     const scope = this.desktopScope(id);
     const operation = scope && matchDesktopPlatformOperation(request.method, path);
     const denied = this.authorize(request, scope, path, !!operation);
-    return denied ?? operation?.check?.(this, request, operation.match);
+    if (denied || !operation?.check) return denied;
+    try {
+      return await operation.check(this, request, operation.match, async field =>
+        request.method === "GET" || request.method === "DELETE"
+          ? new URL(request.url).searchParams.get(field) ?? undefined
+          : (await readBody())[field]);
+    } catch (error) {
+      if (error instanceof ProtocolValidationError) return protocolValidationErrorResponse(error);
+      throw error;
+    }
   }
 
   desktopPromptCapture(id: string, sessionId?: string): AbortSignal | Response {

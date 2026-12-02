@@ -5,7 +5,7 @@ import { VykorClient, type HttpTransport } from "@rzx/client"
 import { IpcEvents } from "@shared/ipc-channels"
 import type { DesktopSessionConnection } from "@shared/session-types"
 import type { AppContext } from "../../core/app-context"
-import { mainDocumentOrigin } from "../../core/ipc/trusted-sender"
+import { desktopDocumentProjectIds, mainDocumentOrigin } from "../../core/ipc/trusted-sender"
 import { isLoopbackDaemonUrl } from "../daemon-autostart/daemon-surface"
 import { setRendererConnection } from "@main/core/services/document-security"
 import { desktopSessionService, type DesktopSessionConnection as MainDaemonConnection } from "./session-service"
@@ -92,8 +92,7 @@ export function rendererSessionAccess(
         const { baseUrl, token } = transport
         if (!isLoopbackDaemonUrl(baseUrl) || !token)
           throw new Error("桌面窗口需要已核实的本机后台连接。")
-        const projectIds = process.env.VYKOR_DESKTOP_SESSION_PROJECTS?.split(",")
-          .map(id => id.trim()).filter(Boolean)
+        const projectIds = desktopDocumentProjectIds()
         // Bound registration setup only. The acknowledged stream lives as long as its window document.
         const opening = setTimeout(
           () => lifetime.abort(new DOMException("连接后台窗口超时。", "TimeoutError")), 15_000

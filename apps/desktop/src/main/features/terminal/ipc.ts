@@ -13,10 +13,12 @@ export const terminalIpcContribution: IpcContribution = {
     return [
       {
         channel: IpcChannels.terminalCreate,
-        handler: async (event, input, libraryID) => {
+        handler: async (event, input, libraryID, connectionId) => {
           if (!mainDocumentOrigin(ctx, event) || typeof libraryID !== "string" || !libraryID)
             throw new Error("只有可信主窗口可以启动终端。")
           const grant = await claimSessionAccess(event)
+          if (grant.connection.connectionId !== connectionId)
+            throw new Error("终端连接已变化，请重新确认启动目标。")
           return createDesktopTerminal(grant.client, input as DesktopTerminalCreateInput, libraryID, grant.signal,
             grant.projectRestricted ? grant.scopedClient : undefined)
         },

@@ -7,7 +7,6 @@ import { BrowserWindow, ipcMain } from "electron"
 import { HttpTransport, VykorClient, type AdmitClientPromptInput } from "@rzx/client"
 import type { PluginAppListResponse } from "@vykor/protocol"
 import { DesktopPluginAppService } from "../../src/main/features/plugin-apps/plugin-app-service"
-import { pluginAppMessageReady } from "../../src/main/features/plugin-apps/message-ready"
 import { createPluginAppsIpcContribution } from "../../src/main/features/plugin-apps/ipc"
 import { PluginAppDocumentStore } from "../../src/main/features/plugin-apps/document-store"
 import { attachPluginAppWindowPolicy } from "../../src/main/features/plugin-apps/window-policy"
@@ -99,7 +98,6 @@ export async function checkResidentPluginApps(
   const service = new DesktopPluginAppService({
     documents,
     getClient: async () => client,
-    messageReady: pluginAppMessageReady,
     getOwnerSessionToken: (ownerId, sessionId) =>
       owners.has(ownerId) && sessionId === activeSession ? token : undefined,
   })
@@ -137,12 +135,6 @@ export async function checkResidentPluginApps(
     existsSync(ready.effectFile) ? Number(readFileSync(ready.effectFile, "utf8")) : 0
   let scenarioPassed = false
   try {
-    if (kind === "text-inspector")
-      assert.equal(
-        await pluginAppMessageReady(client, ready.sessionId),
-        true,
-        "real configured fixture model is available"
-      )
     await Promise.all(windows.map((window) => window.loadFile(page)))
     await wait(
       async () => await evaluate(owner, "typeof window.fixtureOpen === 'function'"),
@@ -152,6 +144,12 @@ export async function checkResidentPluginApps(
       owner,
       `window.fixtureOpen(${JSON.stringify(ready.sessionId)},${JSON.stringify(ready.pluginId)},${JSON.stringify(ready.surfaceId)})`
     )
+    if (kind === "text-inspector") {
+      const inspector = (await readApps()).apps.find(({ app }) => app.pluginId === ready.pluginId)
+      assert.ok(inspector, "opened fixture inspector is registered")
+      assert.equal((await client.pluginApps.prepare(inspector.source)).modelReady, true,
+        "real configured fixture model is available")
+    }
     await wait(
       async () =>
         owner.webContents.mainFrame.frames.some((frame) =>

@@ -149,6 +149,60 @@ it("keeps the original task and library when checking an immediate run after a l
   ]);
 });
 
+it("reconciles a lost creation reply by reading the original request on the original library", async () => {
+  const input = {
+    name: "Daily review", prompt: "Review changes", recurrence: "2099-01-01T00:00:00Z",
+    recurrenceFormat: "once", timezone: "UTC", destination: "standalone",
+  } as const;
+  const task = { ...input, id: "created-task" };
+  const creation = { libraryID: "original-library", requestId: "original-request" };
+  const signal = new AbortController().signal;
+  const writes: unknown[] = [];
+  let libraryID = creation.libraryID;
+  const options = {
+    baseUrl: "http://daemon.test", token: "fixture-token",
+    fetch: async (url: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(url, init);
+      const { pathname, searchParams } = new URL(request.url);
+      if (pathname === "/capabilities") return Response.json({
+        serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: {},
+      });
+      expect(init?.signal).toBe(signal);
+      expect(request.headers.get("authorization")).toBe("Bearer fixture-token");
+      expect(pathname).toBe("/schedules/task-requests/original-request");
+      if (request.method === "POST") {
+        writes.push(await request.json());
+        throw new TypeError("lost creation response");
+      }
+      expect(request.method).toBe("GET");
+      expect(searchParams.get("libraryID")).toBe(creation.libraryID);
+      return libraryID === creation.libraryID
+        ? Response.json({ status: "accepted", task })
+        : Response.json({ code: "schedule_library_changed", error: "Schedule library has changed" }, { status: 409 });
+    },
+  };
+  await expect(new VykorClient(options).schedule.create(input, { signal, creation })).rejects.toThrow("lost creation response");
+  const reconnected = new VykorClient(options).schedule;
+  await expect(reconnected.reconcileCreate(creation, { signal })).resolves.toEqual({ status: "accepted", task });
+  libraryID = "replacement-library";
+  await expect(reconnected.reconcileCreate(creation, { signal })).rejects.toMatchObject({ status: 409 });
+  expect(writes).toEqual([{ ...input, libraryID: creation.libraryID }]);
+});
+
+it("distinguishes an accepted creation with a removed task from an unreceived or invalid response", async () => {
+  const responses = [{ status: "accepted" }, { status: "not_received" }, { status: "pending" }];
+  const schedule = new VykorClient({ baseUrl: "http://daemon.test", fetch: async (url) => {
+    if (new URL(String(url)).pathname === "/capabilities") return Response.json({
+      serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: {},
+    });
+    return Response.json(responses.shift());
+  } }).schedule;
+  const creation = { libraryID: "library", requestId: "request" };
+  await expect(schedule.reconcileCreate(creation)).resolves.toEqual({ status: "accepted" });
+  await expect(schedule.reconcileCreate(creation)).resolves.toEqual({ status: "not_received" });
+  await expect(schedule.reconcileCreate(creation)).rejects.toThrow("Invalid scheduled task creation receipt");
+});
+
 it("writes the current task and unread endpoints once with explicit inputs", async () => {
   const calls: unknown[] = [];
   const signal = new AbortController().signal;

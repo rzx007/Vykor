@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 
 import type { AppendEventInput } from "../conversations/commands.js";
-import type { CreateScheduledRunInput, CreateScheduledTaskInput, ScheduledRunTarget, UpdateScheduledRunInput, UpdateScheduledTaskInput } from "./commands.js";
+import type { CreateScheduledRunInput, CreateScheduledTaskInput, ScheduledRunTarget, ScheduledTaskCreationIdentity, ScheduledTaskCreationReceipt, UpdateScheduledRunInput, UpdateScheduledTaskInput } from "./commands.js";
 import type { ScheduledRunRecord, ScheduledRunRequestAccepted, ScheduledTaskRecord } from "@vykor/domain-contracts/schedules";
 import { and, desc, eq, exists, inArray, or, placeholder, sql } from "drizzle-orm";
 
 import type { StorageContext } from "../database/storage-context.js";
-import { scheduledRunRequests, scheduledRuns, scheduledTasks, sessions } from "../session-runtime/schema.js";
+import { scheduledRunRequests, scheduledRuns, scheduledTaskCreateRequests, scheduledTasks, sessions } from "../session-runtime/schema.js";
 import {
   encodeScheduleValue as encode,
   scheduledRunFromRow,
@@ -30,6 +30,10 @@ export class ScheduleRepository {
       this.storage.assertWritable();
       const timestamp = Date.now(),
         id = input.id ?? randomUUID();
+      // A deleted task retains its identity so a receipt cannot name a later task.
+      if (input.id && this.database.select({ id: scheduledTaskCreateRequests.taskId }).from(scheduledTaskCreateRequests)
+        .where(eq(scheduledTaskCreateRequests.taskId, id)).get())
+        throw new ScheduleConflictError("Scheduled task ID belongs to an earlier creation request");
       this.database.insert(scheduledTasks).values({
         id,
         name: input.name,
@@ -62,6 +66,28 @@ export class ScheduleRepository {
       return this.getTask(id)!;
     })();
   }
+
+  getTaskCreationRequest(requestId: string): ScheduledTaskCreationReceipt | undefined {
+    const row = this.database.select({ fingerprint: scheduledTaskCreateRequests.fingerprint, task: scheduledTasks })
+      .from(scheduledTaskCreateRequests).leftJoin(scheduledTasks, eq(scheduledTaskCreateRequests.taskId, scheduledTasks.id))
+      .where(eq(scheduledTaskCreateRequests.requestId, requestId)).get();
+    if (!row) return undefined;
+    return { fingerprint: row.fingerprint, ...(row.task && { task: scheduledTaskFromRow(row.task) }) };
+  }
+
+  createTaskForRequest(input: CreateScheduledTaskInput, request: ScheduledTaskCreationIdentity):
+    { created: true; receipt: { fingerprint: string; task: ScheduledTaskRecord } } |
+    { created: false; receipt: ScheduledTaskCreationReceipt } {
+    this.storage.assertWritable();
+    return this.storage.database.connection.transaction(() => {
+      const existing = this.getTaskCreationRequest(request.requestId);
+      if (existing) return { created: false as const, receipt: existing };
+      const task = this.createTask(input);
+      this.database.insert(scheduledTaskCreateRequests).values({ ...request, taskId: task.id }).run();
+      return { created: true as const, receipt: { fingerprint: request.fingerprint, task } };
+    }).immediate();
+  }
+
   getTask(id: string): ScheduledTaskRecord | undefined {
     const row = this.database
       .select().from(scheduledTasks)

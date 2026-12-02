@@ -46,3 +46,12 @@ export type UpdateScheduledTaskInput = Partial<
 };
 
 export type UpdateScheduledTaskRequest = UpdateScheduledTaskInput & { expectedUpdatedAt: number };
+
+export interface ScheduledTaskCreateRequest {
+  libraryID: string;
+  requestId: string;
+}
+
+export type ScheduledTaskCreateRequestResult =
+  | { status: "not_received" }
+  | { status: "accepted"; task?: ScheduledTaskRecord };

@@ -322,8 +322,8 @@ export const desktopAPI = {
       invoke(IpcChannels.clipboardShowTextMenu, input),
   },
   terminal: {
-    create: (input: IpcInvokeMap[typeof IpcChannels.terminalCreate]["args"][0], libraryID: string) =>
-      invoke(IpcChannels.terminalCreate, input, libraryID),
+    create: (input: IpcInvokeMap[typeof IpcChannels.terminalCreate]["args"][0], libraryID: string, connectionId: string) =>
+      invoke(IpcChannels.terminalCreate, input, libraryID, connectionId),
     listShells: () => invoke(IpcChannels.terminalListShells),
   },
   notes: {
@@ -408,9 +408,9 @@ export const desktopAPI = {
     exportUsage: (input) => invoke(MaintenanceSettingsChannels.exportUsage, input),
     openDirectory: () => invoke(MaintenanceSettingsChannels.openDirectory),
     chooseDirectory: () => invoke(MaintenanceSettingsChannels.chooseDirectory),
-    backup: (input) => invoke(MaintenanceSettingsChannels.backup, input),
-    verifyBackup: (source) => invoke(MaintenanceSettingsChannels.verifyBackup, source),
-    restore: (input) => invoke(MaintenanceSettingsChannels.restore, input),
+    backup: (input, connectionId) => invoke(MaintenanceSettingsChannels.backup, input, connectionId),
+    verifyBackup: (source, connectionId) => invoke(MaintenanceSettingsChannels.verifyBackup, source, connectionId),
+    restore: (input, connectionId) => invoke(MaintenanceSettingsChannels.restore, input, connectionId),
     diagnosticHost: () => invoke(MaintenanceSettingsChannels.diagnosticHost),
     exportDiagnostics: (input) => invoke(MaintenanceSettingsChannels.exportDiagnostics, input),
     reconnect: () => invoke(MaintenanceSettingsChannels.reconnect),

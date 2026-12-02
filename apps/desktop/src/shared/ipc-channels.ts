@@ -510,7 +510,7 @@ export interface IpcInvokeMap
   }
 
   [IpcChannels.terminalCreate]: {
-    args: [input: DesktopTerminalCreateInput, libraryID: string]
+    args: [input: DesktopTerminalCreateInput, libraryID: string, connectionId: string]
     result: DesktopTerminalRecord
   }
   [IpcChannels.terminalListShells]: {

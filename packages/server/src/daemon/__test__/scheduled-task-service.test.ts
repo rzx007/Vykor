@@ -375,6 +375,8 @@ describe("ScheduledTaskService", () => {
       createTask: () => {
         throw new Error("unused");
       },
+      getTaskCreationRequest: () => undefined,
+      createTaskForRequest: () => { throw new Error("unused"); },
       updateTask: () => {
         throw new Error("unused");
       },
@@ -444,6 +446,8 @@ describe("ScheduledTaskService", () => {
       listTasks: vi.fn(() => []),
       getTask: vi.fn(() => task),
       createTask: vi.fn(() => task),
+      getTaskCreationRequest: vi.fn(),
+      createTaskForRequest: vi.fn((_input, request) => ({ created: true as const, receipt: { fingerprint: request.fingerprint, task } })),
       updateTask: vi.fn(
         (_id, patch) => ({ ...task, ...patch }) as ScheduledTaskRecord,
       ),
@@ -477,6 +481,7 @@ describe("ScheduledTaskService", () => {
     service.getRun(run.id);
     service.listActivityRuns();
     service.createTask(task);
+    service.createTaskForRequest(task, { requestId: "create-fixture", fingerprint: "digest" });
     service.updateTask(task.id, { name: "updated" });
     service.removeTask(task.id);
     service.markRunRead(run.id);

@@ -59,8 +59,8 @@ function subscribe(connection: SidebarConnection, listener: Listener): () => voi
 export function useTerminalAccess() {
   const connection = useSidebarConnection()
   return useMemo(() => {
-    if (!connection?.platform) return
-    const { signal } = connection
+    if (!connection?.platform || !connection.readAccessId) return
+    const { signal, readAccessId: connectionId } = connection
     const { terminal, system } = connection.platform
     const options = { signal }
     return {
@@ -74,9 +74,10 @@ export function useTerminalAccess() {
       close: (terminalId: string) => writeOnce(() => terminal.close({ terminalId }, options)),
       onEvents: (listener: Listener) => subscribe(connection, listener),
       async create(input: TerminalCreateRequest) {
+        signal.throwIfAborted()
         const libraryID = await connection.library(options)
         signal.throwIfAborted()
-        return window.desktop.terminal.create(input, libraryID)
+        return window.desktop.terminal.create(input, libraryID, connectionId)
       },
     }
   }, [connection])

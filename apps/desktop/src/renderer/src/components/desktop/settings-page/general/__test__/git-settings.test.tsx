@@ -30,8 +30,9 @@ const readProject = vi.fn<ProjectResource["gitSettings"]>()
 const updateGitIdentity = vi.fn<ProjectResource["updateGitIdentity"]>()
 const daemonProjects = { listWorktrees, cleanupWorktree, setWorktreeDisposable, gitSettings: readProject, updateGitIdentity }
 let access: AbortController
-let connection: { signal: AbortSignal; platform: { projects: typeof daemonProjects } }
+let connection: { signal: AbortSignal; platform: { projects: typeof daemonProjects } } | undefined
 const readLocal = vi.fn<GitSettingsAPI["readLocal"]>()
+const updateLocalIdentity = vi.fn<GitSettingsAPI["updateLocalIdentity"]>()
 const updatePreferences = vi.fn(
   async (input: { preferences: typeof defaultGitPreferences }) => input.preferences
 )
@@ -66,6 +67,7 @@ beforeEach(async () => {
   readLocal.mockReset().mockImplementation(async () => saved)
   readProject.mockReset().mockImplementation(async () => ({ ...saved, target: "original-git-target" }))
   updateGitIdentity.mockReset()
+  updateLocalIdentity.mockReset()
   updatePreferences.mockClear()
   Object.defineProperty(window, "desktop", {
     configurable: true,
@@ -73,6 +75,7 @@ beforeEach(async () => {
       gitSettings: {
         readLocal,
         updatePreferences,
+        updateLocalIdentity,
       },
     },
   })
@@ -180,6 +183,86 @@ it("reads the original project after a Git identity response is lost without iss
   expect(readProject).toHaveBeenCalledTimes(reads + 1)
   expect(readProject).toHaveBeenLastCalledWith({ projectId: "sample", environment: "native" }, { signal: expect.any(AbortSignal) })
 })
+
+it("discards the project identity draft when the replacement library has the same project ID", async () => {
+  const projectIdentity = (name: string) => ({
+    configuredName: name, configuredEmail: "project@example.com",
+    name: { value: name, source: "当前项目" },
+    email: { value: "project@example.com", source: "当前项目" },
+  })
+  saved.repository = true
+  saved.projectIdentity = projectIdentity("旧库身份")
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Git 设置范围"]')!.click())
+  await act(async () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+    .find((item) => item.textContent === "示例项目")!.click())
+  await act(async () => [...container.querySelectorAll("button")].filter(button => button.textContent === "编辑").at(-1)!.click())
+  await writeIdentityName("旧库草稿")
+
+  const replacement = Promise.withResolvers<Awaited<ReturnType<ProjectResource["gitSettings"]>>>()
+  const readReplacement = vi.fn<ProjectResource["gitSettings"]>(() => replacement.promise)
+  const updateReplacement = vi.fn<ProjectResource["updateGitIdentity"]>()
+  access.abort()
+  connection = {
+    signal: new AbortController().signal,
+    platform: { projects: { ...daemonProjects, gitSettings: readReplacement, updateGitIdentity: updateReplacement } },
+  }
+  await act(async () => root.render(<GitSettings />))
+  expect(container.textContent).not.toContain("旧库身份")
+  expect(container.querySelector('input[placeholder="提交时显示的姓名"]')).toBeNull()
+
+  const newSnapshot = { ...saved, target: "new-library-target", projectIdentity: projectIdentity("新库身份") }
+  await act(async () => replacement.resolve(newSnapshot))
+  expect(container.textContent).toContain("新库身份")
+  expect([...container.querySelectorAll("button")].some(button => button.textContent === "保存身份")).toBe(false)
+  expect(updateReplacement).not.toHaveBeenCalled()
+  await act(async () => [...container.querySelectorAll("button")].filter(button => button.textContent === "编辑").at(-1)!.click())
+  expect(container.querySelector<HTMLInputElement>('input[placeholder="提交时显示的姓名"]')?.value).toBe("新库身份")
+  await writeIdentityName("新库草稿")
+  updateReplacement.mockResolvedValueOnce({ ...newSnapshot, projectIdentity: projectIdentity("新库草稿") })
+  await clickWorktreeAction("保存身份")
+  expect(updateGitIdentity).not.toHaveBeenCalled()
+  expect(updateReplacement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    projectId: "sample", target: "new-library-target", expectedName: "新库身份", name: "新库草稿",
+  }), { signal: expect.any(AbortSignal) })
+  expect(container.textContent).toContain("新库草稿")
+})
+
+it("drops an identity edit when readback finds that the same connection has a different Git target", async () => {
+  saved.repository = true
+  saved.projectIdentity = saved.globalIdentity
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Git 设置范围"]')!.click())
+  await act(async () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+    .find((item) => item.textContent === "示例项目")!.click())
+  await act(async () => [...container.querySelectorAll("button")].filter(button => button.textContent === "编辑").at(-1)!.click())
+  await writeIdentityName("旧目录草稿")
+  updateGitIdentity.mockRejectedValueOnce(new TypeError("连接中断"))
+  readProject.mockResolvedValue({ ...saved, target: "relocated-git-target" })
+  await clickWorktreeAction("保存身份")
+  expect(container.textContent).toContain("提交身份结果待核对")
+  expect(container.querySelector('input[placeholder="提交时显示的姓名"]')).toBeNull()
+  await clickWorktreeAction("重新检测")
+  await act(async () => [...container.querySelectorAll("button")].filter(button => button.textContent === "编辑").at(-1)!.click())
+  expect(container.querySelector<HTMLInputElement>('input[placeholder="提交时显示的姓名"]')?.value).toBe("User")
+  expect(updateGitIdentity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    projectId: "sample", target: "original-git-target", name: "旧目录草稿",
+  }), { signal: expect.any(AbortSignal) })
+})
+
+it("keeps the native global identity draft available for saving after disconnect", async () => {
+  await clickWorktreeAction("编辑")
+  await writeIdentityName("本机草稿")
+  access.abort()
+  connection = undefined
+  await act(async () => root.render(<GitSettings />))
+  expect(container.querySelector<HTMLInputElement>('input[placeholder="提交时显示的姓名"]')?.value).toBe("本机草稿")
+  updateLocalIdentity.mockResolvedValueOnce(saved)
+  await clickWorktreeAction("保存身份")
+  expect(updateLocalIdentity).toHaveBeenCalledExactlyOnceWith({
+    name: "本机草稿", email: "user@example.com", expectedName: "User", expectedEmail: "user@example.com",
+  })
+  expect(updateGitIdentity).not.toHaveBeenCalled()
+})
+
 it("confirms automatic cleanup and tries each eligible directory once even if one fails", async () => {
   container.querySelector<HTMLDetailsElement>("#git-advanced")!.open = true
   await act(async () =>
@@ -211,6 +294,15 @@ async function clickWorktreeAction(label: string) {
   await act(async () => button!.click())
 }
 
+async function writeIdentityName(value: string) {
+  const name = container.querySelector<HTMLInputElement>('input[placeholder="提交时显示的姓名"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, value)
+    name.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  expect(name.value).toBe(value)
+}
+
 it("cleans a worktree through the session SDK and shows the new daemon list", async () => {
   container.querySelector<HTMLDetailsElement>("#git-advanced")!.open = true
   expect(listWorktrees).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) })
@@ -239,7 +331,7 @@ it("never sends an open worktree confirmation after its original connection is r
   container.querySelector<HTMLDetailsElement>("#git-advanced")!.open = true
   await clickWorktreeAction("清理目录")
   access.abort()
-  connection = { ...connection, signal: new AbortController().signal }
+  connection = { signal: new AbortController().signal, platform: { projects: daemonProjects } }
   await clickWorktreeAction("确认")
   expect(cleanupWorktree).not.toHaveBeenCalled()
 })
@@ -286,7 +378,7 @@ it("cannot start automatic cleanup against a replacement connection after saving
   await clickWorktreeAction("确认")
   expect(updatePreferences).toHaveBeenCalledTimes(1)
   access.abort()
-  connection = { ...connection, signal: new AbortController().signal }
+  connection = { signal: new AbortController().signal, platform: { projects: daemonProjects } }
   await act(async () => root.render(<GitSettings />))
   await act(async () => saving.resolve({ ...defaultGitPreferences, autoCleanup: true }))
   expect(cleanupWorktree).not.toHaveBeenCalled()

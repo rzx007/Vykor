@@ -99,7 +99,7 @@ export async function scheduleWrite<T>(operation: () => Promise<T>): Promise<T> 
   }
 }
 
-function definiteScheduleFailure(error: unknown): boolean {
+export function definiteScheduleFailure(error: unknown): boolean {
   return error instanceof IncompatibleProtocolError ||
     error instanceof VykorApiError && error.status >= 400 && error.status < 500 &&
     (error.body as { code?: string } | null)?.code !== "schedule_library_changed"

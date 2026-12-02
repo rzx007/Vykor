@@ -36,3 +36,47 @@ it("reads schedules from the real daemon with the instance credential", async ()
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("reads a lost creation receipt through the SDK after reopening the real daemon library", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vykor-schedule-creation-"));
+  const token = "schedule-creation-fixture";
+  const serverOptions = { storePath: join(root, "sessions.db"), token, logger: () => {} };
+  let server = new VykorHttpServer(serverOptions);
+  try {
+    const original = await server.listen();
+    const input = {
+      name: "Daily review", prompt: "Review changes", recurrence: "2099-01-01T00:00:00Z",
+      recurrenceFormat: "once", timezone: "UTC", destination: "standalone",
+    } as const;
+    const requestId = crypto.randomUUID();
+    let dispatched = 0;
+    const client = new VykorClient({ baseUrl: original.url, token, fetch: async (url, init) => {
+      const response = await fetch(url, init);
+      if (init?.method === "POST" && new URL(String(url)).pathname === `/schedules/task-requests/${requestId}`) {
+        expect(response.status).toBe(201);
+        dispatched++;
+        await response.body?.cancel();
+        throw new TypeError("creation reply lost after commit");
+      }
+      return response;
+    } });
+    const creation = { libraryID: await client.session.library(), requestId };
+    await expect(client.schedule.create(input, { creation })).rejects.toThrow("creation reply lost after commit");
+    await server.close();
+
+    server = new VykorHttpServer(serverOptions);
+    const restarted = await server.listen();
+    const { schedule } = new VykorClient({ baseUrl: restarted.url, token });
+    const receipt = await schedule.reconcileCreate(creation);
+    if (receipt.status !== "accepted" || !receipt.task) throw new Error("Original scheduled task is missing");
+    expect(receipt.task).toMatchObject(input);
+    await expect(schedule.list()).resolves.toMatchObject([{ id: receipt.task.id }]);
+    await schedule.remove({ taskId: receipt.task.id });
+    await expect(schedule.reconcileCreate(creation)).resolves.toEqual({ status: "accepted" });
+    await expect(schedule.list()).resolves.toEqual([]);
+    expect(dispatched).toBe(1);
+  } finally {
+    await server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

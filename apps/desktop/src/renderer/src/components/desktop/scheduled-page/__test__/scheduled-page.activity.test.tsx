@@ -156,6 +156,21 @@ describe("Scheduled detail read semantics", () => {
     vi.clearAllMocks()
   })
 
+  it("can retry a transient library lookup on the same connection before loading the tasks", async () => {
+    const library = vi.fn(async () => originalLibrary).mockRejectedValueOnce(new Error("暂时无法读取会话库"))
+    Object.assign(grant.connection as object, { library })
+    await act(async () => root.render(<ScheduledPage onStartConversation={vi.fn()} onOpenConversation={vi.fn()} />))
+    expect(container.textContent).toContain("暂时无法读取会话库")
+    expect(scheduleApi.list).not.toHaveBeenCalled()
+    const retry = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "重试连接")
+    expect(retry).toBeDefined()
+    await act(async () => retry!.click())
+    expect(library).toHaveBeenCalledTimes(2)
+    await act(async () => vi.waitFor(() => expect(scheduleApi.list).toHaveBeenCalled()))
+    expect(container.querySelector('[data-run-now="a"]')).not.toBeNull()
+    expect(scheduleApi.trigger).not.toHaveBeenCalled()
+  })
+
   it("opening the list does not clear runs; opening task a clears only a", async () => {
     await act(async () => {
       root.render(

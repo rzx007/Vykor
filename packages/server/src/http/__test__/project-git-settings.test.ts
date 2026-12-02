@@ -11,6 +11,78 @@ import { openDesktopDocument } from "./desktop-document-fixture.js";
 const exec = promisify(execFile);
 const wslDistribution = process.platform === "win32" ? process.env.VYKOR_TEST_WSL_DISTRIBUTION : undefined;
 
+it("reads and changes Git at the authorized project root and denies Git outside it", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "vykor-project-git-scope-"));
+  const repository = join(directory, "project");
+  const subdirectory = join(repository, "registered-subdirectory");
+  const server = new VykorHttpServer({ storePath: join(directory, "sessions.db"), token: "instance", logger: () => {} });
+  const documents: Array<Awaited<ReturnType<typeof openDesktopDocument>>> = [];
+  try {
+    await mkdir(subdirectory, { recursive: true });
+    await exec("git", ["init", "-b", "initial"], { cwd: repository });
+    const rootProject = await server.application.projects.inspect(repository);
+    const nestedProject = await server.application.projects.inspect(subdirectory);
+    const { url } = await server.listen();
+    const rootDocument = await openDesktopDocument(url, "instance", "vykor-desktop://app", [rootProject.id]);
+    documents.push(rootDocument);
+    const nestedDocument = await openDesktopDocument(url, "instance", "vykor-desktop://app", [nestedProject.id]);
+    documents.push(nestedDocument);
+    const headers = { authorization: "Bearer instance", [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION) };
+    const read = (path: string, document: typeof rootDocument) => fetch(`${url}/projects/git?path=${encodeURIComponent(path)}`,
+      { headers: { ...headers, ...document.headers } });
+    const allowed = await read(repository, rootDocument);
+    expect(allowed.status).toBe(200);
+    expect(await allowed.json()).toMatchObject({ git: true, branch: "initial" });
+    expect((await read(subdirectory, nestedDocument)).status).toBe(403);
+    const changed = await fetch(`${url}/projects/branches/create`, {
+      method: "POST", headers: { ...headers, ...rootDocument.headers, "content-type": "application/json" },
+      body: JSON.stringify({ path: repository, branch: "planned" }),
+    });
+    expect(changed.status).toBe(200);
+    expect(await changed.json()).toMatchObject({ git: true, branch: "planned" });
+  } finally {
+    await Promise.all(documents.map(document => document.close()));
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("rejects a project branch request when Desktop authorization ends during environment preparation", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "vykor-project-git-revocation-"));
+  const cwd = join(directory, "project");
+  const entered = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  const server = new VykorHttpServer({ storePath: join(directory, "sessions.db"), token: "instance", logger: () => {},
+    getSettingsForCwd: async path => {
+      if (path === cwd) { entered.resolve(); await proceed.promise; }
+      return { model: "test" };
+    },
+  });
+  let document: Awaited<ReturnType<typeof openDesktopDocument>> | undefined;
+  try {
+    await mkdir(cwd);
+    await exec("git", ["init", "-b", "initial"], { cwd });
+    const project = await server.application.projects.inspect(cwd);
+    const { url } = await server.listen();
+    document = await openDesktopDocument(url, "instance", "vykor-desktop://app", [project.id]);
+    const headers = { authorization: "Bearer instance", [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION) };
+    const branchRequest = fetch(`${url}/projects/branches/create`, {
+      method: "POST", headers: { ...headers, ...document.headers, "content-type": "application/json" },
+      body: JSON.stringify({ path: cwd, branch: "planned" }),
+    });
+    await entered.promise;
+    expect((await fetch(`${url}/session-access/${document.id}`, { method: "DELETE", headers })).status).toBe(204);
+    proceed.resolve();
+    expect((await branchRequest).status).toBe(401);
+    expect((await exec("git", ["symbolic-ref", "--short", "HEAD"], { cwd })).stdout.trim()).toBe("initial");
+  } finally {
+    proceed.resolve();
+    await document?.close();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 it("reads and saves Git identity for an authorized registered project through the Desktop credential", async () => {
   const directory = await mkdtemp(join(tmpdir(), "vykor-project-git-settings-"));
   const cwd = join(directory, "project");

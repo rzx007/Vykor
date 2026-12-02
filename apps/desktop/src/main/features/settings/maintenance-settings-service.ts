@@ -85,26 +85,37 @@ export function usageCsv(report: UsageReport): string {
 export class MaintenanceSettingsService {
   private budgetTimer: ReturnType<typeof setInterval> | null = null
   private lastBudgetNotice = ""
-  private readonly backups = new DesktopBackupService({
-    liveRoot: getDataRoot,
-    createDaemon: (input) => this.daemonClient().maintenance.createBackup(input, {
-      signal: AbortSignal.timeout(600_000),
-    }),
-    verifyDaemon: (source) => this.daemonClient().maintenance.verifyBackup({ source }, {
-      signal: AbortSignal.timeout(600_000),
-    }),
-    restoreDaemon: (source, target) => this.daemonClient().maintenance.restoreBackup({ source, target }, {
-      signal: AbortSignal.timeout(600_000),
-    }),
-    flushDesktop: async () =>
-      (await import("../business-data/window-flush")).flushDesktopBusinessData(),
-    backupNotes: async (destination) =>
-      (await import("../notes/note-service")).desktopNoteService.backupTo(destination),
-    validateNotes: async (directory) =>
-      (await import("@vykor/services/notes")).validateDesktopNotes(directory),
-    importNotes: async (input) => (await import("@vykor/services/notes")).importLegacyNotes(input),
-    recordBackup: recordDesktopBackup,
-  })
+  backups({ client, signal }: { client: VykorClient; signal: AbortSignal }) {
+    const assertCurrent = () => {
+      signal.throwIfAborted()
+      desktopSessionService.assertLocalDaemon(client)
+    }
+    assertCurrent()
+    const liveRoot = getDataRoot()
+    const dataDir = getDataDir()
+    const { maintenance } = client
+    return new DesktopBackupService({
+      liveRoot: () => liveRoot,
+      assertCurrent,
+      // A dispatched write may still use its staging path after the window closes.
+      // Let it settle on the original daemon, then recheck before continuing or publishing.
+      createDaemon: (input) => maintenance.createBackup(input, { signal: AbortSignal.timeout(600_000) }),
+      verifyDaemon: (source) => maintenance.verifyBackup({ source }, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(600_000)]),
+      }),
+      restoreDaemon: (source, target) => maintenance.restoreBackup({ source, target }, {
+        signal: AbortSignal.timeout(600_000),
+      }),
+      flushDesktop: async () =>
+        (await import("../business-data/window-flush")).flushDesktopBusinessData(),
+      backupNotes: async (destination) =>
+        (await import("../notes/note-service")).desktopNoteService.backupTo(destination),
+      validateNotes: async (directory) =>
+        (await import("@vykor/services/notes")).validateDesktopNotes(directory),
+      importNotes: async (input) => (await import("@vykor/services/notes")).importLegacyNotes(input),
+      recordBackup: (result) => recordDesktopBackup(result, dataDir),
+    })
+  }
   startBudgetMonitor() {
     if (this.budgetTimer) return
     this.budgetTimer = setInterval(() => {
@@ -158,15 +169,6 @@ export class MaintenanceSettingsService {
     const choice = await dialog.showOpenDialog({ properties: ["openDirectory", "createDirectory"] })
     return choice.canceled ? null : (choice.filePaths[0] ?? null)
   }
-  backup(input: { destination: string; includeMemory: boolean; includeOutput: boolean }) {
-    return this.backups.backup(input)
-  }
-  verifyBackup(source: string) {
-    return this.backups.verify(source)
-  }
-  restore(input: { source: string; target: string }) {
-    return this.backups.restore(input)
-  }
   async reconnect() {
     await desktopSessionService.refreshAgentClient()
   }
@@ -212,10 +214,10 @@ export class MaintenanceSettingsService {
 }
 export const desktopMaintenanceSettingsService = new MaintenanceSettingsService()
 
-async function recordDesktopBackup(result: MaintenanceBackupResult): Promise<void> {
+async function recordDesktopBackup(result: MaintenanceBackupResult, dataDir: string): Promise<void> {
   const { path, manifest, desktopNotes, totalBytes } = result
   if (!/^[\w-]+$/.test(manifest.backupId)) throw new Error("无效的备份记录标识。")
-  const history = join(getDataDir(), "backup-audits")
+  const history = join(dataDir, "backup-audits")
   await mkdir(history, { recursive: true })
   await writeFile(
     join(history, `${manifest.backupId}.json`),

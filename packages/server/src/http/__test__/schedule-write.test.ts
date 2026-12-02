@@ -9,6 +9,66 @@ import { expect, it, vi } from "vitest";
 import { VykorHttpServer } from "../server.js";
 import { openDesktopDocument } from "./desktop-document-fixture.js";
 
+it("reconciles one scheduled task creation through concurrent requests, restart and deletion", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vk-schedule-create-receipt-"));
+  const token = "schedule-create-management";
+  const options = { storePath: join(root, "store.db"), token, logger: () => {} };
+  let server = new VykorHttpServer(options);
+  let url = "";
+  const request = (path: string, method = "GET", body?: object) => fetch(url + path, {
+    method, headers: { authorization: "Bearer " + token, [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION),
+      ...(body && { "content-type": "application/json" }) },
+    ...(body && { body: JSON.stringify(body) }),
+  });
+  const receiptPath = "/schedules/task-requests/create-original";
+  const submit = (input: object) => request(receiptPath, "POST", input);
+  try {
+    url = (await server.listen()).url;
+    const libraryID = server.store.libraryId;
+    const input = { libraryID, name: "Fixture", prompt: "Run report",
+      recurrence: "FREQ=DAILY", recurrenceFormat: "rrule", timezone: "UTC", status: "paused", destination: "standalone" };
+    const result = () => request(`${receiptPath}?libraryID=${encodeURIComponent(libraryID)}`);
+    const empty = await result();
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toEqual({ status: "not_received" });
+    expect((await submit({ ...input, libraryID: undefined })).status).toBe(400);
+    expect((await request("/schedules/task-requests/%20", "POST", input)).status).toBe(400);
+    expect((await submit({ ...input, recurrence: "invalid recurrence" })).status).toBe(400);
+    expect((await submit({ ...input, libraryID: "wrong-library" })).status).toBe(409);
+    const responses = await Promise.all([submit(input), submit(input)]);
+    expect(responses.map(response => response.status)).toEqual([201, 201]);
+    const [first, second] = await Promise.all(responses.map(response => response.json()));
+    expect(second).toEqual(first);
+    expect(server.store.schedules.listTasks()).toHaveLength(1);
+    expect((await submit({ ...input, prompt: "New report" })).status).toBe(409);
+
+    await server.close();
+    server = new VykorHttpServer(options);
+    url = (await server.listen()).url;
+    expect((await request(`${receiptPath}?libraryID=wrong-library`)).status).toBe(409);
+    expect(await (await result()).json()).toEqual({ status: "accepted", task: first.task });
+    expect((await request(`/schedules/tasks/${first.task.id}`, "DELETE")).status).toBe(200);
+    expect(await (await result()).json()).toEqual({ status: "accepted" });
+    expect((await submit(input)).status).toBe(409);
+    expect((await request("/schedules/tasks", "POST", { ...input, libraryID: undefined, id: first.task.id })).status).toBe(409);
+    expect(server.store.schedules.listTasks()).toHaveLength(0);
+
+    const timers = server.application.schedules as unknown as { install(): void };
+    const install = vi.spyOn(timers, "install").mockImplementationOnce(() => { throw new Error("fixture timer failure"); });
+    try {
+      const dispatch = await request("/schedules/task-requests/create-with-lost-result", "POST", input);
+      expect(dispatch.status).toBe(500);
+      const receipt = await request(`/schedules/task-requests/create-with-lost-result?libraryID=${encodeURIComponent(libraryID)}`);
+      const [task] = server.store.schedules.listTasks();
+      expect(task).toBeDefined();
+      expect(await receipt.json()).toEqual({ status: "accepted", task });
+    } finally { install.mockRestore(); }
+  } finally {
+    await server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("scopes scheduled targets and history before limiting a fixed-project Desktop response", async () => {
   const root = mkdtempSync(join(tmpdir(), "vk-schedule-project-scope-"));
   const token = "restricted-schedule-management";
@@ -114,6 +174,17 @@ it("scopes scheduled targets and history before limiting a fixed-project Desktop
     } finally { await reader.cancel(); }
 
     const libraryID = (await (await scoped("/session-sidebar/library")).json() as { id: string }).id;
+    const receiptRequest = { ...task, libraryID, projectPaths: [cwd] };
+    const receiptPath = "/schedules/task-requests/scoped-create-receipt";
+    const acceptedCreate = await scoped(receiptPath, "POST", receiptRequest);
+    expect(acceptedCreate.status).toBe(201);
+    const { task: acceptedTask } = await acceptedCreate.json();
+    const receiptQuery = receiptPath + "?libraryID=" + libraryID;
+    expect(await (await scoped(receiptQuery)).json()).toMatchObject({ status: "accepted", task: { id: acceptedTask.id } });
+    expect((await request(`/schedules/tasks/${acceptedTask.id}`, { method: "PATCH", body: { projectPaths: [other], expectedUpdatedAt: acceptedTask.updatedAt } })).status).toBe(200);
+    expect((await scoped(receiptQuery)).status).toBe(404);
+    expect((await scoped(receiptPath, "POST", receiptRequest)).status).toBe(404);
+
     const run = { libraryID, requestId: "fixed-window-request" };
     expect((await scoped("/schedules/tasks/hidden/run", "POST", run)).status).toBe(404);
     const submitted = await scoped("/schedules/tasks/visible/run", "POST", run);

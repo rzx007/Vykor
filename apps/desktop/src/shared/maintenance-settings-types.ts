@@ -32,9 +32,9 @@ export interface MaintenanceSettingsIpcMap {
   [MaintenanceSettingsChannels.exportUsage]: { args: [UsageExportInput]; result: string | null }
   [MaintenanceSettingsChannels.openDirectory]: { args: []; result: void }
   [MaintenanceSettingsChannels.chooseDirectory]: { args: []; result: string | null }
-  [MaintenanceSettingsChannels.backup]: { args: [{ destination: string; includeMemory: boolean; includeOutput: boolean }]; result: MaintenanceBackupResult }
-  [MaintenanceSettingsChannels.verifyBackup]: { args: [string]; result: MaintenanceBackupResult }
-  [MaintenanceSettingsChannels.restore]: { args: [{ source: string; target: string }]; result: MaintenanceBackupResult }
+  [MaintenanceSettingsChannels.backup]: { args: [input: { destination: string; includeMemory: boolean; includeOutput: boolean }, connectionId: string]; result: MaintenanceBackupResult }
+  [MaintenanceSettingsChannels.verifyBackup]: { args: [source: string, connectionId: string]; result: MaintenanceBackupResult }
+  [MaintenanceSettingsChannels.restore]: { args: [input: { source: string; target: string }, connectionId: string]; result: MaintenanceBackupResult }
   [MaintenanceSettingsChannels.diagnosticHost]: { args: []; result: DiagnosticHostInfo }
   [MaintenanceSettingsChannels.exportDiagnostics]: { args: [DiagnosticExportInput]; result: string | null }
   [MaintenanceSettingsChannels.reconnect]: { args: []; result: void }
@@ -48,9 +48,9 @@ export interface MaintenanceSettingsAPI {
   exportUsage(input: UsageExportInput): Promise<string | null>
   openDirectory(): Promise<void>
   chooseDirectory(): Promise<string | null>
-  backup(input: { destination: string; includeMemory: boolean; includeOutput: boolean }): Promise<MaintenanceBackupResult>
-  verifyBackup(source: string): Promise<MaintenanceBackupResult>
-  restore(input: { source: string; target: string }): Promise<MaintenanceBackupResult>
+  backup(input: { destination: string; includeMemory: boolean; includeOutput: boolean }, connectionId: string): Promise<MaintenanceBackupResult>
+  verifyBackup(source: string, connectionId: string): Promise<MaintenanceBackupResult>
+  restore(input: { source: string; target: string }, connectionId: string): Promise<MaintenanceBackupResult>
   diagnosticHost(): Promise<DiagnosticHostInfo>
   exportDiagnostics(input: DiagnosticExportInput): Promise<string | null>
   reconnect(): Promise<void>

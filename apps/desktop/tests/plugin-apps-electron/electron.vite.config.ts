@@ -10,7 +10,7 @@ const output = resolve(
 export default defineConfig({
   main: {
     plugins: [browserAnnotationSelectorPlugin()],
-    resolve: { alias: { "@shared": resolve("src/shared") } },
+    resolve: { alias: { "@main": resolve("src/main"), "@shared": resolve("src/shared") } },
     build: {
       outDir: resolve(output, "main"),
       emptyOutDir: true,

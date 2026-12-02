@@ -69,10 +69,18 @@ export function StorageSettings() {
       setBusy(false)
     }
   }
+  function backupConnection() {
+    if (!connection?.readAccessId) throw new Error("后台服务未连接。")
+    connection.signal.throwIfAborted()
+    return { connectionId: connection.readAccessId, signal: connection.signal }
+  }
   async function chooseVerifiedBackup() {
+    const { connectionId, signal } = backupConnection()
     const directory = await maintenanceApi().chooseDirectory()
     if (!directory) return
-    const result = await maintenanceApi().verifyBackup(directory)
+    signal.throwIfAborted()
+    const result = await maintenanceApi().verifyBackup(directory, connectionId)
+    signal.throwIfAborted()
     setSource(directory)
     setBackup(result)
   }
@@ -89,6 +97,11 @@ export function StorageSettings() {
     setCleanupResult(null)
     setPolicy(null)
     setAudits([])
+    setSource("")
+    setTarget("")
+    setBackup(null)
+    setRestored("")
+    setRestoredSettings("")
     setConfirmation(null)
     void scan(false)
     void Promise.resolve()
@@ -488,13 +501,16 @@ export function StorageSettings() {
               disabled={busy}
               onClick={() =>
                 void act(async () => {
+                  const { connectionId, signal } = backupConnection()
                   const destination = await maintenanceApi().chooseDirectory()
                   if (!destination) return
+                  signal.throwIfAborted()
                   const result = await maintenanceApi().backup({
                     destination,
                     includeMemory,
                     includeOutput,
-                  })
+                  }, connectionId)
+                  signal.throwIfAborted()
                   setBackup(result)
                   setSource(result.path)
                   setReport(await withDaemonMaintenance(connection, (maintenance, options) => maintenance.storage(options)))
@@ -552,7 +568,9 @@ export function StorageSettings() {
                   disabled={busy}
                   onClick={() =>
                     void act(async () => {
-                      const result = await maintenanceApi().verifyBackup(item.path)
+                      const { connectionId, signal } = backupConnection()
+                      const result = await maintenanceApi().verifyBackup(item.path, connectionId)
+                      signal.throwIfAborted()
                       setBackup(result)
                       setSource(result.path)
                     }, "备份已重新校验")
@@ -607,7 +625,9 @@ export function StorageSettings() {
               disabled={busy}
               onClick={() =>
                 void act(async () => {
+                  const { signal } = backupConnection()
                   const directory = await maintenanceApi().chooseDirectory()
+                  signal.throwIfAborted()
                   if (directory) setTarget(directory)
                 }, "恢复目标已选择")
               }
@@ -622,7 +642,9 @@ export function StorageSettings() {
                   title: "恢复所选备份？",
                   detail: `备份 ${source}；目标 ${target}。只写入空目标，不改变正在使用的数据。`,
                   apply: async () => {
-                    const result = await maintenanceApi().restore({ source, target })
+                    const { connectionId, signal } = backupConnection()
+                    const result = await maintenanceApi().restore({ source, target }, connectionId)
+                    signal.throwIfAborted()
                     setRestored(result.path)
                     setRestoredSettings(result.settingsSnapshotPath ?? "")
                   },

@@ -105,14 +105,16 @@ if (tasks[0]) {
 ### 第 1 批　先迁定时任务读取
 
 - [x] 状态、列表和运行历史已迁到 `@rzx/client` 的 [ScheduleResource](../../../packages/client/src/resources/schedule/schedule-resource.ts)。定时任务页通过获准的桌面连接直读 daemon，旧包方法和 Main 读取转发已删除。 [定时任务路由](../../../packages/server/src/http/routes/schedules.ts) · [定时页面](../../../apps/desktop/src/renderer/src/components/desktop/scheduled-page/scheduled-page.tsx)
-- [ ] **通过条件**　用已有管理凭据从 Node 脚本直连实际 daemon，验证状态、列表、历史和查询条件。再从实际 Desktop 页面核对结果、断线刷新和换库后旧结果失效。仅在桌面页面已有等权直连入口时同批删除相应 IPC。当前定时活动订阅承担会话删除后的原生撤销，留到第 3 批核对。操作系统通知由宿主处理。
+- [ ] **实机验收待补**　在当前直连实现中，从运行中的 Desktop 切换数据根后重新打开定时任务页，确认旧库的任务和历史不再显示。桌面宿主独立观察会话删除并撤销原生引用，系统通知由宿主处理。
 
-  Node 已通过真实 HTTP 和临时数据库验证读取及查询。Electron 实机走了定时任务侧栏、状态、列表、历史、手动刷新和同库 daemon 重启。初次迁移的 Electron 验收未切换数据根。定时页后来改为使用可信窗口的限权连接直调 SDK，更新后的页面回归覆盖换库和同库重连。 [Node 回归](../../../tests/server-client/__test__/schedule-platform.test.ts) · [Desktop 页面回归](../../../apps/desktop/src/renderer/src/components/desktop/scheduled-page/__test__/scheduled-page.activity.test.tsx)
+  Node 已通过真实 HTTP 和临时数据库验证读取及查询。初次迁移的 Electron 实机走了定时任务侧栏、状态、列表、历史、手动刷新和同库 daemon 重启。当前可信窗口直连 SDK 的页面回归覆盖换库、同库重连和首次读取会话库失败后手动重试。 [Node 回归](../../../tests/server-client/__test__/schedule-platform.test.ts) · [Desktop 页面回归](../../../apps/desktop/src/renderer/src/components/desktop/scheduled-page/__test__/scheduled-page.activity.test.tsx)
 
 ### 第 2 批　定时任务写入按操作切换
 
 - [x] 标记已读、创建、编辑、暂停／恢复、删除和立即运行沿用第 1 批的管理连接。派发前固定原库、原任务和请求标识，daemon 将受理标识与运行一起持久化。同一标识只能触发一次。 [立即运行路由](../../../packages/server/src/http/routes/schedules.ts) · [定时运行服务](../../../packages/server/src/daemon/scheduled-task-service.ts)
 - [x] **通过条件**　真实 HTTP 和 SQLite 验证丢回包、daemon 重启、原库核对、重复提交和过期编辑。到点运行与手动请求并行时，重叠策略继续生效。Desktop 页面和 daemon 流回归覆盖换页、重挂载、两个窗口和两个库中的同 ID 任务。只有明确未受理才允许重试原请求。待核对引用保存在当前 renderer 窗口内，同一窗口返回原库时可继续核对。 [HTTP 回归](../../../packages/server/src/http/__test__/schedule-write.test.ts) · [重叠回归](../../../packages/server/src/daemon/__test__/scheduled-task-service.test.ts) · [Desktop 回归](../../../apps/desktop/src/renderer/src/components/desktop/scheduled-page/__test__/scheduled-page.activity.test.tsx)
+
+新建定时任务也固定原库、请求标识和提交内容。daemon 同一次数据库写入保存任务和回执，任务删除后回执仍可核对。页面在回包丢失、换页或同库重连后查询原请求。只有后台确认未受理，用户才能重试原提交。 [新建和保存入口](../../../apps/desktop/src/renderer/src/components/desktop/scheduled-page/scheduled-page.tsx) · [SDK 与真实后台回归](../../../tests/server-client/__test__/schedule-platform.test.ts)
 
 ### 第 3 批　按实际使用入口迁其余平台操作
 
@@ -141,7 +143,7 @@ if (tasks[0]) {
 ### 第 5 批　收原生边界里的真实重叠
 
 - [x] 核对 Browser、Computer、MCP Apps、通知和图片预览的生产调用。Browser 结果、输入和截图上限复用 daemon 与宿主的共同契约，图片布局复用共享检测。Electron 保留窗口、标签、设备和文件的核对与执行，daemon 处理授权和结果。通知回复保存原会话库的核对引用，断线后核对原请求。
-- [ ] **通过条件**　相同图片样本、路径、派发请求在相关入口使用同一共享规则。替换窗口、关闭标签、撤销、后台重启和重复派发时只执行仍获准的原动作。离线选目录、预览、保存、通知和系统打开在实际 Electron 宿主中可用。浏览器版普通功能无 Electron 依赖。
+- [ ] **实机验收待补**　在当前附件路径中手动触发 Windows 保存对话框，并实启系统关联程序。Computer 的物理前台输入仍按需启用。浏览器版普通功能已通过浏览器入口，主机边界的撤销与重试继续由定向回归覆盖。
 
   真实 Windows 验证了 Browser、Computer 的原窗口绑定，以及离线 Electron 的文件和便签预览、保存、重载和系统打开。图片两端用同一组格式、超限和截断样本验证。目录选择和 OS 通知走宿主夹具，通知回复走真实 daemon HTTP。物理前台输入用例仍按需启用。 [图片检查](../../../packages/domain-contracts/src/attachments/image-layout.ts) · [通知 HTTP 回归](../../../tests/desktop-integration/__test__/notification-session-access.test.ts)
 

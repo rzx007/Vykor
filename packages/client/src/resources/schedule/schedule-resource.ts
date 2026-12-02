@@ -1,6 +1,6 @@
 import type {
   CreateScheduledTaskInput, ScheduledActivityUpdate, ScheduledRunRecord, ScheduledRunRequestAccepted, ScheduledRunRequestResult,
-  ScheduledTaskRecord, ScheduledTaskStatusSummary, UpdateScheduledTaskRequest,
+  ScheduledTaskCreateRequest, ScheduledTaskCreateRequestResult, ScheduledTaskRecord, ScheduledTaskStatusSummary, UpdateScheduledTaskRequest,
 } from "@vykor/protocol";
 import { VykorApiError, type HttpTransport } from "../../transport/http-transport.js";
 import type { SseTransport } from "../../transport/sse-transport.js";
@@ -73,11 +73,31 @@ export class ScheduleResource {
     return run;
   }
 
-  async create(input: CreateScheduledTaskInput, options: RequestOptions = {}): Promise<ScheduledTaskRecord> {
+  async create(
+    input: CreateScheduledTaskInput,
+    { signal, creation }: RequestOptions & { creation?: ScheduledTaskCreateRequest } = {},
+  ): Promise<ScheduledTaskRecord> {
     const { task } = await this.transport.request<{ task: ScheduledTaskRecord }>(
-      "/schedules/tasks", { method: "POST", body: input, signal: options.signal },
+      creation ? taskCreationPath(creation.requestId) : "/schedules/tasks",
+      { method: "POST", body: creation ? { ...input, libraryID: creation.libraryID } : input, signal },
     );
+    if (creation && (typeof task?.id !== "string" || !task.id))
+      throw new Error("Invalid scheduled task creation result");
     return task;
+  }
+
+  async reconcileCreate(
+    { libraryID, requestId }: ScheduledTaskCreateRequest,
+    { signal }: RequestOptions = {},
+  ): Promise<ScheduledTaskCreateRequestResult> {
+    const receipt = await this.transport.request<ScheduledTaskCreateRequestResult>(
+      taskCreationPath(requestId), { query: { libraryID }, signal },
+    );
+    if (receipt?.status === "not_received") return receipt;
+    if (receipt?.status === "accepted" &&
+      (receipt.task === undefined || (typeof receipt.task?.id === "string" && receipt.task.id)))
+      return receipt;
+    throw new Error("Invalid scheduled task creation receipt");
   }
 
   async update(
@@ -129,6 +149,10 @@ export class ScheduleResource {
 
 function taskPath(taskId: string): string {
   return `/schedules/tasks/${encodeURIComponent(taskId)}`;
+}
+
+function taskCreationPath(requestId: string): string {
+  return `/schedules/task-requests/${encodeURIComponent(requestId)}`;
 }
 
 function readRunRecovery({ taskId, recovery }: PreparedScheduleRun): {

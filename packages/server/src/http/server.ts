@@ -459,7 +459,7 @@ export class VykorHttpServer {
         if (desktopRequest && (!this.token || !this.authorized(c))) return errorResponse(401, "Unauthorized");
         const denied = desktopRequest
           ? documentId === undefined ? errorResponse(403, "Session credential does not allow this request")
-            : await access.verifyDesktop(c.req.raw, documentId, c.req.path)
+            : await access.verifyDesktop(c.req.raw, documentId, c.req.path, () => readJson(c))
           : access.verify(c.req.raw, scopedToken!, c.req.path);
         if (denied) return denied;
         await next();
@@ -837,7 +837,8 @@ export class VykorHttpServer {
     ));
     this.app.route(
       "/schedules",
-      createScheduleRoutes({ schedules: this.application.schedules, libraryId: this.store.libraryId, scope: scheduleScope }),
+      createScheduleRoutes({ schedules: this.application.schedules, libraryId: this.store.libraryId, scope: scheduleScope,
+        admit: request => access.checkLifetime(request) ?? access.checkAdmission(request) }),
     );
     this.app.route("/notes", createRetiredNotesRoutes());
     this.app.route(
@@ -910,7 +911,7 @@ export class VykorHttpServer {
       },
     }));
     this.app.route("/projects", createProjectRoutes(this.application.projects,
-      async path => nativeOnly ? { kind: "native" } : readWorkspaceGitEnvironment(await resolveRuntimeSettings(path))));
+      async path => nativeOnly ? { kind: "native" } : readWorkspaceGitEnvironment(await resolveRuntimeSettings(path)), access));
     this.app.route("/sessions", createSessionFileRoutes(this.application.files, access));
     this.app.route("/sessions", createAuxiliarySessionRoutes({
       access, libraryId: this.store.libraryId, queries: this.application.queries,

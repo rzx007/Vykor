@@ -3,9 +3,10 @@ import {
   ScheduleConflictError,
   validateScheduledRecurrence,
 } from "@vykor/services";
-import type { CreateScheduledRunInput, ScheduledRunTarget, UpdateScheduledRunInput, CreateScheduledTaskInput as CreateScheduledTaskCommand, UpdateScheduledTaskInput as UpdateScheduledTaskCommand } from "@vykor/services";
+import type { CreateScheduledRunInput, ScheduledRunTarget, ScheduledTaskCreationIdentity, ScheduledTaskCreationReceipt, UpdateScheduledRunInput, CreateScheduledTaskInput as CreateScheduledTaskCommand, UpdateScheduledTaskInput as UpdateScheduledTaskCommand } from "@vykor/services";
 import type { CreateScheduledTaskInput, UpdateScheduledTaskInput } from "../application/schedule/inputs.js";
 import type { ScheduledRunRecord, ScheduledRunRequestAccepted, ScheduledRunRequestResult, ScheduledTaskRecord, ScheduledTaskStatusSummary } from "@vykor/domain-contracts/schedules";
+import { ApplicationError } from "../shared/application-error.js";
 
 const MAX_TIMER_DELAY_MS = 2_147_000_000;
 const DAEMON_RESTART_REASON =
@@ -18,6 +19,9 @@ export interface ScheduledTaskExecutionResult {
 
 export interface ScheduleOperations {
   createTask(input: CreateScheduledTaskCommand): ScheduledTaskRecord;
+  getTaskCreationRequest(requestId: string): ScheduledTaskCreationReceipt | undefined;
+  createTaskForRequest(input: CreateScheduledTaskCommand, request: ScheduledTaskCreationIdentity):
+    { created: true; receipt: Required<ScheduledTaskCreationReceipt> } | { created: false; receipt: ScheduledTaskCreationReceipt };
   getTask(id: string): ScheduledTaskRecord | undefined;
   listTasks(options?: { status?: ScheduledTaskRecord["status"] }): ScheduledTaskRecord[];
   updateTask(id: string, patch: UpdateScheduledTaskCommand, expectedUpdatedAt?: number): ScheduledTaskRecord;
@@ -130,6 +134,27 @@ export class ScheduledTaskService {
   }
 
   createTask(input: CreateScheduledTaskInput): ScheduledTaskRecord {
+    const task = this.options.schedules.createTask(this.taskCommand(input));
+    this.install(task);
+    return task;
+  }
+
+  getTaskCreationRequest(requestId: string) {
+    return this.options.schedules.getTaskCreationRequest(requestId);
+  }
+
+  createTaskForRequest(input: CreateScheduledTaskInput, request: ScheduledTaskCreationIdentity) {
+    const prior = this.getTaskCreationRequest(request.requestId);
+    if (prior) return prior;
+    let command: CreateScheduledTaskCommand;
+    try { command = this.taskCommand(input); }
+    catch (error) { throw new ApplicationError(400, error instanceof Error ? error.message : String(error)); }
+    const result = this.options.schedules.createTaskForRequest(command, request);
+    if (result.created) this.install(result.receipt.task);
+    return result.receipt;
+  }
+
+  private taskCommand(input: CreateScheduledTaskInput): CreateScheduledTaskCommand {
     this.assertAvailable();
     this.validateInput(input);
     const timestamp = Date.now();
@@ -144,12 +169,7 @@ export class ScheduledTaskService {
               timezone: input.timezone,
             },
           );
-    const task = this.options.schedules.createTask({
-      ...input,
-      nextRunAt,
-    });
-    this.install(task);
-    return task;
+    return { ...input, nextRunAt };
   }
 
   updateTask(id: string, patch: UpdateScheduledTaskInput, expectedUpdatedAt?: number): ScheduledTaskRecord {

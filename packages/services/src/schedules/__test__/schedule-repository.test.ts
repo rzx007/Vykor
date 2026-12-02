@@ -30,6 +30,20 @@ describe("ScheduleRepository", () => {
   };
   const runInput = { taskId: "task", cause: "manual" as const, scheduledFor: 100 };
 
+  it("rolls back the task when writing its creation receipt fails", () => {
+    withRepository((repository, store) => {
+      const { database } = (store as unknown as { storage: StorageContext }).storage;
+      database.connection.exec(`
+        CREATE TRIGGER reject_task_creation_receipt BEFORE INSERT ON scheduled_task_create_request
+        BEGIN SELECT RAISE(ABORT, 'receipt fixture failure'); END;
+      `);
+      expect(() => repository.createTaskForRequest(taskInput, { requestId: "create", fingerprint: "digest" }))
+        .toThrow("receipt fixture failure");
+      expect(repository.listTasks()).toEqual([]);
+      expect(repository.getTaskCreationRequest("create")).toBeUndefined();
+    });
+  });
+
   it.each([
     {
       destination: "chat",
@@ -174,6 +188,7 @@ describe("ScheduleRepository", () => {
   });
   const writes: Array<[string, (store: SessionStore) => unknown]> = [
     ["createTask", (store) => store.schedules.createTask({ ...taskInput, id: "new-task" })],
+    ["createTaskForRequest", (store) => store.schedules.createTaskForRequest(taskInput, { requestId: "create-task", fingerprint: "digest" })],
     ["updateTask", (store) => store.schedules.updateTask("task", { name: "changed" })],
     ["deleteTask", (store) => store.schedules.deleteTask("task")],
     ["createRun", (store) => store.schedules.createRun({ ...runInput, id: "new-run" })],

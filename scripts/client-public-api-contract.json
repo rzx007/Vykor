@@ -40,7 +40,7 @@
       "updateCatalogProviderHeaders", "updateCustomProvider", "updateDefaultModel"
     ],
     "runtime": ["getDefaults", "getSessionMcp", "listAgentPersonas", "listCommands", "listModels", "listSkills"],
-    "schedule": ["activity", "create", "getStatus", "list", "listRuns", "prepareRun", "reconcileRun", "remove", "setRunUnread", "trigger", "update"],
+    "schedule": ["activity", "create", "getStatus", "list", "listRuns", "prepareRun", "reconcileCreate", "reconcileRun", "remove", "setRunUnread", "trigger", "update"],
     "session": [
       "activity", "agentStatus", "applyGoalAction", "archive", "cancelQueuedPrompt", "cancelWorkflow",
       "compact", "composerCatalog", "configure", "contextUsage", "create", "createGoal",
@@ -127,6 +127,8 @@
     { "name": "ScheduledRunRecord", "kind": "type-export" },
     { "name": "ScheduledRunRequestAccepted", "kind": "type-export" },
     { "name": "ScheduledRunRequestResult", "kind": "type-export" },
+    { "name": "ScheduledTaskCreateRequest", "kind": "type-export" },
+    { "name": "ScheduledTaskCreateRequestResult", "kind": "type-export" },
     { "name": "ScheduledTaskRecord", "kind": "type-export" },
     { "name": "ScheduledTaskStatusSummary", "kind": "type-export" },
     { "name": "UpdateScheduledTaskRequest", "kind": "type-export" },

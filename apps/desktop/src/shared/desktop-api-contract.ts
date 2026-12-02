@@ -170,7 +170,7 @@ export type DesktopAPI = {
     showTextMenu: (input: DesktopTextMenuInput) => Promise<DesktopTextMenuAction>
   }
   terminal: {
-    create: (input: DesktopTerminalCreateInput, libraryID: string) => Promise<DesktopTerminalRecord>
+    create: (input: DesktopTerminalCreateInput, libraryID: string, connectionId: string) => Promise<DesktopTerminalRecord>
     listShells: () => Promise<DesktopDetectedTerminalShell[]>
   }
   notes: {

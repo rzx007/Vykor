@@ -9,6 +9,10 @@ const petChannels = new Set<string>([
   IpcChannels.windowGetMaterial,
 ])
 
+export function desktopDocumentProjectIds(): string[] | undefined {
+  return process.env.VYKOR_DESKTOP_SESSION_PROJECTS?.split(",").map(id => id.trim()).filter(Boolean)
+}
+
 export function mainDocumentOrigin(ctx: AppContext, event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">): string | undefined {
   const main = ctx.windowManager.getMain()?.webContents
   const frame = event.senderFrame
