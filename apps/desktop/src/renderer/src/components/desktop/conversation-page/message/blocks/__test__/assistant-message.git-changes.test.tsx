@@ -47,19 +47,25 @@ afterEach(() => {
 })
 
 it("shows the changed-file card and its first files without collapsing the card", async () => {
+  const changes = vi.fn().mockResolvedValue({
+    rootPath: "D:/repo", files: [], totalAdditions: 0, totalDeletions: 0,
+  })
+  Object.defineProperty(window, "desktop", { configurable: true, value: { git: { changes } } })
   const onOpenFile = vi.fn()
+  const onOpenReview = vi.fn()
+  const outsidePath = "D:\\repo\\..\\outside\\c.ts"
   await act(async () => {
     root.render(
       <ChangedFilesSummary
         files={[
           { path: "D:/outside/a.ts", additions: 0, deletions: 0, hasStats: false },
           { path: "D:/outside/b.ts", additions: 0, deletions: 0, hasStats: false },
-          { path: "D:/outside/c.ts", additions: 0, deletions: 0, hasStats: false },
+          { path: outsidePath, additions: 0, deletions: 0, hasStats: false },
           { path: "D:/outside/d.ts", additions: 0, deletions: 0, hasStats: false },
         ]}
-        canOpenReview={false}
+        canOpenReview
         onOpenFile={onOpenFile}
-        onOpenReview={vi.fn()}
+        onOpenReview={onOpenReview}
       />
     )
   })
@@ -69,10 +75,11 @@ it("shows the changed-file card and its first files without collapsing the card"
   expect(card!.querySelector("details")).toBeNull()
   expect(card!.textContent).toContain("已编辑 4 个文件")
   expect(card!.textContent).toContain("D:/outside/a.ts")
-  expect(card!.textContent).toContain("D:/outside/c.ts")
+  expect(card!.textContent).toContain(outsidePath)
   expect(card!.textContent).not.toContain("D:/outside/d.ts")
-  await act(async () => rowButton(card!, "D:/outside/c.ts").click())
-  expect(onOpenFile).toHaveBeenCalledWith("D:/outside/c.ts")
+  await act(async () => rowButton(card!, outsidePath).click())
+  expect(onOpenFile).toHaveBeenCalledWith(outsidePath)
+  expect(onOpenReview).not.toHaveBeenCalled()
   await act(async () => rowButton(card!, "再显示 1 个文件").click())
   expect(card!.textContent).toContain("D:/outside/d.ts")
   await act(async () => rowButton(card!, "D:/outside/d.ts").click())

@@ -229,7 +229,7 @@ export function UtilityPanel({
   const workspaceProject = useDesktopSessionStore(selectActiveWorkspaceProject)
   const sessionCwd = useDesktopSessionStore((state) => selectActiveSessionRecord(state)?.cwd)
   const inSession = scopeId.startsWith("session:")
-  const selectedProjectPath = inSession && workspaceProject?.localOnly
+  const selectedProjectPath = inSession && (!workspaceProject || workspaceProject.localOnly)
     ? sessionCwd
     : workspaceProject?.path
   const fileRequestRoot = inSession ? sessionCwd ?? selectedProjectPath : selectedProjectPath

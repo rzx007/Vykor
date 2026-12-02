@@ -445,6 +445,41 @@ describe("UtilityPanel review tool access", () => {
     }
   })
 
+  it.each(["project", "outside_project"] as const)("opens an explicit external file when the workspace tree fails in %s mode", async (workspaceMode) => {
+    installProbe(async () => ({ isRepository: false, rootPath: null }))
+    const cwd = "D:/missing"
+    const path = "C:/outside/report.txt"
+    const readFile = vi.fn(async () => ({
+      path, name: "report.txt", language: "text", size: 6,
+      binary: false, content: "report", scope: "extra-root",
+      relativePath: "report.txt", rootLabel: "项目外文件", previewBytes: null,
+      mediaType: null, imagePreviewError: null,
+    }))
+    Object.assign(window.desktop, {
+      workspace: {
+        listFiles: vi.fn().mockRejectedValue(new Error("目录无法读取")),
+        readFile,
+      },
+    })
+    vi.stubGlobal("ResizeObserver", class { observe = vi.fn(); unobserve = vi.fn(); disconnect = vi.fn() })
+    const sessionId = `external-file-tree-error-${workspaceMode}`
+    const scopeId = `session:${sessionId}`
+    const view = emptySessionView(sessionId)
+    useDesktopSessionStore.setState({
+      selectedProject: null,
+      activeSessionId: sessionId,
+      sessionView: { ...view, session: { ...view.session, cwd, workspaceMode } },
+    })
+    mountPanel(scopeId, { fileOpenRequest: { id: 1, path } })
+    await settle()
+    await settle()
+    expect(readFile).toHaveBeenCalledExactlyOnceWith({ rootPath: cwd, path })
+    expect(readUtilityPanelRuntimeState(scopeId)?.fileTabs).toEqual([
+      expect.objectContaining({ preview: expect.objectContaining({ content: "report", scope: "extra-root" }) }),
+    ])
+    expect(mountedContainer?.textContent).toContain("report")
+  })
+
   it("previews document attachments when the project directory is unavailable", async () => {
     installProbe(async () => ({ isRepository: false, rootPath: null }))
     const sessionId = "missing-directory-attachment"

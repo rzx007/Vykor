@@ -29,7 +29,7 @@ export function prepareFileOpenRequest(
     (!windows && /^[a-z][a-z0-9+.-]*:/i.test(path))
   )
     return {
-      openPath: relative && relativeBase && relativeBase !== projectPath
+      openPath: relative && relativeBase && (relativeBase !== projectPath || path.split("/").includes(".."))
         ? `${relativeBase.replace(/[\\/]+$/, "")}/${path}`
         : rawPath.trim(),
       placeholderPath: null,

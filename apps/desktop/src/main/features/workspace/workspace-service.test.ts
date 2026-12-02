@@ -230,6 +230,18 @@ describe("WorkspaceService.readFile image preview", () => {
 })
 
 describe("WorkspaceService.readFile extra-root", () => {
+  it("previews an absolute outside file when the workspace directory is missing", async () => {
+    const outside = await createTemporaryDirectory(process.env.VYKOR_TEST_EXTERNAL_TEMP)
+    const rootPath = join(await createTemporaryDirectory(), "missing-workspace")
+    const path = join(outside, "report.txt")
+    await writeFile(path, "outside report")
+    await expect(workspaceService.readFile({ rootPath, path })).resolves.toMatchObject({
+      scope: "extra-root",
+      content: "outside report",
+    })
+    await expect(workspaceService.readFile({ rootPath, path: "report.txt" })).rejects.toThrow()
+  })
+
   it("previews an explicitly opened outside file without granting write or tree access", async () => {
     const project = await createTemporaryDirectory()
     const outside = await createTemporaryDirectory()
@@ -343,8 +355,8 @@ describe("WorkspaceService.readFile extra-root", () => {
   })
 })
 
-async function createTemporaryDirectory(): Promise<string> {
-  const path = await mkdtemp(join(tmpdir(), "vykor-workspace-"))
+async function createTemporaryDirectory(parent = tmpdir()): Promise<string> {
+  const path = await mkdtemp(join(parent, "vykor-workspace-"))
   temporaryDirectories.push(path)
   return path
 }

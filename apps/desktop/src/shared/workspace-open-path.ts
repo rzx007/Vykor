@@ -49,15 +49,13 @@ function isReviewablePath(path: string, projectPath: string | undefined): boolea
   const normalizedPath = stripExtendedPrefix(
     path.trim().replace(/:(\d+)(?::\d+)?$/, "").replace(/\\/g, "/")
   )
-  const normalizedProject = projectPath?.replace(/\\/g, "/").replace(/\/$/, "")
-  if (isWindowsAbsolutePath(normalizedPath)) {
-    if (!normalizedProject) return false
-    return normalizedPath.toLocaleLowerCase().startsWith(`${normalizedProject.toLocaleLowerCase()}/`)
+  const root = projectPath?.replace(/\\/g, "/")
+  if (isWindowsAbsolutePath(normalizedPath) || (normalizedPath.startsWith("/") && root?.startsWith("/"))) {
+    return !!root && isAbsoluteFileInRepository(normalizedPath, root)
   }
-  if (normalizedPath.startsWith("/") && normalizedProject?.startsWith("/")) {
-    return normalizedPath === normalizedProject || normalizedPath.startsWith(`${normalizedProject}/`)
-  }
-  return !normalizedPath.startsWith("/") || Boolean(normalizedProject && !normalizedProject.startsWith("/"))
+  if (!root) return !normalizedPath.startsWith("/") && !normalizedPath.split("/").includes("..")
+  const absolute = `${root.replace(/\/+$/, "")}/${normalizedPath.replace(/^\//, "")}`
+  return isAbsoluteFileInRepository(absolute, root)
 }
 
 function stripExtendedPrefix(path: string): string {

@@ -273,7 +273,7 @@ class WorkspaceService {
     allowExternalRead = false,
     allowExternalDirectory = false
   ): Promise<{ absolutePath: string; classification: WorkspacePathClassification }> {
-    const rootPath = await resolveDirectory(projectRoot)
+    const rootPath = allowExternalRead ? resolveDirectoryPath(projectRoot) : await resolveDirectory(projectRoot)
     const roots = this.rootsFor(rootPath)
     const cleaned = await resolveManagedHistoryPath(stripLocationSuffix(rawPath).replace(/^\/(?=[a-z]:[\\/])/i, ""), roots.configDir)
     const pathApi = process.platform === "win32" ? win32 : posix
@@ -313,6 +313,7 @@ class WorkspaceService {
       }
     }
     if (!classification) throw new Error("文件必须位于当前项目目录内。")
+    if (allowExternalRead && classification.kind === "project") await resolveDirectory(rootPath)
 
     const candidate =
       classification.kind === "project"
@@ -360,9 +361,13 @@ function toRelativeProjectPath(rootPath: string, absolutePath: string): string {
   return relative(rootPath, absolutePath).split(sep).join("/")
 }
 
-async function resolveDirectory(value: unknown): Promise<string> {
+function resolveDirectoryPath(value: unknown): string {
   if (typeof value !== "string" || !value.trim()) throw new Error("项目路径不能为空。")
-  const path = resolve(value)
+  return resolve(value)
+}
+
+async function resolveDirectory(value: unknown): Promise<string> {
+  const path = resolveDirectoryPath(value)
   const info = await stat(path)
   if (!info.isDirectory()) throw new Error("项目路径不是目录。")
   return path
