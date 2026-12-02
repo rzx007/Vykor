@@ -334,7 +334,7 @@ it("re-submits the original pending Goal payload so the daemon can resume dispat
   const connection = { prepare: async <T extends object>(input: T) => ({ ...input, recovery: "test-recovery" }), signal: new AbortController().signal, goalRequest, applyGoalAction } as unknown as SidebarConnection
   const view = { libraryID: "library", session: { id: "session", metadata: {} }, inputs: [] } as unknown as DesktopSessionView
   const container = await mount(<WebSessionControls view={view} access={{ connection, signal: connection.signal, libraryID: "library", sessionID: "session" }}
-    can={() => false} recovery={{}} cancelEditing={() => {}} />)
+    can={() => false} recovery={{}} clearEditing={() => {}} />)
   await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "核对原目标请求")!.click())
   expect(sequence).toEqual(["reconcile", "resubmit"])
   expect(goalRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionID: "session", requestID: "pending-dispatch", recovery: "test-recovery" }), expect.anything())
@@ -353,7 +353,7 @@ it("does not prepare a saved Web operation whose original scope is missing", asy
   const connection = { prepare, signal: new AbortController().signal, goalRequest, applyGoalAction } as unknown as SidebarConnection
   const view = { libraryID: "library", session: { id: "session", metadata: {} }, inputs: [] } as unknown as DesktopSessionView
   const container = await mount(<WebSessionControls view={view} access={{ connection, signal: connection.signal, libraryID: "library", sessionID: "session" }}
-    can={() => false} recovery={{}} cancelEditing={() => {}} />)
+    can={() => false} recovery={{}} clearEditing={() => {}} />)
   await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "核对原目标请求")!.click())
   expect(container.textContent).toContain("缺少原会话库")
   expect(prepare).not.toHaveBeenCalled()

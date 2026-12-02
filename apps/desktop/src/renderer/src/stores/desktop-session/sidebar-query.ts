@@ -41,7 +41,17 @@ type DesktopPlatformConnection = Pick<VykorClient,
   "runtime" | "schedule" | "skills" | "system" | "terminal"
 >
 
-export interface SidebarConnection {
+type SidebarSessionMethods = Pick<VykorClient["session"],
+  "prepare" | "library" | "writeAccess" | "prompt" | "reconcilePrompt" | "create" |
+  "reconcileCreation" | "createTemporary" | "forkSideChat" | "temporaryStatus" | "destroyTemporary" |
+  "agentStatus" | "models" | "composerCatalog" | "contextUsage" | "rename" | "pin" |
+  "configure" | "fork" | "archive" | "delete" | "compact" | "editLatestPrompt" |
+  "goal" | "goalRequest" | "createGoal" | "updateGoal" | "applyGoalAction" |
+  "listWorkflows" | "readWorkflow" | "cancelWorkflow" | "promoteQueuedPrompt" |
+  "cancelQueuedPrompt" | "interrupt" | "replyPermission"
+>
+
+export interface SidebarConnection extends SidebarSessionMethods {
   platform?: DesktopPlatformConnection
   baseUrl: string
   signal: AbortSignal
@@ -52,44 +62,9 @@ export interface SidebarConnection {
     "uploadDraft" | "draftStatus" | "getScoped" | "downloadScoped" | "discardDraft"
   >
   libraryID?: string
-  prepare: VykorClient["session"]["prepare"]
-  library: VykorClient["session"]["library"]
   readSession(sessionID: string): Promise<Pick<SessionRecord, "id" | "storage"> | null>
-  writeAccess: VykorClient["session"]["writeAccess"]
-  prompt: VykorClient["session"]["prompt"]
-  reconcilePrompt: VykorClient["session"]["reconcilePrompt"]
   hasPromptInput(input: { sessionID: string; inputID: string }, signal?: AbortSignal): Promise<boolean>
-  create: VykorClient["session"]["create"]
-  reconcileCreation: VykorClient["session"]["reconcileCreation"]
-  createTemporary: VykorClient["session"]["createTemporary"]
-  forkSideChat: VykorClient["session"]["forkSideChat"]
-  temporaryStatus: VykorClient["session"]["temporaryStatus"]
-  destroyTemporary: VykorClient["session"]["destroyTemporary"]
-  agentStatus: VykorClient["session"]["agentStatus"]
-  models: VykorClient["session"]["models"]
-  composerCatalog: VykorClient["session"]["composerCatalog"]
-  contextUsage: VykorClient["session"]["contextUsage"]
-  rename: VykorClient["session"]["rename"]
-  pin: VykorClient["session"]["pin"]
-  configure: VykorClient["session"]["configure"]
-  fork: VykorClient["session"]["fork"]
-  archive: VykorClient["session"]["archive"]
-  delete: VykorClient["session"]["delete"]
-  compact: VykorClient["session"]["compact"]
-  editLatestPrompt: VykorClient["session"]["editLatestPrompt"]
-  goal: VykorClient["session"]["goal"]
-  goalRequest: VykorClient["session"]["goalRequest"]
-  createGoal: VykorClient["session"]["createGoal"]
-  updateGoal: VykorClient["session"]["updateGoal"]
-  applyGoalAction: VykorClient["session"]["applyGoalAction"]
-  listWorkflows: VykorClient["session"]["listWorkflows"]
-  readWorkflow: VykorClient["session"]["readWorkflow"]
-  cancelWorkflow: VykorClient["session"]["cancelWorkflow"]
   capabilities: VykorClient["protocol"]["capabilities"]
-  promoteQueuedPrompt: VykorClient["session"]["promoteQueuedPrompt"]
-  cancelQueuedPrompt: VykorClient["session"]["cancelQueuedPrompt"]
-  interrupt: VykorClient["session"]["interrupt"]
-  replyPermission: VykorClient["session"]["replyPermission"]
   readPermission(sessionID: string, requestID: string, signal: AbortSignal): Promise<PermissionRequestRecord | undefined>
   listFiles(
     sessionID: string,
@@ -188,22 +163,25 @@ export class SidebarQuery {
       libraryID = id
       return id
     }
-    const handleError = (error: unknown, disconnectOnForbidden = false): void => {
+    const onReadError = (error: unknown, scope: "directory" | "target" = "directory"): void => {
       if (
         error instanceof IncompatibleProtocolError ||
         (error instanceof VykorApiError &&
           (error.status === 401 ||
             error.status === 426 ||
-            (!desktop && (error.status === 409 || (disconnectOnForbidden && error.status === 403)))))
+            (!desktop && (error.status === 409 || (scope === "directory" && error.status === 403)))))
       ) {
         this.disconnect(error.message)
       }
     }
-    const run = async <T>(
+    // A denied or conflicting operation can still belong to a usable connection.
+    const onOperationError = (error: unknown) => {
+      if (error instanceof VykorApiError && error.status === 401) this.disconnect(error.message)
+    }
+    const runRequest = async <T>(
       query: (signal: AbortSignal) => Promise<T>,
-      caller?: AbortSignal,
-      disconnectOnForbidden = true,
-      write = false
+      caller: AbortSignal | undefined,
+      onError: (error: unknown) => void
     ): Promise<T> => {
       const signal = AbortSignal.any([
         abort.signal,
@@ -216,38 +194,48 @@ export class SidebarQuery {
         return result
       } catch (error) {
         signal.throwIfAborted()
-        if (!write || (error instanceof VykorApiError && error.status === 401))
-          handleError(error, disconnectOnForbidden)
+        onError(error)
         throw error
       }
     }
+    const read = <T>(query: (signal: AbortSignal) => Promise<T>, caller?: AbortSignal) =>
+      runRequest(query, caller, onReadError)
+    const readTarget = <T>(query: (signal: AbortSignal) => Promise<T>, caller?: AbortSignal) =>
+      runRequest(query, caller, error => onReadError(error, "target"))
+    const runOperation = <T>(query: (signal: AbortSignal) => Promise<T>, caller?: AbortSignal) =>
+      runRequest(query, caller, onOperationError)
+    type RequestOptions = { signal?: AbortSignal }
+    const operation = <Input, Result>(method: (input: Input, options?: RequestOptions) => Promise<Result>) =>
+      (input: Input, options?: RequestOptions) =>
+        runOperation(signal => method(input, { signal }), options?.signal)
+    const subscribe = async function* <T>(stream: (signal: AbortSignal) => AsyncIterable<T>, caller?: AbortSignal) {
+      const signal = caller ? AbortSignal.any([abort.signal, caller]) : abort.signal
+      try {
+        yield* stream(signal)
+      } catch (error) {
+        signal.throwIfAborted()
+        onReadError(error, "target")
+        throw error
+      }
+    }
+    const session = client.session
     const connection: SidebarConnection = {
       baseUrl,
       signal: abort.signal,
       ...(desktop && { readAccessId: descriptor.connectionId, platform: client }),
       desktopExtensions: client.desktopExtensions,
       hasPromptInput: ({ sessionID, inputID }, caller) =>
-        run(async (signal) => {
+        readTarget(async (signal) => {
           const snapshot = await client.sessions.getState(sessionID, { signal })
           return snapshot.inputs.some(input => input.id === inputID)
-        }, caller, false),
-      attachments: {
-        uploadDraft: (input, options) => client.attachments.uploadDraft(input, options),
-        draftStatus: (input, options) => client.attachments.draftStatus(input, options),
-        getScoped: (input, options) => client.attachments.getScoped(input, options),
-        downloadScoped: (input, options) => client.attachments.downloadScoped(input, options),
-        discardDraft: client.attachments.discardDraft.bind(client.attachments),
-      },
+        }, caller),
+      attachments: client.attachments,
       get libraryID() {
         return libraryID
       },
       library: (options) =>
-        run(
-          async (signal) => rememberLibrary(await client.session.library({ signal })),
-          options?.signal,
-          false
-        ),
-      readSession: (sessionID) => run(async (signal) => {
+        readTarget(async signal => rememberLibrary(await session.library({ signal })), options?.signal),
+      readSession: (sessionID) => readTarget(async (signal) => {
         try {
           const { session } = await client.sessions.getState(sessionID, { partView: "summary", signal })
           return { id: session.id, storage: session.storage }
@@ -255,218 +243,71 @@ export class SidebarQuery {
           if (error instanceof VykorApiError && error.status === 404) return null
           throw error
         }
-      }, undefined, false),
+      }),
       writeAccess: (options) =>
-        run(
-          async (signal) => {
-            const access = await client.session.writeAccess({ signal })
-            if (access.libraryID) rememberLibrary(access.libraryID)
-            return access
-          },
-          options?.signal,
-          false,
-          true
-        ),
-      prepare: (input, options) => client.session.prepare(input, options),
-      prompt: (input, options) =>
-        run((signal) => client.session.prompt(input, { signal }), options?.signal, false, true),
-      reconcilePrompt: (input, options) =>
-        run(
-          (signal) => client.session.reconcilePrompt(input, { signal }),
-          options?.signal,
-          false,
-          true
-        ),
-      create: (input, options) =>
-        run((signal) => client.session.create(input, { signal }), options?.signal, false, true),
-      reconcileCreation: (input, options) =>
-        run(
-          (signal) => client.session.reconcileCreation(input, { signal }),
-          options?.signal,
-          false,
-          true
-        ),
-      createTemporary: (input, options) =>
-        run(
-          (signal) => client.session.createTemporary(input, { signal }),
-          options?.signal,
-          false,
-          true
-        ),
-      forkSideChat: (input, options) =>
-        run(
-          (signal) => client.session.forkSideChat(input, { signal }),
-          options?.signal,
-          false,
-          true
-        ),
-      temporaryStatus: (input, options) =>
-        run(
-          (signal) => client.session.temporaryStatus(input, { signal }),
-          options?.signal,
-          false,
-          true
-        ),
-      destroyTemporary: (input, options) =>
-        run(
-          (signal) => client.session.destroyTemporary(input, { signal }),
-          options?.signal,
-          false,
-          true
-        ),
-      agentStatus: (input, options) =>
-        run((signal) => client.session.agentStatus(input, { signal }), options?.signal, false),
-      models: (input, options) =>
-        run((signal) => client.session.models(input, { signal }), options?.signal, false, true),
-      composerCatalog: (input, options) =>
-        run(
-          (signal) => client.session.composerCatalog(input, { signal }),
-          options?.signal,
-          false,
-          true
-        ),
-      contextUsage: (input, options) =>
-        run(
-          (signal) => client.session.contextUsage(input, { signal }),
-          options?.signal,
-          false,
-          true
-        ),
-      rename: (input, options) =>
-        run((signal) => client.session.rename(input, { signal }), options?.signal, false, true),
-      pin: (input, options) =>
-        run((signal) => client.session.pin(input, { signal }), options?.signal, false, true),
-      configure: (input, options) =>
-        run((signal) => client.session.configure(input, { signal }), options?.signal, false, true),
-      fork: (input, options) =>
-        run((signal) => client.session.fork(input, { signal }), options?.signal, false, true),
-      archive: (input, options) =>
-        run((signal) => client.session.archive(input, { signal }), options?.signal, false, true),
-      delete: (input, options) =>
-        run((signal) => client.session.delete(input, { signal }), options?.signal, false, true),
-      compact: (input, options) =>
-        run((signal) => client.session.compact(input, { signal }), options?.signal, false, true),
-      editLatestPrompt: (input, options) =>
-        run(
-          (signal) => client.session.editLatestPrompt(input, { signal }),
-          options?.signal,
-          false,
-          true
-        ),
-      goal: (input, options) =>
-        run((signal) => client.session.goal(input, { signal }), options?.signal, false, true),
-      goalRequest: (input, options) =>
-        run(
-          (signal) => client.session.goalRequest(input, { signal }),
-          options?.signal,
-          false,
-          true
-        ),
-      createGoal: (input, options) =>
-        run((signal) => client.session.createGoal(input, { signal }), options?.signal, false, true),
-      updateGoal: (input, options) =>
-        run((signal) => client.session.updateGoal(input, { signal }), options?.signal, false, true),
-      applyGoalAction: (input, options) =>
-        run(
-          (signal) => client.session.applyGoalAction(input, { signal }),
-          options?.signal,
-          false,
-          true
-        ),
-      listWorkflows: (input, options) =>
-        run(
-          (signal) => client.session.listWorkflows(input, { signal }),
-          options?.signal,
-          false,
-          true
-        ),
-      readWorkflow: (input, options) =>
-        run(
-          (signal) => client.session.readWorkflow(input, { signal }),
-          options?.signal,
-          false,
-          true
-        ),
-      cancelWorkflow: (input, options) =>
-        run(
-          (signal) => client.session.cancelWorkflow(input, { signal }),
-          options?.signal,
-          false,
-          true
-        ),
+        runOperation(async (signal) => {
+          const access = await session.writeAccess({ signal })
+          if (access.libraryID) rememberLibrary(access.libraryID)
+          return access
+        }, options?.signal),
+      prepare: session.prepare.bind(session),
+      prompt: operation(session.prompt.bind(session)),
+      reconcilePrompt: operation(session.reconcilePrompt.bind(session)),
+      create: operation(session.create.bind(session)),
+      reconcileCreation: operation(session.reconcileCreation.bind(session)),
+      createTemporary: operation(session.createTemporary.bind(session)),
+      forkSideChat: operation(session.forkSideChat.bind(session)),
+      temporaryStatus: operation(session.temporaryStatus.bind(session)),
+      destroyTemporary: operation(session.destroyTemporary.bind(session)),
+      agentStatus: (input, options) => readTarget(signal => session.agentStatus(input, { signal }), options?.signal),
+      models: (input, options) => runOperation(signal => session.models(input, { signal }), options?.signal),
+      composerCatalog: operation(session.composerCatalog.bind(session)),
+      contextUsage: operation(session.contextUsage.bind(session)),
+      rename: operation(session.rename.bind(session)),
+      pin: operation(session.pin.bind(session)),
+      configure: operation(session.configure.bind(session)),
+      fork: operation(session.fork.bind(session)),
+      archive: operation(session.archive.bind(session)),
+      delete: operation(session.delete.bind(session)),
+      compact: operation(session.compact.bind(session)),
+      editLatestPrompt: operation(session.editLatestPrompt.bind(session)),
+      goal: operation(session.goal.bind(session)),
+      goalRequest: operation(session.goalRequest.bind(session)),
+      createGoal: operation(session.createGoal.bind(session)),
+      updateGoal: operation(session.updateGoal.bind(session)),
+      applyGoalAction: operation(session.applyGoalAction.bind(session)),
+      listWorkflows: operation(session.listWorkflows.bind(session)),
+      readWorkflow: operation(session.readWorkflow.bind(session)),
+      cancelWorkflow: operation(session.cancelWorkflow.bind(session)),
       capabilities: (options) =>
-        run(
-          (signal) => client.protocol.capabilities({ ...options, signal }),
-          options?.signal,
-          false,
-          true
-        ),
-      promoteQueuedPrompt: (input, options) =>
-        run(
-          (signal) => client.session.promoteQueuedPrompt(input, { signal }),
-          options?.signal,
-          false,
-          true
-        ),
-      cancelQueuedPrompt: (input, options) =>
-        run(
-          (signal) => client.session.cancelQueuedPrompt(input, { signal }),
-          options?.signal,
-          false,
-          true
-        ),
-      interrupt: (input, options) =>
-        run((signal) => client.session.interrupt(input, { signal }), options?.signal, false, true),
-      replyPermission: (input, options) =>
-        run(
-          (signal) => client.session.replyPermission(input, { signal }),
-          options?.signal,
-          false,
-          true
-        ),
+        runOperation(signal => client.protocol.capabilities({ ...options, signal }), options?.signal),
+      promoteQueuedPrompt: operation(session.promoteQueuedPrompt.bind(session)),
+      cancelQueuedPrompt: operation(session.cancelQueuedPrompt.bind(session)),
+      interrupt: operation(session.interrupt.bind(session)),
+      replyPermission: operation(session.replyPermission.bind(session)),
       readPermission: (sessionID, requestID, caller) =>
-        run(async signal => {
+        readTarget(async (signal) => {
           const state = await client.sessions.getState(sessionID, { signal, partView: "summary" })
           return state.permissions.find(permission => permission.id === requestID)
-        }, caller, false),
+        }, caller),
       listFiles: (sessionID, path, signal) =>
-        run((request) => client.file.list({ sessionID, path }, { signal: request }), signal, false),
+        readTarget(request => client.file.list({ sessionID, path }, { signal: request }), signal),
       readFile: (sessionID, path, signal) =>
-        run(
-          (request) => client.file.readText({ sessionID, path }, { signal: request }),
-          signal,
-          false
-        ),
+        readTarget(request => client.file.readText({ sessionID, path }, { signal: request }), signal),
       readPart: (input, signal) =>
-        run((request) => client.session.messagePart(input, { signal: request }), signal, false),
-      readPartImage: (input, signal) => client.session.messagePartImage(input, { signal }),
-      async *observe(sessionID, caller, agent) {
-        const signal = AbortSignal.any([abort.signal, caller])
-        try {
-          for await (const view of client.session.subscribe({ sessionID, signal, agent })) {
+        readTarget(request => session.messagePart(input, { signal: request }), signal),
+      readPartImage: (input, signal) => session.messagePartImage(input, { signal }),
+      observe(sessionID, caller, agent) {
+        return subscribe(async function* (signal) {
+          for await (const view of session.subscribe({ sessionID, signal, agent })) {
             rememberLibrary(view.libraryID)
             yield view
           }
-        } catch (error) {
-          signal.throwIfAborted()
-          handleError(error)
-          throw error
-        }
+        }, caller)
       },
-      async *observeActivity(options) {
-        const signal = options?.signal
-          ? AbortSignal.any([abort.signal, options.signal])
-          : abort.signal
-        try {
-          yield* client.session.activity({ signal })
-        } catch (error) {
-          signal.throwIfAborted()
-          handleError(error)
-          throw error
-        }
-      },
+      observeActivity: (options) => subscribe(signal => session.activity({ signal }), options?.signal),
       list: (host) =>
-        run(async (signal) => {
+        read(async (signal) => {
           const [records, projectRecords] = await Promise.all([
             client.session.list({ includeArchived: true, limit: 400 }, { signal }),
             client.session.projects({ signal }),
@@ -500,7 +341,7 @@ export class SidebarQuery {
           }
         }),
       search: (query, caller, host) =>
-        run(
+        read(
           async (signal) =>
             (await client.session.search({ query, limit: 30 }, { signal })).map((result) => ({
               ...result,

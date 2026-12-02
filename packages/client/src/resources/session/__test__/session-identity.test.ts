@@ -43,7 +43,13 @@ it("serialized prepared requests retain their original library in a new client",
   expect(saved).not.toHaveProperty("libraryID");
   expect(saved).not.toHaveProperty("clientID");
   f.changeLibrary();
-  await expect(f.makeClient().session.prompt(saved)).rejects.toMatchObject({ status: 409 });
+  const replacement = f.makeClient();
+  await expect(replacement.session.reconcilePrompt(saved)).rejects.toMatchObject({ status: 409 });
+  await expect(replacement.session.library()).resolves.toBe("library-b");
+  await expect(replacement.session.list()).resolves.toEqual([]);
+  await replacement.session.prompt({ sessionID: "new-session", text: "new request" });
+  expect(f.sent.at(-1)?.body.libraryID).toBe("library-b");
+  expect(f.sent.some(r => r.body.libraryID === "library-a")).toBe(false);
   expect(f.sent.some(r => r.body.recovery !== undefined)).toBe(false);
 });
 

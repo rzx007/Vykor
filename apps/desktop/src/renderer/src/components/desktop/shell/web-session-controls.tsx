@@ -11,7 +11,6 @@ import type { SidebarConnection } from "@renderer/stores/desktop-session/sidebar
 import {
   composerDocument,
   selectComposerDocumentText,
-  type ComposerDocument,
 } from "@renderer/stores/desktop-session/composer-document"
 import {
   clearWebOperation,
@@ -29,13 +28,15 @@ export interface WebSessionRecovery {
   operations?: WebSessionOperation[]
 }
 
+export type WebSessionEdit = Extract<WebSessionOperation, { kind: "edit" }>
+
 export function WebSessionControls({
   view,
   access,
   can,
   ownerRecovery,
   editing,
-  cancelEditing,
+  clearEditing,
   onCreated,
   onDeleted,
   recovery,
@@ -44,8 +45,8 @@ export function WebSessionControls({
   access: SessionReadAccess
   can(operation: SessionWriteOperation): boolean
   ownerRecovery?: string
-  editing?: { sourceMessageId: string; document: ComposerDocument }
-  cancelEditing(): void
+  editing?: WebSessionEdit
+  clearEditing(edit: WebSessionEdit): void
   onCreated?(session: DesktopSessionRecord): void
   onDeleted?(ids: string[]): void
   recovery: WebSessionRecovery
@@ -172,8 +173,8 @@ export function WebSessionControls({
         await connection.editLatestPrompt(record.input, { signal })
       signal.throwIfAborted()
       await confirm(record)
-      if (!signal.aborted && editing?.sourceMessageId === record.input.sourceMessageId)
-        cancelEditing()
+      if (!signal.aborted && editing && editing.libraryID === record.libraryID && sameWebOperationIntent(editing, record))
+        clearEditing(editing)
       return "编辑已受理"
     }
     if (retry) {
@@ -220,34 +221,15 @@ export function WebSessionControls({
       throw new Error("目标预算须为正整数。")
     return tokenBudget ? value : null
   }
-  const submittedEdit = useRef<ComposerDocument | undefined>(undefined)
+  const submittedEdit = useRef<WebSessionEdit | undefined>(undefined)
   useEffect(() => {
-    if (!editing || submittedEdit.current === editing.document) return
-    submittedEdit.current = editing.document
-    void submitOperation(() => {
-      const inputID = view.messages.find(
-        (message) => message.id === editing.sourceMessageId
-      )?.inputId
-      const input = view.inputs.find((item) => item.id === inputID)
-      return {
-        kind: "edit",
-        input: {
-          sessionID: view.session.id,
-          id: crypto.randomUUID(),
-          sourceMessageId: editing.sourceMessageId,
-          items: [
-            ...editing.document.items.filter((item) => item.type !== "text"),
-            { type: "text", text: selectComposerDocumentText(editing.document) },
-          ],
-          attachments: [...(input?.attachments ?? [])]
-            .sort((a, b) => a.seq - b.seq)
-            .map(({ assetId, intent, displayName }) => ({ assetId, intent, displayName })),
-        },
-      }
-    })
-    // The transcript has already collected one immutable edited document.
+    if (!editing || busy || inFlight.current || signal.aborted || submittedEdit.current === editing ||
+      editing.libraryID !== view.libraryID || editing.input.sessionID !== view.session.id) return
+    submittedEdit.current = editing
+    void submitOperation(() => editing)
+    // The edit already contains the original snapshot. A busy control only delays admission.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editing])
+  }, [editing, busy, signal, view.libraryID, view.session.id])
   return (
     <>
       <details className="my-2 rounded border p-2 text-sm">
@@ -730,7 +712,7 @@ export function WebSessionControls({
         </div>
       ))}
       {editing && (
-        <Button size="sm" variant="ghost" disabled={busy} onClick={cancelEditing}>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => clearEditing(editing)}>
           取消编辑
         </Button>
       )}

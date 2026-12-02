@@ -24,6 +24,7 @@ let container: HTMLDivElement
 let token: string
 let requests: { path: string; method: string; body?: Record<string, unknown>; status?: number }[]
 let dropped: string | undefined
+let holdResponse: ((path: string) => Promise<void> | undefined) | undefined
 let projectId: string
 let additionalServers: { process: ChildProcess; directory: string }[]
 let daemonDiagnostics: () => string
@@ -60,6 +61,7 @@ beforeEach(async () => {
   requests = []
   eventDiagnostics = []
   dropped = undefined
+  holdResponse = undefined
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(String(input)).pathname
     const captured = { path, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : undefined, status: undefined as number | undefined }
@@ -74,6 +76,8 @@ beforeEach(async () => {
     }
     const result = await realFetch(input, { ...init, ...(nativeSignal ? { signal: nativeSignal } : {}) })
     captured.status = result.status
+    const held = holdResponse?.(path)
+    if (held) await held
     if (process.env.VYKOR_AUXILIARY_EVENT_DIAGNOSTICS === "1") {
       if (path.endsWith("/state") && result.ok) {
         const snapshot = await result.clone().json()
@@ -292,9 +296,38 @@ it("does not recreate a lost request after switching to another daemon library",
   await edit('input[type="url"]', other.url)
   await connect(await issue(other.url, other.projectId))
   await click("核对临时创建")
-  await until(() => expect(container.textContent).toContain("会话库或客户端身份已变化"))
+  await until(() => expect(container.textContent).toMatch(/创建结果待核对。会话库.*变化/))
   expect(requests.filter(request => request.path === "/sessions/temporary" && request.method === "POST")).toHaveLength(1)
   expect(await savedSession(String(original.id))).toBeDefined()
+})
+
+it("submits an edit made while another session control is waiting for a response", async () => {
+  await click("Parent conversation")
+  await until(() => expect(container.querySelector('textarea[aria-label="消息"]')).not.toBeNull())
+  await edit('textarea[aria-label="消息"]', "Original waiting edit")
+  await click("发送")
+  await until(() => expect(container.querySelector('[aria-label="重新编辑"]')).not.toBeNull())
+  const goalReply = Promise.withResolvers<void>()
+  let arrived = false
+  holdResponse = path => {
+    if (path !== "/sessions/parent/goal") return
+    holdResponse = undefined
+    arrived = true
+    return goalReply.promise
+  }
+  try {
+    await click("查看目标")
+    await until(() => expect(arrived).toBe(true))
+    await editLatest("Replacement after the busy control")
+    expect(requests.filter(request => request.path.endsWith("/prompts/latest/edit"))).toHaveLength(0)
+  } finally {
+    goalReply.resolve()
+  }
+  await until(() => expect(requests.filter(request => request.path.endsWith("/prompts/latest/edit"))).toEqual([
+    expect.objectContaining({ status: 202, body: expect.objectContaining({ items: [
+      { type: "text", text: "Replacement after the busy control" },
+    ] }) }),
+  ]))
 })
 
 it("opens a real side chat and Agent child and cancels their views when selecting another source", async () => {

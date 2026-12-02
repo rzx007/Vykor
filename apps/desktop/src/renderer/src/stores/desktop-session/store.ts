@@ -268,17 +268,10 @@ function attachDirectSessionObservation() {
     }
     const replacedConnection = previous?.connection !== connection
     if (replacedConnection) setState({ sessionView: null, sessionReadAccess: undefined, sessionReadError: undefined })
-    void window.desktop?.sessions?.bindHostSession?.(sessionId).catch(() => undefined)
-    void observeSession(connection, sessionId, (view, access) => {
+    const originalLibrary = replacedConnection && previous?.sessionId === sessionId ? libraryId : undefined
+    const onView: Parameters<typeof observeSession>[2] = (view, access) => {
       const latest = getState()
       if (latest.activeSessionId !== sessionId || controller.signal.aborted) return
-      if (libraryId && libraryId !== view.libraryID && previous?.sessionId === sessionId) {
-        libraryId = view.libraryID
-        clearPersistedActiveSessionId()
-        setState({ activeSessionId: null, sessionView: null, sessionReadAccess: undefined, sessionReadError: undefined })
-        void window.desktop?.sessions?.unbindHostSession?.().catch(() => undefined)
-        return
-      }
       libraryId = view.libraryID
       const current = latest.sessionView
       if (view.event?.type === "session.message.part.delta" && current?.session.id === sessionId) {
@@ -296,8 +289,9 @@ function attachDirectSessionObservation() {
           setState({ sessionReadAccess: access, sessionReadError: undefined })
       }
       settle()
-    }, error => {
-      if (getState().activeSessionId === sessionId) {
+    }
+    const onError = (error: unknown) => {
+      if (!controller.signal.aborted && getState().activeSessionId === sessionId) {
         void window.desktop?.sessions?.unbindHostSession?.().catch(() => undefined)
         const current = getState().sessionView
         setState({
@@ -308,7 +302,23 @@ function attachDirectSessionObservation() {
         })
       }
       fail(error)
-    }, controller.signal).finally(() => {
+    }
+    const beginObservation = async () => {
+      if (originalLibrary) {
+        const currentLibrary = await connection.library({ signal: controller.signal })
+        if (controller.signal.aborted || getState().activeSessionId !== sessionId) return
+        if (currentLibrary !== originalLibrary) {
+          libraryId = currentLibrary
+          void window.desktop?.sessions?.unbindHostSession?.().catch(() => undefined)
+          clearPersistedActiveSessionId()
+          setState({ activeSessionId: null, sessionView: null, sessionReadAccess: undefined, sessionReadError: undefined })
+          return
+        }
+      }
+      void window.desktop?.sessions?.bindHostSession?.(sessionId).catch(() => undefined)
+      await observeSession(connection, sessionId, onView, onError, controller.signal)
+    }
+    void beginObservation().catch(onError).finally(() => {
       fail(connection.signal.reason ?? new Error("会话订阅已结束。"))
     })
     return ready

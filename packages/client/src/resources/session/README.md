@@ -43,7 +43,7 @@ Session、Input、Run、Message、Goal、附件和事件游标由 daemon 保存�
 
 普通接口采用对象参数：`client.session.prompt({ sessionID, text })`、`rename({ sessionID, title })`、`createTemporary({ sessionID, projectId })` 等无需传 `libraryID` 或 `clientID`。SDK 在获授权的元数据读取中绑定原会话库；后续普通写入沿用原身份，daemon 仍负责最终授权和记录核验。临时调用还核对原客户端归属，重启或归属更换后不会把旧 `unknown` 请求重建为空会话。四个临时方法仍要求 `auxiliarySessions` 版本 2，Agent 读取不依赖 Electron。
 
-需要刷新后恢复的调用，先用 `await client.session.prepare(input, { signal, temporary: true })` 捕获 SDK 恢复记录（持久调用省略 `temporary`）。调用方保存返回的完整对象，再交给原方法；`recovery` 是 SDK 拥有的不透明字符串，不自行生成或解析。它保存原库、临时归属及稳定请求 ID，所有 HTTP 业务请求都会剥离此字段。`prompt` / `fork` 未显式提供 ID 时沿用恢复记录里的 ID；提供原 ID 时优先使用。普通一次调用无需 `prepare`。旧持久化对象中的内部身份字段仅在 SDK 的集中恢复读取处兼容，不让 UI 重新选择当前身份覆盖原记录。
+需要刷新后恢复的调用，先用 `await client.session.prepare(input, { signal, temporary: true })` 捕获 SDK 恢复记录（持久调用省略 `temporary`）。调用方保存返回的完整对象，再交给原方法。SDK 先核实当前连接所属的库，再与原记录比较。记录来自其他库时，只拒绝该请求，当前连接仍可使用。`recovery` 由 SDK 生成和解析，保存原库、临时归属及稳定请求 ID。所有 HTTP 业务请求都会剥离此字段。`prompt` / `fork` 未显式提供 ID 时沿用恢复记录里的 ID，提供原 ID 时优先使用。普通一次调用无需 `prepare`。旧持久化对象中的内部身份字段在 SDK 的集中恢复读取处兼容。
 
 ```ts
 const request = await client.session.prepare({ sessionID, text: "你好" })

@@ -1,6 +1,37 @@
 import { expect, it, vi } from "vitest";
 import { CURRENT_PROTOCOL_VERSION, VykorClient } from "../../../index.js";
 
+it.each([503, 403])("recovers a retryable first snapshot failure and stops on a permanent one (%s)", async status => {
+  const session = { id: "s1", cwd: "/repo", title: "Saved", model: "fixture", status: "idle",
+    createdAt: 1, updatedAt: 1, metadata: {} };
+  const snapshots = vi.fn()
+    .mockImplementationOnce(() => Response.json({ error: "First snapshot failed" }, { status }))
+    .mockImplementation(() => Response.json({ cursor: 1, session,
+      messages: [], parts: [], inputs: [], runs: [], attempts: [], permissions: [], tasks: [] }));
+  const client = new VykorClient({ baseUrl: "http://daemon.test", token: "vks1_" + "c".repeat(64),
+    fetch: async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/capabilities") return Response.json({ serverVersion: "fixture",
+        protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { scopedSessionReads: 2 } });
+      if (path === "/session-sidebar/library") return Response.json({ id: "library" });
+      expect(path).toBe("/sessions/s1/state");
+      return snapshots();
+    },
+  });
+  const updates = client.session.subscribe({ sessionID: "s1" })[Symbol.asyncIterator]();
+  try {
+    if (status === 503) {
+      expect((await updates.next()).value).toMatchObject({ session: { id: "s1" }, status: "connected" });
+      expect(snapshots).toHaveBeenCalledTimes(2);
+    } else {
+      await expect(updates.next()).rejects.toMatchObject({ status });
+      expect(snapshots).toHaveBeenCalledOnce();
+    }
+  } finally {
+    await updates.return?.();
+  }
+});
+
 it("reports an observed session deletion instead of silently leaving its last view active", async () => {
   const session = { id: "s1", cwd: "/repo", title: "Saved", model: "fixture", status: "idle",
     createdAt: 1, updatedAt: 1, metadata: {} };

@@ -44,8 +44,8 @@ import {
 } from "../image-viewer/image-source"
 import { AttachmentDocumentPanel } from "../conversation-page/message/attachments/attachment-document-panel"
 import { MainLayoutContext } from "../layout/main-layout/main-layout-context"
-import type { ComposerDocument } from "@renderer/stores/desktop-session/composer-document"
-import { WebSessionControls, type WebSessionRecovery } from "./web-session-controls"
+import { selectComposerDocumentText } from "@renderer/stores/desktop-session/composer-document"
+import { WebSessionControls, type WebSessionEdit, type WebSessionRecovery } from "./web-session-controls"
 import { SideChatSelectionActions } from "../tools/side-chat/side-chat-selection-actions"
 
 export function WebConversation({
@@ -100,7 +100,7 @@ export function WebConversation({
   const [controlError, setControlError] = useState<string>()
   const [replying, setReplying] = useState<string>()
   const [controlBusy, setControlBusy] = useState(false)
-  const [editing, setEditing] = useState<{ sourceMessageId: string; document: ComposerDocument }>()
+  const [editing, setEditing] = useState<WebSessionEdit>()
   const controlRecovery = useRef<WebSessionRecovery>({})
   const viewport = useRef<HTMLDivElement>(null)
   const activitySeq = useDesktopSessionStore(
@@ -291,7 +291,7 @@ export function WebConversation({
               recovery={memory ? (memory.controls ??= {}) : controlRecovery.current}
               ownerRecovery={recovery}
               editing={editing}
-              cancelEditing={() => setEditing(undefined)}
+              clearEditing={(edit) => setEditing(current => current === edit ? undefined : current)}
               onCreated={onCreated}
               onDeleted={onDeleted}
             />
@@ -329,9 +329,27 @@ export function WebConversation({
                       canEditLastUserMessage={
                         can("prompt.edit") && !running && selected.status !== "archived"
                       }
-                      onEditLastUserMessage={(sourceMessageId, document) =>
-                        setEditing({ sourceMessageId, document })
-                      }
+                      onEditLastUserMessage={(sourceMessageId, document) => {
+                        if (!libraryID || readAccess?.signal.aborted) return
+                        const inputId = view.messages.find(message => message.id === sourceMessageId)?.inputId
+                        const source = view.inputs.find(input => input.id === inputId)
+                        setEditing({
+                          kind: "edit",
+                          libraryID,
+                          input: {
+                            sessionID: view.session.id,
+                            id: crypto.randomUUID(),
+                            sourceMessageId,
+                            items: [
+                              ...document.items.filter(item => item.type !== "text"),
+                              { type: "text", text: selectComposerDocumentText(document) },
+                            ],
+                            attachments: [...(source?.attachments ?? [])]
+                              .sort((a, b) => a.seq - b.seq)
+                              .map(({ assetId, intent, displayName }) => ({ assetId, intent, displayName })),
+                          },
+                        })
+                      }}
                       onCopyAssistantMessage={async (content) => {
                         await copyConversationText(content)
                       }}

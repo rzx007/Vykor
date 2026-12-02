@@ -117,7 +117,9 @@ export class SessionReadResource {
   private async writeInput<T extends object>(input: T, options: RequestOptions, temporary = false, capture = false): Promise<Omit<T, "recovery"> & { libraryID: string; clientID?: string }> {
     const { recovery: _, libraryID: _library, clientID: _client, ...business } = input as T & { recovery?: string; libraryID?: string; clientID?: string };
     const { libraryID: originalLibrary, clientID: originalClient } = this.readRecovery(input);
-    const libraryID = this.rememberLibrary(originalLibrary ?? this.boundLibraryID ?? await this.library(options));
+    const libraryID = this.boundLibraryID ?? await this.library(options);
+    if (originalLibrary !== undefined && originalLibrary !== libraryID)
+      throw new VykorApiError("会话库已变化，请连接原会话库后重试。", 409, null);
     let clientID: string | undefined;
     if (temporary || originalClient) {
       const access = await this.writeAccess(options);
