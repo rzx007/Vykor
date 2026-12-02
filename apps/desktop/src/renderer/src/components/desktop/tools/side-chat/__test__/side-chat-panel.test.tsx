@@ -2,6 +2,7 @@
 import { act, StrictMode, useRef, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { AppearanceProvider } from "@renderer/components/appearance/appearance-provider"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import {
   emptySessionView,
@@ -23,6 +24,7 @@ import type {
   DesktopSessionView,
   SendDesktopPromptInput,
 } from "@shared/session-types"
+import type { WorkspaceListFilesInput } from "@shared/workspace-types"
 import { SideChatPanel, appendSideChatQuote, sideChatTargets, canUseSideChatImageScope, destroySideChat } from "../side-chat-panel"
 import { SideChatSelectionActions } from "../side-chat-selection-actions"
 import { UtilityPanel } from "../../../layout/main-layout/utility-panel/utility-panel"
@@ -155,7 +157,10 @@ beforeEach(() => {
       },
       clipboard: { writeText: async () => {} },
       settings: { snapshot: async () => ({ showReasoning: false }), onUpdated: () => () => {} },
-      workspace: { listOpeners: async () => [] },
+      workspace: {
+        listOpeners: async () => [],
+        listFiles: async ({ rootPath }: WorkspaceListFilesInput) => ({ rootPath, entries: [] }),
+      },
     },
   })
   resetDesktopSessionStore()
@@ -248,11 +253,15 @@ async function mountUtilitySideChat(open = true) {
       activeTabId: "side-chat-tab",
     })
   }
-  await act(async () => root.render(<UtilityPanel
-    scopeId={scopeId} open={open} maximized={false} onToggleMaximized={() => {}}
-    onClose={() => {}} fileOpenRequest={null} reviewOpenRequest={null}
-    terminalOpenRequest={null} toolOpenRequest={null} {...callbacks}
-  />))
+  await act(async () => root.render(
+    <AppearanceProvider>
+      <UtilityPanel
+        scopeId={scopeId} open={open} maximized={false} onToggleMaximized={() => {}}
+        onClose={() => {}} fileOpenRequest={null} reviewOpenRequest={null}
+        terminalOpenRequest={null} toolOpenRequest={null} {...callbacks}
+      />
+    </AppearanceProvider>
+  ))
 }
 async function closeSideChatTab() {
   await act(async () => container.querySelector<HTMLButtonElement>('.utility-tab-strip button[aria-label="关闭标签"]')!.click())
