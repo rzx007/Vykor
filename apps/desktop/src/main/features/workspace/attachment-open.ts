@@ -23,7 +23,13 @@ export class WorkspaceAttachmentOpener {
     private readonly openPath: (path: string) => Promise<string>
   ) {}
 
-  async open({ asset, signal, maxBytesPerFile, download, verify }: AttachmentOpenAccess): Promise<void> {
+  async open({
+    asset,
+    signal,
+    maxBytesPerFile,
+    download,
+    verify,
+  }: AttachmentOpenAccess): Promise<void> {
     signal.throwIfAborted()
     if (
       asset.status !== "ready" ||
@@ -64,14 +70,23 @@ export class WorkspaceAttachmentOpener {
 }
 
 function safeDisplayName(value: string): string {
-  const printable = [...value].map((character) => character.charCodeAt(0) < 32 ? "_" : character).join("")
-  const name = printable.replace(/[<>:"/\\|?*]/g, "_").trim().replace(/[. ]+$/, "")
+  const printable = [...value]
+    .map((character) => (character.charCodeAt(0) < 32 ? "_" : character))
+    .join("")
+  const name = printable
+    .replace(/[<>:"/\\|?*]/g, "_")
+    .trim()
+    .replace(/[. ]+$/, "")
   if (!name || /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name))
     return "attachment" + (name ? "-" + name : "")
   return name
 }
 
-async function readVerifiedBytes(response: Response, size: number, signal: AbortSignal): Promise<Uint8Array> {
+async function readVerifiedBytes(
+  response: Response,
+  size: number,
+  signal: AbortSignal
+): Promise<Uint8Array> {
   const length = response.headers.get("content-length")
   if (!response.ok || (length !== null && (!/^\d+$/.test(length) || Number(length) !== size))) {
     void response.body?.cancel().catch(() => undefined)
@@ -84,7 +99,9 @@ async function readVerifiedBytes(response: Response, size: number, signal: Abort
   const reader = response.body.getReader()
   const bytes = new Uint8Array(size)
   let written = 0
-  const cancel = () => { void reader.cancel().catch(() => undefined) }
+  const cancel = () => {
+    void reader.cancel().catch(() => undefined)
+  }
   signal.addEventListener("abort", cancel, { once: true })
   try {
     for (;;) {
@@ -116,7 +133,8 @@ export async function openWorkspaceAttachment(
   const { bindings } = desktopSessionService
   const primary = bindings.primarySession(owner)
   if (!sessionId && (agent || sideChatParentId)) throw new Error("附件所属会话已失效。")
-  const sessionToken = sessionId && bindings.getOwnerSessionToken(owner, sideChatParentId ?? sessionId)
+  const sessionToken =
+    sessionId && bindings.getOwnerSessionToken(owner, sideChatParentId ?? sessionId)
   if (
     sessionId &&
     (!primary ||
@@ -148,7 +166,9 @@ export async function openWorkspaceAttachment(
   signal.throwIfAborted()
   if (!transfer) throw new Error("后台未提供附件大小限制。")
   if (!opener) {
-    const native = new WorkspaceAttachmentOpener(app.getPath("temp"), (path) => shell.openPath(path))
+    const native = new WorkspaceAttachmentOpener(app.getPath("temp"), (path) =>
+      shell.openPath(path)
+    )
     app.once("before-quit", () => void native.cleanupTemporaryFiles().catch(() => undefined))
     opener = native
   }
@@ -159,7 +179,12 @@ export async function openWorkspaceAttachment(
     download: () => attachments.downloadScoped(target, { signal }),
     verify: async () => {
       const current = await attachments.getScoped(target, { signal })
-      if (current.id !== asset.id || current.status !== "ready" || current.sizeBytes !== asset.sizeBytes || current.sha256 !== asset.sha256)
+      if (
+        current.id !== asset.id ||
+        current.status !== "ready" ||
+        current.sizeBytes !== asset.sizeBytes ||
+        current.sha256 !== asset.sha256
+      )
         throw new Error("附件已失效。")
     },
   })
