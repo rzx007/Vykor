@@ -10,7 +10,12 @@ import type {
 } from "@shared/desktop-extension-types"
 
 type Topic = "surface" | "context"
-type CatalogAuthority = Pick<DesktopExtensionSnapshot, "connectionGeneration" | "revision" | "online">
+type CatalogAuthority = Pick<DesktopExtensionSnapshot, "connectionGeneration" | "revision" | "online" | "catalogEpoch">
+
+function isEmptySessionCursor(value: unknown): boolean {
+  return !!value && typeof value === "object" && "cursor" in value && value.cursor === null &&
+    Object.keys(value).length === 1
+}
 export interface FrameInputs {
   catalog?: CatalogAuthority | null
   scope?: string | null
@@ -59,8 +64,8 @@ export function bindFramePort(
     if (!live || !visible || !subscribed) return
     const epoch = deliveryGeneration,
       sequence = ++eventSequence
-    const { context, surface, sessionSignal } = read()
-    if (!sessionSignal || sessionSignal.aborted) return
+    const { context, surface, sessionSignal, emptySessionRoute } = read()
+    if (sessionSignal?.aborted || (!sessionSignal && !emptySessionRoute)) return
     try {
       const value = await api.request({
         bindingId,
@@ -68,13 +73,17 @@ export function bindFramePort(
         context,
         surface,
       })
+      const current = read()
+      const sessionIsCurrent = sessionSignal
+        ? !sessionSignal.aborted && current.sessionSignal === sessionSignal
+        : current.emptySessionRoute && !current.sessionSignal && isEmptySessionCursor(value)
       if (
         live &&
         visible &&
         subscribed &&
         epoch === deliveryGeneration &&
         sequence === eventSequence &&
-        !sessionSignal.aborted && read().sessionSignal === sessionSignal
+        sessionIsCurrent
       )
         send({ event: "session", value })
     } catch {
@@ -133,7 +142,7 @@ export function bindFramePort(
   const update = () => {
     const inputs = read()
     const current = observedCatalog ?? inputs.catalog
-    const catalog = JSON.stringify([current?.connectionGeneration, current?.revision, current?.online])
+    const catalog = JSON.stringify([current?.connectionGeneration, current?.revision, current?.online, current?.catalogEpoch])
     if (catalog !== lastCatalog) {
       lastCatalog = catalog
       catalogEpoch++
@@ -144,6 +153,7 @@ export function bindFramePort(
       inputs.collapsed,
       inputs.surface.visible,
       inputs.scope,
+      inputs.emptySessionRoute,
     ])
     if (availability !== lastAvailability) {
       lastAvailability = availability
@@ -259,8 +269,7 @@ export function bindFramePort(
       if (emptySessionRequest) {
         const isEmpty = data.method === "session.readSummary"
           ? result === null
-          : !!result && typeof result === "object" && "cursor" in result && result.cursor === null &&
-            Object.keys(result).length === 1
+          : isEmptySessionCursor(result)
         if (!isEmpty) {
           send({ id, error: "当前会话已切换" })
           return

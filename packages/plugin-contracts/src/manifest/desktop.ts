@@ -35,7 +35,7 @@ export const DESKTOP_CAPABILITIES = [
   "composer.insert",
 ] as const;
 export type DesktopCapability = (typeof DESKTOP_CAPABILITIES)[number];
-/** Native component code runs in the host renderer. It requires an explicit package grant. */
+/** The grant allows reading declared component bytes. Desktop mounts isolated HTML views. */
 export const DESKTOP_PERMISSIONS = [...DESKTOP_CAPABILITIES, "nativeComponent"] as const;
 export type DesktopPermission = (typeof DESKTOP_PERMISSIONS)[number];
 

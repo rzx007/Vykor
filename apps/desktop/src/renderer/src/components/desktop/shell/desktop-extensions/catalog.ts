@@ -5,12 +5,13 @@ import type { SidebarConnection } from "@renderer/stores/desktop-session/sidebar
 type CatalogState = {
   connection: SidebarConnection
   refresh: number
+  catalogEpoch: number
   catalog?: ApprovedDesktopCatalog
   failed?: boolean
 }
 
 /** Reads only after the renderer's own scoped revision stream has caught up. */
-export function useScopedDesktopCatalog(connection: SidebarConnection | undefined, refresh: number) {
+export function useScopedDesktopCatalog(connection: SidebarConnection | undefined, refresh: number, catalogEpoch: number) {
   const [state, setState] = useState<CatalogState>()
   useEffect(() => {
     if (!connection?.readAccessId) return
@@ -34,11 +35,11 @@ export function useScopedDesktopCatalog(connection: SidebarConnection | undefine
           read?.abort()
           const current = read = new AbortController()
           const readSignal = AbortSignal.any([signal, current.signal, AbortSignal.timeout(10_000)])
-          setState({ connection, refresh })
+          setState({ connection, refresh, catalogEpoch })
           void connection.desktopExtensions.catalog({ signal: readSignal }).then((catalog) => {
             if (readSignal.aborted || current !== read) return
             if (catalog.revision < revision) stream.abort()
-            else setState({ connection, refresh, catalog })
+            else setState({ connection, refresh, catalogEpoch, catalog })
           }).catch(() => {
             if (!signal.aborted && !current.signal.aborted) stream.abort()
           })
@@ -49,7 +50,7 @@ export function useScopedDesktopCatalog(connection: SidebarConnection | undefine
         stream.abort()
         window.clearTimeout(baseline)
         if (!owner.aborted) {
-          setState({ connection, refresh, failed: true })
+          setState({ connection, refresh, catalogEpoch, failed: true })
           retry = window.setTimeout(() => void start(), 2500)
         }
       }
@@ -59,6 +60,7 @@ export function useScopedDesktopCatalog(connection: SidebarConnection | undefine
       lifetime.abort()
       window.clearTimeout(retry)
     }
-  }, [connection, refresh])
-  return state?.connection === connection && state?.refresh === refresh ? state : undefined
+  }, [connection, refresh, catalogEpoch])
+  return state?.connection === connection && state?.refresh === refresh && state.catalogEpoch === catalogEpoch
+    ? state : undefined
 }

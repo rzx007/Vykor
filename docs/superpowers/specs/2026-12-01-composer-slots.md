@@ -49,7 +49,7 @@
 | `icon` + `targetId` | 桌面绘制按钮。点击后在当前会话打开同一插件声明的 `tools.panel` 或 `conversation.view`，沿用现有目标校验。 |
 | `component` | 保留声明和资源，不挂载到可信主页面；安装批准和读取模块字节均不会开启同页面执行。 |
 
-每个条目都有插件内唯一的 `id` 和面向用户的 `title`，两种写法互斥。组件资源沿用包清单中的 `render` 和 `nativeComponent` 声明及安装校验；这些声明不授予宿主 DOM、主页面凭据或任意桌面接口访问权。已有隔离视图可声明 `composer.insert`，通过有限 SDK 的 `await insertDraft(text)` 请求向当前草稿末尾追加文字。用户确认后，桌面核对会话和权限并将焦点交还输入框。返回值表示是否实际完成追加。
+每个条目都有插件内唯一的 `id` 和面向用户的 `title`，两种写法互斥。组件资源沿用包清单中的 `render` 和 `nativeComponent` 声明及安装校验。已有隔离视图可从 `@rzx/plugin-view` 连接窗口并声明 `composer.insert`，用 `await host.composer.insert({ text })` 请求向当前草稿末尾追加文字。用户确认后，桌面核对会话和权限并将焦点交还输入框。追加完成时调用正常返回，未完成时抛出错误。
 
 ## 组件执行边界
 

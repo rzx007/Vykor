@@ -197,7 +197,7 @@ export function Sidebar({
   const runningRecent = recentSessions.some((session) => runningSessionIds.has(session.id))
 
   const extensions = useDesktopExtensions()
-  const brand = selectedBrand(extensions?.snapshot)
+  const brand = selectedBrand(extensions?.appearanceSnapshot ?? extensions?.snapshot)
   const notify = (): void => {
     void window.desktop.tray.notify({
       title: "Vykor",

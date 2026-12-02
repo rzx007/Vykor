@@ -55,8 +55,6 @@ let root: Root,
   snapshot: DesktopExtensionSnapshot,
   host: ReturnType<typeof useSessionViews>
 const mount = vi.fn(),
-  mountComponent = vi.fn(),
-  componentInsert = vi.fn(),
   release = vi.fn(),
   save = vi.fn(),
   target = vi.fn(),
@@ -153,8 +151,6 @@ beforeEach(() => {
   vi.stubGlobal("desktop", {
     desktopExtensions: {
       mount,
-      mountComponent,
-      componentInsert,
       release,
       actionTarget: target,
       confirmSessionAction: confirm,
@@ -197,10 +193,7 @@ it("keeps same-page plugin components disabled while preserving isolated compose
   }
   const button = { ...action, id: "toolbar", placement: "composer.toolbar.right" } as const
   snapshot.entries = [record, component, button]
-  mountComponent.mockResolvedValue({ bindingId: "unsafe", url: "data:text/javascript,throw new Error('plugin code must not run')" })
   await render("A")
-  await act(async () => vi.dynamicImportSettled())
-  expect(mountComponent).not.toHaveBeenCalled()
   expect(container.textContent).not.toContain(component.title)
   expect(container.querySelector("textarea")?.disabled).toBe(false)
   const control = container.querySelector<HTMLButtonElement>('[data-composer-extension] button[aria-label="打开会话记录"]')!
@@ -208,9 +201,6 @@ it("keeps same-page plugin components disabled while preserving isolated compose
   await act(async () => control.click())
   expect(container.querySelector("iframe")).toBeTruthy()
   expect(mount).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "A" }))
-  await render("A")
-  await render("B")
-  expect(mountComponent).not.toHaveBeenCalled()
 })
 
 it("opens a composer action in its own session and ignores a target returned after switching chats", async () => {
@@ -236,7 +226,6 @@ it("opens a composer action in its own session and ignores a target returned aft
     sessionId: "B",
   })
   expect(host?.views.map((view) => view.sessionId)).toEqual(["B"])
-  expect(mountComponent).not.toHaveBeenCalled()
 })
 
 it("opens a validated native target, retains each session's frame and replaces private DOM on a reduced grant", async () => {

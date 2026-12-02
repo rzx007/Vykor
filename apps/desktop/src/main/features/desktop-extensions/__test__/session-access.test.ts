@@ -209,7 +209,6 @@ function host(connected?: { primarySession: () => ReturnType<typeof desktopSessi
     }
   })
   const changed = vi.fn()
-  const componentRevoked = vi.fn()
   const detail = vi.fn(async (_session: string, _message: string, _part: string, _signal: AbortSignal) =>
     sessionToolPart(state.primary, "m2", "tool"))
   const catalog = vi.fn(async () => ({
@@ -232,7 +231,6 @@ function host(connected?: { primarySession: () => ReturnType<typeof desktopSessi
     })),
     onSessionUpdate: observe,
     sessionChanged: changed,
-    componentRevoked,
     changed: () => {},
     chooseFile: async () => null,
     getConnection: async () => ({
@@ -294,7 +292,6 @@ function host(connected?: { primarySession: () => ReturnType<typeof desktopSessi
     catalog,
     bytes,
     changed,
-    componentRevoked,
     observe,
     emit: () => onUpdate?.(5),
     listening: () => !!onUpdate,
@@ -503,7 +500,6 @@ it("rejects same-page component execution even when the package has native appro
   h.bytes.mockResolvedValue({ ...component, bytes })
   const { connectionGeneration } = await h.service.snapshot(5)
   const input = { key: h.key(entry.id), expectedPackageDigest: entry.packageDigest, sessionId: "chat", expectedConnectionGeneration: connectionGeneration }
-  await expect(h.service.mountComponent(5, input)).rejects.toThrow("desktop_extension_native_component_unsupported")
   await expect(h.service.mount(5, input)).rejects.toThrow("desktop_extension_native_component_unsupported")
 })
 it("pins primary-session views and isolates per-session state and page cursors", async () => {

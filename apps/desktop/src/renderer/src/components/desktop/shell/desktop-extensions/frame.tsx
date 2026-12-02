@@ -141,7 +141,7 @@ function MountedFrame({
   const connection = useRef<ReturnType<typeof bindFramePort> | null>(null)
   const api = window.desktop.desktopExtensions
   // A pending mount can be retried on recovery. A mounted document keeps its DOM and local edits.
-  const shouldMount = started && (!workbenchPaused || !!mount)
+  const shouldMount = started && ((host.snapshot?.online && !workbenchPaused) || !!mount)
 
   useLayoutEffect(() => {
     current.current = inputs

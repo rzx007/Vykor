@@ -155,6 +155,30 @@ it("lets a following floating frame read and subscribe to the confirmed empty ro
   expect(port.postMessage).toHaveBeenCalledWith({ id: "messages", version: 1, error: expect.any(String) })
 })
 
+it("clears the current session in a subscribed floating frame when the route becomes empty", async () => {
+  inputs.scope = "chat"
+  inputs.sessionSignal = new AbortController().signal
+  session.update()
+  announce(frame.contentWindow)
+  await flush()
+  request.mockResolvedValueOnce({ cursor: 17 })
+  port.onmessage!(new MessageEvent("message", {
+    data: { id: "subscribe", version: 1, method: "session.subscribe" },
+  }))
+  await flush()
+  expect(port.postMessage).toHaveBeenCalledWith({ id: "subscribe", version: 1, result: { cursor: 17 } })
+
+  Object.assign(inputs, { scope: null, emptySessionRoute: true, sessionSignal: undefined })
+  session.update()
+  request.mockResolvedValueOnce({ cursor: 17 }).mockResolvedValueOnce({ cursor: null })
+  sessionChanged({ bindingId: "binding" })
+  await flush()
+  expect(port.postMessage).not.toHaveBeenCalledWith({ event: "session", version: 1, value: { cursor: 17 } })
+  sessionChanged({ bindingId: "binding" })
+  await flush()
+  expect(port.postMessage).toHaveBeenCalledWith({ event: "session", version: 1, value: { cursor: null } })
+})
+
 it("keeps an old summary and cursor out of the confirmed empty route", async () => {
   Object.assign(inputs, { scope: null, emptySessionRoute: true })
   session.update()

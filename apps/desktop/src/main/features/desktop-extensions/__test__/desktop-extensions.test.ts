@@ -80,14 +80,32 @@ function fixture() {
 
 it("publishes a settings-only change to the catalog even when the installation revision is unchanged", async () => {
   const f = fixture()
-  await f.service.snapshot(42)
+  const previous = await f.service.snapshot(42)
   const fields = [{ id: "compact", title: "Compact", type: "boolean" as const, default: false }]
   f.read.mockResolvedValue({ revision: 1, contributions: [timer], settingsByPlugin: { clock: fields }, diagnostics: [] })
   f.changed.mockClear()
   const next = await f.service.snapshot(42)
   expect(f.changed).toHaveBeenCalledOnce()
   expect(f.changed).toHaveBeenCalledWith(next)
+  expect(next.revision).toBe(previous.revision)
+  expect(next.catalogEpoch).not.toBe(previous.catalogEpoch)
   expect(next.prefs.pluginSettings).toEqual({ clock: { compact: false } })
+  f.service.dispose()
+})
+
+it("revokes an unavailable document and announces a new catalog epoch at the same revision", async () => {
+  const f = fixture()
+  const frame = await f.activate()
+  const previous = await f.service.snapshot(42)
+  f.state.entries = []
+
+  const next = await f.service.snapshot(42)
+
+  expect(next.revision).toBe(previous.revision)
+  expect(next.catalogEpoch).not.toBe(previous.catalogEpoch)
+  expect(next.entries).toEqual([])
+  expect(f.docs.owns(frame.bindingId, 42)).toBe(false)
+  expect(f.revoked).toHaveBeenCalledExactlyOnceWith(frame.bindingId, 42)
   f.service.dispose()
 })
 

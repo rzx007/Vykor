@@ -29,18 +29,32 @@ export function DesktopExtensionsProvider({
   const connection = useSidebarConnection()
   const [hostSnapshot, setHostSnapshot] = useState<DesktopExtensionHostSnapshot | null>(null)
   const [refresh, setRefresh] = useState(0)
-  const direct = useScopedDesktopCatalog(connection, refresh)
+  const [hostError, setHostError] = useState(false)
+  const catalogEpoch = hostSnapshot?.catalogEpoch ?? 0
+  const direct = useScopedDesktopCatalog(connection, refresh, catalogEpoch)
   const snapshot = useMemo<DesktopExtensionSnapshot | null>(() => {
     if (!hostSnapshot) return null
     const catalog = direct?.catalog
-    if (!hostSnapshot.online || !catalog || catalog.revision !== hostSnapshot.revision ||
-        !connection?.readAccessId || hostSnapshot.readAccessId !== connection.readAccessId)
+    if (hostError || !hostSnapshot.online || !catalog || catalog.revision !== hostSnapshot.revision ||
+        !connection?.readAccessId || connection.signal.aborted || hostSnapshot.readAccessId !== connection.readAccessId)
       return { ...hostSnapshot, online: false, entries: [], settingsByPlugin: {} }
     return { ...hostSnapshot, ...desktopExtensionEntries(catalog, hostSnapshot.sourceKey) }
-  }, [hostSnapshot, direct, connection?.readAccessId])
+  }, [hostSnapshot, direct, connection, hostError])
   const catalogObservers = useRef(new Set<(snapshot: DesktopExtensionSnapshot) => void>())
-  const [hostError, setHostError] = useState(false)
   const catalogError = hostError || !!direct?.failed
+  const lastAppearance = useRef<DesktopExtensionSnapshot | null>(null)
+  const previous = lastAppearance.current
+  const canRetainAppearance = snapshot && previous && !catalogError &&
+    (hostSnapshot?.online || hostSnapshot?.refreshing) &&
+    previous.sourceKey === snapshot.sourceKey &&
+    previous.connectionGeneration === snapshot.connectionGeneration &&
+    previous.readAccessId === snapshot.readAccessId &&
+    previous.readAccessId === connection?.readAccessId &&
+    !connection?.signal.aborted &&
+    (previous.catalogEpoch ?? 0) === catalogEpoch
+  const appearanceSnapshot = !snapshot?.online && canRetainAppearance
+    ? { ...previous, prefs: snapshot.prefs, localAssets: snapshot.localAssets }
+    : snapshot
   const snapshotRef = useRef(snapshot)
   const generation = useRef(0)
   const restoreSource = useRef<string | null>(null)
@@ -81,6 +95,10 @@ export function DesktopExtensionsProvider({
       return kept
     })
   }, [snapshot])
+  useLayoutEffect(() => {
+    if (snapshot?.online) lastAppearance.current = snapshot
+    else if (!canRetainAppearance) lastAppearance.current = null
+  }, [snapshot, canRetainAppearance])
 
   const observeCatalog = useCallback((listener: (snapshot: DesktopExtensionSnapshot) => void) => {
     catalogObservers.current.add(listener)
@@ -116,7 +134,7 @@ export function DesktopExtensionsProvider({
 
   const preset = preferences?.palettePreset
   const pluginPreset = preset && typeof preset === "object" && "pluginId" in preset ? preset : null
-  const selectedTheme = findEntry(snapshot, pluginPreset, "appearance.theme")
+  const selectedTheme = findEntry(appearanceSnapshot, pluginPreset, "appearance.theme")
   useLayoutEffect(() => {
     setExtensionTheme(selectedTheme ?? null)
     return () => setExtensionTheme(null)
@@ -178,6 +196,7 @@ export function DesktopExtensionsProvider({
     <ExtensionContext.Provider
       value={{
         snapshot,
+        appearanceSnapshot,
         observeCatalog,
         catalogError,
         refreshCatalog,
