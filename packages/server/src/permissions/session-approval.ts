@@ -204,6 +204,7 @@ export function sessionPermissionRequest(input: {
               cwd: context.cwd,
               sandbox: input.outsideSandbox ? { enabled: false } : settings.sandbox ?? { enabled: false },
               workMode: runtime.workMode,
+              ...(request.externalPaths?.length ? { requestedExternalPaths: request.externalPaths } : {}),
             }),
             denyRules: [
               ...(settings.permission.deniedTools ?? []),

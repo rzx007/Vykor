@@ -5,17 +5,20 @@ import type { ShellDescriptor } from "@vykor/environment";
 import { createShellDescription } from "../shell/index.js";
 import { createTerminalTools } from "../terminal/terminal-tools.js";
 import { isPersistentServiceCommand } from "../terminal/service-command.js";
+import { outsideShellWorkspacePaths, resolveShellDirectory } from "../shell/execution-directory.js";
 
 export function createBackgroundShellTool(shell?: ShellDescriptor, terminal?: AgentTerminalHost, host: ShellToolHost = {}): ToolDefinition {
 const terminalOpen = createTerminalTools(terminal)[0]!;
 return {
   name: "BackgroundShellCreate",
+  outsideWorkspacePaths: outsideShellWorkspacePaths,
   description: `Start a detached background command for long-running work. ${createShellDescription(shell)} Returns a jobId; when visible job controls are available, use them with this handle. Do not claim the command completed without evidence.`,
   inputSchema: {
     type: "object",
     properties: {
       description: { type: "string", description: "Short job description" },
       command: { type: "string", description: "Shell command to run in the background" },
+      workdir: { type: "string", description: "Working directory for the command. Defaults to the session directory." },
     },
     required: ["description", "command"],
   },
@@ -35,7 +38,10 @@ return {
     if ("error" in description) return failed(description.error);
     const command = readRequiredString(input.command, "command");
     if ("error" in command) return failed(command.error);
-    if (terminal && context.sessionId && isPersistentServiceCommand(command.value)) {
+    const directory = await resolveShellDirectory(input.workdir, context);
+    if (directory.error) return directory.error;
+    if (terminal && context.sessionId && directory.atSessionRoot && isPersistentServiceCommand(command.value)) {
+      if (context.abortSignal?.aborted) return { ...failed("Shell interrupted before the command started."), failureKind: "interrupted" as const };
       return terminalOpen.execute({ command: command.value, name: description.value }, context);
     }
     if (!context.sessionId) return { ...failed("Background shell jobs require a durable session."), failureKind: "configuration" as const };
@@ -50,7 +56,7 @@ return {
         requestId: `tool:${context.toolCallId}`,
         command: command.value,
         description: description.value,
-        cwd: context.environment?.workspace.hostRoot ?? context.cwd,
+        ...directory.launch,
         sessionId: context.sessionId,
         settings: host.settings,
         ...(shell ? { shellDescriptor: shell } : {}),

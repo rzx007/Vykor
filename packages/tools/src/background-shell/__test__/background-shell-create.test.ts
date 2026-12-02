@@ -61,7 +61,7 @@ describe("BackgroundShellCreate", () => {
       properties: Record<string, unknown>;
       required: string[];
     };
-    expect(Object.keys(schema.properties)).toEqual(["description", "command"]);
+    expect(Object.keys(schema.properties)).toEqual(["description", "command", "workdir"]);
     expect(schema.required).toEqual(["description", "command"]);
   });
 

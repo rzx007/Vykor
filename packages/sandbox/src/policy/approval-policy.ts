@@ -21,3 +21,16 @@ export function settingsForApprovalMode(settings: Settings, mode: ApprovalMode |
   Object.defineProperty(copy, baselineKey, { value: baseline });
   return copy;
 }
+
+/** Extend only the filesystem policy for the shell about to launch. */
+export function settingsForExecutionDirectory(settings: Settings, approvedCwd?: string): Settings {
+  if (!approvedCwd || !settings.sandbox?.enabled) return settings;
+  const filesystem = settings.sandbox.filesystem;
+  return {
+    ...settings,
+    sandbox: { ...settings.sandbox, filesystem: {
+      ...filesystem,
+      extraAllowedRoots: [...(filesystem?.extraAllowedRoots ?? []), approvedCwd],
+    } },
+  };
+}

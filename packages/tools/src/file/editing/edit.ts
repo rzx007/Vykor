@@ -1,7 +1,7 @@
 import type { FileToolHost } from "../../ports/policy.js";
 import { createHash } from "node:crypto";
 import type { ToolDefinition, ToolResult } from "@vykor/agent-contracts";
-import { resolveToolPathInContext } from "../access/environment-path.js";
+import { resolveToolPathInContext, workspacePathArgument } from "../access/environment-path.js";
 import { sandboxPathError } from "../access/sandbox-guard.js";
 import { fileOperationsFor, fileSnapshotMatches, isFileNotFoundError } from "../operations.js";
 import { managedPersistencePathKind } from "../access/managed-persistence-path.js";
@@ -26,6 +26,7 @@ function refused(text: string, failureKind: "invalid_input" | "precondition" | "
 export function createFileEditTool(host: FileToolHost = {}): ToolDefinition {
   return {
     name: "Edit",
+    outsideWorkspacePaths: workspacePathArgument("file_path", "write"),
     serialGroup: "file_mutation",
     description: "Modify one existing UTF-8 text file. Provide either old_string/new_string or an edits array for multiple ordered changes to the same file. All edits are planned before one atomic write; a failed step writes nothing. Use current file context from failure diagnostics to correct old_string. Prefer ApplyPatch for multiple files or hunks.",
     inputSchema: {
@@ -56,7 +57,7 @@ export function createFileEditTool(host: FileToolHost = {}): ToolDefinition {
           if (managedPersistencePathKind(filePath, cwd)) return refused("Error: this is a managed persistence path. Use the Remember tool instead.", "policy");
           if (isSystemPath(rawPath) || isSystemPath(filePath)) return refused(`Error: editing system directory files is not allowed: ${filePath}`, "policy");
           for (const operation of ["read", "write"] as const) {
-            const denied = await sandboxPathError(filePath, cwd, operation, host.settings, context.environment);
+            const denied = await sandboxPathError(filePath, cwd, operation, host.settings, context.environment, context.approvedWorkspacePaths);
             if (denied) return refused(denied, "policy");
           }
           const instructions = await targetProjectInstructions([filePath], context, host, true);

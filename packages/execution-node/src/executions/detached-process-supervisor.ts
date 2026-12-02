@@ -4,10 +4,10 @@ import { join } from "node:path";
 import process from "node:process";
 import { isDeepStrictEqual } from "node:util";
 import type { Settings } from "@vykor/host-config";
-import type { EnvironmentProcessExecutor } from "@vykor/environment";
 import {
   createProcess,
   createShellProcess,
+  settingsForExecutionDirectory,
   type SandboxPolicy,
 } from "@vykor/sandbox";
 import type {
@@ -57,7 +57,6 @@ export class DetachedProcessSupervisor {
   private readonly tasksDir: string;
   private taskSettings = new Map<string, Settings>();
   private taskPolicies = new Map<string, SandboxPolicy>();
-  private taskProcessExecutors = new Map<string, EnvironmentProcessExecutor>();
   private shellStartPromises = new Map<string, { options: StartShellExecutionOptions; promise: Promise<DetachedProcessExecution>; stopRequested: boolean; ports?: ShellAdmissionPorts; release?: () => Promise<void>; releasePromise?: Promise<void>; stopPromise?: Promise<DetachedProcessExecution> }>();
   private readonly starts = new Set<Promise<RunState>>();
   private closing = false;
@@ -101,7 +100,7 @@ export class DetachedProcessSupervisor {
     const ports = typeof descriptionOrPorts === "object" ? descriptionOrPorts : undefined;
     const starting = this.shellStartPromises.get(id);
     if (starting) {
-      const normalize = ({ processExecutor: _processExecutor, ...rest }: StartShellExecutionOptions) => rest;
+      const normalize = ({ processExecutor: _processExecutor, signal: _signal, ...rest }: StartShellExecutionOptions) => rest;
       if (!isDeepStrictEqual(normalize(starting.options), normalize(opts))) throw new Error(`Execution request identity conflict: ${id}`);
       return await starting.promise;
     }
@@ -126,6 +125,7 @@ export class DetachedProcessSupervisor {
     if (opts.policy) this.taskPolicies.set(id, opts.policy);
     let admitted = !ports;
     try {
+      opts.signal?.throwIfAborted();
       await ports?.reserve({ ...opts, id });
       const archived = await ports?.load(id);
       admitted = true;
@@ -135,7 +135,7 @@ export class DetachedProcessSupervisor {
       this.notifyExecutionEvent(task, "created");
       const environment = await (ports?.acquireEnvironment({ ...opts, id }) ?? Promise.resolve({ launch: opts, release: async () => {} }));
       entry.release = environment.release;
-      if (entry.stopRequested || this.closing) {
+      if (entry.stopRequested || this.closing || opts.signal?.aborted) {
         await this.releaseAdmission(id);
         task.status = "stopped"; task.finishedAt = Date.now();
         await this.saveProjection(task); await this.notifyCompletion(task);
@@ -143,10 +143,10 @@ export class DetachedProcessSupervisor {
       }
       const launch = environment.launch;
       task.command = launch.command; task.argv = launch.argv; task.env = launch.env;
-      if (launch.processExecutor) this.taskProcessExecutors.set(id, launch.processExecutor);
       task.status = "running"; task.startedAt = Date.now();
       await this.saveProjection(task);
-      await this.startProcess(id);
+      opts.signal?.throwIfAborted();
+      await this.startProcess(id, launch);
       if (entry.stopRequested) return await this.stopStartedExecution(id);
       return task;
     } catch (error) {
@@ -164,7 +164,7 @@ export class DetachedProcessSupervisor {
         this.states.delete(id);
       }
       await this.releaseAdmission(id);
-      task.status = entry.stopRequested ? "stopped" : "failed";
+      task.status = entry.stopRequested || opts.signal?.aborted ? "stopped" : "failed";
       task.exitCode = 1; task.finishedAt = Date.now(); task.metadata.status_note = error instanceof Error ? error.message : String(error);
       try { appendBoundedOutput(outputFile, `[spawn error] ${task.metadata.status_note}\n`); } catch { /* admission may have failed before log creation */ }
       await this.saveProjection(task); await this.notifyCompletion(task);
@@ -531,15 +531,15 @@ export class DetachedProcessSupervisor {
     }
   }
 
-  private startProcess(taskId: string): Promise<RunState> {
+  private startProcess(taskId: string, launch: StartShellExecutionOptions): Promise<RunState> {
     this.assertOpen();
-    const starting = this.spawnProcess(taskId);
+    const starting = this.spawnProcess(taskId, launch);
     this.starts.add(starting);
     void starting.finally(() => this.starts.delete(starting)).catch(() => {});
     return starting;
   }
 
-  private async spawnProcess(taskId: string): Promise<RunState> {
+  private async spawnProcess(taskId: string, launch: StartShellExecutionOptions): Promise<RunState> {
     const task = this.executions.get(taskId)!;
     if (task.command == null && task.argv == null) {
       throw new Error(`Task ${taskId} does not have a command or argv to run`);
@@ -555,22 +555,26 @@ export class DetachedProcessSupervisor {
     const detached = process.platform !== "win32";
 
     let child: ChildProcess;
-    const environmentExecutor = this.taskProcessExecutors.get(taskId);
+    const cwd = launch.executionCwd ?? task.cwd;
+    const approvedCwd = cwd === launch.approvedExecutionCwd ? cwd : undefined;
+    const environmentExecutor = launch.processExecutor;
     if (environmentExecutor && task.argv != null) {
       child = adaptEnvironmentProcess(await environmentExecutor.execProcess(task.argv, {
-        cwd: task.cwd,
+        cwd,
         env: task.env,
         owner: { kind: task.type === "agent" ? "agent" : "background", id: task.id },
       }));
     } else if (environmentExecutor) {
       child = adaptEnvironmentProcess(await environmentExecutor.execShell(task.command!, {
-        cwd: task.cwd,
+        cwd,
+        ...(approvedCwd ? { approvedExecutionCwd: approvedCwd } : {}),
         env: task.env,
         owner: { kind: task.type === "agent" ? "agent" : "background", id: task.id },
       }));
     } else if (task.argv != null) {
       child = await createProcess(task.argv, {
-        cwd: task.cwd,
+        cwd,
+        workspaceRoot: task.cwd,
         sessionId: task.sessionId,
         settings: this.taskSettings.get(taskId),
         policy: this.taskPolicies.get(taskId),
@@ -584,9 +588,10 @@ export class DetachedProcessSupervisor {
       });
     } else {
       child = await createShellProcess(task.command!, {
-        cwd: task.cwd,
+        cwd,
+        workspaceRoot: task.cwd,
         sessionId: task.sessionId,
-        settings: this.taskSettings.get(taskId),
+        settings: launch.settings && settingsForExecutionDirectory(launch.settings, approvedCwd),
         policy: this.taskPolicies.get(taskId),
         env: task.env,
         owner: {

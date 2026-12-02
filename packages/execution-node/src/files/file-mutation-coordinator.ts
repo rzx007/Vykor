@@ -67,6 +67,15 @@ export async function withUnidentifiedFileMutationLock<T>(
 
 /** Resolves host aliases before locking, including a not-yet-created path suffix. */
 export async function hostFileMutationKey(path: string, signal?: AbortSignal): Promise<string> {
+  const canonical = await canonicalHostPath(path, signal);
+  // The host OS alone does not establish a volume's case/Unicode rules.
+  // Conservatively merge spelling variants; case-sensitive filesystems may
+  // serialize distinct names, while the original I/O paths stay unchanged.
+  return `host:${canonical.normalize("NFD").toLowerCase().toUpperCase().normalize("NFD")}`;
+}
+
+/** Resolve an existing host path, retaining ordinary not-yet-created segments. */
+export async function canonicalHostPath(path: string, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
   let candidate = resolve(process.platform === "win32" ? supportedWindowsPath(path) : path);
   const suffix: string[] = [];
@@ -99,11 +108,7 @@ export async function hostFileMutationKey(path: string, signal?: AbortSignal): P
     }
     signal?.throwIfAborted();
     const canonical = join(ancestor, ...suffix);
-    // The host OS alone does not establish a volume's case/Unicode rules.
-    // Conservatively merge spelling variants; case-sensitive filesystems may
-    // serialize distinct names, while the original I/O paths stay unchanged.
-    const identityPath = process.platform === "win32" ? supportedWindowsPath(canonical) : canonical;
-    return `host:${identityPath.normalize("NFD").toLowerCase().toUpperCase().normalize("NFD")}`;
+    return process.platform === "win32" ? supportedWindowsPath(canonical) : canonical;
   }
 }
 

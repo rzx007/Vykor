@@ -1,7 +1,7 @@
 import type { FileToolHost } from "../ports/policy.js";
 import { createHash } from "node:crypto";
 import type { ToolDefinition, ToolResult } from "@vykor/agent-contracts";
-import { resolveToolPathInContext } from "./access/environment-path.js";
+import { resolveToolPathInContext, workspacePathArgument } from "./access/environment-path.js";
 import { sandboxPathError } from "./access/sandbox-guard.js";
 import { isFileNotFoundError, fileOperationsFor, fileSnapshotMatches } from "./operations.js";
 import { managedPersistencePathKind } from "./access/managed-persistence-path.js";
@@ -64,6 +64,7 @@ function completed(operation: WriteOperation, filePath: string, content: string,
 export function createFileWriteTool(host: FileToolHost = {}): ToolDefinition {
   return {
     name: "Write",
+    outsideWorkspacePaths: workspacePathArgument("file_path", "write"),
     serialGroup: "file_mutation",
     description:
       "Create or fully replace a UTF-8 file with the supplied complete content, subject to current permissions and file-state checks. Provide file_path and exactly one of content or content_from. expected_sha256 optionally guards an existing file's raw bytes. content_from reuses a settled Write's retained complete body, including a failed call, but does not reuse its target or permission. Prefer Edit for small changes and ApplyPatch for multi-file or multi-hunk changes.",
@@ -123,7 +124,7 @@ export function createFileWriteTool(host: FileToolHost = {}): ToolDefinition {
             };
           }
 
-          const sandboxError = await sandboxPathError(filePath, cwd, "write", host.settings, context.environment);
+          const sandboxError = await sandboxPathError(filePath, cwd, "write", host.settings, context.environment, context.approvedWorkspacePaths);
           if (sandboxError) {
             return {
               content: [{ type: "text", text: sandboxError }],
@@ -140,7 +141,7 @@ export function createFileWriteTool(host: FileToolHost = {}): ToolDefinition {
           try {
             const item = await operations.stat(filePath);
             if (!item.isFile || item.isSymbolicLink) return refused(`Cannot write over a non-file path: ${filePath}`, "precondition");
-            const readSandboxError = await sandboxPathError(filePath, cwd, "read", host.settings, context.environment);
+            const readSandboxError = await sandboxPathError(filePath, cwd, "read", host.settings, context.environment, context.approvedWorkspacePaths);
             if (readSandboxError) {
               return {
                 content: [{ type: "text", text: readSandboxError }],

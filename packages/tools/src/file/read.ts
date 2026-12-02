@@ -2,7 +2,7 @@ import type { FileToolHost } from "../ports/policy.js";
 import { createHash } from "node:crypto";
 import { extname, posix, win32 } from "node:path";
 import { type ToolContext, type ToolDefinition, type ToolResult } from "@vykor/agent-contracts";
-import { resolveToolPathInContext } from "./access/environment-path.js";
+import { resolveToolPathInContext, workspacePathArgument } from "./access/environment-path.js";
 import { sandboxPathError } from "./access/sandbox-guard.js";
 import { isFileNotFoundError, fileOperationsFor, type FileOperations } from "./operations.js";
 import { decodeUtf8Text, isBinaryContent } from "./text-content.js";
@@ -164,6 +164,7 @@ function readPrecondition(message: string): ToolResult {
 export function createFileReadTool(host: FileToolHost = {}): ToolDefinition {
   const tool: ToolDefinition = {
     name: "Read",
+    outsideWorkspacePaths: workspacePathArgument("file_path", "read", /^shell-output:/i),
     description:
       "Read a local text file, supported image, or directory. For Shell output use file_path=shell-output://UUID and cursor=0 (UTF-8 byte position); omit info_only/offset/limit. Use info_only=true to inspect local target existence, type and full raw-byte SHA-256 (files up to 8 MiB) without returning its body or changing files; this does not authorize a write. Otherwise local text is returned with each line prefixed as `N: <content>`. Text scans at most the first 1 MiB plus a one-byte truncation probe; offset beyond that scan is refused, total lines may be unknown, and incomplete scans have no full-file hash receipt. Use `offset` (1-indexed) and `limit` within the scanned prefix. Lines longer than 2000 characters and output beyond 50 KB are truncated with a note. Supported images up to 20 MiB are returned as image blocks; other binary files are rejected.",
     inputSchema: {
@@ -198,7 +199,7 @@ export function createFileReadTool(host: FileToolHost = {}): ToolDefinition {
       let started = false;
       try {
         const filePath = await resolveToolPathInContext(rawPath, context, "read");
-        const sandboxError = await sandboxPathError(filePath, cwd, "read", host.settings, context.environment);
+        const sandboxError = await sandboxPathError(filePath, cwd, "read", host.settings, context.environment, context.approvedWorkspacePaths);
         if (sandboxError) {
           return {
             content: [{ type: "text", text: sandboxError }],
@@ -395,7 +396,7 @@ async function inspectFileInfo(
     path: filePath, exists: item !== undefined, kind, parentExists: item ? true : null,
     note: "This is a read-only snapshot, not write authorization. Write creates or fully replaces content subject to current permissions; writes recheck current state.",
   };
-  if (!item) {
+  if (!item && !context.approvedWorkspacePaths?.length) {
     const parent = readPathInfo(filePath).parent;
     const denied = await sandboxPathError(parent, context.cwd, "read", host.settings, context.environment);
     if (!denied) {
@@ -517,6 +518,7 @@ async function describeMissingPath(
   let entries: Awaited<ReturnType<FileOperations["listDir"]>>;
   const pathInfo = readPathInfo(filePath);
   const failure = readErrorResult(statError);
+  if (context.approvedWorkspacePaths?.length) return failure;
   const missing = failure.failureKind === "precondition";
   try {
     const denied = await sandboxPathError(pathInfo.parent, context.cwd, "read", host.settings, context.environment);

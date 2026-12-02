@@ -19,4 +19,14 @@ describe("operation confirmation uses the session permission policy", () => {
     checker.setMode("plan");
     expect((await checker.checkTool("Browser", {}, undefined, { requireConfirmation: true })).action).toBe("deny");
   });
+
+  it("honors a deny rule for an external patch target resolved by the host", async () => {
+    const checker = new PermissionChecker({
+      mode: "full_access", pathStyle: "windows", cwd: "C:/workspace",
+      pathRules: [{ pattern: "D:/private/*", allow: false }],
+    });
+    expect(await checker.checkTool("ApplyPatch", { patch: "fixture" }, undefined, {
+      requireConfirmation: true, resolvedPaths: ["D:\\private\\note.txt"],
+    })).toMatchObject({ action: "deny" });
+  });
 });

@@ -261,6 +261,20 @@ export async function executeCheckedTools(
             const prepared = preparedByIndex.get(idx)!;
             toolUse = prepared.toolUse;
             const inputRevision = execution?.getAppliedInputState?.().revision;
+            const tool = prepared.tool;
+            const context = createToolContext(toolUse, toolAttemptId, control);
+            const resolveTargets = toolRegistry.inspect(tool.name)?.source.kind === "builtin"
+              ? tool.outsideWorkspacePaths?.bind(tool) : undefined;
+            let externalPaths: string[] = [];
+            try {
+              if (resolveTargets) externalPaths = await resolveTargets(toolUse.input, { ...context, abortSignal: startSignal });
+            } catch (error) {
+              startSignal.throwIfAborted();
+              return {
+                toolUseId: toolUse.id, toolName: tool.name, content: [{ type: "text", text: String(error) }],
+                isError: true, failureKind: "invalid_input", executionState: "not_started",
+              };
+            }
             const denied = await authorizeToolCall(
               prepared,
               permissionChecker,
@@ -269,9 +283,9 @@ export async function executeCheckedTools(
               internalTools,
               startSignal,
               identity(),
+              externalPaths,
             );
             if (denied) return denied;
-            const tool = prepared.tool;
             startSignal.throwIfAborted();
             await execution?.limits?.check("tool", {
               toolName: tool.name,
@@ -279,8 +293,7 @@ export async function executeCheckedTools(
             });
             startSignal.throwIfAborted();
             const preflight = execution?.contribution?.tools?.find(item => item.definition === tool)?.beforeDispatch;
-            if (preflight) await validateBeforeDispatch(preflight, toolUse.input, createToolContext(toolUse, toolAttemptId, control), startSignal, timeoutMs);
-            const context = createToolContext(toolUse, toolAttemptId, control);
+            if (preflight) await validateBeforeDispatch(preflight, toolUse.input, context, startSignal, timeoutMs);
             if (tool.execution?.network && context.canUseNetwork === false) return {
               toolUseId: toolUse.id, toolName: toolUse.name,
               content: [{ type: "text", text: "Tool requires network access, which is disabled for this invocation." }],
@@ -307,6 +320,15 @@ export async function executeCheckedTools(
               {
                 ...tool,
                 async execute(input, invocationContext) {
+                  if (resolveTargets) {
+                    const current = await resolveTargets(input, invocationContext).catch(() => undefined);
+                    if (!current || current.length !== externalPaths.length || current.some((path, index) => path !== externalPaths[index])) {
+                      return { content: [{ type: "text", text: "Workspace target changed before dispatch. Submit the operation again." }], isError: true };
+                    }
+                    invocationContext.approvedWorkspacePaths = current;
+                  }
+                  startSignal.throwIfAborted();
+                  invocationContext.abortSignal?.throwIfAborted();
                   if (execution?.getAppliedInputState?.().revision !== inputRevision) {
                     return {
                       content: [{ type: "text", text: "approval_input_revision_changed" }],

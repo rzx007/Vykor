@@ -1,13 +1,14 @@
 import type { FileToolHost } from "../ports/policy.js";
 import type { ToolDefinition } from "@vykor/agent-contracts";
 import { fileOperationsFor } from "../file/operations.js";
-import { resolveToolPathInContext } from "../file/access/environment-path.js";
+import { resolveToolPathInContext, workspacePathArgument } from "../file/access/environment-path.js";
 import { sandboxPathError } from "../file/access/sandbox-guard.js";
 import { GREP_LIMIT_HINT, GREP_OUTPUT_BYTES, GrepSearchError } from "../file/search/grep-search.js";
 
 export function createGrepTool(host: FileToolHost = {}): ToolDefinition {
   return {
     name: "Grep",
+    outsideWorkspacePaths: workspacePathArgument("path", "read", /^shell-output:/i),
     description:
       "Search file contents using regular expressions. For Shell logs use path=shell-output://UUID; byte positions can be opened with Read cursor.",
     inputSchema: {
@@ -102,7 +103,7 @@ export function createGrepTool(host: FileToolHost = {}): ToolDefinition {
 
       try {
         const basePath = await resolveToolPathInContext((input.path as string) ?? cwd, context, "read");
-        const sandboxError = await sandboxPathError(basePath, cwd, "read", host.settings, context.environment);
+        const sandboxError = await sandboxPathError(basePath, cwd, "read", host.settings, context.environment, context.approvedWorkspacePaths);
         if (sandboxError) {
           return {
             content: [{ type: "text", text: sandboxError }],

@@ -119,6 +119,10 @@ export class PermissionChecker {
     // Apply the session's approval mode once, after all tool and command checks.
     // Full access never overrides a deny, including read-only planning limits.
     if (decision.action === "deny") return decision;
+    for (const path of context?.resolvedPaths ?? []) {
+      const rule = this.pathRules.find(rule => matchPathPattern(rule.pattern, path, this.cwd, this.pathStyle));
+      if (rule && !rule.allow) return { action: "deny", reason: `Path matched deny rule: ${rule.pattern}` };
+    }
     if (mode === "full_auto") return { action: "allow", reason: "Full auto mode" };
     if (context?.requireConfirmation) return { action: "ask", reason: "The concrete operation requires confirmation" };
     return decision;

@@ -60,6 +60,8 @@ export interface EnvironmentProcess {
 
 export interface EnvironmentProcessOptions {
   cwd?: string;
+  /** Host-authorized external cwd for this one shell launch. */
+  approvedExecutionCwd?: string;
   env?: Record<string, string>;
   owner?: EnvironmentExecutionOwner;
   signal?: AbortSignal;

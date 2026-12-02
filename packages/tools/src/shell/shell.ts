@@ -4,7 +4,6 @@ import type {
   ShellOutputLogStatus,
 } from "@vykor/agent-contracts";
 import type { ToolDefinition, ToolResult } from "@vykor/agent-contracts";
-import { resolve } from "node:path";
 import {
   shellResultMetadata,
   type ShellDescriptor,
@@ -12,6 +11,7 @@ import {
 import {
   describeHostShellLauncher,
   resolveHostShellLauncher,
+  settingsForExecutionDirectory,
   type HostShellLauncher,
 } from "@vykor/sandbox";
 import { defaultShellExecutor } from "./executor.js";
@@ -19,6 +19,7 @@ import { createBoundedOutputCollector, DEFAULT_MAX_OUTPUT_CHARS, formatOutput } 
 import type { ShellExecutor } from "./types.js";
 import { createTerminalTools } from "../terminal/terminal-tools.js";
 import { isPersistentServiceCommand } from "../terminal/service-command.js";
+import { outsideShellWorkspacePaths, resolveShellDirectory } from "./execution-directory.js";
 
 export { decodeShellChunk, formatOutput, looksLikeUtf16Le } from "./output.js";
 
@@ -33,6 +34,7 @@ export function createShellTool(
   const effectiveExecutor = isShellExecutor(shellOrExecutor) ? shellOrExecutor : executor;
   return {
     name: "Shell",
+    outsideWorkspacePaths: outsideShellWorkspacePaths,
     description: createShellDescription(shell),
     inputSchema: {
       type: "object",
@@ -44,7 +46,7 @@ export function createShellTool(
         },
         workdir: {
           type: "string",
-          description: "Working directory for the command.",
+          description: "Working directory for the command. Set this to the target directory when running outside the session workspace.",
         },
       },
       required: ["command"],
@@ -54,38 +56,25 @@ export function createShellTool(
       const command = typeof input.command === "string" ? input.command.trim() : "";
       const descriptor = context.environment?.info.shellDescriptor ?? shell;
       const hasExplicitTimeout = input.timeout !== undefined;
-      if (command && !hasExplicitTimeout && terminal && context.sessionId && isPersistentServiceCommand(command)) {
-        const workdir = typeof input.workdir === "string" ? input.workdir.trim() : "";
-        const resolvedWorkdir = workdir && context.environment ? await context.environment.paths.resolve(workdir, "execute") : undefined;
-        if (resolvedWorkdir && resolvedWorkdir.mountPurpose !== "workspace") return workdirDenied(resolvedWorkdir.executionPath);
-        const atSessionRoot = resolvedWorkdir ? resolvedWorkdir.executionPath === context.environment!.workspace.executionRoot
-          : !workdir || resolve(context.cwd, workdir) === resolve(context.cwd);
-        if (!atSessionRoot) {
+      const directory = await resolveShellDirectory(input.workdir, context);
+      if (context.abortSignal?.aborted) return interruptedBeforeStart();
+      if (directory.error) return directory.error;
+      const { cwd, launch } = directory;
+      if (command && !hasExplicitTimeout && terminal && context.sessionId && !launch.approvedExecutionCwd && isPersistentServiceCommand(command)) {
+        if (!directory.atSessionRoot) {
           return { content: [{ type: "text", text: "Use TerminalOpen with command for this service. Include a shell-appropriate cd to the requested subdirectory in command; terminals are scoped to the session directory." }], isError: true, failureKind: "invalid_input", executionState: "not_started" };
         }
-        if (context.abortSignal?.aborted) return interruptedBeforeStart();
         return terminalOpen.execute({ command, name: summarizeCommand(command) }, context);
       }
       const background = Boolean(command && !hasExplicitTimeout && shouldCreateBackgroundShell(command, context, host));
       if (background) {
         try {
-          const requestedCwd = typeof input.workdir === "string" && input.workdir.trim()
-            ? input.workdir.trim()
-            : context.cwd;
-          const resolvedCwd = context.environment
-            ? await context.environment.paths.resolve(requestedCwd, "execute")
-            : undefined;
-          if (resolvedCwd && resolvedCwd.mountPurpose !== "workspace") {
-            return workdirDenied(resolvedCwd.executionPath);
-          }
-          const backgroundCwd = context.environment?.workspace.hostRoot ?? requestedCwd;
-          if (context.abortSignal?.aborted) return interruptedBeforeStart();
           const created = await host.backgroundShell!.create({
             requestId: `tool:${context.toolCallId}`,
             command,
             description: summarizeCommand(command),
-            cwd: backgroundCwd,
-            ...(resolvedCwd ? { executionCwd: resolvedCwd.executionPath } : {}),
+            ...launch,
+            ...(context.environment ? { executionCwd: cwd } : {}),
             sessionId: context.sessionId!,
             settings: host.settings,
             ...(descriptor ? { shellDescriptor: descriptor } : {}),
@@ -116,17 +105,17 @@ export function createShellTool(
         }
       }
       if (context.environment) {
-        return withShellDialectHints(await executeInEnvironment(command, input, context, host), command, descriptorHostLauncher(descriptor!));
+        return withShellDialectHints(await executeInEnvironment(command, cwd, launch.approvedExecutionCwd, input, context, host), command, descriptorHostLauncher(descriptor!));
       }
 
       const spec = await effectiveExecutor.resolve({
         command: input.command as string,
         timeoutMs: input.timeout as number | undefined,
-        workdir: input.workdir as string | undefined,
+        workdir: cwd,
       }, {
         cwd: context.cwd,
         sessionId: context.sessionId,
-        settings: host.settings,
+        settings: host.settings && settingsForExecutionDirectory(host.settings, launch.approvedExecutionCwd),
       });
       if (context.abortSignal?.aborted) return interruptedBeforeStart();
 
@@ -180,6 +169,8 @@ export function createShellTool(
 
 async function executeInEnvironment(
   command: string,
+  cwd: string,
+  approvedExecutionCwd: string | undefined,
   input: Record<string, unknown>,
   context: Parameters<ToolDefinition["execute"]>[1],
   host: ShellToolHost,
@@ -189,11 +180,6 @@ async function executeInEnvironment(
   }
   const environment = context.environment!;
   const descriptor = environment.info.shellDescriptor;
-  const rawWorkdir = typeof input.workdir === "string" && input.workdir.trim()
-    ? input.workdir.trim()
-    : environment.workspace.executionRoot;
-  const resolved = await environment.paths.resolve(rawWorkdir, "execute");
-  if (resolved.mountPurpose !== "workspace") return workdirDenied(resolved.executionPath);
 
   const timeoutMs = typeof input.timeout === "number" ? input.timeout : 120_000;
   const controller = new AbortController();
@@ -220,7 +206,8 @@ async function executeInEnvironment(
       };
     }
     const process = await environment.process.execShell(command, {
-      cwd: resolved.executionPath,
+      cwd,
+      ...(approvedExecutionCwd ? { approvedExecutionCwd } : {}),
       signal: controller.signal,
     });
     const stopListening = process.onOutput((chunk) => {
@@ -355,7 +342,7 @@ function isLikelyLongRunningCommand(command: string): boolean {
   return [
     /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|watch)\b/,
     /\b(?:vite|next|nuxt|astro|webpack|rollup|parcel|tsc)\b.*\b(?:dev|serve|watch|-w|--watch)\b/,
-    /\b(?:npm|pnpm|yarn|bun)\s+(?:install|add|upgrade|update|ci)\b/,
+    /\b(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:install|add|upgrade|update|ci)\b/,
     /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build|test|lint|typecheck|check-types)\b/,
     /\bdocker\s+compose\s+up\b/,
     /\bdocker-compose\s+up\b/,
@@ -379,11 +366,6 @@ function interruptedBeforeStart(): ToolResult {
     content: [{ type: "text", text: "Shell interrupted before the command started." }],
     isError: true, failureKind: "interrupted", executionState: "not_started",
   };
-}
-
-function workdirDenied(path: string): ToolResult {
-  return { content: [{ type: "text", text: `Shell workdir is outside the workspace: ${path}` }],
-    isError: true, failureKind: "policy", executionState: "not_started" };
 }
 
 export function diagnoseShellDialectMismatch(

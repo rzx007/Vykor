@@ -2,6 +2,7 @@ import {executeToolFixture} from "./../../../test-helpers/tool-host-fixture.js";
 
 import { resolveHostShellLauncher, resolveSandboxPolicy, type HostShellLauncher } from "@vykor/sandbox";
 import { describe, expect, it, vi } from "vitest";
+import { join } from "node:path";
 import { createShellTool as createBashTool } from "../shell.js";
 import type {
   ShellExecContext,
@@ -301,13 +302,15 @@ describe("createBashTool", () => {
   });
 
   it("resolves raw input before running the command", async () => {
+    const cwd = process.cwd();
+    const workdir = join(cwd, "project");
     const resolve = vi.fn(async (request: ShellExecRequest, context: ShellExecContext) => {
       expect(request).toEqual({
         command: "echo hello",
         timeoutMs: 2_000,
-        workdir: "D:\\project",
+        workdir,
       });
-      expect(context).toMatchObject({ cwd: "D:\\workspace", sessionId: "session-1" });
+      expect(context).toMatchObject({ cwd, sessionId: "session-1" });
       return spec({ command: request.command, cwd: request.workdir, timeoutMs: request.timeoutMs });
     });
     const run = vi.fn(async () => result({ output: "hello" }));
@@ -316,9 +319,9 @@ describe("createBashTool", () => {
     const toolResult = await executeToolFixture(host => createBashTool({ resolve, run }, undefined, undefined, host), {
       command: "echo hello",
       timeout: 2_000,
-      workdir: "D:\\project",
+      workdir: "project",
     }, {
-      cwd: "D:\\workspace",
+      cwd,
       sessionId: "session-1",
     });
 

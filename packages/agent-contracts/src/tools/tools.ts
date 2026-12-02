@@ -6,6 +6,8 @@ import type { AgentExecutionContext } from "../execution/execution.js";
 import type { ExecutionEnvironmentHandle } from "@vykor/environment";
 
 export interface ToolContext {
+  /** Workspace-external paths authorized for this invocation. */
+  approvedWorkspacePaths?: readonly string[];
   /** Host-internal effect for one model request. The image never enters the tool result. */
   attachModelImage?: (source: MemoryImageSource, isCurrent: () => boolean, onPresented?: () => void) => void;
   /** Host-owned visible-history state for lazy, path-scoped project rules. */
@@ -66,6 +68,8 @@ export interface ToolExecutionSpec {
 }
 
 export interface ToolDefinition {
+  /** Resolve external targets before approval, without reading file contents. */
+  outsideWorkspacePaths?(input: Record<string, unknown>, context: ToolContext): Promise<string[]>;
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;

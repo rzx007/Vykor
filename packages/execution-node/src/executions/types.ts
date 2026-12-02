@@ -68,6 +68,9 @@ export interface ShellAdmissionPorts {
 
 export interface StartShellExecutionOptions {
   executionCwd?: string;
+  approvedExecutionCwd?: string;
+  /** Cancellation of launch admission only. */
+  signal?: AbortSignal;
   shellDescriptor?: ShellDescriptor;
   requestId?: string;
   requestNamespace?: string;
