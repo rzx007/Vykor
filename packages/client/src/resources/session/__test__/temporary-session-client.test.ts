@@ -10,8 +10,10 @@ it.each(methods)("%s carries the captured client identity and preserves the orig
     fetch: async (url, options) => {
       const target = new URL(String(url));
       if (target.pathname === "/capabilities") return Response.json({
-        serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { auxiliarySessions: 2 },
+        serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { auxiliarySessions: 2, ordinarySessionPrompt: 1 },
       });
+      if (target.pathname === "/session-sidebar/library") return Response.json({ id: "library" });
+      if (target.pathname === "/session-sidebar/write-access") return Response.json({ libraryID: "library", clientID: "original-owner", operations: [] });
       requests.push({ url: target, body: options?.body ? JSON.parse(String(options.body)) : undefined });
       return Response.json({ status: "created" });
     },

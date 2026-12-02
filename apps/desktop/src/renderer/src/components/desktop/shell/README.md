@@ -38,3 +38,5 @@ Web 展开 Read 工具详情后通过 SDK 显示历史图片。大图可缩放�
 `__test__/web-auxiliary.test.tsx` 从真实 Web 页面连接同目录测试脚本启动的 Node daemon；只准备初始项目/Agent 数据和模拟丢回执，普通创建、发送、授权、侧聊与关闭均走生产 SDK 和 HTTP 路由。构建后运行 `node apps/desktop/scripts/session-sidebar-smoke.mjs web-auxiliary`，复核真实 Chrome 无 preload 的临时、侧聊、Agent、多页、断线和重启。
 
 `web-attachment-draft.tsx` 为 Web 现有消息和新会话表单复用附件上传与卡片状态。选择、拖放和粘贴都上传 `File` / `Blob`；浏览器本地存储只保存展示信息及原提交身份，不保存文件字节。上传回执不明先核对草稿，同一连接下切换或重新打开会话复用原上传及卡片；组件卸载只解除界面订阅，明确取消或移除才清理草稿。重新授权或真正刷新浏览器页面后没有原文件来源，要求重新添加附件。`web-session-creation.tsx` 在创建前保存首条消息的原 ID 和有序附件，创建与首条消息分别核对；纯附件首条消息也走同一路径。
+
+普通 Web 会话的新业务请求不拼装库或客户端身份。创建、消息和需要恢复的操作先由 SDK `prepare` 返回 `recovery`，页面沿现有草稿和请求记录保存原业务内容、原 ID 与恢复记录。库 ID 仅用于本机草稿分区和观察结果。临时聊天使用 `{ temporary: true }` 捕获原所有者，页面内存中的创建、消息和控制请求持续转交同一份恢复记录；换库或所有者后由 SDK 拒绝旧请求，页面保留待核对状态。

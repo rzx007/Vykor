@@ -63,7 +63,7 @@ function promptConnection() {
     status: accepted.has(input.inputID) ? "admitted" : "not_admitted", inputID: input.inputID,
   }))
   return {
-    connection: { signal: new AbortController().signal, prompt, reconcilePrompt,
+    connection: { prepare: async <T extends object>(input: T) => ({ ...input, recovery: "test-recovery" }), signal: new AbortController().signal, prompt, reconcilePrompt,
       writeAccess: async () => ({ libraryID: "library", operations: ["prompt", "prompt.reconcile"] }),
     } as unknown as SidebarConnection,
     prompt, reconcilePrompt, accepted,
@@ -266,7 +266,7 @@ it("reconciles the original creation from another already-open page", async () =
   const reconcileCreation = vi.fn(async (input: { sessionID: string }) => ({
     status: "created", session: { id: input.sessionID, metadata: {} },
   }))
-  const connection = { signal: new AbortController().signal, create, reconcileCreation,
+  const connection = { prepare: async <T extends object>(input: T) => ({ ...input, recovery: "test-recovery" }), signal: new AbortController().signal, create, reconcileCreation,
     models: async () => ({ model: "fixture", models: [] }),
     writeAccess: async () => ({ libraryID: "library", operations: ["create", "create.reconcile"] }),
   } as unknown as SidebarConnection
@@ -293,7 +293,7 @@ it("still reconciles an uncertain creation when another page removes an earlier 
   const reconcileCreation = vi.fn(async (input: { sessionID: string }) => ({
     status: "created", session: { id: input.sessionID, metadata: {} },
   }))
-  const connection = { signal: new AbortController().signal, create, reconcileCreation,
+  const connection = { prepare: async <T extends object>(input: T) => ({ ...input, recovery: "test-recovery" }), signal: new AbortController().signal, create, reconcileCreation,
     models: async () => ({ model: "fixture", models: [] }),
     writeAccess: async () => ({ libraryID: "library", operations: ["create", "create.reconcile"] }),
   } as unknown as SidebarConnection
@@ -314,31 +314,50 @@ it("still reconciles an uncertain creation when another page removes an earlier 
 })
 
 it("only clears the confirmed edit ID when two pages hold different edits", async () => {
-  const first: WebSessionOperation = { kind: "edit", input: { libraryID: "library", sessionID: "session", id: "edit-A", sourceMessageId: "source-A",
+  const first: WebSessionOperation = { kind: "edit", libraryID: "library", input: { sessionID: "session", id: "edit-A", sourceMessageId: "source-A",
     items: [{ type: "text", text: "Page A original" }], attachments: [] } }
-  const second: WebSessionOperation = { kind: "edit", input: { ...first.input, id: "edit-B", sourceMessageId: "source-B", items: [{ type: "text", text: "Page B replacement" }] } }
+  const second: WebSessionOperation = { kind: "edit", libraryID: "library", input: { ...first.input, id: "edit-B", sourceMessageId: "source-B", items: [{ type: "text", text: "Page B replacement" }] } }
   await Promise.all([reserveWebOperation(first), reserveWebOperation(second)])
   await clearWebOperation(second)
   expect(readWebOperations("library", "session")).toEqual([first])
-  const retry = await reserveWebOperation({ kind: "edit", input: { ...first.input, id: "would-be-new-ID" } })
+  const retry = await reserveWebOperation({ kind: "edit", libraryID: "library", input: { ...first.input, id: "would-be-new-ID" } })
   expect(retry).toEqual({ record: first, retry: true })
 })
 
 it("re-submits the original pending Goal payload so the daemon can resume dispatch", async () => {
-  const record: WebSessionOperation = { kind: "goal.action", input: { libraryID: "library", sessionID: "session", goalID: "goal",
+  const record: WebSessionOperation = { kind: "goal.action", libraryID: "library", input: { recovery: "test-recovery", sessionID: "session", goalID: "goal",
     requestId: "pending-dispatch", expectedRevision: 1, action: "resume" } }
   await reserveWebOperation(record)
   const sequence: string[] = []
   const applyGoalAction = vi.fn(async () => { sequence.push("resubmit"); return { id: "goal", objective: "original", revision: 3, status: "active" } })
   const goalRequest = vi.fn(async () => { sequence.push("reconcile"); return { status: "pending" } })
-  const connection = { signal: new AbortController().signal, goalRequest, applyGoalAction } as unknown as SidebarConnection
+  const connection = { prepare: async <T extends object>(input: T) => ({ ...input, recovery: "test-recovery" }), signal: new AbortController().signal, goalRequest, applyGoalAction } as unknown as SidebarConnection
   const view = { libraryID: "library", session: { id: "session", metadata: {} }, inputs: [] } as unknown as DesktopSessionView
   const container = await mount(<WebSessionControls view={view} access={{ connection, signal: connection.signal, libraryID: "library", sessionID: "session" }}
     can={() => false} recovery={{}} cancelEditing={() => {}} />)
   await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "核对原目标请求")!.click())
   expect(sequence).toEqual(["reconcile", "resubmit"])
-  expect(goalRequest).toHaveBeenCalledExactlyOnceWith({ sessionID: "session", requestID: "pending-dispatch" }, expect.anything())
+  expect(goalRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionID: "session", requestID: "pending-dispatch", recovery: "test-recovery" }), expect.anything())
   expect(applyGoalAction).toHaveBeenCalledExactlyOnceWith(record.input, expect.anything())
   expect(container.textContent).toContain("目标请求已核实")
   expect(readWebOperations("library", "session")).toEqual([])
+})
+
+
+it("does not prepare a saved Web operation whose original scope is missing", async () => {
+  const record: WebSessionOperation = { kind: "goal.action", libraryID: "library", input: {
+    sessionID: "session", goalID: "goal", requestId: "missing-scope", expectedRevision: 1, action: "resume",
+  } }
+  await reserveWebOperation(record)
+  const prepare = vi.fn(), goalRequest = vi.fn(), applyGoalAction = vi.fn()
+  const connection = { prepare, signal: new AbortController().signal, goalRequest, applyGoalAction } as unknown as SidebarConnection
+  const view = { libraryID: "library", session: { id: "session", metadata: {} }, inputs: [] } as unknown as DesktopSessionView
+  const container = await mount(<WebSessionControls view={view} access={{ connection, signal: connection.signal, libraryID: "library", sessionID: "session" }}
+    can={() => false} recovery={{}} cancelEditing={() => {}} />)
+  await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "核对原目标请求")!.click())
+  expect(container.textContent).toContain("缺少原会话库")
+  expect(prepare).not.toHaveBeenCalled()
+  expect(goalRequest).not.toHaveBeenCalled()
+  expect(applyGoalAction).not.toHaveBeenCalled()
+  expect(readWebOperations("library", "session")).toEqual([record])
 })

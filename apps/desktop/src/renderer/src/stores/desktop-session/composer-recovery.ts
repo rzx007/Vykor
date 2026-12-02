@@ -13,7 +13,12 @@ import {
 } from "./composer-document"
 import type { ComposerDraftState } from "./composer-draft-state"
 import { createEmptySessionRuntime } from "./operation-state"
-import type { DesktopSessionRuntime, DesktopSessionState, GoalComposerState, PendingPromptSubmission } from "./types"
+import type {
+  DesktopSessionRuntime,
+  DesktopSessionState,
+  GoalComposerState,
+  PendingPromptSubmission,
+} from "./types"
 
 const key = "vykor.desktop.composer-recovery.v1"
 const transientSessions = new Set<string>()
@@ -24,7 +29,7 @@ export function markComposerSessionTransient(sessionId: string): void {
 type RecoveredComposer = ComposerDraftState & {
   sessionRuntimes: Record<string, DesktopSessionRuntime>
   goalComposersByScope: Record<string, GoalComposerState>
-  pendingForks: Record<string, string>
+  pendingForks: Record<string, string | { forkID: string; recovery: string }>
 }
 export async function readComposerRecovery(): Promise<RecoveredComposer> {
   const storage = recoveryRecord({ kind: "composer" })
@@ -94,9 +99,14 @@ export function decodeComposerRecovery(raw: unknown): RecoveredComposer {
       .safeParse(raw)
     if (!envelope.success) return result
     result.pendingForks = envelope.data.pendingForks ?? {}
-    result.goalComposersByScope = Object.fromEntries(Object.entries(envelope.data.goalRequests ?? {})
-      .filter(([scope]) => scope === "new-conversation" || scope.startsWith("session:"))
-      .map(([scope, request]) => [scope, { ...request, busy: false, error: "上次目标请求的结果尚未确认，请核对后重试。" }]))
+    result.goalComposersByScope = Object.fromEntries(
+      Object.entries(envelope.data.goalRequests ?? {})
+        .filter(([scope]) => scope === "new-conversation" || scope.startsWith("session:"))
+        .map(([scope, request]) => [
+          scope,
+          { ...request, busy: false, error: "上次目标请求的结果尚未确认，请核对后重试。" },
+        ])
+    )
     result.composerDraftsByScope = Object.fromEntries(
       Object.entries(envelope.data.drafts).flatMap(([scope, value]) => {
         const parsed = draft.safeParse(value)
@@ -147,7 +157,12 @@ function restoredAttachment(value: z.infer<typeof attachment>): z.infer<typeof a
 
 type RecoveryState = ComposerDraftState & {
   sessionRuntimes: Record<string, DesktopSessionRuntime>
-} & Partial<Pick<DesktopSessionState, "sessions" | "archivedSessions" | "sessionView" | "goalComposersByScope" | "pendingForks">>
+} & Partial<
+    Pick<
+      DesktopSessionState,
+      "sessions" | "archivedSessions" | "sessionView" | "goalComposersByScope" | "pendingForks"
+    >
+  >
 
 export function isTransientComposerSession(state: RecoveryState, sessionId: string): boolean {
   return (
@@ -186,18 +201,44 @@ export function exportComposerRecovery(state: RecoveryState) {
         delete saved.draftDocument
       return saved
     })
-  const goalRequests = Object.fromEntries(Object.entries(state.goalComposersByScope ?? {}).flatMap(([scope, value]) => {
-    const { request, mode, maxAutoTurns, tokenBudget, creation, createdSessionId, editingGoal } = value
-    if (!request?.libraryID || request.actionInput || isTransientComposerSession(state, scope.replace(/^session:/, ""))) return []
-    return [[scope, {
-      mode, maxAutoTurns, tokenBudget, creation, createdSessionId,
-      ...(editingGoal ? { editingGoal: { id: editingGoal.id, revision: editingGoal.revision } } : {}),
-      request: { id: request.id, fingerprint: request.fingerprint, libraryID: request.libraryID },
-    }]]
-  }))
+  const goalRequests = Object.fromEntries(
+    Object.entries(state.goalComposersByScope ?? {}).flatMap(([scope, value]) => {
+      const { request, mode, maxAutoTurns, tokenBudget, creation, createdSessionId, editingGoal } =
+        value
+      if (
+        (!request?.recovery && !request?.libraryID) ||
+        request.actionInput ||
+        isTransientComposerSession(state, scope.replace(/^session:/, ""))
+      )
+        return []
+      return [
+        [
+          scope,
+          {
+            mode,
+            maxAutoTurns,
+            tokenBudget,
+            creation,
+            createdSessionId,
+            ...(editingGoal
+              ? { editingGoal: { id: editingGoal.id, revision: editingGoal.revision } }
+              : {}),
+            request: {
+              id: request.id,
+              fingerprint: request.fingerprint,
+              recovery: request.recovery,
+              libraryID: request.libraryID,
+            },
+          },
+        ],
+      ]
+    })
+  )
   const pendingForks = state.pendingForks ?? {}
   return {
-    version: 1 as const, drafts, submissions,
+    version: 1 as const,
+    drafts,
+    submissions,
     ...(Object.keys(goalRequests).length ? { goalRequests } : {}),
     ...(Object.keys(pendingForks).length ? { pendingForks } : {}),
   }

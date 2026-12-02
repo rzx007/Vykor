@@ -1,7 +1,21 @@
-import { IncompatibleProtocolError, VykorApiError, VykorClient, normalizeDaemonBaseUrl, type AgentSessionViewTarget, type SessionRecord, type SessionSubscriptionView } from "@rzx/client"
+import {
+  IncompatibleProtocolError,
+  VykorApiError,
+  VykorClient,
+  normalizeDaemonBaseUrl,
+  type AgentSessionViewTarget,
+  type SessionRecord,
+  type SessionSubscriptionView,
+} from "@rzx/client"
 import { useSyncExternalStore } from "react"
 import { SESSION_ACCESS_TOKEN_PATTERN } from "@vykor/protocol"
-import type { DesktopProject, DesktopSessionConnection, DesktopSessionHostInfo, DesktopSessionRecord, DesktopSessionSearchResult } from "@shared/session-types"
+import type {
+  DesktopProject,
+  DesktopSessionConnection,
+  DesktopSessionHostInfo,
+  DesktopSessionRecord,
+  DesktopSessionSearchResult,
+} from "@shared/session-types"
 import { desktopSessionRecord } from "@shared/session-view"
 import { isChannelSession, samePath, sortSessions } from "./helpers"
 
@@ -10,19 +24,26 @@ function pathKey(path: string): string {
   return /^(?:[a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized
 }
 
-function sidebarSession(session: SessionRecord, host?: DesktopSessionHostInfo): DesktopSessionRecord {
+function sidebarSession(
+  session: SessionRecord,
+  host?: DesktopSessionHostInfo
+): DesktopSessionRecord {
   const cwd = pathKey(session.cwd)
-  const managed = host?.managedWorkspaceRoots.some(root =>
-    cwd === pathKey(root) || cwd.startsWith(pathKey(root) + "/"))
+  const managed = host?.managedWorkspaceRoots.some(
+    (root) => cwd === pathKey(root) || cwd.startsWith(pathKey(root) + "/")
+  )
   return desktopSessionRecord(session, managed)
 }
 
 export interface SidebarConnection {
   baseUrl: string
   signal: AbortSignal
-  attachments: Pick<VykorClient["attachments"], "uploadDraft" | "draftStatus" | "getScoped" | "downloadScoped" | "discardDraft">
+  attachments: Pick<
+    VykorClient["attachments"],
+    "uploadDraft" | "draftStatus" | "getScoped" | "downloadScoped" | "discardDraft"
+  >
   libraryID?: string
-  clientID?: string
+  prepare: VykorClient["session"]["prepare"]
   library: VykorClient["session"]["library"]
   writeAccess: VykorClient["session"]["writeAccess"]
   prompt: VykorClient["session"]["prompt"]
@@ -58,22 +79,49 @@ export interface SidebarConnection {
   cancelQueuedPrompt: VykorClient["session"]["cancelQueuedPrompt"]
   interrupt: VykorClient["session"]["interrupt"]
   replyPermission: VykorClient["session"]["replyPermission"]
-  listFiles(sessionID: string, path: string, signal: AbortSignal): ReturnType<VykorClient["file"]["list"]>
-  readFile(sessionID: string, path: string, signal: AbortSignal): ReturnType<VykorClient["file"]["readText"]>
-  readPart(input: Parameters<VykorClient["session"]["messagePart"]>[0], signal: AbortSignal): ReturnType<VykorClient["session"]["messagePart"]>
-  readPartImage(input: Parameters<VykorClient["session"]["messagePartImage"]>[0], signal: AbortSignal): ReturnType<VykorClient["session"]["messagePartImage"]>
+  listFiles(
+    sessionID: string,
+    path: string,
+    signal: AbortSignal
+  ): ReturnType<VykorClient["file"]["list"]>
+  readFile(
+    sessionID: string,
+    path: string,
+    signal: AbortSignal
+  ): ReturnType<VykorClient["file"]["readText"]>
+  readPart(
+    input: Parameters<VykorClient["session"]["messagePart"]>[0],
+    signal: AbortSignal
+  ): ReturnType<VykorClient["session"]["messagePart"]>
+  readPartImage(
+    input: Parameters<VykorClient["session"]["messagePartImage"]>[0],
+    signal: AbortSignal
+  ): ReturnType<VykorClient["session"]["messagePartImage"]>
   observeActivity: VykorClient["session"]["activity"]
-  observe(sessionID: string, signal: AbortSignal, agent?: AgentSessionViewTarget): AsyncIterable<SessionSubscriptionView>
+  observe(
+    sessionID: string,
+    signal: AbortSignal,
+    agent?: AgentSessionViewTarget
+  ): AsyncIterable<SessionSubscriptionView>
   list(host?: DesktopSessionHostInfo): Promise<{
     projects: DesktopProject[]
     sessions: DesktopSessionRecord[]
     archivedSessions: DesktopSessionRecord[]
   }>
-  search(query: string, signal?: AbortSignal, host?: DesktopSessionHostInfo): Promise<DesktopSessionSearchResult[]>
+  search(
+    query: string,
+    signal?: AbortSignal,
+    host?: DesktopSessionHostInfo
+  ): Promise<DesktopSessionSearchResult[]>
 }
 
 export class SidebarQuery {
-  private current?: { credential: DesktopSessionConnection; connection: SidebarConnection; abort: AbortController; timer?: ReturnType<typeof setTimeout> }
+  private current?: {
+    credential: DesktopSessionConnection
+    connection: SidebarConnection
+    abort: AbortController
+    timer?: ReturnType<typeof setTimeout>
+  }
   private readonly listeners = new Set<() => void>()
   private version = 0
   reason = "请先连接 daemon 并授权会话列表。"
@@ -82,56 +130,81 @@ export class SidebarQuery {
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
-    return () => { this.listeners.delete(listener) }
+    return () => {
+      this.listeners.delete(listener)
+    }
   }
 
   revision = (): number => this.version
 
-  get connection(): SidebarConnection | undefined { return this.current?.connection }
+  get connection(): SidebarConnection | undefined {
+    return this.current?.connection
+  }
 
-  connect(credential: Pick<DesktopSessionConnection, "baseUrl" | "token"> & { expiresAt?: number }): SidebarConnection {
+  connect(
+    credential: Pick<DesktopSessionConnection, "baseUrl" | "token"> & { expiresAt?: number }
+  ): SidebarConnection {
     const baseUrl = normalizeDaemonBaseUrl(credential.baseUrl)
     const token = credential.token.trim()
     const expiresAt = credential.expiresAt ?? Infinity
     if (this.current?.credential.baseUrl === baseUrl && this.current.credential.token === token)
       return this.current.connection
     this.disconnect("会话连接已切换。")
-    if (!/^https:\/\//.test(baseUrl) && !["127.0.0.1", "localhost", "[::1]"].includes(new URL(baseUrl).hostname))
+    if (
+      !/^https:\/\//.test(baseUrl) &&
+      !["127.0.0.1", "localhost", "[::1]"].includes(new URL(baseUrl).hostname)
+    )
       throw new Error("非本机 daemon 地址必须使用 HTTPS。")
     if (!SESSION_ACCESS_TOKEN_PATTERN.test(token))
       throw new Error("请输入由 daemon 签发的普通会话凭据。")
     if (expiresAt <= Date.now()) throw new Error("会话凭据已过期，请重新授权。")
     const abort = new AbortController()
-    const client = new VykorClient({ baseUrl, token, handshakeTimeoutMs: 15_000,
-      fetch: (input, init) => (this.fetchImpl ?? fetch)(input, {
-        ...init,
-        signal: init?.signal ? AbortSignal.any([abort.signal, init.signal]) : abort.signal,
-      }),
+    const client = new VykorClient({
+      baseUrl,
+      token,
+      handshakeTimeoutMs: 15_000,
+      fetch: (input, init) =>
+        (this.fetchImpl ?? fetch)(input, {
+          ...init,
+          signal: init?.signal ? AbortSignal.any([abort.signal, init.signal]) : abort.signal,
+        }),
     })
     let libraryID: string | undefined
-    let clientID: string | undefined
     const rememberLibrary = (id: string) => {
-      if (libraryID !== undefined && libraryID !== id)
-        throw new VykorApiError("会话库已变化，请重新连接。", 409, null)
       libraryID = id
       return id
     }
     const handleError = (error: unknown, disconnectOnForbidden = false): void => {
-      if (error instanceof IncompatibleProtocolError ||
-        (error instanceof VykorApiError && (error.status === 401 || error.status === 426 || error.status === 409 ||
-          (disconnectOnForbidden && error.status === 403)))) {
+      if (
+        error instanceof IncompatibleProtocolError ||
+        (error instanceof VykorApiError &&
+          (error.status === 401 ||
+            error.status === 426 ||
+            error.status === 409 ||
+            (disconnectOnForbidden && error.status === 403)))
+      ) {
         this.disconnect(error.message)
       }
     }
-    const run = async <T,>(query: (signal: AbortSignal) => Promise<T>, caller?: AbortSignal, disconnectOnForbidden = true, write = false): Promise<T> => {
-      const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(15_000), ...(caller ? [caller] : [])])
+    const run = async <T>(
+      query: (signal: AbortSignal) => Promise<T>,
+      caller?: AbortSignal,
+      disconnectOnForbidden = true,
+      write = false
+    ): Promise<T> => {
+      const signal = AbortSignal.any([
+        abort.signal,
+        AbortSignal.timeout(15_000),
+        ...(caller ? [caller] : []),
+      ])
       try {
         const result = await query(signal)
         signal.throwIfAborted()
         return result
       } catch (error) {
         signal.throwIfAborted()
-        if (!write || error instanceof VykorApiError && error.status === 401) handleError(error, disconnectOnForbidden)
+        if (!write || (error instanceof VykorApiError && error.status === 401))
+          handleError(error, disconnectOnForbidden)
         throw error
       }
     }
@@ -145,54 +218,193 @@ export class SidebarQuery {
         downloadScoped: (input, options) => client.attachments.downloadScoped(input, options),
         discardDraft: client.attachments.discardDraft.bind(client.attachments),
       },
-      get libraryID() { return libraryID },
-      get clientID() { return clientID },
-      library: options => run(async signal => rememberLibrary(await client.session.library({ signal })), options?.signal, false),
-      writeAccess: options => run(async signal => {
-        const access = await client.session.writeAccess({ signal })
-        if (access.libraryID) rememberLibrary(access.libraryID)
-        clientID = access.clientID
-        return access
-      }, options?.signal, false, true),
-      prompt: (input, options) => run(signal => client.session.prompt(input, { signal }), options?.signal, false, true),
-      reconcilePrompt: (input, options) => run(signal => client.session.reconcilePrompt(input, { signal }), options?.signal, false, true),
-      create: (input, options) => run(signal => client.session.create(input, { signal }), options?.signal, false, true),
-      reconcileCreation: (input, options) => run(signal => client.session.reconcileCreation(input, { signal }), options?.signal, false, true),
-      createTemporary: (input, options) => run(signal => client.session.createTemporary(input, { signal }), options?.signal, false, true),
-      forkSideChat: (input, options) => run(signal => client.session.forkSideChat(input, { signal }), options?.signal, false, true),
-      temporaryStatus: (input, options) => run(signal => client.session.temporaryStatus(input, { signal }), options?.signal, false, true),
-      destroyTemporary: (input, options) => run(signal => client.session.destroyTemporary(input, { signal }), options?.signal, false, true),
-      agentStatus: (input, options) => run(signal => client.session.agentStatus(input, { signal }), options?.signal, false),
-      models: (input, options) => run(signal => client.session.models(input, { signal }), options?.signal, false, true),
-      composerCatalog: (input, options) => run(signal => client.session.composerCatalog(input, { signal }), options?.signal, false, true),
-      contextUsage: (input, options) => run(signal => client.session.contextUsage(input, { signal }), options?.signal, false, true),
-      rename: (input, options) => run(signal => client.session.rename(input, { signal }), options?.signal, false, true),
-      pin: (input, options) => run(signal => client.session.pin(input, { signal }), options?.signal, false, true),
-      configure: (input, options) => run(signal => client.session.configure(input, { signal }), options?.signal, false, true),
-      fork: (input, options) => run(signal => client.session.fork(input, { signal }), options?.signal, false, true),
-      archive: (input, options) => run(signal => client.session.archive(input, { signal }), options?.signal, false, true),
-      delete: (input, options) => run(signal => client.session.delete(input, { signal }), options?.signal, false, true),
-      compact: (input, options) => run(signal => client.session.compact(input, { signal }), options?.signal, false, true),
-      editLatestPrompt: (input, options) => run(signal => client.session.editLatestPrompt(input, { signal }), options?.signal, false, true),
-      goal: (input, options) => run(signal => client.session.goal(input, { signal }), options?.signal, false, true),
-      goalRequest: (input, options) => run(signal => client.session.goalRequest(input, { signal }), options?.signal, false, true),
-      createGoal: (input, options) => run(signal => client.session.createGoal(input, { signal }), options?.signal, false, true),
-      updateGoal: (input, options) => run(signal => client.session.updateGoal(input, { signal }), options?.signal, false, true),
-      applyGoalAction: (input, options) => run(signal => client.session.applyGoalAction(input, { signal }), options?.signal, false, true),
-      listWorkflows: (input, options) => run(signal => client.session.listWorkflows(input, { signal }), options?.signal, false, true),
-      readWorkflow: (input, options) => run(signal => client.session.readWorkflow(input, { signal }), options?.signal, false, true),
-      cancelWorkflow: (input, options) => run(signal => client.session.cancelWorkflow(input, { signal }), options?.signal, false, true),
-      capabilities: options => run(signal => client.protocol.capabilities({ ...options, signal }), options?.signal, false, true),
-      promoteQueuedPrompt: (input, options) => run(signal => client.session.promoteQueuedPrompt(input, { signal }), options?.signal, false, true),
-      cancelQueuedPrompt: (input, options) => run(signal => client.session.cancelQueuedPrompt(input, { signal }), options?.signal, false, true),
-      interrupt: (input, options) => run(signal => client.session.interrupt(input, { signal }), options?.signal, false, true),
-      replyPermission: (input, options) => run(signal => client.session.replyPermission(input, { signal }), options?.signal, false, true),
-      listFiles: (sessionID, path, signal) => run(
-        request => client.file.list({ sessionID, path }, { signal: request }), signal, false),
-      readFile: (sessionID, path, signal) => run(
-        request => client.file.readText({ sessionID, path }, { signal: request }), signal, false),
-      readPart: (input, signal) => run(
-        request => client.session.messagePart(input, { signal: request }), signal, false),
+      get libraryID() {
+        return libraryID
+      },
+      library: (options) =>
+        run(
+          async (signal) => rememberLibrary(await client.session.library({ signal })),
+          options?.signal,
+          false
+        ),
+      writeAccess: (options) =>
+        run(
+          async (signal) => {
+            const access = await client.session.writeAccess({ signal })
+            if (access.libraryID) rememberLibrary(access.libraryID)
+            return access
+          },
+          options?.signal,
+          false,
+          true
+        ),
+      prepare: (input, options) => client.session.prepare(input, options),
+      prompt: (input, options) =>
+        run((signal) => client.session.prompt(input, { signal }), options?.signal, false, true),
+      reconcilePrompt: (input, options) =>
+        run(
+          (signal) => client.session.reconcilePrompt(input, { signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      create: (input, options) =>
+        run((signal) => client.session.create(input, { signal }), options?.signal, false, true),
+      reconcileCreation: (input, options) =>
+        run(
+          (signal) => client.session.reconcileCreation(input, { signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      createTemporary: (input, options) =>
+        run(
+          (signal) => client.session.createTemporary(input, { signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      forkSideChat: (input, options) =>
+        run(
+          (signal) => client.session.forkSideChat(input, { signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      temporaryStatus: (input, options) =>
+        run(
+          (signal) => client.session.temporaryStatus(input, { signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      destroyTemporary: (input, options) =>
+        run(
+          (signal) => client.session.destroyTemporary(input, { signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      agentStatus: (input, options) =>
+        run((signal) => client.session.agentStatus(input, { signal }), options?.signal, false),
+      models: (input, options) =>
+        run((signal) => client.session.models(input, { signal }), options?.signal, false, true),
+      composerCatalog: (input, options) =>
+        run(
+          (signal) => client.session.composerCatalog(input, { signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      contextUsage: (input, options) =>
+        run(
+          (signal) => client.session.contextUsage(input, { signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      rename: (input, options) =>
+        run((signal) => client.session.rename(input, { signal }), options?.signal, false, true),
+      pin: (input, options) =>
+        run((signal) => client.session.pin(input, { signal }), options?.signal, false, true),
+      configure: (input, options) =>
+        run((signal) => client.session.configure(input, { signal }), options?.signal, false, true),
+      fork: (input, options) =>
+        run((signal) => client.session.fork(input, { signal }), options?.signal, false, true),
+      archive: (input, options) =>
+        run((signal) => client.session.archive(input, { signal }), options?.signal, false, true),
+      delete: (input, options) =>
+        run((signal) => client.session.delete(input, { signal }), options?.signal, false, true),
+      compact: (input, options) =>
+        run((signal) => client.session.compact(input, { signal }), options?.signal, false, true),
+      editLatestPrompt: (input, options) =>
+        run(
+          (signal) => client.session.editLatestPrompt(input, { signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      goal: (input, options) =>
+        run((signal) => client.session.goal(input, { signal }), options?.signal, false, true),
+      goalRequest: (input, options) =>
+        run(
+          (signal) => client.session.goalRequest(input, { signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      createGoal: (input, options) =>
+        run((signal) => client.session.createGoal(input, { signal }), options?.signal, false, true),
+      updateGoal: (input, options) =>
+        run((signal) => client.session.updateGoal(input, { signal }), options?.signal, false, true),
+      applyGoalAction: (input, options) =>
+        run(
+          (signal) => client.session.applyGoalAction(input, { signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      listWorkflows: (input, options) =>
+        run(
+          (signal) => client.session.listWorkflows(input, { signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      readWorkflow: (input, options) =>
+        run(
+          (signal) => client.session.readWorkflow(input, { signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      cancelWorkflow: (input, options) =>
+        run(
+          (signal) => client.session.cancelWorkflow(input, { signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      capabilities: (options) =>
+        run(
+          (signal) => client.protocol.capabilities({ ...options, signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      promoteQueuedPrompt: (input, options) =>
+        run(
+          (signal) => client.session.promoteQueuedPrompt(input, { signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      cancelQueuedPrompt: (input, options) =>
+        run(
+          (signal) => client.session.cancelQueuedPrompt(input, { signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      interrupt: (input, options) =>
+        run((signal) => client.session.interrupt(input, { signal }), options?.signal, false, true),
+      replyPermission: (input, options) =>
+        run(
+          (signal) => client.session.replyPermission(input, { signal }),
+          options?.signal,
+          false,
+          true
+        ),
+      listFiles: (sessionID, path, signal) =>
+        run((request) => client.file.list({ sessionID, path }, { signal: request }), signal, false),
+      readFile: (sessionID, path, signal) =>
+        run(
+          (request) => client.file.readText({ sessionID, path }, { signal: request }),
+          signal,
+          false
+        ),
+      readPart: (input, signal) =>
+        run((request) => client.session.messagePart(input, { signal: request }), signal, false),
       readPartImage: (input, signal) => client.session.messagePartImage(input, { signal }),
       async *observe(sessionID, caller, agent) {
         const signal = AbortSignal.any([abort.signal, caller])
@@ -208,7 +420,9 @@ export class SidebarQuery {
         }
       },
       async *observeActivity(options) {
-        const signal = options?.signal ? AbortSignal.any([abort.signal, options.signal]) : abort.signal
+        const signal = options?.signal
+          ? AbortSignal.any([abort.signal, options.signal])
+          : abort.signal
         try {
           yield* client.session.activity({ signal })
         } catch (error) {
@@ -217,35 +431,53 @@ export class SidebarQuery {
           throw error
         }
       },
-      list: host => run(async signal => {
-        const [records, projectRecords] = await Promise.all([
-          client.session.list({ includeArchived: true, limit: 400 }, { signal }),
-          client.session.projects({ signal }),
-        ])
-        const recordsByWorkspace = records.map(session => sidebarSession(session, host))
-        const channelPaths = new Set(recordsByWorkspace.filter(isChannelSession).map(item => pathKey(item.cwd)))
-        const legacyRoot = host?.documentsDir && pathKey(host.documentsDir) + "/Vykor/"
-        const projects = projectRecords.filter(project => {
-          const path = pathKey(project.path)
-          const legacy = legacyRoot && path.toLowerCase().startsWith(legacyRoot.toLowerCase())
-            && /^\d{4}-\d{2}-\d{2}\/x[1-9]\d*$/.test(path.slice(legacyRoot.length))
-          return !legacy && !channelPaths.has(path)
-        }).map(project => ({ ...project, available: true }))
-        const grouped = recordsByWorkspace.map(session =>
-          !session.projectId && !projects.some(project => samePath(project.path, session.cwd))
-            ? { ...session, workspaceMode: "outside_project" as const } : session)
-        return {
-          projects,
-          sessions: sortSessions(grouped.filter(session => session.status !== "archived")),
-          archivedSessions: sortSessions(grouped.filter(session => session.status === "archived")),
-        }
-      }),
-      search: (query, caller, host) => run(async signal =>
-        (await client.session.search({ query, limit: 30 }, { signal }))
-          .map(result => ({ ...result, session: sidebarSession(result.session, host) })), caller),
+      list: (host) =>
+        run(async (signal) => {
+          const [records, projectRecords] = await Promise.all([
+            client.session.list({ includeArchived: true, limit: 400 }, { signal }),
+            client.session.projects({ signal }),
+          ])
+          const recordsByWorkspace = records.map((session) => sidebarSession(session, host))
+          const channelPaths = new Set(
+            recordsByWorkspace.filter(isChannelSession).map((item) => pathKey(item.cwd))
+          )
+          const legacyRoot = host?.documentsDir && pathKey(host.documentsDir) + "/Vykor/"
+          const projects = projectRecords
+            .filter((project) => {
+              const path = pathKey(project.path)
+              const legacy =
+                legacyRoot &&
+                path.toLowerCase().startsWith(legacyRoot.toLowerCase()) &&
+                /^\d{4}-\d{2}-\d{2}\/x[1-9]\d*$/.test(path.slice(legacyRoot.length))
+              return !legacy && !channelPaths.has(path)
+            })
+            .map((project) => ({ ...project, available: true }))
+          const grouped = recordsByWorkspace.map((session) =>
+            !session.projectId && !projects.some((project) => samePath(project.path, session.cwd))
+              ? { ...session, workspaceMode: "outside_project" as const }
+              : session
+          )
+          return {
+            projects,
+            sessions: sortSessions(grouped.filter((session) => session.status !== "archived")),
+            archivedSessions: sortSessions(
+              grouped.filter((session) => session.status === "archived")
+            ),
+          }
+        }),
+      search: (query, caller, host) =>
+        run(
+          async (signal) =>
+            (await client.session.search({ query, limit: 30 }, { signal })).map((result) => ({
+              ...result,
+              session: sidebarSession(result.session, host),
+            })),
+          caller
+        ),
     }
     const timer = Number.isFinite(expiresAt)
-      ? setTimeout(() => this.disconnect("会话凭据已过期，请重新授权。"), expiresAt - Date.now()) : undefined
+      ? setTimeout(() => this.disconnect("会话凭据已过期，请重新授权。"), expiresAt - Date.now())
+      : undefined
     this.current = { credential: { baseUrl, token, expiresAt }, connection, abort, timer }
     this.notify()
     return connection

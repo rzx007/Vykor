@@ -8,19 +8,25 @@ import { CURRENT_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "@vykor/protoc
 import type { ContextService } from "../../../packages/server/src/application/settings-api.js";
 import { VykorHttpServer } from "../../../packages/server/src/http/server.js";
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 it.each(["temporary.destroy", "session.archive", "session.delete"] as const)(
   "finishes %s with two real SDK observers after an in-flight catalog read releases",
   async operation => {
     const directory = mkdtempSync(join(tmpdir(), "vykor-observed-close-"));
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const entered = deferred();
+    const release = deferred();
     const server = new VykorHttpServer({ storePath: join(directory, "sessions.db"), token: "instance", logger: () => {},
       getSettingsForCwd: async () => ({ model: "test" }) as never,
       services: { context: { composerCatalog: async () => {
         entered.resolve();
         await release.promise;
         return { commands: [], plugins: [], contextUsage: null };
-      } } as ContextService },
+      } } as unknown as ContextService },
     });
     const { url } = await server.listen();
     const lifetime = new AbortController();
@@ -42,15 +48,14 @@ it.each(["temporary.destroy", "session.archive", "session.delete"] as const)(
       };
       const client = await connect();
       const otherWindow = await connect();
-      const { libraryID, clientID } = await client.session.writeAccess();
-      const target = { libraryID: libraryID!, clientID: clientID!, sessionID: "temporary-" + randomUUID() };
+      const target = await client.session.prepare({ sessionID: "temporary-" + randomUUID() }, { temporary: operation === "temporary.destroy" });
       if (operation === "temporary.destroy") await client.session.createTemporary({ ...target, projectId: project.id });
       else {
         target.sessionID = "fork-" + randomUUID();
-        await client.session.fork({ sessionID: parent.id, libraryID: libraryID!, forkID: target.sessionID, copyHistory: false });
+        await client.session.fork({ sessionID: parent.id, forkID: target.sessionID, copyHistory: false });
       }
       const observe = async (reader: VykorClient) => {
-        const connected = Promise.withResolvers<void>();
+        const connected = deferred();
         observers.push((async () => {
           try {
             for await (const view of reader.session.subscribe({ sessionID: target.sessionID, signal: lifetime.signal }))
@@ -64,11 +69,11 @@ it.each(["temporary.destroy", "session.archive", "session.delete"] as const)(
       await observe(client);
       await observe(otherWindow);
       await expect.poll(() => server.application.events.subscriberCount).toBeGreaterThanOrEqual(2);
-      const ordinaryTarget = { sessionID: target.sessionID, libraryID: target.libraryID };
+      const ordinaryTarget = { sessionID: target.sessionID, recovery: target.recovery };
       const performClose = () => operation === "temporary.destroy" ? client.session.destroyTemporary(target)
         : operation === "session.archive" ? client.session.archive(ordinaryTarget) : client.session.delete(ordinaryTarget);
       let mutation: ReturnType<typeof server.application.control.acquireCwdMutation>;
-      await expect.poll(() => mutation ??= server.application.control.acquireCwdMutation(directory)).toBeDefined();
+      await expect.poll(() => mutation ??= server.application.control.acquireCwdMutation(directory), { timeout: 5_000 }).toBeDefined();
       try {
         await expect(performClose()).rejects.toMatchObject({ status: 409 });
         expect(server.store.sessions.get(target.sessionID)?.status).toBe("idle");

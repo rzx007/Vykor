@@ -80,12 +80,7 @@ export function WebSessionCreation({
     for (const key of Object.keys(localStorage)) {
       if (!key.startsWith(prefix)) continue
       const result = ordinarySessionCreationSchema.safeParse(JSON.parse(localStorage.getItem(key)!))
-      if (
-        result.success &&
-        result.data.libraryID === libraryID &&
-        key === prefix + result.data.sessionID
-      )
-        recovered.push(result.data)
+      if (result.success && key === prefix + result.data.sessionID) recovered.push(result.data)
     }
     return recovered
   }
@@ -130,7 +125,7 @@ export function WebSessionCreation({
     try {
       const reserved = original
         ? { input: original, retry: true }
-        : await withWebRecoveryLock(prefix, () => {
+        : await withWebRecoveryLock(prefix, async () => {
             if (connection.signal.aborted) throw connection.signal.reason
             const model = modelIndex ? models?.models[Number(modelIndex)] : undefined
             const workspace = projectId ? location : "current"
@@ -142,19 +137,19 @@ export function WebSessionCreation({
                 input.provider === model?.provider
             )
             if (previous) return { input: previous, retry: true }
-            const input: OrdinarySessionCreateInput = {
+            const input: OrdinarySessionCreateInput = await connection.prepare({
               sessionID: "ordinary-" + globalThis.crypto.randomUUID(),
-              libraryID,
               location: workspace,
               projectId: projectId || undefined,
               model: model?.id,
               provider: model?.provider,
-            }
+            })
             const attachments = attachmentDraft.current()
             const first: (PendingPromptSubmission & { libraryID: string }) | undefined =
               text.trim() || attachments.length
                 ? {
                     libraryID,
+                    recovery: input.recovery,
                     sessionId: input.sessionID,
                     id: "ordinary-" + crypto.randomUUID(),
                     content: text,

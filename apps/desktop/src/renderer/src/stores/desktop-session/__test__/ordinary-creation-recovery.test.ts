@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
+import { submitOrdinaryPrompt } from "../ordinary-prompt"
 import { decodeComposerRecovery } from "../composer-recovery"
 import { sidebarQuery } from "../sidebar-query"
 import { emptySessionView, resetDesktopSessionStore, sidebarFixture } from "../store-test-fixtures"
@@ -138,6 +139,7 @@ it("uses the project's plan default when choosing the first prompt's route", asy
     computer: { getSettings: async () => ({ enabled: true }) },
   } })
   const connection = sidebarQuery.connect(await scoped.readAccess())
+  const prepared = vi.spyOn(connection, "prepare")
   const catalog = vi.spyOn(connection, "models").mockResolvedValue({ models: [], workMode: "plan" })
   vi.spyOn(connection, "writeAccess").mockResolvedValue({
     libraryID: "fixture-library", operations: ["create", "create.reconcile", "prompt", "prompt.reconcile"],
@@ -158,5 +160,32 @@ it("uses the project's plan default when choosing the first prompt's route", asy
   expect(id).toBeTruthy()
   expect(catalog).toHaveBeenCalledWith({ projectId: project.id })
   expect(prompt).toHaveBeenCalledOnce()
+  for (const [input] of prepared.mock.calls) {
+    expect(input).not.toHaveProperty("libraryID")
+    expect(input).not.toHaveProperty("clientID")
+  }
+  expect(prompt.mock.calls[0]?.[0]).toHaveProperty("recovery", expect.any(String))
+  expect(prompt.mock.calls[0]?.[0]).not.toHaveProperty("libraryID")
   expect(hostSend).not.toHaveBeenCalled()
+})
+
+
+it("keeps a restored prompt without original scope pending after switching connections", async () => {
+  const restored = decodeComposerRecovery({ version: 1, drafts: {}, submissions: [{
+    id: inputID, sessionId: sessionID, items: [{ type: "text", text: "original prompt" }],
+    attachments: [], createdAt: 1, placement: "transcript",
+  }] })
+  sidebarQuery.connect({ baseUrl: "http://127.0.0.1:4310", token: "vks1_" + "a".repeat(64) })
+  const next = sidebarQuery.connect({ baseUrl: "http://127.0.0.1:4311", token: "vks1_" + "b".repeat(64) })
+  const prepare = vi.spyOn(next, "prepare").mockImplementation(async input => ({ ...input, recovery: "new-library-scope" }))
+  const prompt = vi.spyOn(next, "prompt")
+  const reconcile = vi.spyOn(next, "reconcilePrompt").mockResolvedValue({ status: "not_admitted" })
+  const save = vi.fn(() => true)
+  const pending = restored.sessionRuntimes[sessionID]!.pendingPromptSubmissions[inputID]!
+  await expect(submitOrdinaryPrompt(next, pending, { retry: true, save })).rejects.toThrow("原会话库")
+  expect(prepare).not.toHaveBeenCalled()
+  expect(prompt).not.toHaveBeenCalled()
+  expect(reconcile).not.toHaveBeenCalled()
+  expect(save).not.toHaveBeenCalled()
+  expect(pending.recovery).toBeUndefined()
 })

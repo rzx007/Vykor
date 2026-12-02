@@ -72,7 +72,8 @@ export const composerDraftSchema = z.object({
 })
 export const ordinarySessionCreationSchema = z.object({
   sessionID: string.min(1),
-  libraryID: string.min(1),
+  libraryID: string.min(1).optional(),
+  recovery: string.min(1).optional(),
   projectId: string.min(1).optional(),
   location: z.enum(["current", "worktree"]),
   model: string.min(1).optional(),
@@ -83,6 +84,8 @@ export const ordinarySessionCreationSchema = z.object({
 })
 
 export const composerSubmissionSchema = z.object({
+  recovery: string.min(1).optional(),
+  clientID: string.min(1).optional(),
   libraryID: string.min(1).optional(),
   creation: ordinarySessionCreationSchema.optional(),
   interactiveUiEnabled: z.literal(true).optional(),
@@ -115,18 +118,36 @@ export const composerRecoverySchema = z.object({
   version: z.literal(1),
   drafts: z.record(string, composerDraftSchema),
   submissions: z.array(composerSubmissionSchema),
-  pendingForks: z.record(string, z.string().regex(/^fork-[0-9a-f-]{36}$/)).optional(),
-  goalRequests: z.record(string, z.object({
-    mode: z.boolean(),
-    maxAutoTurns: z.number().int().nonnegative(),
-    tokenBudget: string.optional(),
-    editingGoal: z.object({ id: string.min(1), revision: z.number().int().nonnegative() }).optional(),
-    createdSessionId: string.min(1).optional(),
-    creation: ordinarySessionCreationSchema.optional(),
-    request: z.object({
-      id: string.min(1), fingerprint: string, libraryID: string.min(1),
-    }),
-  })).optional(),
+  pendingForks: z
+    .record(
+      string,
+      z.union([
+        z.string().regex(/^fork-[0-9a-f-]{36}$/),
+        z.object({ forkID: string.min(1), recovery: string.min(1) }),
+      ])
+    )
+    .optional(),
+  goalRequests: z
+    .record(
+      string,
+      z.object({
+        mode: z.boolean(),
+        maxAutoTurns: z.number().int().nonnegative(),
+        tokenBudget: string.optional(),
+        editingGoal: z
+          .object({ id: string.min(1), revision: z.number().int().nonnegative() })
+          .optional(),
+        createdSessionId: string.min(1).optional(),
+        creation: ordinarySessionCreationSchema.optional(),
+        request: z.object({
+          id: string.min(1),
+          fingerprint: string,
+          libraryID: string.min(1).optional(),
+          recovery: string.min(1).optional(),
+        }),
+      })
+    )
+    .optional(),
 })
 export const noteRecoverySchema = z.object({
   version: z.literal(1),

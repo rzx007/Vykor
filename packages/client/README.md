@@ -106,3 +106,6 @@ daemon 保存运行状态，客户端根据快照和事件恢复视图。 [事�
 ### 补充当前运行
 
 `sessions.admitPrompt` 接受 `delivery: "steer"` 和 `expectedActiveRunId`。SDK 在发起目标明确的请求前验证 `features.steer >= 2`。同一条输入重试仍带原 Input ID 和 Run ID，目标已过期则返回 409。
+
+
+普通 `client.session` 调用只需会话和消息等业务参数，SDK 自动绑定并补齐后台身份；创建、配置、队列、审批与临时会话遵循同一规则。跨刷新恢复时用 `session.prepare(input)` 保存 SDK 返回的完整记录；临时记录加 `{ temporary: true }`。SDK 沿原记录核对库与临时归属，不把旧请求自动迁到当前连接。详见[会话资源](src/resources/session/README.md)。

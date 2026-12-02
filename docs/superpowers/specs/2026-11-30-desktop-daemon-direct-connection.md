@@ -6,7 +6,7 @@
 
 **当前调用链。** Web 与 Desktop 的普通会话均由页面经 `@rzx/client` 请求 daemon，包括列表、会话文件、创建、消息及编辑、实时订阅、排队、停止、普通审批、附件、图片、分支、配置、目标和工作流。主聊天、临时聊天和侧聊复用普通正文；Agent 详情携带真实父会话和任务 ID，只读。Main 的会话绑定只供原生宿主核实当前文档与会话，绑定失败不接管普通数据请求。
 
-**临时会话与恢复。** 普通写权限描述提供库身份 `libraryID` 和当前内存归属 `clientID`。临时创建、状态和销毁必须携带原身份与原 ID；daemon 重启或原归属结束后，旧请求不能在新归属里重新建一个空会话。同一客户端先签新凭据再撤旧；最后有效凭据撤销或到期才清理临时树，断网不销毁。临时草稿与待核对请求只在本页内存，同 token 多页共享服务端授权客户端；显式关闭仅处理本页持有的 ID。持久副作用请求在发出前保存原 ID 和内容，结果不明先核对，不能改成新 ID 自动重试。
+**临时会话与恢复。** 普通写权限描述提供库身份 `libraryID` 和当前内存归属 `clientID`。临时创建、状态和销毁由 SDK 内部携带原身份与原 ID，业务调用不手工传 `libraryID` 或 `clientID`；daemon 重启或原归属结束后，旧请求不能在新归属里重新建一个空会话。同一客户端先签新凭据再撤旧；最后有效凭据撤销或到期才清理临时树，断网不销毁。临时草稿与待核对请求只在本页内存，同 token 多页共享服务端授权客户端；显式关闭仅处理本页持有的 ID。持久副作用请求在发出前保存原 ID 和内容，结果不明先核对，不能改成新 ID 自动重试。
 
 **Read 图片调用链。** 页面从原会话视图取得读取范围，以会话、消息、片段三个 ID 调用 `client.session.messagePartImage(...)`。daemon 先核对普通凭据与 Agent／侧聊归属，再查询实际成功的 Read 记录，从记录保存的宿主路径读取并检查图片；返回前复核授权、记录和当前路径所指的文件。展示路径不成为读取参数，也不开放任意文件接口。来源可能是 Agent 工作区或已授权附件缓存，均由 daemon 的实际记录决定。
 
@@ -46,8 +46,7 @@
 import { VykorClient } from "@rzx/client"
 
 const client = new VykorClient({ baseUrl, token })
-const libraryID = await client.session.library()
-composer.onSubmit(({ inputID, text }) => client.session.prompt({ libraryID, sessionID, inputID, text }))
+composer.onSubmit(({ inputID, text }) => client.session.prompt({ sessionID, inputID, text }))
 for await (const view of client.session.subscribe({ sessionID, signal })) {
   renderConversation(view.messages)
 }

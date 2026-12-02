@@ -76,7 +76,11 @@ export function forgetSessionGoals(
   }
 }
 
-export function createGoalActions({ get, set, projectDetailsCoordinator }: DesktopStoreContext): GoalActions {
+export function createGoalActions({
+  get,
+  set,
+  projectDetailsCoordinator,
+}: DesktopStoreContext): GoalActions {
   const reads = new Map<string, Promise<void>>()
   const refreshAgain = new Set<string>()
   const generations = new Map<string, number>()
@@ -176,10 +180,17 @@ export function createGoalActions({ get, set, projectDetailsCoordinator }: Deskt
       const view = get().sessionReadAccess
       const request = (async () => {
         try {
-          const goal = await connection.goal({ sessionID: sessionId }, { signal: view?.sessionID === sessionId ? view.signal : undefined })
+          const goal = await connection.goal(
+            { sessionID: sessionId },
+            { signal: view?.sessionID === sessionId ? view.signal : undefined }
+          )
           const state = get()
-          if ((generations.get(sessionId) ?? 0) === generation && !connection.signal.aborted &&
-              (state.activeSessionId === sessionId || state.sidebarScope?.sessions.has(sessionId))) saveGoal(sessionId, goal)
+          if (
+            (generations.get(sessionId) ?? 0) === generation &&
+            !connection.signal.aborted &&
+            (state.activeSessionId === sessionId || state.sidebarScope?.sessions.has(sessionId))
+          )
+            saveGoal(sessionId, goal)
         } catch {
           // Preserve the last known state during reconnect; the next event/read retries.
         } finally {
@@ -199,9 +210,14 @@ export function createGoalActions({ get, set, projectDetailsCoordinator }: Deskt
       if (scope === NEW_CONVERSATION_SCOPE && composer.creation) {
         const selected = state.workspaceMode === "project" ? state.selectedProject : null
         const registered = selected?.localOnly
-          ? state.projects.find(project => !project.localOnly && samePath(project.path, selected.path))
+          ? state.projects.find(
+              (project) => !project.localOnly && samePath(project.path, selected.path)
+            )
           : selected
-        if ((state.workspaceMode === "project" && !registered) || registered?.id !== composer.creation.projectId) {
+        if (
+          (state.workspaceMode === "project" && !registered) ||
+          registered?.id !== composer.creation.projectId
+        ) {
           updateComposer(scope, { error: "请切回原工作区，核对上次目标请求。" })
           return
         }
@@ -245,16 +261,27 @@ export function createGoalActions({ get, set, projectDetailsCoordinator }: Deskt
       })
       const previous = composer.request?.fingerprint === fingerprint ? composer.request : undefined
       const requestId = previous?.id ?? crypto.randomUUID()
-      const request = { fingerprint, id: requestId, libraryID: previous?.libraryID }
+      const request = {
+        fingerprint,
+        id: requestId,
+        recovery: previous?.recovery,
+        libraryID: previous?.libraryID,
+      }
       const connection = sidebarQuery.connection
       const currentView = state.sessionReadAccess
       const selection = projectDetailsCoordinator.currentSelection()
-      const verifySelection = () => !!connection && connection === sidebarQuery.connection &&
+      const verifySelection = () =>
+        !!connection &&
+        connection === sidebarQuery.connection &&
         (scope === NEW_CONVERSATION_SCOPE
-          ? get().activeSessionId === null && get().newConversationRuntime === state.newConversationRuntime &&
-            projectDetailsCoordinator.ownsSelection(selection) && get().workspaceMode === state.workspaceMode &&
+          ? get().activeSessionId === null &&
+            get().newConversationRuntime === state.newConversationRuntime &&
+            projectDetailsCoordinator.ownsSelection(selection) &&
+            get().workspaceMode === state.workspaceMode &&
             get().selectedProject?.id === state.selectedProject?.id
-          : currentView?.sessionID === modeKey && !currentView.signal.aborted && currentView === get().sessionReadAccess)
+          : currentView?.sessionID === modeKey &&
+            !currentView.signal.aborted &&
+            currentView === get().sessionReadAccess)
       const assertCurrent = () => {
         if (!verifySelection()) throw new Error("原会话选择已切换，请核对后重试。")
       }
@@ -266,28 +293,34 @@ export function createGoalActions({ get, set, projectDetailsCoordinator }: Deskt
         assertCurrent()
         const access = await connection!.writeAccess({ signal: currentView?.signal })
         assertCurrent()
-        const originalLibrary = composer.creation?.libraryID ?? previous?.libraryID ?? currentView?.libraryID
-        if (!access.libraryID || !access.operations.includes("goal.write") ||
-            originalLibrary && originalLibrary !== access.libraryID)
-          throw new Error("目标需要原会话库和写权限。")
-        request.libraryID = access.libraryID
+        if (!access.operations.includes("goal.write")) throw new Error("目标需要写权限。")
+        if (previous && !previous.recovery && !previous.libraryID)
+          throw new Error("原目标请求缺少原会话库，请保留记录并核对结果。")
+        request.recovery = (
+          await connection!.prepare(previous ?? { recovery: currentView?.recovery }, {
+            signal: currentView?.signal,
+            temporary: state.sessionView?.session.storage === "memory",
+          })
+        ).recovery
         updateComposer(scope, { request: { ...request } })
         if (!sessionId) {
           if (!state.selectedModel || (state.workspaceMode === "project" && !state.selectedProject))
             throw new Error("请先选择项目和模型。")
           const project = state.workspaceMode === "project" ? state.selectedProject : null
-          const resolved = project && !composer.creation ? await resolveProjectForSession(project, set) : project
+          const resolved =
+            project && !composer.creation ? await resolveProjectForSession(project, set) : project
           assertCurrent()
-          const creation = composer.creation ?? {
-            sessionID: "ordinary-" + crypto.randomUUID(),
-            libraryID: access.libraryID,
-            projectId: resolved?.id,
-            location: "current" as const,
-            model: state.selectedModel,
-            provider: state.selectedProvider ?? undefined,
-            ...state.newSessionModes,
-            effort: state.selectedEffort ?? undefined,
-          }
+          const creation =
+            composer.creation ??
+            (await connection!.prepare({
+              sessionID: "ordinary-" + crypto.randomUUID(),
+              projectId: resolved?.id,
+              location: "current" as const,
+              model: state.selectedModel,
+              provider: state.selectedProvider ?? undefined,
+              ...state.newSessionModes,
+              effort: state.selectedEffort ?? undefined,
+            }))
           updateComposer(scope, { creation })
           const created = await createOrdinarySession(connection!, creation, {
             retry: composer.creation !== undefined,
@@ -300,22 +333,43 @@ export function createGoalActions({ get, set, projectDetailsCoordinator }: Deskt
           set((current) => ({ sessions: upsertSession(current.sessions, session) }))
         }
         assertCurrent()
-        if (!isTransientComposerSession(get(), sessionId) && !await saveComposerRecovery(get()))
+        if (!isTransientComposerSession(get(), sessionId) && !(await saveComposerRecovery(get())))
           throw new Error("目标请求记录未保存，本次未提交。")
         assertCurrent()
         invalidateRead(sessionId)
-        const goal = await ordinarySessionWrite(sessionId, "goal.write", {
-          libraryID: access.libraryID, access: currentView, isCurrent: verifySelection,
-        }, async (client, target, options) => {
-          const payload = {
-            ...target, requestId, objective, items: document.items, attachments,
-            attachmentDraftIDs: attachmentDrafts.map(item => item.draftId),
+        const goal = await ordinarySessionWrite(
+          sessionId,
+          "goal.write",
+          {
+            recovery: request.recovery,
+            access: currentView,
+            isCurrent: verifySelection,
+          },
+          async (client, target, options) => {
+            const payload = {
+              ...target,
+              requestId,
+              objective,
+              items: document.items,
+              attachments,
+              attachmentDraftIDs: attachmentDrafts.map((item) => item.draftId),
+            }
+            if (previous) await client.goalRequest({ ...target, requestID: requestId }, options)
+            return editingGoal
+              ? client.updateGoal(
+                  {
+                    ...payload,
+                    goalID: editingGoal.id,
+                    expectedRevision: editingGoal.revision,
+                  },
+                  options
+                )
+              : client.createGoal(
+                  { ...payload, maxAutoTurns: composer.maxAutoTurns, tokenBudget },
+                  options
+                )
           }
-          if (previous) await client.goalRequest({ ...target, requestID: requestId }, options)
-          return editingGoal ? client.updateGoal({
-            ...payload, goalID: editingGoal.id, expectedRevision: editingGoal.revision,
-          }, options) : client.createGoal({ ...payload, maxAutoTurns: composer.maxAutoTurns, tokenBudget }, options)
-        })
+        )
         invalidateRead(sessionId)
         saveGoal(sessionId, goal)
         if (scope === NEW_CONVERSATION_SCOPE) assertCurrent()
@@ -381,24 +435,49 @@ export function createGoalActions({ get, set, projectDetailsCoordinator }: Deskt
         ...input,
       }
       const { sessionId: _, goalId, ...action } = actionInput
-      const libraryID = pending?.libraryID ?? (state.sessionView?.session.id === sessionId ? state.sessionView.libraryID : undefined)
+      const libraryID = pending?.libraryID
       updateComposer(scope, {
         busy: true,
         error: null,
-        request: { fingerprint, id: requestId, libraryID, actionInput },
+        request: {
+          fingerprint,
+          id: requestId,
+          recovery: pending?.recovery,
+          libraryID,
+          actionInput,
+        },
       })
       invalidateRead(sessionId)
       let cancelled = false
       try {
-        const saved = await ordinarySessionWrite(sessionId, "goal.write", {
-          libraryID, access: state.sessionReadAccess,
-          isCurrent: () => get().sessionReadAccess === state.sessionReadAccess && get().activeSessionId === sessionId,
-        }, async (client, target, options) => {
-          if (pending) await client.goalRequest({ ...target, requestID: requestId }, options)
-          if (input.action === "resume") await get().waitForPromptSubmissions(sessionId)
-          options.signal.throwIfAborted()
-          return client.applyGoalAction({ ...target, goalID: goalId, ...action }, options)
+        const connection = state.sessionReadAccess?.connection ?? sidebarQuery.connection
+        if (!connection) throw new Error("请重新连接原会话。")
+        if (pending && !pending.recovery && !pending.libraryID)
+          throw new Error("原目标请求缺少原会话库，请保留记录并核对结果。")
+        const prepared = await connection.prepare(
+          pending ?? { recovery: state.sessionReadAccess?.recovery },
+          { temporary: state.sessionView?.session.storage === "memory" }
+        )
+        updateComposer(scope, {
+          request: { fingerprint, id: requestId, recovery: prepared.recovery, actionInput },
         })
+        const saved = await ordinarySessionWrite(
+          sessionId,
+          "goal.write",
+          {
+            recovery: prepared.recovery,
+            access: state.sessionReadAccess,
+            isCurrent: () =>
+              get().sessionReadAccess === state.sessionReadAccess &&
+              get().activeSessionId === sessionId,
+          },
+          async (client, target, options) => {
+            if (pending) await client.goalRequest({ ...target, requestID: requestId }, options)
+            if (input.action === "resume") await get().waitForPromptSubmissions(sessionId)
+            options.signal.throwIfAborted()
+            return client.applyGoalAction({ ...target, goalID: goalId, ...action }, options)
+          }
+        )
         invalidateRead(sessionId)
         saveGoal(sessionId, saved)
         cancelled = saved.status === "cancelled"

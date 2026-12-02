@@ -370,9 +370,8 @@ it.each(worktreeEnvironments)("reads a real Desktop Git worktree using the %s se
     const { id: projectId } = await new ProjectResource(transport).inspect(project)
     const grant = await new SessionAccessResource(transport).issue({ projectIds: [projectId], operations: ["create"] })
     const scoped = new VykorClient({ baseUrl: options.baseUrl, token: grant.token })
-    const { libraryId: libraryID } = daemon.server.store
     const { session } = await scoped.session.create({
-      sessionID: "ordinary-" + randomUUID(), libraryID, projectId, location: "worktree",
+      sessionID: "ordinary-" + randomUUID(), projectId, location: "worktree",
     })
     expect(session.projectId).toBe(projectId)
     expect(session.cwd).not.toBe(project)
@@ -396,7 +395,7 @@ it.each(worktreeEnvironments)("reads a real Desktop Git worktree using the %s se
     await writeFile(join(project, ".vykor", "settings.json"), JSON.stringify({ permission: { mode: "full_access" } }))
     expect((await client.runtime.getDefaults()).approvalMode).toBe("ask")
     const { session: next } = await scoped.session.create({
-      sessionID: "ordinary-" + randomUUID(), libraryID, projectId, location: "current",
+      sessionID: "ordinary-" + randomUUID(), projectId, location: "current",
     })
     expect(next.metadata.runtime).toMatchObject({ approvalMode: "full_access", workMode: "execute" })
   } finally {

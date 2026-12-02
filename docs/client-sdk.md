@@ -167,15 +167,15 @@ HTTP 错误仍由 `VykorApiError` 携带 `status` 与原始 `body`，文件错�
 
 ## 观察单个会话
 
-可信聊天页面可以使用 `client.session.create`、`client.session.prompt` 和 `client.session.subscribe`。请求操作使用对象参数，`signal` 放在第二个参数。普通凭据由后台的可信签发方按项目和操作授予，`session.writeAccess()` 返回当前可用操作和库身份。使用创建接口时只传项目 ID、工作位置和可选模型，目录由后台决定。
+可信聊天页面可以使用 `client.session.create`、`client.session.prompt` 和 `client.session.subscribe`。请求操作使用对象参数，`signal` 放在第二个参数。普通凭据由后台的可信签发方按项目和操作授予，`session.writeAccess()` 返回当前可用操作和库身份。使用创建接口时只传项目 ID、工作位置和可选模型，目录由后台决定。`libraryID`、`clientID` 由 SDK 自动绑定和核实，业务调用无需传递；换库或临时归属变化会拒绝旧请求。临时请求的恢复记录使用 `prepare(input, { temporary: true })`。SDK 不自动选择本地存储，也不在结果不明时换新 ID 重试。
 
-创建和发送前保存请求。创建使用 `sessionID`，首条消息用独立的 `inputID`。这两个由页面保存的 ID 使用 `ordinary-` 加 UUID。只发送文本的临时脚本可省略 `prompt` 的输入 ID。要在刷新后找回原请求，必须预先保存原 ID、原请求、库身份，并用同一份内容调用 `reconcileCreation` 或 `reconcilePrompt`。发送核对返回 `not_admitted` 时，才用同一个输入 ID 重试。受理回执可以有运行 ID，运行状态和工具结果从订阅读取。
+创建和发送前保存请求。创建使用 `sessionID`，首条消息用独立的 `inputID`。这两个由页面保存的 ID 使用 `ordinary-` 加 UUID。只发送文本的临时脚本可省略 `prompt` 的输入 ID。要在刷新后找回原请求，先用 `client.session.prepare(input)` 取得带 SDK 恢复信息的请求，再保存整条记录，并用同一份内容调用 `reconcileCreation` 或 `reconcilePrompt`。发送核对返回 `not_admitted` 时，才用同一个输入 ID 重试。受理回执可以有运行 ID，运行状态和工具结果从订阅读取。
 
 队列操作分别使用 `session.promoteQueuedPrompt` 和 `session.cancelQueuedPrompt`。停止用 `session.interrupt`，同时传目标运行 ID。普通审批用 `session.replyPermission`，传会话、审批和运行 ID。原来的 `sessions` 和 `permissions` 方法仍可供 CLI、TUI 及原生入口使用。[可运行的普通会话示例](../apps/client-docs/examples/node/ordinary-session.ts)
 
-信任的 CLI 可以用 `vykor daemon session-access issue --session-operations` 授予改名、置顶、会话配置、持久分支、归档、删除、历史编辑、压缩、Goal 和工作流停止。比如 `client.session.rename({ sessionID, libraryID, title }, { signal })`。读取输入目录用 `client.session.composerCatalog({ sessionID }, { signal })`，新草稿可传已授权的 `projectId`。动态能力从协议握手和 `client.session.writeAccess()` 查询。普通凭据可查询所属会话的工作流，使用相同的目标调用 `cancelWorkflow`。全局设置、密钥和安装管理由单独的管理入口办理。
+信任的 CLI 可以用 `vykor daemon session-access issue --session-operations` 授予改名、置顶、会话配置、持久分支、归档、删除、历史编辑、压缩、Goal 和工作流停止。比如 `client.session.rename({ sessionID, title }, { signal })`。读取输入目录用 `client.session.composerCatalog({ sessionID }, { signal })`，新草稿可传已授权的 `projectId`。动态能力从协议握手和 `client.session.writeAccess()` 查询。普通凭据可查询所属会话的工作流，使用相同的目标调用 `cancelWorkflow`。全局设置、密钥和安装管理由单独的管理入口办理。
 
-持久分支使用 `client.session.fork({ sessionID, libraryID, forkID, afterMessageId }, { signal })`。要核对丢失的回包，调用方先保存 `fork-` 加 UUID 的 `forkID`，然后用相同切点和 ID 重试。daemon 把分支和受理记录一起提交。原分支已删除时返回 410，原请求到此结束。
+持久分支使用 `client.session.fork({ sessionID, forkID, afterMessageId }, { signal })`。要核对丢失的回包，调用方先保存 `fork-` 加 UUID 的 `forkID`，然后用相同切点和 ID 重试。daemon 把分支和受理记录一起提交。原分支已删除时返回 410，原请求到此结束。
 
 ```ts
 const client = new VykorClient({ baseUrl, token });

@@ -60,18 +60,26 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
     sessionId: string,
     operation: SessionWriteOperation,
     submit: Parameters<typeof ordinarySessionWrite<SessionRecord>>[3],
-    isCurrent?: () => boolean,
+    isCurrent?: () => boolean
   ) => {
     const state = get()
-    const session = state.sessionView?.session.id === sessionId ? state.sessionView.session
-      : [...state.sessions, ...state.archivedSessions].find(item => item.id === sessionId)
+    const session =
+      state.sessionView?.session.id === sessionId
+        ? state.sessionView.session
+        : [...state.sessions, ...state.archivedSessions].find((item) => item.id === sessionId)
     const active = state.activeSessionId === sessionId
     const selection = primaryNavigationGeneration
-    const record = await ordinarySessionWrite(sessionId, operation, {
-      libraryID: state.sessionView?.session.id === sessionId ? state.sessionView.libraryID : undefined,
-      access: state.sessionReadAccess?.sessionID === sessionId ? state.sessionReadAccess : undefined,
-      isCurrent: () => (!active || primaryNavigationGeneration === selection) && (!isCurrent || isCurrent()),
-    }, submit)
+    const record = await ordinarySessionWrite(
+      sessionId,
+      operation,
+      {
+        access:
+          state.sessionReadAccess?.sessionID === sessionId ? state.sessionReadAccess : undefined,
+        isCurrent: () =>
+          (!active || primaryNavigationGeneration === selection) && (!isCurrent || isCurrent()),
+      },
+      submit
+    )
     return desktopSessionRecord(record, session?.workspaceMode === "outside_project")
   }
   const advancePrimaryNavigation = (): number => {
@@ -116,7 +124,7 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       if (view?.session.id !== sessionId || navigationGeneration !== primaryNavigationGeneration)
         return "cancelled"
       if (projectDetailsCoordinator.ownsSelection(projectSelectionGeneration))
-        set(state => resolveSessionWorkspace(state.projects, view.session))
+        set((state) => resolveSessionWorkspace(state.projects, view.session))
 
       get().markActivitySessionRead(sessionId)
       const workspace = resolveSessionWorkspace(get().projects, view.session)
@@ -129,7 +137,8 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
         const path = workspace.selectedProject.path
         const isCurrent = () =>
           primaryNavigationGeneration === navigationGeneration &&
-          get().activeSessionId === sessionId && get().selectedProject?.id === projectId &&
+          get().activeSessionId === sessionId &&
+          get().selectedProject?.id === projectId &&
           projectDetailsCoordinator.ownsDetails(projectId, projectDetailsGeneration)
         const inspectProject = async () => {
           try {
@@ -138,7 +147,8 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
             set((state) => ({
               projects: upsertProject(state.projects, details.project),
               selectedProject: details.project,
-              selectedProjectGit: details.git ?? Boolean(details.branch || details.branches?.length),
+              selectedProjectGit:
+                details.git ?? Boolean(details.branch || details.branches?.length),
               selectedProjectGitCheckedAt: Date.now(),
               branch: details.branch,
               branches: details.branches ?? [],
@@ -165,7 +175,10 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
         if (!operation || operation.phase !== "pending") {
           return state
         }
-        if (state.activeSessionId !== sessionId || navigationGeneration !== primaryNavigationGeneration) {
+        if (
+          state.activeSessionId !== sessionId ||
+          navigationGeneration !== primaryNavigationGeneration
+        ) {
           return {
             sessionRuntimes: {
               ...state.sessionRuntimes,
@@ -196,16 +209,26 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
     set((state) => ({ pendingModeChanges: { ...state.pendingModeChanges, [sessionId]: true } }))
     try {
       const { permissionMode, workMode } = input
-      const session = await writeSession(sessionId, "session.configure",
-        (connection, target, options) => connection.configure({ ...target, permissionMode, workMode }, options), isCurrent)
+      const session = await writeSession(
+        sessionId,
+        "session.configure",
+        (connection, target, options) =>
+          connection.configure({ ...target, permissionMode, workMode }, options),
+        isCurrent
+      )
       if (isCurrent && !isCurrent()) return
       set((state) => ({
         sessions: upsertSession(state.sessions, session),
-        ...(state.activeSessionId === sessionId ? {
-          selectedPermissionMode: sessionPermissionMode(session, state.selectedPermissionMode),
-          selectedWorkMode: sessionWorkMode(session),
-        } : {}),
-        sessionView: state.sessionView?.session.id === sessionId ? { ...state.sessionView, session } : state.sessionView,
+        ...(state.activeSessionId === sessionId
+          ? {
+              selectedPermissionMode: sessionPermissionMode(session, state.selectedPermissionMode),
+              selectedWorkMode: sessionWorkMode(session),
+            }
+          : {}),
+        sessionView:
+          state.sessionView?.session.id === sessionId
+            ? { ...state.sessionView, session }
+            : state.sessionView,
       }))
     } catch (error) {
       toast.error("模式未能保存", errorMessage(error))
@@ -249,7 +272,7 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
     },
 
     async selectPermissionMode(permissionMode) {
-      set(state => ({
+      set((state) => ({
         selectedPermissionMode: permissionMode,
         newSessionModes: { ...state.newSessionModes, permissionMode },
       }))
@@ -270,8 +293,16 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       const generation = nextRuntimeConfigGeneration(sessionId)
       const previousContextWindow =
         get().activeSessionId === sessionId ? get().contextUsageSnapshot?.contextWindow : undefined
-      const session = await writeSession(sessionId, "session.configure", (connection, input, options) =>
-        connection.configure({ ...input, model: model.id, provider: model.providerName }, options), isCurrent)
+      const session = await writeSession(
+        sessionId,
+        "session.configure",
+        (connection, input, options) =>
+          connection.configure(
+            { ...input, model: model.id, provider: model.providerName },
+            options
+          ),
+        isCurrent
+      )
       if (isCurrent && !isCurrent()) return
       if (runtimeConfigGeneration.get(sessionId) !== generation) return
       set((state) => ({
@@ -300,8 +331,12 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
 
     async updateSessionEffort(sessionId, effort, isCurrent) {
       const generation = nextRuntimeConfigGeneration(sessionId)
-      const session = await writeSession(sessionId, "session.configure",
-        (connection, input, options) => connection.configure({ ...input, effort }, options), isCurrent)
+      const session = await writeSession(
+        sessionId,
+        "session.configure",
+        (connection, input, options) => connection.configure({ ...input, effort }, options),
+        isCurrent
+      )
       if (isCurrent && !isCurrent()) return
       if (runtimeConfigGeneration.get(sessionId) !== generation) return
       set((state) => ({
@@ -318,8 +353,12 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
     async updateSessionPluginSelection(sessionId, preferences, isCurrent) {
       const generation = (pluginSelectionGeneration.get(sessionId) ?? 0) + 1
       pluginSelectionGeneration.set(sessionId, generation)
-      const session = await writeSession(sessionId, "session.configure",
-        (connection, input, options) => connection.configure({ ...input, ...preferences }, options), isCurrent)
+      const session = await writeSession(
+        sessionId,
+        "session.configure",
+        (connection, input, options) => connection.configure({ ...input, ...preferences }, options),
+        isCurrent
+      )
       if (isCurrent && !isCurrent()) return
       if (pluginSelectionGeneration.get(sessionId) !== generation) return
       set((state) => ({
@@ -391,34 +430,74 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       if (!sessionId) throw new Error("会话 ID 不能为空")
       const navigationOwnerSessionId = get().activeSessionId
       const navigationOwnerGeneration = primaryNavigationGeneration
-      const session = await writeSession(sessionId, "session.fork", async (connection, input, request) => {
-        await get().restoreComposerRecovery()
-        const key = JSON.stringify([input.libraryID, sessionId, options?.beforeMessageId, options?.afterMessageId])
-        const forkID = get().pendingForks[key] ?? "fork-" + crypto.randomUUID()
-        set(state => ({ pendingForks: { ...state.pendingForks, [key]: forkID } }))
-        if (!await saveComposerRecovery(get())) throw new Error("分支创建记录未保存，本次未提交。")
-        request.signal.throwIfAborted()
-        if (navigationOwnerSessionId === sessionId && primaryNavigationGeneration !== navigationOwnerGeneration)
-          throw new Error("原会话选择已切换，请核对后重试。")
-        const forget = () => {
-          set(state => {
-            if (state.pendingForks[key] !== forkID) return state
-            const { [key]: _, ...pendingForks } = state.pendingForks
-            return { pendingForks }
-          })
-          void saveComposerRecovery(get())
-        }
-        try {
-          const saved = await connection.fork({ ...input, ...options, forkID }, request)
-          forget()
-          return saved
-        } catch (error) {
-          if (error instanceof VykorApiError && error.status === 410 &&
-              (error.body as { code?: unknown } | null)?.code === "ordinary_fork_deleted")
+      const session = await writeSession(
+        sessionId,
+        "session.fork",
+        async (connection, input, request) => {
+          await get().restoreComposerRecovery()
+          const key = JSON.stringify([
+            get().sessionView?.libraryID,
+            sessionId,
+            options?.beforeMessageId,
+            options?.afterMessageId,
+          ])
+          const previous = get().pendingForks[key]
+          const forkID =
+            typeof previous === "string"
+              ? previous
+              : (previous?.forkID ?? "fork-" + crypto.randomUUID())
+          const prepared = await connection.prepare(
+            {
+              ...input,
+              ...options,
+              forkID,
+              ...(typeof previous === "object"
+                ? { recovery: previous.recovery }
+                : typeof previous === "string"
+                  ? { libraryID: JSON.parse(key)[0] }
+                  : {}),
+            },
+            request
+          )
+          set((state) => ({
+            pendingForks: { ...state.pendingForks, [key]: { forkID, recovery: prepared.recovery } },
+          }))
+          if (!(await saveComposerRecovery(get())))
+            throw new Error("分支创建记录未保存，本次未提交。")
+          request.signal.throwIfAborted()
+          if (
+            navigationOwnerSessionId === sessionId &&
+            primaryNavigationGeneration !== navigationOwnerGeneration
+          )
+            throw new Error("原会话选择已切换，请核对后重试。")
+          const forget = () => {
+            set((state) => {
+              if (
+                (typeof state.pendingForks[key] === "string"
+                  ? state.pendingForks[key]
+                  : (state.pendingForks[key] as { forkID: string } | undefined)?.forkID) !== forkID
+              )
+                return state
+              const { [key]: _, ...pendingForks } = state.pendingForks
+              return { pendingForks }
+            })
+            void saveComposerRecovery(get())
+          }
+          try {
+            const saved = await connection.fork(prepared, request)
             forget()
-          throw error
+            return saved
+          } catch (error) {
+            if (
+              error instanceof VykorApiError &&
+              error.status === 410 &&
+              (error.body as { code?: unknown } | null)?.code === "ordinary_fork_deleted"
+            )
+              forget()
+            throw error
+          }
         }
-      })
+      )
       set((state) => ({
         sessions: upsertSession(state.sessions, session),
         archivedSessions: state.archivedSessions.filter((item) => item.id !== session.id),
@@ -435,8 +514,12 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
     async renameSession(sessionId, title) {
       const normalizedTitle = title.replace(/\s+/g, " ").trim()
       if (!normalizedTitle) return
-      const session = await writeSession(sessionId, "session.rename", (connection, input, options) =>
-        connection.rename({ ...input, title: normalizedTitle }, options))
+      const session = await writeSession(
+        sessionId,
+        "session.rename",
+        (connection, input, options) =>
+          connection.rename({ ...input, title: normalizedTitle }, options)
+      )
       set((state) => ({
         sessions: upsertSession(state.sessions, session),
         sessionView:
@@ -450,7 +533,8 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       const existing = get().sessions.find((session) => session.id === sessionId)
       if (!existing) return
       const session = await writeSession(sessionId, "session.pin", (connection, input, options) =>
-        connection.pin({ ...input, pinned: !isSessionPinned(existing) }, options))
+        connection.pin({ ...input, pinned: !isSessionPinned(existing) }, options)
+      )
       set((state) => ({
         sessions: upsertSession(state.sessions, session),
         sessionView:
@@ -465,8 +549,11 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       if (!existing) return
       const invalidatesPrimaryNavigation = get().activeSessionId === sessionId
       if (invalidatesPrimaryNavigation) advancePrimaryNavigation()
-      const archived = await writeSession(sessionId, "session.archive", (connection, input, options) =>
-        connection.archive(input, options))
+      const archived = await writeSession(
+        sessionId,
+        "session.archive",
+        (connection, input, options) => connection.archive(input, options)
+      )
       const isActive = get().activeSessionId === sessionId
       set((state) => ({
         ...(isActive ? resolveSessionWorkspace(state.projects, existing) : {}),
@@ -501,12 +588,20 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       if (invalidatesPrimaryNavigation) advancePrimaryNavigation()
       const state = get()
       const expected = {
-        libraryID: state.sessionView?.session.id === sessionId ? state.sessionView.libraryID : undefined,
-        access: state.sessionReadAccess?.sessionID === sessionId ? state.sessionReadAccess : undefined,
+        access:
+          state.sessionReadAccess?.sessionID === sessionId ? state.sessionReadAccess : undefined,
       }
-      const deletedSessionIds = existing.storage === "memory"
-        ? await destroyOwnedTemporary(sessionId, expected, existing.parentId).then(() => [sessionId])
-        : await ordinarySessionWrite(sessionId, "session.delete", expected, (connection, input, options) => connection.delete(input, options))
+      const deletedSessionIds =
+        existing.storage === "memory"
+          ? await destroyOwnedTemporary(sessionId, expected, existing.parentId).then(() => [
+              sessionId,
+            ])
+          : await ordinarySessionWrite(
+              sessionId,
+              "session.delete",
+              expected,
+              (connection, input, options) => connection.delete(input, options)
+            )
       const deleted = new Set(deletedSessionIds)
       const activeSessionId = get().activeSessionId
       const isActive = activeSessionId !== null && deleted.has(activeSessionId)
@@ -556,7 +651,8 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       const state = get()
       const sessionId = state.activeSessionId ?? undefined
       const connection = sidebarQuery.connection
-      const access = state.sessionReadAccess?.sessionID === sessionId ? state.sessionReadAccess : undefined
+      const access =
+        state.sessionReadAccess?.sessionID === sessionId ? state.sessionReadAccess : undefined
       const request = (async (): Promise<boolean | void> => {
         let parsed: ReturnType<typeof parseDesktopContextUsageSnapshot> = null
         try {
@@ -567,19 +663,33 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
             parsed = parseDesktopContextUsageSnapshot(fromCatalog)
           } else if (connection && !state.selectedProject?.localOnly) {
             parsed = parseDesktopContextUsageSnapshot(
-              (await connection.contextUsage({
-                ...(sessionId ? { sessionID: sessionId } : state.workspaceMode === "project" ? { projectId: state.selectedProject?.id } : {}),
-                ...(options?.refresh !== undefined ? { refresh: options.refresh } : {}),
-                ...(options?.previousContextWindow !== undefined
-                  ? { previousContextWindow: options.previousContextWindow }
-                  : {}),
-              }, { signal: access?.signal })).snapshot
+              (
+                await connection.contextUsage(
+                  {
+                    ...(sessionId
+                      ? { sessionID: sessionId }
+                      : state.workspaceMode === "project"
+                        ? { projectId: state.selectedProject?.id }
+                        : {}),
+                    ...(options?.refresh !== undefined ? { refresh: options.refresh } : {}),
+                    ...(options?.previousContextWindow !== undefined
+                      ? { previousContextWindow: options.previousContextWindow }
+                      : {}),
+                  },
+                  { signal: access?.signal }
+                )
+              ).snapshot
             )
           }
         } catch {
           // 保留上次成功快照，由显式打开面板的调用方显示失败。
         }
-        if ((get().activeSessionId ?? undefined) !== sessionId || connection?.signal.aborted || access?.signal.aborted) return
+        if (
+          (get().activeSessionId ?? undefined) !== sessionId ||
+          connection?.signal.aborted ||
+          access?.signal.aborted
+        )
+          return
         // 后台刷新接替了同会话读取时，让面板等待最新结果，不能提前结束加载。
         if (generation !== contextUsageGeneration) return latestContextUsageRequest
         if (!parsed) return false
@@ -590,7 +700,6 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       return request
     },
   }
-
 }
 
 function removeSessionRuntimes(

@@ -45,3 +45,24 @@ it("checks overlapping observers independently and retains the highest cursor fo
   await observeSession(connection, "ordinary", () => {}, errors, connection.signal)
   expect(errors).toHaveBeenCalledExactlyOnceWith(expect.any(StaleSessionSnapshotError))
 })
+
+
+it("keeps the SDK's temporary owner record across reconnects and stops when it expires", async () => {
+  const snapshot = { libraryID: "library", cursor: 1, session: { id: "temporary", storage: "memory" } } as SessionSubscriptionView
+  const prepare = vi.fn().mockResolvedValueOnce({ sessionID: "temporary", recovery: "opaque-original-owner" })
+    .mockRejectedValueOnce(new Error("original owner changed"))
+  const connection = { signal: new AbortController().signal, prepare, async *observe() {
+    yield { ...snapshot, status: "connected" }
+    yield { ...snapshot, status: "reconnecting" }
+    yield { ...snapshot, status: "connected" }
+  } } as unknown as SidebarConnection
+  const update = vi.fn(), errors = vi.fn()
+  await observeSession(connection, "temporary", update, errors, connection.signal)
+  expect(prepare).toHaveBeenNthCalledWith(1, { sessionID: "temporary" }, expect.objectContaining({ temporary: true }))
+  expect(prepare).toHaveBeenNthCalledWith(2, { sessionID: "temporary", recovery: "opaque-original-owner" }, expect.objectContaining({ temporary: true }))
+  expect(update).toHaveBeenCalledTimes(2)
+  expect(update.mock.calls[0]?.[1]).toHaveProperty("recovery", "opaque-original-owner")
+  expect(update.mock.calls[0]?.[1].signal.aborted).toBe(true)
+  expect(update.mock.calls[1]?.[1]).toBeUndefined()
+  expect(errors).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: "original owner changed" }))
+})

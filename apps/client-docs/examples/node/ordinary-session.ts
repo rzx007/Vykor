@@ -9,7 +9,6 @@ if (!VYKOR_BASE_URL || !VYKOR_TOKEN || !VYKOR_PROJECT_ID || !recordPath)
 
 const client = new VykorClient({ baseUrl: VYKOR_BASE_URL, token: VYKOR_TOKEN });
 const request = { signal: AbortSignal.timeout(15_000) };
-const libraryID = await client.session.library(request);
 type RequestRecord = { creation: OrdinarySessionCreateInput; inputID: string; text: string };
 let saved: RequestRecord;
 try {
@@ -17,19 +16,19 @@ try {
 } catch (error) {
   if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   saved = {
-    creation: { libraryID, sessionID: "ordinary-" + randomUUID(), projectId: VYKOR_PROJECT_ID, location: "current" },
+    creation: await client.session.prepare({ sessionID: "ordinary-" + randomUUID(), projectId: VYKOR_PROJECT_ID, location: "current" as const }, request),
     inputID: "ordinary-" + randomUUID(), text,
   };
   writeFileSync(recordPath, JSON.stringify(saved, null, 2), { flag: "wx", mode: 0o600 });
 }
-if (saved.creation.libraryID !== libraryID) throw new Error("请用原会话库核对这份记录。");
+saved.creation = await client.session.prepare(saved.creation, request);
 
 const creation = await client.session.reconcileCreation(saved.creation, request);
 if (creation.status === "unknown") throw new Error("原创建结果仍待核对。");
 const { session } = creation.status === "created" ? creation : await client.session.create(saved.creation, request);
 console.log("会话", session.id, session.cwd);
 
-const prompt = { libraryID, sessionID: session.id, inputID: saved.inputID, text: saved.text };
+const prompt = { recovery: saved.creation.recovery, sessionID: session.id, inputID: saved.inputID, text: saved.text };
 const known = await client.session.reconcilePrompt(prompt, request);
 if (known.status === "unknown") throw new Error("原发送结果仍待核对。");
 const receipt = known.status === "admitted" ? known : await client.session.prompt(prompt, request);

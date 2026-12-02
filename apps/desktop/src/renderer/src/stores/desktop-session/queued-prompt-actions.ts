@@ -43,7 +43,7 @@ export function createQueuedPromptActions(
     runId: string,
     targetSessionId: string | undefined,
     observed: SessionReadAccess | undefined,
-    expectedActiveRunId?: string,
+    expectedActiveRunId?: string
   ): Promise<void> {
     const state = get()
     const sessionId = targetSessionId ?? state.activeSessionId
@@ -55,30 +55,40 @@ export function createQueuedPromptActions(
     if (previous?.phase === "pending" && (kind === "promote" || previous.kind === "cancel")) return
     const action: QueuedPromptAction = { sessionId, inputId, runId, kind, phase: "pending" }
 
-    updateRuntime(runtime => beginOperation(
-      {
-        ...runtime,
-        queuedPromptActions: { ...runtime.queuedPromptActions, [key]: action },
-      },
-      {
-        id: key,
-        kind: kind === "promote" ? "promote-prompt" : "cancel-prompt",
-        sessionId,
-        target: runId,
-        startedAt: Date.now(),
-      }
-    ))
+    updateRuntime((runtime) =>
+      beginOperation(
+        {
+          ...runtime,
+          queuedPromptActions: { ...runtime.queuedPromptActions, [key]: action },
+        },
+        {
+          id: key,
+          kind: kind === "promote" ? "promote-prompt" : "cancel-prompt",
+          sessionId,
+          target: runId,
+          startedAt: Date.now(),
+        }
+      )
+    )
     try {
-      await ordinarySessionWrite(sessionId, kind === "promote" ? "prompt.promote" : "prompt.cancel", {
-        libraryID: state.sessionView?.session.id === sessionId ? state.sessionView.libraryID : undefined,
-        access: observed ?? (state.sessionReadAccess?.sessionID === sessionId ? state.sessionReadAccess : undefined),
-        isCurrent: () => !!targetSessionId || get().activeSessionId === sessionId,
-      }, async (connection, target, options) => {
-        const input = { ...target, inputID: inputId, queuedRunId: runId }
-        if (kind === "promote" && expectedActiveRunId)
-          await connection.promoteQueuedPrompt({ ...input, expectedActiveRunId }, options)
-        else await connection.cancelQueuedPrompt(input, options)
-      })
+      await ordinarySessionWrite(
+        sessionId,
+        kind === "promote" ? "prompt.promote" : "prompt.cancel",
+        {
+          access:
+            observed ??
+            (state.sessionReadAccess?.sessionID === sessionId
+              ? state.sessionReadAccess
+              : undefined),
+          isCurrent: () => !!targetSessionId || get().activeSessionId === sessionId,
+        },
+        async (connection, target, options) => {
+          const input = { ...target, inputID: inputId, queuedRunId: runId }
+          if (kind === "promote" && expectedActiveRunId)
+            await connection.promoteQueuedPrompt({ ...input, expectedActiveRunId }, options)
+          else await connection.cancelQueuedPrompt(input, options)
+        }
+      )
       settle()
     } catch (error) {
       settle(queuedPromptActionError(kind, error))
@@ -87,12 +97,16 @@ export function createQueuedPromptActions(
     }
 
     function settle(error?: string): void {
-      updateRuntime(runtime => {
+      updateRuntime((runtime) => {
         // A cancellation or newer snapshot can replace the action before its reply arrives.
         if (runtime.queuedPromptActions[key] !== action) return runtime
         const current = get()
-        if (queuedPromptActionConfirmed(current.sessionView, action) ||
-            (error === undefined && targetSessionId === undefined && current.activeSessionId !== sessionId))
+        if (
+          queuedPromptActionConfirmed(current.sessionView, action) ||
+          (error === undefined &&
+            targetSessionId === undefined &&
+            current.activeSessionId !== sessionId)
+        )
           return removeActionAndOperation(runtime, key)
         const next: DesktopSessionRuntime = {
           ...runtime,
@@ -107,13 +121,17 @@ export function createQueuedPromptActions(
       })
     }
 
-    function updateRuntime(update: (runtime: DesktopSessionRuntime) => DesktopSessionRuntime): void {
-      set(current => {
+    function updateRuntime(
+      update: (runtime: DesktopSessionRuntime) => DesktopSessionRuntime
+    ): void {
+      set((current) => {
         const before = current.sessionRuntimes[action.sessionId] ?? createEmptySessionRuntime()
         const after = update(before)
-        return after === before ? current : {
-          sessionRuntimes: { ...current.sessionRuntimes, [action.sessionId]: after },
-        }
+        return after === before
+          ? current
+          : {
+              sessionRuntimes: { ...current.sessionRuntimes, [action.sessionId]: after },
+            }
       })
     }
   }

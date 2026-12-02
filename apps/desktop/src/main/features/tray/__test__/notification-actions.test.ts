@@ -431,7 +431,7 @@ describe("native notification actions", () => {
     expect(native.toastXml).toContain('content="拒绝"')
     await actions.handleNotificationActivation(activation(native, "action", { actionIndex: 0 }))
     expect(approvals).toEqual([
-      { id: "p1", input: { sessionID: "original", libraryID: "library-A", runID: "run-1", status: "approved", decision: "once" } },
+      { id: "p1", input: { sessionID: "original", runID: "run-1", status: "approved", decision: "once" } },
     ])
     expect(calls).toEqual([])
   })
@@ -464,7 +464,7 @@ describe("native notification actions", () => {
     }
     await actions.handleNotificationActivation(activation(native, "action", { actionIndex: 1 }))
     expect(approvals).toEqual([
-      { id: "p1", input: { sessionID: "original", libraryID: "library-A", runID: "run-1", status: "denied", decision: "once" } },
+      { id: "p1", input: { sessionID: "original", runID: "run-1", status: "denied", decision: "once" } },
     ])
   })
 

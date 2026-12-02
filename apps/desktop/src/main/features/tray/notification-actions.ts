@@ -54,7 +54,10 @@ export function notificationInteractionOptions(
   return (async () => {
     if (!access || access.signal.aborted || access.libraryID !== target.libraryID) {
       saveTarget(target)
-      return { id: target.id, toastXml: notificationXml(target, options.title, body, options.silent) }
+      return {
+        id: target.id,
+        toastXml: notificationXml(target, options.title, body, options.silent),
+      }
     }
     await verifyAccess(target, access)
     target.kind = target.permissionId ? "open" : "reply"
@@ -80,7 +83,10 @@ export function notificationInteractionOptions(
     } else if (options.eventStatus === "needs_input") {
       target.kind = "open"
       try {
-        const goal = await access.client.session.goal({ sessionID: target.sessionId }, { signal: access.signal })
+        const goal = await access.client.session.goal(
+          { sessionID: target.sessionId },
+          { signal: access.signal }
+        )
         if (!goal && !options.attentionId?.startsWith("goal:")) target.kind = "reply"
         else if (
           goal?.status === "waiting_user" &&
@@ -110,26 +116,38 @@ function saveTarget(target: DesktopNotificationTarget): void {
   patchDesktopPreferences({
     notificationTargets: next,
   })
-  const retained = new Set(next.map(item => item.id))
+  const retained = new Set(next.map((item) => item.id))
   for (const [id, access] of sessionAccess)
     if (!retained.has(id) || access.signal.aborted) sessionAccess.delete(id)
 }
 
-async function verifyAccess(target: DesktopNotificationTarget, access: NotificationSessionAccess): Promise<void> {
+async function verifyAccess(
+  target: DesktopNotificationTarget,
+  access: NotificationSessionAccess
+): Promise<void> {
   access.signal.throwIfAborted()
-  if (!target.libraryID || await access.client.session.library({ signal: access.signal }) !== target.libraryID)
+  if (
+    !target.libraryID ||
+    (await access.client.session.library({ signal: access.signal })) !== target.libraryID
+  )
     throw new Error("Notification library changed")
   access.signal.throwIfAborted()
 }
 
-async function pendingPermission(access: NotificationSessionAccess, target: DesktopNotificationTarget) {
-  const snapshot = await access.client.sessions.getState(target.sessionId, { signal: access.signal, partView: "summary" })
+async function pendingPermission(
+  access: NotificationSessionAccess,
+  target: DesktopNotificationTarget
+) {
+  const snapshot = await access.client.sessions.getState(target.sessionId, {
+    signal: access.signal,
+    partView: "summary",
+  })
   return snapshot.permissions.find(
     (request) =>
       request.id === target.permissionId &&
       request.status === "pending" &&
       isOrdinaryPermissionRequest(request) &&
-      snapshot.runs.some(run => run.id === request.runId && !isHostPermissionRun(run)) &&
+      snapshot.runs.some((run) => run.id === request.runId && !isHostPermissionRun(run)) &&
       (request.sessionId === target.sessionId ||
         request.payload.childSessionId === target.sessionId)
   )
@@ -166,26 +184,30 @@ export async function handleNotificationActivation(
         showResult(target, "上一条回复尚未确认，请先用原文字核对，或打开原对话。")
         return
       }
-      if (!target.reply)
-        target.reply = { id: `ordinary-${randomUUID()}`, text: text! }
+      if (!target.reply) target.reply = { id: `ordinary-${randomUUID()}`, text: text! }
       // Persist before connecting so an offline reply is recoverable too.
       saveTarget(target)
     }
     await verifyAccess(target, access)
     const client = access.client
     const requestOptions = { signal: access.signal }
-    const snapshot = await client.sessions.getState(target.sessionId, { ...requestOptions, partView: "summary" })
+    const snapshot = await client.sessions.getState(target.sessionId, {
+      ...requestOptions,
+      partView: "summary",
+    })
     if (snapshot.session.status === "archived") throw new Error("Session archived")
     if (details.type === "reply" && target.kind === "reply") {
       const input = {
-        sessionID: target.sessionId, libraryID: target.libraryID!, inputID: target.reply!.id,
+        sessionID: target.sessionId,
+        inputID: target.reply!.id,
         items: [{ type: "text" as const, text: target.reply!.text }],
         attachments: [],
         delivery: "queue" as const,
       }
       const result = await client.session.reconcilePrompt(input, requestOptions)
       if (result.status === "not_admitted") await client.session.prompt(input, requestOptions)
-      else if (result.status !== "admitted") throw new Error("Notification reply is pending reconciliation")
+      else if (result.status !== "admitted")
+        throw new Error("Notification reply is pending reconciliation")
     } else if (target.kind === "goal") {
       if (target.reply!.expectedRevision === undefined) {
         const goal = await client.session.goal({ sessionID: target.sessionId }, requestOptions)
@@ -208,17 +230,21 @@ export async function handleNotificationActivation(
         saveTarget(target)
       }
       // Retry the same accepted action before judging the goal's newer state.
-      const result = await client.session.applyGoalAction({
-        sessionID: target.sessionId, libraryID: target.libraryID!, goalID: target.goalId!,
-        ...parseGoalActionInput({
-          requestId: target.reply!.id,
-          expectedRevision: target.reply!.expectedRevision,
-          action: "resume",
-          questionId: target.questionId,
-          objectiveVersion: target.objectiveVersion,
-          response: target.reply!.text,
-        }),
-      }, requestOptions)
+      const result = await client.session.applyGoalAction(
+        {
+          sessionID: target.sessionId,
+          goalID: target.goalId!,
+          ...parseGoalActionInput({
+            requestId: target.reply!.id,
+            expectedRevision: target.reply!.expectedRevision,
+            action: "resume",
+            questionId: target.questionId,
+            objectiveVersion: target.objectiveVersion,
+            response: target.reply!.text,
+          }),
+        },
+        requestOptions
+      )
       if (
         result.id !== target.goalId ||
         result.objectiveVersion !== target.objectiveVersion ||
@@ -235,12 +261,17 @@ export async function handleNotificationActivation(
         return
       }
       const status = details.type === "reply" || actionIndex === 0 ? "approved" : "denied"
-      const result = await client.session.replyPermission({
-        sessionID: target.sessionId, libraryID: target.libraryID!, requestID: request.id, runID: request.runId!,
-        status,
-        decision: "once",
-        ...(details.type === "reply" ? { answer: text } : {}),
-      }, requestOptions)
+      const result = await client.session.replyPermission(
+        {
+          sessionID: target.sessionId,
+          requestID: request.id,
+          runID: request.runId!,
+          status,
+          decision: "once",
+          ...(details.type === "reply" ? { answer: text } : {}),
+        },
+        requestOptions
+      )
       if (result.status !== status) {
         target.resolved = true
         delete target.reply
@@ -261,7 +292,8 @@ export async function handleNotificationActivation(
           : "已拒绝本次操作。"
     )
   } catch {
-    if (!sessionAccess.has(target.id) || sessionAccess.get(target.id)?.signal.aborted) target.kind = "open"
+    if (!sessionAccess.has(target.id) || sessionAccess.get(target.id)?.signal.aborted)
+      target.kind = "open"
     showResult(
       target,
       details.type === "reply"
@@ -278,9 +310,10 @@ export async function notificationLibraryAvailable(libraryID?: string): Promise<
   try {
     const client = await getClient()
     const library = await client.session.library()
-    return library === libraryID && await getClient() === client
+    return library === libraryID && (await getClient()) === client
+  } catch {
+    return false
   }
-  catch { return false }
 }
 
 function showResult(target: DesktopNotificationTarget, body: string): void {

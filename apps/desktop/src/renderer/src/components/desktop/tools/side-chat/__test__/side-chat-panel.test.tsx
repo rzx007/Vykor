@@ -52,7 +52,7 @@ function attachParent(parentId: string) {
   useDesktopSessionStore.setState({
     activeSessionId: parentId,
     sessionView: { ...parent, libraryID: "library" },
-    sessionReadAccess: { sessionID: parentId, clientID: "11111111-1111-4111-8111-111111111111", connection, signal: activeSource.signal },
+    sessionReadAccess: { sessionID: parentId, connection, signal: activeSource.signal },
     sessions: [parent.session],
     loadStatus: "ready",
   })
@@ -100,13 +100,14 @@ beforeEach(() => {
   }))
   configure.mockReset().mockImplementation(async ({ sessionID }) => snapshots.get(sessionID)!.session)
   const fixture = {
+    prepare: async <T extends object>(input: T) => ({ ...input, recovery: "test-temporary-recovery" }),
     signal: lifetime.signal, observe: subscribe,
     writeAccess: async () => ({ libraryID: "library", clientID: "11111111-1111-4111-8111-111111111111", operations: [...SESSION_WRITE_OPERATIONS] }),
     forkSideChat: createBranch, temporaryStatus: status, destroyTemporary: destroy, prompt,
     composerCatalog: async () => ({ commands: [], plugins: [] }),
     reconcilePrompt: async () => ({ status: "not_admitted" }),
     configure,
-  } satisfies Pick<SidebarConnection, "signal" | "observe" | "writeAccess" | "forkSideChat" | "temporaryStatus" | "destroyTemporary" | "prompt" | "composerCatalog" | "reconcilePrompt" | "configure">
+  } satisfies Pick<SidebarConnection, "prepare" | "signal" | "observe" | "writeAccess" | "forkSideChat" | "temporaryStatus" | "destroyTemporary" | "prompt" | "composerCatalog" | "reconcilePrompt" | "configure">
   connection = fixture as Partial<SidebarConnection> as SidebarConnection
   vi.spyOn(sidebarQuery, "connection", "get").mockReturnValue(connection)
   container = document.createElement("div")
@@ -148,10 +149,13 @@ it("uses a separate draft and carries the original source and selected text in o
   expect(createBranch).not.toHaveBeenCalled()
   await send()
   expect(createBranch).toHaveBeenCalledOnce()
+  expect(createBranch.mock.calls[0]?.[0]).toHaveProperty("recovery", "test-temporary-recovery")
+  expect(createBranch.mock.calls[0]?.[0]).not.toHaveProperty("libraryID")
+  expect(createBranch.mock.calls[0]?.[0]).not.toHaveProperty("clientID")
   const target = sideChatTargets.get(source)!
   expect(target).toMatch(/^temporary-/)
   expect(prompt).toHaveBeenCalledWith(expect.objectContaining({
-    sessionID: target, libraryID: "library",
+    sessionID: target, recovery: "test-temporary-recovery",
     items: [
       { type: "context", kind: "conversation", id: source, displayName: "主聊天" },
       expect.objectContaining({ type: "text", text: expect.stringContaining("所选文本") }),

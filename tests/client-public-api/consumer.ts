@@ -18,15 +18,13 @@ import type { MarketplaceCatalog } from "@rzx/client";
 import type { PluginAppConversationRequest } from "@rzx/client";
 
 export async function consumeOrdinaryTemporaryApi(client: VykorClient, signal: AbortSignal): Promise<void> {
-  const access = await client.session.writeAccess({ signal });
-  if (!access.libraryID || !access.clientID) return;
-  const target = { sessionID: "temporary-original", libraryID: access.libraryID, clientID: access.clientID };
+  const target = await client.session.prepare({ sessionID: "temporary-original" }, { signal, temporary: true });
   await client.session.createTemporary({ ...target, projectId: "project" }, { signal });
   await client.session.temporaryStatus(target, { signal });
   await client.session.forkSideChat({ ...target, sessionID: "temporary-side", parentSessionID: target.sessionID }, { signal });
   await client.session.destroyTemporary(target, { signal });
-  // @ts-expect-error the original temporary client identity is required for recovery
-  await client.session.temporaryStatus({ sessionID: target.sessionID, libraryID: target.libraryID }, { signal });
+  // @ts-expect-error internal identity fields are not public call parameters
+  await client.session.temporaryStatus({ sessionID: target.sessionID, clientID: "owner" }, { signal });
 }
 
 export async function consumePublicApi(client: VykorClient, signal: AbortSignal): Promise<void> {
@@ -115,8 +113,7 @@ export async function readOrdinaryActivity(client: VykorClient, signal: AbortSig
 }
 
 export async function consumeOrdinarySessionOperations(client: VykorClient, sessionID: string, signal: AbortSignal): Promise<void> {
-  const libraryID = await client.session.library({ signal });
-  const target = { sessionID, libraryID };
+  const target = { sessionID };
   await client.session.models({ sessionID }, { signal });
   await client.session.composerCatalog({ sessionID }, { signal });
   await client.session.contextUsage({ sessionID, refresh: true }, { signal });

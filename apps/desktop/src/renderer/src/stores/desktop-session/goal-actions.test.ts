@@ -100,15 +100,16 @@ describe("goal actions", () => {
     requests.goalAction.mockReset().mockResolvedValue(goal("s1", { status: "paused", revision: 1 }))
     const connection = sidebarQuery.connect({ baseUrl: "http://127.0.0.1:4310", token: "vks1_" + "a".repeat(64) })
     Object.assign(connection, {
+      prepare: async <T extends object>(input: T) => ({ ...input, recovery: "test-recovery" }),
       writeAccess: async () => ({ libraryID: "library", operations: ["create", "create.reconcile", "goal.write"] }),
-      create: async ({ libraryID: _, sessionID: __, location: ___, ...input }) => ({ status: "created", session: await requests.create(input) }),
+      create: async ({ recovery: _, sessionID: __, location: ___, ...input }) => ({ status: "created", session: await requests.create(input) }),
       reconcileCreation: async () => ({ status: "not_created" }),
       goal: () => requests.getGoal(),
       goalRequest: async () => null,
-      createGoal: ({ sessionID, libraryID: _, attachmentDraftIDs: __, ...input }) => requests.createGoal({ sessionId: sessionID, ...input }),
-      updateGoal: ({ sessionID, goalID, libraryID: _, attachmentDraftIDs: __, ...input }) =>
+      createGoal: ({ sessionID, recovery: _, attachmentDraftIDs: __, ...input }) => requests.createGoal({ sessionId: sessionID, ...input }),
+      updateGoal: ({ sessionID, goalID, recovery: _, attachmentDraftIDs: __, ...input }) =>
         requests.updateGoal({ sessionId: sessionID, goalId: goalID, ...input }),
-      applyGoalAction: ({ sessionID, goalID, libraryID: _, ...input }) =>
+      applyGoalAction: ({ sessionID, goalID, recovery: _, ...input }) =>
         requests.goalAction({ sessionId: sessionID, goalId: goalID, ...input }),
     } satisfies Partial<typeof connection>)
     useDesktopSessionStore.setState({
@@ -129,6 +130,23 @@ describe("goal actions", () => {
       },
     }))
   }
+
+  it("keeps a prior goal without original scope pending instead of preparing it again", async () => {
+    const scope = sessionComposerScope("s1")
+    useDesktopSessionStore.getState().setGoalMode(scope, true)
+    draft(scope, "原目标")
+    requests.createGoal.mockRejectedValueOnce(new Error("reply lost"))
+    await useDesktopSessionStore.getState().submitGoal(scope)
+    const composer = useDesktopSessionStore.getState().goalComposersByScope[scope]!
+    useDesktopSessionStore.setState({ goalComposersByScope: { [scope]: {
+      ...composer, request: { ...composer.request!, recovery: undefined, libraryID: undefined },
+    } } })
+    const prepare = vi.spyOn(sidebarQuery.connection!, "prepare")
+    await useDesktopSessionStore.getState().submitGoal(scope)
+    expect(prepare).not.toHaveBeenCalled()
+    expect(requests.createGoal).toHaveBeenCalledOnce()
+    expect(useDesktopSessionStore.getState().goalComposersByScope[scope]?.error).toContain("缺少原会话库")
+  })
 
   it("registers a newly chosen local folder before creating a session for a goal", async () => {
     const path = "D:/code/repo"

@@ -46,6 +46,8 @@ export interface PendingPromptAttachmentSnapshot extends DesktopPromptAttachment
 }
 
 export interface PendingPromptSubmission {
+  /** SDK-owned scope record; callers save and replay it without decoding. */
+  recovery?: string
   libraryID?: string
   /** Temporary submissions stay with the original daemon memory owner. */
   clientID?: string
@@ -73,6 +75,7 @@ export interface PendingPromptSubmission {
 }
 
 export interface PendingPromptEdit {
+  recovery?: string
   browserAnnotationContext?: string | null
   libraryID?: string
   id: string
@@ -126,7 +129,7 @@ export interface DesktopSessionRuntime {
 
 export interface DesktopRuntimeState {
   appOperations: Record<string, DesktopOperation>
-  pendingForks: Record<string, string>
+  pendingForks: Record<string, string | { forkID: string; recovery: string }>
   projectOperations: Record<string, Record<string, DesktopOperation>>
   newConversationRuntime: DesktopSessionRuntime
   sessionRuntimes: Record<string, DesktopSessionRuntime>
@@ -213,7 +216,13 @@ export interface GoalComposerState {
   editingGoal?: Pick<SessionGoal, "id" | "revision">
   createdSessionId?: string
   creation?: import("@rzx/client").OrdinarySessionCreateInput
-  request?: { fingerprint: string; id: string; libraryID?: string; actionInput?: DesktopSessionGoalActionInput }
+  request?: {
+    fingerprint: string
+    id: string
+    recovery?: string
+    libraryID?: string
+    actionInput?: DesktopSessionGoalActionInput
+  }
   dismissedGoalId?: string
 }
 
@@ -245,9 +254,13 @@ export interface PromptActions {
   submitPromptSubmission: (
     submission: PendingPromptSubmission,
     mode?: "retry",
-    computerAccess?: SessionReadAccess | null,
+    computerAccess?: SessionReadAccess | null
   ) => Promise<void>
-  retryPromptSubmission: (inputId: string, targetSessionId?: string, access?: import("./session-observation").SessionReadAccess) => Promise<void>
+  retryPromptSubmission: (
+    inputId: string,
+    targetSessionId?: string,
+    access?: import("./session-observation").SessionReadAccess
+  ) => Promise<void>
   restoreFollowUp: (inputId: string, target?: SubmitPromptOptions["target"]) => Promise<boolean>
   dismissPromptSubmission: (inputId: string, targetSessionId?: string) => void
   sendMessage: (content: string, options?: SubmitPromptOptions) => Promise<void>
@@ -275,7 +288,12 @@ export interface QueuedPromptActions {
     targetSessionId?: string,
     access?: SessionReadAccess
   ) => Promise<void>
-  cancelQueuedPrompt: (inputId: string, queuedRunId: string, targetSessionId?: string, access?: SessionReadAccess) => Promise<void>
+  cancelQueuedPrompt: (
+    inputId: string,
+    queuedRunId: string,
+    targetSessionId?: string,
+    access?: SessionReadAccess
+  ) => Promise<void>
 }
 
 export interface BrowserAnnotationDraftActions {

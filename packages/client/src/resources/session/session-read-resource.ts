@@ -15,7 +15,7 @@ import {
   type OrdinaryPromptReceipt,
   type OrdinaryPromptReconciliation,
   type SessionWriteOperation,
-  type OrdinarySessionCreateInput,
+  type OrdinarySessionCreateInput as WireSessionCreateInput,
   type OrdinarySessionCreation,
   type OrdinarySessionCreationReconciliation,
   type OrdinarySessionModels,
@@ -44,14 +44,16 @@ import type { SessionEventRecord, SessionRecord } from "../../types/index.js";
 
 type RequestOptions = { signal?: AbortSignal };
 type SessionTarget = { sessionID: string };
-type SessionWriteTarget = SessionTarget & { libraryID: string };
-type TemporarySessionTarget = SessionWriteTarget & { clientID: string };
+type RecoveryInput = { recovery?: string };
+type SessionWriteTarget = SessionTarget & RecoveryInput;
+type TemporarySessionTarget = SessionWriteTarget;
+export type OrdinarySessionCreateInput = Omit<WireSessionCreateInput, "libraryID"> & RecoveryInput;
 type WorkspaceTarget = { projectId?: string; sessionID?: string };
 
 export type OrdinaryPromptInput = {
   sessionID: string;
   inputID?: string;
-  libraryID?: string;
+  recovery?: string;
   interactiveUiEnabled?: true;
   attachmentDraftIDs?: string[];
   appContextIDs?: string[];
@@ -84,6 +86,50 @@ export interface SessionSubscriptionView {
 
 /** Read queries with object parameters and separate HTTP request options. */
 export class SessionReadResource {
+  private boundLibraryID?: string;
+  private boundClientID?: string;
+
+  private rememberLibrary(id: string): string {
+    if (this.boundLibraryID !== undefined && this.boundLibraryID !== id)
+      throw new VykorApiError("会话库已变化，请连接原会话库后重试。", 409, null);
+    return this.boundLibraryID = id;
+  }
+
+  /** Capture a request before persisting it; ordinary calls need no preparation. */
+  async prepare<T extends object>(input: T, options: RequestOptions & { temporary?: boolean } = {}): Promise<Omit<T, "libraryID" | "clientID"> & { recovery: string }> {
+    const wire = await this.writeInput(input, options, options.temporary, true);
+    const { libraryID, clientID, ...business } = wire;
+    return { ...business, recovery: JSON.stringify([1, libraryID, clientID ?? null, this.readRecovery(input).requestID ?? globalThis.crypto.randomUUID()]) } as Omit<T, "libraryID" | "clientID"> & { recovery: string };
+  }
+
+  private readRecovery(input: object): { libraryID?: string; clientID?: string; requestID?: string } {
+    // Old persisted requests are decoded here only; new public requests use recovery.
+    const { recovery, libraryID, clientID } = input as { recovery?: string; libraryID?: string; clientID?: string };
+    if (recovery === undefined) return { libraryID, clientID };
+    let value: unknown;
+    try { value = JSON.parse(recovery); } catch { throw new Error("Invalid session recovery record"); }
+    if (!Array.isArray(value) || value.length !== 4 || value[0] !== 1 || typeof value[1] !== "string" || !value[1] ||
+      !(value[2] === null || typeof value[2] === "string" && value[2]) || typeof value[3] !== "string" || !value[3])
+      throw new Error("Invalid session recovery record");
+    return { libraryID: value[1], clientID: value[2] ?? undefined, requestID: value[3] };
+  }
+
+  private async writeInput<T extends object>(input: T, options: RequestOptions, temporary = false, capture = false): Promise<Omit<T, "recovery"> & { libraryID: string; clientID?: string }> {
+    const { recovery: _, libraryID: _library, clientID: _client, ...business } = input as T & { recovery?: string; libraryID?: string; clientID?: string };
+    const { libraryID: originalLibrary, clientID: originalClient } = this.readRecovery(input);
+    const libraryID = this.rememberLibrary(originalLibrary ?? this.boundLibraryID ?? await this.library(options));
+    let clientID: string | undefined;
+    if (temporary || originalClient) {
+      const access = await this.writeAccess(options);
+      if (!access.clientID) throw new VykorApiError("临时聊天需要新版 daemon 提供客户端身份。", 426, null);
+      clientID = originalClient ?? this.boundClientID ?? access.clientID;
+      if (access.libraryID !== libraryID || access.clientID !== clientID)
+        throw new VykorApiError("原临时聊天的会话库或客户端身份已变化，原请求已保留。", 409, null);
+      this.boundClientID = clientID;
+    }
+    options.signal?.throwIfAborted();
+    return { ...business, libraryID, ...((temporary || capture) && clientID ? { clientID } : {}) } as Omit<T, "recovery"> & { libraryID: string; clientID?: string };
+  }
   constructor(
     private readonly sessions: SessionResource,
     private readonly transport: HttpTransport,
@@ -111,7 +157,7 @@ export class SessionReadResource {
         throw new Error("会话活动数据无效。");
       if (libraryID !== undefined && update.libraryID !== libraryID)
         throw new VykorApiError("会话库已变化，请重新连接。", 409, null);
-      libraryID = update.libraryID;
+      libraryID = this.rememberLibrary(update.libraryID);
       if (update.delivery === "baseline" && update.cursor < cursor)
         throw new VykorApiError("会话活动基线落后于已核实的进度。", 409, null);
       if (update.delivery === "live" && update.cursor <= cursor) continue;
@@ -141,10 +187,10 @@ export class SessionReadResource {
 
   /** An authenticated read, separate from the cached public protocol handshake. */
   async library(options: RequestOptions = {}): Promise<string> {
-    await this.requireScopedReadsIfUsed(options.signal, 2);
+    await this.requireScopedReadsIfUsed(options.signal, 2, false);
     const response = await this.transport.request<{ id: string }>("/session-sidebar/library", options);
     if (typeof response.id !== "string" || !response.id) throw new Error("Invalid session library identity");
-    return response.id;
+    return this.rememberLibrary(response.id);
   }
 
   async writeAccess(options: RequestOptions = {}): Promise<{
@@ -152,7 +198,9 @@ export class SessionReadResource {
   }> {
     const capabilities = await this.transport.ensureProtocol(options.signal);
     if (!capabilities.features[ORDINARY_PROMPT_FEATURE]) return { operations: [] };
-    return this.transport.request("/session-sidebar/write-access", options);
+    const access = await this.transport.request<{ libraryID?: string; clientID?: string; operations: SessionWriteOperation[]; outsideProject?: boolean }>("/session-sidebar/write-access", options);
+    if (access.libraryID) this.rememberLibrary(access.libraryID);
+    return access;
   }
 
   async models(scope: { projectId?: string; sessionID?: string } = {}, options: RequestOptions = {}): Promise<OrdinarySessionModels> {
@@ -197,10 +245,11 @@ export class SessionReadResource {
     return this.writeOperation<{ session: SessionRecord }>("configuration", input, options).then(result => result.session);
   }
 
-  fork({ forkID = "fork-" + globalThis.crypto.randomUUID(), ...input }: SessionWriteTarget & {
+  fork(input: SessionWriteTarget & {
     forkID?: string; beforeMessageId?: string; afterMessageId?: string; copyHistory?: boolean;
   }, options: RequestOptions = {}) {
-    const request = { ...input, forkID };
+    const { forkID = "fork-" + (this.readRecovery(input).requestID ?? globalThis.crypto.randomUUID()), ...target } = input;
+    const request = { ...target, forkID };
     return this.writeOperation<{ session: SessionRecord }>("fork-persistent", request, options).then(result => result.session);
   }
 
@@ -222,6 +271,7 @@ export class SessionReadResource {
 
   async goal({ sessionID }: SessionTarget, options: RequestOptions = {}) {
     await this.requireOrdinaryFeature(ORDINARY_SESSION_OPERATIONS_FEATURE, options.signal);
+    await this.library(options);
     return this.transport.request<{ goal: SessionGoal | null }>(`/sessions/${encodeURIComponent(sessionID)}/goal`, options)
       .then(result => result.goal);
   }
@@ -238,8 +288,10 @@ export class SessionReadResource {
     return this.writeOperation<{ goal: SessionGoal }>(`goals/${encodeURIComponent(goalID)}/actions`, input, options).then(result => result.goal);
   }
 
-  async goalRequest({ sessionID, requestID }: SessionTarget & { requestID: string }, options: RequestOptions = {}) {
+  async goalRequest(input: SessionTarget & RecoveryInput & { requestID: string }, options: RequestOptions = {}) {
     await this.requireOrdinaryFeature(ORDINARY_SESSION_OPERATIONS_FEATURE, options.signal);
+    const { sessionID, requestID } = await this.writeInput(input, options);
+    await this.library(options);
     return this.transport.request<{ request: { status: string } | null }>(
       `/sessions/${encodeURIComponent(sessionID)}/goal-requests/${encodeURIComponent(requestID)}`, options,
     ).then(result => result.request);
@@ -263,45 +315,53 @@ export class SessionReadResource {
     );
   }
 
-  private async writeOperation<T>(path: string, { sessionID, ...body }: SessionWriteTarget, options: RequestOptions): Promise<T> {
+  private async writeOperation<T>(path: string, input: SessionWriteTarget, options: RequestOptions): Promise<T> {
     await this.requireOrdinaryFeature(ORDINARY_SESSION_OPERATIONS_FEATURE, options.signal);
+    const { sessionID, ...body } = await this.writeInput(input, options);
     return this.transport.request(`/sessions/${encodeURIComponent(sessionID)}/${path}`, { ...options, method: "POST", body });
   }
 
-  async create({ sessionID, ...input }: OrdinarySessionCreateInput, options: RequestOptions = {}): Promise<OrdinarySessionCreation> {
+  async create(input: OrdinarySessionCreateInput, options: RequestOptions = {}): Promise<OrdinarySessionCreation> {
     await this.requireOrdinaryFeature(ORDINARY_CREATE_FEATURE, options.signal, creationFeature(input));
-    return this.transport.request("/sessions", { ...options, method: "POST", body: { ...input, id: sessionID } });
+    const { sessionID, ...body } = await this.writeInput(input, options);
+    return this.transport.request("/sessions", { ...options, method: "POST", body: { ...body, id: sessionID } });
   }
 
-  async reconcileCreation({ sessionID, ...input }: OrdinarySessionCreateInput, options: RequestOptions = {}): Promise<OrdinarySessionCreationReconciliation> {
+  async reconcileCreation(input: OrdinarySessionCreateInput, options: RequestOptions = {}): Promise<OrdinarySessionCreationReconciliation> {
+    if (!this.readRecovery(input).libraryID) throw new Error("缺少原创建请求的恢复信息，不能改用当前会话库核对。");
     await this.requireOrdinaryFeature(ORDINARY_CREATE_FEATURE, options.signal, creationFeature(input));
+    const { sessionID, ...body } = await this.writeInput(input, options);
     return this.transport.request(`/sessions/${encodeURIComponent(sessionID)}/creation/reconcile`,
-      { ...options, method: "POST", body: { ...input, id: sessionID } });
+      { ...options, method: "POST", body: { ...body, id: sessionID } });
   }
 
-  async createTemporary({ sessionID, libraryID, clientID, projectId }: TemporarySessionTarget & { projectId: string }, options: RequestOptions = {}): Promise<OrdinarySessionCreation> {
+  async createTemporary(input: TemporarySessionTarget & { projectId: string }, options: RequestOptions = {}): Promise<OrdinarySessionCreation> {
     await this.requireOrdinaryFeature(AUXILIARY_SESSION_FEATURE, options.signal, 2);
+    const { sessionID, libraryID, clientID, projectId } = await this.writeInput(input, options, true);
     return this.transport.request("/sessions/temporary", {
       ...options, method: "POST", body: { id: sessionID, libraryID, clientID, projectId },
     });
   }
 
-  async forkSideChat({ parentSessionID, sessionID, libraryID, clientID }: TemporarySessionTarget & { parentSessionID: string }, options: RequestOptions = {}): Promise<OrdinarySessionCreation> {
+  async forkSideChat(input: TemporarySessionTarget & { parentSessionID: string }, options: RequestOptions = {}): Promise<OrdinarySessionCreation> {
     await this.requireOrdinaryFeature(AUXILIARY_SESSION_FEATURE, options.signal, 2);
+    const { parentSessionID, sessionID, libraryID, clientID } = await this.writeInput(input, options, true);
     return this.transport.request(`/sessions/${encodeURIComponent(parentSessionID)}/side-chat`, {
       ...options, method: "POST", body: { id: sessionID, libraryID, clientID },
     });
   }
 
-  async temporaryStatus({ sessionID, libraryID, clientID, parentSessionID }: TemporarySessionTarget & { parentSessionID?: string }, options: RequestOptions = {}): Promise<TemporarySessionStatus> {
+  async temporaryStatus(input: TemporarySessionTarget & { parentSessionID?: string }, options: RequestOptions = {}): Promise<TemporarySessionStatus> {
     await this.requireOrdinaryFeature(AUXILIARY_SESSION_FEATURE, options.signal, 2);
+    const { sessionID, libraryID, clientID, parentSessionID } = await this.writeInput(input, options, true);
     return this.transport.request(`/sessions/${encodeURIComponent(sessionID)}/temporary/status`, {
       ...options, query: { libraryID, clientID, parentId: parentSessionID },
     });
   }
 
-  async destroyTemporary({ sessionID, libraryID, clientID, parentSessionID }: TemporarySessionTarget & { parentSessionID?: string }, options: RequestOptions = {}): Promise<{ status: "destroyed" }> {
+  async destroyTemporary(input: TemporarySessionTarget & { parentSessionID?: string }, options: RequestOptions = {}): Promise<{ status: "destroyed" }> {
     await this.requireOrdinaryFeature(AUXILIARY_SESSION_FEATURE, options.signal, 2);
+    const { sessionID, libraryID, clientID, parentSessionID } = await this.writeInput(input, options, true);
     return this.transport.request(`/sessions/${encodeURIComponent(sessionID)}/temporary/destroy`, {
       ...options, method: "POST", body: { libraryID, clientID, parentId: parentSessionID },
     });
@@ -325,47 +385,50 @@ export class SessionReadResource {
   }
 
   async promoteQueuedPrompt({ sessionID, inputID, ...input }: {
-    sessionID: string; inputID: string; libraryID: string; queuedRunId: string; expectedActiveRunId: string;
+    sessionID: string; inputID: string; recovery?: string; queuedRunId: string; expectedActiveRunId: string;
   }, options: RequestOptions = {}) {
     await this.requireOrdinaryFeature(ORDINARY_CONTROL_FEATURE, options.signal);
-    return this.sessions.promoteQueuedPrompt(sessionID, inputID, input, options);
+    return this.sessions.promoteQueuedPrompt(sessionID, inputID, await this.writeInput(input, options), options);
   }
 
   async cancelQueuedPrompt({ sessionID, inputID, ...input }: {
-    sessionID: string; inputID: string; libraryID: string; queuedRunId: string;
+    sessionID: string; inputID: string; recovery?: string; queuedRunId: string;
   }, options: RequestOptions = {}) {
     await this.requireOrdinaryFeature(ORDINARY_CONTROL_FEATURE, options.signal);
-    return this.sessions.cancelQueuedPrompt(sessionID, inputID, input, options);
+    return this.sessions.cancelQueuedPrompt(sessionID, inputID, await this.writeInput(input, options), options);
   }
 
-  async interrupt({ sessionID, ...input }: { sessionID: string; libraryID: string; expectedRunId: string }, options: RequestOptions = {}) {
+  async interrupt({ sessionID, ...input }: { sessionID: string; recovery?: string; expectedRunId: string }, options: RequestOptions = {}) {
     await this.requireOrdinaryFeature(ORDINARY_CONTROL_FEATURE, options.signal);
-    return this.sessions.interrupt(sessionID, { ...input, ...options });
+    return this.sessions.interrupt(sessionID, { ...await this.writeInput(input, options), ...options });
   }
 
   async replyPermission({ requestID, ...input }: {
-    sessionID: string; requestID: string; runID: string; libraryID: string;
+    sessionID: string; requestID: string; runID: string; recovery?: string;
     status: "approved" | "denied"; decision?: "once"; answer?: string;
   }, options: RequestOptions = {}) {
     await this.requireOrdinaryFeature(ORDINARY_CONTROL_FEATURE, options.signal);
-    return this.permissions.reply(requestID, input, options);
+    return this.permissions.reply(requestID, await this.writeInput(input, options), options);
   }
 
   async prompt(input: OrdinaryPromptInput, options: RequestOptions = {}): Promise<OrdinaryPromptReceipt> {
     await this.requireOrdinaryFeature(ORDINARY_PROMPT_FEATURE, options.signal, promptFeature(input));
-    const { sessionID, inputID = "ordinary-" + globalThis.crypto.randomUUID(), libraryID, text, items, ...delivery } = input;
+    const { sessionID, inputID = "ordinary-" + (this.readRecovery(input).requestID ?? globalThis.crypto.randomUUID()), text, items, ...delivery } = await this.writeInput(input, options);
     return this.transport.request(`/sessions/${encodeURIComponent(sessionID)}/prompts`, {
       ...options, method: "POST",
-      body: { ...delivery, id: inputID, libraryID: libraryID ?? await this.library(options), items: items ?? [{ type: "text", text }] },
+      body: { ...delivery, id: inputID, items: items ?? [{ type: "text", text }] },
     });
   }
 
-  async reconcilePrompt({ sessionID, inputID, libraryID, text, items, ...delivery }:
-    OrdinaryPromptInput & { inputID: string; libraryID: string }, options: RequestOptions = {}): Promise<OrdinaryPromptReconciliation> {
-    await this.requireOrdinaryFeature(ORDINARY_PROMPT_FEATURE, options.signal, promptFeature({ ...delivery, items }));
+  async reconcilePrompt(input: OrdinaryPromptInput, options: RequestOptions = {}): Promise<OrdinaryPromptReconciliation> {
+    const recovery = this.readRecovery(input);
+    if (!recovery.libraryID || !input.inputID && !recovery.requestID)
+      throw new Error("缺少原发送请求的恢复信息，不能改用当前会话库核对。");
+    await this.requireOrdinaryFeature(ORDINARY_PROMPT_FEATURE, options.signal, promptFeature(input));
+    const { sessionID, inputID = "ordinary-" + recovery.requestID, text, items, ...delivery } = await this.writeInput(input, options);
     return this.transport.request(`/sessions/${encodeURIComponent(sessionID)}/prompts/${encodeURIComponent(inputID)}/reconcile`, {
       ...options, method: "POST",
-      body: { ...delivery, id: inputID, libraryID, items: items ?? [{ type: "text", text }] },
+      body: { ...delivery, id: inputID, items: items ?? [{ type: "text", text }] },
     });
   }
 
@@ -444,11 +507,16 @@ export class SessionReadResource {
     }
   }
 
-  private async requireScopedReadsIfUsed(signal?: AbortSignal, minimum = 1): Promise<void> {
+  private async requireScopedReadsIfUsed(signal?: AbortSignal, minimum = 1, bind = true): Promise<void> {
     if (!this.transport.token || !SESSION_ACCESS_TOKEN_PATTERN.test(this.transport.token)) return;
     const capabilities = await this.transport.ensureProtocol(signal);
     if ((capabilities.features[SESSION_ACCESS_FEATURE] ?? 0) < minimum)
       throw new VykorApiError("当前 daemon 版本不支持限权会话查询。请更新 daemon。", 426, null);
+    if (bind && (capabilities.features[SESSION_ACCESS_FEATURE] ?? 0) >= 2) {
+      const response = await this.transport.request<{ id: string }>("/session-sidebar/library", { signal });
+      if (typeof response.id !== "string" || !response.id) throw new Error("Invalid session library identity");
+      this.rememberLibrary(response.id);
+    }
   }
 }
 

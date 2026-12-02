@@ -16,7 +16,9 @@ import { PendingPromptQueue } from "../conversation-page/transcript/pending-prom
 import { useWebAttachmentDraft } from "./web-attachment-draft"
 import type { WebSessionRecovery } from "./web-session-controls"
 
-export type WebComposerMemory = ReturnType<typeof readStoredComposer> & { controls?: WebSessionRecovery }
+export type WebComposerMemory = ReturnType<typeof readStoredComposer> & {
+  controls?: WebSessionRecovery
+}
 
 export function WebPromptComposer({
   connection,
@@ -27,7 +29,7 @@ export function WebPromptComposer({
   canRecover,
   activeRunId,
   memory,
-  clientID,
+  recovery,
   parentSessionID,
 }: {
   connection: SidebarConnection
@@ -38,7 +40,7 @@ export function WebPromptComposer({
   canRecover: boolean
   activeRunId?: string
   memory?: WebComposerMemory
-  clientID?: string
+  recovery?: string
   parentSessionID?: string
 }): React.JSX.Element {
   const [text, setText] = useState("")
@@ -52,17 +54,22 @@ export function WebPromptComposer({
     memory ? Promise.resolve().then(action) : withWebRecoveryLock(scope, action)
   const readWebComposer = (_library: string, _session: string): WebComposerMemory =>
     memory ?? readStoredComposer(_library, _session)
-  const saveWebDraft = (library: string, session: string, value: string, attachments: readonly DesktopAttachmentDraft[]) => {
+  const saveWebDraft = (
+    library: string,
+    session: string,
+    value: string,
+    attachments: readonly DesktopAttachmentDraft[]
+  ) => {
     if (memory) Object.assign(memory, { text: value, attachments: [...attachments] })
     else saveStoredDraft(library, session, value, attachments)
   }
   const saveWebSubmission = (record: PendingPromptSubmission & { libraryID: string }) => {
     if (!memory) return saveStoredSubmission(record)
-    memory.pending = [...memory.pending.filter(item => item.id !== record.id), record]
+    memory.pending = [...memory.pending.filter((item) => item.id !== record.id), record]
     return true
   }
   const clearWebSubmission = (library: string, session: string, id: string) => {
-    if (memory) memory.pending = memory.pending.filter(item => item.id !== id)
+    if (memory) memory.pending = memory.pending.filter((item) => item.id !== id)
     else clearStoredSubmission(library, session, id)
   }
   const attachmentDraft = useWebAttachmentDraft(
@@ -123,7 +130,7 @@ export function WebPromptComposer({
     try {
       const reserved = original
         ? { record: original, retry: true }
-        : await reserve(JSON.stringify([libraryID, sessionId]), () => {
+        : await reserve(JSON.stringify([libraryID, sessionId]), async () => {
             if (signal.aborted) throw signal.reason
             const saved = readWebComposer(libraryID, sessionId)
             const content = textRef.current
@@ -139,12 +146,23 @@ export function WebPromptComposer({
               throw new Error("草稿已在其他页面修改，请确认草稿后再发送。")
             const record: PendingPromptSubmission & { libraryID: string } = {
               libraryID,
-              ...(clientID ? { clientID } : {}),
+              ...(recovery ? { recovery } : {}),
               sessionId,
               id: "ordinary-" + globalThis.crypto.randomUUID(),
               content,
-              items: [...(parentSessionID ? [{ type: "context" as const, kind: "conversation" as const, id: parentSessionID, displayName: "主聊天" }] : []),
-                ...(content ? [{ type: "text" as const, text: content }] : [])],
+              items: [
+                ...(parentSessionID
+                  ? [
+                      {
+                        type: "context" as const,
+                        kind: "conversation" as const,
+                        id: parentSessionID,
+                        displayName: "主聊天",
+                      },
+                    ]
+                  : []),
+                ...(content ? [{ type: "text" as const, text: content }] : []),
+              ],
               attachments: attachments.map((item) => ({
                 assetId: item.assetId!,
                 intent: "auto",
@@ -158,6 +176,11 @@ export function WebPromptComposer({
               placement: "queue",
               ...(expectedActiveRunId ? { delivery: "steer", expectedActiveRunId } : {}),
             }
+            const prepared = await connection.prepare(
+              { sessionID: sessionId, ...(recovery ? { recovery } : {}) },
+              { signal, temporary: !!memory }
+            )
+            record.recovery = prepared.recovery
             if (!saveWebSubmission(record)) throw new Error("无法保存发送记录，本次未提交。")
             return { record, retry: false }
           })

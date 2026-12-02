@@ -58,7 +58,7 @@ describe("composer recovery", () => {
   })
   it("restores the original Input ID, delivery and target Run", () => {
     const original = {
-      id: "submitted-follow-up", sessionId: "saved", delivery: "steer", expectedActiveRunId: "old-run",
+      id: "submitted-follow-up", recovery: "opaque-sdk-record", sessionId: "saved", delivery: "steer", expectedActiveRunId: "old-run",
       items: [{ type: "text", text: "clarify" }], attachments: [], createdAt: 1, placement: "queue",
     }
     const decoded = decodeComposerRecovery({ version: 1, drafts: {}, submissions: [original] })
@@ -390,7 +390,7 @@ describe("composer recovery", () => {
     const id = sendPrompt.mock.calls[0]![0].id
     const retry = useDesktopSessionStore.getState().retryPromptSubmission(id)
     const secondRetry = useDesktopSessionStore.getState().retryPromptSubmission(id)
-    expect(checkPromptAccepted).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(checkPromptAccepted).toHaveBeenCalledTimes(1))
     expect(sendPrompt).toHaveBeenCalledTimes(1)
     release(false)
     await Promise.all([retry, secondRetry])

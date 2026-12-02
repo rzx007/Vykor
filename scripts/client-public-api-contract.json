@@ -16,7 +16,7 @@
       "compact", "composerCatalog", "configure", "contextUsage", "create", "createGoal",
       "createTemporary", "delete", "destroyTemporary", "editLatestPrompt", "fork", "forkSideChat",
       "goal", "goalRequest", "interrupt", "library", "list", "listWorkflows", "messagePart", "messagePartImage",
-      "models", "observeAgentStatus", "pin", "projects", "promoteQueuedPrompt", "prompt", "readWorkflow",
+      "models", "observeAgentStatus", "pin", "prepare", "projects", "promoteQueuedPrompt", "prompt", "readWorkflow",
       "reconcileCreation", "reconcilePrompt", "rename", "replyPermission", "search", "subscribe",
       "temporaryStatus", "updateGoal", "usage", "writeAccess"
     ],

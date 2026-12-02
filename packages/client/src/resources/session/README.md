@@ -15,7 +15,7 @@
 
 `VykorClient` 将本目录的三个资源分别以 `sessions`、`attachments`、`events` 暴露，主要实现见上表。
 
-`client.session` 对普通凭据开放模型、输入目录和用量读取，以及改名、置顶、配置、持久分支、归档、删除、最新消息编辑、压缩、Goal 和工作流。每个方法用对象参数指定真实目标，第二个参数传取消信号。普通写入携带原库身份。可用操作从 `writeAccess()` 查询。
+`client.session` 对普通凭据开放模型、输入目录和用量读取，以及改名、置顶、配置、持久分支、归档、删除、最新消息编辑、压缩、Goal 和工作流。每个方法用对象参数指定真实目标，第二个参数传取消信号。SDK 自动绑定原库身份并补齐后台校验字段，调用方只传业务参数。可用操作从 `writeAccess()` 查询。
 
 调用方创建和配置 Session、提交与排队 Input、控制 Run、查询 Goal 与历史/结果/用量，或上传和读取附件。资源接口构造 HTTP 请求并返回 daemon 的记录。`events` 提供历史查询和 SSE 订阅，状态模块负责快照与事件合并。Desktop 的附件维护与工作树清理由对应桌面功能负责。 [附件维护](../../../../../apps/desktop/src/main/features/attachment/attachment-storage-resource.ts) · [工作树绑定](../../../../../apps/desktop/src/main/features/settings/worktree-binding-resource.ts)
 
@@ -40,7 +40,17 @@ Session、Input、Run、Message、Goal、附件和事件游标由 daemon 保存�
 目标删除事件移除会话后，订阅抛出状态为 404 的 `VykorApiError`，调用方清除旧视图；主动取消仍正常结束。首次读取失败由调用方提供重试入口，已经开始的断线恢复继续沿用同步模块。
 普通会话对象式入口放在 [session-read-resource.ts](./session-read-resource.ts)。它复用传输和会话订阅，提交和创建返回后台回执。队列、停止及审批委托现有资源。页面持有持久请求和草稿。
 
-`writeAccess()` 返回的 `clientID` 是 daemon 当前临时会话归属的标识。`createTemporary`、`forkSideChat`、`temporaryStatus`、`destroyTemporary` 使用原 `clientID`、`libraryID` 和 `sessionID`，需要 `auxiliarySessions` 版本 2。创建回包丢失先查原请求的状态；归属或库改变后不将旧 `unknown` 请求重建为新会话。Agent 状态和详情读取沿原父会话与任务关系，不要求 Electron。旧 daemon 缺少 `clientID` 时仅停用临时入口，持久会话仍可使用。
+普通接口采用对象参数：`client.session.prompt({ sessionID, text })`、`rename({ sessionID, title })`、`createTemporary({ sessionID, projectId })` 等无需传 `libraryID` 或 `clientID`。SDK 在获授权的元数据读取中绑定原会话库；后续普通写入沿用原身份，daemon 仍负责最终授权和记录核验。临时调用还核对原客户端归属，重启或归属更换后不会把旧 `unknown` 请求重建为空会话。四个临时方法仍要求 `auxiliarySessions` 版本 2，Agent 读取不依赖 Electron。
+
+需要刷新后恢复的调用，先用 `await client.session.prepare(input, { signal, temporary: true })` 捕获 SDK 恢复记录（持久调用省略 `temporary`）。调用方保存返回的完整对象，再交给原方法；`recovery` 是 SDK 拥有的不透明字符串，不自行生成或解析。它保存原库、临时归属及稳定请求 ID，所有 HTTP 业务请求都会剥离此字段。`prompt` / `fork` 未显式提供 ID 时沿用恢复记录里的 ID；提供原 ID 时优先使用。普通一次调用无需 `prepare`。旧持久化对象中的内部身份字段仅在 SDK 的集中恢复读取处兼容，不让 UI 重新选择当前身份覆盖原记录。
+
+```ts
+const request = await client.session.prepare({ sessionID, text: "你好" })
+// 将整个 request 保存成功后再发；刷新后读回同一对象核对或重试。
+await client.session.prompt(request)
+```
+
+`prepare` 只读取连接身份、生成恢复记录，不创建会话或派发消息。凭据继续只在连接内存，恢复记录不是授权凭据。`writeAccess` / 订阅视图的身份事实仍供已有草稿分区和宿主接线使用，不要求普通业务手工传递它们。
 
 `client.session.create(input, { signal })` 允许传项目 ID、工作位置、模型、推理强度和会话模式。daemon 由获准项目解析工作目录，并检查显式模式是否超过工作区策略。`client.session.prompt(input, { signal })` 接收结构化 `items`、附件草稿、交互呈现和宿主确认的 App 上下文引用。带这些新增字段的创建、发送和核对需要同名能力版本 2。纯文本发送和默认创建仍可与版本 1 配合。
 
