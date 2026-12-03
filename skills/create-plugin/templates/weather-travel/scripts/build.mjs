@@ -2,11 +2,10 @@ import { build } from "esbuild";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { configure } from "./configure.mjs";
+import { readBuildConfig } from "./configure.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const config = JSON.parse(await readFile(resolve(root, "plugin.config.json"), "utf8"));
-await configure(root);
+const { config } = await readBuildConfig(root);
 await mkdir(resolve(root, "dist/ui"), { recursive: true });
 const ui = await build({ entryPoints: [resolve(root, "ui/panel.mjs")], bundle: true, write: false,
   format: "iife", platform: "browser", target: "es2022", minify: true, metafile: true });

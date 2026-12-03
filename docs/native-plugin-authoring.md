@@ -20,7 +20,7 @@
 
 要读取当前会话，可参考[会话记录助手](../examples/plugins/session-records/README.md)。它用同一页离线 HTML 提供会话标签和右侧面板。安装时分别批准摘要、分页正文与工具详情、定位原消息和追加草稿。头部和输入区的按钮通过同插件的 `targetId` 打开视图。
 
-隔离视图从 `@rzx/plugin-view` 导入 `connectDesktopHost()`，并把 SDK 与页面脚本一起打进 HTML。连接后可用 `host.host.describe()` 查看当前视图获准使用的动作。[插件视图 SDK](../packages/plugin-view/README.md)
+隔离视图使用 `@rzx/plugin-view` 的 `connectDesktopHost()`，并把 SDK 与页面脚本一起打进 HTML。连接后可用 `host.host.describe()` 查看当前视图获准使用的动作。独立作者的 SDK 获取、离线构建步骤和宿主版本基线见[桌面扩展](../skills/create-plugin/references/desktop-extensions.md)。
 
 要给主窗口增加起始页造型、浮窗、主题或应用内品牌，可以直接复制[狐狸桌面模板](../skills/create-plugin/templates/desktop-visuals/README.md)。根清单的 `components.desktop` 指向一份按显示位置组织的 `slots` 声明。模板可离线打包，导入后可从「插件 → 已安装」查看各个位置并打开浮窗，从「设置 → 外观」选择全局造型、主题和品牌。
 
@@ -36,7 +36,7 @@ npm run validate
 npm run pack
 ```
 
-需要 MCP 后台时，在新目录用 `--backend mcp` 初始化。生成器只保留所选后台，两版不要求互相启动；它们共用业务代码、页面及相同的权限和保存规则。`plugin.config.json` 是身份配置入口，构建脚本统一生成工具名、页面 URI 和清单。
+需要 MCP 后台时，在新目录用 `--backend mcp` 初始化。两版共用业务代码、页面和权限规则，生成器只保留所选后台。初始化时根据 `plugin.config.json` 生成清单。之后修改实际清单和页面声明，构建只生成离线页面和所选后台。
 
 `dist` 内包含离线页面与所选后台入口，打包输出以生成工程说明为准。安装时不下载依赖、不现场构建；业务数据使用宿主提供的插件数据目录，不写代码快照。
 

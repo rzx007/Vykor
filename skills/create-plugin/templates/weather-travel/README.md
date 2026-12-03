@@ -23,10 +23,10 @@ npm run pack
 `src/app-tools.mjs` 为页面工具声明参数和结构化结果类型，真实名称取自 `src/identity.mjs`。`ui/view.mjs` 使用 `createPluginAppClient(app)` 调用；随包的 `ui/app-client.mjs` 和 `.d.mts` 提供运行封装及类型提示，构建时正常合入离线页面。封装仍调用官方 `callServerTool`，不改变可见性检查、保存协调、错误和原操作回执处理。
 
 - `npm ci`：按锁文件安装作者的构建和测试依赖。
-- `npm run build`：将官方页面 SDK 和源码构建为 `dist/ui/panel.html`，并构建所选后台。Native 输出 `dist/native/network.mjs`、`data.mjs`、`export.mjs`；MCP 输出 `dist/server.mjs`。
+- `npm run build` 将页面 SDK 和源码构建为 `dist/ui/panel.html`，并保留作者维护的清单。Native 后台输出 `dist/native/network.mjs`、`data.mjs`、`export.mjs`，MCP 后台输出 `dist/server.mjs`。
 - `npm test`：检查业务与页面保存流程，天气请求使用固定响应，不代表真实联网或桌面验证。
 - `npm run validate`：独立检查工程文件、身份、清单和页面声明，不依赖本仓库或 `vk`。真实宿主静态校验另用可用的 `vk plugin validate <目录>`。
-- `npm run pack`：生成 `dist/<name>-<version>.zip` 及 `.sha256`。ZIP 内含实际清单、页面、后台和插件内 Skill，不包含 node_modules 或用户数据。
+- `npm run pack` 生成 `dist/<name>-<version>.zip` 及 `.sha256`。脚本按天气工程的目录布局打包清单、页面、所选后台、插件内 Skill 和说明。新增桌面页面、Agent 或其他组件时，按实际清单调整校验和打包脚本，再对解压后的目录运行宿主校验。
 
 作者依赖固定为官方 `@modelcontextprotocol/ext-apps` 1.1.2、esbuild 0.25.12、JSZip 3.10.1；MCP 后台另用官方 `@modelcontextprotocol/sdk` 1.29.0，jsdom 26.1.0 只用于测试。最终用户导入构建好的 ZIP，不运行 npm；天气查询仍需要联网和对应权限。Native 使用宿主内置的 Node，已验证当前 Desktop 的 Electron 39 / Node 22.22 能保存并读取回执；MCP stdio 使用 PATH 中的 Node.js 24。
 
@@ -35,6 +35,8 @@ npm run pack
 ## 后台与身份
 
 `plugin.config.json` 保存 `id`、`name`、`displayName`、`version`、`toolPrefix`、`backend`。`src/identity.mjs` 从这里生成全局工具名、`ui://<name>/panel` 页面 URI 与 `<name>://trip` 文档 URI。创建时同步清单、页面声明、包名与锁文件版本；工具前缀和 MCP 服务名包含插件 ID 的短摘要，并检查宿主加前缀后的完整工具名不超过 64 字符。插件内 Skill 的本名是 `weather`，宿主入口为 `<name>:weather`；Skill 根据所选插件解析工具名称。
+
+初始化后，在 `.vykor-plugin/plugin.json` 改插件介绍、市场示例和权限，在 `ui/apps.json` 改宿主显示的面板标题和入口。页面内标题从 `plugin.config.json` 的 `displayName` 读取。MCP 后台的启动配置在 `mcp.json`。发布新版本时，同步 `plugin.config.json`、根清单、`package.json` 和 `package-lock.json` 的版本，再构建和打包。
 
 业务工具 key 如下，实际名称是 `toolPrefix` 加 key：
 

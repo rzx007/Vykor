@@ -5,7 +5,7 @@
 1. 独立构建：在生成工程目录使用 Node.js 24 执行 `npm ci`、`npm run build`。入口、页面和依赖必须在本仓库之外也能构建，不能通过工作区依赖或仓库私有 import 才运行。
 2. 文件与清单：运行生成工程的 `npm run validate`，检查实际文件、身份、根清单和页面声明；它不依赖 `vk`。有可用 CLI 时再运行 `vk plugin validate <目录>`，记录真实宿主校验结果。两者均不等于执行工具或前端。
 3. 业务逻辑：运行 `npm test`，用固定的天气响应检查来源、过期状态、城市和日期边界，用临时数据目录检查保存、重复操作、冲突、会话隔离与导出路径。MCP 还要实际启动 stdio 服务并发现/调用工具；import 成功不代替业务验证。
-4. 分发产物：运行 `npm run pack`，检查生成的 ZIP 只包含一个根清单、构建入口与 HTML，名称与版本对应，没有 node_modules、仓库依赖、凭据或用户数据。
+4. 分发产物：运行 `npm run pack`，解压 ZIP 并检查根清单、声明的组件和运行所需资源。核对名称、版本和许可证，排除 node_modules、凭据和用户数据。有 `vk` 时对解压后的插件目录执行 `vk plugin validate`。
 5. 宿主激活与交互：仅在用户要求安装或 link 后检查 Tool Host、MCP 连接、组件诊断、真实确认/取消、保存回执和会话切换。代码检查、jsdom 测试、构建成功均不能称为浏览器或桌面验证。按本项目约定由用户查看样式，不主动搭建预览或截图。
 
 只安装 Desktop 的用户不一定有 `vk`。先检测命令是否存在，不要求为了通过一句检查而安装不明 CLI。没有 CLI 时仍完成工程自带校验，并报告未完成静态宿主校验；用户可在插件页导入并查看详情。没有模型或可运行客户端时，不声称完成对应验收。
@@ -23,7 +23,7 @@ vk plugin list --verbose
 vk plugin details example.my-plugin
 ```
 
-上述批准项只适用于带 UI 的无其他权限插件。天气工程还声明插件数据、固定域名网络与工作区导出权限，必须按真实安装预览逐项批准，不能照抄这条最小命令。Skill-only 插件不应照抄 UI 权限。不要绕过权限确认；创建工程本身不包含安装、更新、替换或发布。
+示例批准项适用于只显示 MCP Apps 面板且调用自身工具的插件。桌面显示位置请求 `desktop:render`，会话访问或追加草稿需要各自批准。天气工程还声明插件数据、固定域名网络和工作区导出权限。按实际安装预览批准需要的能力。创建工程本身不包含安装、更新、替换或发布。
 
 link 用于开发，源目录改动后在没有运行任务的会话使用 `/reload-plugins`。它关闭当前 cwd 的旧 Runtime，后续使用重新加载，不是热更新；ID、版本或权限变化要重新 link 并确认。
 
@@ -41,6 +41,8 @@ npm run pack
 
 包里必须只有一个 `.vykor-plugin/plugin.json`，位于根目录或唯一一层包装目录。包含已生成的 `dist/ui/panel.html`、所选后台入口和插件内 Skill，不能依赖接收者安装 node_modules 后才生成文件。Native 入口构建在 `dist/native/`，MCP 入口为 `dist/server.mjs`；不要同时打入两个可激活后台。默认脚本输出 `dist/<name>-<version>.zip` 与相邻的 `.sha256`。
 
+默认打包脚本沿用天气工程的目录。新增桌面扩展、Agent 或其他组件时，按实际根清单调整校验和打包范围。解压后核对声明的文件都实际存在。
+
 非默认工程需要手工压缩时，以插件目录名 `my-plugin` 为例，在其父目录执行：
 
 ```sh
@@ -55,7 +57,7 @@ tar -czf my-plugin.tgz my-plugin
 
 先按源码归属选择贡献方式：
 
-- 官方 Excalidraw、研究与写作、办公文档：在 [vykor-plugins 的 plugins 目录](https://github.com/rzx007/vykor-plugins/tree/main/plugins)维护代码、测试、包版本、锁文件和许可证，向市场仓库提交 PR。构建清单使用 `localPath`（如 `plugins/excalidraw`）；正式产物的来源提交取市场 CI 实际 checkout 的完整 SHA，不手填旧的 Vykor 源码提交。
+- 官方插件按[市场构建清单](https://github.com/rzx007/vykor-plugins/blob/main/marketplace.json)中的 `localPath` 找源码（如 `plugins/excalidraw`）。在市场仓库更新代码、测试、包版本、锁文件和许可证，并提交 PR。正式产物的来源是市场 CI 实际检出的完整提交 SHA。
 - 第三方插件：源码继续放在独立仓库，可安装工程必须位于仓库内真实子目录，例如 `plugins/my-plugin`。先在自己的仓库提交推送，通过市场 PR 录入 `source.repository`、完整 40 位 `source.commit` 与实际子目录 `source.path`；升级也通过 PR 更新固定提交。构建必须干净检出并核对这个提交，不能用 branch、tag 或 `main` 代替。
 - Vykor 宿主：只维护协议、SDK、本 Skill、天气模板和示例；不要将正式或第三方插件源码复制到宿主作为发布源。
 
