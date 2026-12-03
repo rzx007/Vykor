@@ -34,6 +34,11 @@ export type TestProjectDetails = {
   branches: string[]
 }
 
+type ProjectReplies = {
+  inspect?: (input: { path: string }) => Promise<TestProjectDetails>
+  checkoutBranch?: (input: { path: string; branch: string }) => Promise<TestProjectDetails>
+}
+
 export const refreshedBootstrap: DesktopBootstrapData = {
   connected: true,
   projects: [],
@@ -146,10 +151,13 @@ export function sidebarFixture(
 }
 
 /** Route test replies through the scoped connection used by the store. */
-export function stubSessionOperationWindow(windowValue: {
-  desktop: { sessions?: object; [key: string]: unknown }
-  [key: string]: unknown
-}): void {
+export function stubSessionOperationWindow(
+  windowValue: {
+    desktop: { sessions?: object; [key: string]: unknown }
+    [key: string]: unknown
+  },
+  projects?: ProjectReplies
+): void {
   const desktop = { businessData: businessDataFixture, ...windowValue.desktop }
   if (typeof window !== "undefined" && window.document) vi.stubGlobal("desktop", desktop)
   else vi.stubGlobal("window", { ...windowValue, desktop })
@@ -177,7 +185,7 @@ export function stubSessionOperationWindow(windowValue: {
     ].some((name) => typeof bridge[name] === "function")
   )
     return
-  if (bridge.create) connectSessionCreationFixture()
+  if (bridge.create || projects) connectSessionCreationFixture(projects)
   const connection =
     sidebarQuery.connection ??
     sidebarQuery.connect({ baseUrl: "http://127.0.0.1:4310", token: "vks1_" + "a".repeat(64) })
@@ -291,10 +299,10 @@ export function stubSessionOperationWindow(windowValue: {
 }
 
 /** Reuse existing controlled session replies while sending through the renderer's scoped SDK. */
-export function connectSessionCreationFixture(): void {
+export function connectSessionCreationFixture(projects?: ProjectReplies): void {
   if (sidebarQuery.connection) return
   const desktop = window.desktop.sessions as typeof window.desktop.sessions & {
-    create: (input: CreateDesktopSessionInput) => Promise<DesktopSessionRecord>
+    create?: (input: CreateDesktopSessionInput) => Promise<DesktopSessionRecord>
     openTemporary?: (id: string) => Promise<DesktopSessionView>
     editLatestPrompt?: (
       input: import("@shared/session-types").EditLatestDesktopPromptInput
@@ -340,6 +348,10 @@ export function connectSessionCreationFixture(): void {
           })
         )
       const body = init?.body && JSON.parse(String(init.body))
+      if (path === "/projects/inspect" && init?.method === "POST" && projects?.inspect)
+        return Response.json(await projects.inspect(body))
+      if (path === "/projects/branches/checkout" && init?.method === "POST" && projects?.checkoutBranch)
+        return Response.json(await projects.checkoutBranch(body))
       const state = /^\/sessions\/([^/]+)\/state$/.exec(path)
       if (state) {
         const id = decodeURIComponent(state[1]!)
@@ -360,7 +372,7 @@ export function connectSessionCreationFixture(): void {
         })
         return Response.json({}, { status: 202 })
       }
-      if (path === "/sessions" && init?.method === "POST") {
+      if (path === "/sessions" && init?.method === "POST" && desktop.create) {
         const { id: _id, libraryID: _library, location, ...request } = body
         if (request.projectId) {
           request.cwd = useDesktopSessionStore.getState().selectedProject?.path

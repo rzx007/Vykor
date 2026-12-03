@@ -98,7 +98,10 @@ describe("goal actions", () => {
     requests.createGoal.mockReset().mockResolvedValue(goal())
     requests.updateGoal.mockReset().mockResolvedValue(goal("s1", { revision: 1 }))
     requests.goalAction.mockReset().mockResolvedValue(goal("s1", { status: "paused", revision: 1 }))
-    const connection = sidebarQuery.connect({ baseUrl: "http://127.0.0.1:4310", token: "vks1_" + "a".repeat(64) })
+    const connection = sidebarQuery.connect({ baseUrl: "http://127.0.0.1:4310", connectionId: "fixture-connection" })
+    vi.spyOn(connection.platform!.projects, "gitState").mockResolvedValue({
+      git: false, branch: null, branches: [],
+    })
     Object.assign(connection, {
       prepare: async <T extends object>(input: T) => ({ ...input, recovery: "test-recovery" }),
       writeAccess: async () => ({ libraryID: "library", operations: ["create", "create.reconcile", "goal.write"] }),
@@ -119,6 +122,7 @@ describe("goal actions", () => {
     })
   })
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
     resetDesktopSessionStore()
   })
@@ -150,9 +154,10 @@ describe("goal actions", () => {
 
   it("registers a newly chosen local folder before creating a session for a goal", async () => {
     const path = "D:/code/repo"
-    const project = { id: "project-id", path, name: "repo", available: true, lastOpenedAt: 0 }
-    const inspectProject = vi.fn(async () => ({ project, git: false, branch: null, branches: [] }))
-    Object.assign(window.desktop.sessions, { inspectProject })
+    const project = { id: "project-id", path, name: "repo", available: true, lastOpenedAt: 0, createdAt: 0, updatedAt: 0 }
+    const connection = sidebarQuery.connection!
+    const inspectProject = vi.spyOn(connection.platform!.projects, "inspect")
+      .mockResolvedValue({ project, git: false, branch: null, branches: [] })
     useDesktopSessionStore.setState({
       workspaceMode: "project",
       activeSessionId: null, sessionReadAccess: undefined,
@@ -162,7 +167,7 @@ describe("goal actions", () => {
     draft(NEW_CONVERSATION_SCOPE, "完成项目检查")
     await useDesktopSessionStore.getState().submitGoal(NEW_CONVERSATION_SCOPE)
 
-    expect(inspectProject).toHaveBeenCalledWith(path)
+    expect(inspectProject).toHaveBeenCalledExactlyOnceWith({ path }, { signal: connection.signal })
     expect(requests.create).toHaveBeenCalledWith(expect.objectContaining({
       projectId: project.id,
     }))
@@ -171,7 +176,6 @@ describe("goal actions", () => {
 
   it("does not create a new goal after leaving and reselecting its project during access lookup", async () => {
     const project = { id: "a", path: "D:/a", name: "A", available: true, lastOpenedAt: 0 }
-    Object.assign(window.desktop.sessions, { readLocalProjectDirectory: async () => ({ git: false }) })
     useDesktopSessionStore.setState({ activeSessionId: null, sessionReadAccess: undefined })
     const actions = useDesktopSessionStore.getState()
     await actions.selectProject(project)
@@ -194,7 +198,6 @@ describe("goal actions", () => {
 
   it.each(["creation", "goal"])("requires the original project to recover a lost %s reply", async lost => {
     const a = { id: "a", path: "D:/a", name: "A", available: true, lastOpenedAt: 0 }
-    Object.assign(window.desktop.sessions, { readLocalProjectDirectory: async () => ({ git: false }) })
     useDesktopSessionStore.setState({ activeSessionId: null, sessionReadAccess: undefined })
     const actions = useDesktopSessionStore.getState()
     await actions.selectProject(a)

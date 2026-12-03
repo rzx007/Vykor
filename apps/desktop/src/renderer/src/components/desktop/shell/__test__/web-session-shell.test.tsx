@@ -301,28 +301,31 @@ it("cancels a queued send and a pending control when the session stream reconnec
 
 it("refreshes the same selected conversation after its initial library read fails", async () => {
   // Keeping the same connection and session ID must not keep a failed observer forever.
-  let libraries = 0
+  let rejectSelectedLibrary = false
   serve((url, signal) => {
-    if (url.pathname === "/session-sidebar/library") return ++libraries === 1
-      ? Response.json({ error: "temporary library failure" }, { status: 503 })
+    if (url.pathname === "/session-sidebar/library") return rejectSelectedLibrary
+      ? Response.json({ error: "library unavailable for this read" }, { status: 404 })
       : Response.json({ id: "same-library" })
     if (url.pathname === "/sessions/saved-session/state") return snapshot("Recovered conversation")
     expect(url.pathname).toBe("/events/stream")
     return stream(signal)
   })
   await mountAndConnect()
+  // The directory binds the library too. Fail only after that succeeds.
+  rejectSelectedLibrary = true
   await openSaved()
-  expect(conversation().textContent).toContain("temporary library failure")
+  expect(conversation().textContent).toContain("library unavailable for this read")
   const connection = sidebarQuery.connection
   const revision = sidebarQuery.revision()
 
+  rejectSelectedLibrary = false
   await submit()
 
   expect(sidebarQuery.connection).toBe(connection)
   expect(sidebarQuery.revision()).toBe(revision)
   expect(conversation().querySelector("h2")?.textContent).toBe("Recovered conversation")
   expect(conversation().textContent).toContain("只读会话")
-  expect(conversation().textContent).not.toContain("temporary library failure")
+  expect(conversation().textContent).not.toContain("library unavailable for this read")
 })
 
 it("keeps the user's selected conversation when an earlier creation returns late", async () => {

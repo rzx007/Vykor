@@ -28,7 +28,8 @@ vi.mock("electron", () => ({
 vi.mock("@rzx/client/service", () => ({ Service: sdk }))
 vi.mock("@vykor/server/daemon-host", () => host)
 vi.mock("../daemon-autostart/daemon-autostart-service", () => ({ createDesktopDaemonSystemService: () => systemService }))
-vi.mock("@rzx/client", () => ({
+vi.mock("@rzx/client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@rzx/client")>(),
   VykorClient: class {
     constructor(readonly options: { baseUrl: string; token: string }) {}
     protocol = { capabilities: state.capabilities }

@@ -5,9 +5,9 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import {
-  connectSessionCreationFixture,
   emptySessionView,
   resetDesktopSessionStore,
+  stubOrdinaryPromptWindow,
   stubSessionOperationWindow,
 } from "@renderer/stores/desktop-session/store-test-fixtures"
 import { createEmptySessionRuntime } from "@renderer/stores/desktop-session/operation-state"
@@ -309,9 +309,7 @@ it.each(["stop", "remove"] as const)(
       sendPrompt, interrupt, cancelQueuedPrompt,
       openTemporary: async () => ({ ...view, runs: [active] }),
     }
-    vi.stubGlobal("desktop", { businessData: businessDataFixture, sessions })
-    connectSessionCreationFixture()
-    stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions } })
+    stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions } })
     useDesktopSessionStore.setState({
       sessions: [view.session],
       loadStatus: "idle",

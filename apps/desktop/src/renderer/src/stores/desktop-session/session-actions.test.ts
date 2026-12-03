@@ -1331,31 +1331,16 @@ describe("desktop session actions", () => {
       workspaceMode: "project",
       cwd: project.path,
     }
-    let resolveInspect!: (value: {
-      project: typeof project
-      git: boolean
-      branch: string
-      branches: string[]
-    }) => void
+    const inspection = Promise.withResolvers<ReturnType<typeof projectDetails>>()
+    const inspect = vi.fn(() => inspection.promise)
+    const checkoutBranch = vi.fn(async () => projectDetails(project, "feature/new"))
     stubSessionOperationWindow({
       desktop: { businessData: businessDataFixture,
         sessions: {
           openTemporary: vi.fn(async () => view),
-          inspectProject: vi.fn(
-            () =>
-              new Promise((resolve) => {
-                resolveInspect = resolve
-              })
-          ),
-          checkoutBranch: vi.fn(async () => ({
-            project,
-            git: true,
-            branch: "feature/new",
-            branches: ["feature/new"],
-          })),
         },
       },
-    })
+    }, { inspect, checkoutBranch })
     useDesktopSessionStore.setState({
       projects: [project],
       selectedProject: project,
@@ -1364,10 +1349,13 @@ describe("desktop session actions", () => {
     })
 
     const opening = useDesktopSessionStore.getState().openSession(view.session.id)
-    await vi.waitFor(() => expect(resolveInspect).toBeTypeOf("function"))
+    await vi.waitFor(() => expect(inspect).toHaveBeenCalledExactlyOnceWith({ path: project.path }))
     await useDesktopSessionStore.getState().checkoutBranch("feature/new")
-    resolveInspect({ project, git: true, branch: "main", branches: ["main"] })
+    expect(checkoutBranch).toHaveBeenCalledExactlyOnceWith({ path: project.path, branch: "feature/new" })
+    inspection.resolve(projectDetails(project, "main"))
     await opening
+    // The open action does not wait for inspection. Drain the resolved SDK reply before asserting.
+    await new Promise<void>((resolve) => setImmediate(resolve))
 
     expect(useDesktopSessionStore.getState()).toMatchObject({
       selectedProject: project,
@@ -1409,10 +1397,9 @@ describe("desktop session actions", () => {
               })
           ),
           openTemporary: vi.fn(async () => view),
-          inspectProject: vi.fn(async () => projectDetails(projectB, "branch-b")),
         },
       },
-    })
+    }, { inspect: async () => projectDetails(projectB, "branch-b") })
     useDesktopSessionStore.setState({
       projects: [projectA, projectB],
       selectedProject: projectA,
@@ -1422,6 +1409,7 @@ describe("desktop session actions", () => {
 
     const choosing = useDesktopSessionStore.getState().chooseProject()
     await useDesktopSessionStore.getState().openSession(view.session.id)
+    await vi.waitFor(() => expect(useDesktopSessionStore.getState().branch).toBe("branch-b"))
     resolveChoose({ path: projectA.path, git: false, branch: null, branches: [] })
     await choosing
 
@@ -1448,7 +1436,7 @@ describe("desktop session actions", () => {
       cwd: "D:/code/worktree",
       workspaceMode: "project" as const,
     }
-    const inspectProject = vi.fn(async () => projectDetails(project, "main"))
+    const inspect = vi.fn(async () => projectDetails(project, "main"))
     const create = vi.fn(async () => session)
     let resolvePrompt!: () => void
     let operationsWhenOpening: ReturnType<
@@ -1457,7 +1445,6 @@ describe("desktop session actions", () => {
     stubSessionOperationWindow({
       desktop: { businessData: businessDataFixture,
         sessions: {
-          inspectProject,
           create,
           openTemporary: vi.fn(async () => {
             operationsWhenOpening = {
@@ -1473,7 +1460,7 @@ describe("desktop session actions", () => {
           ),
         },
       },
-    })
+    }, { inspect })
     resetNewConversationState()
     useDesktopSessionStore.setState({
       workspaceMode: "project",
@@ -1485,7 +1472,8 @@ describe("desktop session actions", () => {
     const starting = useDesktopSessionStore.getState().startSession("first prompt", { taskLocation: "worktree" })
     await vi.waitFor(() => expect(resolvePrompt).toBeTypeOf("function"))
 
-    expect(inspectProject).toHaveBeenNthCalledWith(1, project.path)
+    expect(inspect).toHaveBeenNthCalledWith(1, { path: project.path })
+    expect(inspect).toHaveBeenCalledBefore(create)
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({ projectId: project.id, cwd: project.path, taskLocation: "worktree" })
     )

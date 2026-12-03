@@ -77,7 +77,9 @@ it("requires confirmation, keeps failures retryable and blocks repeated confirma
     confirm.click()
     confirm.click()
   })
-  expect(fork).toHaveBeenCalledExactlyOnceWith({ sessionId: source.id, afterMessageId: "reply" })
+  expect(fork).toHaveBeenCalledExactlyOnceWith({
+    sessionId: source.id, afterMessageId: "reply", recovery: "fixture-scope",
+  })
   expect(confirm.disabled).toBe(true)
   expect(button("取消").disabled).toBe(true)
   await act(async () => {

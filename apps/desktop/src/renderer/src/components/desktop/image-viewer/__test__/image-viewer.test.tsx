@@ -1,9 +1,9 @@
-import { businessDataFixture, businessDataSnapshot, resetBusinessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
 // @vitest-environment jsdom
 import { setTimeout as delay } from "node:timers/promises"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { businessDataFixture, businessDataSnapshot, resetBusinessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
 import { ImageViewer } from "../image-viewer"
 import { imageAnnotationKey } from "../image-annotations"
 
@@ -99,9 +99,10 @@ async function showImage(
 
 async function mount(onFeedback = vi.fn(async () => {}), openComments = true, isCurrent?: () => boolean) {
   const key = await imageAnnotationKey(bytes)
-  localStorage.setItem(
-    key,
-    JSON.stringify([{ id: "one", x: 20, y: 10, width: 40, height: 30, comment: "增加间距" }])
+  await businessDataFixture.write(
+    { kind: "image-annotations", imageKey: key.slice("vykor-image-annotations-v1:".length) },
+    [{ id: "one", x: 20, y: 10, width: 40, height: 30, comment: "增加间距" }],
+    null
   )
   await showImage(bytes, onFeedback, "screen.png", isCurrent)
   if (openComments)

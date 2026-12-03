@@ -79,12 +79,13 @@ describe("conversation navigation", () => {
   )
 
   it("opens a healthy session and allows retry after a failed open", async () => {
-    readState.mockResolvedValueOnce(Response.json({ error: "暂时无法连接" }, { status: 503 }))
+    // A missing session needs an explicit retry. Transient daemon failures are retried by the SDK.
+    readState.mockResolvedValueOnce(Response.json({ error: "会话不可用" }, { status: 404 }))
       .mockImplementation(async id => Response.json({ ...emptySessionView(id), attempts: [] }))
     const router = navigationRouter("/conversation/session-1")
 
     await router.load()
-    expect(selectActiveSessionComposerError(useDesktopSessionStore.getState())).toBe("暂时无法连接")
+    expect(selectActiveSessionComposerError(useDesktopSessionStore.getState())).toBe("会话不可用")
     await router.invalidate()
 
     expect(router.state.location.pathname).toBe("/conversation/session-1")
