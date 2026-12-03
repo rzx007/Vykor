@@ -6,4 +6,6 @@
 
 `ordinary-session-ownership.test.ts` 用公开 SDK 核对普通临时客户端、续签和跨窗口隔离，验证原客户端关闭时释放实际占用并清理自己的临时会话，失败后保留原归属供重试。
 
+`session-openapi-contract.test.ts` 用实例管理凭据和限权会话凭据连接同一个真实 daemon，核对创建、提交及限权核对的 HTTP 请求和回执。使用固定模型响应，验证重复核对与重试只保留原会话和 Run。
+
 `observed-session-close.test.ts` 为同一会话建立两个真实 SDK/SSE 观察者，并从真实 HTTP 输入目录读取持有既有使用许可。核验临时销毁、持久归档和删除先进入 closing、等待旧读取释放，再交付权威结果；其它排他维护仍返回 409，未关闭的其它会话保留。

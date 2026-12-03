@@ -36,6 +36,8 @@ Session、Input、Run、Message、Goal、附件和事件游标由 daemon 保存�
 
 `client.session.subscribe({ sessionID, signal })` 用已鉴权的库 ID 跟踪同一会话库，委托 [sync.ts](../../state/sync.ts) 核对原始快照、合并实时事件和处理断流。错误会话或游标落后的恢复快照会维持 `reconnecting`，收到有效快照才报告 `connected`。返回视图包含消息、片段、输入、执行和审批状态。片段详情和已提交生成图片的原文通过 `client.session.messagePart({ sessionID, messageID, partID }, { signal })` 按需读取。
 
+`client.session.waitForRun({ sessionID, runID }, { signal })` 复用同一限权订阅。它返回指定 Run 的终态和该 Run 的可见消息与摘要片段。需要片段详情时，用 `messagePart` 读取。取消信号会结束等待并以取消原因拒绝 Promise。需要停止后台执行时，调用 `interrupt({ sessionID, expectedRunId: runID })`。
+
 `client.session.messagePartImage({ sessionID, messageID, partID, agent? }, { signal })` 按三个已保存的 ID 读取成功 Read 工具结果中的图片，返回含图片类型和长度的原始 `Response`。此方法需要普通限权凭据和 `scopedSessionReads` 能力版本 3，版本不足时返回 426。Agent 子会话需传入 `agent: { parentSessionID, taskID }`，daemon 核对父会话、任务和子会话的关系。
 
 目标删除事件移除会话后，订阅抛出状态为 404 的 `VykorApiError`，调用方清除旧视图；主动取消仍正常结束。首次读取失败由调用方提供重试入口，已经开始的断线恢复继续沿用同步模块。

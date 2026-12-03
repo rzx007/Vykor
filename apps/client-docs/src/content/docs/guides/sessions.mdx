@@ -3,6 +3,9 @@ title: 会话与输入
 description: 创建会话、可靠提交输入，管理排队工作、中断与恢复，并读取历史结果。
 ---
 
+import { Code } from '@astrojs/starlight/components';
+import ordinarySession from '../../../../examples/node/ordinary-session.ts?raw';
+
 `client.sessions` 管理会话及其执行记录。会话工作目录属于 daemon 所在机器；模型、Agent persona 和技能来自 daemon 已有配置，可通过 `client.runtime` 的只读方法查询。
 
 ## 创建与配置
@@ -110,3 +113,11 @@ const resumed = await client.sessions.resumeInterruptedRun(sessionId, runId, {
 | `delete` | 永久删除会话，返回被删除的会话 ID |
 
 Goal 是会话中保存的目标记录，可通过 `getGoal`、`createGoal`、`updateGoal` 和 `applyGoalAction` 管理。它和单个 Run 的终态分别保存；本轮完成不等于目标自动完成。完整参数见 [API 参考](../../reference/overview/)。
+
+## 恢复限权会话的写入
+
+需要在程序重启后找回原请求时，先调用 `session.prepare()`，保存完整请求和稳定 ID。重新连接后，用 `session.reconcileCreation()` 和 `session.reconcilePrompt()` 核对原记录。结果为 `unknown` 时保留原请求，等待进一步核对。
+
+沿用[首跑的项目凭据和环境变量](../../getting-started/first-run/)，将下方源码保存为 `ordinary-session.ts`。运行 `node ordinary-session.ts request.json`，再次核对时传入同一个文件。
+
+<Code code={ordinarySession} lang="ts" title="examples/node/ordinary-session.ts" />

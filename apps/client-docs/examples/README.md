@@ -5,7 +5,9 @@
 | 入口 | 用途 | 输入 |
 | --- | --- | --- |
 | [node/connect.ts](./node/connect.ts) | 检查通信协议与能力，列出已有会话 | `VYKOR_BASE_URL`、`VYKOR_TOKEN` |
+| [node/first-run.ts](./node/first-run.ts) | 用项目凭据创建会话、发送文字并等待运行终态 | `VYKOR_BASE_URL`、限权的 `VYKOR_TOKEN`、`VYKOR_PROJECT_ID` |
 | [node/run-with-permissions.ts](./node/run-with-permissions.ts) | 新建会话、提交任务、拒绝权限请求并等到运行终态 | 连接变量，加 `VYKOR_MODEL`、`VYKOR_DAEMON_CWD` |
+| [node/ordinary-session.ts](./node/ordinary-session.ts) | 保存并核对原创建和发送请求，再等待运行终态 | 与 `first-run.ts` 相同的连接变量，命令行传请求记录文件路径 |
 | [node/sync-events.ts](./node/sync-events.ts) | 从快照开始观察已有会话，最多观察 30 秒 | 连接变量，命令行 `sessionId` |
 | [node/files.ts](./node/files.ts) | 列目录、查看信息、读文本、查找文件和搜索内容 | 连接变量，命令行 `sessionId` 和可选相对路径 |
 | [node/service.ts](./node/service.ts) | Node 应用可选的本机服务发现、启动与停止 | 默认读取本机服务登记；可传 `--start` 或 `--stop` |
@@ -30,7 +32,9 @@ $env:VYKOR_TOKEN = "<自己的 daemon token>"
 pnpm --dir apps/client-docs exec node examples/node/connect.ts
 ```
 
-运行任务还需要该 daemon 已配置的模型 ID 和 **daemon 机器**上的工作目录。`run-with-permissions.ts` 会创建真实会话、调用模型，可能产生费用；它设置 `approvalMode: "ask"`，并拒绝本会话所有待处理权限请求。它不是权限审批界面。
+`first-run.ts` 使用项目默认模型。用 `vykor daemon session-access issue --project "<项目 ID>" --create --prompt` 签发凭据，将 `VYKOR_TOKEN` 换为签发结果中的 token，并设置 `VYKOR_PROJECT_ID`。执行 `pnpm --dir apps/client-docs exec node examples/node/first-run.ts`。需要保存并恢复原请求时，执行 `pnpm --dir apps/client-docs exec node examples/node/ordinary-session.ts <请求记录文件>`，重复运行时保留同一文件。
+
+`run-with-permissions.ts` 使用实例管理凭据、已配置的模型 ID 和 **daemon 机器**上的工作目录。它创建真实会话并调用模型，可能产生费用。示例设置 `approvalMode: "ask"`，将 `AskUser` 的文字问题交给用户，并拒绝待审批的工具操作。
 
 ```powershell
 $env:VYKOR_MODEL = "<daemon 已配置的模型 ID>"
@@ -71,9 +75,9 @@ pnpm --dir apps/client-docs exec node examples/node/service.ts --stop
 
 会话、运行、消息和权限记录由 daemon 保存。`syncEvents()` 在客户端建立展示用状态，先读取快照再接收事件，断线后重新取得快照。不要把客户端副本当成另一套持久化状态。
 
-给请求、订阅或 `waitForRun()` 传入 `AbortSignal` 只取消本地操作，后台 Agent 仍可能继续。任务示例在超时、按 Ctrl+C 或观察失败时，另外调用 `sessions.interrupt()` 请求 daemon 停止该次运行；中断请求使用新的 10 秒期限。若网络不可达，示例会输出会话 ID，供调用方恢复连接后核查。观察示例只停止订阅，不中断既有任务。
+给请求、订阅或 `waitForRun()` 传入 `AbortSignal` 只取消本地操作，后台 Agent 仍可能继续。`run-with-permissions.ts` 在超时、按 Ctrl+C 或观察失败时，另外调用 `sessions.interrupt()` 请求 daemon 停止该次运行，中断请求使用新的 10 秒期限。`first-run.ts` 和 `ordinary-session.ts` 在本地结束等待后保留后台状态。
 
-`waitForRun()` 返回真实终态：`failed`、`interrupted` 也会正常返回，不自动变成异常。示例将它们转换为非零脚本退出码。任务示例始终停止本地权限观察，不自动删除会话记录。
+`waitForRun()` 返回真实终态。`failed` 和 `interrupted` 也会作为结果返回。`first-run.ts` 和 `run-with-permissions.ts` 将它们转换为非零脚本退出码。会话记录保留在 daemon 中。
 
 ## 类型检查和新增示例
 

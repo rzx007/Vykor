@@ -48,7 +48,7 @@
       "goal", "goalRequest", "interrupt", "library", "list", "listWorkflows", "messagePart", "messagePartImage",
       "models", "observeAgentStatus", "pin", "prepare", "projects", "promoteQueuedPrompt", "prompt", "readWorkflow",
       "reconcileCreation", "reconcilePrompt", "rename", "replyPermission", "search", "subscribe",
-      "temporaryStatus", "updateGoal", "usage", "writeAccess"
+      "temporaryStatus", "updateGoal", "usage", "waitForRun", "writeAccess"
     ],
     "sessions": [
       "admitPrompt", "applyGoalAction", "archive", "cancelQueuedPrompt", "compact", "create", "createGoal",

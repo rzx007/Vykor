@@ -34,14 +34,15 @@ if (known.status === "unknown") throw new Error("原发送结果仍待核对。"
 const receipt = known.status === "admitted" ? known : await client.session.prompt(prompt, request);
 console.log("已受理", receipt);
 
-const signal = AbortSignal.timeout(60_000);
-for await (const view of client.session.subscribe({ sessionID: session.id, signal })) {
-  if (!receipt.runID) break;
-  const run = view.runs.find(candidate => candidate.id === receipt.runID);
-  if (view.status !== "connected" || !run || run.status === "pending" || run.status === "running") continue;
-  const replies = new Set(view.messages.filter(message => message.runId === run.id && message.role === "assistant").map(message => message.id));
-  for (const part of view.parts)
-    if (replies.has(part.messageId) && part.type === "text" && part.text) console.log(part.text);
+if (receipt.runID) {
+  const { run, messages } = await client.session.waitForRun({
+    sessionID: session.id,
+    runID: receipt.runID,
+  }, { signal: AbortSignal.timeout(60_000) });
+  for (const { message, parts } of messages) {
+    if (message.role !== "assistant") continue;
+    for (const part of parts)
+      if (part.type === "text" && part.text) console.log(part.text);
+  }
   console.log("运行状态", run.status);
-  break;
 }

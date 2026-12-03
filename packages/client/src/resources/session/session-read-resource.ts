@@ -36,6 +36,7 @@ import type { SseTransport } from "../../transport/sse-transport.js";
 import type { SessionResource } from "./session-resource.js";
 import type { PermissionResource } from "../configuration/permission-resource.js";
 import { syncEvents, type SyncEventsClient } from "../../state/sync.js";
+import { selectTerminalRunResult, type RunResult } from "../../state/wait-for-run.js";
 import {
   selectSessionInputs, selectSessionOrderedMessages, selectSessionParts,
   selectSessionPermissions, selectSessionRuns, selectSessionTasks,
@@ -84,7 +85,7 @@ export interface SessionSubscriptionView {
   permissions: ReturnType<typeof selectSessionPermissions>;
 }
 
-/** Read queries with object parameters and separate HTTP request options. */
+/** Scoped session operations and observation with object parameters. */
 export class SessionReadResource {
   private boundLibraryID?: string;
   private boundClientID?: string;
@@ -460,9 +461,40 @@ export class SessionReadResource {
   }
 
   /** Snapshot first, then authorised events for exactly one session. */
-  async *subscribe({ sessionID, signal, agent }: {
-    sessionID: string; signal?: AbortSignal; agent?: AgentSessionViewTarget;
+  async *subscribe(input: SessionTarget & {
+    signal?: AbortSignal; agent?: AgentSessionViewTarget;
   }): AsyncIterable<SessionSubscriptionView> {
+    for await (const { bucket, ...view } of this.subscribeState(input)) {
+      yield {
+        ...view,
+        // Delay display projections until the observer needs to render this update.
+        get messages() { return selectSessionOrderedMessages(bucket); },
+        get parts() { return selectSessionParts(bucket); },
+        get inputs() { return selectSessionInputs(bucket); },
+        get runs() { return selectSessionRuns(bucket); },
+        get tasks() { return selectSessionTasks(bucket); },
+        get permissions() { return selectSessionPermissions(bucket); },
+      };
+    }
+  }
+
+  /** Wait for one Run's terminal state and visible messages with summary parts. */
+  async waitForRun({ sessionID, runID }: SessionTarget & { runID: string }, { signal }: RequestOptions = {}): Promise<RunResult> {
+    signal?.throwIfAborted();
+    if (!runID.trim()) throw new Error("runID is required");
+    for await (const { bucket, status } of this.subscribeState({ sessionID, signal })) {
+      signal?.throwIfAborted();
+      if (status !== "connected") continue;
+      const result = selectTerminalRunResult(bucket, runID);
+      if (result) return result;
+    }
+    signal?.throwIfAborted();
+    throw new Error(`Run ${runID} observation ended before a terminal state was available`);
+  }
+
+  private async *subscribeState({ sessionID, signal, agent }: SessionTarget & {
+    signal?: AbortSignal; agent?: AgentSessionViewTarget;
+  }) {
     if (!sessionID.trim()) throw new Error("sessionID is required");
     if (agent) await this.requireOrdinaryFeature(AUXILIARY_SESSION_FEATURE, signal);
     let libraryID: string | undefined;
@@ -492,19 +524,13 @@ export class SessionReadResource {
       if (!bucket?.session) throw new VykorApiError("会话已删除或不可用，请选择其他会话。", 404, null);
       cursor = update.state.lastSeq;
       yield {
+        bucket,
         libraryID,
         session: bucket.session,
         status: update.source === "reconnecting" ? "reconnecting" : "connected",
         cursor,
         event: update.event,
-        // Delay display projections until the observer needs to render this update.
-        get messages() { return selectSessionOrderedMessages(bucket); },
-        get parts() { return selectSessionParts(bucket); },
-        get inputs() { return selectSessionInputs(bucket); },
-        get runs() { return selectSessionRuns(bucket); },
-        get tasks() { return selectSessionTasks(bucket); },
-        get permissions() { return selectSessionPermissions(bucket); },
-      };
+      } as const;
     }
   }
 

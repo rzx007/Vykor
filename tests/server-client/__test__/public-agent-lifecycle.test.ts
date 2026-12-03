@@ -109,9 +109,14 @@ it("lets public clients hand off approval and questions and stop only the intend
     expect(question.payload.input).toMatchObject({ kind: "question", question: "使用哪种语言？" });
     await second.permissions.reply(question.id, { status: "approved", decision: "once", answer }, { signal });
     await expect(first.permissions.reply(question.id, { status: "denied" }, { signal })).rejects.toMatchObject({ status: 409 });
-    const result = await waitForRun(second, { sessionId: session.id, runId, signal });
+    const grant = await first.sessionAccess.issue({ allRegisteredProjects: true, includeUnassigned: true }, { signal });
+    const scoped = new VykorClient({ baseUrl: owner.listen.url, token: grant.token });
+    const result = await scoped.session.waitForRun({ sessionID: session.id, runID: runId }, { signal });
     expect(result.run.status).toBe("completed");
     expect(result.messages.flatMap(message => message.parts)).toContainEqual(expect.objectContaining({ text: `已收到：${answer}` }));
+    await first.sessionAccess.revoke({ id: grant.id }, { signal });
+    await expect(scoped.session.waitForRun({ sessionID: session.id, runID: runId }, { signal }))
+      .rejects.toMatchObject({ status: 401 });
     expect(readFileSync(target, "utf8")).toBe("approved");
     const events = await second.events.list({ sessionId: session.id, signal, limit: 200 });
     expect(events.filter(event => event.type === "permission.asked").map(event => event.payload.request)).toEqual([

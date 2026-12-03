@@ -13,6 +13,12 @@ const items = [{ type: "text", text: "Continue" }];
 const registration = { instanceId: "feishu-instance-1", requestId: "feishu-request-1", expectedAttempt: 0 };
 const oauth = { name: "linear/team", oauthInstanceId: "oauth-instance-1", requestId: "oauth-request-1" };
 const worktreeId = "ordinary-1";
+const ordinarySessionID = "ordinary-00000000-0000-4000-8000-000000000001";
+const ordinaryInputID = "ordinary-00000000-0000-4000-8000-000000000002";
+const ordinaryCreate = { sessionID: ordinarySessionID, projectId: "project-1", location: "current" };
+const ordinaryPrompt = { sessionID: ordinarySessionID, inputID: ordinaryInputID, text: "Continue" };
+const libraryID = "contract-library";
+const scopedToken = "vks1_" + "a".repeat(64);
 const pathValues = { sessionId, assetId, requestId, runId: target.runId, jobId: target.jobId,
   inputId: "input/1", messageId: "message/1", partId: "part/1", goalId: "goal/1",
   registrationRequestId: registration.requestId, oauthRequestId: oauth.requestId, mcpName: oauth.name, id: worktreeId };
@@ -36,6 +42,11 @@ const argumentsByMethod = {
     listCommands: [{ cwd: "/workspace" }],
     listModels: [], listAgentPersonas: [], listSkills: [], getSessionMcp: [sessionId],
   },
+  session: {
+    library: [],
+    create: [ordinaryCreate], reconcileCreation: [ordinaryCreate],
+    prompt: [ordinaryPrompt], reconcilePrompt: [ordinaryPrompt],
+  },
   sessions: {
     list: [{ cwd: "/work", includeArchived: true, includeChildren: true, limit: 10 }],
     search: [{ query: "needle", limit: 10 }], get: [sessionId],
@@ -45,7 +56,7 @@ const argumentsByMethod = {
     listMessages: [sessionId, { cursor: 1, afterSeq: 1, limit: 10 }],
     listMessageParts: [sessionId, { cursor: 1, afterSeq: 1, limit: 10, partView: "summary", messageId: "message/1" }],
     getMessagePart: [sessionId, "message/1", "part/1"],
-    admitPrompt: [sessionId, { id: "input/1", items, delivery: "steer", expectedActiveRunId: "run/1", outputSchema: { type: "object" } }],
+    admitPrompt: [sessionId, { id: "input/1", items, delivery: "queue", outputSchema: { type: "object" } }],
     editLatestPrompt: [sessionId, { id: "input/1", sourceMessageId: "message/1", items }],
     promoteQueuedPrompt: [sessionId, "input/1", { queuedRunId: "run/2", expectedActiveRunId: "run/1" }],
     cancelQueuedPrompt: [sessionId, "input/1", { queuedRunId: "run/2" }],
@@ -91,49 +102,67 @@ const resolveRef = (document, value) => value.$ref
 test("every documented Agent HTTP operation matches the actual request from a public SDK method", async () => {
   const document = await loadJson(documentUrl);
   const { resourceMethods } = await loadJson(contractUrl);
-  const operations = new Map(Object.entries(document.paths).flatMap(([path, methods]) =>
-    Object.entries(methods).map(([verb, operation]) => [operation.operationId, { path, verb, operation }])));
+  const operations = Object.entries(document.paths).flatMap(([path, methods]) =>
+    Object.entries(methods).map(([verb, operation]) => ({ path, verb, operation })));
+  const methodsByOperation = operations.flatMap(details => {
+    const { operation } = details;
+    const variants = operation["x-vykor-credential-variants"];
+    return variants
+      ? Object.entries(variants).map(([scheme, variant]) => [variant.sdkMethod, { ...details, scheme, variant }])
+      : [[operation.operationId, details]];
+  });
+  const sdkMethods = new Map(methodsByOperation);
 
   assert.equal(document.openapi, "3.1.0");
   assert.equal(document.info.version, String(CURRENT_PROTOCOL_VERSION));
   assert.equal(document["x-vykor-protocol-version"], CURRENT_PROTOCOL_VERSION);
   assert.deepEqual(document.tags.map(tag => tag.name).sort(), Object.keys(argumentsByMethod).sort());
-  assert.deepEqual([...operations.keys()].sort(), Object.entries(argumentsByMethod)
+  assert.deepEqual([...sdkMethods.keys()].sort(), Object.entries(argumentsByMethod)
     .flatMap(([resource, methods]) => Object.keys(methods).map(method => `${resource}.${method}`)).sort());
-  assert.equal(operations.size, Object.values(document.paths).reduce((total, methods) => total + Object.keys(methods).length, 0));
+  assert.equal(new Set(operations.map(({ operation }) => operation.operationId)).size, operations.length);
+  assert.equal(sdkMethods.size, methodsByOperation.length);
 
   for (const [resource, methods] of Object.entries(argumentsByMethod)) {
     for (const [method, args] of Object.entries(methods)) {
       const id = `${resource}.${method}`;
       assert.ok(resourceMethods[resource]?.includes(method), `${id} must be a public SDK method`);
-      const { verb, path, operation } = operations.get(id);
-      assert.deepEqual(operation.tags, [resource], id);
+      const { verb, path, operation, scheme, variant } = sdkMethods.get(id);
+      assert.deepEqual(operation.tags, [operation.operationId.split(".")[0]], id);
+      const scoped = resource === "session";
+      const token = scoped ? scopedToken : "example-token";
       const calls = [];
       const client = new VykorClient({
-        baseUrl: "http://daemon.test", token: "example-token",
+        baseUrl: "http://daemon.test", token,
         fetch: async (url, init) => {
           const request = new Request(url, init);
           calls.push(request);
-          if (new URL(request.url).pathname === "/capabilities") {
-            return Response.json({ serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { steer: 2, structuredDelivery: 1 } });
+          const pathname = new URL(request.url).pathname;
+          if (pathname === "/capabilities") {
+            return Response.json({ serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: {
+              steer: 2, structuredDelivery: 1, scopedSessionReads: 2, ordinarySessionCreate: 2, ordinarySessionPrompt: 2,
+            } });
           }
+          if (pathname === "/session-sidebar/library") return Response.json({ id: libraryID });
           return Response.json({ error: "stop after recording the request" }, { status: 400 });
         },
       });
       const invoke = async () => {
-        const result = client[resource][method](...args);
+        const preparedArgs = scoped && method.startsWith("reconcile")
+          ? [await client.session.prepare(args[0])] : args;
+        const result = client[resource][method](...preparedArgs);
         if (result[Symbol.asyncIterator]) await result[Symbol.asyncIterator]().next();
         else await result;
       };
-      if (id === "protocol.capabilities") await invoke();
+      if (id === "protocol.capabilities" || id === "session.library") await invoke();
       else await assert.rejects(invoke, error => error.status === 400, id);
 
       const request = calls.at(-1);
       const url = new URL(request.url);
+      const requestPathValues = scoped ? { ...pathValues, sessionId: ordinarySessionID, inputId: ordinaryInputID } : pathValues;
       const pathParams = [...path.matchAll(/\{([^}]+)\}/g)].map(([, name]) => name);
       const expectedPath = path.replaceAll(/\{([^}]+)\}/g, (_, name) => {
-        assert.ok(pathValues[name], `Unknown path parameter ${name}`);
-        return encodeURIComponent(pathValues[name]);
+        assert.ok(requestPathValues[name], `Unknown path parameter ${name}`);
+        return encodeURIComponent(requestPathValues[name]);
       });
       assert.equal(url.pathname, expectedPath, id);
       assert.equal(request.method, verb.toUpperCase(), id);
@@ -156,8 +185,15 @@ test("every documented Agent HTTP operation matches the actual request from a pu
         assert.equal(request.headers.has("authorization"), false, id);
         assert.equal(request.headers.has("x-vykor-protocol-version"), false, id);
       } else {
-        assert.deepEqual(operation.security ?? document.security, [{ bearerAuth: [] }], id);
-        assert.equal(request.headers.get("authorization"), "Bearer example-token", id);
+        const security = operation.security ?? document.security;
+        const expectedScheme = scoped ? "sessionBearerAuth" : variant ? "instanceBearerAuth" : "bearerAuth";
+        if (variant || id === "session.library") {
+          if (variant) assert.equal(scheme, expectedScheme, id);
+          assert.deepEqual(security, [{ instanceBearerAuth: [] }, { sessionBearerAuth: [] }], id);
+        } else {
+          assert.deepEqual(security, [{ [expectedScheme]: [] }], id);
+        }
+        assert.equal(request.headers.get("authorization"), `Bearer ${token}`, id);
         assert.equal(request.headers.get("x-vykor-protocol-version"), String(CURRENT_PROTOCOL_VERSION), id);
         const protocolHeader = parameters.find(parameter => parameter.name === "x-vykor-protocol-version");
         assert.equal(protocolHeader?.required, true, id);
@@ -171,7 +207,7 @@ test("every documented Agent HTTP operation matches the actual request from a pu
         assert.equal(contentType, "application/json", id);
       if (contentType === "application/json") {
         const body = await request.json();
-        const schema = resolveRef(document, operation.requestBody.content["application/json"].schema);
+        const schema = resolveRef(document, variant?.requestSchema ?? operation.requestBody.content["application/json"].schema);
         for (const name of Object.keys(body)) assert.ok(Object.hasOwn(schema.properties, name), `${id} body ${name}`);
         for (const name of schema.required ?? []) assert.ok(Object.hasOwn(body, name), `${id} requires body property ${name}`);
         if (id === "permissions.reply") assert.equal(body.answer, "Continue");
@@ -179,9 +215,61 @@ test("every documented Agent HTTP operation matches the actual request from a pu
         if (id === "channels.cancelFeishuRegistration") assert.deepEqual(body, { instanceId: registration.instanceId, expectedAttempt: 1 });
         if (id === "projects.cleanupWorktree") assert.deepEqual(body, {});
         if (id === "projects.setWorktreeDisposable") assert.deepEqual(body, { disposable: true });
+        if (scoped) {
+          assert.deepEqual(body, method === "create" || method === "reconcileCreation"
+            ? { id: ordinarySessionID, libraryID, projectId: ordinaryCreate.projectId, location: "current" }
+            : { id: ordinaryInputID, libraryID, items }, id);
+        }
       }
       assert.ok(Object.keys(operation.responses).some(code => /^2\d\d$/.test(code)), id);
     }
+  }
+});
+
+test("OpenAPI connects each credential to its write contract and defines ordinary reconciliation", async () => {
+  const document = await loadJson(documentUrl);
+  const schemes = document.components.securitySchemes;
+  for (const scheme of ["instanceBearerAuth", "sessionBearerAuth"]) {
+    assert.equal(schemes[scheme]?.scheme, "bearer");
+  }
+  const library = document.paths["/session-sidebar/library"]?.get;
+  assert.equal(library?.operationId, "session.library");
+  assert.deepEqual(library.security, [{ instanceBearerAuth: [] }, { sessionBearerAuth: [] }]);
+  assert.equal(library.responses[200].headers["Cache-Control"].schema.const, "no-store");
+  const librarySchema = library.responses[200].content["application/json"].schema;
+  assert.deepEqual(librarySchema.required, ["id"]);
+  assert.equal(librarySchema.properties.id.type, "string");
+  for (const [path, status, methods] of [
+    ["/sessions", 201, ["sessions.create", "session.create"]],
+    ["/sessions/{sessionId}/prompts", 202, ["sessions.admitPrompt", "session.prompt"]],
+  ]) {
+    const operation = document.paths[path].post;
+    const { instanceBearerAuth: instance, sessionBearerAuth: scoped } = operation["x-vykor-credential-variants"];
+    assert.deepEqual([instance.sdkMethod, scoped.sdkMethod], methods);
+    assert.deepEqual(operation.requestBody.content["application/json"].schema.oneOf, [instance.requestSchema, scoped.requestSchema]);
+    assert.deepEqual(operation.responses[status].content["application/json"].schema.oneOf, [instance.responseSchema, scoped.responseSchema]);
+    assert.equal(operation.operationId, instance.sdkMethod);
+    assert.ok(operation.responses[403]);
+  }
+
+  for (const [path, original, requiredFields, statuses] of [
+    ["/sessions/{sessionId}/creation/reconcile", "/sessions", ["id", "libraryID"], ["created", "not_created", "preparing", "unknown"]],
+    ["/sessions/{sessionId}/prompts/{inputId}/reconcile", "/sessions/{sessionId}/prompts", ["id", "libraryID", "items"], ["admitted", "not_admitted", "unknown"]],
+  ]) {
+    const reconcile = document.paths[path].post;
+    const scoped = document.paths[original].post["x-vykor-credential-variants"].sessionBearerAuth;
+    assert.deepEqual(reconcile.security, [{ sessionBearerAuth: [] }]);
+    const schema = reconcile.requestBody.content["application/json"].schema;
+    assert.deepEqual(schema, scoped.requestSchema);
+    assert.deepEqual(resolveRef(document, schema).required, requiredFields);
+    assert.equal(resolveRef(document, schema).additionalProperties, false);
+    const result = resolveRef(document, reconcile.responses[200].content["application/json"].schema);
+    assert.ok(result.oneOf.some(value => value.$ref === scoped.responseSchema.$ref));
+    assert.deepEqual(result.oneOf.flatMap(value => {
+      const status = resolveRef(document, value).properties.status;
+      return status.enum ?? [status.const];
+    }), statuses);
+    for (const status of [400, 401, 403, 409, 426]) assert.ok(reconcile.responses[status]);
   }
 });
 
@@ -234,7 +322,12 @@ test("OpenAPI keeps event replay, replies and public projections explicit", asyn
   assert.ok(reply.responses[409]);
   const prompt = document.paths["/sessions/{sessionId}/prompts"].post;
   assert.ok(prompt.responses[409]);
-  assert.ok(!Object.hasOwn(resolveRef(document, prompt.requestBody.content["application/json"].schema).properties, "pluginAppContexts"));
+  const admission = prompt.requestBody.content["application/json"].schema;
+  assert.equal(admission.if?.properties.delivery.const, "steer");
+  assert.deepEqual(admission.then?.not.required, ["outputSchema"]);
+  for (const ref of admission.oneOf) {
+    assert.ok(!Object.hasOwn(resolveRef(document, ref).properties, "pluginAppContexts"));
+  }
   assert.ok(!Object.hasOwn(document.components.schemas.SessionSnapshot.properties, "pluginApps"));
   for (const status of [200, 206, 304, 416]) assert.ok(document.paths["/attachments/{assetId}/content"].get.responses[status]);
 

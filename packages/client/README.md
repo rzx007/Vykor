@@ -27,7 +27,7 @@ const commands = await client.runtime.listCommands({ cwd: "/workspace" });
 
 地址、token、可用模型和服务端工作目录由调用方提供。构造客户端不发送请求、不启动后台，也不改变全局配置。首次资源请求会检查 daemon 的协议版本；SDK 版本与 CLI 版本可以不同，通信协议必须相同。
 
-`waitForRun(client, { sessionId, runId, signal })` 复用快照与事件同步，返回指定 Run 的 `{ run, messages }`。应用在等待期间处理权限，取消 signal 结束观察。要停止后台运行，显式调用 `sessions.interrupt`。 [第一个 Agent 任务](https://rzx007.github.io/Vykor/client-sdk/getting-started/first-run/) · [权限处理](https://rzx007.github.io/Vykor/client-sdk/guides/permissions/)
+限权会话发送输入后，用 `client.session.waitForRun({ sessionID, runID }, { signal })` 等待指定执行并读取 `{ run, messages }`。断线后先核对会话库，再从快照恢复。取消信号结束本地等待。需要停止后台执行时，用 `client.session.interrupt({ sessionID, expectedRunId: runID })`。应用负责处理待审批请求。 [第一个 Agent 任务](https://rzx007.github.io/Vykor/client-sdk/getting-started/first-run/) · [权限处理](https://rzx007.github.io/Vykor/client-sdk/guides/permissions/)
 
 ## 公开资源
 
@@ -52,7 +52,7 @@ const commands = await client.runtime.listCommands({ cwd: "/workspace" });
 | `skills` | 查询官方技能市场、安装并删除技能 |
 | `events` | 查询历史事件和订阅 SSE（服务端持续推送的事件） |
 | `files` | 按会话读取目录、文件信息和 UTF-8 文本，查找文件名与内容 |
-| `session` | 普通会话列表、搜索、库身份、消息片段，以及从快照接续实时更新 |
+| `session` | 限权会话的创建、提交、等待指定 Run、持续观察和消息读取 |
 | `file` | 用对象参数读取会话目录和文本，复用 `files` |
 | `desktopExtensions` | 用限权凭据读取获准扩展目录、资源及目录修订 |
 | `pluginApps` | 使用可信宿主的管理连接获取 MCP Apps 会话目录和派发回执 |

@@ -42,6 +42,15 @@ export async function consumeOrdinaryTemporaryApi(client: VykorClient, signal: A
   await client.session.temporaryStatus({ sessionID: target.sessionID, clientID: "owner" }, { signal });
 }
 
+export async function consumeOrdinaryRun(client: VykorClient, sessionID: string, signal: AbortSignal) {
+  const receipt = await client.session.prompt({ sessionID, text: "Summarize the project" }, { signal });
+  if (receipt.runID) {
+    const result = await client.session.waitForRun({ sessionID, runID: receipt.runID }, { signal });
+    const run: SessionRunRecord = result.run;
+    return { run, messages: result.messages };
+  }
+}
+
 export async function consumePublicApi(client: VykorClient, signal: AbortSignal): Promise<void> {
   const capabilities = await client.protocol.capabilities({ signal });
   const compatible = checkProtocolCompatibility(capabilities, { version: CURRENT_PROTOCOL_VERSION });

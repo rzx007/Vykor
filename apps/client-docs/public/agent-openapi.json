@@ -11,6 +11,7 @@
     {"name":"protocol","description":"协议与健康"},
     {"name":"runtime","description":"运行环境发现"},
     {"name":"sessions","description":"会话、运行与 Goal"},
+    {"name":"session","description":"会话库身份与限权原请求核对"},
     {"name":"permissions","description":"审批与回答"},
     {"name":"attachments","description":"附件字节与记录"},
     {"name":"jobs","description":"后台任务"},
@@ -433,23 +434,76 @@
         "tags": ["sessions"],
         "operationId": "sessions.create",
         "summary": "创建会话",
+        "description": "实例管理连接提供工作目录和模型。限权连接提供原会话 ID 和已核实的库 ID，由 daemon 根据获准项目确定工作目录。",
+        "security": [{"instanceBearerAuth":[]},{"sessionBearerAuth":[]}],
+        "x-vykor-credential-variants": {
+          "instanceBearerAuth": {"sdkMethod":"sessions.create","requestSchema":{"$ref":"#/components/schemas/CreateSession"},"responseSchema":{"$ref":"#/components/schemas/SessionCreation"}},
+          "sessionBearerAuth": {"sdkMethod":"session.create","requestSchema":{"$ref":"#/components/schemas/OrdinarySessionCreate"},"responseSchema":{"$ref":"#/components/schemas/OrdinarySessionCreation"}}
+        },
         "parameters": [{"$ref":"#/components/parameters/ProtocolVersion"}],
-        "requestBody": {"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreateSession"}}}},
+        "requestBody": {"required":true,"content":{"application/json":{"schema":{"oneOf":[{"$ref":"#/components/schemas/CreateSession"},{"$ref":"#/components/schemas/OrdinarySessionCreate"}]}}}},
         "responses": {
           "201": {
-            "description": "请求成功。",
+            "description": "会话已创建。",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {"session":{"$ref":"#/components/schemas/Session"}},
-                  "required": ["session"]
+                  "oneOf": [{"$ref":"#/components/schemas/SessionCreation"},{"$ref":"#/components/schemas/OrdinarySessionCreation"}]
                 }
               }
             }
           },
           "400": {"$ref":"#/components/responses/InvalidRequest"},
           "401": {"$ref":"#/components/responses/Unauthorized"},
+          "403": {"$ref":"#/components/responses/SessionAccessDenied"},
+          "409": {"$ref":"#/components/responses/Conflict"},
+          "426": {"$ref":"#/components/responses/ProtocolMismatch"},
+          "default": {
+            "description": "其他 HTTP 错误。",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
+          }
+        }
+      }
+    },
+    "/session-sidebar/library": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "session.library",
+        "summary": "读取当前会话库 ID",
+        "description": "使用提交请求时的原凭据读取会话库 ID。限权创建、发送及核对请求将这个值作为 libraryID。",
+        "security": [{"instanceBearerAuth":[]},{"sessionBearerAuth":[]}],
+        "parameters": [{"$ref":"#/components/parameters/ProtocolVersion"}],
+        "responses": {
+          "200": {
+            "description": "已鉴权的会话库身份。",
+            "headers": {"Cache-Control":{"schema":{"type":"string","const":"no-store"}}},
+            "content": {"application/json":{"schema":{"type":"object","properties":{"id":{"type":"string","minLength":1}},"required":["id"]}}}
+          },
+          "401": {"$ref":"#/components/responses/Unauthorized"},
+          "426": {"$ref":"#/components/responses/ProtocolMismatch"}
+        }
+      }
+    },
+    "/sessions/{sessionId}/creation/reconcile": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "session.reconcileCreation",
+        "summary": "核对原会话创建请求",
+        "description": "发送原创建请求的库 ID 和完整内容。路径中的 sessionId 必须等于请求体的 id。daemon 返回已保存的创建结果或当前核对状态。",
+        "security": [{"sessionBearerAuth":[]}],
+        "parameters": [
+          {"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}},
+          {"$ref":"#/components/parameters/ProtocolVersion"}
+        ],
+        "requestBody": {"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/OrdinarySessionCreate"}}}},
+        "responses": {
+          "200": {
+            "description": "已核对原会话创建请求。",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/OrdinarySessionCreationReconciliation"}}}
+          },
+          "400": {"$ref":"#/components/responses/InvalidRequest"},
+          "401": {"$ref":"#/components/responses/Unauthorized"},
+          "403": {"$ref":"#/components/responses/SessionAccessDenied"},
           "409": {"$ref":"#/components/responses/Conflict"},
           "426": {"$ref":"#/components/responses/ProtocolMismatch"},
           "default": {
@@ -794,22 +848,69 @@
         "tags": ["sessions"],
         "operationId": "sessions.admitPrompt",
         "summary": "持久受理一次输入",
-        "description": "重试使用原 ID 和相同内容。expectedActiveRunId 需要 steer >= 2 并选择有效的活动 Run。outputSchema 需要 structuredDelivery >= 1，并用于排队执行。",
+        "description": "重试使用原 ID 和相同内容。限权连接同时绑定原会话库。expectedActiveRunId 需要 steer >= 2 并选择有效的活动 Run。outputSchema 需要 structuredDelivery >= 1，并用于排队执行。",
+        "security": [{"instanceBearerAuth":[]},{"sessionBearerAuth":[]}],
+        "x-vykor-credential-variants": {
+          "instanceBearerAuth": {"sdkMethod":"sessions.admitPrompt","requestSchema":{"$ref":"#/components/schemas/Prompt"},"responseSchema":{"$ref":"#/components/schemas/PromptReceipt"}},
+          "sessionBearerAuth": {"sdkMethod":"session.prompt","requestSchema":{"$ref":"#/components/schemas/OrdinaryPrompt"},"responseSchema":{"$ref":"#/components/schemas/OrdinaryPromptReceipt"}}
+        },
         "parameters": [
           {"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}},
           {"$ref":"#/components/parameters/ProtocolVersion"}
         ],
-        "requestBody": {"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Prompt"}}}},
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [{"$ref":"#/components/schemas/Prompt"},{"$ref":"#/components/schemas/OrdinaryPrompt"}],
+                "if": {"required":["delivery"],"properties":{"delivery":{"const":"steer"}}},
+                "then": {"not":{"required":["outputSchema"]}}
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
-            "description": "输入已受理。随后按 Run ID 观察执行状态。",
-            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/PromptReceipt"}}}
+            "description": "输入已受理。回执带 Run ID 时，可用该 ID 观察执行状态。",
+            "content": {"application/json":{"schema":{"oneOf":[{"$ref":"#/components/schemas/PromptReceipt"},{"$ref":"#/components/schemas/OrdinaryPromptReceipt"}]}}}
           },
           "400": {"$ref":"#/components/responses/InvalidRequest"},
           "401": {"$ref":"#/components/responses/Unauthorized"},
+          "403": {"$ref":"#/components/responses/SessionAccessDenied"},
           "404": {"$ref":"#/components/responses/NotFound"},
           "409": {"$ref":"#/components/responses/Conflict"},
           "413": {"$ref":"#/components/responses/RequestTooLarge"},
+          "426": {"$ref":"#/components/responses/ProtocolMismatch"},
+          "default": {
+            "description": "其他 HTTP 错误。",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
+          }
+        }
+      }
+    },
+    "/sessions/{sessionId}/prompts/{inputId}/reconcile": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "session.reconcilePrompt",
+        "summary": "核对原输入请求",
+        "description": "发送原输入请求的库 ID 和完整内容。路径中的 inputId 必须等于请求体的 id。daemon 查询已保存的受理回执，未找到时报告当前核对状态。",
+        "security": [{"sessionBearerAuth":[]}],
+        "parameters": [
+          {"name":"sessionId","in":"path","required":true,"schema":{"type":"string"}},
+          {"name":"inputId","in":"path","required":true,"schema":{"type":"string"}},
+          {"$ref":"#/components/parameters/ProtocolVersion"}
+        ],
+        "requestBody": {"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/OrdinaryPrompt"}}}},
+        "responses": {
+          "200": {
+            "description": "已核对原输入请求。",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/OrdinaryPromptReconciliation"}}}
+          },
+          "400": {"$ref":"#/components/responses/InvalidRequest"},
+          "401": {"$ref":"#/components/responses/Unauthorized"},
+          "403": {"$ref":"#/components/responses/SessionAccessDenied"},
+          "409": {"$ref":"#/components/responses/Conflict"},
           "426": {"$ref":"#/components/responses/ProtocolMismatch"},
           "default": {
             "description": "其他 HTTP 错误。",
@@ -2410,7 +2511,9 @@
   },
   "components": {
     "securitySchemes": {
-      "bearerAuth": {"type":"http","scheme":"bearer","description":"使用 daemon 接受的 Bearer 凭据。部分端点接受有相应授权的窗口凭据。健康和能力探测不发送 token。"}
+      "bearerAuth": {"type":"http","scheme":"bearer","description":"使用 daemon 接受的 Bearer 凭据。部分端点接受有相应授权的窗口凭据。健康和能力探测不发送 token。"},
+      "instanceBearerAuth": {"type":"http","scheme":"bearer","description":"daemon 实例管理凭据。"},
+      "sessionBearerAuth": {"type":"http","scheme":"bearer","description":"daemon 签发的限权会话凭据。项目范围、有效期和操作授权由 daemon 核对。"}
     },
     "parameters": {
       "ProtocolVersion": {"name":"x-vykor-protocol-version","in":"header","required":true,"schema":{"type":"string","const":"8"}},
@@ -2444,6 +2547,10 @@
         "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
       },
       "NotFound": {"description":"找不到请求的资源。","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},
+      "SessionAccessDenied": {
+        "description": "请求缺少限权操作所需的授权，或目标超出凭据的许可范围。",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
+      },
       "WorktreeAccessDenied": {
         "description": "当前凭据没有任务工作目录管理能力。",
         "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
@@ -2643,6 +2750,7 @@
       },
       "CreateSession": {
         "type": "object",
+        "not": {"required":["libraryID"]},
         "properties": {
           "id": {"type":"string"},
           "storage": {"type":"string","enum":["sqlite","memory"]},
@@ -2655,6 +2763,105 @@
           "metadata": {"type":"object","additionalProperties":true}
         },
         "required": ["cwd","model"]
+      },
+      "SessionCreation": {
+        "type": "object",
+        "properties": {"session":{"$ref":"#/components/schemas/Session"}},
+        "required": ["session"],
+        "not": {"required":["status"]}
+      },
+      "OrdinarySessionCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id","libraryID"],
+        "properties": {
+          "id": {"type":"string","pattern":"^ordinary-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$","description":"调用方为本次创建分配的稳定会话 ID。"},
+          "libraryID": {"type":"string","minLength":1,"description":"原请求所属会话库。通过带有该凭据的 GET /session-sidebar/library 读取。"},
+          "projectId": {"type":"string","maxLength":256,"pattern":"\\S","description":"已获准的登记项目 ID。凭据允许托管的项目外工作区时，可以省略。"},
+          "location": {"type":"string","enum":["current","worktree"],"default":"current","description":"使用项目当前目录，或让 daemon 准备独立工作树。"},
+          "model": {"type":"string","maxLength":256,"pattern":"\\S"},
+          "provider": {"type":"string","maxLength":256,"pattern":"\\S"},
+          "effort": {"type":"string","maxLength":64},
+          "permissionMode": {"type":"string","enum":["ask","auto_review","full_access"]},
+          "workMode": {"type":"string","enum":["execute","plan"]}
+        },
+        "if": {"required":["location"],"properties":{"location":{"const":"worktree"}}},
+        "then": {"required":["projectId"]}
+      },
+      "OrdinarySession": {
+        "allOf": [
+          {"$ref":"#/components/schemas/Session"},
+          {
+            "type": "object",
+            "properties": {
+              "metadata": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["desktop","runtime"],
+                "properties": {
+                  "desktop": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "pinnedAt": {"type":"number"},
+                      "workspaceMode": {"enum":["project","outside_project"]}
+                    }
+                  },
+                  "runtime": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "model": {"type":"string"},
+                      "provider": {"type":"string"},
+                      "effort": {"type":"string"},
+                      "approvalMode": {"type":"string"},
+                      "permissionMode": {"type":"string"},
+                      "workMode": {"type":"string"},
+                      "pluginAutoSelectionEnabled": {"type":"boolean"}
+                    }
+                  },
+                  "activePluginId": {"type":"string"},
+                  "externalConversation": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {"connector":{"type":"string"}}
+                  },
+                  "fork": {
+                    "oneOf": [
+                      {"const":true},
+                      {"type":"object","additionalProperties":false,"properties":{"sourceSessionId":{"type":"string"}},"required":["sourceSessionId"]}
+                    ]
+                  },
+                  "source": {"const":"channel"},
+                  "defaultShell": {"type":"string"}
+                }
+              }
+            }
+          }
+        ],
+        "unevaluatedProperties": false
+      },
+      "OrdinarySessionCreation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status","session"],
+        "properties": {
+          "status": {"const":"created"},
+          "session": {"$ref":"#/components/schemas/OrdinarySession"}
+        }
+      },
+      "OrdinarySessionCreationReconciliation": {
+        "oneOf": [
+          {"$ref":"#/components/schemas/OrdinarySessionCreation"},
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["status"],
+            "properties": {
+              "status": {"enum":["not_created","preparing","unknown"],"description":"not_created 表示没有找到创建记录。preparing 表示已保留创建计划。unknown 表示当前无法确认原请求的创建结果。"}
+            }
+          }
+        ]
       },
       "ForkSession": {
         "type": "object",
@@ -2957,6 +3164,7 @@
       },
       "Prompt": {
         "type": "object",
+        "not": {"required":["libraryID"]},
         "properties": {
           "id": {"type":"string","description":"用稳定输入 ID 重试同一次提交。相同 ID 的不同内容会发生冲突。"},
           "items": {"type":"array","items":{"$ref":"#/components/schemas/SessionInputItem"}},
@@ -2967,6 +3175,46 @@
           "metadata": {"type":"object","additionalProperties":true}
         },
         "required": ["items"]
+      },
+      "OrdinaryPrompt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id","libraryID","items"],
+        "properties": {
+          "id": {"type":"string","pattern":"^ordinary-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$","description":"用于提交和核对的稳定输入 ID。"},
+          "libraryID": {"type":"string","minLength":1,"description":"原请求所属会话库。通过带有该凭据的 GET /session-sidebar/library 读取。"},
+          "items": {"type":"array","items":{"$ref":"#/components/schemas/SessionInputItem"}},
+          "delivery": {"type":"string","enum":["queue","steer"],"default":"queue"},
+          "expectedActiveRunId": {"type":"string","pattern":"\\S","description":"steer 模式要求指定原活动 Run。"},
+          "outputSchema": {"type":"object","additionalProperties":true},
+          "interactiveUiEnabled": {"const":true,"description":"仅用于排队任务。"},
+          "attachments": {"type":"array","items":{"$ref":"#/components/schemas/PromptAttachment"}},
+          "attachmentDraftIDs": {"type":"array","items":{"type":"string","pattern":"^[a-zA-Z0-9_-]{1,128}$"},"description":"仅用于排队任务。数量须与附件相同，顺序一一对应。"},
+          "appContextIDs": {"type":"array","maxItems":8,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-zA-Z0-9_-]{1,128}$"},"description":"仅用于排队任务，引用已获准的 App 上下文。"},
+          "appContextCaptureID": {"type":"string","pattern":"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$","description":"App 上下文的原捕获 ID，要求同时提供非空的 appContextIDs。"}
+        },
+        "dependentSchemas": {
+          "appContextCaptureID": {"required":["appContextIDs"],"properties":{"appContextIDs":{"minItems":1}}},
+          "attachments": {
+            "if": {"properties":{"attachments":{"minItems":1}}},
+            "then": {"required":["attachmentDraftIDs"],"properties":{"attachmentDraftIDs":{"minItems":1}}}
+          },
+          "attachmentDraftIDs": {
+            "if": {"properties":{"attachmentDraftIDs":{"minItems":1}}},
+            "then": {"required":["attachments"],"properties":{"attachments":{"minItems":1}}}
+          }
+        },
+        "if": {"required":["delivery"],"properties":{"delivery":{"const":"steer"}}},
+        "then": {
+          "required": ["expectedActiveRunId"],
+          "not": {"required":["interactiveUiEnabled"]},
+          "properties": {
+            "attachments": {"maxItems":0},
+            "attachmentDraftIDs": {"maxItems":0},
+            "appContextIDs": {"maxItems":0}
+          }
+        },
+        "else": {"not":{"required":["expectedActiveRunId"]}}
       },
       "EditPrompt": {
         "type": "object",
@@ -2988,6 +3236,30 @@
           "queue_state": {"type":"string","enum":["running","queued"]}
         },
         "required": ["input"]
+      },
+      "OrdinaryPromptReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status","sessionID","inputID"],
+        "properties": {
+          "status": {"const":"admitted"},
+          "sessionID": {"type":"string"},
+          "inputID": {"type":"string"},
+          "runID": {"type":"string","description":"受理记录关联 Run 时返回。"}
+        }
+      },
+      "OrdinaryPromptReconciliation": {
+        "oneOf": [
+          {"$ref":"#/components/schemas/OrdinaryPromptReceipt"},
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["status"],
+            "properties": {
+              "status": {"enum":["not_admitted","unknown"],"description":"not_admitted 表示没有找到该输入。unknown 表示输入已存在，但核实不了原受理回执。"}
+            }
+          }
+        ]
       },
       "ResumePrompt": {
         "type": "object",
