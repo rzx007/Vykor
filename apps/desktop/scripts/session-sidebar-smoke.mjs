@@ -129,6 +129,16 @@ async function clickText(page, label) {
   return page.evaluate(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(label)})?.click()`)
 }
 
+async function openWebCreation(page) {
+  await until(() => page.evaluate(`(() => {
+    const heading = [...document.querySelectorAll('aside details > summary')]
+      .find(summary => summary.textContent.trim() === '新建会话')
+    if (!heading) return false
+    heading.parentElement.open = true
+    return true
+  })()`), "Web creation section unavailable", 20000)
+}
+
 async function checkAuxiliaryWeb(page, { project, webUrl, daemonUrl, registryPath, startDaemon }) {
   const { CURRENT_PROTOCOL_VERSION } = await import("@rzx/client")
   const operations = ["create", "create.reconcile", "prompt", "prompt.reconcile", "auxiliary.destroy", "prompt.edit",
@@ -477,7 +487,7 @@ async function checkOrdinaryWeb(page, { project, webUrl, daemonUrl, registryPath
   }`
   await page.evaluate(drop)
   await connectGrant(await credential())
-  await page.evaluate("document.querySelector('summary').click()")
+  await openWebCreation(page)
   await until(() => page.evaluate("[...document.querySelectorAll('button')].some(b => b.textContent==='创建' && !b.disabled)"),
     "Project model defaults never appeared", 15000)
   await page.evaluate("window.fixtureDropPath='/sessions'")
@@ -491,7 +501,7 @@ async function checkOrdinaryWeb(page, { project, webUrl, daemonUrl, registryPath
   await reload()
   await page.evaluate(drop)
   await connectGrant(await credential())
-  await page.evaluate("document.querySelector('summary').click()")
+  await openWebCreation(page)
   await clickText(page, "核对原创建请求")
   await until(() => page.evaluate("Boolean(document.querySelector('textarea[aria-label=消息]'))"), "Created session was not recovered")
 
@@ -674,13 +684,16 @@ async function checkAttachmentWeb(page, { project, webUrl, daemonUrl, registryPa
   await page.evaluate("document.querySelector('button[aria-label=\"另存为 history.pdf\"]').click()");
   await until(async () => (await readFile(join(downloadPath, "history.pdf"))).equals(pdf), "Web download bytes differ from the daemon asset");
   await clickText(page, "关闭预览");
-  await page.evaluate("document.querySelector('details').open=true");
+  await openWebCreation(page);
   const pngPath = join(profile, "selected-photo.png"), textPath = join(profile, "selected-text.txt");
   await writeFile(pngPath, Buffer.from(imageFixture, "base64"));
   await writeFile(textPath, "attachment-only-first-prompt");
   async function choose(path) {
+    const selector = "aside details input[type=file]";
+    await until(() => page.evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)}))`),
+      "Web creation file input unavailable", 20000);
     const { root: document } = await page.call("DOM.getDocument");
-    const { nodeId } = await page.call("DOM.querySelector", { nodeId: document.nodeId, selector: "details input[type=file]" });
+    const { nodeId } = await page.call("DOM.querySelector", { nodeId: document.nodeId, selector });
     await page.call("DOM.setFileInputFiles", { nodeId, files: [path] });
   }
   await choose(pngPath);
@@ -724,7 +737,7 @@ async function checkAttachmentWeb(page, { project, webUrl, daemonUrl, registryPa
   await page.evaluate(setInput("input[type=password]", grant.token));
   await page.evaluate("document.querySelector('form').requestSubmit()");
   await until(() => page.evaluate("document.body.innerText.includes('Alpha visible')"), "New credential did not connect after restart");
-  await page.evaluate("document.querySelector('details').open=true");
+  await openWebCreation(page);
   await until(() => page.evaluate("[...document.querySelectorAll('button')].some(button => button.textContent.trim()==='核对原创建请求' && !button.disabled)"), "Original creation was not recoverable after restart");
   await clickText(page, "核对原创建请求");
   await until(() => page.evaluate("document.body.innerText.includes('浏览器发送后的回复')"), "Attachment-only first prompt did not recover");

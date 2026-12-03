@@ -47,6 +47,8 @@ export interface EventSyncOptions {
   reconnectDelayMs?: (attempt: number) => number;
   /** 会话事件流空闲超时（毫秒）；默认由 sync 层填 60s。 */
   idleTimeoutMs?: number;
+  /** Before reducing a session stream, group adjacent text/reasoning deltas for up to this many milliseconds. */
+  textDeltaBatchMs?: number;
 }
 
 /** `syncEvents` 产出的单次状态更新。 */

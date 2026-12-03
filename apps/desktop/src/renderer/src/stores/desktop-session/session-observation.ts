@@ -33,7 +33,7 @@ export class StaleSessionSnapshotError extends Error {
 type ObservedPosition = { libraryID: string; cursor: number }
 const lastObserved = new WeakMap<SidebarConnection, Map<string, ObservedPosition>>()
 
-/** Deliver state changes promptly and batch consecutive text chunks, including in background tabs. */
+/** Expose observed state together with its current, revocable read scope. */
 export function observeSession(
   connection: SidebarConnection,
   sessionID: string,
@@ -56,14 +56,6 @@ export function observeSession(
   let recovery: string | undefined
   let connected: AbortController | undefined
   let access: SessionReadAccess | undefined
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let pending: SessionSubscriptionView | undefined
-  const clear = (): void => {
-    clearTimeout(timer)
-    timer = undefined
-    pending = undefined
-  }
-  current.addEventListener("abort", clear, { once: true })
   return (async () => {
     try {
       for await (const view of connection.observe(sessionID, current, agent)) {
@@ -99,24 +91,12 @@ export function observeSession(
             sideChatParentId,
           }
         }
-        if (view.event?.type === "session.message.part.delta") {
-          pending = view
-          timer ??= setTimeout(() => {
-            const latest = pending
-            clear()
-            if (latest && !current.aborted) update(latest, access)
-          }, 40)
-        } else {
-          clear()
-          update(view, access)
-        }
+        update(view, access)
       }
     } catch (error) {
       if (!current.aborted) onError(error)
     } finally {
       connected?.abort()
-      clear()
-      current.removeEventListener("abort", clear)
     }
   })()
 }

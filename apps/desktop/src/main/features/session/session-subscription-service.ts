@@ -311,6 +311,7 @@ export class SessionSubscriptionService {
         partView: "summary",
         sessionId: source.sessionId,
         signal: source.controller.signal,
+        textDeltaBatchMs: 40,
       })) {
         position.cursor = Math.max(position.cursor, update.state.lastSeq)
         yield update

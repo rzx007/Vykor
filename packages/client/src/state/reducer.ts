@@ -117,6 +117,28 @@ export function applyEvent(
   state: VykorClientState,
   event: SessionEventRecord,
 ): VykorClientState {
+  return reduceEvent(state, event);
+}
+
+/** @internal Only adjacent, ordered deltas are passed here by session synchronization. */
+export function applySessionStreamDeltaBatch(state: VykorClientState, events: readonly SessionEventRecord[]) {
+  const writablePartBuckets = new Map<string, SessionBucket>();
+  let next = state;
+  let appliedEvent: SessionEventRecord | undefined;
+  for (const event of events) {
+    if (event.seq <= next.lastSeq) continue;
+    const reduced = reduceEvent(next, event, writablePartBuckets);
+    if (reduced !== next) appliedEvent = event;
+    next = reduced;
+  }
+  return { state: next === state ? state : { ...next, eventsBySeq: {} }, event: appliedEvent };
+}
+
+function reduceEvent(
+  state: VykorClientState,
+  event: SessionEventRecord,
+  writablePartBuckets?: Map<string, SessionBucket>,
+): VykorClientState {
   if (event.schemaVersion !== sessionEventSchemaVersion(event.type)) {
     throw new UnsupportedSessionEventSchemaVersionError(event);
   }
@@ -160,7 +182,7 @@ export function applyEvent(
       next = upsertPart(next, readPayloadRecord<SessionMessagePartRecord>(event, "part"));
       break;
     case "session.message.part.delta":
-      next = appendPartDelta(next, event);
+      next = appendPartDelta(next, event, writablePartBuckets);
       break;
     case "session.run.created":
     case "session.run.updated":
@@ -292,7 +314,11 @@ function upsertPart(state: VykorClientState, part: SessionMessagePartRecord | un
   return { ...state, buckets: { ...state.buckets, [part.sessionId]: bucket } };
 }
 
-function appendPartDelta(state: VykorClientState, event: SessionEventRecord): VykorClientState {
+function appendPartDelta(
+  state: VykorClientState,
+  event: SessionEventRecord,
+  writablePartBuckets?: Map<string, SessionBucket>,
+): VykorClientState {
   const sessionId = typeof event.payload.sessionId === "string" ? event.payload.sessionId : event.sessionId;
   const messageId = typeof event.payload.messageId === "string" ? event.payload.messageId : undefined;
   const partId = typeof event.payload.partId === "string" ? event.payload.partId : undefined;
@@ -301,8 +327,8 @@ function appendPartDelta(state: VykorClientState, event: SessionEventRecord): Vy
   if (field !== "text" && field !== "reasoning") return state;
   if (!sessionId || !messageId || !partId || delta === undefined) return state;
 
-  const bucket = cloneBucketForPartWrite(state.buckets[sessionId]);
-  const currentParts = bucket.partsByMessageId[messageId] ?? [];
+  const previous = state.buckets[sessionId];
+  const currentParts = previous?.partsByMessageId[messageId] ?? [];
   const index = currentParts.findIndex((part) => part.id === partId);
   const nextParts = [...currentParts];
   if (index >= 0) {
@@ -332,10 +358,13 @@ function appendPartDelta(state: VykorClientState, event: SessionEventRecord): Vy
   const sortedParts = index >= 0
     ? nextParts
     : nextParts.sort((a, b) => a.seq - b.seq);
-  bucket.partsByMessageId = {
-    ...bucket.partsByMessageId,
-    [messageId]: sortedParts,
-  };
+  let bucket = writablePartBuckets?.get(sessionId);
+  if (!bucket) {
+    bucket = cloneBucketForPartWrite(previous);
+    bucket.partsByMessageId = { ...bucket.partsByMessageId };
+    writablePartBuckets?.set(sessionId, bucket);
+  }
+  bucket.partsByMessageId[messageId] = sortedParts;
   return { ...state, buckets: { ...state.buckets, [sessionId]: bucket } };
 }
 

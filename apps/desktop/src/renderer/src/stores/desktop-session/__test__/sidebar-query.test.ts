@@ -92,6 +92,52 @@ it("drops a delayed snapshot when rapidly switching sessions and credentials", a
   expect(fetch.mock.calls.filter(([input]) => String(input).endsWith("/capabilities"))).toHaveLength(2)
 })
 
+it("delivers one text batch before publishing the next durable update", async () => {
+  const session = { ...row("a", 1), title: "Before", model: "test", createdAt: 1, storage: "sqlite" }
+  const delta = (seq: number, text: string) => ({
+    id: `e${seq}`, seq, schemaVersion: 1, sessionId: "a", createdAt: seq,
+    type: "session.message.part.delta",
+    payload: { sessionId: "a", messageId: "m", partId: "p", field: "text", delta: text },
+  })
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+    switch (new URL(String(input)).pathname) {
+      case "/capabilities": return capabilities({ scopedSessionReads: 2 })
+      case "/session-sidebar/library": return Response.json({ id: "library" })
+      case "/sessions/a/state": return Response.json({
+        cursor: 1, session, inputs: [], messages: [], parts: [], runs: [], attempts: [], permissions: [], tasks: [],
+      })
+      case "/events/stream": return new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          const events = [delta(2, "first "), delta(3, "second"), {
+            id: "e4", seq: 4, schemaVersion: 1, sessionId: "a", createdAt: 4,
+            type: "session.updated", payload: { session: { ...session, title: "After" } },
+          }]
+          const body = events.map(event =>
+            `id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`
+          ).join("")
+          controller.enqueue(new TextEncoder().encode(body))
+          init?.signal?.addEventListener("abort", () => controller.error(init.signal?.reason), { once: true })
+        },
+      }), { headers: { "content-type": "text/event-stream" } })
+      default: throw new Error("Unexpected request")
+    }
+  })
+  const abort = new AbortController()
+  const views = new SidebarQuery(fetch).connect(credential).observe("a", abort.signal)[Symbol.asyncIterator]()
+  try {
+    expect((await views.next()).value).toMatchObject({ cursor: 1, parts: [] })
+    expect((await views.next()).value).toMatchObject({
+      cursor: 3, event: { seq: 3 }, parts: [{ text: "first second" }],
+    })
+    expect((await views.next()).value).toMatchObject({
+      cursor: 4, session: { title: "After" }, parts: [{ text: "first second" }],
+    })
+  } finally {
+    abort.abort()
+    await views.return?.()
+  }
+})
+
 it.each([
   { baseUrl: "http://127.0.0.1:4312", token: ("vks1_" + "a".repeat(64)) },
   { baseUrl: "http://127.0.0.1:4310", token: ("vks1_" + "b".repeat(64)) },

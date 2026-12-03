@@ -462,7 +462,7 @@ export class SessionReadResource {
 
   /** Snapshot first, then authorised events for exactly one session. */
   async *subscribe(input: SessionTarget & {
-    signal?: AbortSignal; agent?: AgentSessionViewTarget;
+    signal?: AbortSignal; agent?: AgentSessionViewTarget; textDeltaBatchMs?: number;
   }): AsyncIterable<SessionSubscriptionView> {
     for await (const { bucket, ...view } of this.subscribeState(input)) {
       yield {
@@ -492,8 +492,8 @@ export class SessionReadResource {
     throw new Error(`Run ${runID} observation ended before a terminal state was available`);
   }
 
-  private async *subscribeState({ sessionID, signal, agent }: SessionTarget & {
-    signal?: AbortSignal; agent?: AgentSessionViewTarget;
+  private async *subscribeState({ sessionID, signal, agent, textDeltaBatchMs }: SessionTarget & {
+    signal?: AbortSignal; agent?: AgentSessionViewTarget; textDeltaBatchMs?: number;
   }) {
     if (!sessionID.trim()) throw new Error("sessionID is required");
     if (agent) await this.requireOrdinaryFeature(AUXILIARY_SESSION_FEATURE, signal);
@@ -518,7 +518,7 @@ export class SessionReadResource {
         stream: options => this.events.stream({ ...options, ...query }),
       },
     };
-    for await (const update of syncEvents(client, { sessionId: sessionID, signal, partView: "summary" })) {
+    for await (const update of syncEvents(client, { sessionId: sessionID, signal, partView: "summary", textDeltaBatchMs })) {
       const bucket = update.state.buckets[sessionID];
       if (signal?.aborted || libraryID === undefined) return;
       if (!bucket?.session) throw new VykorApiError("会话已删除或不可用，请选择其他会话。", 404, null);

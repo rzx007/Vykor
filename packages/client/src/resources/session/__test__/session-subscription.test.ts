@@ -1,6 +1,33 @@
 import { expect, it, vi } from "vitest";
 import { CURRENT_PROTOCOL_VERSION, VykorClient } from "../../../index.js";
 
+it("projects adjacent scoped text deltas in one update with the latest cursor", async () => {
+  const session = { id: "s1", cwd: "/repo", title: "Saved", model: "fixture", status: "idle",
+    createdAt: 1, updatedAt: 1, metadata: {} };
+  const client = new VykorClient({ baseUrl: "http://daemon.test", token: "vks1_" + "c".repeat(64),
+    fetch: async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/capabilities") return Response.json({ serverVersion: "fixture",
+        protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { scopedSessionReads: 2 } });
+      if (path === "/session-sidebar/library") return Response.json({ id: "library" });
+      if (path === "/sessions/s1/state") return Response.json({ cursor: 1, session,
+        messages: [], parts: [], inputs: [], runs: [], attempts: [], permissions: [], tasks: [] });
+      expect(path).toBe("/events/stream");
+      return new Response(["A", "B"].map((text, index) => `data: ${JSON.stringify({
+        id: `e${index + 2}`, seq: index + 2, schemaVersion: 1, type: "session.message.part.delta", sessionId: session.id,
+        createdAt: index + 2, payload: { sessionId: session.id, messageId: "m1", partId: "p1", field: "text", delta: text },
+      })}\n\n`).join(""));
+    },
+  });
+  const updates = client.session.subscribe({ sessionID: session.id, textDeltaBatchMs: 40 })[Symbol.asyncIterator]();
+  try {
+    expect((await updates.next()).value).toMatchObject({ cursor: 1, parts: [] });
+    expect((await updates.next()).value).toMatchObject({ cursor: 3, event: { seq: 3 }, parts: [{ text: "AB" }] });
+  } finally {
+    await updates.return?.();
+  }
+});
+
 it.each([503, 403])("recovers a retryable first snapshot failure and stops on a permanent one (%s)", async status => {
   const session = { id: "s1", cwd: "/repo", title: "Saved", model: "fixture", status: "idle",
     createdAt: 1, updatedAt: 1, metadata: {} };

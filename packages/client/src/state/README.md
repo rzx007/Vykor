@@ -24,6 +24,8 @@
 
 `syncEvents` 把更新作为异步迭代结果返回，保留摘要 `partView` 和可配置空闲超时（默认 60 秒）。`SessionSyncController` 使用同一内部流程，把初始缓存和游标传入，将结果交给回调；它保存当前状态、连接状态、取消信号和订阅代次，保持传输层原有的空闲超时默认值。取消后到达的快照、补读和事件不会更新显示。内部 `runEventSync` 不从公开入口导出。
 
+单会话的 `syncEvents` 可传 `textDeltaBatchMs`，SDK 会在合并状态前收集连续的文本和思考增量，每批最多 64 条。遇到持久事件、断流或错误时，先交付已收集的增量。批次更新的 `event` 指向最后一条实际应用的记录，`state` 包含批次应用后的全部变化。省略该选项时逐条交付，全局事件流也逐条交付。Desktop 为自己的订阅配置 40 毫秒。
+
 `waitForRun(client, { sessionId, runId, signal })` 使用 `syncEvents` 等待指定 Run 的终态，返回 `{ run, messages }`。已完成快照、失败和中断都按持久记录返回；无法恢复的同步错误会使等待失败，并保留原始错误。它不自动批准权限。signal 只停止等待，不中断 daemon 上的 Run。
 
 ## 状态放在哪里

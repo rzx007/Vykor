@@ -6,10 +6,11 @@ import {
   applyEvent,
   applyEvents,
   applySessionSnapshot,
+  applySessionStreamDeltaBatch,
   createInitialClientState,
   UnsupportedSessionEventSchemaVersionError,
 } from "./reducer.js";
-import { applySessionStreamEvent, applySessionStreamSnapshot } from "./session-stream-state.js";
+import { applySessionStreamEvent, applySessionStreamSnapshot, batchSessionTextDeltas } from "./session-stream-state.js";
 import { IncompatibleProtocolError } from "../protocol/protocol-client.js";
 import { VykorApiError } from "../transport/http-transport.js";
 import type {
@@ -64,6 +65,8 @@ export async function* runEventSync(
   const signal = options.signal;
   const delayMs = options.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS;
   const reduce = options.sessionId ? applySessionStreamEvent : options.globalReducer ?? applyEvent;
+  const batchMs = options.textDeltaBatchMs ?? 0;
+  const batchTextDeltas = options.sessionId && Number.isFinite(batchMs) && batchMs > 0;
   if (signal?.aborted) return;
 
   const refreshSession = async (initial: boolean): Promise<void> => {
@@ -117,22 +120,27 @@ export async function* runEventSync(
           yield { state, source: "snapshot" };
         }
         if (signal?.aborted) return;
-        for await (const event of client.events.stream({
+        const open = (signal?: AbortSignal) => client.events.stream({
           cursor, sessionId: options.sessionId, signal, partView: options.partView,
           transportReconnect: false, idleTimeoutMs: options.idleTimeoutMs,
-        })) {
+        });
+        const updates = batchTextDeltas ? batchSessionTextDeltas(open, batchMs, signal) : open(signal);
+        for await (const item of updates) {
           if (signal?.aborted) return;
           onLiveEvent?.();
           if (signal?.aborted) return;
           attempt = 0;
-          if (event.seq > cursor + 1 && !options.sessionId) {
+          if (!Array.isArray(item) && item.seq > cursor + 1 && !options.sessionId) {
             yield* replayHistory(false);
           }
           if (signal?.aborted) return;
           const before = state;
-          state = reduce(state, event);
-          cursor = Math.max(cursor, event.seq, state.lastSeq);
-          if (state !== before) yield { event, state, source: "live" };
+          const update = Array.isArray(item)
+            ? applySessionStreamDeltaBatch(state, item)
+            : { state: reduce(state, item), event: item };
+          state = update.state;
+          cursor = Math.max(cursor, update.event?.seq ?? cursor, state.lastSeq);
+          if (state !== before) yield { ...update, source: "live" };
         }
       } catch (error) {
         if (error instanceof UnsupportedSessionEventSchemaVersionError || error instanceof IncompatibleProtocolError) throw error;

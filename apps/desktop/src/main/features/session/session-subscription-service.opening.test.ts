@@ -1,7 +1,8 @@
 import { EventEmitter } from "node:events"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { SessionStateSnapshot } from "@rzx/client"
+import type { SessionEventRecord, SessionStateSnapshot } from "@rzx/client"
 
+import { readExtensionMessages } from "../desktop-extensions/session-access"
 import { SessionSubscriptionService } from "./session-subscription-service"
 
 afterEach(() => vi.useRealTimers())
@@ -55,7 +56,7 @@ function harness(ignoreAbort = false) {
     },
     events: {
       list: async () => [],
-      stream: vi.fn(async function* ({ signal }: { signal?: AbortSignal }) {
+      stream: vi.fn(async function* ({ signal }: { signal?: AbortSignal }): AsyncGenerator<SessionEventRecord> {
         if (signal && !signal.aborted)
           await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }))
       }),
@@ -235,6 +236,80 @@ describe("opening a primary session", () => {
       expect(recovered).toBeDefined()
       expect(recovered).not.toBe(old.token)
     } finally {
+      h.service.clearAll()
+    }
+  })
+
+  it("batches live extension text while keeping terminal status and scope revocation immediate", async () => {
+    const h = harness()
+    const grant = new AbortController()
+    const hostUpdate = vi.fn()
+    const extensionUpdate = vi.fn()
+    h.service.onOwnerSnapshot(hostUpdate)
+    h.service.bindings.onPrimaryUpdate(extensionUpdate)
+    const sessionId = "A"
+    const start = snapshot(sessionId)
+    start.session.status = "running"
+    start.messages.push({
+      id: "message", sessionId, seq: 1, role: "assistant", runId: "run",
+      metadata: {}, createdAt: 1, updatedAt: 1,
+    })
+    start.parts.push({
+      id: "part", sessionId, messageId: "message", seq: 1, type: "text", status: "running",
+      text: "Read ", metadata: {}, createdAt: 1, updatedAt: 1,
+    })
+    const run = { id: "run", sessionId, status: "running", metadata: {}, createdAt: 1, updatedAt: 1 } as const
+    start.runs.push(run)
+    const delta = (seq: number, text: string): SessionEventRecord => ({
+      id: String(seq), seq, sessionId, type: "session.message.part.delta", schemaVersion: 1,
+      payload: { messageId: "message", partId: "part", field: "text", delta: text }, createdAt: seq,
+    })
+    const finish = Promise.withResolvers<void>()
+    h.client.events.stream.mockImplementationOnce(async function* ({ signal }) {
+      yield delta(2, "the ")
+      yield delta(3, "whole ")
+      await finish.promise
+      if (signal?.aborted) return
+      yield delta(4, "answer")
+      yield {
+        id: "5", seq: 5, sessionId, type: "session.run.updated", schemaVersion: 1,
+        payload: { run: { ...run, status: "completed", updatedAt: 5 } }, createdAt: 5,
+      }
+      if (signal && !signal.aborted)
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }))
+    })
+    const messages = () => {
+      const session = h.service.bindings.primarySession(h.owner.id)!
+      return readExtensionMessages(session, {}, "fixture").messages
+    }
+    try {
+      const opening = h.open(sessionId, h.owner, grant.signal)
+      await vi.waitFor(() => expect(h.reads).toHaveLength(1))
+      h.reads[0]!.resolve(start)
+      await opening
+      const token = h.service.bindings.getOwnerSessionToken(h.owner.id, sessionId)
+      expect(token).toBeDefined()
+
+      await vi.advanceTimersByTimeAsync(0)
+      expect(extensionUpdate).toHaveBeenCalledTimes(1)
+      expect(messages()).toMatchObject([{ text: "Read " }])
+      await vi.advanceTimersByTimeAsync(40)
+      expect(extensionUpdate).toHaveBeenCalledTimes(2)
+      expect(messages()).toMatchObject([{ text: "Read the whole " }])
+      expect(hostUpdate).toHaveBeenCalledOnce()
+
+      finish.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(hostUpdate).toHaveBeenLastCalledWith(h.owner.id, expect.objectContaining({
+        syncStatus: "connected", runs: [{ id: "run", status: "completed" }],
+      }))
+      expect(messages()).toMatchObject([{ text: "Read the whole answer" }])
+
+      grant.abort()
+      expect(token?.aborted).toBe(true)
+      expect(h.service.bindings.primarySession(h.owner.id)).toBeUndefined()
+    } finally {
+      finish.resolve()
       h.service.clearAll()
     }
   })

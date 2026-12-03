@@ -299,7 +299,7 @@ export class SidebarQuery {
       readPartImage: (input, signal) => session.messagePartImage(input, { signal }),
       observe(sessionID, caller, agent) {
         return subscribe(async function* (signal) {
-          for await (const view of session.subscribe({ sessionID, signal, agent })) {
+          for await (const view of session.subscribe({ sessionID, signal, agent, textDeltaBatchMs: 40 })) {
             rememberLibrary(view.libraryID)
             yield view
           }
