@@ -20,17 +20,19 @@ export async function readProviderDefaults(
 export async function saveDefaultModelOnce(
   providers: ProviderResource,
   input: UpdateProviderDefaultModelInput,
-  options: { signal: AbortSignal }
+  { signal, selection }: { signal: AbortSignal; selection: { provider: string; model: string } }
 ): Promise<ProviderDefaultModelSnapshot> {
-  options.signal.throwIfAborted()
+  signal.throwIfAborted()
   try {
-    return await providers.updateDefaultModel(input, options)
+    return await providers.updateDefaultModel(input, { signal })
   } catch (error) {
+    signal.throwIfAborted()
     if (error instanceof IncompatibleProtocolError ||
         error instanceof VykorApiError && (error.status < 500 || error.status === 501)) throw error
-    const current = await providers.getDefaultModel(options).catch(() => undefined)
+    const current = await providers.getDefaultModel({ signal }).catch(() => undefined)
+    signal.throwIfAborted()
     if (current && current.revision !== input.expectedRevision && current.effort === (input.effort?.trim() || null) &&
-        (input.provider === undefined || !current.disabled && current.provider === input.provider && current.model === input.model))
+        !current.disabled && current.provider === selection.provider && current.model === selection.model)
       return current
     throw new Error("默认模型变更结果待核对。请重新读取后再操作。", { cause: error })
   }

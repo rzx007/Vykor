@@ -48,8 +48,8 @@ const inputTypes = [
   { id: "pdf", label: "PDF", icon: FileText },
 ] as const
 type Draft = { provider: string; model: string; effort: string | null }
-// A reopened settings page must read after a save started by the previous instance.
-let pendingDefaultsSave: Promise<void> | null = null
+// A reopened settings page reads after any save still pending on its connection.
+const pendingDefaultsSaves = new WeakMap<AbortSignal, Promise<void>>()
 
 function publishDefaults(next: ProviderDefaultModelSnapshot) {
   useDesktopSessionStore.setState({
@@ -78,8 +78,8 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
   const [draft, setDraft] = useState<Draft | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const mounted = useRef(false)
-  const saving = useRef(false)
+  const mounted = useRef<AbortSignal>(undefined)
+  const saving = useRef<AbortSignal>(undefined)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingSave = useRef<(() => Promise<void>) | null>(null)
 
@@ -91,14 +91,15 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
     setSnapshot(null)
     setDraft(null)
     setError(null)
+    setBusy(false)
     if (!providersResource || !signal) {
       setError("后台服务未连接。")
       return
     }
     let cancelled = false
-    mounted.current = true
+    mounted.current = signal
     const read = async () => {
-      await pendingDefaultsSave
+      await pendingDefaultsSaves.get(signal)
       return readProviderDefaults(providersResource, { signal })
     }
     void read()
@@ -113,7 +114,7 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
       })
     return () => {
       cancelled = true
-      mounted.current = false
+      mounted.current = undefined
       if (timer.current !== null) clearTimeout(timer.current)
       // Leaving settings must not drop a choice made during the debounce window.
       const flush = pendingSave.current
@@ -139,7 +140,7 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
   if (selected?.inputCapabilities?.image === "unsupported") inputModalities.delete("image")
 
   function queueSave(next: Draft) {
-    if (!snapshot || saving.current) return
+    if (!snapshot || !signal || saving.current === signal) return
     setDraft(next)
     setError(null)
     if (timer.current !== null) clearTimeout(timer.current)
@@ -154,11 +155,11 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
       return
     pendingSave.current = async () => {
       const request = save(next)
-      pendingDefaultsSave = request
+      pendingDefaultsSaves.set(signal, request)
       try {
         await request
       } finally {
-        if (pendingDefaultsSave === request) pendingDefaultsSave = null
+        if (pendingDefaultsSaves.get(signal) === request) pendingDefaultsSaves.delete(signal)
       }
     }
     timer.current = setTimeout(() => {
@@ -169,7 +170,7 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
     }, 400)
   }
   function chooseProvider(provider: string) {
-    if (!snapshot || saving.current) return
+    if (!snapshot) return
     const model = snapshot.models.find((item) => item.providerName === provider)
     queueSave({
       provider,
@@ -179,7 +180,7 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
     })
   }
   function chooseModel(id: string) {
-    if (!draft || saving.current) return
+    if (!draft) return
     const model = providerModels.find((item) => item.id === id)
     if (!model) return
     queueSave({
@@ -189,21 +190,21 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
     })
   }
   async function reload() {
-    if (saving.current || !providersResource || !signal || signal.aborted) return
-    saving.current = true
+    if (!providersResource || !signal || signal.aborted || saving.current === signal) return
+    saving.current = signal
     setBusy(true)
     try {
       const next = await readProviderDefaults(providersResource, { signal })
-      if (mounted.current && !signal.aborted) {
+      if (mounted.current === signal && !signal.aborted) {
         accept(next)
         publishDefaults(next)
         setError(null)
       }
     } catch (failure) {
-      if (mounted.current && !signal.aborted) setError(errorMessage(failure))
+      if (mounted.current === signal && !signal.aborted) setError(errorMessage(failure))
     } finally {
-      saving.current = false
-      if (mounted.current) setBusy(false)
+      if (saving.current === signal) saving.current = undefined
+      if (mounted.current === signal && !signal.aborted) setBusy(false)
     }
   }
   async function save(nextDraft: Draft) {
@@ -212,14 +213,14 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
       !providersResource ||
       !signal ||
       signal.aborted ||
-      saving.current ||
+      saving.current === signal ||
       !snapshot.models.some(
         (item) => item.providerName === nextDraft.provider && item.id === nextDraft.model
       )
     )
       return
-    saving.current = true
-    if (mounted.current) setBusy(true)
+    saving.current = signal
+    if (mounted.current === signal) setBusy(true)
     let modelSaved = false
     try {
       const modelUnchanged =
@@ -230,47 +231,49 @@ export function ProviderDefaultsControl({ onChanged }: { onChanged: () => Promis
         effort: nextDraft.effort,
         expectedRevision: snapshot.revision,
         ...(modelUnchanged ? {} : { provider: nextDraft.provider, model: nextDraft.model }),
-      }, { signal })
+      }, { signal, selection: nextDraft })
       signal.throwIfAborted()
       modelSaved = true
       publishDefaults(defaults)
       const next = desktopDefaultsSnapshot(defaults, await providersResource.listVerifiedConnections({ signal }))
       signal.throwIfAborted()
-      if (mounted.current) accept(next)
-      if (mounted.current) {
+      if (mounted.current === signal) {
+        accept(next)
         try {
           await onChanged()
         } catch (failure) {
+          if (signal.aborted) return
           const message = `设置已保存，但列表刷新失败：${errorMessage(failure)}`
-          if (mounted.current) setError(message)
-          else toast.error(message)
+          if (mounted.current === signal) setError(message)
+          else if (!mounted.current) toast.error(message)
         }
       }
     } catch (failure) {
       if (signal.aborted) return
       let recovered: ProviderDefaultsSnapshot | null = null
       const reason = errorMessage(failure)
-      if (!modelSaved && mounted.current && !reason.includes("变更结果待核对") && !reason.includes("默认模型已保存")) {
+      if (!modelSaved && mounted.current === signal && !reason.includes("变更结果待核对") && !reason.includes("默认模型已保存")) {
         try {
           recovered = await readProviderDefaults(providersResource, { signal })
         } catch {
           // Keep the choice hidden until its actual saved value can be read.
         }
       }
+      if (signal.aborted) return
       const message = modelSaved
         ? `默认模型已保存，但重新读取失败：${reason}`
         : reason
-      if (mounted.current) {
+      if (mounted.current === signal) {
         if (recovered) {
           accept(recovered)
           publishDefaults(recovered)
         } else setSnapshot(null)
         if (recovered && message.startsWith("当前有任务正在运行")) toast.error(message)
         else setError(message)
-      } else toast.error(message)
+      } else if (!mounted.current) toast.error(message)
     } finally {
-      saving.current = false
-      if (mounted.current) setBusy(false)
+      if (saving.current === signal) saving.current = undefined
+      if (mounted.current === signal && !signal.aborted) setBusy(false)
     }
   }
   return (

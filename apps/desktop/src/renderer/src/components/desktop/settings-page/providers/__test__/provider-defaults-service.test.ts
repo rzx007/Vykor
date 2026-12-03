@@ -65,7 +65,7 @@ let client: VykorClient
 const snapshot = () => readProviderDefaults(client.providers, options)
 const testConnection = (input: typeof selection) => client.providers.testConnection(input, options)
 async function update(input: UpdateProviderDefaultModelInput) {
-  const saved = await saveDefaultModelOnce(client.providers, input, options)
+  const saved = await saveDefaultModelOnce(client.providers, input, { ...options, selection })
   return desktopDefaultsSnapshot(saved, await client.providers.listVerifiedConnections(options))
 }
 
@@ -125,6 +125,23 @@ describe("provider defaults", () => {
     await expect(update({
       effort: "high", expectedRevision: managedDefaults.revision,
     })).resolves.toMatchObject(saved)
+    expect(defaultModel.mock.calls.map(([request]) => request.method)).toEqual(["PATCH", "GET"])
+  })
+
+  it.each([
+    { model: "different-model" },
+    { provider: "different-provider" },
+    { disabled: true, model: null, provider: null },
+  ])("leaves a lost effort-only update unresolved when the selected default changes: %j", async change => {
+    const input = { effort: "high", expectedRevision: managedDefaults.revision }
+    defaultModel.mockImplementationOnce(async request => {
+      expect(await request.json()).toEqual(input)
+      throw new TypeError("write response lost")
+    }).mockImplementationOnce(() => Response.json({
+      ...managedDefaults, ...change, effort: "high", revision: "concurrent-change",
+    }))
+
+    await expect(update(input)).rejects.toThrow("默认模型变更结果待核对")
     expect(defaultModel.mock.calls.map(([request]) => request.method)).toEqual(["PATCH", "GET"])
   })
 

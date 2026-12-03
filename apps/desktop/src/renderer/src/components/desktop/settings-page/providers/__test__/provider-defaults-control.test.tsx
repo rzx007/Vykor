@@ -349,6 +349,40 @@ describe("automatic model defaults", () => {
     })
   })
 
+  it("loads the new connection while an old failed save is awaiting recovery", async () => {
+    let finishRecovery!: (value: ProviderDefaultsSnapshot) => void
+    const oldConnection = new AbortController()
+    updateEffort.mockRejectedValueOnce(new VykorApiError("旧连接的设置冲突", 409, null))
+    snapshot.mockResolvedValueOnce(initial).mockImplementationOnce(() =>
+      new Promise(resolve => { finishRecovery = resolve })
+    )
+    connection = { ...(connection as object), signal: oldConnection.signal }
+    await render()
+    await choose("深入思考")
+    await advance()
+    expect(snapshot).toHaveBeenCalledTimes(2)
+
+    const models = [{ ...initial.models[0]!, id: "model-b", label: "Model B" }]
+    const getNewDefaults = vi.fn(async () => ({ ...initial, models, model: "model-b", revision: "replacement" }))
+    oldConnection.abort()
+    connection = {
+      signal: new AbortController().signal,
+      platform: { providers: { getDefaultModel: getNewDefaults, listVerifiedConnections: listVerified } },
+    }
+    try {
+      await render()
+      expect(getNewDefaults).toHaveBeenCalledOnce()
+      expect(container.textContent).toContain("Model B")
+    } finally {
+      await act(async () => finishRecovery(initial))
+    }
+
+    expect(container.textContent).toContain("Model B")
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+    expect(mocks.setState).toHaveBeenLastCalledWith({ models, defaultModel: "model-b", defaultProvider: "test" })
+  })
+
   it.each([{ models: initial.models }, { models: [] }])(
     "does not autosave an unconfigured default: %j",
     async ({ models }) => {
