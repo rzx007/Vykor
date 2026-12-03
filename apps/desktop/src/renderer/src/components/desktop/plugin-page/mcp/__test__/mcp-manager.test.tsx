@@ -178,6 +178,7 @@ describe("MCP manager against the scoped daemon connection", () => {
   afterEach(async () => {
     await act(async () => root.unmount())
     container.remove()
+    vi.useRealTimers()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
     delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean })
@@ -412,6 +413,84 @@ describe("MCP manager against the scoped daemon connection", () => {
     expect(document.body.textContent).toContain("等待浏览器授权")
     await click("取消授权")
     expect(desktop.mcp.cancelLogin).toHaveBeenCalledWith("login-1", { signal: expect.any(AbortSignal) })
+  })
+
+  it.each([true, false])("leaves the browser closed after unmount (initial authorization ready: %s)", async (ready) => {
+    vi.useFakeTimers()
+    const pending = { loginId: "login-1", name: "linear", state: "pending", authorizationReady: true }
+    const authorization = { ...pending, authorizationUrl: "https://mcp.linear.app/authorize?state=original" }
+    const detail = Promise.withResolvers<typeof authorization>()
+    const desktop = installDesktop({
+      login: vi.fn(async () => ({ ...pending, authorizationReady: ready })),
+      loginStatus: vi.fn(async () => pending),
+      getLogin: vi.fn(() => detail.promise),
+    })
+    await render()
+    await click("查看 linear 的 MCP 配置")
+    await click("浏览器授权")
+    if (!ready) await act(async () => { await vi.advanceTimersByTimeAsync(800) })
+    expect(desktop.mcp.getLogin).toHaveBeenCalledOnce()
+
+    await act(async () => root.render(null))
+    await act(async () => detail.resolve(authorization))
+    expect(desktop.window.openExternal).not.toHaveBeenCalled()
+
+    await render()
+    await act(async () => { await vi.advanceTimersByTimeAsync(800) })
+    await click("查看 linear 的 MCP 配置")
+    expect(desktop.window.openExternal).not.toHaveBeenCalled()
+    if (ready) {
+      await click("继续浏览器授权")
+      expect(desktop.window.openExternal).toHaveBeenCalledExactlyOnceWith(authorization.authorizationUrl)
+    } else {
+      await click("取消授权")
+      expect(desktop.mcp.cancelLogin).toHaveBeenCalledWith(pending.loginId, { signal: expect.any(AbortSignal) })
+      expect(desktop.window.openExternal).not.toHaveBeenCalled()
+    }
+    expect(desktop.mcp.login).toHaveBeenCalledOnce()
+  })
+
+  it("leaves the browser closed when the daemon connection is invalidated", async () => {
+    const pending = { loginId: "login-1", name: "linear", state: "pending", authorizationReady: true }
+    const authorization = { ...pending, authorizationUrl: "https://mcp.linear.app/authorize?state=original" }
+    const detail = Promise.withResolvers<typeof authorization>()
+    const desktop = installDesktop({
+      login: vi.fn(async () => pending),
+      getLogin: vi.fn(() => detail.promise),
+    })
+    const connection = new AbortController()
+    Object.assign(renderer.connection as object, { signal: connection.signal })
+    await render()
+    await click("查看 linear 的 MCP 配置")
+    await click("浏览器授权")
+    expect(desktop.mcp.getLogin).toHaveBeenCalledOnce()
+
+    await act(async () => {
+      connection.abort()
+      detail.resolve(authorization)
+    })
+    expect(desktop.window.openExternal).not.toHaveBeenCalled()
+  })
+
+  it("lets the user retry opening the browser without starting another OAuth request", async () => {
+    vi.useFakeTimers()
+    const pending = { loginId: "login-1", name: "linear", state: "pending", authorizationReady: true }
+    const authorization = { ...pending, authorizationUrl: "https://mcp.linear.app/authorize?state=original" }
+    const desktop = installDesktop({
+      login: vi.fn(async () => pending),
+      getLogin: vi.fn(async () => authorization),
+      openExternal: vi.fn(async () => {}).mockRejectedValueOnce(new Error("could not start browser")),
+    })
+    await render()
+    await click("查看 linear 的 MCP 配置")
+    await click("浏览器授权")
+    await act(async () => { await vi.advanceTimersByTimeAsync(800) })
+    expect(desktop.window.openExternal).toHaveBeenCalledExactlyOnceWith(authorization.authorizationUrl)
+
+    await click("继续浏览器授权")
+    expect(desktop.window.openExternal).toHaveBeenCalledTimes(2)
+    expect(desktop.window.openExternal).toHaveBeenLastCalledWith(authorization.authorizationUrl)
+    expect(desktop.mcp.login).toHaveBeenCalledOnce()
   })
 
   it("opens the browser for the original OAuth request when the POST response is lost", async () => {
