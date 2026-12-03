@@ -9,11 +9,18 @@ const json = value => JSON.stringify(value, null, 2) + "\n";
 const network = ["api.open-meteo.com", "geocoding-api.open-meteo.com"];
 const icon = "data:image/svg+xml;base64," + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="25" cy="25" r="13" fill="#d7e8f5"/><path d="M25 5v5M25 40v5M5 25h5M40 25h5M11 11l4 4M35 35l4 4M11 39l4-4M35 15l4-4" stroke="#356b8e" stroke-width="3" stroke-linecap="round"/><path d="M21 51h29a9 9 0 0 0 0-18 13 13 0 0 0-25-1 10 10 0 0 0-4 19Z" fill="#edf3f6" stroke="#356b8e" stroke-width="3"/></svg>').toString("base64");
 
-export async function configure(root = defaultRoot) {
+export async function readBuildConfig(root) {
   const config = JSON.parse(await readFile(resolve(root, "plugin.config.json"), "utf8"));
-  const name = key => `${config.toolPrefix}${key}`;
+  if (config.backend !== "native" && config.backend !== "mcp") throw new Error("Unsupported backend");
   const serverName = "p" + createHash("sha256").update(config.id).digest("hex").slice(0, 8);
-  if (definitions.some(tool => (config.backend === "mcp" ? `mcp__${serverName}__` : "").length + name(tool.key).length > 64)) throw new Error("Tool name exceeds provider limit");
+  const toolPrefix = config.backend === "mcp" ? `mcp__${serverName}__${config.toolPrefix}` : config.toolPrefix;
+  if (definitions.some(tool => `${toolPrefix}${tool.key}`.length > 64)) throw new Error("Tool name exceeds provider limit");
+  return { config, serverName };
+}
+
+export async function configure(root = defaultRoot) {
+  const { config, serverName } = await readBuildConfig(root);
+  const name = key => `${config.toolPrefix}${key}`;
   const resourceUri = `ui://${config.name}/panel`;
   const policies = ["SavePlanDraft", "SetFavorite"].map(key => ({ tool: name(key), authorization: "plugin-data-write" }));
   const manifest = {
@@ -41,14 +48,14 @@ export async function configure(root = defaultRoot) {
       tools: definitions.map(tool => ({ tool: name(tool.key), visibility: tool.visibility, ui: { resourceUri } })),
       toolPolicies: policies,
     };
-  } else if (config.backend === "mcp") {
+  } else {
     manifest.components.mcpServers = ["./mcp.json"];
     backend = { id: "weather", kind: "mcp-server", server: serverName, toolPolicies: policies };
     await writeFile(resolve(root, "mcp.json"), json({ servers: { [serverName]: {
       type: "stdio", command: "node", args: ["dist/server.mjs"], cwd: "${VYKOR_PLUGIN_ROOT}",
       env: { VYKOR_WEATHER_DATA_DIR: "${VYKOR_PLUGIN_DATA_DIR}", VYKOR_WEATHER_SESSION: "${VYKOR_SESSION_ID}", VYKOR_WEATHER_WORKSPACE: "${VYKOR_WORKSPACE_ROOT}" },
     } } }));
-  } else throw new Error("Unsupported backend");
+  }
   await mkdir(resolve(root, ".vykor-plugin"), { recursive: true });
   await mkdir(resolve(root, "ui"), { recursive: true });
   await writeFile(resolve(root, ".vykor-plugin/plugin.json"), json(manifest));

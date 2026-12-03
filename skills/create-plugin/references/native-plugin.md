@@ -24,13 +24,14 @@ ID 使用稳定的点分名称，name 使用小写连字符名称。组件路径
 | Hook | `"hooks": ["./hooks/hooks.json"]` | Native 事件名与执行配置 |
 | MCP | `"mcpServers": ["./mcp/servers.json"]` | `servers` 对象 |
 | Node 工具 | `"tools": [{"entry":"./tools/index.mjs","runtime":"node","permissions":[]}]` | 导出 `registerTools` |
-| 交互 UI | `"apps": ["./ui/apps.json"]` | UI 定义，见 [插件 UI](plugin-apps.md) |
+| MCP Apps | `"apps": ["./ui/apps.json"]` | 工具结果面板，见 [MCP Apps](plugin-apps.md) |
+| 桌面扩展 | `"desktop": "./ui/desktop.json"` | 桌面显示位置，见[桌面扩展](desktop-extensions.md) |
 
 有 Node 工具时，可同时声明 `"runtime":{"engine":"node","isolation":"process"}`。不要把 schema 中的预留组件或其他产品的插件格式当作已开放能力。
 
 Native 根 manifest 保持 schemaVersion 1；apps.json 使用 schemaVersion 1，Native Tool 通过 metadata.appData 提供页面数据。页面使用官方 MCP Apps API，具体接口见 [插件 UI](plugin-apps.md)。
 
-默认完整工程由 `../scripts/create-plugin.mjs` 生成，源码在 `../templates/weather-travel/`。根 `plugin.config.json` 包含 `id`、`name`、`displayName`、`version`、`toolPrefix`、`backend`；`src/identity.mjs` 据此导出实际工具名称、`ui://<name>/panel` 和 `<name>://trip`。工具名称都由 `toolPrefix` 加业务 key 组成，清单、页面、后台与 Skill 使用同一身份来源。初始化新产品时运行生成器，避免只改展示名却继续注册旧工具。
+默认完整工程由 `../scripts/create-plugin.mjs` 生成，源码在 `../templates/weather-travel/`。`src/identity.mjs` 读取 `plugin.config.json`，导出工具名称、`ui://<name>/panel` 和 `<name>://trip`。生成器用同一配置初始化清单，之后构建保留作者维护的声明。发布新版本时，同步 `plugin.config.json`、根清单、`package.json` 和锁文件里的版本。
 
 ## 市场图标与使用示例
 
@@ -54,6 +55,8 @@ Native 根 manifest 保持 schemaVersion 1；apps.json 使用 schemaVersion 1，
 - `author`（name、email、url）、`license`、`keywords`、`homepage`、`repository` 也属于作者展示信息；市场网站地址使用 HTTPS。展示不会执行示例、调用工具或保存内容，安装权限来自实际包。市场示例只有在对应来源的安装回执确认成功且真实安装状态、权限可用后才能由用户点击使用。
 
 ## Native Tool
+
+`@vykor/plugins/sdk` 提供 Vykor 工作区内的开发期类型。独立 JavaScript 插件直接导出 `registerTools`，无需在运行时安装 SDK。需要查看类型定义时，参考[固定版本源码](https://github.com/rzx007/Vykor/blob/7824a164d2d0b243452ba95718d5a09fcf615120/packages/plugins/src/sdk.ts)。
 
 最小工具实现，保存为 `tools/index.mjs`：
 

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, mkdir, rm, cp } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, mkdir, rm, cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -9,7 +9,7 @@ import { validateNativePlugin } from "../validate.js";
 const distribution = fileURLToPath(new URL("../../../../../skills/create-plugin/", import.meta.url));
 const filter = (path: string) => !relative(distribution, path).split(/[\\/]/).some(part => ["node_modules", "dist"].includes(part));
 
-it.each(["native", "mcp"])("creates and packages the %s backend from an independently copied Skill and validates actual host admission", async backend => {
+it.each(["native", "mcp"])("packages the %s backend with author edits from an independently copied Skill and validates host admission", async backend => {
   const temporary = await mkdtemp(join(tmpdir(), "weather-starter-distribution-"));
   try {
     const skill = join(temporary, "create-plugin");
@@ -17,6 +17,22 @@ it.each(["native", "mcp"])("creates and packages the %s backend from an independ
     const { createPlugin } = await import(/* @vite-ignore */ pathToFileURL(join(skill, "scripts/create-plugin.mjs")).href);
       const root = join(temporary, `${backend}-journey`);
       await createPlugin({ dir: root, id: `test.${backend}-journey`, name: `${backend}-journey`, displayName: "我的天气行程", backend });
+      const manifestPath = ".vykor-plugin/plugin.json";
+      const appsPath = "ui/apps.json";
+      const authoredManifest = JSON.parse(await readFile(join(root, manifestPath), "utf8"));
+      authoredManifest.introduction = "由作者维护的行程说明。";
+      const authoredApps = JSON.parse(await readFile(join(root, appsPath), "utf8"));
+      authoredApps.surfaces[0].title = "我的行程工作台";
+      const authorEdits = new Map([[manifestPath, authoredManifest], [appsPath, authoredApps]]);
+      if (backend === "mcp") {
+        const mcpPath = "mcp.json";
+        const authoredMcp = JSON.parse(await readFile(join(root, mcpPath), "utf8"));
+        authoredMcp.servers[authoredApps.backends[0].server].command = process.execPath;
+        authorEdits.set(mcpPath, authoredMcp);
+      }
+      for (const [path, content] of authorEdits) {
+        await writeFile(join(root, path), `${JSON.stringify(content, null, 2)}\n`);
+      }
       const npm = spawnSync("npm", ["ci", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund"], { cwd: root, encoding: "utf8", shell: process.platform === "win32" });
       expect(npm.status, npm.stderr).toBe(0);
       for (const script of ["build", "validate", "pack"]) {
@@ -34,6 +50,10 @@ it.each(["native", "mcp"])("creates and packages the %s backend from an independ
       expect(html).not.toMatch(/<(?:script|link|iframe)\b[^>]*(?:src|href)\s*=/i);
       const { default: JSZip } = await import(/* @vite-ignore */ pathToFileURL(join(root, "node_modules/jszip/lib/index.js")).href);
       const zip = await JSZip.loadAsync(await readFile(join(root, `dist/${backend}-journey-1.0.0.zip`)));
+      for (const [path, content] of authorEdits) {
+        const packed = await zip.file(`${backend}-journey/${path}`)?.async("string");
+        expect.soft(packed && JSON.parse(packed), path).toEqual(content);
+      }
       expect(Object.keys(zip.files).some(path => /node_modules|\.sqlite|\.env|tests\//.test(path))).toBe(false);
       expect(zip.file(`${backend}-journey/skills/weather/SKILL.md`)).not.toBeNull();
       const packedManifest = JSON.parse(await zip.file(`${backend}-journey/.vykor-plugin/plugin.json`)!.async("string"));
