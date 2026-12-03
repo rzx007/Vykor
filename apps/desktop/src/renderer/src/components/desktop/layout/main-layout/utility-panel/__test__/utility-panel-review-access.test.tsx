@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, createElement } from "react"
+import { act, createElement, useState } from "react"
 import type * as React from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -21,6 +21,8 @@ vi.mock("@renderer/components/appearance/appearance-provider", () => ({
 }))
 
 import { UtilityPanel } from "../utility-panel"
+import { ChangedFilesSummary } from "@renderer/components/desktop/conversation-page/message/blocks/assistant-message"
+import { FileButton } from "@renderer/components/desktop/conversation-page/message/markdown/streamdown-renderers"
 import { PluginAppController } from "@renderer/components/desktop/shell/plugin-apps/controller"
 import type { ResidentAppPage } from "@renderer/components/desktop/shell/plugin-apps/page-manager"
 import {
@@ -264,7 +266,8 @@ async function settle(): Promise<void> {
 
 function mountPanel(
   scopeId: string,
-  overrides: Partial<React.ComponentProps<typeof UtilityPanel>> = {}
+  overrides: Partial<React.ComponentProps<typeof UtilityPanel>> = {},
+  Panel: React.ComponentType<React.ComponentProps<typeof UtilityPanel>> = UtilityPanel
 ): HTMLDivElement {
   const container = document.createElement("div")
   document.body.append(container)
@@ -273,7 +276,7 @@ function mountPanel(
 
   act(() => {
     mountedRoot?.render(
-      createElement(UtilityPanel, {
+      createElement(Panel, {
         scopeId,
         open: true,
         maximized: false,
@@ -493,6 +496,70 @@ describe("UtilityPanel review tool access", () => {
       await act(async () => revoke())
       expect(container.querySelector('iframe[title="report.pdf 文档内容"]')).toBeNull()
     })
+  it.each([
+    { workspaceMode: "project", entry: "message", path: "C:/outside/report.txt", readPath: "C:/outside/report.txt" },
+    { workspaceMode: "outside_project", entry: "changes", path: "../outside/report.txt", readPath: "D:/missing/../outside/report.txt" },
+    { workspaceMode: "project", entry: "message", path: "../outside/report.html", browserUrl: "file:///D:/outside/report.html" },
+  ] as const)("previews $path from $entry in $workspaceMode mode after choosing local browsing", async (scenario) => {
+    installProbe(async () => ({ isRepository: false, rootPath: null }))
+    const cwd = "D:/missing"
+    const path = scenario.path
+    const readFile = vi.fn(async () => ({
+      path: "C:/outside/report.txt", name: "report.txt", language: "text", size: 14,
+      binary: false, content: "outside report", scope: "extra-root",
+      relativePath: "report.txt", rootLabel: "项目外文件", previewBytes: null,
+      mediaType: null, imagePreviewError: null,
+    }))
+    const listFiles = vi.fn().mockRejectedValue(new Error("目录无法读取"))
+    Object.assign(window.desktop, {
+      browser: { updateTab: vi.fn().mockResolvedValue(undefined) },
+      workspace: { listFiles, readFile },
+    })
+    vi.stubGlobal("ResizeObserver", class { observe = vi.fn(); unobserve = vi.fn(); disconnect = vi.fn() })
+    const sessionId = `external-file-${scenario.workspaceMode}-${path}`
+    const scopeId = `session:${sessionId}`
+    const view = emptySessionView(sessionId)
+    useDesktopSessionStore.setState({
+      selectedProject: null,
+      activeSessionId: sessionId,
+      sessionView: { ...view, session: { ...view.session, cwd, workspaceMode: scenario.workspaceMode } },
+    })
+    const onOpenReview = vi.fn()
+    function PanelWithFileEntry(props: React.ComponentProps<typeof UtilityPanel>) {
+      const [request, setRequest] = useState<typeof props.fileOpenRequest>(null)
+      const onOpenFile = (path: string) => setRequest({ id: 1, path })
+      return <>
+        {scenario.entry === "message"
+          ? <FileButton path={path} onOpenFile={onOpenFile}>{path}</FileButton>
+          : <ChangedFilesSummary files={[{ path, additions: 0, deletions: 0, hasStats: false }]}
+              canOpenReview onOpenFile={onOpenFile} onOpenReview={onOpenReview} />}
+        <UtilityPanel {...props} fileOpenRequest={request} />
+      </>
+    }
+    const container = mountPanel(scopeId, {}, PanelWithFileEntry)
+    const button = (label: string) => [...container.querySelectorAll("button")].find(item => item.textContent?.trim() === label)!
+    await act(async () => button(path).click())
+    await settle()
+    expect(onOpenReview).not.toHaveBeenCalled()
+    expect(readFile).not.toHaveBeenCalled()
+    expect(listFiles).not.toHaveBeenCalled()
+    expect(container.querySelector("webview")).toBeNull()
+    expect(container.textContent).toContain("此路径无法从会话工作区读取")
+    await act(async () => button("本机浏览").click())
+    await settle()
+    if ("browserUrl" in scenario) {
+      expect(readFile).not.toHaveBeenCalled()
+      expect(container.querySelector("webview")?.getAttribute("src")).toBe(scenario.browserUrl)
+    } else {
+      expect(listFiles).toHaveBeenCalledExactlyOnceWith({ rootPath: cwd })
+      expect(readFile).toHaveBeenCalledExactlyOnceWith({ rootPath: cwd, path: scenario.readPath })
+      expect(readUtilityPanelRuntimeState(scopeId)?.fileTabs).toEqual([
+        expect.objectContaining({ preview: expect.objectContaining({ content: "outside report", scope: "extra-root" }) }),
+      ])
+      expect(container.textContent).toContain("outside report")
+      expect(container.textContent).toContain("目录无法读取")
+    }
+  })
 
   it("previews document attachments when the project directory is unavailable", async () => {
     installProbe(async () => ({ isRepository: false, rootPath: null }))

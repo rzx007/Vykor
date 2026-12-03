@@ -48,4 +48,9 @@ describe("prepareFileOpenRequest", () => {
     expect(prepareFileOpenRequest("attachment://asset/doc.pdf", "D:/repo", "D:/repo/task").openPath)
       .toBe("attachment://asset/doc.pdf")
   })
+
+  it("resolves an explicit relative link that points outside the workspace", () => {
+    expect(prepareFileOpenRequest("..\\报告 #1%20.ts", "D:/repo").openPath)
+      .toBe("D:/repo/../报告 #1%20.ts")
+  })
 })

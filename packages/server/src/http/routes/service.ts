@@ -2,7 +2,10 @@ import { Hono } from "hono";
 import { DESKTOP_ID } from "@vykor/plugin-contracts/desktop";
 import { MAX_PLUGIN_ARCHIVE_BYTES, pluginArchiveExtension } from "@vykor/plugin-sources";
 import { DESKTOP_CATALOG_VERSION, parseSkillMarketplaceInstall } from "@vykor/protocol";
+import { getInstalledPluginStorePath } from "@vykor/host-config";
+import { readInstalledPluginStore, subscribeInstalledPluginChanges } from "@vykor/plugins";
 import { createMarketplaceRoutes } from "./marketplace.js";
+import { openDesktopHostStream } from "./desktop-host-stream.js";
 
 import { errorResponse, isRecord, jsonResponse, MAX_JSON_BODY_BYTES, readJson } from "../support.js";
 import type {
@@ -274,6 +277,37 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
         return jsonResponse({ revision, contributions, settingsByPlugin, catalogVersion: DESKTOP_CATALOG_VERSION });
       }
       catch { return errorResponse(409, "Desktop catalog changed or is unavailable"); }
+    })
+    .get("/plugins/desktop/revisions", c => {
+      const request = c.req.raw;
+      const access = context.sessionAccess;
+      if (!access?.isScoped(request)) return errorResponse(403, "An ordinary extension credential is required");
+      if (!context.pluginService?.desktopCatalog) return errorResponse(501, "Desktop contributions are not configured");
+      const denied = access.checkLifetime(request);
+      if (denied) return denied;
+      const path = getInstalledPluginStorePath();
+      let detach: (() => void) | undefined;
+      const response = openDesktopHostStream<{ revision: number }>({
+        attach(send, close) {
+          let latest = -1;
+          const publish = (revision: number) => {
+            if (!detach || revision <= latest) return;
+            latest = revision;
+            if (access.checkLifetime(request) || !send({ revision })) detach();
+          };
+          const unsubscribe = subscribeInstalledPluginChanges(path, publish);
+          detach = () => {
+            detach = undefined;
+            unsubscribe();
+            close();
+          };
+          // Subscribe first so a commit racing the initial read is still delivered.
+          void readInstalledPluginStore(path).then(store => publish(store.revision), () => detach?.());
+          return "desktop-catalog";
+        },
+        detach: () => detach?.(),
+      }, access.streamSignal(request));
+      return response ?? errorResponse(503, "Desktop catalog change stream is unavailable");
     })
     .get("/plugins/:id/desktop/resources/:resourceId", async c => {
       if (!context.pluginService?.desktopResource) return errorResponse(501, "Desktop resources are not configured");

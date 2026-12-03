@@ -1,6 +1,9 @@
 import type { ToolHostPolicyPort } from "../ports/policy.js";
 import { LspClient, type LspServerConfig } from "@vykor/execution-node";
 import type { ToolContext, ToolDefinition, ToolResult } from "@vykor/agent-contracts";
+import { resolveToolPathInContext, workspacePathArgument } from "../file/access/environment-path.js";
+
+const lspFileTarget = workspacePathArgument("filePath", "read");
 
 export type WithLspClient = <T>(
   config: LspServerConfig,
@@ -22,6 +25,10 @@ async function withLocalClient<T>(
 export function createLspTool(withClient: WithLspClient = withLocalClient, host: ToolHostPolicyPort = {}): ToolDefinition {
   return {
     name: "Lsp",
+    async outsideWorkspacePaths(input, context) {
+      if (input.operation === "workspace_symbol" || (context.environment && input.operation !== "document_symbol")) return [];
+      return lspFileTarget(input, context);
+    },
     description: "Code intelligence: symbols, definitions, references, hover.",
     inputSchema: {
       type: "object",
@@ -75,8 +82,7 @@ export function createLspTool(withClient: WithLspClient = withLocalClient, host:
               isError: true,
             };
 
-          const { resolve } = await import("node:path");
-          const fullPath = resolve(context.cwd, filePath);
+          const fullPath = await resolveToolPathInContext(filePath, context, "read");
 
           if (operation === "document_symbol") {
             const results = await client.documentSymbols(fullPath);
@@ -160,11 +166,11 @@ async function executeEnvironmentLsp(
 
   const rawFilePath = typeof input.filePath === "string" ? input.filePath : "";
   if (!rawFilePath) return errorResult(`${operation} requires filePath`);
-  const resolved = await environment.paths.resolve(rawFilePath, "read");
-
   if (operation === "document_symbol") {
-    const content = await environment.files.readText(resolved.executionPath).catch(() => "");
-    const symbols = extractSymbols(content, resolved.executionPath);
+    const path = await resolveToolPathInContext(rawFilePath, context, "read");
+    context.abortSignal?.throwIfAborted();
+    const content = await environment.files.readText(path).catch(() => "");
+    const symbols = extractSymbols(content, path);
     return textResult(symbols.length ? symbols.join("\n") : "(no symbols)");
   }
   if (operation === "hover") return textResult("(no hover result)");

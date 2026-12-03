@@ -4,7 +4,7 @@ import { applyPatch as applyParsedPatch, parsePatch, type ParsedDiff } from "dif
 import type { ToolContext, ToolDefinition, ToolResult } from "@vykor/agent-contracts";
 import { targetProjectInstructions } from "../instructions.js";
 import type { EnvironmentPathOperation } from "@vykor/environment";
-import { resolveToolPathInContext } from "../access/environment-path.js";
+import { outsideResolvedWorkspacePaths, resolveToolPathInContext } from "../access/environment-path.js";
 import { sandboxPathError } from "../access/sandbox-guard.js";
 import { isSystemPath } from "../access/file-mutation-guard.js";
 import { managedPersistencePathKind } from "../access/managed-persistence-path.js";
@@ -184,7 +184,7 @@ async function planChange(item: ResolvedPatchFile, deps: PlanDependencies): Prom
   const operationsToCheck: Array<"read" | "write"> =
     item.operation === "create" ? ["write"] : ["read", "write"];
   for (const operation of operationsToCheck) {
-    const sandboxError = await sandboxPathError(executionPath, cwd, operation, host.settings, context.environment);
+    const sandboxError = await sandboxPathError(executionPath, cwd, operation, host.settings, context.environment, context.approvedWorkspacePaths);
     if (sandboxError) throw new PatchToolError("policy", sandboxError);
   }
 
@@ -252,25 +252,42 @@ function parsePatchFiles(patch: string, context: ToolContext): ClassifiedFile[] 
     throw new PatchToolError("invalid_input", `Invalid patch path: ${error}`);
   }
 
+  return classified;
+}
+
+async function resolvePatchFiles(files: ClassifiedFile[], context: ToolContext): Promise<ResolvedPatchFile[]> {
+  const resolved = await Promise.all(files.map(async item => {
+    const operation: EnvironmentPathOperation = item.operation === "create" ? "write" : "read";
+    return { ...item, executionPath: await resolveToolPathInContext(item.relativePath, context, operation) };
+  }));
   const seen = new Set<string>();
-  for (const item of classified) {
-    const identity = patchPathIdentity(item.relativePath, style);
+  for (const item of resolved) {
+    const identity = patchPathIdentity(item.executionPath, pathStyle(context));
     if (seen.has(identity)) {
       throw new PatchToolError("invalid_input", `Patch targets the same path more than once: ${item.relativePath}`);
     }
     seen.add(identity);
   }
-  return classified;
+  return resolved;
 }
 
-async function resolvePatchFiles(files: ClassifiedFile[], context: ToolContext): Promise<ResolvedPatchFile[]> {
-  return Promise.all(files.map(async item => {
-    const operation: EnvironmentPathOperation = item.operation === "create" ? "write" : "read";
-    return { ...item, executionPath: await resolveToolPathInContext(item.relativePath, context, operation) };
-  }));
+async function externalPatchTargets(files: ResolvedPatchFile[], context: ToolContext): Promise<string[]> {
+  const targets = await outsideResolvedWorkspacePaths(files.map(file => file.executionPath), context);
+  const style = pathStyle(context);
+  if (new Set(targets.map(path => patchPathIdentity(path, style))).size !== targets.length) {
+    throw new PatchToolError("invalid_input", "Patch targets the same external file more than once.");
+  }
+  return targets;
 }
 
 async function planResolvedPatch(files: ResolvedPatchFile[], deps: PlanDependencies): Promise<PatchPlan> {
+  const { context } = deps;
+  if (context.approvedWorkspacePaths || files.some(file => /^(?:\/|[a-z]:)|(?:^|\/)\.\.(?:\/|$)/i.test(file.relativePath))) {
+    const targets = await externalPatchTargets(files, context);
+    if (targets.some(path => !context.approvedWorkspacePaths?.includes(path))) {
+      throw new PatchToolError("policy", "Patch target outside the workspace was not authorized.");
+    }
+  }
   const changes: PatchChange[] = [];
   for (const item of files) {
     changes.push(await planChange(item, deps));
@@ -456,9 +473,13 @@ export async function executePatchPlan(plan: PatchPlan, operations: FileOperatio
 export function createApplyPatchTool(host: FileToolHost = {}): ToolDefinition {
   return {
     name: "ApplyPatch",
+    async outsideWorkspacePaths(input, context) {
+      const files = await resolvePatchFiles(parsePatchFiles(input.patch as string, context), context);
+      return externalPatchTargets(files, context);
+    },
     serialGroup: "file_mutation",
     description:
-      "Apply a standard unified diff for multi-file or multi-hunk text changes. Supports create, update, and delete; rejects rename, binary, fuzzy, and mode patches.",
+      "Apply a standard unified diff for multi-file or multi-hunk text changes. Paths may be absolute or relative to the working directory. Supports create, update, and delete; rejects rename, binary, fuzzy, and mode patches.",
     inputSchema: {
       type: "object",
       properties: { patch: { type: "string", description: "Standard unified diff." } },

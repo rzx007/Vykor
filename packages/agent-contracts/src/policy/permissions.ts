@@ -6,6 +6,7 @@ export interface PermissionDecision {
 export interface ToolPermissionCheckContext {
   /** A concrete operation still needs confirmation in ordinary approval modes. */
   requireConfirmation?: boolean;
+  resolvedPaths?: readonly string[];
 }
 
 /** User-facing authorization presets, independent from read-only planning. */
@@ -59,6 +60,8 @@ export interface ApprovalReviewInput {
 
 export interface AgentPermissionRequest {
   toolName: string;
+  /** Actual workspace-external targets resolved by the host for this call. */
+  externalPaths?: readonly string[];
   /** Host-scoped concrete operation; never reuse or create a tool-wide session grant. */
   confirmation?: "once";
   /** Captured host registration; never supplied by the model. */

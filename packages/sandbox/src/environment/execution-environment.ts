@@ -17,7 +17,7 @@ import { signalProcessTree } from "../process/process-control.js";
 import { createProcess, createShellProcess, resolveHostShellLauncher, resolveShellDescriptor } from "../process/shell.js";
 import type { ShellDescriptor } from "@vykor/environment";
 import { createWslPathResolver, preflightWsl, spawnWslProcess, type WslEnvironmentFacts } from "./wsl-environment.js";
-import { settingsForApprovalMode } from "../policy/approval-policy.js";
+import { settingsForApprovalMode, settingsForExecutionDirectory } from "../policy/approval-policy.js";
 
 const PROCESS_OUTPUT_DRAIN_TIMEOUT_MS = 3_000;
 
@@ -152,7 +152,8 @@ function createLocalProcessExecutor(input: CreateExecutionEnvironmentInput, depe
   return {
     async execShell(command, options = {}) {
       return adaptChildProcess(await (dependencies.createShellProcess ?? createShellProcess)(command, {
-        cwd: options.cwd ?? input.binding.hostRoot, workspaceRoot: input.binding.hostRoot, sessionId: input.sessionId, settings: input.settings,
+        cwd: options.cwd ?? input.binding.hostRoot, workspaceRoot: input.binding.hostRoot, sessionId: input.sessionId,
+        settings: settingsForExecutionDirectory(input.settings, options.cwd === options.approvedExecutionCwd ? options.cwd : undefined),
         env: { ...input.settings.agentEnvironment?.env, ...input.env, ...options.env }, signal: options.signal, stdio: ["pipe", "pipe", "pipe"], shellDescriptor,
       }));
     },

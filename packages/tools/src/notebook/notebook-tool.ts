@@ -1,7 +1,9 @@
 import type { ToolDefinition } from "@vykor/agent-contracts";
+import { resolveToolPathInContext, workspacePathArgument } from "../file/access/environment-path.js";
 
 export const notebookEditTool: ToolDefinition = {
   name: "NotebookEdit",
+  outsideWorkspacePaths: workspacePathArgument("path", "write"),
   description: "Create or edit a Jupyter notebook cell.",
   inputSchema: {
     type: "object",
@@ -17,9 +19,9 @@ export const notebookEditTool: ToolDefinition = {
   },
   async execute(input, context) {
     const { readFile, writeFile, mkdir } = await import("node:fs/promises");
-    const { resolve, dirname } = await import("node:path");
+    const { dirname } = await import("node:path");
 
-    const filePath = resolve(context.cwd, input.path as string);
+    const filePath = await resolveToolPathInContext(input.path as string, context, "write");
     const cellIndex = input.cellIndex as number;
     const newSource = input.newSource as string;
     const cellType = (input.cellType as string) ?? "code";
@@ -53,6 +55,7 @@ export const notebookEditTool: ToolDefinition = {
     const existing = Array.isArray(cell.source) ? cell.source.join("") : String(cell.source ?? "");
     cell.source = mode === "replace" ? newSource : existing + newSource;
 
+    context.abortSignal?.throwIfAborted();
     await mkdir(dirname(filePath), { recursive: true });
     await writeFile(filePath, JSON.stringify(notebook, null, 2) + "\n", "utf-8");
     return { content: [{ type: "text", text: `Updated notebook cell ${cellIndex} in ${filePath}` }] };

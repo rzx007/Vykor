@@ -1,7 +1,7 @@
 
 import {executeToolFixture} from "../../../../test-helpers/tool-host-fixture.js";
 import {createApplyPatchTool} from "../apply-patch.js";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { createTwoFilesPatch } from "diff";
@@ -467,15 +467,47 @@ describe("applyPatchTool", () => {
     });
   });
 
-  it("reports unsafe patch paths as invalid input before writing", async () => {
+  it("rejects two absolute spellings of the same patch target before writing", async () => {
+    await withDir(async (dir) => {
+      const base = dir.replaceAll("\\", "/");
+      const target = join(dir, "keep.txt");
+      await mkdir(join(dir, "child"));
+      await writeFile(target, "old\n");
+      const patch = updatePatch(`${base}/keep.txt`, "old", "first")
+        + updatePatch(`${base}/child/../keep.txt`, "old", "second");
+      const result = await executeToolFixture(host => createApplyPatchTool(host), { patch }, { cwd: dir });
+      expect(result).toMatchObject({ isError: true, failureKind: "invalid_input", executionState: "not_started" });
+      expect(await readFile(target, "utf8")).toBe("old\n");
+    });
+  });
+
+  it("rejects an external patch target without authorization before writing", async () => {
     await withDir(async (dir) => {
       const patch = updatePatch("../outside.txt");
       const result = await executeToolFixture(host => createApplyPatchTool(host), { patch }, { cwd: dir });
       expect(result).toMatchObject({
         isError: true,
-        failureKind: "invalid_input",
+        failureKind: "policy",
         executionState: "not_started",
       });
+    });
+  });
+
+  it("rejects duplicate external targets reached through a directory link", async () => {
+    await withDir(async (dir) => {
+      const cwd = join(dir, "workspace");
+      const external = join(dir, "external");
+      await mkdir(cwd);
+      await mkdir(external);
+      await symlink(external, join(cwd, "alias"), process.platform === "win32" ? "junction" : "dir");
+      const target = join(external, "keep.txt");
+      await writeFile(target, "old\n");
+      const patch = updatePatch("alias/keep.txt", "old", "first") + updatePatch(target.replaceAll("\\", "/"), "old", "second");
+      const result = await executeToolFixture(host => createApplyPatchTool(host), { patch }, {
+        cwd, approvedWorkspacePaths: [await realpath(target)],
+      });
+      expect(result).toMatchObject({ isError: true, failureKind: "invalid_input", executionState: "not_started" });
+      expect(await readFile(target, "utf8")).toBe("old\n");
     });
   });
 

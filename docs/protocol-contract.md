@@ -75,7 +75,7 @@ Feature 用于同一基本协议下的能力选择。例如客户端使用 Workf
 
 桌面通过 `GET /plugins/desktop?catalogVersion=2` 请求扩展目录。daemon 在读取目录前核对格式版本，请求缺少版本或版本不匹配时返回 426。成功响应包含 `catalogVersion`、安装记录版本 `revision`、可用贡献和诊断。桌面只接收格式版本完全匹配的目录。升级涉及位置更名时，桌面与 daemon 需一起更新。
 
-客户端拿目录里的安装范围、包摘要和资源 ID 请求 `GET /plugins/:id/desktop/resources/:resourceId?scope=…&expectedPackageDigest=…`。成功响应包含 `resourceId`、`mimeType`、`sha256` 和原始字节的 Base64 字符串 `bytesBase64`。客户端按目录核对资源摘要。安装记录变化会在 `/events/stream` 发布全局 `plugin.desktop.changed` 事件，载荷只有 `revision`。
+客户端持有获准读取扩展的凭据后，可将目录里的安装范围、包摘要、版本号和资源 ID 传给 `GET /plugins/:id/desktop/resources/:resourceId?scope=…&expectedPackageDigest=…&revision=…`。成功响应包含 `resourceId`、`mimeType`、`sha256` 和原始字节的 Base64 字符串 `bytesBase64`。客户端按目录核对资源摘要。使用同一凭据通过 `GET /plugins/desktop/revisions` 订阅安装记录变化。连接建立和重连时报告当前 `revision`，之后报告已提交的更新版本。读不到安装记录时流会关闭，客户端可重新订阅。
 
 运行中补充使用 `features.steer >= 2`。向 `POST /sessions/:id/prompts` 发送 `delivery: "steer"`、稳定的 Input ID 和 `expectedActiveRunId`，只能把输入交给该会话的指定 Run。目标过期返回 409。带附件、插件能力、插件应用上下文、观察授权或结构化输出要求的输入走排队。旧客户端省略目标时仍走原有补充合同。Client SDK 在发送带目标的请求前检查能力版本。
 

@@ -18,6 +18,7 @@ import type {
   DetachedProcessSupervisor,
   ShellAdmissionPorts,
 } from "@vykor/execution-node";
+import { canonicalHostPath } from "@vykor/execution-node";
 
 import type { SessionExecutionProjector } from "../transcript/session-execution-projector.js";
 import type { SessionEventPublisher } from "../transcript/session-event-publisher.js";
@@ -245,7 +246,7 @@ export class BackgroundShellService {
       reserve: async input => {
         this.resolveScope({ sessionId: session.id, cwd: input.cwd }, { requireActiveSession: true });
         if (!input.id || !input.requestId) throw new BackgroundShellError(400, "Shell identity is required");
-        const requestFingerprint = shellRequestFingerprint({ cwd: input.cwd, command: input.command ?? JSON.stringify(input.argv), description: input.description, settings: input.settings, executionCwd: input.executionCwd });
+        const requestFingerprint = shellRequestFingerprint({ cwd: input.cwd, command: input.command ?? JSON.stringify(input.argv), description: input.description, settings: input.settings, executionCwd: input.executionCwd, approvedExecutionCwd: input.approvedExecutionCwd });
         const before = this.context.events.checkpoint();
         const reserved = this.tasks.reserveSessionTask({ id: input.id, sessionId: session.id, requestNamespace: input.requestNamespace ?? "tool", requestId: input.requestId, type: "shell", description: input.description, cwd: input.cwd,
           metadata: { origin: input.requestNamespace ?? "tool", admissionPhase: "reserved", requestFingerprint, executionBackend: "detached_process" } });
@@ -283,8 +284,16 @@ export class BackgroundShellService {
         try {
           if (input.shellDescriptor && !sameShellDescriptor(input.shellDescriptor, environment.info.shellDescriptor)) throw new BackgroundShellError(409, "Background shell no longer matches the owning session shell.");
           const cwd = await environment.paths.resolve(input.executionCwd ?? environment.workspace.executionRoot, "execute");
-          if (cwd.mountPurpose !== "workspace") throw new BackgroundShellError(409, "Background shell execution cwd is outside the workspace");
-          return { launch: { ...input, processExecutor: bindEnvironmentProcessExecutor(environment, cwd.executionPath) }, release: () => environment.release() };
+          const approved = input.requestNamespace === "tool" && input.approvedExecutionCwd === cwd.executionPath
+            ? input.approvedExecutionCwd : undefined;
+          if (!approved && cwd.mountPurpose !== "workspace") throw new BackgroundShellError(409, "Background shell execution cwd is outside the workspace");
+          if (approved) {
+            const actual = environment.workspace.kind === "wsl"
+              ? await environment.paths.canonicalize?.(cwd.executionPath, input.signal)
+              : await canonicalHostPath(cwd.executionPath, input.signal);
+            if (actual !== approved) throw new BackgroundShellError(409, "Background shell execution cwd changed after approval");
+          }
+          return { launch: { ...input, executionCwd: cwd.executionPath, approvedExecutionCwd: approved, processExecutor: environment.process }, release: () => environment.release() };
         } catch (error) { await environment.release(); throw error; }
       },
     };
@@ -354,15 +363,6 @@ export class BackgroundShellService {
   }
 }
 
-function bindEnvironmentProcessExecutor(environment: ExecutionEnvironmentHandle, cwd = environment.workspace.executionRoot) {
-  return {
-    execShell: (command: string, options = {}) =>
-      environment.process.execShell(command, { ...options, cwd }),
-    execProcess: (argv: string[], options = {}) =>
-      environment.process.execProcess(argv, { ...options, cwd }),
-  } satisfies typeof environment.process;
-}
-
 function sameShellDescriptor(
   expected: ShellDescriptor,
   actual: ShellDescriptor | undefined,
@@ -380,6 +380,7 @@ function shellRequestFingerprint(input: {
   description: string;
   settings?: Settings;
   executionCwd?: string;
+  approvedExecutionCwd?: string;
 }): string {
   return createHash("sha256").update(stableJson(input)).digest("hex");
 }

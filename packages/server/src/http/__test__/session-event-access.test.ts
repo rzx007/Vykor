@@ -70,8 +70,8 @@ it("filters ordinary HTTP history before its limit and preserves native global v
   await withServer(async ({ server, ordinary, call }) => {
     const before = server.store.conversations.latestEventSeq();
     scheduledReply(server);
-    for (let revision = 1; revision <= 260; revision++)
-      server.store.conversations.appendEvent({ type: "plugin.desktop.changed", payload: { revision } });
+    for (let index = 1; index <= 260; index++)
+      server.store.conversations.appendEvent({ type: "scheduled.task.deleted", payload: { taskId: `history-${index}` } });
     server.store.conversations.appendEvent({ type: "session.updated", sessionId: "b", payload: { session: server.store.sessions.get("b")! } });
     const own = server.store.conversations.appendEvent({ type: "session.updated", sessionId: "a", payload: { session: server.store.sessions.get("a")! } });
     const path = `/events?sessionId=a&cursor=${before}`;
@@ -89,8 +89,8 @@ it("filters ordinary SSE replay across multiple pages of global events", async (
   await withServer(async ({ server, ordinary, call }) => {
     const before = server.store.conversations.latestEventSeq();
     scheduledReply(server);
-    for (let revision = 1; revision <= 260; revision++)
-      server.store.conversations.appendEvent({ type: "plugin.desktop.changed", payload: { revision } });
+    for (let index = 1; index <= 260; index++)
+      server.store.conversations.appendEvent({ type: "scheduled.task.deleted", payload: { taskId: `replay-${index}` } });
     const own = server.store.conversations.appendEvent({ type: "session.updated", sessionId: "a", payload: { session: server.store.sessions.get("a")! } });
     expect(await through(await call(`/events/stream?sessionId=a&cursor=${before}`, ordinary), own.seq)).toEqual([own]);
     const native = await through(await call(`/events/stream?sessionId=a&cursor=${before}`), own.seq);
@@ -105,8 +105,8 @@ it("filters ordinary live SSE before buffering an unrelated global burst", async
     scheduledReply(server);
     const checkpoint = server.store.conversations.latestEventSeq();
     const live = await call(`/events/stream?sessionId=a&cursor=${checkpoint}`, ordinary);
-    for (let revision = 261; revision <= 520; revision++)
-      server.store.conversations.appendEvent({ type: "plugin.desktop.changed", payload: { revision } });
+    for (let index = 1; index <= 260; index++)
+      server.store.conversations.appendEvent({ type: "scheduled.task.deleted", payload: { taskId: `live-${index}` } });
     server.store.schedules.updateRun("b-run", { summary: "B PRIVATE LIVE REPLY" });
     const fence = server.store.conversations.appendEvent({ type: "session.updated", sessionId: "a", payload: { session: server.store.sessions.get("a")! } });
     server.application.events.broadcastSince(checkpoint);

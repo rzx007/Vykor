@@ -90,7 +90,7 @@ OpenCode 在指定提交中只向页面交付本机后台 URL。Electron 对来�
 **退役旧订阅有两个条件。**
 
 - **会话仍可授权读取。** 现有 `primarySession` 和 `onPrimaryUpdate` 只向扩展提供该窗口已同步的主会话。SDK 断流时会携带旧快照发出 `reconnecting`；主界面可显示旧消息和断线提示，扩展宿主须立即停止会话读取与通知，取消待返回的工具详情、分页和草稿确认。重新核实当前文档、权限并取得新快照后，才创建新绑定。每个窗口或 Web 标签独立处理。[当前接线](../../../apps/desktop/src/main/features/desktop-extensions/runtime.ts) · [主会话失效处理](../../../apps/desktop/src/main/features/session/window-session-bindings.ts)
-- **目录撤权能送达。** 阶段 4B 已移除 `activitySubscriptions.onDesktopCatalog`。daemon 的专用通知先报告当前修订，再交付变化。断开时立即暂停旧目录授权，重连要重新核实目录。旧读取和待确认动作随原连接或当时的修订失效。阶段 4D 后，普通会话摘要经限权 SDK 订阅；Main 的全局活动流只保留定时运行摘要与原生引用清理。[事件范围验收](../../../packages/server/src/http/__test__/desktop-plugin-events.test.ts) · [Desktop 修订核验](../../../apps/desktop/src/main/features/desktop-extensions/service.ts)
+- **目录撤权能送达。** daemon 从插件安装记录读取当前修订，专用通知先报告当前修订，再交付已提交的变化。桌面按当前窗口授权异步读取，目录暂时不可用时不会阻断桌面启动。断开时立即暂停旧目录授权，重连要重新核实目录。旧读取和待确认动作随原连接或当时的修订失效。[事件范围验收](../../../packages/server/src/http/__test__/desktop-plugin-events.test.ts) · [Desktop 修订核验](../../../apps/desktop/src/main/features/desktop-extensions/service.ts)
 
 ## 分阶段实施与回退
 

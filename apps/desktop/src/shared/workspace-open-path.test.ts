@@ -75,4 +75,11 @@ describe("routeChangedFileClick", () => {
     expect(routeChangedFileClick("/Users/ruanz/other/file.ts", "/work/repo", true)).toBe("preview")
     expect(routeChangedFileClick("/work/repo/src/file.ts", "/work/repo", true)).toBe("review")
   })
+
+  it.each(["D:/repo/../outside/result.txt", "d:\\REPO\\..\\outside\\result.txt", "../outside/result.txt"])(
+    "previews an external change instead of querying the repository diff: %s",
+    (path) => {
+      expect(routeChangedFileClick(path, "D:/repo", true)).toBe("preview")
+    }
+  )
 })

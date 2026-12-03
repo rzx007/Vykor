@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Settings } from "@vykor/host-config";
-import { settingsForApprovalMode } from "../approval-policy.js";
+import { settingsForApprovalMode, settingsForExecutionDirectory } from "../approval-policy.js";
+import { resolve } from "node:path";
 import { resolveSandboxPolicy } from "../policy.js";
 import { validateSandboxPath } from "../path-validator.js";
 
@@ -25,5 +26,19 @@ describe("session approval execution settings", () => {
     const policy = resolveSandboxPolicy({ cwd: process.cwd(), settings: full });
     expect(await validateSandboxPath(".secrets/password", { sandboxRoot: process.cwd(), operation: "read", policy })).toMatchObject({ allowed: false });
     expect(await validateSandboxPath("../outside.txt", { sandboxRoot: process.cwd(), operation: "read", policy })).toMatchObject({ allowed: true });
+  });
+
+  it("adds the approved launch directory only to the current sandbox policy", async () => {
+    const cwd = process.cwd();
+    const external = resolve(cwd, "../external-fixture");
+    const scoped = settingsForExecutionDirectory(settings, external);
+    const policy = resolveSandboxPolicy({ cwd: external, workspaceRoot: cwd, settings: scoped });
+    expect(policy.filesystem).toMatchObject({ extraAllowedRoots: [external], denyRead: [".secrets"] });
+    expect(policy.scope.workspaceRoot).toBe(cwd);
+    expect(policy.network.mode).toBe("none");
+    expect(settings.sandbox?.filesystem?.extraAllowedRoots).toBeUndefined();
+    const original = resolveSandboxPolicy({ cwd, settings });
+    expect(await validateSandboxPath(external, { sandboxRoot: cwd, operation: "write", policy: original })).toMatchObject({ allowed: false });
+    expect(await validateSandboxPath(external, { sandboxRoot: cwd, operation: "write", policy })).toMatchObject({ allowed: true });
   });
 });

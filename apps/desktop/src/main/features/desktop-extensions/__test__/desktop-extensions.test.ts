@@ -422,6 +422,18 @@ it("keeps the document during stream loss, rechecks before resuming and drops ol
   await rejected
   await expect(f.request(frame.bindingId, "state.read")).resolves.toBeNull()
 })
+it("returns an offline snapshot when the first catalog subscription fails and recovers on retry", async () => {
+  const f = fixture()
+  f.subscribe.mockImplementationOnce(async function* () {
+    throw new Error("catalog revision stream is unavailable")
+  })
+
+  await expect(f.service.snapshot(42)).resolves.toMatchObject({ online: false })
+  expect(f.read).not.toHaveBeenCalled()
+  await expect(f.service.snapshot(42)).resolves.toMatchObject({ online: true, revision: 1 })
+  expect(f.read).toHaveBeenCalledOnce()
+})
+
 it("coalesces simultaneous catalog reads and fetches again after the response", async () => {
   const f = fixture()
   await Promise.all([f.service.snapshot(42), f.service.snapshot(42)])

@@ -80,21 +80,6 @@ export class HttpEventHub {
     }, () => access.checkViewTarget(request, sessionId), () => ({ frame: frame() }), frame);
   }
 
-  desktopRevisions(request: Request, access: SessionAccess, readRevision: () => Promise<number>): Response {
-    let revision = -1;
-    return this.open(
-      { liveGlobalType: "plugin.desktop.changed", signal: access.streamSignal(request) },
-      () => access.checkLifetime(request),
-      event => {
-        const next = event.payload.revision;
-        if (typeof next !== "number" || next <= revision) return { frame: ": keepalive\n\n" };
-        revision = next;
-        return { frame: revisionFrame(revision) };
-      },
-      async () => revisionFrame(revision = await readRevision()),
-    );
-  }
-
   sessionActivity(
     request: Request,
     access: SessionAccess,
@@ -228,8 +213,4 @@ export class HttpEventHub {
     client.cleanup();
     client.abort.abort();
   }
-}
-
-function revisionFrame(revision: number): string {
-  return `data: ${JSON.stringify({ revision })}\n\n`;
 }

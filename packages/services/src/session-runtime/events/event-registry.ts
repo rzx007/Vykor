@@ -168,11 +168,6 @@ const workflowEventTypes = [
 ] as const;
 
 export const DEFAULT_DURABLE_EVENT_DEFINITIONS: readonly DurableEventDefinition[] = [
-  { type: "plugin.desktop.changed", currentVersion: 1, scope: "global", validate(payload) {
-    if (Object.keys(payload).length !== 1 || !Number.isSafeInteger(payload.revision) || Number(payload.revision) < 0) {
-      throw new Error("desktop changes require exactly one non-negative installation revision");
-    }
-  } },
   { type: "session.deleted", currentVersion: 1, scope: "global", validate: (payload) => {
     const ids = payload.sessionIds;
     if (!Array.isArray(ids) || ids.length === 0 || ids.some((id) => typeof id !== "string" || !id.trim())) {

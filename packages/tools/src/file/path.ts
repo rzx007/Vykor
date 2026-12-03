@@ -1,8 +1,7 @@
-import { isAbsolute, resolve } from "node:path";
+import { resolve } from "node:path";
 
 export function resolveToolPath(rawPath: string, cwd: string): string {
-  const normalized = normalizeToolPath(rawPath);
-  return isAbsolute(normalized) ? normalized : resolve(cwd, normalized);
+  return resolve(cwd, normalizeToolPath(rawPath));
 }
 
 export function normalizeToolPath(

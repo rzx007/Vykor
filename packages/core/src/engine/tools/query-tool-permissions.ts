@@ -22,16 +22,18 @@ export async function authorizeToolCall(
   internalTools: ReadonlySet<string>,
   signal?: AbortSignal,
   identity?: ToolLifecycleIdentity,
+  externalPaths: readonly string[] = [],
 ): Promise<ToolExecutionResult | undefined> {
   signal?.throwIfAborted();
   let decision;
   try {
-    decision = internalTools.has(toolUse.name)
+    decision = internalTools.has(toolUse.name) && !externalPaths.length
       ? { action: "allow" as const, reason: "Trusted host-internal run tool" }
       : await permissionChecker.checkTool(
           toolUse.name,
           toolUse.input,
           tool.inputSchema,
+          ...(externalPaths.length ? [{ requireConfirmation: true, resolvedPaths: externalPaths }] : []),
         );
   } catch {
     decision = { action: "deny" as const, reason: "permission check failed" };
@@ -58,8 +60,10 @@ export async function authorizeToolCall(
 
   // 处理需要用户确认权限的情况
   const binding = execution?.tools?.get(toolUse.name);
+  const confirmOnce = externalPaths.length > 0 || execution?.contribution?.tools?.some(item =>
+    item.definition === tool && item.permission === "runtime-confirm-once");
   const confirmed =
-    decision.action === "ask" && execution && binding
+    decision.action === "ask" && !externalPaths.length && execution && binding
       ? (await execution.confirmTool?.({
           toolUse,
           binding,
@@ -69,16 +73,14 @@ export async function authorizeToolCall(
   if (decision.action === "ask" && !confirmed) {
     let allowed = false;
     if (execution) {
-      // A different Run can expose an unrelated tool under the same name.
-      const confirmOnce = execution.contribution?.tools?.some(item =>
-        item.definition === tool && item.permission === "runtime-confirm-once");
       const request: AgentPermissionRequest = {
         toolName: toolUse.name,
         toolSource:
           execution.tools?.get(toolUse.name)?.source?.kind ?? "unknown",
         toolDescription: tool.description,
-        reason: decision.reason,
+        reason: externalPaths.length ? `访问工作区外路径：\n${externalPaths.join("\n")}` : decision.reason,
         input: toolUse.input,
+        ...(externalPaths.length ? { externalPaths } : {}),
         ...(confirmOnce ? { confirmation: "once" } : {}),
       };
       await emitToolLifecycle(

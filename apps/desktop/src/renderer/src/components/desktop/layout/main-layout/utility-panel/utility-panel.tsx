@@ -235,9 +235,7 @@ export function UtilityPanel({
   const inSession = scopeId.startsWith("session:")
   const [localFileScope, setLocalFileScope] = useState<string>()
   const showSessionFiles = inSession && localFileScope !== scopeId
-  const sessionFilePath = showSessionFiles && fileOpenRequest
-    ? sessionFileOpenPath(fileOpenRequest.path, sessionCwd) : undefined
-  const selectedProjectPath = inSession && workspaceProject?.localOnly
+  const selectedProjectPath = inSession && (!workspaceProject || workspaceProject.localOnly)
     ? sessionCwd
     : workspaceProject?.path
   const fileRequestRoot = inSession ? sessionCwd ?? selectedProjectPath : selectedProjectPath
@@ -262,6 +260,9 @@ export function UtilityPanel({
     },
     [fileOpenRequest]
   )
+  const sessionFilePath = showSessionFiles && fileOpenRequest && fileRequestMatchesRoot && !attachmentRequest
+    ? sessionFileOpenPath(fileOpenRequest.path, sessionCwd)
+    : undefined
   const preparedFileOpenRequest = useMemo(
     () => fileOpenRequest && fileRequestMatchesRoot && !attachmentRequest
       ? prepareFileOpenRequest(fileOpenRequest.path, selectedProjectPath, fileRequestRoot)
@@ -998,10 +999,10 @@ export function UtilityPanel({
             </div>}
             <div className="min-h-0 flex-1">
             {showSessionFiles ? <>
-              {fileOpenRequest && !attachmentRequest && !sessionFilePath &&
-                <p role="status" className="px-3 py-2 text-sm">此路径不在会话工作区内。</p>}
+              {fileOpenRequest && fileRequestMatchesRoot && !attachmentRequest && !sessionFilePath &&
+                <p role="status" className="px-3 py-2 text-sm">此路径无法从会话工作区读取。若文件在本机，可以切换到「本机浏览」。</p>}
               <SessionFiles sessionID={scopeId.slice("session:".length)}
-                requestedPath={attachmentRequest ? undefined : sessionFilePath} />
+                requestedPath={sessionFilePath} />
             </> : <FilesTool
               key={selectedProjectPath}
               scopeId={scopeId}

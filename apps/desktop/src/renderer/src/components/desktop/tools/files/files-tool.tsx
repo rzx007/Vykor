@@ -78,6 +78,7 @@ export function FilesTool({
 }: FilesToolProps): React.JSX.Element {
   const [loadState, setLoadState] = useState<LoadState>("idle")
   const [error, setError] = useState<string | null>(null)
+  const [treeError, setTreeError] = useState<string | null>(null)
   const [listing, setListing] = useState<WorkspaceListFilesResult | null>(null)
   const [searchQuery, setSearchQuery] = useState("")
   const [searchIndex, setSearchIndex] = useState(0)
@@ -93,6 +94,7 @@ export function FilesTool({
   const handledOpenRequestRef = useRef<number | null>(null)
   const [resolvedOpenRequestPath, setResolvedOpenRequestPath] = useState<string | null>(null)
   const attemptedPreviewPathRef = useRef<string | null>(null)
+  const latestFileRead = useRef(0)
   const mounted = useRef(false)
   useLayoutEffect(() => {
     mounted.current = true
@@ -146,13 +148,13 @@ export function FilesTool({
     }
 
     setLoadState("loading")
-    setError(null)
+    setTreeError(null)
     try {
       const result = await window.desktop.workspace.listFiles({ rootPath })
       setListing(result)
       setLoadState("ready")
     } catch (loadError) {
-      setError(errorMessage(loadError))
+      setTreeError(errorMessage(loadError))
       setLoadState("error")
     }
   }
@@ -219,6 +221,8 @@ export function FilesTool({
     }
 
     const listed = entry?.type === "file"
+    const readId = ++latestFileRead.current
+    const isCurrentRead = () => mounted.current && readId === latestFileRead.current
     onActivePathChange(normalizedPath)
     if (listed) onOpenFileStart(normalizedPath)
     onLoadingPathChange(normalizedPath)
@@ -229,7 +233,7 @@ export function FilesTool({
         rootPath,
         path: normalizedPath,
       })
-      if (!mounted.current) return
+      if (!isCurrentRead()) return
       resultPath = result.path
       onActivePathChange(result.path)
       onOpenFileStart(result.path)
@@ -239,9 +243,9 @@ export function FilesTool({
         setResolvedOpenRequestPath(result.path)
       }
     } catch (readError) {
-      if (mounted.current) setError(errorMessage(readError))
+      if (isCurrentRead()) setError(errorMessage(readError))
     } finally {
-      if (mounted.current) {
+      if (isCurrentRead()) {
         onLoadingPathChange((current) =>
           current === normalizedPath || current === resultPath ? null : current
         )
@@ -265,7 +269,7 @@ export function FilesTool({
   }, [activePath, loadState, loadingPath, tabs])
 
   useEffect(() => {
-    if (!openRequest || loadState !== "ready" || handledOpenRequestRef.current === openRequest.id)
+    if (!rootPath || !openRequest || handledOpenRequestRef.current === openRequest.id)
       return
     const requestedPath = openRequest.path.trim()
     const timer = window.setTimeout(() => {
@@ -275,7 +279,7 @@ export function FilesTool({
         void openFile(requestedPath, { requireListedFile: false, fromOpenRequest: true })
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [fileEntries, loadState, openRequest, rootPath])
+  }, [openRequest, rootPath])
 
   async function restoreOpenFiles(): Promise<void> {
     if (!rootPath) return
@@ -403,106 +407,104 @@ export function FilesTool({
         onRefresh={() => void loadFiles()}
       />
 
-      {loadState === "ready" && error && (
+      {error && (
         <p role="alert" className="border-b border-border/45 px-3 py-2 text-sm text-destructive">
           {error}
         </p>
       )}
 
-      {loadState === "loading" && (
-        <div className="text-ui-small flex flex-1 items-center justify-center gap-2 text-ui-muted">
-          <Spinner />
-          正在读取项目文件...
-        </div>
-      )}
-
-      {loadState === "error" && (
-        <DesktopEmptyState
-          icon={FileCode2}
-          size="sm"
-          title="无法读取项目"
-          description={error ?? "请稍后重试。"}
-        />
-      )}
-
-      {loadState === "ready" && listing && (
-        <Group
-          id="desktop-files-tool"
-          orientation="horizontal"
-          className="min-h-0 flex-1"
-          elementRef={filesGroupElementRef}
-          resizeTargetMinimumSize={resizeTargetMinimumSize}
-          onLayoutChanged={handleTreeLayoutChanged}
+      <Group
+        id="desktop-files-tool"
+        orientation="horizontal"
+        className="min-h-0 flex-1"
+        elementRef={filesGroupElementRef}
+        resizeTargetMinimumSize={resizeTargetMinimumSize}
+        onLayoutChanged={handleTreeLayoutChanged}
+      >
+        <Panel
+          id="file-preview"
+          minSize={280}
+          className="relative min-h-0 min-w-0 overflow-hidden"
         >
-          <Panel
-            id="file-preview"
-            minSize={280}
-            className="relative min-h-0 min-w-0 overflow-hidden"
+          {searchOpen && !(codeEditing && activeViewMode === "source") && (
+            <div className="absolute top-3 right-3 left-3 z-40 ml-auto max-w-sm">
+              <FileSearchControls
+                query={searchQuery}
+                matchCount={searchMatches.length}
+                matchIndex={visibleSearchIndex}
+                disabled={typeof activeTab?.preview.content !== "string"}
+                onQueryChange={(query) => {
+                  setSearchQuery(query)
+                  setSearchIndex(0)
+                }}
+                onPrevious={() => moveSearchMatch(-1)}
+                onNext={() => moveSearchMatch(1)}
+                onClose={() => setSearchOpen(false)}
+              />
+            </div>
+          )}
+          <FileViewer
+            scopeId={scopeId}
+            tabs={tabs}
+            activePath={activePath}
+            loadingPath={loadingPath}
+            viewMode={activeViewMode}
+            searchQuery={searchQuery}
+            searchMatchIndex={visibleSearchIndex}
+            searchMatches={searchMatches}
+            targetLine={
+              openRequest && resolvedOpenRequestPath === activePath ? openRequest.line : undefined
+            }
+            onFileUpdated={onFileUpdated}
+          />
+        </Panel>
+
+        {treeOpen ? <PanelResizeHandle label="调整文件树宽度" /> : null}
+
+        <Panel
+          id="file-tree"
+          panelRef={treePanelRef}
+          defaultSize={fileTreeDefaultSizePx}
+          minSize={fileTreeWidthStore.minPx}
+          maxSize="45%"
+          collapsedSize={0}
+          collapsible
+          groupResizeBehavior="preserve-pixel-size"
+          className="min-h-0 overflow-hidden border-l border-border/45"
+          style={{ overflow: "hidden" }}
+          onResize={(size) => {
+            if (
+              size.inPixels > 1 &&
+              !filesGroupElementRef.current?.hasAttribute("data-panel-animating")
+            ) {
+              fileTreeShellRef.current?.style.setProperty(
+                "--file-tree-content-width",
+                `${size.inPixels}px`
+              )
+            }
+            const nextOpen = size.inPixels > 1
+            setTreeOpen((current) => (current === nextOpen ? current : nextOpen))
+          }}
+        >
+          <div
+            className="flex h-full min-h-0 flex-col"
+            style={{ width: "var(--file-tree-content-width)" }}
           >
-            {searchOpen && !(codeEditing && activeViewMode === "source") && (
-              <div className="absolute top-3 right-3 left-3 z-40 ml-auto max-w-sm">
-                <FileSearchControls
-                  query={searchQuery}
-                  matchCount={searchMatches.length}
-                  matchIndex={visibleSearchIndex}
-                  disabled={typeof activeTab?.preview.content !== "string"}
-                  onQueryChange={(query) => {
-                    setSearchQuery(query)
-                    setSearchIndex(0)
-                  }}
-                  onPrevious={() => moveSearchMatch(-1)}
-                  onNext={() => moveSearchMatch(1)}
-                  onClose={() => setSearchOpen(false)}
-                />
+            {loadState === "loading" && (
+              <div className="text-ui-small flex flex-1 items-center justify-center gap-2 text-ui-muted">
+                <Spinner />
+                正在读取项目文件...
               </div>
             )}
-            <FileViewer
-              scopeId={scopeId}
-              tabs={tabs}
-              activePath={activePath}
-              loadingPath={loadingPath}
-              viewMode={activeViewMode}
-              searchQuery={searchQuery}
-              searchMatchIndex={visibleSearchIndex}
-              searchMatches={searchMatches}
-              targetLine={
-                openRequest && resolvedOpenRequestPath === activePath ? openRequest.line : undefined
-              }
-              onFileUpdated={onFileUpdated}
-            />
-          </Panel>
-
-          {treeOpen ? <PanelResizeHandle label="调整文件树宽度" /> : null}
-
-          <Panel
-            id="file-tree"
-            panelRef={treePanelRef}
-            defaultSize={fileTreeDefaultSizePx}
-            minSize={fileTreeWidthStore.minPx}
-            maxSize="45%"
-            collapsedSize={0}
-            collapsible
-            groupResizeBehavior="preserve-pixel-size"
-            className="min-h-0 overflow-hidden border-l border-border/45"
-            style={{ overflow: "hidden" }}
-            onResize={(size) => {
-              if (
-                size.inPixels > 1 &&
-                !filesGroupElementRef.current?.hasAttribute("data-panel-animating")
-              ) {
-                fileTreeShellRef.current?.style.setProperty(
-                  "--file-tree-content-width",
-                  `${size.inPixels}px`
-                )
-              }
-              const nextOpen = size.inPixels > 1
-              setTreeOpen((current) => (current === nextOpen ? current : nextOpen))
-            }}
-          >
-            <div
-              className="flex h-full min-h-0 flex-col"
-              style={{ width: "var(--file-tree-content-width)" }}
-            >
+            {loadState === "error" && (
+              <DesktopEmptyState
+                icon={FileCode2}
+                size="sm"
+                title="无法读取项目"
+                description={treeError ?? "请稍后重试。"}
+              />
+            )}
+            {loadState === "ready" && (
               <ProjectFileTree
                 rootPath={rootPath}
                 paths={treePaths}
@@ -514,10 +516,10 @@ export function FilesTool({
                 }}
                 onActionError={(actionError) => setError(errorMessage(actionError))}
               />
-            </div>
-          </Panel>
-        </Group>
-      )}
+            )}
+          </div>
+        </Panel>
+      </Group>
     </section>
   )
 }

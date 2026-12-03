@@ -238,6 +238,9 @@ export function loadSessionReadModel(
     state.permissions[request.id] = request;
   }
   for (const row of database.select().from(sessionEvents).orderBy(sessionEvents.seq).all()) {
+    state.nextEventSeq = Math.max(state.nextEventSeq, row.seq + 1);
+    // Old builds recorded a refresh hint here. Plugin state lives in the installation store.
+    if (row.type === "plugin.desktop.changed" && row.sessionId === null) continue;
     const schemaVersion = row.schemaVersion as number;
     const prepared = eventRegistry.prepareRead(
       row.type as string,
@@ -255,7 +258,6 @@ export function loadSessionReadModel(
       createdAt: row.createdAt as number,
     };
     state.events.push(event);
-    state.nextEventSeq = Math.max(state.nextEventSeq, event.seq + 1);
   }
   const sequence = database.select().from(sessionEventSequence)
     .where(eq(sessionEventSequence.id, 1)).get();

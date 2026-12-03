@@ -1,5 +1,5 @@
 import type { Settings } from "@vykor/host-config";
-import type { ShellDescriptor } from "@vykor/environment";
+import type { EnvironmentProcessExecutor, ShellDescriptor } from "@vykor/environment";
 
 export interface McpAuthConfigureInput {
   serverName: string;
@@ -27,6 +27,10 @@ export interface AgentBackgroundShellHost {
     description: string;
     /** Working directory inside the acquired execution environment. */
     executionCwd?: string;
+    /** Trusted allowance for this launch only. */
+    approvedExecutionCwd?: string;
+    processExecutor?: EnvironmentProcessExecutor;
+    signal?: AbortSignal;
     settings?: Settings;
     shellDescriptor?: ShellDescriptor;
   }): Promise<{

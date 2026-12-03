@@ -7,7 +7,7 @@ export type {
 } from "./environment/types.js";
 export { SandboxUnavailableError } from "./environment/errors.js";
 export { normalizeSandboxConfig } from "./configuration/config.js";
-export { settingsForApprovalMode } from "./policy/approval-policy.js";
+export { settingsForApprovalMode, settingsForExecutionDirectory } from "./policy/approval-policy.js";
 export { ExecutionConfigError, resolveExecutionEnvironmentConfig } from "./configuration/execution-config.js";
 export { createExecutionEnvironment } from "./environment/execution-environment.js";
 export type { CreateExecutionEnvironmentDependencies, CreateExecutionEnvironmentInput } from "./environment/execution-environment.js";

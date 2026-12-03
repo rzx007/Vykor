@@ -12,6 +12,7 @@ export async function sandboxPathDecision(
   cwd: string,
   operation: SandboxOperation,
   settingsOverride?: Settings,
+  approvedPaths?: readonly string[],
 ): Promise<SandboxPathValidationResult | undefined> {
   const settings = settingsOverride ?? await loadSettings();
   const policy = resolveSandboxPolicy({ cwd, settings });
@@ -22,6 +23,7 @@ export async function sandboxPathDecision(
     sandboxRoot: cwd,
     operation,
     policy,
+    ...(approvedPaths?.length ? { extraAllowedRoots: [...approvedPaths] } : {}),
   });
 }
 
@@ -31,6 +33,7 @@ export async function sandboxPathError(
   operation: SandboxOperation,
   settingsOverride?: Settings,
   environment?: ExecutionEnvironmentHandle,
+  approvedPaths?: readonly string[],
 ): Promise<string | undefined> {
   if (environment) {
     const result = await environment.paths.resolve(filePath, operation);
@@ -43,7 +46,7 @@ export async function sandboxPathError(
   if (environment?.info?.kind === "wsl" && settings.sandbox?.enabled) {
     return "Sandbox: WSL cannot currently be combined with the configured local sandbox";
   }
-  const result = await sandboxPathDecision(filePath, environment?.workspace.hostRoot ?? cwd, operation, settings);
+  const result = await sandboxPathDecision(filePath, environment?.workspace.hostRoot ?? cwd, operation, settings, approvedPaths);
   if (!result) return undefined;
   return result.allowed ? undefined : `Sandbox: ${result.reason}`;
 }

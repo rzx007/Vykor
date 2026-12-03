@@ -10,8 +10,6 @@ import type { ChannelConfigStore } from "@vykor/auth";
 import { DESKTOP_DOCUMENT_HEADER, DESKTOP_SESSION_ORIGIN, SESSION_ACCESS_TOKEN_PATTERN, type AttachmentLimits } from "@vykor/protocol";
 import { isDesktopExtensionReadPath, isHiddenSidebarProject, isSessionReadPath, SessionAccess, SessionAccessDenied, sessionWriteOperation } from "./control/session-access.js";
 import { createAuxiliarySessionRoutes } from "./routes/auxiliary-sessions.js";
-import { readInstalledPluginStore } from "@vykor/plugins";
-import { getInstalledPluginStorePath } from "@vykor/host-config";
 import { ordinaryPromptRoute } from "./routes/ordinary-prompt.js";
 import { ordinaryAppContexts } from "./routes/ordinary-app-context.js";
 import { ordinarySessionCreation } from "./routes/ordinary-session-creation.js";
@@ -638,12 +636,6 @@ export class VykorHttpServer {
       const id = c.req.param("sessionId");
       return checkAgent(c.req.raw, id, c.req.query("agentParentId"), c.req.query("agentTaskId")) ??
         this.eventHub.agentStatus(c.req.raw, access, id, () => agentStatus(id));
-    });
-    this.app.get("/plugins/desktop/revisions", c => {
-      if (!access.isScoped(c.req.raw)) return errorResponse(403, "An ordinary extension credential is required");
-      if (!this.services.plugin?.desktopCatalog) return errorResponse(501, "Desktop contributions are not configured");
-      return this.eventHub.desktopRevisions(c.req.raw, access, async () =>
-        (await readInstalledPluginStore(getInstalledPluginStorePath())).revision);
     });
 
     this.app.route(

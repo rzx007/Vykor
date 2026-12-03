@@ -32,7 +32,7 @@
 
 `ordinary-session-operations.ts` 为普通凭据提供输入目录、上下文用量、改名、置顶、会话配置、持久分支、归档和删除。请求指明会话或已获准的项目，daemon 用保存的会话和项目解析工作目录。写入核对库身份，仅接受各动作定义的字段。归档或删除前读取真实子会话关系，结果只返回调用者有权看到的记录。工作流路由还核对编排和原执行的归属。Goal、最新消息编辑和压缩沿用原领域服务，限权入口在派发前重新检查凭据。
 
-普通凭据明确获准 `readDesktopExtensions` 后可读 `/plugins/desktop` 和指定版本资源。返回前复核凭据及读取期间的安装目录变化。专用 `/plugins/desktop/revisions` 先接入后台事件流，再报告当前修订。此连接只交付 `{ revision }` 和 SSE 心跳，到期或撤销时关闭。
+普通凭据明确获准 `readDesktopExtensions` 后可读 `/plugins/desktop` 和指定版本资源。返回前复核凭据及读取期间的安装目录变化。专用 `/plugins/desktop/revisions` 先订阅插件安装记录的更新，再读取当前版本号。此连接只交付 `{ revision }` 和 SSE 心跳，到期、撤销或 daemon 关闭时断开。插件修订不写入会话数据库。
 
 `POST /plugins/archive/preview` 和 `POST /plugins/archive/install` 接收 `multipart/form-data`。`archive` 是最多 100 MiB 的 ZIP、TAR、TAR.GZ 或 TGZ 文件，`metadata` 是包含 `cwd` 的 JSON 文本。安装还需提供 `expectedArchiveDigest` 和 `approvedPermissions`，来源替换确认使用 `allowSourceChange`。daemon 为本次请求创建临时文件，校验完成后清理。受项目限制的桌面凭据只能提交授权项目路径，安装写入前再次核对授权。
 

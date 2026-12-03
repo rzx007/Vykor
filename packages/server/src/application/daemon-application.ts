@@ -386,12 +386,6 @@ export class DaemonApplication implements DurableAgentApplication {
       this.eventPublisher = new SessionEventPublisher(store.conversations, this.events);
       this.releasePluginChanges = subscribeInstalledPluginChanges(getInstalledPluginStorePath(), revision => {
         this.desktopRevision = revision;
-        try {
-          this.events.broadcastEvent(store.conversations.appendEvent({ type: "plugin.desktop.changed", payload: { revision } }));
-        } catch (error) {
-          this.events.closeLiveGlobal("plugin.desktop.changed");
-          options.log({ level: "error", event: "plugin.desktop.changed.publish_failed", error: String(error) });
-        }
       });
       this.workflows = new SessionWorkflowRunRepository({
         workflows: store.workflows,

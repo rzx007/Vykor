@@ -51,6 +51,7 @@ export class DefaultShellExecutor implements ShellExecutor {
     const cwd = request.workdir ?? context.cwd;
     const policy = context.policy ?? resolveSandboxPolicy({
       cwd,
+      workspaceRoot: context.cwd,
       sessionId: context.sessionId,
       settings: context.settings,
     });

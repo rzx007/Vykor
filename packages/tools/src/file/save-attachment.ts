@@ -1,6 +1,6 @@
 import type { ToolContext, ToolDefinition, ToolFailureKind, ToolResult } from "@vykor/agent-contracts";
 import type { FileToolHost } from "../ports/policy.js";
-import { resolveToolPathInContext } from "./access/environment-path.js";
+import { resolveToolPathInContext, workspacePathArgument } from "./access/environment-path.js";
 import { isSystemPath } from "./access/file-mutation-guard.js";
 import { managedPersistencePathKind } from "./access/managed-persistence-path.js";
 import { sandboxPathError } from "./access/sandbox-guard.js";
@@ -19,6 +19,7 @@ export function createSaveAttachmentTool(host: FileToolHost & {
 }): ToolDefinition {
   return {
     name: "SaveAttachment",
+    outsideWorkspacePaths: workspacePathArgument("file_path", "write"),
     serialGroup: "file_mutation",
     execution: { domain: "control_plane", supportedEnvironments: ["local", "wsl"] },
     description: "Save or export an authorized conversation attachment to a file in the current execution environment. Provide attachment_uri (attachment://...) and file_path. Copies original bytes for images, documents, archives and other files without interpreting or executing them. Use this before local image processing, document editing or embedding an attachment in a project. Existing targets are never overwritten; choose a new path. Does not require a visual model, OCR or an image-generation service.",
@@ -49,7 +50,7 @@ export function createSaveAttachmentTool(host: FileToolHost & {
           if (managedPersistencePathKind(filePath, context.cwd) ||
               (hostPath && managedPersistencePathKind(hostPath, context.environment!.workspace.hostRoot)))
             return refused("This is a managed persistence path. Use Remember instead.", "policy");
-          const sandboxError = await sandboxPathError(filePath, context.cwd, "write", host.settings, context.environment);
+          const sandboxError = await sandboxPathError(filePath, context.cwd, "write", host.settings, context.environment, context.approvedWorkspacePaths);
           if (sandboxError) return refused(sandboxError, "policy");
           const instructions = await targetProjectInstructions([filePath], context, host, true);
           if (instructions) return instructions;

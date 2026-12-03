@@ -136,17 +136,11 @@ it("limits desktop reads and sends the current revision even if the change prece
     });
     const pendingResource = browser(currentResource, nextGrant.token);
     await resourceEntered.promise;
-    const append = server.store.conversations.appendEvent.bind(server.store.conversations);
-    const publisher = vi.spyOn(server.store.conversations, "appendEvent").mockImplementation(input => {
-      if (input.type === "plugin.desktop.changed") throw new Error("event write unavailable");
-      return append(input);
-    });
     const remove = await call(`/plugins/${pluginId}`, instance, { method: "DELETE", body: JSON.stringify({ cwd: root }) });
-    publisher.mockRestore();
     expect(remove.status).toBe(200);
     resourceReleased.resolve();
     expect((await pendingResource).status).toBe(409);
-    expect((await changes.read()).done).toBe(true);
+    expect((await changes.read()).value).toContain('data: {"revision":4}');
 
     const shortGrant = await issue({ origin, ttlSeconds: 1, readDesktopExtensions: true });
     const shortStream = await browser(revisionsPath, shortGrant.token);
@@ -156,6 +150,8 @@ it("limits desktop reads and sends the current revision even if the change prece
     expect((await expires.read()).done).toBe(true);
     expect((await browser(catalogPath, shortGrant.token)).status).toBe(401);
     expect((await browser(catalogPath, nextGrant.token)).status).toBe(200);
+    await server.close();
+    expect((await changes.read()).done).toBe(true);
   } finally {
     stop.abort();
     await server.close();
@@ -210,13 +206,13 @@ it("reads an approved native composer component through the scoped resource rout
   }
 });
 
-it("publishes an installed plugin revision through the production store and global event stream", async () => {
+it("refreshes the desktop catalog on plugin changes and reconnect without recording session events", async () => {
   const root = await mkdtemp(join(tmpdir(), "vykor-desktop-events-"));
   vi.stubEnv("VYKOR_CONFIG_DIR", join(root, "config"));
   const sourcePath = join(root, "plugin");
   const settings = { model: "test", apiFormat: "anthropic" as const, permission: { mode: "default" as const }, maxTurns: 1 };
   const ref = { current: settings };
-  const server = new VykorHttpServer({ storePath: join(root, "sessions.db"), settings,
+  const server = new VykorHttpServer({ storePath: join(root, "sessions.db"), token: "instance", settings,
     services: { plugin: createDefaultPluginService(ref), settings: createDefaultSettingsService(ref) } });
   const stop = new AbortController();
   try {
@@ -226,32 +222,45 @@ it("publishes an installed plugin revision through the production store and glob
     await writeFile(join(sourcePath, "desktop.json"), JSON.stringify({ schemaVersion: 1, slots: {
       "appearance.theme": [{ id: "inter", title: "Inter", uiFont: "inter" }],
     } }));
-    const headers = { [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), "content-type": "application/json" };
+    const headers = { [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION),
+      "content-type": "application/json", authorization: "Bearer instance" };
+    const grant = await server.app.request("/session-access", {
+      method: "POST", headers, body: JSON.stringify({ readDesktopExtensions: true }),
+    });
+    expect(grant.status).toBe(201);
+    const { token } = await grant.json() as { token: string };
+    const extensionHeaders = { ...headers, authorization: `Bearer ${token}` };
     const cursor = server.store.conversations.latestEventSeq();
-    const stream = await server.app.request(`/events/stream?cursor=${cursor}`, { headers, signal: stop.signal });
+    const streamPath = "/plugins/desktop/revisions";
+    const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(5000)]);
+    const checkpoint = vi.spyOn(server.store.conversations, "latestEventSeq").mockImplementation(() => {
+      throw new Error("session event cursor unavailable");
+    });
+    const stream = await server.app.request(streamPath, { headers: extensionHeaders, signal });
+    expect(checkpoint).not.toHaveBeenCalled();
+    checkpoint.mockRestore();
+    expect(stream.status).toBe(200);
+    expect(stream.headers.get("content-type")).toContain("text/event-stream");
     const installed = await server.app.request("/plugins/install-local", { method: "POST", headers,
       body: JSON.stringify({ cwd: root, sourcePath, scope: "user", approvedPermissions: ["desktop:render"] }) });
     expect(installed.status).toBe(200);
     const catalogPath = `/plugins/desktop?catalogVersion=${DESKTOP_CATALOG_VERSION}`;
     for (const query of ["", `?catalogVersion=${DESKTOP_CATALOG_VERSION + 1}`]) {
-      const incompatible = await server.app.request("/plugins/desktop" + query, { headers });
+      const incompatible = await server.app.request("/plugins/desktop" + query, { headers: extensionHeaders });
       expect(incompatible.status).toBe(426);
       expect(await incompatible.json()).toMatchObject({ error: "desktop_catalog_version_mismatch", expected: DESKTOP_CATALOG_VERSION });
     }
-    const catalog = await (await server.app.request(catalogPath, { headers })).json();
+    const catalog = await (await server.app.request(catalogPath, { headers: extensionHeaders })).json();
     expect(catalog).toMatchObject({ catalogVersion: DESKTOP_CATALOG_VERSION, revision: 1, contributions: [{ id: "inter" }] });
     let revision = 1;
     for (const key of ["plugins.enabled", "plugins.uiEnabled"]) {
       for (const value of [false, true]) {
         const changed = await server.app.request("/settings", { method: "PATCH", headers, body: JSON.stringify({ path: key, value }) });
         expect(changed.status).toBe(200);
-        const current = await (await server.app.request(catalogPath, { headers })).json();
+        const current = await (await server.app.request(catalogPath, { headers: extensionHeaders })).json();
         expect(current).toMatchObject({ revision: ++revision, contributions: value ? [{ id: "inter" }] : [] });
       }
     }
-    const events = server.store.conversations.listEvents({ afterSeq: cursor }).filter(e => e.type === "plugin.desktop.changed");
-    expect(events.map(e => e.payload)).toEqual([1, 2, 3, 4, 5].map(revision => ({ revision })));
-    expect(events.every(e => e.sessionId === undefined)).toBe(true);
     const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
     let text = "";
     try {
@@ -260,9 +269,19 @@ it("publishes an installed plugin revision through the production store and glob
         if (chunk.done) break;
         text += chunk.value;
       }
-      expect(text).toContain("event: plugin.desktop.changed");
+      expect(text).toContain('"revision":1');
       expect(text).toContain('"revision":5');
     } finally { await reader.cancel(); }
+    const changedWhileOffline = await server.app.request("/settings", { method: "PATCH", headers,
+      body: JSON.stringify({ path: "plugins.enabled", value: false }) });
+    expect(changedWhileOffline.status).toBe(200);
+    const reconnected = await server.app.request(streamPath, { headers: extensionHeaders, signal });
+    const reconnectReader = reconnected.body!.pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      expect((await reconnectReader.read()).value).toContain('"revision":6');
+    } finally { await reconnectReader.cancel(); }
+    const events = server.store.conversations.listEvents({ afterSeq: cursor }).filter(e => e.type === "plugin.desktop.changed");
+    expect(events).toEqual([]);
   } finally {
     stop.abort();
     await server.close();
