@@ -1,23 +1,30 @@
 {
-  "version": 1,
   "skills": {
     "beui": {
-      "source": "starc007/ui-components",
-      "sourceType": "github",
+      "computedHash": "41e4ae3d6d6f4af0b9c470595744eb731d2ceecd0506bc04a2f06f50d740b73b",
       "skillPath": "skills/beui/SKILL.md",
-      "computedHash": "bff7df8f18d41d96fb1ba26adfed7354c3de9f0bc11669e6e03c9f2b0384b997"
+      "source": "starc007/ui-components",
+      "sourceType": "github"
     },
     "design-taste-frontend": {
-      "source": "Leonxlnx/taste-skill",
-      "sourceType": "github",
+      "computedHash": "9212053d2e305edc1cd6c94870f057b5c09b7c056822f898f13f6cec99e1c4ea",
       "skillPath": "skills/taste-skill/SKILL.md",
-      "computedHash": "65049e1890f5fedf8f8e1144848f07bcda788e51c22bac78afbd073aeb486725"
+      "source": "Leonxlnx/taste-skill",
+      "sourceType": "github"
     },
     "shadcn": {
-      "source": "shadcn/ui",
-      "sourceType": "github",
+      "computedHash": "e5cffbeea5a955e9fed01abf759c0f2b020ec6095b60924ba7b7ccf60165cc43",
       "skillPath": "skills/shadcn/SKILL.md",
-      "computedHash": "f99ef49d9909d380ca683ceb8dc8c25775c20ee38140112c394e037d8c11ee18"
+      "source": "shadcn/ui",
+      "sourceType": "github"
+    },
+    "vercel-react-best-practices": {
+      "commit": "5a37a6329fbad3666c3207392a6a7c0110e92efb",
+      "computedHash": "7991ed4fbecdac23f47c1a40c243e00a212a9e7f3604db93959b3ae11dffe299",
+      "skillPath": "skills/react-best-practices/SKILL.md",
+      "source": "vercel-labs/agent-skills",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }
