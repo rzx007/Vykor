@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -203,7 +203,7 @@ it("expires a path approval when an alias points somewhere else at dispatch", as
     const run = await f.start("Shell", { command: install, workdir: alias, timeout: 30_000 });
     const approval = await f.approval(run.runId);
     expect(approval.payload.reason).toContain(first);
-    rmSync(alias);
+    unlinkSync(alias);
     symlinkSync(second, alias, type);
     f.app.permissions.reply({ requestId: approval.id, status: "approved", decision: "once" });
     expect(resultText(await run.result())).toContain("Workspace target changed before dispatch");
