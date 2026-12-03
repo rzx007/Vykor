@@ -29,6 +29,10 @@ export function createAttachmentReadTool(options: {
 }): ToolDefinition {
   return {
     ...options.defaultTool,
+    async outsideWorkspacePaths(input, context) {
+      if (typeof input.file_path === "string" && isAttachmentUri(input.file_path)) return [];
+      return options.defaultTool.outsideWorkspacePaths?.(input, context) ?? [];
+    },
     execution: {
       domain: "environment",
       supportedEnvironments: ["local", "wsl"],
