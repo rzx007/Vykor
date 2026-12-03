@@ -232,8 +232,7 @@ export function WebSessionCreation({
   }
 
   return (
-    <details className="mt-3">
-      <summary className="cursor-pointer px-2 py-1 text-sm">新建会话</summary>
+    <>
       {pending.map((input) => (
         <div key={input.sessionID} className="py-1">
           <Button
@@ -344,6 +343,6 @@ export function WebSessionCreation({
           <p role="status">{attachmentDraft.error || status}</p>
         )}
       </form>
-    </details>
+    </>
   )
 }

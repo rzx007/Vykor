@@ -43,7 +43,12 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-function serve(read: (url: URL, signal: AbortSignal) => Response | Promise<Response>, writable = false, activity = false): void {
+function serve(
+  read: (url: URL, signal: AbortSignal) => Response | Promise<Response>,
+  writable = false,
+  activity = false,
+  list = (): Response | Promise<Response> => Response.json({ sessions: [session] })
+): void {
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input))
     if (url.pathname === "/capabilities") return Response.json({
@@ -52,7 +57,7 @@ function serve(read: (url: URL, signal: AbortSignal) => Response | Promise<Respo
         ...(activity ? { scopedSessionActivity: 1 } : {}) },
     })
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + token)
-    if (url.pathname === "/sessions" && init?.method !== "POST") return Response.json({ sessions: [session] })
+    if (url.pathname === "/sessions" && init?.method !== "POST") return list()
     if (url.pathname === "/session-sidebar/projects") return Response.json({ projects: [] })
     return read(url, init!.signal!)
   })
@@ -93,16 +98,63 @@ async function submit(): Promise<void> {
 }
 
 async function openSaved(): Promise<void> {
-  await act(() => {
+  await act(async () => {
     const row = [...container.querySelectorAll("button")].find(button => button.textContent === session.title)
     expect(row).toBeDefined()
     row!.click()
+    await import("../web-conversation")
   })
+}
+
+function creationDetails(): HTMLDetailsElement {
+  const summary = [...container.querySelectorAll("summary")].find(
+    (element) => element.textContent === "新建会话"
+  )!
+  return summary.closest("details")!
+}
+
+async function openCreation(details = creationDetails()): Promise<HTMLFormElement> {
+  await act(async () => {
+    details.open = true
+    details.dispatchEvent(new Event("toggle"))
+    await import("../web-session-creation")
+  })
+  return details.querySelector("form")!
 }
 
 function conversation(): HTMLElement {
   return container.querySelector("main > div > section")!
 }
+
+it("activates session creation on first expansion and keeps its draft when collapsed", async () => {
+  serve((url) => {
+    if (url.pathname === "/session-sidebar/write-access") return Response.json({
+      libraryID: "same-library", operations: ["create", "create.reconcile"],
+    })
+    if (url.pathname === "/session-sidebar/library") return Response.json({ id: "same-library" })
+    if (url.pathname === "/session-sidebar/models") return Response.json({ models: [] })
+    throw new Error("Unexpected request: " + url.pathname)
+  }, true)
+  await mountAndConnect()
+
+  const details = creationDetails()
+  expect(Boolean(details.querySelector("form"))).toBe(false)
+  await openCreation(details)
+
+  const draft = details.querySelector<HTMLTextAreaElement>("textarea")!
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(draft, "仍在输入")
+    draft.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  await act(() => {
+    details.open = false
+    details.dispatchEvent(new Event("toggle"))
+    details.open = true
+    details.dispatchEvent(new Event("toggle"))
+  })
+  expect(details.querySelector("textarea")).toBe(draft)
+  expect(draft.value).toBe("仍在输入")
+})
 
 it("offers a side chat from a writable ordinary conversation without a preload", async () => {
   const warnings = vi.spyOn(console, "error")
@@ -154,6 +206,51 @@ it("removes the selected conversation when the refreshed activity baseline omits
   expect(conversation()).toBeNull()
   expect(conversationSignal?.aborted).toBe(true)
   expect(useDesktopSessionStore.getState().sessions).toEqual([])
+})
+
+it.each(["directory", "permissions"])("keeps the activity-refreshed sidebar when the initial %s arrives late", async delay => {
+  const libraryID = "sidebar-library"
+  const newSession = { ...session, id: "new-session", title: "A new conversation", updatedAt: 2 }
+  const initialResult = Promise.withResolvers<Response>()
+  const currentAccess = () => Response.json({ libraryID, operations: [] })
+  const firstDirectory = () => Response.json({ sessions: [session] })
+  let listCalls = 0
+  let emitNewSession!: () => void
+  serve((url, signal) => {
+    if (url.pathname === "/session-sidebar/library") return Response.json({ id: libraryID })
+    if (url.pathname === "/session-sidebar/write-access")
+      return delay === "permissions" ? initialResult.promise : currentAccess()
+    expect(url.pathname).toBe("/session-sidebar/activity")
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        const enqueue = (record: typeof session, cursor: number, delivery: "baseline" | "live") => {
+          const data = {
+            libraryID, cursor, delivery,
+            ...(delivery === "live" && { eventType: "session.created" }),
+            sessions: [{ session: record, executionState: "idle", activitySeq: cursor, updatedAt: cursor }],
+          }
+          controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(data)}\n\n`))
+        }
+        enqueue(session, 1, "baseline")
+        emitNewSession = () => enqueue(newSession, 2, "live")
+        signal.addEventListener("abort", () => controller.error(signal.reason), { once: true })
+      },
+    }), { headers: { "content-type": "text/event-stream" } })
+  }, true, true, () => {
+    if (++listCalls === 1) return delay === "directory" ? initialResult.promise : firstDirectory()
+    return Response.json({ sessions: [session, newSession] })
+  })
+
+  await act(() => root.render(<WebSessionShell />))
+  await edit(container.querySelector<HTMLInputElement>('input[type="password"]')!, token)
+  await submit()
+  expect(container.querySelector('form button[type="submit"]')).toHaveProperty("disabled", true)
+  await act(() => emitNewSession())
+  expect(container.querySelector("aside")?.textContent).toContain(newSession.title)
+
+  await act(() => initialResult.resolve(delay === "directory" ? firstDirectory() : currentAccess()))
+  expect(container.querySelector('form [role="status"]')?.textContent).toBe("已连接")
+  expect(container.querySelector("aside")?.textContent).toContain(newSession.title)
 })
 
 it.each(["cached", "pending"])("isolates a %s generated image on Web reopen and reconnect without crypto.randomUUID", async first => {
@@ -352,8 +449,8 @@ it("keeps the user's selected conversation when an earlier creation returns late
   }, true)
   try {
     await mountAndConnect()
-    await act(() => container.querySelector<HTMLDetailsElement>("aside details")!.open = true)
-    await act(async () => { container.querySelector<HTMLFormElement>("aside form")!
+    const form = await openCreation()
+    await act(async () => { form
       .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) })
     expect(createdId).toMatch(/^ordinary-/)
     await openSaved()
@@ -395,7 +492,8 @@ it("opens a newly created conversation after reselecting the current conversatio
     await mountAndConnect()
     await openSaved()
     await openSaved()
-    await act(async () => { container.querySelector<HTMLFormElement>("aside form")!
+    const form = await openCreation()
+    await act(async () => { form
       .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) })
     expect(conversation().querySelector("h2")?.textContent).toBe("New conversation")
   } finally { Reflect.deleteProperty(navigator, "locks") }

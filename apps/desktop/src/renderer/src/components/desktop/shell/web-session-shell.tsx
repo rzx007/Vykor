@@ -1,4 +1,13 @@
-import { useEffect, useRef, useState, type FormEvent } from "react"
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type FormEvent,
+} from "react"
 import { Button } from "@renderer/components/ui/button"
 import { Input } from "@renderer/components/ui/input"
 import { markStartupOverlayReady } from "@renderer/startup-overlay"
@@ -16,8 +25,6 @@ import {
 import type { DesktopSessionRecord, DesktopSessionTask } from "@shared/session-types"
 import type { SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
 import { DesktopSearchDialog } from "../search/desktop-search-dialog"
-import { WebSessionCreation } from "./web-session-creation"
-import { WebConversation } from "./web-conversation"
 import { useWebTemporaryChats } from "./web-temporary-chats"
 import {
   ArchivedSessionList,
@@ -25,6 +32,51 @@ import {
   SessionList,
   SessionRow,
 } from "../layout/main-layout/sidebar/sidebar-session-groups"
+
+function unavailableWebPanel(error: unknown) {
+  console.error("Failed to load a Web session panel", error)
+  return { default: () => <p role="alert">面板加载失败，请刷新页面后重试。</p> }
+}
+
+const LazyWebConversation = lazy(() =>
+  import("./web-conversation").then(
+    ({ WebConversation }) => ({ default: WebConversation }),
+    unavailableWebPanel,
+  )
+)
+const LazyWebSessionCreation = lazy(() =>
+  import("./web-session-creation").then(
+    ({ WebSessionCreation }) => ({ default: WebSessionCreation }),
+    unavailableWebPanel,
+  )
+)
+
+function WebConversation(props: ComponentProps<typeof LazyWebConversation>): React.JSX.Element {
+  return (
+    <Suspense fallback={<p role="status">正在加载会话…</p>}>
+      <LazyWebConversation {...props} />
+    </Suspense>
+  )
+}
+
+function WebSessionCreation(props: ComponentProps<typeof LazyWebSessionCreation>): React.JSX.Element {
+  const [activated, setActivated] = useState(false)
+  return (
+    <details
+      className="mt-3"
+      onToggle={({ currentTarget }) => {
+        if (currentTarget.open) setActivated(true)
+      }}
+    >
+      <summary className="cursor-pointer px-2 py-1 text-sm">新建会话</summary>
+      {activated && (
+        <Suspense fallback={<p role="status">正在加载新建会话表单…</p>}>
+          <LazyWebSessionCreation {...props} />
+        </Suspense>
+      )}
+    </details>
+  )
+}
 
 function applyWebSidebar(
   lists: Awaited<ReturnType<SidebarConnection["list"]>>,
@@ -67,12 +119,34 @@ export default function WebSessionShell(): React.JSX.Element {
   >()
   const attempt = useRef(0)
   const navigationRevision = useRef(0)
+  const directoryReads = useRef<{
+    connection: SidebarConnection
+    requested: number
+    applied: number
+  } | undefined>(undefined)
   const connection = useSidebarConnection()
   const temporary = useWebTemporaryChats(connection, writeAccess, (entry, revision, signal) => {
     if (navigationRevision.current !== revision) return
     if (!entry.request.parentSessionID && entry.session) openSession(entry.session)
     else setAuxiliary({ temporaryId: entry.request.sessionID, signal, revision })
   })
+  const loadDirectory = useCallback(async (connection: SidebarConnection): Promise<void> => {
+    if (connection.signal.aborted) return
+    const reads = directoryReads.current?.connection === connection
+      ? directoryReads.current
+      : { connection, requested: 0, applied: 0 }
+    directoryReads.current = reads
+    const request = ++reads.requested
+    const cursor = useDesktopSessionStore.getState().activity.cursor
+    const isCurrent = () =>
+      !connection.signal.aborted && directoryReads.current === reads && request > reads.applied
+    const lists = await connection.list().catch((error: unknown) => {
+      if (isCurrent()) throw error
+    })
+    if (!lists || !isCurrent()) return
+    reads.applied = request
+    applyWebSidebar(lists, cursor)
+  }, [])
   useEffect(() => {
     markStartupOverlayReady()
     const detach = sidebarQuery.subscribe(() => {
@@ -91,13 +165,7 @@ export default function WebSessionShell(): React.JSX.Element {
     })
     const detachActivity = attachScopedSessionActivity({
       refreshDirectory(connection) {
-        const cursor = useDesktopSessionStore.getState().activity.cursor
-        void connection
-          .list()
-          .then((lists) => {
-            if (!connection.signal.aborted) applyWebSidebar(lists, cursor)
-          })
-          .catch(() => undefined)
+        void loadDirectory(connection).catch(() => undefined)
       },
       sessionUnavailable(ids) {
         setSelected((value) => (value && ids.has(value.id) ? undefined : value))
@@ -112,10 +180,12 @@ export default function WebSessionShell(): React.JSX.Element {
       },
     })
     return () => {
+      attempt.current++
+      directoryReads.current = undefined
       detachActivity()
       detach()
     }
-  }, [])
+  }, [loadDirectory])
 
   async function connect(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
@@ -125,18 +195,16 @@ export default function WebSessionShell(): React.JSX.Element {
     try {
       const connection = sidebarQuery.connect({ baseUrl, token })
       try {
-        const cursor = useDesktopSessionStore.getState().activity.cursor
-        const [lists, writable] = await Promise.all([
-          connection.list(),
+        const [, writable] = await Promise.all([
+          loadDirectory(connection),
           connection.writeAccess().catch(() => undefined),
         ])
-        if (connection.signal.aborted) return
-        applyWebSidebar(lists, cursor)
+        if (connection.signal.aborted || attempt.current !== current) return
         setWriteAccess(writable)
         setReadRevision((revision) => revision + 1)
         setStatus("已连接")
       } catch (error) {
-        if (connection.signal.aborted) return
+        if (connection.signal.aborted || attempt.current !== current) return
         sidebarQuery.disconnect(error instanceof Error ? error.message : "无法连接 daemon。")
       }
     } catch (error) {
