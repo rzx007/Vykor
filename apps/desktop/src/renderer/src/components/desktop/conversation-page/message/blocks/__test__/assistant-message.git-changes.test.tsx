@@ -15,6 +15,7 @@ vi.mock("@renderer/stores/desktop-session", async (importOriginal) => {
 })
 
 import { resetGitChangesQueryCacheForTests } from "@renderer/lib/git-changes-query"
+import { sidebarQuery, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { AssistantMessage, ChangedFilesSummary } from "../assistant-message"
 
 let container: HTMLDivElement
@@ -42,6 +43,7 @@ afterEach(() => {
   act(() => root.unmount())
   container.remove()
   resetGitChangesQueryCacheForTests()
+  vi.restoreAllMocks()
   delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean })
     .IS_REACT_ACT_ENVIRONMENT
 })
@@ -507,7 +509,7 @@ it("hides an unavailable observation when there are no changed files", async () 
   expect(container.querySelector("section")).toBeNull()
 })
 
-it("queries git stats for an outside-project session instead of clearing them", async () => {
+it("queries Git stats for an outside-project session through its daemon connection", async () => {
   store.state = {
     selectedProject: null,
     activeSessionId: "session-1",
@@ -540,9 +542,15 @@ it("queries git stats for an outside-project session instead of clearing them", 
     totalAdditions: 4,
     totalDeletions: 2,
   })
+  const signal = new AbortController().signal
+  const localChanges = vi.fn()
+  vi.spyOn(sidebarQuery, "connection", "get").mockReturnValue({
+    signal,
+    platform: { development: { changes } },
+  } as unknown as SidebarConnection)
   Object.defineProperty(window, "desktop", {
     configurable: true,
-    value: { git: { changes } },
+    value: { git: { changes: localChanges } },
   })
 
   await act(async () => {
@@ -561,7 +569,8 @@ it("queries git stats for an outside-project session instead of clearing them", 
     await Promise.resolve()
   })
 
-  expect(changes).toHaveBeenCalledWith({ rootPath: "D:/repo", scope: "uncommitted" })
+  expect(changes).toHaveBeenCalledExactlyOnceWith({ sessionId: "session-1", scope: "uncommitted" }, { signal })
+  expect(localChanges).not.toHaveBeenCalled()
   expect(container.textContent).toContain("+4")
   expect(container.textContent).toContain("-2")
 })

@@ -38,7 +38,7 @@ import { defaultUtilityPanelRuntimeState } from "../use-utility-panel-runtime"
 import { useCodePreviewDrafts } from "@renderer/components/desktop/tools/editor/code-preview-drafts"
 import { imageSourceKey } from "@renderer/components/desktop/image-viewer/image-source"
 import type { AttachmentSource, ConversationImageAccess } from "@renderer/components/desktop/image-viewer/image-source"
-import type { SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
+import { sidebarQuery, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 
 // 图片编辑器自身另有集成测试；这里验证真实 panel 的标签和会话缓存。
 type ImagePanelProps = React.ComponentProps<typeof import("@renderer/components/desktop/image-viewer/image-viewer-panel").ImageViewerPanel>
@@ -72,6 +72,7 @@ vi.hoisted(() => {
   // Importing the native terminal probes Canvas; this suite does not use a terminal.
   HTMLCanvasElement.prototype.getContext = (() =>
     null) as typeof HTMLCanvasElement.prototype.getContext
+  HTMLElement.prototype.getAnimations ??= () => []
 })
 let mountedRoot: Root | null = null
 let mountedContainer: HTMLDivElement | null = null
@@ -187,6 +188,7 @@ afterEach(() => {
     mountedRoot = null
     mountedContainer = null
   }
+  sidebarQuery.disconnect("test ended")
   useDesktopSessionStore.setState(initialStoreState, true)
   resetWorkspaceGitProbeCacheForTests()
   vi.restoreAllMocks()
@@ -205,6 +207,15 @@ function installProbe(
   return probe
 }
 
+function installDaemonProbe(
+  isRepository: NonNullable<SidebarConnection["platform"]>["development"]["isRepository"]
+) {
+  const nativeProbe = installProbe(async () => ({ isRepository: false, rootPath: null }))
+  const connection = sidebarQuery.connect({ baseUrl: "http://127.0.0.1:4310", connectionId: "review-panel" })
+  const daemonProbe = vi.spyOn(connection.platform!.development, "isRepository").mockImplementation(isRepository)
+  return { daemonProbe, nativeProbe }
+}
+
 function outsideProjectSessionView(id = "s1", cwd = "D:/repo"): DesktopSessionView {
   const view = emptySessionView(id)
   return {
@@ -213,12 +224,12 @@ function outsideProjectSessionView(id = "s1", cwd = "D:/repo"): DesktopSessionVi
   }
 }
 
-function useOutsideProjectSession(cwd: string): void {
+function useOutsideProjectSession(cwd: string, sessionId = "s1"): void {
   useDesktopSessionStore.setState({
     selectedProject: null,
     selectedProjectGit: false,
-    activeSessionId: "s1",
-    sessionView: outsideProjectSessionView("s1", cwd),
+    activeSessionId: sessionId,
+    sessionView: outsideProjectSessionView(sessionId, cwd),
   })
 }
 
@@ -497,17 +508,17 @@ describe("UtilityPanel review tool access", () => {
       expect(container.querySelector('iframe[title="report.pdf 文档内容"]')).toBeNull()
     })
   it.each([
-    { workspaceMode: "project", entry: "message", path: "C:/outside/report.txt", readPath: "C:/outside/report.txt" },
-    { workspaceMode: "outside_project", entry: "changes", path: "../outside/report.txt", readPath: "D:/missing/../outside/report.txt" },
+    { workspaceMode: "project", entry: "message", path: "C:/outside/report.md", readPath: "C:/outside/report.md" },
+    { workspaceMode: "outside_project", entry: "changes", path: "../outside/report.md", readPath: "D:/missing/../outside/report.md" },
     { workspaceMode: "project", entry: "message", path: "../outside/report.html", browserUrl: "file:///D:/outside/report.html" },
   ] as const)("previews $path from $entry in $workspaceMode mode after choosing local browsing", async (scenario) => {
     installProbe(async () => ({ isRepository: false, rootPath: null }))
     const cwd = "D:/missing"
     const path = scenario.path
     const readFile = vi.fn(async () => ({
-      path: "C:/outside/report.txt", name: "report.txt", language: "text", size: 14,
+      path: "C:/outside/report.md", name: "report.md", language: "markdown", size: 14,
       binary: false, content: "outside report", scope: "extra-root",
-      relativePath: "report.txt", rootLabel: "项目外文件", previewBytes: null,
+      relativePath: "report.md", rootLabel: "项目外文件", previewBytes: null,
       mediaType: null, imagePreviewError: null,
     }))
     const listFiles = vi.fn().mockRejectedValue(new Error("目录无法读取"))
@@ -538,7 +549,9 @@ describe("UtilityPanel review tool access", () => {
     }
     const container = mountPanel(scopeId, {}, PanelWithFileEntry)
     const button = (label: string) => [...container.querySelectorAll("button")].find(item => item.textContent?.trim() === label)!
-    await act(async () => button(path).click())
+    const entry = [...container.querySelectorAll("button")].find(item => item.title === path || item.title === `打开 ${path}`)
+    expect(entry).toBeDefined()
+    await act(async () => entry!.click())
     await settle()
     expect(onOpenReview).not.toHaveBeenCalled()
     expect(readFile).not.toHaveBeenCalled()
@@ -549,6 +562,9 @@ describe("UtilityPanel review tool access", () => {
     await settle()
     if ("browserUrl" in scenario) {
       expect(readFile).not.toHaveBeenCalled()
+      expect(readUtilityPanelRuntimeState(scopeId)?.browserTabs).toEqual([
+        expect.objectContaining({ url: scenario.browserUrl }),
+      ])
       expect(container.querySelector("webview")?.getAttribute("src")).toBe(scenario.browserUrl)
     } else {
       expect(listFiles).toHaveBeenCalledExactlyOnceWith({ rootPath: cwd })
@@ -556,7 +572,7 @@ describe("UtilityPanel review tool access", () => {
       expect(readUtilityPanelRuntimeState(scopeId)?.fileTabs).toEqual([
         expect.objectContaining({ preview: expect.objectContaining({ content: "outside report", scope: "extra-root" }) }),
       ])
-      expect(container.textContent).toContain("outside report")
+      expect(container.querySelector("article.desktop-markdown-preview")?.textContent).toContain("outside report")
       expect(container.textContent).toContain("目录无法读取")
     }
   })
@@ -811,18 +827,19 @@ describe("UtilityPanel review tool access", () => {
     expect(readUtilityPanelRuntimeState(scopeId)!.handledImageRequestId).toBe(2)
   })
   it("offers the review tool once the probe reports a repository", async () => {
-    const isRepository = installProbe(async () => ({ isRepository: true, rootPath: null }))
+    const { daemonProbe, nativeProbe } = installDaemonProbe(async () => ({ isRepository: true, rootPath: "D:/repo-one" }))
     useOutsideProjectSession("D:/repo-one")
 
     const container = mountPanel("session:review-access-git")
     await settle()
 
-    expect(isRepository).toHaveBeenCalledWith({ path: "D:/repo-one" })
+    expect(daemonProbe).toHaveBeenCalledExactlyOnceWith({ sessionId: "s1" }, { signal: expect.any(AbortSignal) })
+    expect(nativeProbe).not.toHaveBeenCalled()
     expect(container.textContent).toContain("审阅")
   })
 
   it("opens and activates the review tab when the probe reports a repository", async () => {
-    installProbe(async () => ({ isRepository: true, rootPath: null }))
+    installDaemonProbe(async () => ({ isRepository: true, rootPath: "D:/repo-one" }))
     useOutsideProjectSession("D:/repo-one")
 
     const container = mountPanel("session:review-open-git", {
@@ -836,9 +853,9 @@ describe("UtilityPanel review tool access", () => {
   })
 
   it("removes an open review tab when the active workspace is no longer a repository", async () => {
-    installProbe(async ({ path }) => ({
-      isRepository: path === "D:/repo-one",
-      rootPath: null,
+    const { daemonProbe } = installDaemonProbe(async ({ sessionId }) => ({
+      isRepository: sessionId === "s1",
+      rootPath: sessionId === "s1" ? "D:/repo-one" : null,
     }))
     useOutsideProjectSession("D:/repo-one")
 
@@ -848,10 +865,11 @@ describe("UtilityPanel review tool access", () => {
     expect(container.querySelector('[data-testid="review-tool"]')).not.toBeNull()
 
     await act(async () => {
-      useOutsideProjectSession("D:/plain-dir")
+      useOutsideProjectSession("D:/plain-dir", "s2")
     })
     await settle()
 
+    expect(daemonProbe).toHaveBeenLastCalledWith({ sessionId: "s2" }, { signal: expect.any(AbortSignal) })
     expect(container.querySelector('[data-testid="review-tool"]')).toBeNull()
     expect(container.textContent).not.toContain("审阅")
     expect(readUtilityPanelRuntimeState(scopeId)?.tabs.some((tab) => tab.tool === "review")).toBe(
@@ -860,18 +878,19 @@ describe("UtilityPanel review tool access", () => {
   })
 
   it("hides the review tool when the probe reports a non-repository", async () => {
-    const isRepository = installProbe(async () => ({ isRepository: false, rootPath: null }))
+    const { daemonProbe, nativeProbe } = installDaemonProbe(async () => ({ isRepository: false, rootPath: null }))
     useOutsideProjectSession("D:/plain-dir")
 
     const container = mountPanel("session:review-access-no-git")
     await settle()
 
-    expect(isRepository).toHaveBeenCalledWith({ path: "D:/plain-dir" })
+    expect(daemonProbe).toHaveBeenCalledExactlyOnceWith({ sessionId: "s1" }, { signal: expect.any(AbortSignal) })
+    expect(nativeProbe).not.toHaveBeenCalled()
     expect(container.textContent).not.toContain("审阅")
   })
 
   it("does not open the review tab when the probe reports a non-repository", async () => {
-    installProbe(async () => ({ isRepository: false, rootPath: null }))
+    installDaemonProbe(async () => ({ isRepository: false, rootPath: null }))
     useOutsideProjectSession("D:/plain-dir")
 
     const scopeId = "session:review-request-no-git"
@@ -886,7 +905,7 @@ describe("UtilityPanel review tool access", () => {
   })
 
   it("hides the review tool while the probe is still pending", () => {
-    installProbe(() => new Promise(() => {}))
+    installDaemonProbe(() => new Promise(() => {}))
     useOutsideProjectSession("D:/repo-one")
 
     const container = mountPanel("session:review-access-unknown")

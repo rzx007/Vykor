@@ -993,7 +993,11 @@ export function UtilityPanel({
               <Button size="sm" variant={showSessionFiles ? "secondary" : "ghost"} onClick={() => setLocalFileScope(undefined)}>
                 会话文件
               </Button>
-              <Button size="sm" variant={showSessionFiles ? "ghost" : "secondary"} onClick={() => setLocalFileScope(scopeId)}>
+              <Button size="sm" variant={showSessionFiles ? "ghost" : "secondary"} onClick={() => {
+                setLocalFileScope(scopeId)
+                if (showSessionFiles && preparedFileOpenRequest?.browserUrl && handledFileRequestId === fileOpenRequest?.id)
+                  setHandledFileRequestId(null)
+              }}>
                 本机浏览
               </Button>
             </div>}

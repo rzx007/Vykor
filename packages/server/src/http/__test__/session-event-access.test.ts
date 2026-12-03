@@ -41,7 +41,7 @@ function scheduledReply(server: VykorHttpServer) {
   server.store.schedules.updateRun("b-run", { status: "succeeded", summary: "B PRIVATE ASSISTANT REPLY" });
 }
 
-async function through(response: Response, seq: number): Promise<SessionEventRecord[]> {
+async function through(response: Response, seq?: number): Promise<SessionEventRecord[]> {
   expect(response.status).toBe(200);
   const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
   const events: SessionEventRecord[] = [];
@@ -115,16 +115,20 @@ it("filters ordinary live SSE before buffering an unrelated global burst", async
   });
 });
 
-it("delivers only the requested deletion ID to an already authorized ordinary SSE connection", async () => {
+it("delivers closing and deletion only for the requested session on an authorized ordinary SSE connection", async () => {
   await withServer(async ({ server, ordinary, call }) => {
     const before = server.store.conversations.latestEventSeq();
     const live = await call(`/events/stream?sessionId=a&cursor=${before}`, ordinary);
-    const deleted = await call("/sessions/a/hard", "instance", { method: "DELETE" });
+    const [received, deleted] = await Promise.all([
+      through(live),
+      call("/sessions/a/hard", "instance", { method: "DELETE" }),
+    ]);
     expect(deleted.status).toBe(200);
     expect(await deleted.json()).toEqual({ deletedSessionIds: ["a", "a-child"] });
-    const deletion = server.store.conversations.listEvents({ afterSeq: before }).find(event => event.type === "session.deleted")!;
-    const received = await through(live, deletion.seq);
-    expect(received).toMatchObject([{ type: "session.deleted", payload: { sessionIds: ["a"] } }]);
+    expect(received).toMatchObject([
+      { type: "session.closing", sessionId: "a", payload: { sessionId: "a" } },
+      { type: "session.deleted", payload: { sessionIds: ["a"] } },
+    ]);
     expect(JSON.stringify(received)).not.toContain("a-child");
     expect((await call("/events?sessionId=a", ordinary)).status).toBe(403);
   });
