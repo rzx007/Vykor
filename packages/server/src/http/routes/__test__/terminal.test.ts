@@ -141,7 +141,7 @@ describe("Terminal routes", () => {
     });
 
     expect(response.status).toBe(201);
-    expect(create).toHaveBeenCalledWith({
+    expect(create).toHaveBeenCalledExactlyOnceWith({
       scope: { kind: "session", sessionId: "session-1" },
       runtime: "environment",
       cols: 120,
@@ -149,10 +149,11 @@ describe("Terminal routes", () => {
       name: "Sandbox",
       shell: "/bin/sh",
       shellArgs: ["-i", "two words"],
+      command: undefined,
       env: { VYKOR_TERMINAL_ONLY: "terminal" },
       cwd: "/repo/apps/web",
       source: "agent",
-    });
+    }, undefined);
     await expect(response.json()).resolves.toMatchObject({
       terminal: {
         id: "terminal-1",
@@ -211,8 +212,12 @@ describe("Terminal routes", () => {
     });
 
     expect(response.status).toBe(201);
-    expect(create).toHaveBeenCalledWith(expect.objectContaining({
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       scope: { kind: "session", sessionId: "outside-1" },
-    }));
+      runtime: "environment",
+      cols: 100,
+      rows: 30,
+      source: "user",
+    }), undefined);
   });
 });

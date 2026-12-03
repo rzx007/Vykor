@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { VykorClient } from "../../../index.js";
-import { CURRENT_PROTOCOL_VERSION } from "@vykor/protocol";
+import { CURRENT_PROTOCOL_VERSION, SESSION_ACCESS_FEATURE } from "@vykor/protocol";
 
 const methods = ["createTemporary", "forkSideChat", "temporaryStatus", "destroyTemporary"] as const;
 
@@ -10,7 +10,8 @@ it.each(methods)("%s carries the captured client identity and preserves the orig
     fetch: async (url, options) => {
       const target = new URL(String(url));
       if (target.pathname === "/capabilities") return Response.json({
-        serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { auxiliarySessions: 2, ordinarySessionPrompt: 1 },
+        serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION },
+        features: { auxiliarySessions: 2, ordinarySessionPrompt: 1, [SESSION_ACCESS_FEATURE]: 2 },
       });
       if (target.pathname === "/session-sidebar/library") return Response.json({ id: "library" });
       if (target.pathname === "/session-sidebar/write-access") return Response.json({ libraryID: "library", clientID: "original-owner", operations: [] });

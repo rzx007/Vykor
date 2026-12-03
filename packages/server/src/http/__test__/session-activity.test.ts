@@ -83,9 +83,15 @@ it("streams only permitted activity summaries, restores the current baseline, an
     expect(recovered).toMatchObject({ delivery: "baseline", sessions: [{ executionState: "needs_input", activitySeq: attention.cursor }] });
     commit(() => store.goals.updateGoal(goal.id, { expectedRevision: question.revision, status: "completed", wait: null }));
     expect(await read(deletion)).toMatchObject({ sessions: [{ executionState: "completed" }] });
-    await server.application.commands.deleteSessionTree("public-a");
-    emit({ type: "session.deleted", payload: { sessionIds: ["public-a", "secret-b"] } });
-    expect(await read(deletion)).toMatchObject({ removedSessionIds: ["public-a"], sessions: [] });
+    const [closing, deletedSessionIds] = await Promise.all([
+      read(deletion),
+      server.application.commands.deleteSessionTree("public-a"),
+    ]);
+    expect(deletedSessionIds).toEqual(["public-a"]);
+    const deleted = await read(deletion);
+    expect(closing).toMatchObject({ delivery: "live", sessions: [{ session: { id: "public-a", status: "closing" } }] });
+    expect(deleted).toMatchObject({ delivery: "live", removedSessionIds: ["public-a"], sessions: [] });
+    expect(JSON.stringify([closing, deleted])).not.toMatch(/secret-b|private-memory|secret payload/);
     await deletion.cancel();
 
     const resumed = await open(grant.token);
