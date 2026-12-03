@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { getDataDir } from "@vykor/host-config";
-import { isCompleteAbsolutePath } from "@vykor/host-config/paths";
+import { getDataRoot, isCompleteAbsolutePath } from "@vykor/host-config/paths";
 
 export interface RegisteredDataLocation {
   directory: string;
@@ -35,16 +36,30 @@ function parseDataLocationState(saved: unknown, path: string): DataLocationState
   return { version: 1, location };
 }
 
+function legacyDesktopDataLocation(): string | undefined {
+  const home = homedir();
+  if (getDataRoot() !== join(home, ".vykor") || process.env.VYKOR_DATA_DIR) return undefined;
+  const profile = process.platform === "win32"
+    ? process.env.APPDATA ?? join(home, "AppData", "Roaming")
+    : process.platform === "darwin"
+      ? join(home, "Library", "Application Support")
+      : process.env.XDG_CONFIG_HOME ?? join(home, ".config");
+  return join(profile, "Vykor", "runtime-data-location.json");
+}
+
 /** Default application entries must verify the current registration before opening a database. */
 export function assertCanonicalDataLocation(): void {
   const directory = getDataDir(), canonical = defaultDataLocation(directory);
-  const path = dataLocationFile(directory);
-  let text: string;
-  try { text = readFileSync(path, "utf8"); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
-  const selected = parseDataLocationState(JSON.parse(text), path)!.location;
-  if (relative(canonical.directory, selected.directory) || relative(canonical.storePath, selected.storePath))
-    throw new Error("登记的数据库与当前数据根不同，请先完成整根迁移。");
+  for (const path of [dataLocationFile(directory), legacyDesktopDataLocation()]) {
+    if (!path) continue;
+    let text: string;
+    try { text = readFileSync(path, "utf8"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
+    const selected = parseDataLocationState(JSON.parse(text), path)!.location;
+    if (relative(canonical.directory, selected.directory) || relative(canonical.storePath, selected.storePath))
+      throw new Error("登记的数据库与当前数据根不同，请先用 vk data-root migrate 完成整根迁移。");
+    return;
+  }
 }
 
 export async function readLegacyDataLocation(path?: string): Promise<RegisteredDataLocation | undefined> {

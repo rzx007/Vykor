@@ -24,7 +24,7 @@ Windows Desktop 按需启动时可带继承的临时 Computer 配对通道。注
 
 自启动偏好与系统服务配置保存在各自配置位置，进程状态来自操作系统和守护进程登记信息。
 
-用户根下的 `data/daemon/registry.json` 存当前进程地址。产品选择保存在 home 旁的固定 selector；旧 `daemon/data-location.json` 不再覆盖产品 canonical 路径。显式嵌入调用仍用该旧文件记录其独立数据位置。
+用户根下的 `data/daemon/registry.json` 存当前进程地址。产品选择保存在 home 旁的固定 selector。默认启动先核对当前根的数据库登记。在默认用户根没有登记时，还会检查旧桌面登记。发现登记指向其他数据库时，启动会停止并提示先整根迁移。显式嵌入调用仍可读取独立的数据位置。
 
 ## 主要文件
 
@@ -35,7 +35,7 @@ Windows Desktop 按需启动时可带继承的临时 Computer 配对通道。注
 | [lifecycle.ts](./lifecycle.ts) | `daemonPidAlive`、`terminateDaemonProcess`、`forceKillDaemonProcess`、`waitForProcessExit` 和 `stopRegisteredDaemon` |
 | [registered-daemon.ts](./registered-daemon.ts) | 本机登记入口、退出和进程内数据切换 |
 | [registry-lease.ts](./registry-lease.ts) | 协调启动、启停和切换的控制锁，以及后台持有的登记所有权 |
-| [data-location.ts](./data-location.ts) | 读写已提交的数据位置和最近的切换结果，校验恢复目标 |
+| [data-location.ts](./data-location.ts) | 读取当前和历史数据库登记，在默认启动前核对数据库位置 |
 | [data-root-sources.ts](./data-root-sources.ts) | 只读清点旧来源、文件摘要、具体迁移映射、冲突和后续必验条件 |
 | [data-root-file-relocation.ts](./data-root-file-relocation.ts) | 副本中的桌面、Git、设置、文件工作流字段与项目哈希目录键处理器 |
 | [data-root-git.ts](./data-root-git.ts) | 只读 Git 登记检查、同锁 repair、限定指针的摘要核验与逆向恢复 |
