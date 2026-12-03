@@ -292,14 +292,16 @@ describe("local service management", () => {
   it("does not renew the stop deadline after home writer admission", async () => {
     const root = join(directory, ".vykor"), registry = join(root, "data/daemon/registry.json"), env = { HOME: directory, USERPROFILE: directory };
     const endpoint = await Service.ensure({ env, command: [process.execPath, fixture, registry, "1.2.3", String(CURRENT_PROTOCOL_VERSION)], timeoutMs: 5000 }); endpoints.push(endpoint);
-    const before = await readFile(registry, "utf8"), end = Date.now() + 5000;
+    const before = await readFile(registry, "utf8");
     const acquire = rootWriters.acquireDataRootWriter;
     vi.spyOn(rootWriters, "acquireDataRootWriter").mockImplementation(async input => {
+      const { deadline } = input;
+      if (deadline === undefined) throw new Error("Expected stop's deadline at writer admission.");
       const lease = await acquire(input);
-      vi.spyOn(Date, "now").mockReturnValue(end + 1);
+      vi.spyOn(Date, "now").mockReturnValue(deadline + 1);
       return lease;
     });
-    await expect(Service.stop(endpoint, { timeoutMs: 5000 })).rejects.toThrow(/deadline|timed out/);
+    await expect(Service.stop(endpoint, { timeoutMs: 5000 })).rejects.toThrow("Vykor service did not stop before the deadline.");
     expect(process.kill(endpoint.pid, 0)).toBe(true);
     expect(await readFile(registry, "utf8")).toBe(before);
     expect(await listDataRootWriters(root)).toEqual([]);
