@@ -19,7 +19,6 @@ vi.mock("../../../apps/desktop/src/main/features/settings/desktop-preferences", 
 }))
 
 it("reconciles a lost native notification reply through the real scoped SDK without a second submission", async () => {
-  vi.spyOn(process, "platform", "get").mockReturnValue("win32")
   state.preferences = {}
   state.shown = []
   const root = mkdtempSync(join(tmpdir(), "vykor-notification-access-"))
@@ -46,8 +45,16 @@ it("reconciles a lost native notification reply through the real scoped SDK with
     } })
     const libraryID = await client.session.library()
     initializeNotificationActions(async () => client, () => undefined)
-    const native = (await notificationInteractionOptions({ title: "Vykor", body: "完成", sessionId: session.id,
-      libraryID, source: "scoped-session" }, "完成", { client, libraryID, signal: lifetime.signal }))!
+    const createNotification = () => {
+      const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32")
+      try {
+        return notificationInteractionOptions({ title: "Vykor", body: "完成", sessionId: session.id,
+          libraryID, source: "scoped-session" }, "完成", { client, libraryID, signal: lifetime.signal })!
+      } finally {
+        platform.mockRestore()
+      }
+    }
+    const native = await createNotification()
     const activate = (reply: string) => handleNotificationActivation({ type: "reply",
       arguments: `tag=${native.id}`, reply })
     await activate("继续处理")
@@ -62,8 +69,7 @@ it("reconciles a lost native notification reply through the real scoped SDK with
     const snapshot = await client.sessions.getState(session.id)
     expect(snapshot.inputs).toHaveLength(1)
     expect(snapshot.inputs[0]?.items).toEqual([{ type: "text", text: "继续处理" }])
-    const later = (await notificationInteractionOptions({ title: "Vykor", body: "完成", sessionId: session.id,
-      libraryID, source: "scoped-session" }, "完成", { client, libraryID, signal: lifetime.signal }))!
+    const later = await createNotification()
     lifetime.abort()
     await handleNotificationActivation({ type: "reply", arguments: `tag=${later.id}`, reply: "授权已撤销" })
     expect(submissions).toBe(1)
