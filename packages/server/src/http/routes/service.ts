@@ -622,7 +622,7 @@ async function handlePluginArchiveUpload(context: ServiceRoutesContext, request:
   if (Number(request.headers.get("content-length")) > uploadLimit) return tooLarge();
 
   let received = 0;
-  let form: FormData;
+  let form: Awaited<ReturnType<Response["formData"]>>;
   try {
     const boundedBody = request.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
