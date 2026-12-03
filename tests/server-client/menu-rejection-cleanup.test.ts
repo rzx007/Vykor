@@ -4,8 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { SessionStore } from "@vykor/services";
-import { HttpTransport, VykorClient, CURRENT_PROTOCOL_VERSION, type VykorClientOptions } from "@rzx/client";
-import { PluginAppResource } from "../../apps/desktop/src/main/features/plugin-apps/plugin-app-resource.js";
+import { VykorClient, CURRENT_PROTOCOL_VERSION, type VykorClientOptions } from "@rzx/client";
 import { SessionPluginAppService } from "../../packages/server/src/application/session/plugins/session-plugin-app-service.js";
 import { DesktopPluginAppService } from "../../apps/desktop/src/main/features/plugin-apps/plugin-app-service.js";
 import { PluginAppDocumentStore } from "../../apps/desktop/src/main/features/plugin-apps/document-store.js";
@@ -34,7 +33,7 @@ function fixture() {
       else if (path.endsWith("/open")) result = await server.open("s", body);
       else {
         const source = { sessionId: "s", appId: path.split("/")[4]! };
-        if (path.endsWith("/prepare")) result = await server.prepare(source);
+        if (path.endsWith("/prepare")) result = await server.prepareForHost(source, async () => true);
         else if (path.endsWith("/close")) { closes.push(body); await beforeClose?.(); result = { app: server.close(source, body) }; }
         else if (path.endsWith("/resources/read")) { await beforeRead?.(); result = { contents: [{ uri: body.uri, mimeType: "text/html;profile=mcp-app", text: "<input>" }] }; }
         else throw new Error("unexpected endpoint: " + path);
@@ -42,10 +41,7 @@ function fixture() {
       return new Response(JSON.stringify(result), { headers: { "content-type": "application/json" } });
     } catch (error) { return new Response(JSON.stringify({ error: String(error) }), { status: 409, headers: { "content-type": "application/json" } }); }
   } };
-  const agent = new VykorClient(connection);
-  const transport = new HttpTransport(connection);
-  const client = { protocol: agent.protocol, sessions: agent.sessions, runtime: agent.runtime,
-    system: agent.system, pluginApps: new PluginAppResource(transport) };
+  const client = new VykorClient(connection);
   const token = {}, main = new DesktopPluginAppService({ documents: new PluginAppDocumentStore(), getClient: async () => client, getOwnerSessionToken: () => token });
   for (const id of [42, 43]) main.registerOwner(Object.assign(new EventEmitter(), { id, isDestroyed: () => false, getURL: () => "file:///trusted.html" }) as never, "file:///trusted.html");
   cleanups.push(() => { main.dispose(); store.close(); rmSync(root, { recursive: true, force: true }); });
