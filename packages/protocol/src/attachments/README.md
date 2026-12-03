@@ -1,6 +1,6 @@
 # 附件与办公文件
 
-定义附件引用以及办公文件交互数据。
+定义附件引用以及办公文件交互数据，导出附件共用的图片预览检查。
 
 ## 主要文件
 
@@ -15,9 +15,13 @@
 
 上层创建附件或办公文件请求，按公共字段传输，再由对应的资源服务处理实际内容。
 
+Desktop 从 `@vykor/protocol` 取得图片文件头、尺寸和帧数的检查函数。规则由 [Domain 附件契约](../../../domain-contracts/src/attachments/README.md) 维护。
+
 ## 状态放在哪里
 
 这里只定义和校验传输数据；业务数据由 Services 保存，客户端展示状态由 Client 保存。
+
+`AttachmentDraftStatus` 说明原普通凭据内的上传结果：`unknown`、`uploading`、`failed`、`discarded` 或包含 ready `asset` 的 `ready`。`parseAttachmentDraftStatus` 核对返回形状并复用资产校验；草稿记录由 daemon 内存保管，仅在原凭据有效期间可查询。
 
 ## 新代码与测试
 

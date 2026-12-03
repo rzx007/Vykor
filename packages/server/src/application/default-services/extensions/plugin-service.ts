@@ -596,6 +596,7 @@ export function createDefaultPluginService(
       approvedPermissions,
       cwd,
       allowSourceChange,
+      validateBeforeCommit,
     }) {
       return await withArchive(archivePath, async (resolved) => {
         const preview = await inspectArchive(resolved);
@@ -640,6 +641,7 @@ export function createDefaultPluginService(
             scope: "user",
             approvedPermissions: effectiveApprovals,
             allowSourceChange,
+            validateBeforeCommit,
             reuseApprovedPermissions:
               reusedApproval && preview.requestedPermissions.length > 0,
           });
@@ -675,6 +677,7 @@ export function createDefaultPluginService(
       approvedPermissions,
       cwd,
       allowSourceChange,
+      validateBeforeCommit,
     }) {
       return await withGitSource({ url, ref }, async (resolved) => {
         const preview = await inspectGitSource(resolved);
@@ -719,6 +722,7 @@ export function createDefaultPluginService(
             scope: "user",
             approvedPermissions: effectiveApprovals,
             allowSourceChange,
+            validateBeforeCommit,
             reuseApprovedPermissions:
               reusedApproval && preview.requestedPermissions.length > 0,
           });

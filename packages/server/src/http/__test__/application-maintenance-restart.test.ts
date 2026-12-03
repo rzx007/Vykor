@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VykorHttpServer } from "../server.js";
 import { CURRENT_PROTOCOL_VERSION } from "@vykor/protocol";
+import { hostedAgentFixture } from "../../../test-helpers/hosted-agent.js";
 
 function fixture(tasks: Array<{ status: string }> = [], terminals: Array<{ status: string }> = []) {
   const gate = new DaemonOperationGate();
@@ -20,6 +21,54 @@ function fixture(tasks: Array<{ status: string }> = [], terminals: Array<{ statu
   return { app, gate, closeApplication };
 }
 describe("resident daemon safe restart preparation", () => {
+  it("revokes ordinary temporary clients before maintenance closes the application behind its HTTP host", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "maintenance-client-retirement-"));
+    vi.stubEnv("VYKOR_DISABLE_MODELS_FETCH", "1");
+    let finishWarmup!: () => void;
+    const warmup = new Promise<void>(resolve => { finishWarmup = resolve; });
+    const closeAgent = vi.fn(async () => {});
+    const server = new VykorHttpServer({ storePath: join(directory, "sessions.db"), token: "daemon-token", logger: () => {},
+      getSettingsForCwd: async () => ({ model: "test" }) as never,
+      createAgent: async ({ session }) => {
+        await warmup;
+        return hostedAgentFixture({
+          id: session.id, state: "idle", children: { list: () => [] },
+          loadHistory() {}, setCompactContextProvider() {}, close: closeAgent,
+        });
+      },
+    });
+    const request = (path: string, token: string, body?: object) => server.app.request(path, {
+      method: body ? "POST" : "GET", body: body && JSON.stringify(body), headers: {
+        authorization: `Bearer ${token}`, "x-vykor-protocol-version": String(CURRENT_PROTOCOL_VERSION),
+      },
+    });
+    try {
+      await server.application.ready();
+      const project = await server.application.projects.inspect(directory);
+      const { token } = await (await request("/session-access", "daemon-token", {
+        projectIds: [project.id], operations: ["create"],
+      })).json();
+      const { libraryID, clientID } = await (await request("/session-sidebar/write-access", token)).json();
+      expect((await request("/sessions/temporary", token, {
+        id: "temporary-12345678-1234-1234-1234-123456789abc", projectId: project.id, libraryID, clientID,
+      })).status).toBe(201);
+      const blocked = await request("/maintenance/prepare-restart", "daemon-token", {});
+      expect(blocked.status).toBe(409);
+      expect(await blocked.json()).toEqual({ error: "仍有运行或尚未收尾的任务，不能准备重启" });
+      finishWarmup();
+      await expect.poll(async () => (await request("/maintenance/prepare-restart", "daemon-token", {})).status).toBe(200);
+      expect(server.application.diagnosticState.phase).toBe("closed");
+      expect((await request("/session-sidebar/write-access", token)).status).toBe(401);
+      expect(closeAgent).toHaveBeenCalledOnce();
+      await expect(server.close()).resolves.toBeUndefined();
+    } finally {
+      finishWarmup();
+      await server.close().catch(() => undefined);
+      vi.unstubAllEnvs();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("blocks root migration until an open temporary chat is handled without persisting its body", async () => {
     const directory = mkdtempSync(join(tmpdir(), "migration-temporary-"));
     vi.stubEnv("VYKOR_CONFIG_DIR", directory); vi.stubEnv("VYKOR_DATA_DIR", join(directory, "data"));

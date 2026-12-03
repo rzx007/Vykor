@@ -9,6 +9,7 @@ import {
 } from "@renderer/components/ui/select"
 import { Switch } from "@renderer/components/ui/switch"
 import { useAppearance } from "@renderer/components/appearance/appearance-provider"
+import { useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import {
   isDesktopLinkOpeningMode,
   type DesktopLinkOpeningMode,
@@ -90,20 +91,30 @@ export function LinkOpeningModeControl(): React.JSX.Element {
 }
 
 export function ReasoningVisibilityControl(): React.JSX.Element {
+  const connection = useSidebarConnection()
+  const system = connection?.platform?.system
+  const signal = connection?.signal
   const [enabled, setEnabled] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
+    setEnabled(false)
+    setError(null)
+    if (!system || !signal) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
     let cancelled = false
-    void window.desktop.settings
-      .snapshot()
+    void system
+      .preferences({ signal })
       .then((snapshot) => {
-        if (!cancelled) setEnabled(snapshot.showReasoning)
+        if (!cancelled && !signal.aborted) setEnabled(snapshot.showReasoning)
       })
       .catch((loadError: unknown) => {
-        if (!cancelled) setError(errorMessage(loadError))
+        if (!cancelled && !signal.aborted) setError(errorMessage(loadError))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -111,18 +122,19 @@ export function ReasoningVisibilityControl(): React.JSX.Element {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [system, signal])
 
   const update = (next: boolean): void => {
-    if (saving || next === enabled) return
+    if (saving || next === enabled || !system || !signal || signal.aborted) return
     const previous = enabled
     setEnabled(next)
     setSaving(true)
     setError(null)
-    void window.desktop.settings
-      .updateReasoningVisibility({ showReasoning: next })
-      .then((snapshot) => setEnabled(snapshot.showReasoning))
+    void system
+      .updatePreferences({ showReasoning: next }, { signal })
+      .then((snapshot) => { if (!signal.aborted) setEnabled(snapshot.showReasoning) })
       .catch((saveError: unknown) => {
+        if (signal.aborted) return
         setEnabled(previous)
         setError(errorMessage(saveError))
       })
@@ -134,7 +146,7 @@ export function ReasoningVisibilityControl(): React.JSX.Element {
       <Switch
         aria-label="思考过程"
         checked={enabled}
-        disabled={loading || saving}
+        disabled={!system || loading || saving}
         onCheckedChange={update}
       />
       {error ? (

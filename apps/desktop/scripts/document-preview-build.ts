@@ -5,8 +5,7 @@ import { build, type InlineConfig } from "vite"
 
 const require = createRequire(import.meta.url)
 
-function documentPreviewConfig(): InlineConfig {
-  const output = resolve("out/document-preview")
+function documentPreviewConfig(output: string): InlineConfig {
   const pdfRoot = dirname(require.resolve("pdfjs-dist/package.json"))
   return {
     configFile: false,
@@ -35,6 +34,6 @@ function documentPreviewConfig(): InlineConfig {
   }
 }
 
-export async function buildDocumentPreview(): Promise<void> {
-  await build(documentPreviewConfig())
+export async function buildDocumentPreview(output = resolve("out/document-preview")): Promise<void> {
+  await build(documentPreviewConfig(output))
 }

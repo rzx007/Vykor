@@ -40,8 +40,10 @@ it("restores both SQLite snapshots and recovers the original revision from a ver
     const notes = openDesktopNoteRepository(native);
     try {
       notes.repository.update("paper", { content: "current Desktop revision", expectedRevision: 2 });
+      const signal = new AbortController().signal;
       const backups = new DesktopBackupService({
         liveRoot: () => liveRoot,
+        assertCurrent: () => signal.throwIfAborted(),
         createDaemon: async ({ destination }) => ({ path: destination, manifest: await createApplicationBackup({ store, destination }) }),
         verifyDaemon: async (source) => ({ path: source, manifest: verifyApplicationBackup(source) }),
         restoreDaemon: async (source, target) => ({ path: target, manifest: restoreApplicationBackup({ source, storePath: join(target, "sessions.db") }) }),

@@ -1,30 +1,31 @@
 import { useLayoutEffect, useState, useSyncExternalStore } from "react"
-import type { DesktopAttachmentPreview } from "@shared/attachment-types"
 import {
   ImagePreviewUnavailableError,
   imagePreviewKey,
   imageSourceAccess,
   readImageSource,
+  type ImagePreview,
   type ImageSource,
 } from "./image-source"
 
 interface Preview {
   signal: AbortSignal
-  result: Promise<DesktopAttachmentPreview>
-  getUrl: (preview: DesktopAttachmentPreview) => string
+  result: Promise<ImagePreview>
+  getUrl: (preview: ImagePreview) => string
   release: () => void
 }
 
 interface Entry {
   controller: AbortController
-  result: Promise<DesktopAttachmentPreview>
+  result: Promise<ImagePreview>
   references: number
   unsubscribe?: () => void
   url?: string
 }
 
 interface ImagePreviewState {
-  preview?: DesktopAttachmentPreview
+  preview?: ImagePreview
+  displayName?: string
   url?: string
   error?: Error
   isCurrent?: () => boolean
@@ -32,15 +33,16 @@ interface ImagePreviewState {
 
 const entries = new Map<string, Entry>()
 const revokedPreview = new ImagePreviewUnavailableError("revoked")
+const retryPreview = Symbol("retry image preview")
 const noAccessUpdates = () => () => undefined
 
-function discard(key: string, entry: Entry): void {
+function discard(key: string, entry: Entry, reason?: typeof retryPreview): void {
   if (entries.get(key) === entry) entries.delete(key)
   entry.unsubscribe?.()
   entry.unsubscribe = undefined
   if (entry.url) URL.revokeObjectURL(entry.url)
   entry.url = undefined
-  entry.controller.abort()
+  entry.controller.abort(reason)
 }
 
 function retain(key: string, entry: Entry): () => void {
@@ -60,6 +62,7 @@ function retain(key: string, entry: Entry): () => void {
 
 /** The next view can adopt an already authorized read before the card unmounts. */
 export function holdChatImagePreview(source: ImageSource): (() => void) | undefined {
+  if (imageSourceAccess(source)?.isCurrent(source) === false) return
   const key = imagePreviewKey(source)
   const entry = entries.get(key)
   if (!entry) return
@@ -80,7 +83,7 @@ function acquireChatImagePreview(source: ImageSource): Preview {
     const controller = new AbortController()
     const read = async () => {
       if (!isCurrent()) throw revokedPreview
-      const preview = await readImageSource(source)
+      const preview = await readImageSource(source, controller.signal)
       controller.signal.throwIfAborted()
       if (!isCurrent()) throw revokedPreview
       return preview
@@ -116,7 +119,7 @@ function acquireChatImagePreview(source: ImageSource): Preview {
 export function useImagePreview(
   source?: ImageSource,
   { thumbnail = false, scopeId }: { thumbnail?: boolean; scopeId?: string } = {}
-): ImagePreviewState & { retry: () => void } {
+): ImagePreviewState & { retry: () => void; retryDecode: (failedUrl: string) => void } {
   const access = source && imageSourceAccess(source)
   const authorized = useSyncExternalStore(
     access?.subscribe ?? noAccessUpdates,
@@ -148,7 +151,9 @@ export function useImagePreview(
       current && !retained?.signal.aborted && (!access || access.isCurrent(source))
     const identity = { key, scopeId, attempt }
     const invalidated = () => {
-      if (current) setLoaded({ ...identity, error: revokedPreview })
+      if (!current) return
+      if (retained?.signal.reason === retryPreview) setAttempt(value => value + 1)
+      else setLoaded({ ...identity, error: revokedPreview })
     }
     retained?.signal.addEventListener("abort", invalidated, { once: true })
     void (retained?.result ?? readImageSource(source))
@@ -156,7 +161,7 @@ export function useImagePreview(
         if (isCurrent()) {
           setLoaded(
             thumbnail && retained
-              ? { ...identity, url: retained.getUrl(preview), isCurrent }
+              ? { ...identity, url: retained.getUrl(preview), displayName: preview.displayName, isCurrent }
               : { ...identity, preview, isCurrent }
           )
         }
@@ -178,8 +183,20 @@ export function useImagePreview(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, scopeId, attempt, authorized, shared, thumbnail])
   const retry = () => setAttempt((value) => value + 1)
-  if (!authorized) return { retry, error: revokedPreview }
+  const retryDecode = (failedUrl: string) => {
+    if (typeof key === "string") {
+      const entry = entries.get(key)
+      if (entry?.url === failedUrl) {
+        // Refresh every consumer of these bytes. A newer cached URL should still be reused.
+        discard(key, entry, retryPreview)
+        return
+      }
+    }
+    retry()
+  }
+  const retries = { retry, retryDecode }
+  if (!authorized) return { ...retries, error: revokedPreview }
   if (loaded?.key !== key || loaded?.scopeId !== scopeId || loaded?.attempt !== attempt)
-    return { retry }
-  return loaded?.isCurrent?.() === false ? { retry, error: revokedPreview } : { ...loaded, retry }
+    return retries
+  return loaded?.isCurrent?.() === false ? { ...retries, error: revokedPreview } : { ...loaded, ...retries }
 }

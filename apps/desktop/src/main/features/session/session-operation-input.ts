@@ -1,6 +1,5 @@
 import { resolve } from "node:path"
-import { normalizeApprovalMode, type VykorClient } from "@rzx/client"
-import type { DesktopModel, DesktopPermissionMode, DesktopWorkMode, SendDesktopPromptInput, SessionUserInputItem } from "@shared/session-types"
+import type { SendDesktopPromptInput, SessionUserInputItem } from "@shared/session-types"
 
 export function resolveRequiredPath(value: unknown): string {
   return resolve(requireString(value, "项目路径"))
@@ -9,58 +8,6 @@ export function resolveRequiredPath(value: unknown): string {
 export function requireString(value: unknown, label: string): string {
   if (typeof value !== "string" || !value.trim()) throw new Error(`${label}不能为空。`)
   return value.trim()
-}
-
-export function normalizePermissionMode(value: unknown): DesktopPermissionMode | undefined {
-  return normalizeApprovalMode(value)
-}
-
-export function requirePermissionMode(value: unknown): DesktopPermissionMode {
-  if (value !== "ask" && value !== "auto_review" && value !== "full_access")
-    throw new Error("批准方式必须是 ask、auto_review 或 full_access。")
-  return value
-}
-
-export function requireWorkMode(value: unknown): DesktopWorkMode {
-  if (value !== "execute" && value !== "plan") throw new Error("工作模式必须是 execute 或 plan。")
-  return value
-}
-
-export function optionalProvider(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined
-  const provider = value.trim()
-  if (!provider || provider.toLowerCase() === "configured") return undefined
-  return provider
-}
-
-export async function resolveProviderForModel(
-  client: Pick<VykorClient, "runtime">,
-  model: string,
-  requestedProvider: unknown
-): Promise<string | undefined> {
-  const provider = optionalProvider(requestedProvider)
-  const models = (await client.runtime.listModels()).flatMap((item) => item.models)
-  if (provider) {
-    if (!models.some((item) => item.id === model && item.providerName === provider)) {
-      throw new Error(`模型 ${model} 不属于 provider ${provider}。`)
-    }
-    return provider
-  }
-
-  const providers = uniqueModelProviders(models, model)
-  if (providers.length <= 1) return providers[0]
-  throw new Error(`模型 ${model} 在多个 provider 中同名，请明确指定 provider。`)
-}
-
-function uniqueModelProviders(models: DesktopModel[], model: string): string[] {
-  return [
-    ...new Set(
-      models
-        .filter((item) => item.id === model)
-        .map((item) => optionalProvider(item.providerName))
-        .filter((item): item is string => Boolean(item))
-    ),
-  ]
 }
 
 export function normalizePromptAttachments(

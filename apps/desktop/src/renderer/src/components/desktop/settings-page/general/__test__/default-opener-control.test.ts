@@ -115,14 +115,8 @@ function settingsSnapshot(defaultOpenerId: string | null): DesktopSettingsSnapsh
       needs_input: "staplebops-02",
       failed: "nope-03",
     },
-    agentEnvironment: "native",
-    showReasoning: true,
     browserDeveloperMode: false,
-    restartRequired: false,
     defaultOpenerId,
     defaultTerminalShellId: null,
-    customInstructions: "",
-    memoryEnabled: true,
-    autoExtractEnabled: true,
   }
 }

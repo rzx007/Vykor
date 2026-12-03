@@ -9,3 +9,6 @@ packages/server/src/application/session/execution/__test__/tool-operation-hot-pa
 
 # Observed recordings are checked against the manifest using their original bytes.
 packages/api/src/providers/recordings/__test__/fixtures/*.observed.json -text
+
+# Unified diff context lines include a required single-space prefix.
+patches/*.patch -whitespace

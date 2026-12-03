@@ -17,10 +17,12 @@ import {
   AlertDialogAction,
 } from "@renderer/components/ui/alert-dialog"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import type {
+  RuntimeEnvironmentCheck,
   RuntimeEnvironmentConfig,
-  RuntimeSettingsSnapshot,
-} from "@shared/runtime-settings-types"
+  RuntimeEnvironmentSettingsSnapshot,
+} from "@rzx/client"
 import { toast } from "@renderer/lib/toast"
 import { SettingsGroup, SettingsRow, SettingsSelect, SettingsFoldout } from "../shared/settings-group"
 import { SettingsStatus } from "../shared/settings-status"
@@ -37,11 +39,14 @@ function environmentLabel(config: RuntimeEnvironmentConfig) {
   return config.kind === "wsl" ? `WSL · ${config.distribution ?? "系统默认发行版"}` : "本机"
 }
 export function RuntimeSettings() {
+  const connection = useSidebarConnection()
+  const system = connection?.platform?.system
+  const signal = connection?.signal
   const projects = useDesktopSessionStore((state) => state.projects)
   const [scope, setScope] = useState("user")
   const cwd = projects.find((project) => project.id === scope)?.path
   const invalidScope = scope !== "user" && !cwd
-  const [snapshot, setSnapshot] = useState<RuntimeSettingsSnapshot | null>(null)
+  const [snapshot, setSnapshot] = useState<RuntimeEnvironmentSettingsSnapshot | null>(null)
   const [draft, setDraft] = useState<RuntimeEnvironmentConfig>({ kind: "native" })
   const [inherit, setInherit] = useState(false),
     [customShell, setCustomShell] = useState(false)
@@ -50,16 +55,14 @@ export function RuntimeSettings() {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState<string | null>(null)
   const [pendingScope, setPendingScope] = useState<string | null>(null),
-    [restartOpen, setRestartOpen] = useState(false)
-  const [checks, setChecks] = useState<
-    Awaited<ReturnType<typeof window.desktop.runtimeSettings.check>>
-  >([])
+    [restartConnectionId, setRestartConnectionId] = useState<string>()
+  const [checks, setChecks] = useState<RuntimeEnvironmentCheck[]>([])
   const generation = useRef(0),
     savedForm = useRef(""),
     locked = useRef(false)
   const form = JSON.stringify({ draft, inherit, rows, args, customShell })
   const dirty = snapshot !== null && form !== savedForm.current
-  function apply(next: RuntimeSettingsSnapshot) {
+  function apply(next: RuntimeEnvironmentSettingsSnapshot) {
     const own = cwd ? next.projectConfig : next.userConfig
     const config = own ?? { kind: next.effective.kind }
     const nextInherit = Boolean(cwd && !own),
@@ -93,14 +96,19 @@ export function RuntimeSettings() {
         generation.current++
       }
     }
-    void window.desktop.runtimeSettings
-      .snapshot({ cwd })
+    if (!system || !signal) {
+      setError("后台服务未连接。")
+      setBusy(false)
+      return
+    }
+    void system
+      .runtimeEnvironment({ cwd }, { signal })
       .then(
         (next) => {
-          if (generation.current === current) apply(next)
+          if (generation.current === current && !signal.aborted) apply(next)
         },
         (failure) => {
-          if (generation.current === current) setError(errorMessage(failure))
+          if (generation.current === current && !signal.aborted) setError(errorMessage(failure))
         }
       )
       .finally(() => {
@@ -109,7 +117,7 @@ export function RuntimeSettings() {
     return () => {
       generation.current++
     }
-  }, [cwd, invalidScope])
+  }, [cwd, invalidScope, system, signal])
   async function run(operation: () => Promise<void>) {
     if (locked.current || busy) return
     locked.current = true
@@ -118,7 +126,7 @@ export function RuntimeSettings() {
     try {
       await operation()
     } catch (failure) {
-      setError(errorMessage(failure))
+      if (!signal?.aborted) setError(errorMessage(failure))
     } finally {
       locked.current = false
       setBusy(false)
@@ -149,7 +157,7 @@ export function RuntimeSettings() {
     }
   }
   async function save() {
-    if (!snapshot || !dirty || invalidScope) return
+    if (!snapshot || !dirty || invalidScope || !system || !signal || signal.aborted) return
     const expected = cwd ? snapshot.projectConfig : snapshot.userConfig
     const next = cwd && inherit ? null : config()
     const secrets: Record<string, string | null> = {}
@@ -158,15 +166,18 @@ export function RuntimeSettings() {
         secrets[row.name.trim()] = row.value
     for (const name of expected?.secretEnv ?? [])
       if (!next?.secretEnv?.includes(name)) secrets[name] = null
-    apply(
-      await window.desktop.runtimeSettings.save({
+    const saved = await system.saveRuntimeEnvironment(
+      {
         cwd,
         config: next,
         expected,
         secrets,
         expectedSecretRevision: snapshot.secretRevision,
-      })
+      },
+      { signal }
     )
+    signal.throwIfAborted()
+    apply(saved)
     toast.success(cwd ? "已保存，下次任务生效。" : "已保存，按页面状态确认是否需要重启。")
   }
   function changeScope(next: string) {
@@ -244,7 +255,7 @@ export function RuntimeSettings() {
                   size="sm"
                   variant="outline"
                   disabled={busy || dirty}
-                  onClick={() => setRestartOpen(true)}
+                  onClick={() => setRestartConnectionId(connection?.readAccessId)}
                 >
                   重启并应用
                 </Button>
@@ -262,14 +273,15 @@ export function RuntimeSettings() {
                   variant="ghost"
                   disabled={busy}
                   onClick={() =>
-                    void run(async () =>
-                      setChecks(
-                        await window.desktop.runtimeSettings.check({
-                          cwd,
-                          config: inherit ? snapshot.effective : config(),
-                        })
+                    void run(async () => {
+                      if (!system || !signal) return
+                      const result = await system.checkRuntimeEnvironment(
+                        { cwd, config: inherit ? snapshot.effective : config() },
+                        { signal }
                       )
-                    )
+                      signal.throwIfAborted()
+                      setChecks(result)
+                    })
                   }
                 >
                   检查此项目环境
@@ -555,9 +567,13 @@ export function RuntimeSettings() {
         <Button
           variant="outline"
           className="self-start"
-          onClick={() =>
-            void run(async () => apply(await window.desktop.runtimeSettings.snapshot({ cwd })))
-          }
+          disabled={!system}
+          onClick={() => void run(async () => {
+            if (!system || !signal) return
+            const next = await system.runtimeEnvironment({ cwd }, { signal })
+            signal.throwIfAborted()
+            apply(next)
+          })}
         >
           重新读取
         </Button>
@@ -589,7 +605,10 @@ export function RuntimeSettings() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      <AlertDialog open={restartOpen} onOpenChange={setRestartOpen}>
+      <AlertDialog
+        open={Boolean(restartConnectionId && restartConnectionId === connection?.readAccessId && !connection.signal.aborted)}
+        onOpenChange={(open) => { if (!open) setRestartConnectionId(undefined) }}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>重启后台并应用环境？</AlertDialogTitle>
@@ -603,9 +622,10 @@ export function RuntimeSettings() {
               disabled={busy}
               onClick={() =>
                 void run(async () => {
-                  await window.desktop.runtimeSettings.restart()
-                  apply(await window.desktop.runtimeSettings.snapshot({ cwd }))
-                  setRestartOpen(false)
+                  if (!restartConnectionId || restartConnectionId !== connection?.readAccessId || connection.signal.aborted)
+                    throw new Error("后台连接已变化，请重新检查。")
+                  await window.desktop.maintenance.restart(restartConnectionId)
+                  setRestartConnectionId(undefined)
                   toast.success("后台已重启，默认环境已更新。")
                 })
               }

@@ -5,7 +5,9 @@ import type {
 } from "@shared/business-data-types"
 const records = new Map<string, BusinessDataRecord>()
 const sources = new Map<string, string>()
-export let businessDataFixture: DesktopBusinessDataApi = {
+export let businessDataFixture: DesktopBusinessDataApi & {
+  classifySessions: NonNullable<DesktopBusinessDataApi["classifySessions"]>
+} = {
   async recordDesktopScan() { return { id: "fixture-scan", ready: true } },
   async read(key) {
     return records.get(JSON.stringify(key)) ?? null

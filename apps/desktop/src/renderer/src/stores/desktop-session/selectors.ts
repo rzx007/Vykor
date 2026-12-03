@@ -16,6 +16,18 @@ import type {
 
 const emptySessionRuntime = createEmptySessionRuntime()
 const durableSessionLists = new WeakMap<DesktopSessionRecord[], DesktopSessionRecord[]>()
+const scopedLists = new WeakMap<readonly { id: string }[], {
+  scope: ReadonlySet<string>; rows: { id: string }[]
+}>()
+
+function scopedRows<T extends { id: string }>(rows: T[], scope?: ReadonlySet<string>): T[] {
+  if (!scope) return rows
+  const cached = scopedLists.get(rows)
+  if (cached?.scope === scope) return cached.rows as T[]
+  const visible = rows.filter(row => scope.has(row.id))
+  scopedLists.set(rows, { scope, rows: visible })
+  return visible
+}
 const outsideWorkspaceProjects = new WeakMap<DesktopSessionRecord, DesktopProject>()
 const taskWorkspaceProjects = new WeakMap<DesktopSessionRecord, { project: DesktopProject | null; workspace: DesktopProject }>()
 let cachedOutsideDraftRoot: string | null = null
@@ -49,11 +61,11 @@ export function selectLoadStatus(state: DesktopSessionState): DesktopSessionStat
 }
 
 export function selectProjects(state: DesktopSessionState): DesktopSessionState["projects"] {
-  return state.projects
+  return scopedRows(state.projects, state.sidebarScope?.projects)
 }
 
 export function selectSessions(state: DesktopSessionState): DesktopSessionState["sessions"] {
-  return durableSessions(state.sessions)
+  return scopedRows(durableSessions(state.sessions), state.sidebarScope?.sessions)
 }
 
 function durableSessions(sessions: DesktopSessionRecord[]): DesktopSessionRecord[] {
@@ -68,7 +80,7 @@ function durableSessions(sessions: DesktopSessionRecord[]): DesktopSessionRecord
 export function selectArchivedSessions(
   state: DesktopSessionState
 ): DesktopSessionState["archivedSessions"] {
-  return durableSessions(state.archivedSessions)
+  return scopedRows(durableSessions(state.archivedSessions), state.sidebarScope?.sessions)
 }
 
 export function selectActiveSessionId(

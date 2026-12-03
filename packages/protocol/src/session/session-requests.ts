@@ -30,13 +30,6 @@ export interface UpdateSessionInput {
   metadata?: Record<string, unknown>;
 }
 
-/** Narrow maintenance input: clear only a matching, already-removed worktree binding. */
-export interface ClearSessionWorktreeBindingInput {
-  id: string;
-  path: string;
-  branch: string;
-}
-
 export interface AdmitPromptInput {
   pluginAppContexts?: import("../extensions/plugin-apps.js").PluginAppConversationRequest[];
   id?: string;

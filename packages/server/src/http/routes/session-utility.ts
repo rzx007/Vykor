@@ -2,6 +2,7 @@ import { Hono } from "hono";
 
 import type { SessionExportFormat } from "../../session/index.js";
 import type { SessionMaintenanceService } from "../../application/session/index.js";
+import { SessionAccessDenied, type SessionAccess } from "../control/session-access.js";
 import {
   applicationErrorResponse,
   errorResponse,
@@ -10,6 +11,8 @@ import {
 } from "../support.js";
 
 export interface SessionUtilityRoutesContext {
+  access?: SessionAccess;
+  libraryId?: string;
   maintenance: Pick<
     SessionMaintenanceService,
     "compact" | "exportSession" | "getUsage" | "listMcpServers" | "remember" | "rewind"
@@ -34,8 +37,11 @@ export function createSessionUtilityRoutes(context: SessionUtilityRoutesContext)
     .get("/:sessionId/usage", async (c) => {
       const sessionId = c.req.param("sessionId");
       if (!sessionId) return errorResponse(400, "sessionId is required");
+      const denied = context.access?.checkTarget(c.req.raw, sessionId);
+      if (denied) return denied;
       try {
-        return jsonResponse(await context.maintenance.getUsage(sessionId));
+        const usage = await context.maintenance.getUsage(sessionId);
+        return context.access?.checkTarget(c.req.raw, sessionId) ?? jsonResponse(usage);
       } catch (error) {
         return maintenanceErrorResponse(error, 500);
       }
@@ -58,8 +64,16 @@ export function createSessionUtilityRoutes(context: SessionUtilityRoutesContext)
       const sessionId = c.req.param("sessionId");
       if (!sessionId) return errorResponse(400, "sessionId is required");
       try {
-        return jsonResponse(await context.maintenance.compact(sessionId));
+        const scoped = context.access?.isScoped(c.req.raw);
+        const body = scoped ? await readJson(c) : undefined;
+        if (body && Object.keys(body).some(key => key !== "libraryID"))
+          return errorResponse(400, "Unsupported ordinary compaction fields");
+        const guard = body ? context.access?.mutationGuard(c.req.raw, sessionId, context.libraryId!, body.libraryID) : undefined;
+        guard?.();
+        const result = await context.maintenance.compact(sessionId, guard);
+        return context.access?.checkTarget(c.req.raw, sessionId) ?? jsonResponse(scoped ? { messageCount: result.messageCount } : result);
       } catch (error) {
+        if (error instanceof SessionAccessDenied) return error.response;
         return maintenanceErrorResponse(error, 500);
       }
     })

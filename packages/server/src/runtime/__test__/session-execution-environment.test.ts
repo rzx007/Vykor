@@ -73,4 +73,14 @@ describe("createSessionEnvironmentAcquirer", () => {
     expect(handle).not.toHaveProperty("leaseId");
     await expect(handle.release()).resolves.toBeUndefined();
   });
+
+  it("opens a project terminal without selecting an Agent model", async () => {
+    const handle = await createSessionEnvironmentAcquirer({ loadSecrets: false })(
+      { id: "project-terminal", cwd: process.cwd(), metadata: {} } as never,
+      { model: "", apiFormat: "openai", maxTurns: 1, permission: { mode: "ask" }, agentEnvironment: { kind: "native" }, sandbox: { enabled: false } },
+      { kind: "terminal", id: "project-terminal" },
+    );
+    expect(handle.workspace.executionRoot).toBe(process.cwd());
+    await handle.release();
+  });
 });

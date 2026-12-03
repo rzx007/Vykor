@@ -14,12 +14,15 @@ import {
   AlertDialogAction,
   AlertDialogCancel,
 } from "@renderer/components/ui/alert-dialog"
-import type { DiagnosticCheck, DiagnosticReport } from "@shared/maintenance-settings-types"
+import type { DiagnosticCheck, DiagnosticExportInput, DiagnosticFilter, DiagnosticReport } from "@shared/maintenance-settings-types"
 import { toast } from "@renderer/lib/toast"
 import { maintenanceApi } from "../usage/usage-settings"
+import { withDaemonMaintenance } from "../shared/daemon-maintenance"
+import { useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { SettingsGroup, SettingsRow, SettingsFoldout, SettingsSelect } from "../shared/settings-group"
 import { SettingsStatus, type SettingsStatusTone } from "../shared/settings-status"
 import { diagnosisSummary } from "./diagnostics-presentation"
+import { diagnoseDaemon, formatDiagnosticExport } from "./diagnostics-report"
 import { DiagnosticsLogViewer } from "./diagnostics-log-viewer"
 import { errorMessage } from "../shared/settings-error-message"
 
@@ -33,7 +36,9 @@ const checkStates: Record<DiagnosticCheck["status"], { tone: SettingsStatusTone;
     unsupported: { tone: "neutral", label: "不支持" },
   }
 export function DiagnosticsSettings() {
-  const [report, setReport] = useState<DiagnosticReport | null>(null)
+  const connection = useSidebarConnection()
+  const [result, setResult] = useState<{ connection: typeof connection; report: DiagnosticReport } | null>(null)
+  const report = result && result.connection === connection && !connection?.signal.aborted ? result.report : null
   const [checking, setChecking] = useState(false)
   const [working, setWorking] = useState(false)
   const [error, setError] = useState("")
@@ -43,7 +48,7 @@ export function DiagnosticsSettings() {
   const [duration, setDuration] = useState("15")
   const [now, setNow] = useState(Date.now)
   const mounted = useRef(false),
-    requestId = useRef<string | null>(null),
+    diagnosis = useRef<AbortController | null>(null),
     locked = useRef(false)
   const busy = checking || working
   async function act(work: () => Promise<unknown>, message: string) {
@@ -67,15 +72,16 @@ export function DiagnosticsSettings() {
     }
   }
   async function diagnose(notify = true): Promise<DiagnosticReport | null> {
-    if (locked.current) return null
-    const id = crypto.randomUUID()
-    requestId.current = id
+    diagnosis.current?.abort()
+    const request = new AbortController()
+    diagnosis.current = request
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15_000), ...(connection ? [connection.signal] : [])])
     setChecking(true)
     setError("")
     try {
-      const next = await maintenanceApi().diagnose({ requestId: id })
-      if (!mounted.current || requestId.current !== id) return null
-      setReport(next)
+      const next = await diagnoseDaemon(connection, maintenanceApi().diagnosticHost(), signal)
+      if (!mounted.current || diagnosis.current !== request || connection?.signal.aborted) return null
+      setResult({ connection, report: next })
       if (notify) {
         const summary = diagnosisSummary(next.checks)
         if (summary.tone === "success") toast.success(summary.title)
@@ -83,40 +89,50 @@ export function DiagnosticsSettings() {
       }
       return next
     } catch (failure) {
-      if (mounted.current && requestId.current === id) setError(errorMessage(failure))
+      if (mounted.current && diagnosis.current === request) setError(errorMessage(failure))
       return null
     } finally {
-      if (mounted.current && requestId.current === id) setChecking(false)
+      if (mounted.current && diagnosis.current === request) {
+        diagnosis.current = null
+        setChecking(false)
+      }
     }
+  }
+  async function exportReport(filter: DiagnosticFilter, kind: DiagnosticExportInput["kind"]) {
+    if (!report) return null
+    const details = await withDaemonMaintenance(connection, (maintenance, options) => maintenance.diagnosticDetails(options)).catch(() => null)
+    if (!mounted.current || connection?.signal.aborted) return null
+    return maintenanceApi().exportDiagnostics(formatDiagnosticExport(report, filter, kind, details?.expiresAt ?? null))
   }
   async function readDetails() {
     try {
-      const value = await maintenanceApi().diagnosticDetails()
+      const value = await withDaemonMaintenance(connection, (maintenance, options) => maintenance.diagnosticDetails(options))
       if (mounted.current) {
         setDetailsExpiry(value.expiresAt)
         setDetailsReady(true)
         setNow(Date.now())
       }
     } catch {
-      if (mounted.current) setDetailsReady(false)
+      if (mounted.current && !connection?.signal.aborted) setDetailsReady(false)
     }
   }
   useEffect(() => {
     mounted.current = true
+    setRestartOpen(false)
     void diagnose(false)
-    void readDetails()
-    const timer = setInterval(() => void readDetails(), 15_000)
     return () => {
       mounted.current = false
-      clearInterval(timer)
-      const owned = requestId.current
-      requestId.current = null
-      if (owned)
-        void Promise.resolve()
-          .then(() => maintenanceApi().cancelDiagnosis({ requestId: owned }))
-          .catch(() => {})
+      diagnosis.current?.abort()
+      diagnosis.current = null
     }
-  }, [])
+  }, [connection])
+  useEffect(() => {
+    setDetailsReady(false)
+    setDetailsExpiry(null)
+    void readDetails()
+    const timer = setInterval(() => void readDetails(), 15_000)
+    return () => clearInterval(timer)
+  }, [connection])
   const summary = diagnosisSummary(report?.checks ?? [])
   const issues = (report?.checks ?? [])
     .filter((item) => ["failed", "warning", "timeout"].includes(item.status))
@@ -168,13 +184,7 @@ export function DiagnosticsSettings() {
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => {
-                  const id = requestId.current
-                  if (id)
-                    void maintenanceApi()
-                      .cancelDiagnosis({ requestId: id })
-                      .catch((failure) => setError(errorMessage(failure)))
-                }}
+                onClick={() => diagnosis.current?.abort()}
               >
                 取消检查
               </Button>
@@ -188,7 +198,7 @@ export function DiagnosticsSettings() {
               variant="ghost"
               disabled={busy || !report}
               onClick={() =>
-                void act(() => maintenanceApi().exportDiagnostics({}, "diagnostics"), "导出已取消")
+                void act(() => exportReport({}, "diagnostics"), "导出已取消")
               }
             >
               导出诊断包
@@ -249,7 +259,7 @@ export function DiagnosticsSettings() {
         busy={busy}
         detailsExpiry={detailsExpiry}
         onExport={(filter) =>
-          void act(() => maintenanceApi().exportDiagnostics(filter, "logs"), "导出已取消")
+          void act(() => exportReport(filter, "logs"), "导出已取消")
         }
         onCopy={(content) => void act(() => navigator.clipboard.writeText(content), "日志已复制")}
       />
@@ -300,8 +310,8 @@ export function DiagnosticsSettings() {
                 onCheckedChange={(enabled) =>
                   void act(
                     async () => {
-                      const value = await maintenanceApi().updateDiagnosticDetails(
-                        enabled ? Number(duration) : 0
+                      const value = await withDaemonMaintenance(connection, (maintenance, options) =>
+                        maintenance.updateDiagnosticDetails({ minutes: enabled ? Number(duration) : 0 }, options)
                       )
                       setDetailsExpiry(value.expiresAt)
                       setNow(Date.now())
@@ -326,7 +336,9 @@ export function DiagnosticsSettings() {
                   disabled={busy}
                   onChange={(minutes) =>
                     void act(async () => {
-                      const value = await maintenanceApi().updateDiagnosticDetails(Number(minutes))
+                      const value = await withDaemonMaintenance(connection, (maintenance, options) =>
+                        maintenance.updateDiagnosticDetails({ minutes: Number(minutes) }, options)
+                      )
                       setDuration(minutes)
                       setDetailsExpiry(value.expiresAt)
                     }, "有效时长已更新")
@@ -399,7 +411,8 @@ export function DiagnosticsSettings() {
               }
               onClick={() =>
                 void act(async () => {
-                  await maintenanceApi().restart()
+                  if (!connection?.readAccessId) throw new Error("后台连接已变化，请重新检查。")
+                  await maintenanceApi().restart(connection.readAccessId)
                   setRestartOpen(false)
                 }, "后台服务已安全重启")
               }

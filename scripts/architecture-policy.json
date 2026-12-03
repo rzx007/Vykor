@@ -3,7 +3,8 @@
   "version": 1,
   "currentPhase": "P13",
   "retiredWorkspaces": [
-    { "name": "@vykor/application-client", "directory": "packages/application-client" }
+    { "name": "@vykor/application-client", "directory": "packages/application-client" },
+    { "name": "@vykor/daemon-admin", "directory": "packages/daemon-admin" }
   ],
   "packages": {
     "@vykor/agent-contracts": {
@@ -260,6 +261,12 @@
         "@vykor/terminal"
       ]
     },
+    "@rzx/plugin-view": {
+      "directory": "packages/plugin-view",
+      "allowed": [],
+      "removeByPhase": "P13",
+      "migrationId": "M40"
+    },
     "@vykor/plugins": {
       "directory": "packages/plugins",
       "allowed": [
@@ -394,13 +401,6 @@
       ],
       "removeByPhase": "P10",
       "migrationId": "M35"
-    },
-    "@vykor/daemon-admin": {
-      "directory": "packages/daemon-admin",
-      "allowed": ["@rzx/client", "@vykor/protocol"],
-      "allowedDeclarationOrigins": ["@rzx/client", "@vykor/protocol", "@vykor/domain-contracts", "@vykor/json-data"],
-      "removeByPhase": "P6",
-      "migrationId": "M30"
     }
   },
   "modules": [
@@ -411,6 +411,15 @@
       "targetPackages": ["@vykor/coordinator"],
       "allowTargetPaths": ["packages/coordinator/src/workflow/path-relocation.ts"],
       "forbidSpecifiers": ["^@vykor/coordinator(?:/(?!workflow-relocation$).*)?$"],
+      "removeByPhase": "P13",
+      "migrationId": "M40"
+    },
+    {
+      "id": "plugin-view-browser",
+      "fromPaths": ["packages/plugin-view/src/"],
+      "allowed": [],
+      "allowExternal": [],
+      "forbidBuiltins": true,
       "removeByPhase": "P13",
       "migrationId": "M40"
     },

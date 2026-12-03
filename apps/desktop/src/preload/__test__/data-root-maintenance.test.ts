@@ -15,5 +15,6 @@ it("exposes only business export and bounded local maintenance in the legacy win
     expect(Object.keys(api.maintenance).sort()).toEqual(["chooseDirectory", "dataRootInfo", "inspectDataRoot", "migrateDataRoot", "recoverDataRoot"])
     expect(api).not.toHaveProperty("sessions")
     expect(api.businessData).toHaveProperty("acknowledgeUnresolvedComposer")
+    expect(api.businessData).toHaveProperty("classifySessions")
   } finally { process.argv = argv; delete (process as any).contextIsolated; delete (process as any).isMainFrame }
 })

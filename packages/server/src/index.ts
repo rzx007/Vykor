@@ -7,6 +7,8 @@ export {
   type VykorServerServices,
   type VykorRuntimeSnapshot,
 } from "./http/index.js";
+export { localGitReviewService } from "./application/default-services/projects/git-review-service.js";
+export { detectGit, readGitIdentity, writeGitIdentity } from "./application/projects/git-identity.js";
 export type {
   BrowserAction,
   BrowserDeveloperAction,
@@ -139,18 +141,8 @@ export {
   PermissionController,
   type PermissionControllerWaitInput,
 } from "./permissions/index.js";
-export {
-  inspectPermissionConfiguration,
-  checkPermissionConfiguration,
-  validatePermissionConfiguration,
-  validateIsolationConfiguration,
-} from "./permissions/settings-management.js";
-export { loadRuntimeSecrets, saveRuntimeSecrets } from "./runtime/runtime-secrets.js";
-export { inspectRuntimeEnvironment, saveRuntimeEnvironment, listRuntimeDistributions, checkRuntimeEnvironment, validateRuntimeEnvironmentConfig } from "./runtime/runtime-settings.js";
+export { listDetectedTerminalShells, terminalShellFileError, toPublicTerminalShells } from "./terminal/detect-terminal-shells.js";
 export { exportPortableSettings, importPortableSettings, parsePortableSettings } from "./application/settings/settings-transfer.js";
-export { inspectPersonalizationSettings, saveMemoryConfiguration } from "./application/personalization/personalization-settings.js";
-export { createDesktopGitWorktree } from "./application/projects/desktop-git-workspaces.js";
-export { testStoredProviderConnection, storedProviderConnectionFingerprint } from "./application/default-services/models/provider-connection-test.js";
 export {
   StorePermissionBroker,
   type ListPermissionRequestsInput,

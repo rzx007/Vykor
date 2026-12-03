@@ -3,6 +3,7 @@ import { parsePluginAppComposerContexts } from "../extensions/plugin-apps.js";
 import {
   readRuntimeMetadata,
 } from "../runtime/runtime-config.js";
+import type { UpdateScheduledTaskRequest } from "../runtime/scheduled.js";
 import type {
   AdmitPromptAttachmentInput,
   AdmitPromptInput,
@@ -12,9 +13,7 @@ import type {
   ReplyPermissionInput,
   ScheduledPermissionProfile,
   ScheduledStopPolicy,
-  UpdateScheduledTaskInput,
   UpdateSessionInput,
-  ClearSessionWorktreeBindingInput,
 } from "../session/session.js";
 import type { SessionUserInputItem } from "../session/session-input-items.js";
 
@@ -268,30 +267,6 @@ export function parseUpdateSessionRequest(value: unknown): UpdateSessionInput {
   };
 }
 
-export function parseClearSessionWorktreeBindingRequest(
-  value: unknown,
-): ClearSessionWorktreeBindingInput {
-  const body = record(value);
-  for (const key of Object.keys(body))
-    if (!["id", "path", "branch"].includes(key))
-      throw new ProtocolValidationError(
-        "Only the expected worktree binding may be supplied",
-        key,
-      );
-  const result = {
-    id: requiredString(body, "id"),
-    path: requiredString(body, "path"),
-    branch: requiredString(body, "branch"),
-  };
-  for (const [key, text] of Object.entries(result))
-    if (!text.trim() || text.length > 4096 || text.includes("\0"))
-      throw new ProtocolValidationError(
-        "Expected worktree binding field is invalid",
-        key,
-      );
-  return result;
-}
-
 export function parseAdmitPromptRequest(value: unknown): AdmitPromptRequest {
   const body = record(value);
   assertPromptMetadataAllowed(body);
@@ -487,7 +462,7 @@ export function parseCreateScheduledTaskRequest(
 
 export function parseUpdateScheduledTaskRequest(
   value: unknown,
-): UpdateScheduledTaskInput {
+): UpdateScheduledTaskRequest {
   const body = record(value);
   if ("id" in body) {
     throw new ProtocolValidationError("id cannot be changed", "id");
@@ -499,9 +474,14 @@ export function parseUpdateScheduledTaskRequest(
     integer: true,
     minimum: 0,
   });
+  const expectedUpdatedAt = optionalNumber(body, "expectedUpdatedAt", { integer: true, minimum: 0 });
+  if (typeof expectedUpdatedAt !== "number") {
+    throw new ProtocolValidationError("expectedUpdatedAt is required", "expectedUpdatedAt");
+  }
   const { id: _id, ...patch } = parsed;
   return {
     ...patch,
+    expectedUpdatedAt,
     ...(lastRunAt !== undefined
       ? { lastRunAt: lastRunAt as number | null }
       : {}),

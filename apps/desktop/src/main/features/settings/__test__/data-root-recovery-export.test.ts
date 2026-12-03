@@ -12,7 +12,10 @@ vi.mock("electron", () => ({ app: { isPackaged: false, getAppPath: () => "owned-
   relaunch: ({ args }: { args: string[] }) => shell.launches.push(args), quit: () => {} }, dialog: { showMessageBox: (options: unknown) => shell.dialog(options) } }))
 vi.mock("@vykor/server/daemon-host", () => ({ recoverDataRootMigration: (journal: string, options: { homeDir: string }) => shell.recover(journal, options) }))
 vi.mock("../git-settings-storage", () => ({ getGitSettings: () => ({}) }))
-afterEach(() => vi.useRealTimers())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllEnvs()
+})
 
 async function desktop(options: { savedOtherRoot?: boolean; selectorOnly?: boolean; environmentOnly?: boolean } = {}) {
   vi.resetModules()
@@ -60,6 +63,17 @@ async function desktop(options: { savedOtherRoot?: boolean; selectorOnly?: boole
   return { paths, homeDir, root, gate, settings, renderer, journal, recover: () => Promise.resolve(invoke({ sender } as never, journal)),
     cleanup: async () => { destroy(); await writer.release() } }
 }
+
+it("rejects whole-root recovery from a project-restricted Desktop before freezing its windows", async () => {
+  const d = await desktop()
+  vi.stubEnv("VYKOR_DESKTOP_SESSION_PROJECTS", "project-a")
+  try {
+    await expect(d.recover()).rejects.toThrow(/需要.*全.*授权/)
+    expect(d.renderer.frozen).toBe(false)
+    expect(d.settings.isDataRootMigrationShutdown()).toBe(false)
+    expect(shell.launches).toEqual([])
+  } finally { await d.cleanup() }
+})
 
 // Catches the missing failure cleanup: a real failed renderer ACK must reopen unchanged source IPC.
 it("resumes the unchanged unsealed source after recovery export failure and permits a successful IPC retry", async () => {

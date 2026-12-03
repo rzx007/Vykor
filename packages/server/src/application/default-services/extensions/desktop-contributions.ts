@@ -109,12 +109,14 @@ export async function desktopCatalog(
 }
 
 export async function desktopResource(
-  input: DesktopResourceRequest,
+  input: DesktopResourceRequest & { revision?: number },
   enabled: () => boolean,
 ) {
   if (!enabled()) throw new Error("desktop_resource_unavailable");
   const path = getInstalledPluginStorePath();
   const store = await readInstalledPluginStore(path);
+  if (input.revision !== undefined && input.revision !== store.revision)
+    throw new Error("desktop_catalog_changed");
   const record = installedWinners(store).winners.find(
     (r) => r.id === input.pluginId && r.scope === input.scope,
   );

@@ -4,6 +4,59 @@ import { describe, expect, it, vi } from "vitest";
 import { DaemonTerminalService } from "../daemon-terminal-service.js";
 
 describe("DaemonTerminalService scoped environments", () => {
+  it("rechecks startup admission after preparing and releases the target when permission ends", async () => {
+    const session = { id: "terminal", cwd: process.cwd(), projectId: "project" } as any;
+    const document = new AbortController();
+    const release = vi.fn(async () => {});
+    const spawnPty = vi.fn(() => fakePty().value);
+    const service = new DaemonTerminalService({ getProject: () => undefined, getSession: () => session }, {
+      getSettingsForCwd: async () => ({} as any),
+      acquireEnvironment: async () => ({
+        info: { kind: "native" }, workspace: { executionRoot: session.cwd }, release,
+        terminal: { prepare: async () => {
+          document.abort();
+          return { command: "unused", args: [], hostCwd: session.cwd, executionCwd: session.cwd, shell: "unused", close: async () => {} };
+        } },
+      } as any),
+      spawnPty,
+    });
+    try {
+      await expect(service.create({ scope: { kind: "session", sessionId: session.id }, runtime: "environment", cols: 80, rows: 24 },
+        () => document.signal.throwIfAborted())).rejects.toMatchObject({ name: "AbortError" });
+      expect(spawnPty).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledOnce();
+      await expect(service.list()).resolves.toEqual([]);
+    } finally { await service.dispose(); }
+  });
+
+  it("selects the shell and arguments for the daemon execution environment", async () => {
+    const session = { id: "wsl-terminal", cwd: process.cwd() } as any;
+    const prepare = vi.fn(async (options) => ({
+      command: "wsl.exe", args: options.shellArgs,
+      environmentKind: "wsl", hostCwd: process.cwd(), executionCwd: "/daemon/workspace", shell: options.shell,
+      signal: async () => {}, close: async () => {},
+    }));
+    const service = new DaemonTerminalService({ getProject: () => undefined, getSession: () => session }, {
+      getSettingsForCwd: async () => ({} as any),
+      acquireEnvironment: async () => ({
+        info: { kind: "wsl" }, workspace: { executionRoot: "/daemon/workspace" },
+        terminal: { prepare }, release: async () => {},
+      } as any),
+      spawnPty: () => fakePty().value,
+    });
+    try {
+      const terminal = await service.create({
+        scope: { kind: "session", sessionId: session.id }, runtime: "environment", cols: 80, rows: 24,
+        shellPreferences: { native: { executable: "C:\\client-only.exe" }, wsl: { executable: "/bin/bash", args: ["--noprofile"] } },
+        env: { MODE: "terminal" },
+      });
+      expect(terminal).toMatchObject({ cwd: "/daemon/workspace", shell: "/bin/bash" });
+      expect(prepare).toHaveBeenCalledWith(expect.objectContaining({
+        cwd: "/daemon/workspace", shell: "/bin/bash", shellArgs: ["--noprofile"], env: { MODE: "terminal" },
+      }));
+    } finally { await service.dispose(); }
+  });
+
   it("excludes manual terminals from every Agent Job operation without relying on listing", async () => {
     const session = { id: "manual-terminal-owner", cwd: process.cwd() } as any;
     const pty = fakePty();

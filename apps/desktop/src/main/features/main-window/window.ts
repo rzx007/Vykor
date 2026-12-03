@@ -30,11 +30,12 @@ import {
   desktopPluginAppDocuments,
 } from "../plugin-apps/document-protocol"
 import { getDesktopPluginAppService } from "../plugin-apps/service-runtime"
+import { desktopSessionService } from "../session/session-service"
 import {
   attachPluginAppWindowPolicy,
   isPluginAppExternalOpenBlocked,
 } from "../plugin-apps/window-policy"
-import { pathToFileURL } from "node:url"
+import { rendererDocument } from "../../core/services/renderer-origin"
 import {
   getWindowMaterialPreference,
   setWindowMaterialPreference,
@@ -106,9 +107,10 @@ export function createMainWindow(ctx: AppContext): BrowserWindow {
       },
     },
     onCreated: (win) => {
+      desktopSessionService.bindings.documentSignal(win.webContents)
       getDesktopPluginAppService()?.registerOwner(
         win.webContents,
-        ctx.paths.rendererUrl ?? pathToFileURL(ctx.paths.indexHtml).href
+        rendererDocument(ctx.paths).href
       )
       attachPluginAppWindowPolicy(
         win.webContents,

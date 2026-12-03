@@ -1,5 +1,5 @@
 import { BusinessDataChannels, type BusinessDataKey } from "../shared/business-data-types"
-import { ipcRenderer, webUtils } from "electron"
+import { ipcRenderer } from "electron"
 import type { DesktopWindowThemeSource } from "../shared/window-theme-types"
 import type {
   DesktopComputerActivityUpdate,
@@ -14,11 +14,9 @@ import {
 } from "../shared/terminal-settings-types"
 import { GitSettingsChannels } from "../shared/git-settings-types"
 import { MaintenanceSettingsChannels } from "../shared/maintenance-settings-types"
-import { RuntimeSettingsChannels } from "../shared/runtime-settings-types"
 import { NotificationSettingsChannels } from "../shared/notification-settings-types"
 import { PersonalizationManagementChannels } from "../shared/personalization-management-types"
 import { ConfigurationSettingsChannels } from "../shared/configuration-settings-types"
-import { ProviderDefaultsChannels } from "../shared/provider-defaults-types"
 
 import {
   IpcChannels,
@@ -27,22 +25,17 @@ import {
   type IpcInvokeMap,
   type TrayNotificationOptions,
 } from "../shared/ipc-channels"
-import type { DesktopTerminalEvent } from "../shared/terminal-types"
 import type {
-  DesktopAuxSessionUpdate,
   DesktopDaemonStatus,
-  DesktopSessionUpdate,
 } from "../shared/session-types"
 import type { DesktopAPI } from "../shared/desktop-api-contract"
 import {
   DesktopExtensionChannels as ext,
   DesktopExtensionEvents,
-  type DesktopExtensionSnapshot,
+  type DesktopExtensionHostSnapshot,
   type DesktopExtensionsAPI,
 } from "../shared/desktop-extension-types"
-import type { DesktopAttachmentUploadEvent } from "../shared/attachment-types"
 import type { DesktopUpdateState } from "../shared/update-types"
-import type { DesktopActivityUpdate } from "../shared/activity-types"
 import {
   parseWindowMaterialArguments,
   type DesktopWindowMaterialPreference,
@@ -53,6 +46,9 @@ const invoke = <C extends IpcChannel>(
   channel: C,
   ...args: IpcInvokeMap[C]["args"]
 ): Promise<IpcInvokeMap[C]["result"]> => ipcRenderer.invoke(channel, ...args)
+
+export const classifyLegacySessions = (ids: string[]) =>
+  invoke(BusinessDataChannels.classifySessions, ids)
 
 export const desktopAPI = {
   businessData: {
@@ -69,7 +65,6 @@ export const desktopAPI = {
     ) => invoke(BusinessDataChannels.importLegacy, key, value, digest, unresolvedSessionIds),
     acknowledgeUnresolvedComposer: (digest: string) =>
       invoke(BusinessDataChannels.acknowledgeUnresolved, digest),
-    classifySessions: (ids: string[]) => invoke(BusinessDataChannels.classifySessions, ids),
     flush: () => invoke(BusinessDataChannels.flush),
     onFlushRequested: (
       listener: (freeze?: boolean) => Promise<void>,
@@ -93,12 +88,6 @@ export const desktopAPI = {
       }
     },
   },
-  workflows: {
-    read: (input: IpcInvokeMap[typeof IpcChannels.workflowRead]["args"][0]) =>
-      invoke(IpcChannels.workflowRead, input),
-    cancel: (input: IpcInvokeMap[typeof IpcChannels.workflowCancel]["args"][0]) =>
-      invoke(IpcChannels.workflowCancel, input),
-  },
   desktopExtensions: {
     snapshot: () => invoke(ext.snapshot),
     savePreference: (input) => invoke(ext.savePreference, input),
@@ -108,8 +97,6 @@ export const desktopAPI = {
     setSessionRoute: (input) => invoke(ext.setSessionRoute, input),
     setFrameVisible: (input) => invoke(ext.setFrameVisible, input),
     actionTarget: (input) => invoke(ext.actionTarget, input),
-    mountComponent: (input) => invoke(ext.mountComponent, input),
-    componentInsert: (input) => invoke(ext.componentInsert, input),
     confirmSessionAction: (input) => invoke(ext.confirmSessionAction, input),
     discardSessionAction: (input) => invoke(ext.discardSessionAction, input),
     onSessionChanged: (listener) => {
@@ -125,7 +112,7 @@ export const desktopAPI = {
     request: (input) => invoke(ext.request, input),
     release: (input) => invoke(ext.release, input),
     onChanged: (listener) => {
-      const handle = (_event: Electron.IpcRendererEvent, snapshot: DesktopExtensionSnapshot) =>
+      const handle = (_event: Electron.IpcRendererEvent, snapshot: DesktopExtensionHostSnapshot) =>
         listener(snapshot)
       ipcRenderer.on(DesktopExtensionEvents.changed, handle)
       return () => {
@@ -164,9 +151,9 @@ export const desktopAPI = {
     updateModelContext: (
       input: IpcInvokeMap[typeof IpcChannels.pluginAppsUpdateModelContext]["args"][0]
     ) => invoke(IpcChannels.pluginAppsUpdateModelContext, input),
+    preparePromptContexts: (input: IpcInvokeMap[typeof IpcChannels.pluginAppsPreparePromptContexts]["args"][0]) =>
+      invoke(IpcChannels.pluginAppsPreparePromptContexts, input),
 
-    catalog: (input: IpcInvokeMap[typeof IpcChannels.pluginAppsCatalog]["args"][0]) =>
-      invoke(IpcChannels.pluginAppsCatalog, input),
     open: (input: IpcInvokeMap[typeof IpcChannels.pluginAppsOpen]["args"][0]) =>
       invoke(IpcChannels.pluginAppsOpen, input),
     mount: (input: IpcInvokeMap[typeof IpcChannels.pluginAppsMount]["args"][0]) =>
@@ -201,15 +188,6 @@ export const desktopAPI = {
       return () => {
         ipcRenderer.removeListener("plugin-apps:revoked", wrapped)
       }
-    },
-  },
-  activity: {
-    open: () => invoke(IpcChannels.activityOpen),
-    onUpdated: (listener: (update: DesktopActivityUpdate) => void): (() => void) => {
-      const wrapped = (_event: Electron.IpcRendererEvent, update: DesktopActivityUpdate): void =>
-        listener(update)
-      ipcRenderer.on(IpcEvents.activityUpdated, wrapped)
-      return () => ipcRenderer.removeListener(IpcEvents.activityUpdated, wrapped)
     },
   },
   app: {
@@ -282,13 +260,12 @@ export const desktopAPI = {
     },
   },
   tray: {
-    flash: () => invoke(IpcChannels.trayFlash),
-    stopFlash: () => invoke(IpcChannels.trayStopFlash),
     notify: (options: TrayNotificationOptions) => invoke(IpcChannels.trayNotify, options),
-    onNotificationClick: (listener: (sessionId: string) => void): (() => void) => {
+    onNotificationClick: (listener: (sessionId: string, libraryID: string) => void): (() => void) => {
       let active = true
-      const wrapped = (_event: Electron.IpcRendererEvent, sessionId: string): void => {
-        if (active && typeof sessionId === "string" && sessionId) listener(sessionId)
+      const wrapped = (_event: Electron.IpcRendererEvent, sessionId: unknown, libraryID: unknown): void => {
+        if (active && typeof sessionId === "string" && sessionId.trim() &&
+          typeof libraryID === "string" && libraryID.trim()) listener(sessionId, libraryID)
       }
       ipcRenderer.on(IpcEvents.trayNotificationClicked, wrapped)
       void invoke(IpcChannels.trayNotificationReady).catch(() => undefined)
@@ -325,6 +302,8 @@ export const desktopAPI = {
     listOpeners: () => invoke(IpcChannels.workspaceListOpeners),
     openWith: (input: IpcInvokeMap[typeof IpcChannels.workspaceOpenWith]["args"][0]) =>
       invoke(IpcChannels.workspaceOpenWith, input),
+    openAttachment: (input: IpcInvokeMap[typeof IpcChannels.workspaceOpenAttachment]["args"][0]) =>
+      invoke(IpcChannels.workspaceOpenAttachment, input),
   },
   git: {
     changes: (input: IpcInvokeMap[typeof IpcChannels.gitChanges]["args"][0]) =>
@@ -340,97 +319,10 @@ export const desktopAPI = {
     showTextMenu: (input: IpcInvokeMap[typeof IpcChannels.clipboardShowTextMenu]["args"][0]) =>
       invoke(IpcChannels.clipboardShowTextMenu, input),
   },
-  attachments: {
-    pickFiles: () => invoke(IpcChannels.attachmentPickFiles),
-    pickImages: () => invoke(IpcChannels.attachmentPickImages),
-    stageDroppedFiles: (files: readonly File[]) =>
-      invoke(
-        IpcChannels.attachmentStageDropped,
-        files
-          .map((file) => {
-            try {
-              return webUtils.getPathForFile(file)
-            } catch {
-              return ""
-            }
-          })
-          .filter((path): path is string => Boolean(path))
-      ),
-    uploadClipboardImage: (
-      input: IpcInvokeMap[typeof IpcChannels.attachmentUploadMemory]["args"][0]
-    ) => invoke(IpcChannels.attachmentUploadMemory, input),
-    startUpload: (input: IpcInvokeMap[typeof IpcChannels.attachmentStartUpload]["args"][0]) =>
-      invoke(IpcChannels.attachmentStartUpload, input),
-    cancelUpload: (input: IpcInvokeMap[typeof IpcChannels.attachmentCancelUpload]["args"][0]) =>
-      invoke(IpcChannels.attachmentCancelUpload, input),
-    retryUpload: (input: IpcInvokeMap[typeof IpcChannels.attachmentRetryUpload]["args"][0]) =>
-      invoke(IpcChannels.attachmentRetryUpload, input),
-    discardDraft: (input: IpcInvokeMap[typeof IpcChannels.attachmentDiscardDraft]["args"][0]) =>
-      invoke(IpcChannels.attachmentDiscardDraft, input),
-    deleteUnreferenced: (
-      input: IpcInvokeMap[typeof IpcChannels.attachmentDeleteUnreferenced]["args"][0]
-    ) => invoke(IpcChannels.attachmentDeleteUnreferenced, input),
-    readPreview: (input: IpcInvokeMap[typeof IpcChannels.attachmentReadPreview]["args"][0]) =>
-      invoke(IpcChannels.attachmentReadPreview, input),
-    readDocumentPreview: (
-      input: IpcInvokeMap[typeof IpcChannels.attachmentReadDocumentPreview]["args"][0]
-    ) => invoke(IpcChannels.attachmentReadDocumentPreview, input),
-    open: (input: IpcInvokeMap[typeof IpcChannels.attachmentOpen]["args"][0]) =>
-      invoke(IpcChannels.attachmentOpen, input),
-    saveAs: (input: IpcInvokeMap[typeof IpcChannels.attachmentSaveAs]["args"][0]) =>
-      invoke(IpcChannels.attachmentSaveAs, input),
-    scanStorage: () => invoke(IpcChannels.attachmentStorageScan),
-    repairStorage: () => invoke(IpcChannels.attachmentStorageRepair),
-    gcStorage: () => invoke(IpcChannels.attachmentStorageGc),
-    onUploadEvent: (listener: (event: DesktopAttachmentUploadEvent) => void): (() => void) => {
-      const wrapped = (
-        _event: Electron.IpcRendererEvent,
-        value: DesktopAttachmentUploadEvent
-      ): void => listener(value)
-      ipcRenderer.on(IpcEvents.attachmentUploadEvent, wrapped)
-      return () => ipcRenderer.removeListener(IpcEvents.attachmentUploadEvent, wrapped)
-    },
-  },
   terminal: {
-    create: (input: IpcInvokeMap[typeof IpcChannels.terminalCreate]["args"][0]) =>
-      invoke(IpcChannels.terminalCreate, input),
-    write: (input: IpcInvokeMap[typeof IpcChannels.terminalWrite]["args"][0]) =>
-      invoke(IpcChannels.terminalWrite, input),
-    resize: (input: IpcInvokeMap[typeof IpcChannels.terminalResize]["args"][0]) =>
-      invoke(IpcChannels.terminalResize, input),
-    read: (input: IpcInvokeMap[typeof IpcChannels.terminalRead]["args"][0]) =>
-      invoke(IpcChannels.terminalRead, input),
-    kill: (terminalId: string) => invoke(IpcChannels.terminalKill, terminalId),
-    list: () => invoke(IpcChannels.terminalList),
+    create: (input: IpcInvokeMap[typeof IpcChannels.terminalCreate]["args"][0], libraryID: string, connectionId: string) =>
+      invoke(IpcChannels.terminalCreate, input, libraryID, connectionId),
     listShells: () => invoke(IpcChannels.terminalListShells),
-    onEvent: (listener: (event: DesktopTerminalEvent) => void): (() => void) => {
-      const wrapped = (_event: Electron.IpcRendererEvent, value: DesktopTerminalEvent): void =>
-        listener(value)
-      ipcRenderer.on(IpcEvents.terminalData, wrapped)
-      ipcRenderer.on(IpcEvents.terminalStatus, wrapped)
-      ipcRenderer.on(IpcEvents.terminalExit, wrapped)
-      ipcRenderer.on(IpcEvents.terminalError, wrapped)
-      return () => {
-        ipcRenderer.removeListener(IpcEvents.terminalData, wrapped)
-        ipcRenderer.removeListener(IpcEvents.terminalStatus, wrapped)
-        ipcRenderer.removeListener(IpcEvents.terminalExit, wrapped)
-        ipcRenderer.removeListener(IpcEvents.terminalError, wrapped)
-      }
-    },
-  },
-  schedules: {
-    status: () => invoke(IpcChannels.scheduleStatus),
-    list: () => invoke(IpcChannels.scheduleList),
-    create: (input: IpcInvokeMap[typeof IpcChannels.scheduleCreate]["args"][0]) =>
-      invoke(IpcChannels.scheduleCreate, input),
-    update: (id: string, input: IpcInvokeMap[typeof IpcChannels.scheduleUpdate]["args"][1]) =>
-      invoke(IpcChannels.scheduleUpdate, id, input),
-    remove: (id: string) => invoke(IpcChannels.scheduleRemove, id),
-    runNow: (id: string) => invoke(IpcChannels.scheduleRunNow, id),
-    listRuns: (input: IpcInvokeMap[typeof IpcChannels.scheduleListRuns]["args"][0]) =>
-      invoke(IpcChannels.scheduleListRuns, input),
-    setRunUnread: (id: string, unread: boolean) =>
-      invoke(IpcChannels.scheduleSetRunUnread, id, unread),
   },
   notes: {
     organization: () => invoke(IpcChannels.noteOrganizationGet),
@@ -444,86 +336,14 @@ export const desktopAPI = {
     remove: (id: string) => invoke(IpcChannels.noteRemove, id),
     openDirectory: () => invoke(IpcChannels.noteOpenDirectory),
   },
-  providers: {
-    snapshot: (input?: { refresh?: boolean }) =>
-      input ? invoke(IpcChannels.providerSnapshot, input) : invoke(IpcChannels.providerSnapshot),
-    connect: (input: IpcInvokeMap[typeof IpcChannels.providerConnect]["args"][0]) =>
-      invoke(IpcChannels.providerConnect, input),
-    activate: (input: IpcInvokeMap[typeof IpcChannels.providerActivate]["args"][0]) =>
-      invoke(IpcChannels.providerActivate, input),
-    disconnect: (input: IpcInvokeMap[typeof IpcChannels.providerDisconnect]["args"][0]) =>
-      invoke(IpcChannels.providerDisconnect, input),
-    updateCatalogHeaders: (
-      input: IpcInvokeMap[typeof IpcChannels.providerCatalogHeadersUpdate]["args"][0]
-    ) => invoke(IpcChannels.providerCatalogHeadersUpdate, input),
-    createCustom: (input: IpcInvokeMap[typeof IpcChannels.providerCustomCreate]["args"][0]) =>
-      invoke(IpcChannels.providerCustomCreate, input),
-    updateCustom: (input: IpcInvokeMap[typeof IpcChannels.providerCustomUpdate]["args"][0]) =>
-      invoke(IpcChannels.providerCustomUpdate, input),
-    removeCustom: (input: IpcInvokeMap[typeof IpcChannels.providerCustomRemove]["args"][0]) =>
-      invoke(IpcChannels.providerCustomRemove, input),
-  },
-  mcp: {
-    snapshot: () => invoke(IpcChannels.mcpSnapshot),
-    getConfig: (input: IpcInvokeMap[typeof IpcChannels.mcpGetConfig]["args"][0]) =>
-      invoke(IpcChannels.mcpGetConfig, input),
-    exportConfig: () => invoke(IpcChannels.mcpExportConfig),
-    add: (input: IpcInvokeMap[typeof IpcChannels.mcpAdd]["args"][0]) =>
-      invoke(IpcChannels.mcpAdd, input),
-    update: (input: IpcInvokeMap[typeof IpcChannels.mcpUpdate]["args"][0]) =>
-      invoke(IpcChannels.mcpUpdate, input),
-    remove: (input: IpcInvokeMap[typeof IpcChannels.mcpRemove]["args"][0]) =>
-      invoke(IpcChannels.mcpRemove, input),
-    setEnabled: (input: IpcInvokeMap[typeof IpcChannels.mcpSetEnabled]["args"][0]) =>
-      invoke(IpcChannels.mcpSetEnabled, input),
-    login: (input: IpcInvokeMap[typeof IpcChannels.mcpLogin]["args"][0]) =>
-      invoke(IpcChannels.mcpLogin, input),
-    loginStatus: (input: IpcInvokeMap[typeof IpcChannels.mcpLoginStatus]["args"][0]) =>
-      invoke(IpcChannels.mcpLoginStatus, input),
-    cancelLogin: (input: IpcInvokeMap[typeof IpcChannels.mcpCancelLogin]["args"][0]) =>
-      invoke(IpcChannels.mcpCancelLogin, input),
-    logout: (input: IpcInvokeMap[typeof IpcChannels.mcpLogout]["args"][0]) =>
-      invoke(IpcChannels.mcpLogout, input),
-  },
-  connections: {
-    snapshot: () => invoke(IpcChannels.connectionsSnapshot),
-    runtimeStatus: () => invoke(IpcChannels.connectionsRuntimeStatus),
-    connect: (input: IpcInvokeMap[typeof IpcChannels.connectionsFeishuConnect]["args"][0]) =>
-      invoke(IpcChannels.connectionsFeishuConnect, input),
-    patch: (input: IpcInvokeMap[typeof IpcChannels.connectionsFeishuPatch]["args"][0]) =>
-      invoke(IpcChannels.connectionsFeishuPatch, input),
-    remove: () => invoke(IpcChannels.connectionsFeishuRemove),
-    allowAdd: (input: IpcInvokeMap[typeof IpcChannels.connectionsFeishuAllowAdd]["args"][0]) =>
-      invoke(IpcChannels.connectionsFeishuAllowAdd, input),
-    allowRemove: (key: string) => invoke(IpcChannels.connectionsFeishuAllowRemove, key),
-    startRegistration: (
-      input: IpcInvokeMap[typeof IpcChannels.connectionsFeishuRegistrationStart]["args"][0]
-    ) => invoke(IpcChannels.connectionsFeishuRegistrationStart, input),
-    registrationStatus: () => invoke(IpcChannels.connectionsFeishuRegistrationStatus),
-    cancelRegistration: () => invoke(IpcChannels.connectionsFeishuRegistrationCancel),
-    startRuntime: () => invoke(IpcChannels.connectionsRuntimeStart),
-    stopRuntime: () => invoke(IpcChannels.connectionsRuntimeStop),
-  },
   settings: {
     snapshot: () => invoke(IpcChannels.settingsSnapshot),
-    updateCustomInstructions: (
-      input: IpcInvokeMap[typeof IpcChannels.settingsUpdateCustomInstructions]["args"][0]
-    ) => invoke(IpcChannels.settingsUpdateCustomInstructions, input),
-    updateMemorySettings: (
-      input: IpcInvokeMap[typeof IpcChannels.settingsUpdateMemorySettings]["args"][0]
-    ) => invoke(IpcChannels.settingsUpdateMemorySettings, input),
     updateNotificationMode: (
       input: IpcInvokeMap[typeof IpcChannels.settingsUpdateNotificationMode]["args"][0]
     ) => invoke(IpcChannels.settingsUpdateNotificationMode, input),
     updateNotificationSounds: (
       input: IpcInvokeMap[typeof IpcChannels.settingsUpdateNotificationSounds]["args"][0]
     ) => invoke(IpcChannels.settingsUpdateNotificationSounds, input),
-    updateAgentEnvironment: (
-      input: IpcInvokeMap[typeof IpcChannels.settingsUpdateAgentEnvironment]["args"][0]
-    ) => invoke(IpcChannels.settingsUpdateAgentEnvironment, input),
-    updateReasoningVisibility: (
-      input: IpcInvokeMap[typeof IpcChannels.settingsUpdateReasoningVisibility]["args"][0]
-    ) => invoke(IpcChannels.settingsUpdateReasoningVisibility, input),
     updateBrowserDeveloperMode: (
       input: IpcInvokeMap[typeof IpcChannels.settingsUpdateBrowserDeveloperMode]["args"][0]
     ) => invoke(IpcChannels.settingsUpdateBrowserDeveloperMode, input),
@@ -558,19 +378,10 @@ export const desktopAPI = {
     },
   },
   gitSettings: {
-    snapshot: (input) => invoke(GitSettingsChannels.snapshot, input),
+    readLocal: () => invoke(GitSettingsChannels.local),
     readPreferences: () => invoke(GitSettingsChannels.readPreferences),
     updatePreferences: (input) => invoke(GitSettingsChannels.preferences, input),
-    updateIdentity: (input) => invoke(GitSettingsChannels.identity, input),
-    cleanup: (input) => invoke(GitSettingsChannels.cleanup, input),
-    markDisposable: (input) => invoke(GitSettingsChannels.markDisposable, input),
-    chooseDirectory: () => invoke(GitSettingsChannels.chooseDirectory),
-  },
-  runtimeSettings: {
-    snapshot: (input) => invoke(RuntimeSettingsChannels.snapshot, input),
-    save: (input) => invoke(RuntimeSettingsChannels.save, input),
-    check: (input) => invoke(RuntimeSettingsChannels.check, input),
-    restart: (input) => invoke(RuntimeSettingsChannels.restart, input),
+    updateLocalIdentity: (input) => invoke(GitSettingsChannels.localIdentity, input),
   },
   notificationSettings: {
     snapshot: () => invoke(NotificationSettingsChannels.snapshot),
@@ -578,75 +389,34 @@ export const desktopAPI = {
     updateEvents: (input) => invoke(NotificationSettingsChannels.updateEvents, input),
     test: () => invoke(NotificationSettingsChannels.test),
     openSystemSettings: () => invoke(NotificationSettingsChannels.openSystemSettings),
-    resolveSession: (sessionId) => invoke(NotificationSettingsChannels.resolveSession, sessionId),
   },
   personalizationManagement: {
-    snapshot: (input) => invoke(PersonalizationManagementChannels.snapshot, input),
-    updateConfiguration: (input) =>
-      invoke(PersonalizationManagementChannels.updateConfiguration, input),
-    updateEntry: (input) => invoke(PersonalizationManagementChannels.updateEntry, input),
-    removeEntry: (input) => invoke(PersonalizationManagementChannels.removeEntry, input),
-    clearEntries: (input) => invoke(PersonalizationManagementChannels.clearEntries, input),
     openRule: (input) => invoke(PersonalizationManagementChannels.openRule, input),
     openDirectory: (input) => invoke(PersonalizationManagementChannels.openDirectory, input),
   },
   configurationSettings: {
-    limits: () => invoke(ConfigurationSettingsChannels.limits),
-    updateLimits: (input) => invoke(ConfigurationSettingsChannels.updateLimits, input),
-    review: () => invoke(ConfigurationSettingsChannels.review),
-    updateReview: (input) => invoke(ConfigurationSettingsChannels.updateReview, input),
-    exportFile: (categories) => invoke(ConfigurationSettingsChannels.exportFile, categories),
-    previewImport: () => invoke(ConfigurationSettingsChannels.previewImport),
-    applyImport: (input) => invoke(ConfigurationSettingsChannels.applyImport, input),
-  },
-  providerDefaults: {
-    snapshot: () => invoke(ProviderDefaultsChannels.snapshot),
-    updateEffort: (input) => invoke(ProviderDefaultsChannels.updateEffort, input),
-    test: (input) => invoke(ProviderDefaultsChannels.test, input),
+    saveFile: (value) => invoke(ConfigurationSettingsChannels.saveFile, value),
+    readFile: () => invoke(ConfigurationSettingsChannels.readFile),
   },
   maintenance: {
     dataRootInfo: () => invoke(MaintenanceSettingsChannels.dataRootInfo),
     inspectDataRoot: (target) => invoke(MaintenanceSettingsChannels.inspectDataRoot, target),
     migrateDataRoot: (target) => invoke(MaintenanceSettingsChannels.migrateDataRoot, target),
     recoverDataRoot: (journal) => invoke(MaintenanceSettingsChannels.recoverDataRoot, journal),
-    usage: (filter) => invoke(MaintenanceSettingsChannels.usage, filter),
-    price: (price) => invoke(MaintenanceSettingsChannels.price, price),
-    budget: (budget) => invoke(MaintenanceSettingsChannels.budget, budget),
-    exportUsage: (filter, format) =>
-      invoke(MaintenanceSettingsChannels.exportUsage, filter, format),
-    storage: () => invoke(MaintenanceSettingsChannels.storage),
+    exportUsage: (input) => invoke(MaintenanceSettingsChannels.exportUsage, input),
     openDirectory: () => invoke(MaintenanceSettingsChannels.openDirectory),
     chooseDirectory: () => invoke(MaintenanceSettingsChannels.chooseDirectory),
-    backup: (input) => invoke(MaintenanceSettingsChannels.backup, input),
-    verifyBackup: (source) => invoke(MaintenanceSettingsChannels.verifyBackup, source),
-    restore: (input) => invoke(MaintenanceSettingsChannels.restore, input),
-    switchData: (directory) => invoke(MaintenanceSettingsChannels.switchData, directory),
-    diagnose: (input) => invoke(MaintenanceSettingsChannels.diagnose, input),
-    cancelDiagnosis: (input) => invoke(MaintenanceSettingsChannels.cancelDiagnosis, input),
-    exportDiagnostics: (filter, kind) =>
-      invoke(MaintenanceSettingsChannels.exportDiagnostics, filter, kind),
+    backup: (input, connectionId) => invoke(MaintenanceSettingsChannels.backup, input, connectionId),
+    verifyBackup: (source, connectionId) => invoke(MaintenanceSettingsChannels.verifyBackup, source, connectionId),
+    restore: (input, connectionId) => invoke(MaintenanceSettingsChannels.restore, input, connectionId),
+    diagnosticHost: () => invoke(MaintenanceSettingsChannels.diagnosticHost),
+    exportDiagnostics: (input) => invoke(MaintenanceSettingsChannels.exportDiagnostics, input),
     reconnect: () => invoke(MaintenanceSettingsChannels.reconnect),
-    restart: () => invoke(MaintenanceSettingsChannels.restart),
-    cleanupPreview: (input) => invoke(MaintenanceSettingsChannels.cleanupPreview, input),
-    cleanupExecute: (input) => invoke(MaintenanceSettingsChannels.cleanupExecute, input),
-    cleanupAudits: () => invoke(MaintenanceSettingsChannels.cleanupAudits),
-    diagnosticDetails: () => invoke(MaintenanceSettingsChannels.diagnosticDetails),
-    updateDiagnosticDetails: (minutes) =>
-      invoke(MaintenanceSettingsChannels.updateDiagnosticDetails, minutes),
-    storagePolicy: () => invoke(MaintenanceSettingsChannels.storagePolicy),
-    updateStoragePolicy: (input) => invoke(MaintenanceSettingsChannels.updateStoragePolicy, input),
+    restart: (connectionId) => invoke(MaintenanceSettingsChannels.restart, connectionId),
   },
   permissionSettings: {
-    snapshot: () => invoke(IpcChannels.permissionSettingsSnapshot),
-    update: (input: IpcInvokeMap[typeof IpcChannels.permissionSettingsUpdate]["args"][0]) =>
-      invoke(IpcChannels.permissionSettingsUpdate, input),
-    updateIsolation: (
-      input: IpcInvokeMap[typeof IpcChannels.permissionSettingsUpdateIsolation]["args"][0]
-    ) => invoke(IpcChannels.permissionSettingsUpdateIsolation, input),
-    check: (input: IpcInvokeMap[typeof IpcChannels.permissionSettingsCheck]["args"][0]) =>
-      invoke(IpcChannels.permissionSettingsCheck, input),
-    revoke: (input: IpcInvokeMap[typeof IpcChannels.permissionSettingsRevoke]["args"][0]) =>
-      invoke(IpcChannels.permissionSettingsRevoke, input),
+    browserSnapshot: () => invoke(IpcChannels.browserPermissionSettings),
+    revokeBrowser: (input) => invoke(IpcChannels.browserRevokeApproval, input),
   },
   daemonAutoStart: {
     snapshot: () => invoke(IpcChannels.daemonAutoStartSnapshot),
@@ -657,64 +427,9 @@ export const desktopAPI = {
   plugins: {
     loadIcon: (input: IpcInvokeMap[typeof IpcChannels.pluginLoadIcon]["args"][0]) =>
       invoke(IpcChannels.pluginLoadIcon, input),
-    snapshot: (input: IpcInvokeMap[typeof IpcChannels.pluginSnapshot]["args"][0]) =>
-      invoke(IpcChannels.pluginSnapshot, input),
-    enable: (input: IpcInvokeMap[typeof IpcChannels.pluginEnable]["args"][0]) =>
-      invoke(IpcChannels.pluginEnable, input),
-    disable: (input: IpcInvokeMap[typeof IpcChannels.pluginDisable]["args"][0]) =>
-      invoke(IpcChannels.pluginDisable, input),
-    uninstall: (input: IpcInvokeMap[typeof IpcChannels.pluginUninstall]["args"][0]) =>
-      invoke(IpcChannels.pluginUninstall, input),
-    reload: (input: IpcInvokeMap[typeof IpcChannels.pluginReload]["args"][0]) =>
-      invoke(IpcChannels.pluginReload, input),
-    importArchive: (input: IpcInvokeMap[typeof IpcChannels.pluginImportArchive]["args"][0]) =>
-      invoke(IpcChannels.pluginImportArchive, input),
-    confirmArchive: (input: IpcInvokeMap[typeof IpcChannels.pluginConfirmArchive]["args"][0]) =>
-      invoke(IpcChannels.pluginConfirmArchive, input),
-    cancelArchive: (input: IpcInvokeMap[typeof IpcChannels.pluginCancelArchive]["args"][0]) =>
-      invoke(IpcChannels.pluginCancelArchive, input),
-    marketplaceCatalog: (input: IpcInvokeMap[typeof IpcChannels.marketplaceCatalog]["args"][0]) =>
-      invoke(IpcChannels.marketplaceCatalog, input),
-    marketplaceSources: (input: IpcInvokeMap[typeof IpcChannels.marketplaceSources]["args"][0]) =>
-      invoke(IpcChannels.marketplaceSources, input),
-    marketplaceAddSource: (
-      input: IpcInvokeMap[typeof IpcChannels.marketplaceAddSource]["args"][0]
-    ) => invoke(IpcChannels.marketplaceAddSource, input),
-    marketplaceSetSourceEnabled: (
-      input: IpcInvokeMap[typeof IpcChannels.marketplaceSetSourceEnabled]["args"][0]
-    ) => invoke(IpcChannels.marketplaceSetSourceEnabled, input),
-    marketplaceRemoveSource: (
-      input: IpcInvokeMap[typeof IpcChannels.marketplaceRemoveSource]["args"][0]
-    ) => invoke(IpcChannels.marketplaceRemoveSource, input),
-    marketplacePreview: (input: IpcInvokeMap[typeof IpcChannels.marketplacePreview]["args"][0]) =>
-      invoke(IpcChannels.marketplacePreview, input),
-    marketplaceConfirm: (input: IpcInvokeMap[typeof IpcChannels.marketplaceConfirm]["args"][0]) =>
-      invoke(IpcChannels.marketplaceConfirm, input),
-    marketplaceCancel: (input: IpcInvokeMap[typeof IpcChannels.marketplaceCancel]["args"][0]) =>
-      invoke(IpcChannels.marketplaceCancel, input),
-    marketplaceOperation: (
-      input: IpcInvokeMap[typeof IpcChannels.marketplaceOperation]["args"][0]
-    ) => invoke(IpcChannels.marketplaceOperation, input),
-    importGit: (input: IpcInvokeMap[typeof IpcChannels.pluginImportGit]["args"][0]) =>
-      invoke(IpcChannels.pluginImportGit, input),
-    confirmGit: (input: IpcInvokeMap[typeof IpcChannels.pluginConfirmGit]["args"][0]) =>
-      invoke(IpcChannels.pluginConfirmGit, input),
-    cancelGit: (input: IpcInvokeMap[typeof IpcChannels.pluginCancelGit]["args"][0]) =>
-      invoke(IpcChannels.pluginCancelGit, input),
-  },
-  skills: {
-    marketplace: () => invoke(IpcChannels.skillMarketplace),
-    installMarketplace: (
-      input: IpcInvokeMap[typeof IpcChannels.skillMarketplaceInstall]["args"][0]
-    ) => invoke(IpcChannels.skillMarketplaceInstall, input),
-    snapshot: (input: IpcInvokeMap[typeof IpcChannels.skillSnapshot]["args"][0]) =>
-      invoke(IpcChannels.skillSnapshot, input),
-    remove: (input: IpcInvokeMap[typeof IpcChannels.skillRemove]["args"][0]) =>
-      invoke(IpcChannels.skillRemove, input),
   },
   computer: {
     isAvailable: async () => (await invoke(IpcChannels.computerAvailability)) === "ready",
-    getAvailability: () => invoke(IpcChannels.computerAvailability),
     getSettings: () => invoke(IpcChannels.computerSettingsGet),
     updateSettings: (update) => invoke(IpcChannels.computerSettingsUpdate, update),
     onInteraction: (handler: (event: DesktopComputerInteractionEvent) => void) => {
@@ -743,104 +458,23 @@ export const desktopAPI = {
     revokeAppGrant: (id: string) => invoke(IpcChannels.computerRevokeAppGrant, id),
   },
   sessions: {
-    readAgentActivity: (input: IpcInvokeMap[typeof IpcChannels.sessionAgentActivity]["args"][0]) =>
-      invoke(IpcChannels.sessionAgentActivity, input),
-    bootstrap: () => invoke(IpcChannels.sessionBootstrap),
-    list: () => invoke(IpcChannels.sessionList),
-    search: (input: IpcInvokeMap[typeof IpcChannels.sessionSearch]["args"][0]) =>
-      invoke(IpcChannels.sessionSearch, input),
+    connect: () => invoke(IpcChannels.sessionConnect),
+    hostInfo: () => invoke(IpcChannels.sessionHostInfo),
+    localProjectAvailability: (paths: string[]) => invoke(IpcChannels.sessionLocalProjectAvailability, paths),
     daemonStatus: () => invoke(IpcChannels.sessionDaemonStatus),
     chooseProject: () => invoke(IpcChannels.sessionChooseProject),
     readLocalProjectDirectory: (path: string) =>
       invoke(IpcChannels.sessionReadLocalProjectDirectory, path),
-    inspectProject: (path: string) => invoke(IpcChannels.sessionInspectProject, path),
-    listCommands: (cwd: string) => invoke(IpcChannels.sessionListCommands, cwd),
-    getComposerCatalog: (cwd: string, sessionId?: string) =>
-      invoke(IpcChannels.sessionGetComposerCatalog, cwd, sessionId),
-    compact: (input: IpcInvokeMap[typeof IpcChannels.sessionCompact]["args"][0]) =>
-      invoke(IpcChannels.sessionCompact, input),
-    getGoal: (input: IpcInvokeMap[typeof IpcChannels.sessionGoalGet]["args"][0]) =>
-      invoke(IpcChannels.sessionGoalGet, input),
-    getMessagePart: (input: IpcInvokeMap[typeof IpcChannels.sessionMessagePartGet]["args"][0]) =>
-      invoke(IpcChannels.sessionMessagePartGet, input),
-    readToolImagePreview: (
-      input: IpcInvokeMap[typeof IpcChannels.sessionToolImagePreview]["args"][0]
-    ) => invoke(IpcChannels.sessionToolImagePreview, input),
-    createGoal: (input: IpcInvokeMap[typeof IpcChannels.sessionGoalCreate]["args"][0]) =>
-      invoke(IpcChannels.sessionGoalCreate, input),
-    updateGoal: (input: IpcInvokeMap[typeof IpcChannels.sessionGoalUpdate]["args"][0]) =>
-      invoke(IpcChannels.sessionGoalUpdate, input),
-    goalAction: (input: IpcInvokeMap[typeof IpcChannels.sessionGoalAction]["args"][0]) =>
-      invoke(IpcChannels.sessionGoalAction, input),
-    renameProject: (input: IpcInvokeMap[typeof IpcChannels.projectRename]["args"][0]) =>
-      invoke(IpcChannels.projectRename, input),
-    setProjectPinned: (input: IpcInvokeMap[typeof IpcChannels.projectSetPinned]["args"][0]) =>
-      invoke(IpcChannels.projectSetPinned, input),
-    setProjectDefaultShell: (
-      input: IpcInvokeMap[typeof IpcChannels.projectSetDefaultShell]["args"][0]
-    ) => invoke(IpcChannels.projectSetDefaultShell, input),
-    removeProject: (path: string) => invoke(IpcChannels.projectRemove, path),
-    rebindProject: (projectId: string) => invoke(IpcChannels.projectRebind, projectId),
-    checkoutBranch: (input: IpcInvokeMap[typeof IpcChannels.projectCheckoutBranch]["args"][0]) =>
-      invoke(IpcChannels.projectCheckoutBranch, input),
-    createBranch: (input: IpcInvokeMap[typeof IpcChannels.projectCreateBranch]["args"][0]) =>
-      invoke(IpcChannels.projectCreateBranch, input),
-    create: (input: IpcInvokeMap[typeof IpcChannels.sessionCreate]["args"][0]) =>
-      invoke(IpcChannels.sessionCreate, input),
-    open: (sessionId: string) => invoke(IpcChannels.sessionOpen, sessionId),
-    openAux: (input: IpcInvokeMap[typeof IpcChannels.sessionAuxOpen]["args"][0]) =>
-      invoke(IpcChannels.sessionAuxOpen, input),
-    closeAux: (input: IpcInvokeMap[typeof IpcChannels.sessionAuxClose]["args"][0]) =>
-      invoke(IpcChannels.sessionAuxClose, input),
-    acknowledgeUpdate: (ack: IpcInvokeMap[typeof IpcChannels.sessionUpdateAck]["args"][0]) =>
-      invoke(IpcChannels.sessionUpdateAck, ack),
-    requestUpdateResync: (
-      request: IpcInvokeMap[typeof IpcChannels.sessionUpdateResync]["args"][0]
-    ) => invoke(IpcChannels.sessionUpdateResync, request),
-    fork: (input: IpcInvokeMap[typeof IpcChannels.sessionFork]["args"][0]) =>
-      invoke(IpcChannels.sessionFork, input),
-    close: () => invoke(IpcChannels.sessionClose),
+    bindHostSession: (sessionId: string) => invoke(IpcChannels.sessionBindHost, sessionId),
+    bindHostAgent: (input: IpcInvokeMap[typeof IpcChannels.sessionBindHostAgent]["args"][0]) =>
+      invoke(IpcChannels.sessionBindHostAgent, input),
+    unbindHostAgent: (bindingId: string) => invoke(IpcChannels.sessionUnbindHostAgent, bindingId),
+    unbindHostSession: () => invoke(IpcChannels.sessionUnbindHost),
     sendPrompt: (input: IpcInvokeMap[typeof IpcChannels.sessionSendPrompt]["args"][0]) =>
       invoke(IpcChannels.sessionSendPrompt, input),
-    checkPromptAccepted: (
-      input: IpcInvokeMap[typeof IpcChannels.sessionCheckPromptAccepted]["args"][0]
-    ) => invoke(IpcChannels.sessionCheckPromptAccepted, input),
-    editLatestPrompt: (
-      input: IpcInvokeMap[typeof IpcChannels.sessionEditLatestPrompt]["args"][0]
-    ) => invoke(IpcChannels.sessionEditLatestPrompt, input),
-    promoteQueuedPrompt: (
-      input: IpcInvokeMap[typeof IpcChannels.sessionPromoteQueuedPrompt]["args"][0]
-    ) => invoke(IpcChannels.sessionPromoteQueuedPrompt, input),
-    cancelQueuedPrompt: (
-      input: IpcInvokeMap[typeof IpcChannels.sessionCancelQueuedPrompt]["args"][0]
-    ) => invoke(IpcChannels.sessionCancelQueuedPrompt, input),
-    interrupt: (input: IpcInvokeMap[typeof IpcChannels.sessionInterrupt]["args"][0]) =>
-      invoke(IpcChannels.sessionInterrupt, input),
-    replyPermission: (input: IpcInvokeMap[typeof IpcChannels.sessionReplyPermission]["args"][0]) =>
-      invoke(IpcChannels.sessionReplyPermission, input),
-    setDefaultModel: (input: IpcInvokeMap[typeof IpcChannels.sessionSetDefaultModel]["args"][0]) =>
-      invoke(IpcChannels.sessionSetDefaultModel, input),
-    setDefaultPermissionMode: (
-      input: IpcInvokeMap[typeof IpcChannels.sessionSetDefaultPermissionMode]["args"][0]
-    ) => invoke(IpcChannels.sessionSetDefaultPermissionMode, input),
-    updateModel: (input: IpcInvokeMap[typeof IpcChannels.sessionUpdateModel]["args"][0]) =>
-      invoke(IpcChannels.sessionUpdateModel, input),
-    updatePermissionMode: (
-      input: IpcInvokeMap[typeof IpcChannels.sessionUpdatePermissionMode]["args"][0]
-    ) => invoke(IpcChannels.sessionUpdatePermissionMode, input),
-    updateEffort: (input: IpcInvokeMap[typeof IpcChannels.sessionUpdateEffort]["args"][0]) =>
-      invoke(IpcChannels.sessionUpdateEffort, input),
-    updatePluginSelection: (
-      input: IpcInvokeMap[typeof IpcChannels.sessionUpdatePluginSelection]["args"][0]
-    ) => invoke(IpcChannels.sessionUpdatePluginSelection, input),
-    getContextUsage: (input: IpcInvokeMap[typeof IpcChannels.sessionGetContextUsage]["args"][0]) =>
-      invoke(IpcChannels.sessionGetContextUsage, input),
-    rename: (input: IpcInvokeMap[typeof IpcChannels.sessionRename]["args"][0]) =>
-      invoke(IpcChannels.sessionRename, input),
-    setPinned: (input: IpcInvokeMap[typeof IpcChannels.sessionSetPinned]["args"][0]) =>
-      invoke(IpcChannels.sessionSetPinned, input),
-    archive: (sessionId: string) => invoke(IpcChannels.sessionArchive, sessionId),
-    delete: (sessionId: string) => invoke(IpcChannels.sessionDelete, sessionId),
+    cancelPendingComputerPrompt: (sessionId: string) => invoke(IpcChannels.sessionCancelPendingComputerPrompt, sessionId),
+    replyComputerPermission: (input: IpcInvokeMap[typeof IpcChannels.sessionReplyComputerPermission]["args"][0]) =>
+      invoke(IpcChannels.sessionReplyComputerPermission, input),
     onDaemonStatusChanged: (listener: (value: DesktopDaemonStatus) => void): (() => void) => {
       const wrapped = (_event: Electron.IpcRendererEvent, value: DesktopDaemonStatus): void =>
         listener(value)
@@ -852,22 +486,10 @@ export const desktopAPI = {
       ipcRenderer.on(IpcEvents.sessionDataDirectoryChanged, wrapped)
       return () => ipcRenderer.removeListener(IpcEvents.sessionDataDirectoryChanged, wrapped)
     },
-    onDaemonRestarted: (listener) => {
-      const wrapped = () => listener()
-      ipcRenderer.on(IpcEvents.sessionDaemonRestarted, wrapped)
-      return () => ipcRenderer.removeListener(IpcEvents.sessionDaemonRestarted, wrapped)
-    },
-    onUpdated: (listener: (value: DesktopSessionUpdate) => void): (() => void) => {
-      const wrapped = (_event: Electron.IpcRendererEvent, value: DesktopSessionUpdate): void =>
-        listener(value)
-      ipcRenderer.on(IpcEvents.sessionUpdated, wrapped)
-      return () => ipcRenderer.removeListener(IpcEvents.sessionUpdated, wrapped)
-    },
-    onAuxUpdated: (listener: (value: DesktopAuxSessionUpdate) => void): (() => void) => {
-      const wrapped = (_event: Electron.IpcRendererEvent, value: DesktopAuxSessionUpdate): void =>
-        listener(value)
-      ipcRenderer.on(IpcEvents.sessionAuxUpdated, wrapped)
-      return () => ipcRenderer.removeListener(IpcEvents.sessionAuxUpdated, wrapped)
+    onConnectionClosed: (listener) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, connectionId: string) => listener(connectionId)
+      ipcRenderer.on(IpcEvents.sessionConnectionClosed, wrapped)
+      return () => ipcRenderer.removeListener(IpcEvents.sessionConnectionClosed, wrapped)
     },
     onImageAccessRevoked: (listener) => {
       const wrapped = (_event: Electron.IpcRendererEvent, sessionId: string): void =>

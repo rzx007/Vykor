@@ -108,6 +108,7 @@ export interface AppendEventInput {
 export interface ListEventsOptions {
   afterSeq?: number;
   sessionId?: string;
+  includeGlobal?: boolean;
   limit?: number;
 }
 

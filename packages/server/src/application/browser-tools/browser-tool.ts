@@ -3,6 +3,7 @@ import type { ContentBlock } from "@vykor/agent-contracts";
 import type { ToolDefinition, ToolResult } from "@vykor/agent-contracts";
 import type { BrowserAction, BrowserHost } from "./browser-host.js";
 import { browserBridgeFailure } from "./browser-bridge.js";
+import { BROWSER_MAX_TYPED_TEXT_LENGTH } from "./browser-bridge-protocol.js";
 import {
   supportsNativeImageInput,
 } from "../attachments/routing/attachment-capabilities.js";
@@ -29,7 +30,7 @@ export function createBrowserTool(
         action: { type: "string", enum: ["inspect", "navigate", "click", "type", "scroll"] },
         url: { type: "string", maxLength: 4096 },
         elementId: { type: "string", maxLength: 40 },
-        text: { type: "string", maxLength: 4000 },
+        text: { type: "string", maxLength: BROWSER_MAX_TYPED_TEXT_LENGTH },
         direction: { type: "string", enum: ["up", "down"] },
         amount: { type: "integer", minimum: 100, maximum: 1200 },
       },

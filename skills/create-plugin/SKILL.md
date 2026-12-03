@@ -13,7 +13,7 @@ description: Use when creating, extending, validating, packaging, or preparing m
 
 需要读取当前聊天、增加会话标签或工具面板时，参考宿主仓库的[会话记录助手](../../examples/plugins/session-records/README.md)。分别声明摘要、正文、定位和追加草稿能力，定位还需要正文权限。切换会话后从第一页读取，丢弃旧分页游标。示例给出了从桌面安装、打开、关闭后重开与停用的步骤。
 
-在 `composer.above`、`composer.toolbar.left` 或 `composer.toolbar.right` 声明输入框扩展。打开同插件的会话视图或工具面板用 `icon` 和 `targetId`；自定义控件用 `component` 指向随包交付的单文件 ESM，默认导出 React 组件，React 和 JSX runtime 保留为外部依赖。组件接收 `sessionId`、`placement`、`insertDraft(text)`。包清单的 `permissions.desktop` 声明 `render` 和 `nativeComponent`，需要追加草稿时再声明 `composer.insert`。示例见[输入框扩展声明](../../examples/plugins/session-records/ui/desktop.json)。
+在 `composer.above`、`composer.toolbar.left` 或 `composer.toolbar.right` 声明输入框扩展，用 `icon` 和 `targetId` 打开同插件的隔离会话视图或工具面板。当前桌面不支持在主页面执行插件 React 组件；`component` 声明、代码和插槽仅保留，`nativeComponent` 授权不会启用执行。新插件使用现有隔离 HTML 和有限 SDK，需要追加草稿时声明 `composer.insert`。示例见[输入框扩展声明](../../examples/plugins/session-records/ui/desktop.json)。
 
 - 只有可复用的提示词或操作说明：一个普通 Skill 就够了；用户明确要求插件包时，再加 Native manifest。
 - 需要调用可执行代码：添加 Native Tool 或接入真实 MCP 服务。
@@ -27,7 +27,7 @@ description: Use when creating, extending, validating, packaging, or preparing m
 
 用户指定的视觉样式优先。未指定的部分按以下规则设计。
 
-- 跟随宿主的浅色与深色主题，优先复用可用的主题变量和控件。MCP Apps 读取 `hostContext.styles.variables`。离线桌面页面通过 `desktop-sdk` 的 `context` 同步主题和减少动态效果偏好。样式变量缺失时，分别用中性色定义浅色和深色的背景、正文、次要文字和边框，强调色用于主要操作和焦点。
+- 跟随宿主的浅色与深色主题，优先复用可用的主题变量和控件。MCP Apps 读取 `hostContext.styles.variables`。离线桌面页面通过 `@rzx/plugin-view` 的 `context` 同步主题和减少动态效果偏好。样式变量缺失时，分别用中性色定义浅色和深色的背景、正文、次要文字和边框，强调色用于主要操作和焦点。
 - 页面保留一个主标题，用字号、字重和留白组织信息。辅助文字至少 `12px`，等宽字体用于代码、路径和结构化数据。列表用行距与轻分隔线区分条目，卡片只用于明确的功能分区。
 - 常用控件高 `32–36px`，紧凑控件至少 `28px`。主要操作用实心按钮，次要操作用轻量文字或图标按钮。输入框保留清晰边界，线条图标保持一致的尺寸和线宽。
 - 保留可见的键盘焦点和足够的文字对比度。图标按钮提供可读标签，错误和加载状态就地显示。动效用于状态变化，并遵循减少动态效果偏好。
@@ -83,4 +83,4 @@ npm run pack
 
 默认工程锁定官方 `@modelcontextprotocol/ext-apps` 1.1.2、esbuild 0.25.12、JSZip 3.10.1；MCP 后台另用官方 `@modelcontextprotocol/sdk` 1.29.0。jsdom 26.1.0 仅用于测试。作者运行 `npm ci` 和构建；最终用户安装已构建的 ZIP，不运行 npm，也不需要本仓库。不要交付 node_modules 或手改生成的 HTML。
 
-`@vykor/plugins/sdk` 提供 Native Tool 开发期类型。会话右侧的 MCP Apps 使用官方 `@modelcontextprotocol/ext-apps`。起始页和全局浮窗按需将 `@vykor/plugins/desktop-sdk` 打包进 HTML，连接所属桌面窗口。
+`@vykor/plugins/sdk` 提供 Native Tool 开发期类型。会话右侧的 MCP Apps 使用官方 `@modelcontextprotocol/ext-apps`。需要访问宿主的隔离视图把 `@rzx/plugin-view` 打包进 HTML，再用 `connectDesktopHost()` 连接所属桌面窗口。

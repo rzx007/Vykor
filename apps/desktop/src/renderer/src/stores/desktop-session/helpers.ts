@@ -1,4 +1,4 @@
-import { readSessionRuntimeConfig } from "@rzx/client"
+import { readSessionRuntimeConfig, type VykorClient } from "@rzx/client"
 import type {
   DesktopBootstrapData,
   DesktopPermissionMode,
@@ -9,14 +9,26 @@ import type {
 } from "@shared/session-types"
 import { isChannelSessionMetadata } from "@shared/channel-types"
 
+import { sidebarQuery } from "./sidebar-query"
 import type { DesktopSessionState, DesktopStoreContext } from "./types"
+
+export async function withProjectClient<T>(operation: (
+  projects: VykorClient["projects"],
+  signal: AbortSignal
+) => Promise<T>): Promise<T> {
+  const connection = sidebarQuery.connection
+  if (!connection?.platform) throw new Error("后台尚未连接，请在连接恢复后重试。")
+  const result = await operation(connection.platform.projects, connection.signal)
+  connection.signal.throwIfAborted()
+  return result
+}
 
 export async function resolveProjectForSession(
   project: DesktopProject,
   set: DesktopStoreContext["set"]
 ): Promise<DesktopProject> {
   if (!project.localOnly) return project
-  const { project: registered } = await window.desktop.sessions.inspectProject(project.path)
+  const { project: registered } = await withProjectClient((projects, signal) => projects.inspect({ path: project.path }, { signal }))
   set((state) => ({ projects: upsertProject(state.projects, registered) }))
   return registered
 }

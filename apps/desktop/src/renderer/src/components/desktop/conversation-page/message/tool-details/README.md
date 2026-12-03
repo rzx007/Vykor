@@ -11,6 +11,7 @@ Read、Shell 等工具调用的详情、结果、展开行和完整内容的按�
 ## 主要文件
 
 - [index.tsx](index.tsx)
+- [read-tool-model.ts](read-tool-model.ts) 根据成功 Read 结果中的图片来源决定是否展示缩略图，兼容工具调用和单独保存的工具结果。文件名只用于等待状态或展示，图片读取使用原片段 ID。
 - [read-tool-row.tsx](read-tool-row.tsx)
 - [shell-tool-details.tsx](shell-tool-details.tsx)
 - [use-tool-details.ts](use-tool-details.ts)：仅为当前展开的调用读取完整输入与结果，并在来源变化后丢弃过期读取。
@@ -19,7 +20,7 @@ Read、Shell 等工具调用的详情、结果、展开行和完整内容的按�
 
 ## 调用与状态
 
-消息块和工具面板传入调用与结果片段，详情组件按工具类型选择展开内容。`useToolDetails` 只在需要查看完整预览时调用宿主读取接口，校验返回片段的所属会话、消息和时间，再把结果交给当前组件。
+消息块和工具面板传入调用与结果片段，详情组件按工具类型选择展开内容。`useToolDetails` 只在需要查看完整记录时调用当前会话的 SDK，校验返回片段的所属会话、消息和时间，再把结果交给当前组件。Read 图片交给[消息附件](../attachments/README.md)和查看器读取。
 
 精确的 `Shell` 和历史 `Bash` 共用命令与输出布局，标题读取终端显示名称；结果缺少该信息时回退到调用记录，第三方工具始终显示其原名及通用详情。
 

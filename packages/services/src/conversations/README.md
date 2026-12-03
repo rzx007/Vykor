@@ -12,6 +12,8 @@ Repository 提供查询和常规修改；ConversationTransactions 处理输入�
 
 `listEvents({ afterSeq, sessionId, limit })` 有限分页直接在已按序追加、加载及合并的事件数组中二分定位游标，再读取到足够的匹配记录；只复制当前页，不先构造整段历史。未设置数量上限的既有查询仍返回排序后的完整结果。带会话过滤且匹配稀疏时可能扫描剩余记录，但临时结果空间只随页大小增长。
 
+`includeGlobal: false` 在分页前排除无关全局事件，只匹配指定会话及包含它的删除通知；未指定会话时返回空结果。默认值保留可信调用原有全局事件语义。删除通知的限权视图由 server 事件出口整理，本仓库仍保留完整事实。
+
 ## 状态归属
 
 当前会话记录位于共享内存状态，持久内容通过 ChatPersistence 写入 SQLite；临时会话使用内存保存。
@@ -35,3 +37,4 @@ Repository 提供查询和常规修改；ConversationTransactions 处理输入�
 围绕输入和消息的记录、命令、查询模型及事务放在一起，数据库机制放在 database。
 
 测试放在所属分类同层的 `__test__/`；覆盖多个子分类的测试放在共同上层的 `__test__/`。迁移时同步导入、公开入口、资源地址和文档。
+普通直连发送在 [conversation-transactions.ts](./conversation-transactions.ts) 里将输入、受理回执和新运行一起保存。回执只记录输入、会话、运行和原内容的指纹，独立于可以编辑的消息历史。

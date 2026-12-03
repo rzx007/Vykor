@@ -9,6 +9,9 @@ import {
   type ReactNode,
 } from "react"
 import type { DesktopWorkflowSnapshot } from "@shared/workflow-types"
+import { readDesktopWorkflows } from "@shared/read-workflows"
+import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { ordinarySessionWrite } from "@renderer/stores/desktop-session/ordinary-operation"
 
 type Selection = { runId?: string; taskId?: string; focus: number }
 type WorkflowContextValue = {
@@ -39,7 +42,8 @@ export function WorkflowProvider({
   onOpen(): void
   children: ReactNode
 }): React.JSX.Element {
-  const [stored, setStored] = useState<DesktopWorkflowSnapshot | null>(null)
+  const access = useDesktopSessionStore(state => state.sessionReadAccess)
+  const [stored, setStored] = useState<{ snapshot: DesktopWorkflowSnapshot; access: typeof access } | null>(null)
   const [failure, setFailure] = useState<{ sessionId: string; text: string } | null>(null)
   const [pending, setPending] = useState(false)
   const [selected, setSelected] = useState<Selection & { sessionId: string | null }>({
@@ -51,29 +55,31 @@ export function WorkflowProvider({
   const request = useRef(0)
   const focusSequence = useRef(0)
   currentSession.current = sessionId
-  const snapshot = stored?.sessionId === sessionId ? stored : null
+  const snapshot = stored?.snapshot.sessionId === sessionId && stored.access === access && !access?.signal.aborted
+    ? stored.snapshot : null
   const selection =
     selected.sessionId === sessionId
       ? selected
       : (selections.current.get(sessionId ?? "") ?? { focus: 0 })
 
   const refresh = useCallback(async () => {
-    if (!sessionId || currentSession.current !== sessionId || !window.desktop?.workflows) return
+    if (!sessionId || currentSession.current !== sessionId || !access || access.sessionID !== sessionId || access.signal.aborted) return
     const sequence = ++request.current
     setPending(true)
     try {
       const runId = selections.current.get(sessionId)?.runId
-      const next = await window.desktop.workflows.read({
-        sessionId,
-        ...(runId ? { jobId: runId } : {}),
-      })
+      const { connection, signal } = access
+      const next = await readDesktopWorkflows({
+        list: () => connection.listWorkflows({ sessionID: sessionId }, { signal }),
+        read: target => connection.readWorkflow({ sessionID: sessionId, jobID: target.jobId }, { signal }),
+      }, sessionId, runId)
       if (
         sequence !== request.current ||
         currentSession.current !== sessionId ||
-        next.sessionId !== sessionId
+        next.sessionId !== sessionId || signal.aborted
       )
         return
-      setStored(next)
+      setStored({ snapshot: next, access })
       setFailure(null)
     } catch (error) {
       if (sequence === request.current && currentSession.current === sessionId)
@@ -81,7 +87,7 @@ export function WorkflowProvider({
     } finally {
       if (sequence === request.current && currentSession.current === sessionId) setPending(false)
     }
-  }, [sessionId])
+  }, [sessionId, access])
 
   useEffect(() => {
     if (!sessionId || syncStatus !== "connected") return
@@ -122,13 +128,15 @@ export function WorkflowProvider({
   )
   const cancel = useCallback(
     async (jobId: string) => {
-      if (!sessionId) return
+      if (!sessionId || !access) return
       const target = snapshot?.runs.find(run => run.jobId === jobId)?.target
       if (!target) throw new Error("请先选择当前编排。")
-      await window.desktop.workflows.cancel({ sessionId, target })
+      await ordinarySessionWrite(sessionId, "workflow.cancel", {
+        access, isCurrent: () => currentSession.current === sessionId,
+      }, (connection, input, options) => connection.cancelWorkflow({ ...input, jobID: target.jobId }, options))
       if (currentSession.current === sessionId) await refresh()
     },
-    [sessionId, refresh, snapshot]
+    [sessionId, access, refresh, snapshot]
   )
   const value = useMemo(
     () => ({

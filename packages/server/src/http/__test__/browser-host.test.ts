@@ -208,7 +208,7 @@ it("classifies dispatched operations as unknown on disconnect and does not repla
   expect(await next).toMatchObject({ executionState: "unknown" });
 });
 
-it("cancels a waiting approval on disconnect", async () => {
+it.each(["disconnect", "not_started"] as const)("cancels a waiting approval when the host reports %s", async outcome => {
   const bridge = new DesktopBrowserBridge();
   const app = createBrowserHostRoutes(bridge, () => true);
   const reader = (await app.request("/stream")).body!.getReader();
@@ -222,13 +222,21 @@ it("cancels a waiting approval on disconnect", async () => {
       started();
     }),
   });
-  const rejection = expect(executing).rejects.toMatchObject({ executionState: "unknown" });
+  const rejection = expect(executing).rejects.toMatchObject({ executionState: outcome === "disconnect" ? "unknown" : "not_started" });
   const command = await nextEvent(reader);
   if (command.type !== "command") throw new Error("Expected browser command");
   const approving = app.request(`/${hello.connectionId}/${command.requestId}/approval`, {
     method: "POST", body: JSON.stringify({ kind: "origin", reason: "Allow example.test?" }),
   });
   await approvalStarted;
+  if (outcome === "not_started") {
+    const result = (connectionId: string) => app.request(`/${connectionId}/${command.requestId}/result`, {
+      method: "POST", body: JSON.stringify({ error: "Window binding changed", executionState: outcome }),
+    });
+    expect((await result("old-connection")).status).toBe(404);
+    expect((await result(hello.connectionId)).status).toBe(200);
+    expect((await result(hello.connectionId)).status).toBe(404);
+  }
   await reader.cancel();
   await rejection;
   expect((await approving).status).toBe(404);

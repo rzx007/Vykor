@@ -1,6 +1,23 @@
 import type { MarketplaceProvenance } from "@vykor/plugin-contracts/marketplace";
 import type { PluginPresentation } from "@vykor/plugin-contracts/presentation";
 
+export interface PluginArchivePreview {
+  replacementRequired?: boolean;
+  archiveDigest: string;
+  identity: { id: string; name: string; version: string; displayName?: string };
+  requestedPermissions: string[];
+  approvalRequired: boolean;
+  inventory: Record<string, number>;
+  diagnostics: PluginInfo["diagnostics"];
+}
+
+export interface PluginGitPreview extends Omit<PluginArchivePreview, "archiveDigest"> {
+  sourceDigest: string;
+  url: string;
+  ref?: string;
+  commit: string;
+}
+
 export type PluginRuntimeStatus =
   | { state: "disabled"; message: string; action: "enable" }
   | { state: "pending_reload"; message: string; action: "reload" }

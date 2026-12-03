@@ -3,7 +3,7 @@ import {
   type DesktopJson,
   type DesktopSessionMessage,
   type DesktopSessionTool,
-} from "@vykor/plugins/desktop-sdk"
+} from "@rzx/plugin-view"
 
 const pageSize = 60
 const timelineSize = 36

@@ -1,9 +1,7 @@
 import type { ToolDefinition, ToolResult } from "@vykor/agent-contracts";
 import type { BrowserDeveloperAction, BrowserHost } from "./browser-host.js";
 import { browserBridgeFailure } from "./browser-bridge.js";
-
-/** Final server-side ceiling on one developer tool response. */
-export const BROWSER_DEVELOPER_MAX_RESULT_BYTES = 48 * 1024;
+import { BROWSER_DEVELOPER_MAX_RESULT_BYTES } from "./browser-bridge-protocol.js";
 
 const MAX_SELECTOR_LENGTH = 512;
 

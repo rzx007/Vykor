@@ -4,9 +4,9 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BusinessDataService } from "../../../apps/desktop/src/main/features/business-data/business-data-service";
-import { classifyRecoverySessions } from "../../../apps/desktop/src/main/features/business-data/legacy-composer";
-import { collectLegacyBusinessSources, resetBusinessDataCache } from "../../../apps/desktop/src/renderer/src/lib/business-data";
-import { readComposerRecovery } from "../../../apps/desktop/src/renderer/src/stores/desktop-session/composer-recovery";
+import { classifyRecoverySessions } from "../../../apps/desktop/src/shared/legacy-composer";
+import { collectLegacyBusinessSources, recordLegacyBusinessScan, resetBusinessDataCache } from "../../../apps/desktop/src/renderer/src/lib/business-data";
+import { importLegacyComposerRecovery, readComposerRecovery } from "../../../apps/desktop/src/renderer/src/stores/desktop-session/composer-recovery";
 import { migrateDataRoot, recoverDataRootMigration } from "../../../packages/server/src/daemon-host/data-root-migration";
 import { readDataRootSelector } from "@vykor/host-config/paths";
 import { rootFixture, scriptedRootServer } from "../../helpers/data-root-fixture";
@@ -42,18 +42,19 @@ it("imports only formal drafts and recovers a failed same-root installation twic
       classifySessions: (ids: string[]) => classifyRecoverySessions(ids, async id => (await runtime.client.sessions.getState(id)).session),
       recordDesktopScan: (sources: Record<string, string>) => service.recordDesktopScan(sources, host) };
     vi.stubGlobal("window", { desktop: { businessData: api } });
+    await importLegacyComposerRecovery();
     const recovered = await readComposerRecovery();
     expect(Object.keys(recovered.composerDraftsByScope)).toEqual([`session:${formal.id}`]);
     expect(recovered.sessionRuntimes[formal.id]?.pendingPromptSubmissions["stable-input-id"]?.id).toBe("stable-input-id");
     const sources = await collectLegacyBusinessSources(localStorage);
-    expect((await service.recordDesktopScan(sources, host)).ready).toBe(false);
+    expect((await recordLegacyBusinessScan()).ready).toBe(false);
     await service.acknowledgeUnresolvedComposer(sources.composer!);
-    expect((await service.recordDesktopScan(sources, host)).ready).toBe(true);
+    expect((await recordLegacyBusinessScan()).ready).toBe(true);
     await service.flush(); await runtime.close(); closed = true;
     const original = await readFile(join(fixture.sourceRoot, "data/session-runtime/sessions.db"));
     let installed = false;
     const result = await migrateDataRoot(fixture.request(fixture.sourceRoot, fixture.sourceRoot), {
-      prepareStoppedCopy: async () => ({ freshDesktopScanId: (await service.recordDesktopScan(sources, host)).id,
+      prepareStoppedCopy: async () => ({ freshDesktopScanId: (await recordLegacyBusinessScan()).id,
         desktopExportPath: join(fixture.sourceRoot, "data/desktop/legacy-import.json") }),
       withInstalledCopy: async () => { installed = true; throw new Error("owned acceptance fault after installation"); },
     });

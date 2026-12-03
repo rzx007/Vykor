@@ -1,3 +1,4 @@
+import type { AttachmentSource } from "@renderer/components/desktop/image-viewer/image-source"
 import type { ImageLeaveGuard } from "./utility-panel/use-image-leave-guard"
 import type { ConversationSearchTarget } from "../../conversation-page/transcript/conversation-find-model"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -74,9 +75,7 @@ export function MainLayout(): React.JSX.Element {
   const chooseProject = useDesktopSessionStore((state) => state.chooseProject)
   const sessions = useDesktopSessionStore(selectSessions)
   const activeSessionId = useDesktopSessionStore(selectActiveSessionId)
-  const workflowRevision = useDesktopSessionStore(
-    (state) => state.sessionView?.workflowRevision ?? 0
-  )
+  const workflowRevision = useDesktopSessionStore((state) => state.sessionView?.workflowRevision ?? 0)
   const workflowSyncStatus = useDesktopSessionStore((state) =>
     state.sessionView?.session.id === state.activeSessionId
       ? state.sessionView.syncStatus
@@ -159,7 +158,7 @@ export function MainLayout(): React.JSX.Element {
   const togglePanel = utilityPanel.toggle
   const openWorkspaceFile = utilityPanel.openFile
   const openMessageFile = useCallback(
-    (path: string, line?: number) => openWorkspaceFile(path, line, activeSessionId ?? undefined),
+    (path: string | AttachmentSource, line?: number) => openWorkspaceFile(path, line, activeSessionId ?? undefined),
     [activeSessionId, openWorkspaceFile]
   )
   const openReview = utilityPanel.openReview
@@ -619,7 +618,7 @@ export function MainLayout(): React.JSX.Element {
             <DesktopSearchDialog
               open={searchOpen}
               onOpenChange={setSearchOpen}
-              onOpenConversation={openConversationRoute}
+              onOpenConversation={(session, match) => openConversationRoute(session.id, match)}
               onNewConversation={startNewConversationRoute}
               onChooseProject={() => {
                 showCurrentConversation()

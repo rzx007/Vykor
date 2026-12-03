@@ -28,6 +28,7 @@ import {
 import type { ProjectRecord, SessionRecord } from "@vykor/domain-contracts/sessions";
 import { ApplicationError } from "../shared/application-error.js";
 import { DaemonOperationUnavailableError, type DaemonOperationGate } from "../application/control/daemon-operation-gate.js";
+import { resolvePreferredTerminalShell, terminalShellFileError } from "./detect-terminal-shells.js";
 
 export interface ListDaemonTerminalsOptions {
   projectId?: string;
@@ -80,8 +81,9 @@ export class DaemonTerminalService {
     });
   }
 
-  async create(input: TerminalCreateRequest): Promise<TerminalSessionInfo> {
+  async create(input: TerminalCreateRequest, assertAllowed?: (target: ResolvedTerminalRequest) => void): Promise<TerminalSessionInfo> {
     const resolved = this.resolveRequest(input);
+    assertAllowed?.(resolved);
     let lease;
     try {
       lease = this.options.operationGate?.enter({
@@ -93,7 +95,14 @@ export class DaemonTerminalService {
       throw error;
     }
     try {
-      return await this.provider.create({ ...input, scope: resolved.scope, source: input.source ?? "user" });
+      const shell = input.runtime === "local" ? selectTerminalShell(input, "native") : {};
+      return await this.provider.create({ ...input, ...shell, cwd: resolved.cwd, scope: resolved.scope, source: input.source ?? "user" },
+        assertAllowed && (() => {
+          const current = this.resolveRequest({ ...input, cwd: resolved.cwd });
+          assertAllowed(current);
+          if (current.projectId !== resolved.projectId)
+            throw new DaemonTerminalError(409, "The terminal project changed during startup.");
+        }));
     } finally { lease?.release(); }
   }
 
@@ -124,11 +133,7 @@ export class DaemonTerminalService {
     await this.provider.resize(input);
   }
 
-  async read(terminalId: string): Promise<TerminalReadResult> {
-    return await this.provider.read({ terminalId });
-  }
-
-  async readRequest(input: TerminalReadRequest): Promise<TerminalReadResult> {
+  async read(input: TerminalReadRequest): Promise<TerminalReadResult> {
     return await this.provider.read(input);
   }
 
@@ -213,12 +218,13 @@ export class DaemonTerminalService {
       { kind: "terminal", id: terminalId },
     );
     try {
-      const shell = input.shell ?? (input.command ? lease.info.shellDescriptor.executable : undefined);
+      const selected = selectTerminalShell(input, lease.info?.kind === "wsl" ? "wsl" : "native");
+      const shell = selected.shell ?? (input.command ? lease.info.shellDescriptor.executable : undefined);
       const target = await lease.terminal.prepare({
         cwd: lease.workspace.executionRoot,
         shell,
         owner: { kind: "terminal", id: terminalId },
-        shellArgs: input.command ? terminalCommandArgs(shell!, input.command) : input.shellArgs,
+        shellArgs: input.command ? terminalCommandArgs(shell!, input.command) : selected.shellArgs,
         env: input.env,
         cols: input.cols,
         rows: input.rows,
@@ -241,6 +247,25 @@ export class DaemonTerminalService {
       throw error;
     }
   }
+}
+
+function selectTerminalShell(input: TerminalCreateRequest, environment: "native" | "wsl") {
+  const { shell, shellArgs, shellPreferences } = input;
+  if (shell?.trim() || !shellPreferences) return { shell, shellArgs };
+  const preference = shellPreferences[environment];
+  if (preference) {
+    if (environment === "native") {
+      const error = terminalShellFileError(preference.executable);
+      if (error) throw new DaemonTerminalError(400, error);
+    }
+    return { shell: preference.executable, shellArgs: input.command ? shellArgs : preference.args ?? shellArgs };
+  }
+  if (environment === "native" && shellPreferences.nativeId) {
+    const executable = resolvePreferredTerminalShell(shellPreferences.nativeId);
+    if (!executable) throw new DaemonTerminalError(400, "已保存的 Shell 不可用，请在终端设置中重新选择。");
+    return { shell: executable, shellArgs };
+  }
+  return { shell, shellArgs };
 }
 
 export class DaemonTerminalError extends ApplicationError {

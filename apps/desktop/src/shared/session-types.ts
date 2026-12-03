@@ -7,6 +7,7 @@ import type {
   ApprovalMode,
   WorkMode,
 } from "@rzx/client"
+import { VykorApiError } from "@rzx/client"
 import type { PluginCatalogEntry } from "@vykor/protocol"
 import type { DesktopContextUsageSnapshot } from "./context-usage-types"
 
@@ -20,16 +21,6 @@ export interface GetDesktopSessionGoalInput {
 export interface DesktopAgentActivity {
   runId: string
   model?: { startedAt: number; lastStreamAt?: number; lastProgressAt?: number }
-}
-export interface ReadDesktopAgentActivityInput {
-  sessionId: string
-  jobId: string
-  runId: string
-}
-export interface GetDesktopMessagePartInput {
-  sessionId: string
-  messageId: string
-  partId: string
 }
 export interface CreateDesktopSessionGoalInput extends CreateSessionGoalInput {
   sessionId: string
@@ -248,6 +239,26 @@ export interface DesktopBootstrapData {
   outsideProjectWorkspaceRoot: string
 }
 
+export interface DesktopSessionConnection {
+  baseUrl: string
+  connectionId: string
+}
+
+export type DesktopSessionConnectResult = DesktopSessionConnection | { retryableError: string }
+
+export function isRetryableSessionConnectionError(error: unknown): error is Error {
+  if (error instanceof VykorApiError) return error.status === 408 || error.status === 429 || error.status >= 500
+  return error instanceof TypeError ||
+    (error instanceof DOMException && (error.name === "TimeoutError" || error.name === "AbortError"))
+}
+
+export interface DesktopSessionHostInfo {
+  documentsDir: string
+  managedWorkspaceRoots: string[]
+  outsideProjectWorkspaceRoot: string
+  attachmentsDisabled?: boolean
+}
+
 export interface DesktopSessionLists {
   sessions: DesktopSessionRecord[]
   archivedSessions: DesktopSessionRecord[]
@@ -312,10 +323,9 @@ export interface DesktopCompactSessionResult {
 export type DesktopSessionSyncStatus = "connected" | "reconnecting"
 
 export interface DesktopSessionView {
+  libraryID?: string
   /** Durable workflow events invalidate the separately read authoritative Job snapshot. */
   workflowRevision?: number
-  /** Identifies the live primary subscription that can bind native composer components. */
-  extensionSessionGeneration?: number
   cursor: number
   syncStatus: DesktopSessionSyncStatus
   session: DesktopSessionRecord
@@ -327,64 +337,11 @@ export interface DesktopSessionView {
   permissions: DesktopPermissionRequest[]
 }
 
-export interface DesktopSessionPartDelta {
-  seq: number
-  messageId: string
-  partId: string
-  field: "text" | "reasoning"
-  delta: string
-  baseLength: number
-  createdAt: number
-  partSeq?: number
-}
-
-export type DesktopSessionUpdate =
-  | {
-      kind: "snapshot"
-      subscriptionId: string
-      generation: number
-      deliveryId: string
-      view: DesktopSessionView
-    }
-  | {
-      kind: "part-delta"
-      subscriptionId: string
-      generation: number
-      deliveryId: string
-      sessionId: string
-      deltas: DesktopSessionPartDelta[]
-    }
-
-export interface DesktopSessionUpdateAck {
-  subscriptionId: string
-  generation: number
-  deliveryId: string
-  result: "applied" | "resync-required"
-}
-
-export interface DesktopSessionUpdateAckResult {
-  accepted: boolean
-}
-
-export interface DesktopSessionResyncRequest {
-  subscriptionId: string
-  generation: number
-  deliveryId: string
-  lastAppliedDeliveryId: string | null
-}
-
-export interface OpenDesktopAuxSessionInput {
-  subscriptionId: string
+export interface BindDesktopAgentSessionInput {
+  bindingId: string
   sessionId: string
-}
-
-export interface CloseDesktopAuxSessionInput {
-  subscriptionId: string
-}
-
-export interface DesktopAuxSessionUpdate {
-  subscriptionId: string
-  update: DesktopSessionUpdate
+  parentSessionId: string
+  taskId: string
 }
 
 interface CreateDesktopSessionBaseInput {
@@ -401,6 +358,7 @@ export type CreateDesktopSessionInput = CreateDesktopSessionBaseInput &
 
 export interface SendDesktopPromptInput {
   interactiveUiEnabled?: true
+  requireComputer?: true
   delivery?: "queue" | "steer"
   expectedActiveRunId?: string
   pluginAppContextIds?: string[]
@@ -454,46 +412,10 @@ export interface PinDesktopSessionInput {
   pinned: boolean
 }
 
-export interface RenameDesktopProjectInput {
-  projectId: string
-  name: string
-}
-
-export interface PinDesktopProjectInput {
-  projectId: string
-  pinned: boolean
-}
-
-export interface SetDefaultDesktopProjectShellInput {
-  projectId: string
-  shell: string | null
-}
-
-export interface CheckoutDesktopProjectBranchInput {
-  path: string
-  branch: string
-}
-
-export interface CreateDesktopProjectBranchInput {
-  path: string
-  branch: string
-}
-
-export interface ReplyDesktopPermissionInput {
+export interface ReplyDesktopComputerPermissionInput {
   permissionId: string
+  sessionId: string
   status: "approved" | "denied"
-  decision?: "once" | "session"
-  answer?: string
-}
-
-export interface SetDefaultDesktopModelInput {
-  model: string
-  provider?: string
-  effort?: string
-}
-
-export interface SetDefaultDesktopPermissionModeInput {
-  permissionMode: DesktopPermissionMode
 }
 
 export interface UpdateDesktopSessionModelInput {

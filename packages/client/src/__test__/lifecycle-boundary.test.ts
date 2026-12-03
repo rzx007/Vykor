@@ -2,27 +2,35 @@ import { describe, expect, it } from "vitest";
 import * as sdk from "../index.js";
 
 describe("public Agent lifecycle boundary", () => {
-  it("connects only on demand and has no product administration resources", () => {
+  it("connects only on demand and exposes the current daemon resources", () => {
     let requests = 0;
     const client = new sdk.VykorClient({
       baseUrl: "http://daemon.example",
       fetch: async () => { requests++; throw new Error("unexpected request"); },
     });
     expect(requests).toBe(0);
-    for (const name of ["notes", "channels", "schedules", "plugins", "pluginApps", "pluginUiHistory", "system", "providers", "auth", "projects", "development", "terminals", "mcp"]) {
+    for (const name of ["notes", "schedules", "pluginUiHistory", "terminals"]) {
       expect(name in client, `public client exposes product resource ${name}`).toBe(false);
     }
-    for (const name of ["protocol", "runtime", "sessions", "permissions", "attachments", "jobs", "events", "files"]) {
-      expect(name in client, `missing lifecycle resource ${name}`).toBe(true);
+    for (const name of [
+      "protocol", "runtime", "sessions", "sessionAccess", "permissions", "attachments", "jobs",
+      "knowledge", "events", "files", "projects", "development", "schedule", "system", "terminal",
+      "channels", "providers", "auth", "mcp", "plugins", "skills", "maintenance", "pluginApps", "desktopExtensions",
+    ]) {
+      expect(name in client, `missing daemon resource ${name}`).toBe(true);
     }
   });
 
-  it("does not expose application rules or storage maintenance through the SDK", () => {
+  it("keeps local application logic private and groups daemon operations by resource", () => {
     const client = new sdk.VykorClient({ baseUrl: "http://daemon.example" });
-    for (const name of ["NoteResource", "ChannelResource", "ScheduleResource", "PluginResource", "PluginAppResource", "SystemResource", "ProviderResource", "AuthResource", "DevelopmentResource", "TerminalResource", "mergeNotes", "dispatchSessionCommand", "LOCAL_COMMAND_DETAILS", "officeFormat", "getPluginAppToolPolicy"]) {
+    for (const name of ["NoteResource", "mergeNotes", "dispatchSessionCommand", "LOCAL_COMMAND_DETAILS", "officeFormat", "getPluginAppToolPolicy"]) {
       expect(name in sdk, `public SDK exports product symbol ${name}`).toBe(false);
     }
-    for (const name of ["scanStorage", "repairStorage", "gcStorage"]) expect(name in client.attachments).toBe(false);
+    for (const name of ["scanStorage", "repairStorage", "gcStorage"]) expect(name in client.attachments).toBe(true);
+    expect(client.pluginApps).toBeInstanceOf(sdk.PluginAppResource);
+    for (const name of ["listWorktrees", "cleanupWorktree", "setWorktreeDisposable"])
+      expect(name in client.projects).toBe(true);
+    expect("clearWorktreeBinding" in client.projects).toBe(false);
     expect("clearWorktreeBinding" in client.sessions).toBe(false);
   });
 

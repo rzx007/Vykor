@@ -4,11 +4,13 @@ import {
   imageSourceKey,
   makeChatAttachmentImageSource,
   makeGeneratedImageSource,
-  type ConversationImageAccess,
+  type ConversationImageScopes,
   type ImageGallery,
   type ImageSource,
 } from "./image-source"
 import { isSupersededModelPart } from "@rzx/client"
+import { getDraftAttachmentRead } from "@renderer/stores/desktop-session/attachment-upload"
+import { makeDraftAttachmentImageSource } from "./image-source"
 
 /** Called on open: the loaded transcript data includes images outside the virtual DOM. */
 export function collectConversationImageGallery(
@@ -16,9 +18,9 @@ export function collectConversationImageGallery(
   parts: readonly DesktopSessionPart[],
   composerScope?: string,
   canFeedback?: () => boolean,
-  access?: ConversationImageAccess
+  access?: ConversationImageScopes
 ): ImageGallery | undefined {
-  const sessionId = access?.sessionId ?? messages[0]?.sessionId
+  const sessionId = access?.attachment.sessionId ?? messages[0]?.sessionId
   if (!sessionId) return undefined
   const messageOrder = new Map(
     messages
@@ -48,10 +50,10 @@ export function collectConversationImageGallery(
             part.assetId,
             part.displayName,
             !composerScope,
-            access
+            access?.attachment
           )
-        : makeGeneratedImageSource(part, access)
-    if (!source || access?.isCurrent(source) === false) continue
+        : makeGeneratedImageSource(part, access?.generated)
+    if (!source || source.access?.isCurrent(source) === false) continue
     const key = imageSourceKey(source)
     if (seen.has(key)) continue
     seen.add(key)
@@ -78,13 +80,9 @@ export function collectDraftImageGallery(
     )
       continue
     seen.add(attachment.assetId)
-    sources.push({
-      kind: "attachment",
-      assetId: attachment.assetId,
-      name: attachment.displayName,
-      draftId: attachment.draftId,
-      readOnly,
-    })
+    const read = getDraftAttachmentRead(attachment.draftId)
+    if (read) sources.push(makeDraftAttachmentImageSource(attachment.assetId, attachment.displayName,
+      attachment.draftId, read, () => getDraftAttachmentRead(attachment.draftId) === read, readOnly))
   }
   return { id: `draft:${composerScope}`, sources, composerScope, canFeedback }
 }

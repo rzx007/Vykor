@@ -1,8 +1,8 @@
 import type { BrowserDeveloperResult } from "@vykor/server"
+import { BROWSER_DEVELOPER_MAX_RESULT_BYTES } from "@vykor/server/daemon-host"
 import type { DeveloperDiagnosticsPage, DeveloperDomView } from "./browser-developer-inspector"
 
 export function capDeveloperReadResult(result: BrowserDeveloperResult): BrowserDeveloperResult {
-  const maxBytes = 48 * 1024
   if (result.url.length > 2_048) {
     result.url = result.url.slice(0, 2_048)
     result.truncated = true
@@ -12,7 +12,7 @@ export function capDeveloperReadResult(result: BrowserDeveloperResult): BrowserD
     node?: DeveloperDomView
     properties?: unknown[]
   }
-  while (Buffer.byteLength(JSON.stringify(result), "utf8") > maxBytes) {
+  while (Buffer.byteLength(JSON.stringify(result), "utf8") > BROWSER_DEVELOPER_MAX_RESULT_BYTES) {
     result.truncated = true
     if (data.properties?.length) {
       data.properties.pop()
@@ -26,9 +26,11 @@ export function capDeveloperReadResult(result: BrowserDeveloperResult): BrowserD
   return result
 }
 
-export function capDeveloperDiagnosticsResult(result: BrowserDeveloperResult): BrowserDeveloperResult {
+export function capDeveloperDiagnosticsResult(
+  result: BrowserDeveloperResult
+): BrowserDeveloperResult {
   const page = result.data as DeveloperDiagnosticsPage
-  while (Buffer.byteLength(JSON.stringify(result), "utf8") > 48 * 1024) {
+  while (Buffer.byteLength(JSON.stringify(result), "utf8") > BROWSER_DEVELOPER_MAX_RESULT_BYTES) {
     result.truncated = true
     page.truncated = true
     if (page.network.length) page.network.pop()

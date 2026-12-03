@@ -54,6 +54,7 @@ export function ImageViewer({
   onClose,
   onFeedback,
   onOpenOriginal,
+  isCurrent,
   navigationGuardRef,
 }: {
   bytes: ArrayBuffer
@@ -68,6 +69,7 @@ export function ImageViewer({
     height: number
   ) => Promise<void>
   onOpenOriginal?: () => Promise<unknown>
+  isCurrent?: () => boolean
   navigationGuardRef?: RefObject<((keyboard?: boolean) => boolean | Promise<boolean>) | null>
 }) {
   const [drawing, setDrawing] = useState(false)
@@ -229,11 +231,21 @@ export function ImageViewer({
     return renderImageRegions(image, marked ? completed : [])
   }
 
+  const captureImage = () => {
+    const image = imageRef.current
+    const original = image?.src
+    return () => !!image?.isConnected && imageRef.current === image &&
+      image.src === original && (isCurrent?.() ?? true)
+  }
+
   const download = () =>
     perform(async () => {
+      const stillCurrent = captureImage()
+      if (!stillCurrent()) return
       const blob = completed.length
         ? await exportImage(true)
         : new Blob([bytes], { type: mediaType })
+      if (!stillCurrent()) return
       const objectUrl = URL.createObjectURL(blob)
       const link = document.createElement("a")
       link.href = objectUrl
@@ -316,7 +328,7 @@ export function ImageViewer({
           if (key === "0") fit()
           if (key === "1") transform.current?.centerView(1, duration)
           if (key === "v") setDrawing(false)
-          if (key === "r" && onFeedback) setDrawing(true)
+          if (key === "r" && onFeedback && annotation.canAnnotate) setDrawing(true)
         }
       }}
     >
@@ -440,10 +452,17 @@ export function ImageViewer({
               disabled={busy || !annotation.ready}
               onClick={() =>
                 void perform(async () => {
-                  await navigator.clipboard.write([
-                    new ClipboardItem({ "image/png": await exportImage(false) }),
-                  ])
-                  setStatus("已复制原图")
+                  const stillCurrent = captureImage()
+                  if (!stillCurrent()) return
+                  const blob = await exportImage(false)
+                  if (!stillCurrent()) return
+                  try {
+                    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })])
+                  } catch (error) {
+                    if (stillCurrent()) throw error
+                    return
+                  }
+                  if (stillCurrent()) setStatus("已复制原图")
                 })
               }
             >
@@ -482,7 +501,7 @@ export function ImageViewer({
         </p>
       )}
 
-      {onFeedback && panelOpen && (
+      {annotation.canAnnotate && onFeedback && panelOpen && (
         <aside
           aria-label="图片批注"
           className="absolute top-24 right-4 z-20 flex max-h-[calc(100%_-_12rem)] w-80 max-w-[calc(100%_-_2rem)] flex-col rounded-2xl bg-popover text-popover-foreground shadow-md"
@@ -594,7 +613,7 @@ export function ImageViewer({
         </p>
       )}
 
-      <div
+      {annotation.canAnnotate && <div
         role="toolbar"
         aria-label="图片批注工具"
         className="image-viewer-actions absolute inset-x-3 bottom-6 z-20 flex min-w-0 justify-center"
@@ -669,7 +688,7 @@ export function ImageViewer({
               : []),
           ]}
         />
-      </div>
+      </div>}
 
       {(actionError || annotation.error || status) && (
         <p

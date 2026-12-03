@@ -1,9 +1,11 @@
 import { mkdtempSync, writeFileSync, renameSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
+import { EventEmitter, on } from "node:events"
 import { afterEach, expect, it, vi } from "vitest"
 import sharp from "sharp"
 import type { DesktopContributionCatalog, DesktopContributionEntry } from "@vykor/protocol"
+import { DesktopExtensionChannels } from "@shared/desktop-extension-types"
 
 import { DesktopExtensionService } from "../service"
 import { ExtensionPreferences } from "../preferences"
@@ -33,11 +35,26 @@ function fixture() {
   const docs = new DesktopExtensionDocumentStore(new WindowDocumentBudget(), revoked)
   const state = { revision: 1, entries: [timer], storePath: path, client: {}, file: null as string | null, epoch: 0 }
   const read = vi.fn(async (): Promise<DesktopContributionCatalog> => ({ revision: state.revision, contributions: state.entries, settingsByPlugin: {}, diagnostics: [] }))
+  const events = new EventEmitter()
+  const grant = new AbortController()
+  const subscribe = vi.fn(async function* ({ signal }: { signal?: AbortSignal } = {}) {
+    const changes = on(events, "revision", { signal })
+    try {
+      yield { revision: state.revision }
+      for await (const [revision] of changes) {
+        if (revision === undefined) return
+        yield { revision }
+      }
+    } finally { await changes.return?.() }
+  })
   const getResource = vi.fn(async () => ({ ...resource, bytes: Buffer.from(html) }))
   const changed = vi.fn()
   const service = new DesktopExtensionService({
     defaultStorePath: path, documents: docs, preferences: prefs, changed, chooseFile: async () => state.file,
-    getConnection: async () => ({ client: state.client, storePath: state.storePath, resources: { desktopCatalog: read, desktopResource: getResource } }),
+    getConnection: async () => ({
+      client: state.client, signal: grant.signal, storePath: state.storePath,
+      resources: { catalog: read, readResource: getResource, subscribe },
+    }),
     ownerEpoch: (owner) => owner === 42 ? state.epoch : undefined,
   })
   const key = { sourceKey: prefs.sourceKey(path), pluginId: "clock", id: "timer" }
@@ -57,19 +74,38 @@ function fixture() {
   }
   const request = (bindingId: string, method: string, params?: unknown) =>
     service.request(42, { bindingId, request: { version: 1, id: "one", method, params }, context, surface })
-  return { dir, key, docs, prefs, service, state, mount, serve, activate, request, read, getResource, changed, revoked }
+  const notify = (revision?: number) => { events.emit("revision", revision) }
+  return { dir, key, docs, prefs, service, state, mount, serve, activate, request, read, getResource, changed, revoked, notify, subscribe, grant }
 }
 
 it("publishes a settings-only change to the catalog even when the installation revision is unchanged", async () => {
   const f = fixture()
-  await f.service.snapshot(42)
+  const previous = await f.service.snapshot(42)
   const fields = [{ id: "compact", title: "Compact", type: "boolean" as const, default: false }]
   f.read.mockResolvedValue({ revision: 1, contributions: [timer], settingsByPlugin: { clock: fields }, diagnostics: [] })
   f.changed.mockClear()
   const next = await f.service.snapshot(42)
   expect(f.changed).toHaveBeenCalledOnce()
   expect(f.changed).toHaveBeenCalledWith(next)
+  expect(next.revision).toBe(previous.revision)
+  expect(next.catalogEpoch).not.toBe(previous.catalogEpoch)
   expect(next.prefs.pluginSettings).toEqual({ clock: { compact: false } })
+  f.service.dispose()
+})
+
+it("revokes an unavailable document and announces a new catalog epoch at the same revision", async () => {
+  const f = fixture()
+  const frame = await f.activate()
+  const previous = await f.service.snapshot(42)
+  f.state.entries = []
+
+  const next = await f.service.snapshot(42)
+
+  expect(next.revision).toBe(previous.revision)
+  expect(next.catalogEpoch).not.toBe(previous.catalogEpoch)
+  expect(next.entries).toEqual([])
+  expect(f.docs.owns(frame.bindingId, 42)).toBe(false)
+  expect(f.revoked).toHaveBeenCalledExactlyOnceWith(frame.bindingId, 42)
   f.service.dispose()
 })
 
@@ -163,6 +199,15 @@ it("drops delayed workbench bytes when another data source has an identical work
   await expect(f.request(second.bindingId, "view.close")).resolves.toEqual({ key: nextKey })
 })
 
+it("revokes a floating page when the main connection is replaced in the same library", async () => {
+  const f = fixture()
+  const frame = await f.activate()
+  f.state.client = {}
+  await f.service.snapshot(42)
+  expect(f.docs.owns(frame.bindingId, 42)).toBe(false)
+  await expect(f.request(frame.bindingId, "state.read")).rejects.toThrow()
+})
+
 it("registers a document only once when the same window opens it concurrently", async () => {
   const f = fixture()
   const results = await Promise.allSettled([f.mount(), f.mount()])
@@ -170,10 +215,24 @@ it("registers a document only once when the same window opens it concurrently", 
   f.service.dispose()
 })
 
+it("returns only host metadata through the trusted snapshot IPC", async () => {
+  const f = fixture()
+  const owner = { id: 42, mainFrame: { url: "vykor-desktop://app/index.html" }, isDestroyed: () => false }
+  const snapshot = desktopExtensionsIpc(() => f.service)
+    .register({ paths: {}, windowManager: { getMain: () => ({ webContents: owner }) } } as never)
+    .find((item) => item.channel === DesktopExtensionChannels.snapshot)!
+  try {
+    const result = await snapshot.handler({ sender: owner, senderFrame: owner.mainFrame } as never)
+    expect(result).toMatchObject({ online: true, sourceKey: f.key.sourceKey, prefs: expect.any(Object) })
+    expect(result).not.toHaveProperty("entries")
+    expect(result).not.toHaveProperty("settingsByPlugin")
+  } finally { f.service.dispose() }
+})
+
 it("requires the main window, its actual child document and a single handshake", async () => {
   const f = fixture()
   const owner = { id: 42, mainFrame: {}, isDestroyed: () => false }
-  const [ipc] = desktopExtensionsIpc(f.service).register({ windowManager: { getMain: () => ({ webContents: owner }) } } as never)
+  const [ipc] = desktopExtensionsIpc(() => f.service).register({ windowManager: { getMain: () => ({ webContents: owner }) } } as never)
   expect(() => ipc.handler({ sender: owner, senderFrame: {} } as never)).toThrow("owner")
   expect(() => ipc.handler({ sender: { ...owner }, senderFrame: owner.mainFrame } as never)).toThrow("owner")
   const frame = await f.mount()
@@ -257,13 +316,13 @@ it("publishes one verified snapshot per catalog change and keeps a rolled-back w
   f.changed.mockClear()
   for (const entry of [{ ...workbench, version: "2", packageDigest: "2".repeat(64) }, workbench]) {
     f.state.entries = [entry]
-    f.service.observeCatalog(42, f.state.client, ++f.state.revision)
+    f.notify(++f.state.revision)
     await vi.waitFor(() => expect(f.changed).toHaveBeenLastCalledWith(expect.objectContaining({
       revision: f.state.revision, reloadRequiredBindings: [bindingId],
     })))
   }
   expect(f.read).toHaveBeenCalledTimes(2)
-  expect(f.changed).toHaveBeenCalledTimes(2)
+  expect(f.changed.mock.calls.map(([snapshot]) => snapshot.online)).toEqual([false, true, false, true])
   expect(f.docs.owns(bindingId, 42)).toBe(true)
   await expect(f.request(bindingId, "state.read")).rejects.toThrow()
 })
@@ -304,7 +363,7 @@ it("rechecks revision before delivering a pending request and cannot resurrect a
   const pending = f.request(frame.bindingId, "state.write", { value: "late" })
   await seen.promise
   f.state.entries = []; f.state.revision = 2
-  f.service.observeCatalog(42, f.state.client, 2)
+  f.notify(2)
   await vi.waitFor(() => expect(f.docs.owns(frame.bindingId, 42)).toBe(false))
   late.resolve({ revision: 1, contributions: [timer], settingsByPlugin: {}, diagnostics: [] })
   await expect(pending).rejects.toThrow()
@@ -327,6 +386,8 @@ it("quietly releases documents, cancels retries and discards late callbacks duri
   try {
     f.service.invalidateConnection()
     expect(vi.getTimerCount()).toBe(1)
+    expect(f.revoked).toHaveBeenCalledExactlyOnceWith(frame.bindingId, 42)
+    f.revoked.mockClear()
     const started = deferred<void>(), late = deferred<DesktopContributionCatalog>()
     f.read.mockImplementationOnce(() => { started.resolve(); return late.promise })
     const pending = f.service.snapshot(42)
@@ -334,7 +395,7 @@ it("quietly releases documents, cancels retries and discards late callbacks duri
     f.changed.mockClear()
     f.service.dispose()
     f.service.invalidateConnection()
-    f.service.observeCatalog(42, f.state.client, 2)
+    f.notify(2)
     late.resolve({ revision: 2, contributions: [timer], settingsByPlugin: {}, diagnostics: [] })
     await expect(pending).rejects.toThrow()
     expect(f.docs.owns(frame.bindingId, 42)).toBe(false)
@@ -343,6 +404,36 @@ it("quietly releases documents, cancels retries and discards late callbacks duri
     expect(vi.getTimerCount()).toBe(0)
   } finally { vi.useRealTimers() }
 })
+
+it("keeps the document during stream loss, rechecks before resuming and drops old reads", async () => {
+  const f = fixture()
+  const frame = await f.activate()
+  const started = deferred<void>(), result = deferred<DesktopContributionCatalog>()
+  f.read.mockImplementationOnce(() => { started.resolve(); return result.promise })
+  const old = f.request(frame.bindingId, "state.write", { value: "late" })
+  const rejected = expect(old).rejects.toThrow()
+  await started.promise
+  f.notify()
+  await vi.waitFor(() => expect(f.changed).toHaveBeenLastCalledWith(expect.objectContaining({ online: false })))
+  expect(f.docs.owns(frame.bindingId, 42)).toBe(true)
+  await expect(f.service.snapshot(42)).resolves.toMatchObject({ online: true, revision: 1 })
+  expect(f.subscribe).toHaveBeenCalledTimes(2)
+  result.resolve({ revision: 1, contributions: [timer], settingsByPlugin: {}, diagnostics: [] })
+  await rejected
+  await expect(f.request(frame.bindingId, "state.read")).resolves.toBeNull()
+})
+it("returns an offline snapshot when the first catalog subscription fails and recovers on retry", async () => {
+  const f = fixture()
+  f.subscribe.mockImplementationOnce(async function* () {
+    throw new Error("catalog revision stream is unavailable")
+  })
+
+  await expect(f.service.snapshot(42)).resolves.toMatchObject({ online: false })
+  expect(f.read).not.toHaveBeenCalled()
+  await expect(f.service.snapshot(42)).resolves.toMatchObject({ online: true, revision: 1 })
+  expect(f.read).toHaveBeenCalledOnce()
+})
+
 it("coalesces simultaneous catalog reads and fetches again after the response", async () => {
   const f = fixture()
   await Promise.all([f.service.snapshot(42), f.service.snapshot(42)])

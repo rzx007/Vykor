@@ -1,26 +1,5 @@
 /** Read-only descriptors for capabilities already available on the daemon. */
-export interface ModelInfo {
-  id: string;
-  label: string;
-  provider: string;
-  providerName: string;
-  hint?: string;
-  contextWindow?: number;
-  outputLimit?: number;
-  reasoning?: boolean;
-  reasoningEfforts?: string[];
-  vision?: boolean;
-  inputModalities?: string[];
-  inputCapabilities?: { image: "native" | "unsupported" | "unknown" };
-  toolCalling?: boolean;
-  status?: "active" | "beta";
-}
-
-export interface ModelProviderInfo {
-  name: string;
-  displayName: string;
-  models: ModelInfo[];
-}
+export type { ModelInfo, ModelProviderInfo } from "@vykor/protocol";
 
 export interface McpServerStatus {
   name: string;

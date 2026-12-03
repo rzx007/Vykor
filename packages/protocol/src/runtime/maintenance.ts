@@ -2,6 +2,7 @@ import type { UsagePrice, UsageSettings } from "@vykor/domain-contracts/usage";
 import type { MaintenanceBackupManifest } from "@vykor/domain-contracts/maintenance";
 export type { UsagePrice, UsageSettings } from "@vykor/domain-contracts/usage";
 export type { StorageRetentionPolicy, MaintenanceBackupManifest } from "@vykor/domain-contracts/maintenance";
+export type { DiagnosticLog, DiagnosticRunError } from "@vykor/domain-contracts/maintenance";
 /** Maintenance wire values contain no runtime objects, credentials or message content. */
 export interface UsageFilter { from?: number; to?: number; project?: string; provider?: string; model?: string }
 export interface UsageRequest {

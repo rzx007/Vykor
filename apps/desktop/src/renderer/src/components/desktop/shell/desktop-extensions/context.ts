@@ -36,6 +36,8 @@ export function pageCategory(path: string): string {
 
 export type ExtensionHost = {
   snapshot: DesktopExtensionSnapshot | null
+  appearanceSnapshot?: DesktopExtensionSnapshot | null
+  observeCatalog?: (listener: (snapshot: DesktopExtensionSnapshot) => void) => () => void
   catalogError: boolean
   refreshCatalog: () => void
   context: DesktopExtensionContext

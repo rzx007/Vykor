@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { reserveSubscriptionSnapshot, SessionSubscriptionRegistry } from "./session-subscriptions"
+import { readSubscriptionSnapshot, SessionSubscriptionRegistry } from "./session-subscriptions"
 
 function subscription(sessionId: string): {
   controller: AbortController
@@ -89,7 +89,8 @@ describe("SessionSubscriptionRegistry", () => {
     const firstSnapshot = deferred<IteratorResult<string>>()
     const secondSnapshot = deferred<IteratorResult<string>>()
 
-    const firstOpen = reserveSubscriptionSnapshot(
+    registry.set(7, "child:details", first)
+    const firstOpen = readSubscriptionSnapshot(
       registry,
       7,
       "child:details",
@@ -97,7 +98,8 @@ describe("SessionSubscriptionRegistry", () => {
       () => iteratorFrom(firstSnapshot.promise),
       "empty"
     )
-    const secondOpen = reserveSubscriptionSnapshot(
+    registry.set(7, "child:details", second)
+    const secondOpen = readSubscriptionSnapshot(
       registry,
       7,
       "child:details",
@@ -121,7 +123,8 @@ describe("SessionSubscriptionRegistry", () => {
       const registry = new SessionSubscriptionRegistry()
       const pending = subscription("child")
       const snapshot = deferred<IteratorResult<string>>()
-      const open = reserveSubscriptionSnapshot(
+      registry.set(7, "child:details", pending)
+      const open = readSubscriptionSnapshot(
         registry,
         7,
         "child:details",
@@ -144,7 +147,8 @@ describe("SessionSubscriptionRegistry", () => {
     const registry = new SessionSubscriptionRegistry()
     const pending = subscription("child")
     const iteratorSetup = deferred<AsyncIterator<string>>()
-    const open = reserveSubscriptionSnapshot(
+    registry.set(7, "child:details", pending)
+    const open = readSubscriptionSnapshot(
       registry,
       7,
       "child:details",

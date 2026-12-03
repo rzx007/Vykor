@@ -78,6 +78,41 @@
       "when": 1793145600000,
       "tag": "0010_tool_results",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796115973506,
+      "tag": "0011_ordinary_prompt_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796116302245,
+      "tag": "0012_ordinary_session_creations",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1796198056322,
+      "tag": "0013_scheduled_run_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1796207742963,
+      "tag": "0014_scheduled_run_targets",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1796221164080,
+      "tag": "0015_scheduled_task_create_requests",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router"
 import { isOptionalDesktopPermission } from "@vykor/protocol"
+import { VykorApiError, type PluginArchivePreview, type PluginGitPreview } from "@rzx/client"
 import { useDesktopExtensions } from "../../shell/desktop-extensions/context"
 import { desktopExtensionKey } from "@shared/desktop-extension-types"
 import { InstallPermissionFields } from "./install-permission-fields"
@@ -42,14 +43,15 @@ import { Switch } from "@renderer/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@renderer/components/motion/tabs"
 import { toast } from "@renderer/lib/toast"
 import { pluginErrorMessage as errorText } from "@renderer/lib/plugin-error"
+import { sidebarQuery, useSidebarConnection, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import type {
   DesktopPluginArchiveConfirmResult,
   DesktopPluginArchiveFailureDetail,
-  DesktopPluginArchiveImportResult,
   DesktopPluginInfo,
   DesktopPluginSnapshot,
 } from "@shared/plugin-types"
-import { PluginDetailsDialog } from "../../settings-page/plugins/plugin-settings"
+import { selectedPluginPermissions } from "@shared/plugin-types"
+import { PluginDetailsDialog } from "@renderer/components/desktop/settings-page/plugins/plugin-settings-content"
 import { ExtensionRow } from "../shared/plugin-catalog"
 import { PluginDetail } from "./plugin-detail"
 export interface PluginManagerProps {
@@ -66,6 +68,7 @@ export interface PluginManagerProps {
 const pluginKey = (plugin: DesktopPluginInfo) => `${plugin.scope}::${plugin.identity.id}`
 
 export function PluginManager(props: PluginManagerProps): React.JSX.Element {
+  const connection = useSidebarConnection()
   const [snapshot, setSnapshot] = useState<DesktopPluginSnapshot | null>(null)
   const [detailKey, setDetailKey] = useState<string | null>(null)
   const [mode, setMode] = useState("installed")
@@ -81,6 +84,11 @@ export function PluginManager(props: PluginManagerProps): React.JSX.Element {
   useEffect(() => {
     if (props.addRequest || props.gitAddRequest) setMode("installed")
   }, [props.addRequest, props.gitAddRequest])
+  useEffect(() => {
+    setSnapshot(null)
+    setDetailKey(null)
+    setInstalledDetail(false)
+  }, [connection, props.projectPath])
   function updateInstalled(next: DesktopPluginSnapshot, openId?: string) {
     setSnapshot(next)
     const target =
@@ -115,6 +123,8 @@ export function PluginManager(props: PluginManagerProps): React.JSX.Element {
       </div>
       <div hidden={mode !== "installed"}>
         <InstalledPluginManager
+          key={JSON.stringify([sidebarQuery.revision(), props.projectPath])}
+          connection={connection}
           {...props}
           snapshot={snapshot}
           setSnapshot={setSnapshot}
@@ -127,15 +137,18 @@ export function PluginManager(props: PluginManagerProps): React.JSX.Element {
   )
 }
 
-type Approval = Extract<DesktopPluginArchiveImportResult, { status: "approval-required" }> & {
-  source: "archive" | "git"
-}
+type PluginSelection = { cwd: string; signal: AbortSignal; expiresAt: number } & (
+  | { archive: File; preview: PluginArchivePreview }
+  | { url: string; ref?: string; preview: PluginGitPreview }
+)
+type PluginTarget = Pick<PluginSelection, "cwd" | "signal">
 const displayName = (plugin: DesktopPluginInfo): string =>
   plugin.identity.displayName ?? plugin.identity.name ?? plugin.identity.id
 const needsAttention = (plugin: DesktopPluginInfo): boolean =>
   plugin.runtimeStatus.state === "failed" || plugin.runtimeStatus.state === "degraded"
 const pluginRuntimeLabel = (plugin: DesktopPluginInfo): string => plugin.runtimeStatus.message
 function InstalledPluginManager({
+  connection,
   snapshot,
   setSnapshot,
   detailKey,
@@ -149,32 +162,37 @@ function InstalledPluginManager({
   onDetailChange,
   onUse,
 }: PluginManagerProps & {
+  connection: SidebarConnection | undefined
   snapshot: DesktopPluginSnapshot | null
   setSnapshot: React.Dispatch<React.SetStateAction<DesktopPluginSnapshot | null>>
   detailKey: string | null
   setDetailKey: (key: string | null) => void
 }): React.JSX.Element {
-  const api = window.desktop?.plugins
+  const pluginClient = connection?.platform?.plugins
+  const signal = connection?.signal
+  const archiveInput = useRef<HTMLInputElement>(null)
+  const pickerTarget = useRef<PluginTarget | null>(null)
+  const currentTarget = useRef({ cwd: projectPath, signal })
+  currentTarget.current = { cwd: projectPath, signal }
   const catalog = useDesktopExtensions()?.snapshot
-  const [loading, setLoading] = useState(Boolean(api))
-  const [busy, setBusy] = useState(Boolean(api))
+  const [loading, setLoading] = useState(Boolean(pluginClient))
+  const [busy, setBusy] = useState(Boolean(pluginClient))
   const [filter, setFilter] = useState("all")
   const [manageOpen, setManageOpen] = useState(false)
   const [removal, setRemoval] = useState<{ key: string; name: string } | null>(null)
   const [uninstallError, setUninstallError] = useState<string | null>(null)
   const [optionalPermissions, setOptionalPermissions] = useState<string[]>([])
-  const [approval, setApproval] = useState<Approval | null>(null)
+  const [approval, setApproval] = useState<PluginSelection | null>(null)
   const [gitDialogOpen, setGitDialogOpen] = useState(false)
   const [gitUrl, setGitUrl] = useState("")
   const [gitRef, setGitRef] = useState("")
-  const [queuedImport, setQueuedImport] = useState(false)
+  const [queuedArchive, setQueuedArchive] = useState<{ file: File; cwd: string; signal: AbortSignal } | null>(null)
   const lock = useRef(false)
   const mounted = useRef(true)
   const loadId = useRef(0)
   const previousRefresh = useRef(refreshRequest)
-  const previousAdd = useRef(0)
-  const previousGitAdd = useRef(0)
-  const cancelledSelection = useRef<string | null>(null)
+  const previousAdd = useRef(addRequest)
+  const previousGitAdd = useRef(gitAddRequest)
   useEffect(() => {
     mounted.current = true
     return () => {
@@ -191,15 +209,26 @@ function InstalledPluginManager({
     if (options.destructive) toast.error(message, description)
     else toast.success(message, description)
   }
+  function isCurrent(target: PluginTarget): boolean {
+    return mounted.current && !target.signal.aborted &&
+      currentTarget.current.signal === target.signal && currentTarget.current.cwd === target.cwd
+  }
+  async function readPlugins(): Promise<DesktopPluginSnapshot> {
+    if (!pluginClient || !signal) throw new Error("后台插件管理暂不可用。")
+    return { cwd: projectPath, ...await pluginClient.list({ cwd: projectPath, signal }) }
+  }
   useEffect(() => {
-    if (!api) return
+    if (!pluginClient || !signal) {
+      setLoading(false)
+      setBusy(false)
+      return
+    }
     const requestId = ++loadId.current
     let cancelled = false
     lock.current = true
-    void api
-      .snapshot({ cwd: projectPath })
+    void readPlugins()
       .then((value) => {
-        if (!cancelled) setSnapshot((current) => (current === snapshot ? value : current))
+        if (!cancelled && !signal.aborted) setSnapshot((current) => (current === snapshot ? value : current))
       })
       .catch((cause) => {
         if (!cancelled) reportFeedback(errorText(cause), { destructive: true })
@@ -214,21 +243,14 @@ function InstalledPluginManager({
     return () => {
       cancelled = true
     }
-  }, [api, projectPath])
+  }, [pluginClient, signal, projectPath])
   function applyImportResult(
-    result: DesktopPluginArchiveImportResult | DesktopPluginArchiveConfirmResult,
-    source: Approval["source"] = "archive"
+    result: DesktopPluginArchiveConfirmResult,
+    requestedPermissions: string[]
   ): void {
-    if (result.status === "cancelled") return
-    if (result.status === "approval-required") {
-      cancelledSelection.current = null
-      setOptionalPermissions([])
-      setApproval({ ...result, source })
-      return
-    }
     if (result.status === "installed") {
       if (result.snapshot) setSnapshot(result.snapshot)
-      const next = approval?.requestedPermissions.includes("desktop:render")
+      const next = requestedPermissions.includes("desktop:render")
         ? "可在「已安装」打开或查看插件。"
         : "将在下次对话中生效。"
       notify(
@@ -245,76 +267,63 @@ function InstalledPluginManager({
       destructive: true,
     })
   }
-  async function importArchive(): Promise<void> {
-    if (!api || lock.current) return
+  async function previewArchive(archive: File): Promise<void> {
+    if (!pluginClient || !signal || signal.aborted || lock.current) return
+    const target = { cwd: projectPath, signal }
     lock.current = true
     setBusy(true)
     try {
-      applyImportResult(
-        await api.importArchive({
-          cwd: projectPath,
-        })
-      )
-    } catch {
-      if (mounted.current) reportFeedback("导入插件失败，请重试。", { destructive: true })
-    } finally {
-      lock.current = false
-      if (mounted.current) setBusy(false)
-    }
-  }
-  async function confirmArchive(): Promise<void> {
-    if (!api || !approval || lock.current) return
-    lock.current = true
-    setBusy(true)
-    try {
-      const result = await (approval.source === "git" ? api.confirmGit : api.confirmArchive)({
-        cwd: projectPath,
-        selectionId: approval.selectionId,
-        ...(optionalPermissions.length > 0 ? { optionalPermissions } : {}),
+      const preview = await pluginClient.previewArchive({ cwd: projectPath, archive }, { signal })
+      await processInstallPreview({ ...target, archive, preview, expiresAt: Date.now() + 600_000 })
+    } catch (cause) {
+      if (isCurrent(target)) reportFeedback("导入插件包失败，请检查插件包后重试。", {
+        destructive: true, details: pluginFailureDetails(cause),
       })
-      if (!mounted.current) return
-      setApproval(null)
-      applyImportResult(result)
-    } catch {
-      if (mounted.current) reportFeedback("导入插件失败，请重试。", { destructive: true })
     } finally {
       lock.current = false
       if (mounted.current) setBusy(false)
     }
   }
-  async function cancelArchive(): Promise<void> {
-    if (!api || !approval || busy || cancelledSelection.current === approval.selectionId) return
-    cancelledSelection.current = approval.selectionId
-    const selectionId = approval.selectionId
-    const source = approval.source
+  async function confirmInstall(): Promise<void> {
+    if (!approval || lock.current) return
+    lock.current = true
+    setBusy(true)
     setApproval(null)
     try {
-      await (source === "git" ? api.cancelGit : api.cancelArchive)({ selectionId })
-    } catch {
-      if (mounted.current) reportFeedback("取消导入失败，请重试。", { destructive: true })
+      const result = await installSelected(approval, optionalPermissions)
+      if (!isCurrent(approval)) return
+      applyImportResult(result, approval.preview.requestedPermissions)
+    } finally {
+      lock.current = false
+      if (mounted.current) setBusy(false)
     }
   }
   useEffect(() => {
     if (!addRequest || addRequest === previousAdd.current) return
     previousAdd.current = addRequest
-    if (lock.current) {
-      setQueuedImport(true)
+    if (!pluginClient || !signal || signal.aborted) {
+      reportFeedback("后台插件管理暂不可用。", { destructive: true })
       return
     }
-    void importArchive()
-  }, [addRequest])
+    pickerTarget.current = { cwd: projectPath, signal }
+    archiveInput.current?.click()
+  }, [addRequest, pluginClient, signal, projectPath])
   useEffect(() => {
-    if (!queuedImport || busy || lock.current) return
-    setQueuedImport(false)
-    void importArchive()
-  }, [busy, queuedImport])
+    if (!queuedArchive || busy || lock.current) return
+    setQueuedArchive(null)
+    if (queuedArchive.cwd === projectPath && queuedArchive.signal === signal)
+      void previewArchive(queuedArchive.file)
+  }, [busy, queuedArchive, projectPath, signal])
+  useEffect(() => {
+    setApproval(null)
+  }, [projectPath, signal])
   useEffect(() => {
     if (!gitAddRequest || gitAddRequest === previousGitAdd.current) return
     previousGitAdd.current = gitAddRequest
     setGitDialogOpen(true)
   }, [gitAddRequest])
   async function importGit(): Promise<void> {
-    if (!api || lock.current) return
+    if (!pluginClient || !signal || lock.current) return
     const url = gitUrl.trim()
     const ref = gitRef.trim()
     if (!url) {
@@ -325,30 +334,74 @@ function InstalledPluginManager({
     setBusy(true)
     try {
       setGitDialogOpen(false)
-      applyImportResult(
-        await api.importGit({
-          cwd: projectPath,
-          url,
-          ...(ref ? { ref } : {}),
-        }),
-        "git"
-      )
-    } catch {
-      if (mounted.current) reportFeedback("从 Git 安装插件失败，请重试。", { destructive: true })
+      const input = { cwd: projectPath, url, ...(ref ? { ref } : {}) }
+      const preview = await pluginClient.previewGit(input, { signal })
+      await processInstallPreview({ ...input, signal, preview, expiresAt: Date.now() + 600_000 })
+    } catch (cause) {
+      if (mounted.current && !signal.aborted) reportFeedback(errorText(cause), { destructive: true })
     } finally {
       lock.current = false
       if (mounted.current) setBusy(false)
     }
   }
+  async function processInstallPreview(candidate: PluginSelection): Promise<void> {
+    if (!isCurrent(candidate)) return
+    if (candidate.preview.approvalRequired || candidate.preview.replacementRequired) {
+      setOptionalPermissions([])
+      setApproval(candidate)
+      return
+    }
+    const result = await installSelected(candidate, [])
+    if (isCurrent(candidate))
+      applyImportResult(result, candidate.preview.requestedPermissions)
+  }
+  async function installSelected(candidate: PluginSelection, optionalPermissions: string[]): Promise<DesktopPluginArchiveConfirmResult> {
+    if (!pluginClient || !signal || !isCurrent(candidate) || candidate.expiresAt <= Date.now()) {
+      return { status: "failed", message: "请重新选择并预览插件。", details: [] }
+    }
+    const { cwd, preview } = candidate
+    const pluginName = preview.identity.displayName ?? preview.identity.name
+    const permissionSelection = {
+      cwd,
+      approvedPermissions: selectedPluginPermissions(preview.requestedPermissions, optionalPermissions),
+      ...(preview.replacementRequired ? { allowSourceChange: true } : {}),
+    }
+    try {
+      if ("archive" in candidate) {
+        await pluginClient.installArchive({
+          ...permissionSelection, archive: candidate.archive, expectedArchiveDigest: candidate.preview.archiveDigest,
+        }, { signal })
+      } else {
+        await pluginClient.installGit({
+          ...permissionSelection, url: candidate.url, ...(candidate.ref ? { ref: candidate.ref } : {}),
+          expectedSourceDigest: candidate.preview.sourceDigest,
+        }, { signal })
+      }
+    } catch (cause) {
+      if (cause instanceof VykorApiError && cause.status >= 400 && cause.status < 500) {
+        const details = pluginFailureDetails(cause)
+        const message = "archive" in candidate
+          ? details[0]?.code === "plugin_archive_changed"
+            ? "请重新选择插件包。"
+            : "导入插件包失败，请检查插件包后重试。"
+          : errorText(cause)
+        return { status: "failed", message, details }
+      }
+      const snapshot = await readPlugins().catch(() => undefined)
+      if (snapshot && isCurrent(candidate)) setSnapshot(snapshot)
+      return { status: "unknown", pluginName, message: "安装结果暂时无法确认，请刷新插件列表。" }
+    }
+    const snapshot = await readPlugins().catch(() => undefined)
+    return snapshot ? { status: "installed", pluginName, snapshot } : { status: "installed", pluginName, refreshPending: true }
+  }
   useEffect(() => {
-    if (refreshRequest === previousRefresh.current || !api || busy || lock.current) return
+    if (refreshRequest === previousRefresh.current || !pluginClient || !signal || busy || lock.current) return
     previousRefresh.current = refreshRequest
     lock.current = true
     setBusy(true)
-    void api
-      .snapshot({ cwd: projectPath })
+    void readPlugins()
       .then((value) => {
-        if (mounted.current) {
+        if (mounted.current && !signal.aborted) {
           setSnapshot(value)
           notify("插件列表已刷新。")
         }
@@ -360,20 +413,22 @@ function InstalledPluginManager({
         lock.current = false
         if (mounted.current) setBusy(false)
       })
-  }, [api, notify, projectPath, refreshRequest, busy])
+  }, [pluginClient, signal, notify, projectPath, refreshRequest, busy])
   async function mutate(plugin: DesktopPluginInfo, uninstall = false): Promise<void> {
-    if (!api || lock.current || plugin.scope === "managed") return
+    if (!pluginClient || !signal || lock.current || plugin.scope === "managed") return
     lock.current = true
     setBusy(true)
     if (uninstall) setUninstallError(null)
     try {
-      const input = { cwd: projectPath, pluginId: plugin.identity.id }
-      const result = await (uninstall
-        ? api.uninstall(input)
+      const input = { cwd: projectPath }
+      const id = plugin.identity.id
+      await (uninstall
+        ? pluginClient.uninstall(id, input, { signal })
         : plugin.enabled
-          ? api.disable(input)
-          : api.enable(input))
-      if (!mounted.current) return
+          ? pluginClient.disable(id, input, { signal })
+          : pluginClient.enable(id, input, { signal }))
+      const result = await readPlugins()
+      if (!mounted.current || signal.aborted) return
       setSnapshot(result)
       if (uninstall) {
         setRemoval(null)
@@ -382,8 +437,11 @@ function InstalledPluginManager({
       }
       notify(`${displayName(plugin)} 已${uninstall ? "卸载" : plugin.enabled ? "禁用" : "启用"}。`)
     } catch (cause) {
-      if (mounted.current) {
+      if (mounted.current && !signal.aborted) {
         const message = errorText(cause)
+        const snapshot = await readPlugins().catch(() => undefined)
+        if (!mounted.current || signal.aborted) return
+        if (snapshot) setSnapshot(snapshot)
         if (uninstall) setUninstallError(message)
         reportFeedback(message, { destructive: true })
       }
@@ -623,14 +681,14 @@ function InstalledPluginManager({
           <div className="grid gap-3">
             <Input
               value={gitUrl}
-              disabled={busy || !api}
+              disabled={busy || !pluginClient}
               placeholder="https://github.com/acme/plugin.git"
               aria-label="Git 插件地址"
               onChange={(event) => setGitUrl(event.target.value)}
             />
             <Input
               value={gitRef}
-              disabled={busy || !api}
+              disabled={busy || !pluginClient}
               placeholder="branch / tag / commit，可空"
               aria-label="Git ref"
               onChange={(event) => setGitRef(event.target.value)}
@@ -640,7 +698,7 @@ function InstalledPluginManager({
             <Button variant="outline" disabled={busy} onClick={() => setGitDialogOpen(false)}>
               取消
             </Button>
-            <Button disabled={busy || !api || !gitUrl.trim()} onClick={() => void importGit()}>
+            <Button disabled={busy || !pluginClient || !gitUrl.trim()} onClick={() => void importGit()}>
               {busy ? <Spinner data-icon="inline-start" /> : null}
               安装
             </Button>
@@ -685,33 +743,47 @@ function InstalledPluginManager({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      <input
+        ref={archiveInput}
+        type="file"
+        accept=".zip,.tar,.tgz,.tar.gz"
+        aria-label="选择插件包"
+        hidden
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0]
+          event.currentTarget.value = ""
+          const target = pickerTarget.current
+          pickerTarget.current = null
+          if (file && target && isCurrent(target)) setQueuedArchive({ file, ...target })
+        }}
+      />
       <AlertDialog
         open={Boolean(approval)}
         onOpenChange={(open) => {
-          if (!open) void cancelArchive()
+          if (!open && !busy) setApproval(null)
         }}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>安装「{approval?.pluginName}」？</AlertDialogTitle>
+            <AlertDialogTitle>安装「{approval?.preview.identity.displayName ?? approval?.preview.identity.name}」？</AlertDialogTitle>
             <AlertDialogDescription>
-              {approval?.replacementRequired
+              {approval?.preview.replacementRequired
                 ? "将替换现有插件并更换安装来源，请确认此操作及以下权限。"
-                : approval?.requestedPermissions.some(isOptionalDesktopPermission)
+                : approval?.preview.requestedPermissions.some(isOptionalDesktopPermission)
                   ? "确认安装权限并选择要开放的会话能力。"
                   : "该插件需要以下权限才能正常工作。"}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <InstallPermissionFields
-            requested={approval?.requestedPermissions ?? []}
+            requested={approval?.preview.requestedPermissions ?? []}
             selected={optionalPermissions}
             select={setOptionalPermissions}
           />
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={busy} onClick={() => void cancelArchive()}>
+            <AlertDialogCancel disabled={busy}>
               取消
             </AlertDialogCancel>
-            <AlertDialogAction disabled={busy} onClick={() => void confirmArchive()}>
+            <AlertDialogAction disabled={busy} onClick={() => void confirmInstall()}>
               {busy ? <Spinner data-icon="inline-start" /> : null}
               安装
             </AlertDialogAction>
@@ -720,6 +792,18 @@ function InstalledPluginManager({
       </AlertDialog>
     </div>
   )
+}
+function pluginFailureDetails(error: unknown): DesktopPluginArchiveFailureDetail[] {
+  if (!(error instanceof VykorApiError) || !error.body || typeof error.body !== "object")
+    return []
+  const body = error.body as { code?: unknown; diagnostics?: unknown }
+  const codes = [body.code]
+  if (Array.isArray(body.diagnostics)) {
+    for (const diagnostic of body.diagnostics) codes.push(diagnostic?.code)
+  }
+  return [...new Set(codes)]
+    .filter((code): code is string => typeof code === "string" && /^[a-z0-9_-]+$/i.test(code))
+    .map((code) => ({ code }))
 }
 function NoPlugins({ searched }: { searched?: boolean }): React.JSX.Element {
   return (

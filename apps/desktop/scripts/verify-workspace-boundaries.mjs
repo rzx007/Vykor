@@ -4,10 +4,7 @@ import { fileURLToPath } from "node:url"
 
 const desktopRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const sourceRoot = join(desktopRoot, "src")
-const adminImports = ["configuration", "knowledge", "workspace", "channels", "mcp", "plugins"]
-  .map((name) => `@vykor/daemon-admin/${name}`)
 const mainOnlyImports = new Set([
-  ...adminImports,
   "@rzx/client/service",
   "@vykor/server",
   "@vykor/server/daemon-host",
@@ -22,7 +19,6 @@ const allowedImports = new Set([
 ])
 const allowedPackageDependencies = new Set([
   "@rzx/client",
-  "@vykor/daemon-admin",
   "@vykor/host-config",
   "@vykor/protocol",
   "@vykor/server",

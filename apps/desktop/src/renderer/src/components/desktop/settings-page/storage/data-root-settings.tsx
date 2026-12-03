@@ -2,7 +2,8 @@ import { useEffect, useState } from "react"
 import { Button } from "@renderer/components/ui/button"
 import { Input } from "@renderer/components/ui/input"
 import type { DataRootInfo, DataRootPreview, DataRootOperation } from "@shared/maintenance-settings-types"
-import { recordLegacyBusinessScan } from "@renderer/lib/business-data"
+import { importOtherLegacyBusinessData, recordLegacyBusinessScan } from "@renderer/lib/business-data"
+import { importLegacyComposerRecovery } from "@renderer/stores/desktop-session/composer-recovery"
 
 export function DataRootSettings() {
   const api = window.desktop.maintenance
@@ -13,6 +14,13 @@ export function DataRootSettings() {
     setBusy(true); setError("")
     try { await work() } catch (error) { setError(error instanceof Error ? error.message : "本机维护未完成，请保留旧数据并重试。") }
     finally { setBusy(false) }
+  }
+  async function migrate() {
+    await importLegacyComposerRecovery()
+    await importOtherLegacyBusinessData()
+    const updated = await api.dataRootInfo()
+    setInfo(updated)
+    if (!updated.unresolvedComposer) setResult(await api.migrateDataRoot(target))
   }
   useEffect(() => { void act(async () => setInfo(await api.dataRootInfo())) }, [])
   return <section className="flex flex-col gap-3" aria-label="用户数据根">
@@ -30,7 +38,7 @@ export function DataRootSettings() {
     </div> : null}
     <div className="flex gap-2">
       <Button variant="outline" disabled={busy || !target} onClick={() => void act(async () => setPreview(await api.inspectDataRoot(target)))}>只读预览</Button>
-      <Button disabled={busy || !preview || !!info?.unresolvedComposer || preview.blockers.some(item => !["needs_desktop_export", "git_main_ownership_pending"].includes(item.code))} onClick={() => void act(async () => setResult(await api.migrateDataRoot(target)))}>迁移整根并重启</Button>
+      <Button disabled={busy || !preview || !!info?.unresolvedComposer || preview.blockers.some(item => !["needs_desktop_export", "git_main_ownership_pending"].includes(item.code))} onClick={() => void act(migrate)}>迁移整根并重启</Button>
     </div>
     {busy ? <p role="status" className="text-xs">正在处理本机数据，请保留窗口…</p> : null}
     {preview ? <div className="flex flex-col gap-2 text-xs"><p className="break-all">从 {preview.sourceRoot} 到 {preview.targetRoot}；复制 {preview.files} 个文件，预计至少 {preview.bytes} 字节独立空间。</p>

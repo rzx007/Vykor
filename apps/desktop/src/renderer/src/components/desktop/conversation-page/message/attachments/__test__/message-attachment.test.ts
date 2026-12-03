@@ -1,14 +1,17 @@
 // @vitest-environment jsdom
 
-import { act, createElement } from "react"
+import { act, createElement, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { DesktopAttachmentSessionPart, DesktopSessionMessage } from "@shared/session-types"
+import { MainLayoutContext } from "@renderer/components/desktop/layout/main-layout/main-layout-context"
 import { attachmentRoutingMessage } from "../attachment-routing-message"
 import { MessageBlock } from "../../blocks/message-block"
 import { MessageAttachment } from "../message-attachment"
 import { ImageGalleryProvider, useConversationImageScope } from "@renderer/components/desktop/image-viewer/image-viewer-provider"
+import type { ConversationImageAccess } from "@renderer/components/desktop/image-viewer/image-source"
+import type { SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 
 describe("MessageAttachment", () => {
@@ -16,9 +19,11 @@ describe("MessageAttachment", () => {
   let root: Root
   let readPreview: ReturnType<typeof vi.fn>
   let open: ReturnType<typeof vi.fn>
-  let saveAs: ReturnType<typeof vi.fn>
   let createObjectURL: ReturnType<typeof vi.fn>
   let revokeObjectURL: ReturnType<typeof vi.fn>
+  let read: SessionReadAccess
+  let access: ConversationImageAccess
+  function scoped(children: ReactNode) { return createElement(ImageGalleryProvider, { access: { attachment: access, generated: access, toolRead: access }, getGallery: () => undefined, children }) }
 
   beforeEach(() => {
     ;(
@@ -32,11 +37,23 @@ describe("MessageAttachment", () => {
       mediaType: "image/png",
       assetId,
     }))
+    const controller = new AbortController()
+    const results = new Map<string, { bytes: ArrayBuffer; mediaType: string }>()
+    readPreview.mockImplementation(async () => ({ bytes: Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="), c => c.charCodeAt(0)).buffer, mediaType: "image/png" }))
+    const connection = { signal: controller.signal, attachments: {
+      getScoped: async ({ assetID }: { assetID: string }) => {
+        const result = await readPreview({ assetId: assetID })
+        results.set(assetID, result)
+        return { id: assetID, status: "ready", displayName: "image.png", mediaType: result.mediaType, sizeBytes: result.bytes.byteLength }
+      },
+      downloadScoped: async ({ assetID }: { assetID: string }) => new Response(results.get(assetID)!.bytes),
+    } } as unknown as SessionReadAccess["connection"]
+    read = { sessionID: "session-1", signal: controller.signal, connection }
+    access = { id: "test-scope", sessionId: "session-1", attachmentRead: read, isCurrent: () => !controller.signal.aborted, subscribe: () => () => {} }
     open = vi.fn(async () => undefined)
-    saveAs = vi.fn(async () => undefined)
     Object.defineProperty(window, "desktop", {
       configurable: true,
-      value: { attachments: { readPreview, open, saveAs } },
+      value: { workspace: { openAttachment: open } },
     })
     createObjectURL = vi.fn(
       (blob: Blob) => `blob:${blob.size}:${createObjectURL.mock.calls.length}`
@@ -80,10 +97,10 @@ describe("MessageAttachment", () => {
   })
 
   it("loads safe bitmap previews and revokes each Blob URL on asset changes and unmount", async () => {
-    await act(async () => root.render(createElement(MessageAttachment, { part: imagePart("a") })))
+    await act(async () => root.render(scoped(createElement(MessageAttachment, { part: imagePart("a") }))))
 
     expect(readPreview).toHaveBeenCalledWith({ assetId: "asset-a" })
-    expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:3:1")
+    expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:68:1")
     const imageAttachment = container.querySelector('[data-display="image-preview"]')
     expect(imageAttachment?.className).toContain("size-24")
     expect(imageAttachment?.className).toContain("border-border/50")
@@ -95,20 +112,20 @@ describe("MessageAttachment", () => {
     expect(actions?.className).toContain("group-hover/attachment:pointer-events-auto")
     expect(actions?.className).toContain("group-focus-within/attachment:opacity-100")
 
-    await act(async () => root.render(createElement(MessageAttachment, { part: imagePart("b") })))
-    expect(revokeObjectURL).toHaveBeenCalledWith("blob:3:1")
+    await act(async () => root.render(scoped(createElement(MessageAttachment, { part: imagePart("b") }))))
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:68:1")
     expect(readPreview).toHaveBeenCalledWith({ assetId: "asset-b" })
 
     await act(async () => root.unmount())
-    expect(revokeObjectURL).toHaveBeenCalledWith("blob:3:2")
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:68:2")
     root = createRoot(container)
   })
 
   it("fills a generated gallery cell without changing the default thumbnail size", async () => {
-    await act(async () => root.render(createElement(MessageAttachment, {
+    await act(async () => root.render(scoped(createElement(MessageAttachment, {
       part: imagePart("gallery"),
       fill: true,
-    })))
+    }))))
 
     const imageAttachment = container.querySelector('[data-display="image-preview"]')
     expect(imageAttachment?.className).toContain("size-full")
@@ -128,7 +145,7 @@ describe("MessageAttachment", () => {
     }
     await act(async () =>
       root.render(
-        createElement(MessageBlock, {
+        scoped(createElement(MessageBlock, {
           message,
           parts: [imagePart("mixed"), imagePart("notes", "text/plain", "notes.txt")],
           streaming: false,
@@ -136,7 +153,7 @@ describe("MessageAttachment", () => {
           canOpenReview: false,
           onOpenReview: () => undefined,
           onOpenTerminal: () => undefined,
-        })
+        }))
       )
     )
 
@@ -146,7 +163,7 @@ describe("MessageAttachment", () => {
 
   it("never previews active content and renders the file name as text", async () => {
     const svg = imagePart("svg", "image/svg+xml", "<img onerror=alert(1)>.svg")
-    await act(async () => root.render(createElement(MessageAttachment, { part: svg })))
+    await act(async () => root.render(scoped(createElement(MessageAttachment, { part: svg }))))
 
     expect(readPreview).not.toHaveBeenCalled()
     expect(container.textContent).toContain("<img onerror=alert(1)>.svg")
@@ -159,7 +176,7 @@ describe("MessageAttachment", () => {
       mediaType: "image/svg+xml",
       assetId: "asset-a",
     })
-    await act(async () => root.render(createElement(MessageAttachment, { part: imagePart("a") })))
+    await act(async () => root.render(scoped(createElement(MessageAttachment, { part: imagePart("a") }))))
 
     expect(readPreview).toHaveBeenCalledWith({ assetId: "asset-a" })
     expect(createObjectURL).not.toHaveBeenCalled()
@@ -167,8 +184,9 @@ describe("MessageAttachment", () => {
   })
 
   it("falls back to an icon when preview loading fails and exposes safe open/save actions", async () => {
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
     readPreview.mockRejectedValueOnce(new Error("preview failed"))
-    await act(async () => root.render(createElement(MessageAttachment, { part: imagePart("a") })))
+    await act(async () => root.render(scoped(createElement(MessageAttachment, { part: imagePart("a") }))))
 
     expect(container.querySelector("img")).toBeNull()
     const buttons = [...container.querySelectorAll("button")]
@@ -178,12 +196,48 @@ describe("MessageAttachment", () => {
     await act(async () =>
       buttons.find((button) => button.getAttribute("aria-label") === "另存为 a.png")?.click()
     )
-    expect(open).toHaveBeenCalledWith({ assetId: "asset-a" })
-    expect(saveAs).toHaveBeenCalledWith({ assetId: "asset-a" })
+    expect(open).toHaveBeenCalledWith({ assetId: "asset-a", sessionId: "session-1" })
+    expect(readPreview).toHaveBeenCalledTimes(2)
+    expect(download).toHaveBeenCalledOnce()
+    expect(download.mock.contexts[0]).toMatchObject({ download: "image.png", href: "blob:68:1" })
+  })
+
+  it("does not dispatch a download after the attachment's original scope expires", async () => {
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+    const pending = Promise.withResolvers<Response>()
+    const downloadScoped = vi.spyOn(read.connection.attachments, "downloadScoped").mockReturnValueOnce(pending.promise)
+    const part = imagePart("report", "application/pdf", "report.pdf")
+    await act(async () => root.render(scoped(createElement(MessageAttachment, { part }))))
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="另存为 report.pdf"]')!.click())
+    expect(downloadScoped).toHaveBeenCalledWith({ assetID: part.assetId, sessionID: part.sessionId }, expect.anything())
+
+    access.isCurrent = () => false
+    await act(async () => pending.resolve(new Response(new Uint8Array(68).buffer)))
+
+    expect(download).not.toHaveBeenCalled()
+    expect(createObjectURL).not.toHaveBeenCalled()
+  })
+
+  it("passes the original session to native open without a renderer preview scope", async () => {
+    const part = imagePart("report", "application/pdf", "report.pdf")
+    await act(async () => root.render(createElement(MessageAttachment, { part })))
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="打开 report.pdf"]')!.click())
+    expect(open).toHaveBeenCalledExactlyOnceWith({ assetId: part.assetId, sessionId: part.sessionId })
+  })
+
+  it("downloads a ready empty attachment through the original scope", async () => {
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+    readPreview.mockResolvedValueOnce({ bytes: new ArrayBuffer(0), mediaType: "text/plain" })
+    const part = imagePart("empty", "text/plain", "empty.txt")
+    await act(async () => root.render(scoped(createElement(MessageAttachment, { part }))))
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="另存为 empty.txt"]')!.click())
+    expect(readPreview).toHaveBeenCalledExactlyOnceWith({ assetId: part.assetId })
+    expect(download).toHaveBeenCalledOnce()
+    expect(createObjectURL.mock.calls[0]?.[0]).toMatchObject({ size: 0 })
   })
 
   it("falls back to an icon when the browser cannot decode the preview", async () => {
-    await act(async () => root.render(createElement(MessageAttachment, { part: imagePart("a") })))
+    await act(async () => root.render(scoped(createElement(MessageAttachment, { part: imagePart("a") }))))
 
     const image = container.querySelector("img")
     expect(image).not.toBeNull()
@@ -194,6 +248,7 @@ describe("MessageAttachment", () => {
   })
 
   it("keeps document attachment actions available inside a scoped conversation", async () => {
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
     const part = imagePart("notes", "application/pdf", "notes.pdf")
     const before = useDesktopSessionStore.getState()
     useDesktopSessionStore.setState({
@@ -201,7 +256,7 @@ describe("MessageAttachment", () => {
       daemonStatus: { phase: "ready", message: "connected", updatedAt: 1 },
     })
     function TranscriptAttachment() {
-      const access = useConversationImageScope(part.sessionId, [part])
+      const access = useConversationImageScope(part.sessionId, [part], undefined, read)
       return createElement(ImageGalleryProvider, {
         access,
         getGallery: () => undefined,
@@ -214,12 +269,28 @@ describe("MessageAttachment", () => {
         container.querySelector<HTMLButtonElement>('[aria-label="打开 notes.pdf"]')!.click()
         container.querySelector<HTMLButtonElement>('[aria-label="另存为 notes.pdf"]')!.click()
       })
-      expect(open).toHaveBeenCalledExactlyOnceWith({ assetId: part.assetId })
-      expect(saveAs).toHaveBeenCalledExactlyOnceWith({ assetId: part.assetId })
-      expect(readPreview).not.toHaveBeenCalled()
+      expect(open).toHaveBeenCalledExactlyOnceWith({ assetId: part.assetId, sessionId: part.sessionId })
+      expect(readPreview).toHaveBeenCalledExactlyOnceWith({ assetId: part.assetId })
+      expect(download).toHaveBeenCalledOnce()
     } finally {
       await act(async () => useDesktopSessionStore.setState(before))
     }
+  })
+
+  it("opens a historical side-chat PDF with the transcript attachment source", async () => {
+    const part = imagePart("report", "application/pdf", "report.pdf")
+    const openFile = vi.fn()
+    const access = { id: "scope", sessionId: part.sessionId, sideChatParentId: "main",
+      isCurrent: () => true, subscribe: () => () => {} }
+    await act(async () => root.render(createElement(MainLayoutContext.Provider, {
+      value: { openFile, conversationWorkspace: null, openSideChat: vi.fn(), startNewConversation: vi.fn() },
+      children: createElement(ImageGalleryProvider, { access: { attachment: access, generated: access, toolRead: access },
+        getGallery: () => undefined, children: createElement(MessageAttachment, { part, readOnly: true }) }),
+    })))
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-slot="attachment-title"] button')!.click())
+    expect(openFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      kind: "attachment", sessionId: part.sessionId, assetId: part.assetId, access,
+    }))
   })
 
   it("keeps original cards read-only while editing a pure-attachment message", async () => {

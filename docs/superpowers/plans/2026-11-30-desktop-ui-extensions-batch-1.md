@@ -51,9 +51,9 @@
 
 ## 3. 共享文档基础与窗口 SDK
 
-**现有入口**　`apps/desktop/src/main/features/plugin-apps/{document-store,document-security,document-protocol,window-policy}.ts`、`features/main-window/window.ts`、`src/shared/{ipc-channels,desktop-api-contract}.ts`、`src/preload/desktop-api.ts`。
+**现有入口**　`apps/desktop/src/main/features/plugin-apps/{document-store,document-protocol,window-policy}.ts、apps/desktop/src/main/core/services/document-security.ts`、`features/main-window/window.ts`、`src/shared/{ipc-channels,desktop-api-contract}.ts`、`src/preload/desktop-api.ts`。
 
-**实现落点**　`apps/desktop/src/main/features/desktop-extensions/{service,ipc,preferences}.ts` 和 Renderer `components/desktop/shell/desktop-extensions/{provider,frame}.tsx`。插件包新增浏览器导出 `packages/plugins/src/desktop-sdk.ts`，只封装消息接口和类型。新增文件与测试随所属目录维护 README。
+**实现落点**　`apps/desktop/src/main/features/desktop-extensions/{service,ipc,preferences}.ts` 和 Renderer `components/desktop/shell/desktop-extensions/{provider,frame}.tsx`。浏览器导出已移到独立包的 `packages/plugin-view/src/index.ts`，封装消息接口和类型。新增文件与测试随所属目录维护 README。
 
 - [x] 从已有文档服务只抽出允许的窗口、实际子 frame、已核对 HTML 字节、导航和八页预算的共同检查。保留各自挂载记录、协议和 Apps 原策略，避免第二个 Electron 请求拦截器覆盖现有拦截。Main IPC 同时校验 sender 属于主窗口以及 senderFrame 为它的 mainFrame。Renderer 将扩展宿主放到 `routes/__root.tsx` 的路由内容旁，只在主窗口安装。
 - [x] 有效挂载返回一次性文档 URL 与绑定 ID。Renderer 创建 `sandbox="allow-scripts"` 的 iframe，仅在确认实际 `contentWindow` 与一次性握手后交付独立 `MessagePort`。每条请求带 SDK 版本、请求 ID、方法及有限 JSON 参数。Main 对绑定、批准能力与连接代次复验，交付前再次丢弃已过期的响应。

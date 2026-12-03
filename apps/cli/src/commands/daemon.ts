@@ -2,6 +2,7 @@ import { dirname } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { statSync } from "node:fs";
 import { Command, Option } from "commander";
+import { SESSION_BUSINESS_OPERATIONS } from "@vykor/protocol";
 
 import { isLoopbackHost, probeDaemonRegistry, verifyDaemonProcess } from "../daemon-lifecycle.js";
 import {
@@ -10,7 +11,6 @@ import {
   daemonPidAlive,
   getDaemonRegistryPath,
   isWindowsDaemonServiceEnabled,
-  legacyDesktopDataLocation,
   runRegisteredDaemon,
   stopRegisteredDaemon,
   withDaemonControlLock,
@@ -52,6 +52,14 @@ export function daemonHealthUrl(baseUrl: string): string {
   return `${baseUrl.replace(/\/+$/, "")}/health`;
 }
 
+async function localSessionAccessOptions() {
+  const { Service } = await import("@rzx/client/service");
+  const registration = await Service.discover({ file: getDaemonRegistryPath(), timeoutMs: 15_000 });
+  if (!registration?.token || !isLoopbackHost(new URL(registration.url).hostname))
+    throw new Error("Start a registered loopback daemon before managing session credentials.");
+  return Service.clientOptions(registration);
+}
+
 async function runServe(options: ServeOptions): Promise<void> {
   const { createBearerToken, createDaemonRegistryEntry, readDaemonRegistry, startVykorDaemon, writeDaemonRegistry } =
     await import("@vykor/server");
@@ -63,7 +71,6 @@ async function runServe(options: ServeOptions): Promise<void> {
     await runRegisteredDaemon({
       launcher: "cli", version: VERSION, supervised: options.supervised,
       host: options.host, port: options.port, allowedOrigins: options.allowOrigin,
-      legacyDataLocationPath: legacyDesktopDataLocation(),
       initialToken: options.token,
       shouldStart,
     });
@@ -156,6 +163,52 @@ export function createDaemonCommand(): Command {
   const cmd = new Command("daemon").description(
     "Manage the Vykor daemon/server runtime",
   );
+
+  const access = cmd.command("session-access").description("Manage short-lived ordinary session credentials");
+  access.command("projects")
+    .description("List registered project IDs for credential issuance")
+    .action(async () => {
+      const { VykorClient } = await import("@rzx/client");
+      const client = new VykorClient(await localSessionAccessOptions());
+      const projects = await client.projects.list();
+      process.stdout.write(JSON.stringify(projects.map(({ id, name, path }) => ({ id, name, path }))) + "\n");
+    });
+  access.command("issue")
+    .option("--project <id...>", "Project IDs to authorize")
+    .option("--origin <origin>", "Bind requests to an exact browser origin")
+    .option("--ttl-seconds <seconds>", "Credential lifetime (1–3600)", Number)
+    .option("--prompt", "Allow ordinary text submission and admission reconciliation")
+    .option("--create", "Allow ordinary session creation and creation reconciliation")
+    .option("--outside-project", "Allow managed project-free workspaces")
+    .option("--controls", "Allow queue actions, targeted stop and ordinary permission replies")
+    .option("--session-operations", "Allow ordinary session configuration, history, goals and workflow control")
+    .option("--desktop-extensions", "Allow approved desktop extension reads and revision notifications")
+    .action(async (options: { project?: string[]; origin?: string; ttlSeconds?: number; prompt?: boolean; create?: boolean; outsideProject?: boolean; controls?: boolean; desktopExtensions?: boolean; sessionOperations?: boolean }) => {
+      if (!options.project?.length && !options.outsideProject && !options.desktopExtensions)
+        throw new Error("Specify --project, --outside-project, or --desktop-extensions");
+      if (options.outsideProject && !options.create) throw new Error("--outside-project requires --create");
+      const { VykorClient } = await import("@rzx/client");
+      const client = new VykorClient(await localSessionAccessOptions());
+      const grant = await client.sessionAccess.issue({
+        projectIds: options.project ?? [], origin: options.origin, ttlSeconds: options.ttlSeconds,
+        operations: [
+          ...(options.prompt ? ["prompt", "prompt.reconcile"] as const : []),
+          ...(options.create ? ["create", "create.reconcile"] as const : []),
+          ...(options.controls ? ["prompt.steer", "prompt.promote", "prompt.cancel", "interrupt", "permission.reply"] as const : []),
+          ...(options.sessionOperations ? SESSION_BUSINESS_OPERATIONS : []),
+        ],
+        ...(options.outsideProject ? { allowManagedOutsideProject: true } : {}),
+        ...(options.desktopExtensions ? { readDesktopExtensions: true } : {}),
+      }, { signal: AbortSignal.timeout(15_000) });
+      process.stdout.write(JSON.stringify(grant) + "\n");
+    });
+  access.command("revoke")
+    .argument("<id>", "Grant ID")
+    .action(async (id: string) => {
+      const { VykorClient } = await import("@rzx/client");
+      const client = new VykorClient(await localSessionAccessOptions());
+      await client.sessionAccess.revoke({ id }, { signal: AbortSignal.timeout(15_000) });
+    });
 
   cmd
     .command("start")

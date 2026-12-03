@@ -488,6 +488,7 @@ async function withServer(
       commandCatalog: options.commandCatalog,
       settings: options.settingsService,
       provider: options.providerService,
+      model: options.modelService,
       memory: options.memoryService,
       auth: options.authService,
       context: options.contextService,
@@ -525,6 +526,7 @@ interface TestServerOptions extends Pick<
   commandCatalog?: VykorServerServices["commandCatalog"];
   settingsService?: VykorServerServices["settings"];
   providerService?: VykorServerServices["provider"];
+  modelService?: VykorServerServices["model"];
   memoryService?: VykorServerServices["memory"];
   authService?: VykorServerServices["auth"];
   contextService?: VykorServerServices["context"];
@@ -3240,6 +3242,7 @@ describe("VykorHttpServer", () => {
     const catalogConnections = new Set<string>();
     await withServer(
       async ({ baseUrl, token }) => {
+        const { providers } = new VykorClient({ baseUrl, token });
         const input = {
           id: "office-gateway",
           displayName: "Office Gateway",
@@ -3268,14 +3271,9 @@ describe("VykorHttpServer", () => {
         expect(connected.status).toBe(200);
         expect(catalogConnections.has("remote")).toBe(true);
 
-        const disconnected = await fetch(
-          `${baseUrl}/providers/catalog/remote/connect`,
-          {
-            method: "DELETE",
-            headers: auth(token),
-          },
-        );
-        expect(disconnected.status).toBe(200);
+        await expect(providers.removeConnection({
+          provider: "remote", kind: "disconnect", expectedRevision: "fixture",
+        })).resolves.toEqual({ provider: "remote" });
         expect(catalogConnections.has("remote")).toBe(false);
 
         const updated = await fetch(
@@ -3291,17 +3289,13 @@ describe("VykorHttpServer", () => {
           provider: { displayName: "Office AI" },
         });
 
-        const removed = await fetch(
-          `${baseUrl}/providers/custom/office-gateway`,
-          {
-            method: "DELETE",
-            headers: auth(token),
-          },
-        );
-        expect(removed.status).toBe(200);
+        await expect(providers.removeConnection({
+          provider: "office-gateway", kind: "remove", expectedRevision: "fixture",
+        })).resolves.toEqual({ provider: "office-gateway" });
         expect(records.has("office-gateway")).toBe(false);
       },
       {
+        modelService: { list: () => [] },
         providerService: {
           list: () => [],
           create: (input) => {
@@ -3327,8 +3321,10 @@ describe("VykorHttpServer", () => {
               custom: true,
             };
           },
-          remove: (id) => {
-            records.delete(id);
+          removeConnection: async (id, input) => {
+            if (input.kind === "remove") records.delete(id);
+            else catalogConnections.delete(id);
+            return id;
           },
           connectCatalog: (id, input) => {
             if (!input.apiKey) throw new Error("apiKey required");
@@ -3340,9 +3336,6 @@ describe("VykorHttpServer", () => {
               active: false,
               source: "catalog",
             };
-          },
-          disconnectCatalog: (id) => {
-            catalogConnections.delete(id);
           },
         },
       },

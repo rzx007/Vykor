@@ -5,16 +5,27 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type {
   UsageReport,
   UsageFilter,
+  UsageExportInput,
   UsageSettings as UsagePreferences,
 } from "@shared/maintenance-settings-types"
+vi.mock("@renderer/stores/desktop-session/sidebar-query", () => ({
+  useSidebarConnection: () => connection,
+}))
 import { UsageSettings } from "../usage-settings"
 
 let container: HTMLDivElement, root: Root, report: UsageReport
 const usage = vi.fn<(filter: UsageFilter) => Promise<UsageReport>>()
-const exportUsage = vi.fn<(filter: UsageFilter, format: "csv" | "json") => Promise<string | null>>(
-  async () => null
-)
-const budget = vi.fn(async (input: UsagePreferences["budget"]) => {
+const createConnection = (libraryID = "usage-library") => {
+  const controller = new AbortController()
+  return {
+    controller,
+    signal: controller.signal,
+    libraryID,
+    platform: { maintenance: { usage, updateUsageBudget: budget } },
+  }
+}
+const exportUsage = vi.fn<(input: UsageExportInput) => Promise<string | null>>(async () => null)
+async function updateBudget(input: UsagePreferences["budget"]) {
   report.settings.budget = {
     enabled: input.enabled,
     tokens: input.tokens,
@@ -22,7 +33,9 @@ const budget = vi.fn(async (input: UsagePreferences["budget"]) => {
     currency: input.currency,
   }
   return report.settings
-})
+}
+const budget = vi.fn(updateBudget)
+let connection = createConnection()
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   vi.stubGlobal(
@@ -61,12 +74,13 @@ beforeEach(async () => {
       budget: { enabled: false, tokens: 5000, amount: 10, currency: "USD" },
     },
   }
-  budget.mockClear()
+  budget.mockReset().mockImplementation(updateBudget)
+  connection = createConnection()
   usage.mockReset().mockImplementation(async () => structuredClone(report))
   exportUsage.mockClear()
   Object.defineProperty(window, "desktop", {
     configurable: true,
-    value: { maintenance: { usage, budget, exportUsage } },
+    value: { maintenance: { exportUsage } },
   })
   container = document.createElement("div")
   document.body.append(container)
@@ -121,19 +135,48 @@ it("preserves the token threshold and disables the hidden old cost threshold", a
   await openBudget()
   await click("设置并启用")
   await click("启用并保存")
-  expect(budget).toHaveBeenLastCalledWith({
-    enabled: true,
-    tokens: 5000,
-    amount: null,
-    currency: "USD",
-    expected: { enabled: false, tokens: 5000, amount: 10, currency: "USD" },
-  })
+  expect(budget).toHaveBeenLastCalledWith(
+    {
+      enabled: true,
+      tokens: 5000,
+      amount: null,
+      currency: "USD",
+      expected: { enabled: false, tokens: 5000, amount: 10, currency: "USD" },
+    },
+    { signal: connection.signal }
+  )
   await click("关闭提醒")
   expect(report.settings.budget.enabled).toBe(false)
   expect(report.settings.budget.tokens).toBe(5000)
   expect(report.settings.budget.amount).toBeNull()
   expect(container.querySelector('[aria-label="本月 Token 提醒说明"]')).not.toBeNull()
   expect(container.querySelector("#usage-token-budget")).toBeNull()
+})
+
+it("re-reads the original library after a lost save response without sending the write again", async () => {
+  budget.mockImplementationOnce(async (input) => {
+    await updateBudget(input)
+    throw new TypeError("连接中断")
+  })
+  await openBudget()
+  await click("设置并启用")
+  await click("启用并保存")
+  expect(container.textContent).toContain("保存结果待核对")
+  await click("启用并保存")
+  expect(budget).toHaveBeenCalledTimes(1)
+
+  connection.controller.abort()
+  connection = createConnection("unrelated-library")
+  await act(async () => root.render(<UsageSettings />))
+  expect(container.textContent).not.toContain("已从后台核实用量提醒")
+
+  connection.controller.abort()
+  connection = createConnection()
+  await act(async () => root.render(<UsageSettings />))
+
+  expect(container.textContent).toContain("已从后台核实用量提醒")
+  expect(container.querySelector("#usage-budget")?.textContent).toContain("已开启 · 5,000 Token")
+  expect(budget).toHaveBeenCalledTimes(1)
 })
 
 it("distinguishes measured zero from missing token usage in the charts", async () => {
@@ -246,7 +289,17 @@ it("shows missing token and cache values as unknown rather than zero", async () 
   expect(container.querySelector('[role="img"][aria-label="模型条记录占比"]')).not.toBeNull()
 })
 
-it("reveals clearly named exports and uses the displayed filter window and format", async () => {
+it("exports the displayed scoped report and filter without fetching again", async () => {
+  const shownReport = {
+    ...report,
+    scannedAt: 2,
+    warnings: ["scoped fixture"],
+    options: { ...report.options, projects: ["visible project"] },
+  }
+  usage.mockResolvedValueOnce(shownReport)
+  await click("刷新")
+  const loadedFilter = usage.mock.calls.at(-1)![0]
+  const fetchCount = usage.mock.calls.length
   expect(container.querySelector('[title="导出 CSV"]')).toBeNull()
   expect(container.querySelector('[title="导出 JSON"]')).toBeNull()
   const toggle = container.querySelector<HTMLButtonElement>('[aria-label="更多用量操作"]')!
@@ -255,12 +308,29 @@ it("reveals clearly named exports and uses the displayed filter window and forma
   expect(toggle.getAttribute("aria-expanded")).toBe("true")
   expect(document.getElementById(toggle.getAttribute("aria-controls")!)).not.toBeNull()
   await click("导出 CSV")
-  expect(exportUsage).toHaveBeenLastCalledWith(usage.mock.calls.at(-1)![0], "csv")
+  expect(exportUsage).toHaveBeenLastCalledWith({
+    filter: loadedFilter,
+    report: shownReport,
+    format: "csv",
+  })
   await click("导出 JSON")
-  expect(exportUsage).toHaveBeenLastCalledWith(usage.mock.calls.at(-1)![0], "json")
+  expect(exportUsage).toHaveBeenLastCalledWith({
+    filter: loadedFilter,
+    report: shownReport,
+    format: "json",
+  })
+  expect(usage).toHaveBeenCalledTimes(fetchCount)
   await act(async () => toggle.click())
   expect(toggle.getAttribute("aria-expanded")).toBe("false")
   expect(toggle.getAttribute("aria-label")).toBe("更多用量操作")
+})
+
+it("cannot export a displayed report once its connection is revoked", async () => {
+  const toggle = container.querySelector<HTMLButtonElement>('[aria-label="更多用量操作"]')!
+  await act(async () => toggle.click())
+  connection.controller.abort()
+  await click("导出 CSV")
+  expect(exportUsage).not.toHaveBeenCalled()
 })
 
 it("retains the previous data when refresh fails and supports retry", async () => {

@@ -6,6 +6,11 @@ import type {
 
 export interface ActivityState {
   cursor: number
+  libraryID?: string
+  scheduledLibraryID?: string
+  scheduledCursor?: number
+  scheduledInitialized?: boolean
+  lastScheduledNotifiedCursor?: number
 
   initialized: boolean
   firstStartup: boolean
@@ -84,6 +89,11 @@ export function markSessionRead(state: ActivityState, sessionId: string): Activi
   }
 }
 
+export function acceptSidebarRow(state: ActivityState, sessionId: string, readCursor: number): boolean {
+  return (state.deletedSessionSeqById[sessionId] ?? 0) <= readCursor ||
+    Object.hasOwn(state.sessions, sessionId)
+}
+
 export function forgetSessionActivity(
   state: ActivityState,
   deleted: ReadonlySet<string>
@@ -137,25 +147,29 @@ export function applyActivityUpdate(
   update: DesktopActivityUpdate,
   activeSessionId: string | null
 ): { state: ActivityState; notifications: ActivityNotification[]; sounds: ActivityNotification[] } {
+  const scheduledOnly = update.source === "scheduled"
+  const scopedOnly = update.source === "scoped-session"
+  const cursor = scheduledOnly ? state.scheduledCursor ?? 0 : state.cursor
+  const initialized = scheduledOnly ? state.scheduledInitialized : state.initialized
   const mergeFirstBaseline =
-    update.delivery === "baseline" && !state.initialized && update.cursor <= state.cursor
-  if (update.cursor < state.cursor && !mergeFirstBaseline) {
+    update.delivery === "baseline" && !initialized && update.cursor <= cursor
+  if (update.cursor < cursor && !mergeFirstBaseline) {
     return { state, notifications: [], sounds: [] }
   }
 
-  if (state.initialized && update.cursor === state.cursor && update.delivery !== "baseline") {
+  if (initialized && update.cursor === cursor && update.delivery !== "baseline") {
     return { state, notifications: [], sounds: [] }
   }
 
   const firstBaseline = update.delivery === "baseline" && !state.initialized && state.firstStartup
 
   const sessions =
-    update.delivery === "baseline" && !mergeFirstBaseline
+    !scheduledOnly && update.delivery === "baseline" && !mergeFirstBaseline
       ? ({} as ActivityState["sessions"])
       : { ...state.sessions }
 
   const scheduledRuns =
-    update.delivery === "baseline" && !mergeFirstBaseline
+    !scopedOnly && update.delivery === "baseline" && !mergeFirstBaseline
       ? ({} as ActivityState["scheduledRuns"])
       : { ...state.scheduledRuns }
   const deletedTaskSeqById = { ...state.deletedTaskSeqById }
@@ -172,6 +186,10 @@ export function applyActivityUpdate(
     deletedSessionSeqById[id] = update.cursor
     delete sessions[id]
     delete readSeqBySessionId[id]
+  }
+  for (const id of update.outsideScopeSessionIds ?? []) {
+    deletedSessionSeqById[id] = update.cursor
+    delete sessions[id]
   }
 
   const notifications: ActivityNotification[] = []
@@ -218,7 +236,7 @@ export function applyActivityUpdate(
       update.delivery === "live" &&
       transition &&
       (activity.executionState === "needs_input" ||
-        (!activity.session.parentId && !activity.scheduledRunId)) &&
+        (!activity.session.parentId && !activity.scheduled)) &&
       isResult(activity.executionState) &&
       activity.executionState !== "interrupted" &&
       activity.activitySeq > state.lastNotifiedCursor &&
@@ -249,7 +267,7 @@ export function applyActivityUpdate(
       (!previous || previous.executionState !== activity.executionState) &&
       isResult(activity.executionState) &&
       activity.executionState !== "interrupted" &&
-      activity.activitySeq > state.lastNotifiedCursor
+      activity.activitySeq > (scheduledOnly ? state.lastScheduledNotifiedCursor ?? 0 : state.lastNotifiedCursor)
     ) {
       const notice: ActivityNotification = {
         seq: activity.activitySeq,
@@ -271,9 +289,16 @@ export function applyActivityUpdate(
     state: {
       ...state,
 
-      cursor: Math.max(state.cursor, update.cursor),
-
-      initialized: state.initialized || update.delivery === "baseline",
+      ...(scheduledOnly ? {
+        scheduledCursor: Math.max(cursor, update.cursor),
+        scheduledInitialized: initialized || update.delivery === "baseline",
+        lastScheduledNotifiedCursor: Math.max(state.lastScheduledNotifiedCursor ?? 0, ...sounds.map(({ seq }) => seq)),
+      } : {
+        cursor: Math.max(cursor, update.cursor),
+        initialized: state.initialized || update.delivery === "baseline",
+        lastObservedCursor: Math.max(state.lastObservedCursor, update.cursor),
+        lastNotifiedCursor: Math.max(state.lastNotifiedCursor, ...sounds.map(({ seq }) => seq)),
+      }),
 
       sessions,
       scheduledRuns,
@@ -282,9 +307,6 @@ export function applyActivityUpdate(
       lastDeletedTaskId: update.removedTaskId ?? state.lastDeletedTaskId,
       readSeqBySessionId,
 
-      lastObservedCursor: Math.max(state.lastObservedCursor, update.cursor),
-
-      lastNotifiedCursor: Math.max(state.lastNotifiedCursor, ...sounds.map(({ seq }) => seq)),
     },
 
     notifications,

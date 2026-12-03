@@ -8,7 +8,11 @@ const runtime = vi.hoisted(() => ({
 
 vi.mock("electron", () => ({
   BrowserWindow: class {
-    webContents = { session: { clearCache: runtime.clearCache } }
+    webContents = {
+      session: { clearCache: runtime.clearCache, webRequest: { onBeforeRequest: vi.fn() } },
+      on: vi.fn(),
+      isDestroyed: () => false,
+    }
     loadURL = runtime.loadURL
     loadFile = runtime.loadFile
     on = vi.fn()
@@ -52,6 +56,6 @@ it("waits for stale HTTP dependencies to be cleared before loading the developme
 
 it("loads packaged HTML without clearing its session cache", () => {
   new WindowManager().createWindow({ id: "main", route: "/", paths, options: {} })
-  expect(runtime.loadFile).toHaveBeenCalledWith("/app/renderer/index.html", { hash: "/" })
+  expect(runtime.loadURL).toHaveBeenCalledWith("vykor-desktop://app/index.html#/")
   expect(runtime.clearCache).not.toHaveBeenCalled()
 })

@@ -25,6 +25,7 @@ export function ScheduledHeader({
   onSearchChange,
   onRefresh,
   onCreateManual,
+  createManualDisabled,
   onStartConversation,
   loading,
 }: {
@@ -37,6 +38,7 @@ export function ScheduledHeader({
   onSearchChange: (value: string) => void
   onRefresh: () => Promise<void>
   onCreateManual: () => void
+  createManualDisabled: boolean
   onStartConversation: () => void
   loading: boolean
 }): React.JSX.Element {
@@ -89,7 +91,7 @@ export function ScheduledHeader({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" sideOffset={6} className="min-w-44">
                 <DropdownMenuGroup>
-                  <DropdownMenuItem onClick={onCreateManual}>
+                  <DropdownMenuItem disabled={createManualDisabled} onClick={onCreateManual}>
                     <PenLine />
                     手动创建
                   </DropdownMenuItem>

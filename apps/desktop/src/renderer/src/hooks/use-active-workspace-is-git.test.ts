@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { DesktopSessionView } from "@shared/session-types"
 
 import { resetWorkspaceGitProbeCacheForTests } from "@renderer/lib/workspace-git-probe"
+import { sidebarQuery, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { emptySessionView } from "@renderer/stores/desktop-session/store-test-fixtures"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 
@@ -55,7 +56,14 @@ function installProbe(
     configurable: true,
     value: { git: { isRepository: probe } },
   })
+  provideDaemonProbe(probe)
   return probe
+}
+
+function provideDaemonProbe(isRepository: ReturnType<typeof vi.fn>): void {
+  vi.spyOn(sidebarQuery, "connection", "get").mockReturnValue({
+    signal: new AbortController().signal, platform: { development: { isRepository } },
+  } as unknown as SidebarConnection)
 }
 
 describe("useActiveWorkspaceIsGit", () => {
@@ -113,7 +121,7 @@ describe("useActiveWorkspaceIsGit", () => {
     await act(async () => {})
 
     expect(view.read()).toBe(true)
-    expect(isRepository).toHaveBeenCalledWith({ path: "D:/xm" })
+    expect(isRepository).toHaveBeenCalledWith({ sessionId: "s1" }, { signal: expect.any(AbortSignal) })
   })
 
   it("probes an outside-project session even while the previous project remains selected", async () => {
@@ -135,7 +143,7 @@ describe("useActiveWorkspaceIsGit", () => {
     await act(async () => {})
 
     expect(view.read()).toBe(true)
-    expect(isRepository).toHaveBeenCalledWith({ path: "D:/xm" })
+    expect(isRepository).toHaveBeenCalledWith({ sessionId: "s1" }, { signal: expect.any(AbortSignal) })
   })
 
   it("returns false when the probe reports a non-repository", async () => {
@@ -151,7 +159,7 @@ describe("useActiveWorkspaceIsGit", () => {
     await act(async () => {})
 
     expect(view.read()).toBe(false)
-    expect(isRepository).toHaveBeenCalledWith({ path: "D:/xm" })
+    expect(isRepository).toHaveBeenCalledWith({ sessionId: "s1" }, { signal: expect.any(AbortSignal) })
   })
 
   it("returns null while an outside-project probe is still pending", () => {
@@ -170,14 +178,15 @@ describe("useActiveWorkspaceIsGit", () => {
 
   it("returns null immediately after switching to another outside-project path with a pending probe", async () => {
     const pending = new Promise<{ isRepository: boolean; rootPath: null }>(() => {})
-    const isRepository = vi.fn(async ({ path }: { path: string }) => {
-      if (path === "D:/one") return { isRepository: true, rootPath: null }
+    const isRepository = vi.fn(async ({ sessionId }: { sessionId: string }) => {
+      if (sessionId === "s1") return { isRepository: true, rootPath: null }
       return pending
     })
     Object.defineProperty(window, "desktop", {
       configurable: true,
       value: { git: { isRepository } },
     })
+    provideDaemonProbe(isRepository)
     useDesktopSessionStore.setState({
       selectedProject: null,
       selectedProjectGit: false,
@@ -196,7 +205,7 @@ describe("useActiveWorkspaceIsGit", () => {
       })
     })
 
-    expect(isRepository).toHaveBeenCalledWith({ path: "D:/two" })
+    expect(isRepository).toHaveBeenCalledWith({ sessionId: "s2" }, { signal: expect.any(AbortSignal) })
     expect(view.read()).toBeNull()
 
     await act(async () => {})

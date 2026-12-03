@@ -1,19 +1,20 @@
+import { sendOrdinaryFixtureMessage, stubOrdinaryPromptWindow } from "@renderer/stores/desktop-session/store-test-fixtures"
 import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
 import { afterEach, expect, it, vi } from "vitest"
 import type { SendDesktopPromptInput } from "@shared/session-types"
 import { submitConversationDraft } from "../submit-conversation-draft"
 import { pluginAppModelContexts } from "../../../shell/plugin-apps/plugin-app-model-context"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session/store"
-import { emptySessionView, resetDesktopSessionStore } from "@renderer/stores/desktop-session/store-test-fixtures"
+import { ordinarySessionView as emptySessionView, resetDesktopSessionStore } from "@renderer/stores/desktop-session/store-test-fixtures"
 afterEach(() => { vi.unstubAllGlobals(); for (const entry of pluginAppModelContexts.snapshot()) pluginAppModelContexts.remove(entry.id) })
-it("the real page submit entry admits a context-only draft through the existing store and IPC", async () => {
+it("the real page submit entry admits a context-only draft through the existing store and SDK", async () => {
   resetDesktopSessionStore()
   useDesktopSessionStore.setState({ activeSessionId: "s", sessionView: emptySessionView("s") })
   pluginAppModelContexts.put({ id: "selection", source: { sessionId: "s", appId: "a" }, pluginId: "example", text: "selection", data: null })
   const sendPrompt = vi.fn<(input: SendDesktopPromptInput) => Promise<void>>(async () => {})
-  vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
+  stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt } } })
   await submitConversationDraft({ sessionId: "s", content: "", attachmentCount: 0, ready: true, blocked: false, goalMode: false },
-    () => useDesktopSessionStore.getState().sendMessage(""))
+    () => sendOrdinaryFixtureMessage(""))
   expect(sendPrompt).toHaveBeenCalledOnce()
   expect(sendPrompt.mock.calls[0]?.[0]).toMatchObject({ sessionId: "s", pluginAppContextIds: ["selection"] })
 })

@@ -1,3 +1,5 @@
+import { readRuntimeMetadata, type SessionRecord } from "@vykor/protocol"
+
 export type DesktopComputerAvailability = "unsupported" | "disabled" | "missing_driver" | "ready"
 
 export interface DesktopComputerSettings {
@@ -62,4 +64,10 @@ export interface DesktopComputerControl {
   sessionId: string
   runId: string
   action: "pause" | "resume" | "stop" | "disable_capture" | "enable_capture"
+}
+
+export function isComputerPromptSession(session: SessionRecord): boolean {
+  const runtime = readRuntimeMetadata(session.metadata)
+  return session.parentId === undefined && session.status !== "archived" && session.status !== "closing" &&
+    runtime.workMode !== "plan" && runtime.permissionMode !== "plan"
 }

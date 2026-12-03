@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto"
-import {
-  ISOLATED_DOCUMENT_DOCUMENT_CSP,
-  ISOLATED_DOCUMENT_PERMISSIONS_POLICY,
-  type IsolatedDocumentRequest,
-} from "./document-security"
+import type { IsolatedDocumentRequest } from "@main/core/services/document-security"
+
+const ISOLATED_DOCUMENT_DOCUMENT_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; font-src data:; media-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+const ISOLATED_DOCUMENT_PERMISSIONS_POLICY =
+  "camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=(), fullscreen=()"
 
 export const DESKTOP_EXTENSION_SCHEME = "vykor-desktop-extension"
 export const PLUGIN_APP_SCHEME = "vykor-plugin-app"

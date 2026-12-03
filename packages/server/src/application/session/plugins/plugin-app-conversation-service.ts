@@ -17,6 +17,9 @@ export class PluginAppConversationService {
     actions: PluginAppOperationService; operations: SessionOperationRunner; admission: RunAdmissionService;
     modelAvailable?(sessionId: string): Promise<boolean>;
     pluginCapabilities: Pick<SessionPluginCapabilityService, "admit" | "captureScope"> }) {}
+  async modelReady(sessionId: string): Promise<boolean> {
+    return this.options.modelAvailable ? await this.options.modelAvailable(sessionId).catch(() => false) : true;
+  }
   async submit(value: PluginAppConversationRequest): Promise<PluginAppSubmissionReceipt> {
     const input = parsePluginAppConversationRequest(value);
     const app = this.options.actions.readSource(input.source);
@@ -31,7 +34,7 @@ export class PluginAppConversationService {
         return this.read(input.source, input.requestId);
       }
       try {
-      if (this.options.modelAvailable && !await this.options.modelAvailable(app.sessionId).catch(() => false)) throw new ApplicationError(409, "当前没有可用模型");
+      if (!await this.modelReady(app.sessionId)) throw new ApplicationError(409, "当前没有可用模型");
       await this.options.apps.assertCanMessage(input.source, input.lease);
       const session = this.options.store.sessions.get(app.sessionId)!;
       const { pluginId } = await this.options.pluginCapabilities.admit(session, []);

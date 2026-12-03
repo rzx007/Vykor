@@ -56,7 +56,7 @@ async function daemon(ineligibleComputer = false) {
       approvalRequests.push(response)
       return
     }
-    response.end(JSON.stringify({ ok: true }))
+    response.end(JSON.stringify(request.url?.endsWith("/dispatch") ? { authorized: true } : { ok: true }))
   })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
@@ -237,8 +237,9 @@ it("revokes the targeted run locally and rejects late events while allowing a ne
   const target = await daemon()
   let signal: AbortSignal | undefined
   let finish!: () => void
-  const execute = vi.fn(async (_request, requestSignal: AbortSignal) => {
+  const execute = vi.fn<NonNullable<ConstructorParameters<typeof DesktopComputerBridge>[0]["execute"]>>(async (_request, requestSignal, _connection, _approve, dispatch) => {
     if (!signal) {
+      expect(await dispatch()).toBe(true)
       signal = requestSignal
       await new Promise<void>(resolve => { finish = resolve })
     }
@@ -310,7 +311,7 @@ it("returns a trusted approval only for the current action and exact primary ses
   await expect(bridge.replyApproval("session", "permission", "approved")).rejects.toThrow(/失效/)
 })
 
-it("closes a pending approval on Stop and never dispatches its late decision", async () => {
+it.each(["stop", "binding"] as const)("closes a pending approval on %s and never dispatches its late decision", async reason => {
   const target = await daemon()
   const dispatch = vi.fn()
   const execute = vi.fn<NonNullable<ConstructorParameters<typeof DesktopComputerBridge>[0]["execute"]>>(
@@ -323,17 +324,19 @@ it("closes a pending approval on Stop and never dispatches its late decision", a
     ...target, daemonPid: process.pid, daemonToken: "ordinary", computerToken: "private", execute, authorizeDaemon: () => {},
   })
   cleanups.push(() => bridge.close())
-  await bridge.submit("session", { id: "input", items: [] }, () => {})
+  const view = new AbortController()
+  await bridge.submit("session", { id: "input", items: [] }, () => {}, view.signal)
   send(target.streams[0]!, command("waiting"))
   await vi.waitFor(() => expect(target.approvalRequests).toHaveLength(1))
   const request = target.approvalRequests[0]!
   const disconnected = once(request, "close")
-  bridge.revoke("session")
+  if (reason === "binding") view.abort()
+  else bridge.revoke("session")
   await disconnected
   await expect(bridge.replyApproval("session", "permission", "approved")).rejects.toThrow(/失效/)
   send(target.streams[0]!, command("late"))
   await vi.waitFor(() => expect(target.posts).toEqual(expect.arrayContaining([
-    { path: "/computer-host/conn-1/waiting/result", body: expect.objectContaining({ executionState: "unknown" }) },
+    { path: "/computer-host/conn-1/waiting/result", body: expect.objectContaining({ executionState: "not_started" }) },
     { path: "/computer-host/conn-1/late/result", body: expect.objectContaining({ executionState: "not_started" }) },
   ])))
   expect(dispatch).not.toHaveBeenCalled()

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ServiceEndpoint } from "@rzx/client/service"
@@ -8,9 +8,9 @@ const state = vi.hoisted(() => ({
   endpoint: undefined as ServiceEndpoint | undefined,
   supervised: false,
   prepare: vi.fn(async () => ({ prepared: true })),
-  requestSwitch: vi.fn(),
-  readSwitchResult: vi.fn(),
-  result: vi.fn(),
+  health: vi.fn(async () => ({ restartPrepared: false })),
+  readiness: vi.fn(async () => ({ phase: "closed" })),
+  identity: vi.fn(async () => ({ pid: 42 })),
   stop: vi.fn(),
 }))
 vi.mock("electron", () => ({
@@ -24,23 +24,18 @@ vi.mock("@rzx/client/service", () => ({ Service: {
 vi.mock("@vykor/server/daemon-host", () => ({
   readDaemonRegistry: () => ({ ...state.endpoint, supervised: state.supervised }),
   readRegisteredDataLocation: async () => undefined,
-  readRegisteredDataSwitchResult: state.readSwitchResult,
   getDaemonRegistryPath: () => "registry.json",
   stopDaemonProcess: state.stop,
   withDaemonControlLock: (action: (signal: AbortSignal) => Promise<unknown>) => action(new AbortController().signal),
   shouldStartManagedDaemon: async () => false,
 }))
 vi.mock("../daemon-autostart/daemon-autostart-service", () => ({ createDesktopDaemonSystemService: vi.fn() }))
-vi.mock("@rzx/client", () => ({ VykorClient: class {
-  protocol = { capabilities: async () => ({ features: { browserBridge: 1 } }) }
-}, HttpTransport: class {
-  request(path: string, options?: { body?: unknown }) {
-    if (path === "/maintenance/prepare-restart") return state.prepare()
-    if (path === "/maintenance/data-switch") return state.requestSwitch(options?.body)
-    if (path.startsWith("/maintenance/data-switch/")) return state.result(path.split("/").at(-1))
-    throw new Error("Unexpected daemon request: " + path)
-  }
-} }))
+vi.mock("@rzx/client", async (importOriginal) => ({
+  VykorApiError: (await importOriginal<typeof import("@rzx/client")>()).VykorApiError,
+  VykorClient: class {
+  protocol = { capabilities: async () => ({ features: { browserBridge: 1 } }), health: state.health }
+  maintenance = { prepareRestart: state.prepare, readiness: state.readiness, processIdentity: state.identity }
+}, HttpTransport: class {} }))
 
 import { DaemonConnectionService } from "./daemon-connection-service"
 
@@ -59,6 +54,25 @@ beforeEach(() => {
 afterEach(() => rmSync(folder, { force: true, recursive: true }))
 
 describe("independent daemon maintenance", () => {
+  it("keeps a temporarily disconnected registration and invalidates a replacement in the same library", async () => {
+    const onDaemonRestarted = vi.fn(async () => {})
+    const service = new DaemonConnectionService({ onDaemonRestarted })
+    const invalidated = vi.fn()
+    service.onInvalidated(invalidated)
+    const old = await service.getClient()
+    service.invalidateIfDaemonReplaced(old)
+    expect(await service.getClient()).toBe(old)
+    expect(invalidated).not.toHaveBeenCalled()
+    state.endpoint = { ...original, pid: 43, token: "replacement", startedAt: 2 }
+    service.invalidateIfDaemonReplaced(old)
+    expect(invalidated).toHaveBeenCalledTimes(1)
+    const current = await service.getClient()
+    expect(current).not.toBe(old)
+    expect(onDaemonRestarted).toHaveBeenCalledExactlyOnceWith(current)
+    service.invalidateIfDaemonReplaced(old)
+    expect(await service.getClient()).toBe(current)
+  })
+
   it("waits for daemon approval before stopping and reattaches to a new endpoint", async () => {
     const service = new DaemonConnectionService()
     await service.getClient()
@@ -79,6 +93,20 @@ describe("independent daemon maintenance", () => {
     await expect(service.getClient()).resolves.toBe(client)
   })
 
+  it("verifies the original daemon after a lost preparation reply without submitting again", async () => {
+    const service = new DaemonConnectionService()
+    await service.getClient()
+    state.prepare.mockRejectedValueOnce(new TypeError("lost response"))
+    state.health.mockResolvedValueOnce({ restartPrepared: true })
+    state.stop.mockImplementationOnce(async () => {
+      state.endpoint = { ...original, pid: 43, token: "replacement", startedAt: 2 }
+    })
+    await expect(service.restart()).resolves.toBeDefined()
+    expect(state.prepare).toHaveBeenCalledOnce()
+    expect(state.identity).toHaveBeenCalledOnce()
+    expect(state.stop).toHaveBeenCalledExactlyOnceWith(original.pid)
+  })
+
   it("refuses to stop a registration that changed during preparation", async () => {
     const service = new DaemonConnectionService()
     await service.getClient()
@@ -90,40 +118,18 @@ describe("independent daemon maintenance", () => {
     expect(state.stop).not.toHaveBeenCalled()
   })
 
-  it.each(["succeeded", "failed"])("reconnects after a data switch finishes with %s", async status => {
+  it("rejects a restart confirmed for an expired window or a replaced daemon before preparing it", async () => {
+    original = { ...original, pid: process.pid }
+    state.endpoint = original
     const service = new DaemonConnectionService()
-    const oldClient = await service.getClient()
-    const storePath = join(folder, "new.db")
-    writeFileSync(storePath, "")
-    state.requestSwitch.mockImplementationOnce(async ({ id }) => {
-      state.endpoint = {
-        ...original, token: "new", startedAt: 2,
-        storePath: status === "succeeded" ? storePath : original.storePath,
-      }
-      return { id }
-    })
-    state.result.mockResolvedValueOnce({ status, error: "已恢复原数据位置" })
-    const result = service.switchDataDirectory(folder, { storePath })
-    if (status === "succeeded") await expect(result).resolves.toBeDefined()
-    else await expect(result).rejects.toThrow(/恢复原数据/)
-    expect(await service.getClient()).not.toBe(oldClient)
+    const client = await service.getClient()
+    const oldWindow = new AbortController()
+    oldWindow.abort()
+    await expect(service.restart({ expected: { client, signal: oldWindow.signal } })).rejects.toThrow()
+
+    state.endpoint = { ...original, token: "replacement", startedAt: 2 }
+    await expect(service.restart({ expected: { client, signal: new AbortController().signal } })).rejects.toThrow(/变化/)
+    expect(state.prepare).not.toHaveBeenCalled()
     expect(state.stop).not.toHaveBeenCalled()
-  })
-
-  it("reconnects when the daemon accepted the switch but the response was lost", async () => {
-    const service = new DaemonConnectionService()
-    const oldClient = await service.getClient()
-    const storePath = join(folder, "new.db")
-    writeFileSync(storePath, "")
-    state.requestSwitch.mockImplementationOnce(async ({ id }) => {
-      state.readSwitchResult.mockResolvedValueOnce({ id, status: "pending" })
-      state.endpoint = { ...original, token: "new", startedAt: 2, storePath }
-      throw new Error("connection closed")
-    })
-    state.result.mockResolvedValueOnce({ status: "succeeded" })
-
-    await expect(service.switchDataDirectory(folder, { storePath })).resolves.toBeDefined()
-    expect(state.readSwitchResult).toHaveBeenCalledWith(state.requestSwitch.mock.calls[0]?.[0].id)
-    expect(await service.getClient()).not.toBe(oldClient)
   })
 })

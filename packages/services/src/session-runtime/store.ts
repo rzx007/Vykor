@@ -161,6 +161,7 @@ export class ApplicationOwnerConflictError extends Error {
 
 export class SessionStore {
   readonly path: string;
+  readonly libraryId: string;
   readonly projects!: ProjectRepository;
   readonly schedules!: ScheduleRepository;
   readonly pluginApps!: PluginAppRepository;
@@ -198,6 +199,7 @@ export class SessionStore {
   constructor(options: SessionStoreOptions) {
     const database = SessionDatabase.open({ path: options.path, fileMustExist: options.fileMustExist });
     this.path = database.path;
+    this.libraryId = database.libraryId;
     const deltaFlushIntervalMs = Math.max(
       1,
       options.deltaFlushIntervalMs ?? DEFAULT_DELTA_FLUSH_INTERVAL_MS,

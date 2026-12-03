@@ -1,30 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CURRENT_PROTOCOL_VERSION } from "@rzx/client";
 
 const mocks = vi.hoisted(() => ({
-  health: vi.fn(),
-  getFeishu: vi.fn(),
-  runtimeStatus: vi.fn(),
-  getStatus: vi.fn(),
   readDaemonRegistry: vi.fn(),
 }));
 
 vi.mock("@vykor/server", () => ({
   readDaemonRegistry: mocks.readDaemonRegistry,
 }));
-vi.mock("@rzx/client", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@rzx/client")>(),
-  ProtocolClient: class {
-    health = mocks.health;
-  },
-}));
-vi.mock("@vykor/daemon-admin/channels", () => ({
-  ChannelResource: class {
-    getFeishu = mocks.getFeishu;
-    runtimeStatus = mocks.runtimeStatus;
-    getStatus = mocks.getStatus;
-  },
-}));
-
 import { createChannelsCommand, followChannelRuntime } from "./channels.js";
 
 const runningStatus = {
@@ -103,11 +86,8 @@ describe("followChannelRuntime", () => {
 describe("channels status", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     mocks.readDaemonRegistry.mockReset();
-    mocks.health.mockReset();
-    mocks.getFeishu.mockReset();
-    mocks.runtimeStatus.mockReset();
-    mocks.getStatus.mockReset();
   });
 
   it("reports unconfigured when the daemon is not running", async () => {
@@ -122,21 +102,32 @@ describe("channels status", () => {
       url: "http://127.0.0.1:4000",
       token: "token",
     });
-    mocks.health.mockResolvedValueOnce({ ok: true });
-    mocks.getFeishu.mockResolvedValueOnce({
+    const config = {
       configured: true,
       enabled: true,
       appId: "cli_x",
       allowFrom: [{ name: "me", id: "ou_1" }],
+    };
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (input: string, options?: RequestInit) => {
+      const { pathname, search } = new URL(input);
+      calls.push(pathname + search);
+      if (pathname === "/health") return Response.json({ ok: true });
+      if (pathname === "/capabilities") {
+        return Response.json({ serverVersion: "test", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: {} });
+      }
+      expect(new Headers(options?.headers).get("authorization")).toBe("Bearer token");
+      if (pathname === "/channels/feishu") return Response.json(config);
+      if (pathname === "/channels/runtime/status") return Response.json(runningStatus);
+      return Response.json({ conversations: [], deliveries: [] });
     });
-    mocks.runtimeStatus.mockResolvedValueOnce(runningStatus);
-    mocks.getStatus.mockResolvedValueOnce({ conversations: [], deliveries: [] });
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     await createChannelsCommand().parseAsync(["status"], { from: "user" });
 
-    expect(mocks.health).toHaveBeenCalledOnce();
-    expect(mocks.getStatus).toHaveBeenCalledWith({ connector: "feishu", limit: 10 });
+    expect(calls).toEqual([
+      "/health", "/capabilities", "/channels/feishu", "/channels/runtime/status", "/channels/status?connector=feishu&limit=10",
+    ]);
     expect(log).toHaveBeenCalledWith(expect.stringContaining("runtime: running"));
     expect(log).toHaveBeenCalledWith(expect.stringContaining("daemon: ready"));
   });

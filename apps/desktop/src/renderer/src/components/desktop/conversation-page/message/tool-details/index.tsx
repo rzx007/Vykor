@@ -2,11 +2,11 @@ import {
   computerActionOutcome,
   formatValue,
   toolDisplayName,
-  toolCallStatus,
   type AssistantContentUnit,
 } from "../models/message-render-model"
 import { useToolDetails } from "./use-tool-details"
-import { ReadImagePreview, readImagePath } from "../attachments/read-image-preview"
+import { ReadImagePreview } from "../attachments/read-image-preview"
+import { readImageDetails } from "./read-tool-model"
 import { ShellToolDetails } from "./shell-tool-details"
 import { ToolResult } from "./tool-result"
 
@@ -27,18 +27,18 @@ export function ToolDetails({
     (fullResult?.metadata.toolInputError ?? fullCall.metadata.toolInputError) &&
     (input === undefined || Object.keys(input).length === 0)
   )
-  const imagePath = readImagePath(fullCall)
-  const imagePart = fullResult?.output != null ? fullResult : fullCall
+  const image = readImageDetails(fullCall, fullResult)
+  const imagePart = image?.part === fullResult ? result ?? call : call
   return (
     <>
-      {imagePath ? <ReadImagePreview part={imagePart} path={imagePath} calling={calling} /> : null}
+      {image ? <ReadImagePreview {...image} part={imagePart} /> : null}
       <div className="border-b px-3 py-1.5 text-xs">{toolDisplayName(call, result)}</div>
       {preview ? (
         <p role="status" className="px-3 py-2 text-xs text-ui-muted">
           {error ?? "正在加载完整详情；当前仅显示预览。"}
         </p>
       ) : null}
-      {imagePath && toolCallStatus(fullCall, fullResult) === "completed" ? null : call.toolName ===
+      {image && !image.calling ? null : call.toolName ===
           "Shell" || call.toolName === "Bash" ? (
         <ShellToolDetails
           input={input}

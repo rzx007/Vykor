@@ -6,6 +6,7 @@ import {
   resolveProviderScopedBaseUrl,
   type ModelsDevCatalog,
 } from "@vykor/api";
+import { isDeepStrictEqual } from "node:util";
 
 import type { SettingsService } from "../../settings-api.js";
 import { advanceDesktopPluginRevision } from "@vykor/plugins";
@@ -13,10 +14,11 @@ import type { AgentEnvironmentCapabilities } from "../query-models.js";
 import {
   loadSettings,
   parsePermissionSettings,
+  SettingsConflictError,
   type AgentEnvironmentSettings,
   type Settings,
 } from "@vykor/host-config";
-import { validateIsolationConfiguration } from "../../../permissions/settings-management.js";
+import { inspectPermissionConfiguration, validateIsolationConfiguration } from "../../../permissions/settings-management.js";
 import { normalizeSandboxConfig } from "@vykor/sandbox";
 import {
   importPortableSettings,
@@ -25,6 +27,7 @@ import {
 } from "../../settings/settings-transfer.js";
 import { validateRuntimeEnvironmentConfig } from "../../../runtime/runtime-settings.js";
 import { validateRequestSelection } from "../../session/interactions/request-selection-validation.js";
+import { readDefaultModelSettings } from "./default-model-selection.js";
 import {
   catalogProviderModelIds,
   readCatalogProvider,
@@ -63,7 +66,6 @@ const SOFT_RUNTIME_INVALIDATE_KEYS = new Set([
   "memory",
   "permission",
   "sandbox",
-  "runtimeEnvironmentChanged",
 ]);
 
 export type SettingsRuntimeImpact = "restart" | "invalidate" | "none";
@@ -97,9 +99,16 @@ export function settingsPatchRuntimeImpact(
 
 export function createDefaultSettingsService(
   ref: DaemonSettingsRef,
-  options: { agentEnvironment?: AgentEnvironmentService } = {},
+  options: { agentEnvironment?: AgentEnvironmentService; invalidateProviderConnections?: (provider?: string) => void } = {},
 ): SettingsService {
   const catalogService = createModelCatalogService();
+  const invalidateChangedBaseUrl = (previous: Settings) => {
+    const current = ref.current;
+    if (previous.provider === current.provider && previous.baseUrl === current.baseUrl) return;
+    if (previous.baseUrl && previous.provider) options.invalidateProviderConnections?.(previous.provider);
+    if (current.baseUrl && current.provider && (!previous.baseUrl || current.provider !== previous.provider))
+      options.invalidateProviderConnections?.(current.provider);
+  };
   return {
     ...(options.agentEnvironment
       ? {
@@ -128,13 +137,12 @@ export function createDefaultSettingsService(
           : {}),
       };
     },
-    async patch(input) {
+    async patch(input, expectedDefaultModel) {
       const {
         expectedPermission,
         expectedSandbox,
         expectedAutoReviewMode,
         expectedMaxTurns,
-        runtimeEnvironmentChanged,
         ...patch
       } = input;
       if (expectedMaxTurns !== undefined) {
@@ -152,21 +160,24 @@ export function createDefaultSettingsService(
           throw new Error("任务轮数由启动环境变量固定，不能通过设置页修改。");
       }
       if (
-        runtimeEnvironmentChanged !== undefined &&
-        typeof runtimeEnvironmentChanged !== "boolean"
-      )
-        throw new Error("运行环境刷新标记无效。");
-      if (
         expectedAutoReviewMode !== undefined &&
         expectedAutoReviewMode !== "off" &&
         expectedAutoReviewMode !== "risk_based"
       )
         throw new Error("完成后检查原值无效。");
-      await readCurrentSettings(ref);
+      // Capture durable state before checking the effective defaults. Launch
+      // overrides affect what callers see but are never written back to disk.
+      const durable = expectedDefaultModel ? await loadSettings(undefined, { includeEnvironment: false }) : undefined;
+      const savedDefaultModel = durable && { settings: readDefaultModelSettings(durable), customProviders: durable.customProviders };
+      const previous = await readCurrentSettings(ref);
+      if (expectedDefaultModel && (
+        !isDeepStrictEqual(readDefaultModelSettings(previous), expectedDefaultModel.settings) ||
+        !isDeepStrictEqual(sanitizeSettings(previous).customProviders, expectedDefaultModel.customProviders)
+      ))
+        throw new SettingsConflictError("defaultModel");
       if (Object.keys(patch).length === 0)
         return {
           settings: sanitizeSettings(ref.current),
-          invalidateRuntimes: runtimeEnvironmentChanged === true,
         };
       if (input.importConfiguration !== undefined) {
         if (
@@ -258,7 +269,12 @@ export function createDefaultSettingsService(
           transfer.expected as unknown as PortableSettings,
           validationDependencies,
         );
-        ref.current = ref.reload ? await ref.reload() : await loadSettings();
+        try {
+          ref.current = ref.reload ? await ref.reload() : await loadSettings();
+          invalidateChangedBaseUrl(previous);
+        } catch (cause) {
+          throw Object.assign(new Error("配置已保存，但重新加载失败。", { cause }), { code: "portable_settings_saved" });
+        }
         return {
           settings: sanitizeSettings(ref.current),
           restartRuntimes: true,
@@ -283,7 +299,7 @@ export function createDefaultSettingsService(
       }
 
       const next = mergeSettingsPatch(
-        await loadSettings(undefined, { includeEnvironment: false }),
+        durable ?? await loadSettings(undefined, { includeEnvironment: false }),
         effectivePatch,
       );
       if (
@@ -300,6 +316,13 @@ export function createDefaultSettingsService(
           next.sandbox,
         );
         next.sandbox = validateIsolationConfiguration(sandbox);
+        if (next.sandbox.enabled) {
+          const kind = options.agentEnvironment?.kindOverride?.() ?? options.agentEnvironment?.active?.()?.kind
+            ?? previous.agentEnvironment?.kind;
+          const availability = inspectPermissionConfiguration({ agentEnvironment: { kind }, sandbox: next.sandbox });
+          if (!availability.isolationAvailable)
+            throw new Error(availability.isolationReason ?? "当前环境无法启用隔离。");
+        }
       }
       const environmentKind = readAgentEnvironmentKind(effectivePatch);
       if (environmentKind && options.agentEnvironment) {
@@ -311,7 +334,7 @@ export function createDefaultSettingsService(
           next.baseUrl,
           effectivePatch.provider,
         );
-        if (effectivePatch.provider !== "auto") {
+        if (effectivePatch.provider !== "auto" && !expectedDefaultModel) {
           next.model = await resolveProviderModelSelection({
             provider: effectivePatch.provider,
             requestedModel:
@@ -338,7 +361,7 @@ export function createDefaultSettingsService(
             }
           : effectivePatch;
       const checkedEdit =
-        expectedPermission !== undefined ||
+        savedDefaultModel !== undefined || expectedPermission !== undefined ||
         expectedSandbox !== undefined ||
         expectedAutoReviewMode !== undefined ||
         expectedMaxTurns !== undefined;
@@ -347,6 +370,7 @@ export function createDefaultSettingsService(
         persistencePatch,
         checkedEdit
           ? {
+              ...(savedDefaultModel ? { defaultModel: savedDefaultModel } : {}),
               ...(expectedPermission !== undefined
                 ? { permission: parsePermissionSettings(expectedPermission) }
                 : {}),
@@ -362,6 +386,8 @@ export function createDefaultSettingsService(
             }
           : undefined,
       );
+      if (Object.hasOwn(effectivePatch, "customProviders")) options.invalidateProviderConnections?.();
+      else invalidateChangedBaseUrl(previous);
       if (
         isRecord(effectivePatch.plugins) &&
         ("enabled" in effectivePatch.plugins ||
@@ -377,11 +403,7 @@ export function createDefaultSettingsService(
           );
         }
       }
-      const normalImpact = settingsPatchRuntimeImpact(effectivePatch);
-      const impact =
-        normalImpact === "none" && runtimeEnvironmentChanged
-          ? "invalidate"
-          : normalImpact;
+      const impact = settingsPatchRuntimeImpact(effectivePatch);
       return {
         settings: sanitizeSettings(ref.current),
         restartRuntimes: impact === "restart",

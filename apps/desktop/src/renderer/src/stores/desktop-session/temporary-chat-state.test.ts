@@ -4,8 +4,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { selectArchivedSessions, selectSessions } from "./selectors"
 import { saveActivityPersistence } from "./activity-persistence"
 import { createActivityState } from "./activity-state"
-import { emptySessionView, resetDesktopSessionStore } from "./store-test-fixtures"
-import { useDesktopSessionStore } from "./store"
+import { emptySessionView, resetDesktopSessionStore, sidebarFixture } from "./store-test-fixtures"
+import { attachDesktopSessionEvents, useDesktopSessionStore } from "./store"
+import { sidebarQuery } from "./sidebar-query"
 
 beforeEach(() => {
   resetDesktopSessionStore()
@@ -43,11 +44,19 @@ it("does not save a temporary active session for restart restoration", () => {
   expect(localStorage.getItem("vykor.desktop.active-session.v1")).toBeNull()
 })
 
-it("opening a temporary fork does not save its active session ID", async () => {
+it("opening a temporary session through the SDK does not save its active session ID", async () => {
   const view = emptySessionView("temporary")
   view.session.storage = "memory"
-  vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: { open: async () => view, close: async () => {} } } })
-  await useDesktopSessionStore.getState().openSession("temporary")
-  expect(useDesktopSessionStore.getState().sessionView?.session.id).toBe("temporary")
-  expect(localStorage.getItem("vykor.desktop.active-session.v1")).toBeNull()
+  const sessions = sidebarFixture(undefined, () => view)
+  vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions } })
+  sidebarQuery.connect(await sessions.connect())
+  const detach = attachDesktopSessionEvents()
+  try {
+    await useDesktopSessionStore.getState().openSession("temporary")
+    expect(useDesktopSessionStore.getState().sessionView?.session.id).toBe("temporary")
+    expect(localStorage.getItem("vykor.desktop.active-session.v1")).toBeNull()
+  } finally {
+    detach()
+    sidebarQuery.disconnect("test ended")
+  }
 })

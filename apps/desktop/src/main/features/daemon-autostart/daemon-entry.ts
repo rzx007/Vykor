@@ -1,6 +1,10 @@
-import { dataRootChildEnvironment, getChannelsDir, getDataRoot, getWorkspacesDir } from "@vykor/host-config/paths"
+import {
+  dataRootChildEnvironment,
+  getChannelsDir,
+  getDataRoot,
+  getWorkspacesDir,
+} from "@vykor/host-config/paths"
 import { spawn } from "node:child_process"
-import { join } from "node:path"
 import { app } from "electron"
 import {
   daemonPidAlive,
@@ -26,15 +30,27 @@ export async function runDesktopDaemonEntry(mode: DesktopDaemonMode): Promise<vo
     const registry = readDaemonRegistry()
     if (registry && daemonPidAlive(registry.pid)) return
     if (!(await shouldStartManagedDaemon())) return
-    const args = [...(app.isPackaged ? [] : [app.getAppPath()]), "--data-root", getDataRoot(), "--daemon-service"]
-    const child = spawn(process.execPath, args, { detached: true, stdio: "ignore", windowsHide: true, env: dataRootChildEnvironment() })
+    const args = [
+      ...(app.isPackaged ? [] : [app.getAppPath()]),
+      "--data-root",
+      getDataRoot(),
+      "--daemon-service",
+    ]
+    const child = spawn(process.execPath, args, {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      env: dataRootChildEnvironment(),
+    })
     child.unref()
     return
   }
 
   setHostResponseLocale(app.getPreferredSystemLanguages()[0])
-  const computerPairing = mode === "on-demand" && process.platform === "win32" && process.arch === "x64"
-    ? createDesktopComputerPairing(getDataRoot()) : undefined
+  const computerPairing =
+    mode === "on-demand" && process.platform === "win32" && process.arch === "x64"
+      ? createDesktopComputerPairing(getDataRoot())
+      : undefined
   await runRegisteredDaemon({
     version: app.getVersion(),
     launcher: "desktop",
@@ -45,7 +61,6 @@ export async function runDesktopDaemonEntry(mode: DesktopDaemonMode): Promise<vo
     ...(mode === "service" && process.platform === "win32"
       ? { shouldStart: isWindowsDaemonServiceEnabled }
       : {}),
-    legacyDataLocationPath: join(app.getPath("userData"), "runtime-data-location.json"),
     outsideProjectWorkspaceRoot: getWorkspacesDir(),
     channelsWorkspaceRoot: getChannelsDir(),
   })

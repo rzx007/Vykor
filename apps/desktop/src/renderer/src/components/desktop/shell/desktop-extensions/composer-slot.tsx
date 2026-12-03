@@ -75,8 +75,7 @@ export function ComposerSlot({
             key={desktopExtensionKey(entry)}
             className={cn(
               "flex min-w-0 items-center",
-              folded && "justify-between gap-3 px-1.5",
-              placement === "composer.above" && entry.component && "basis-full"
+              folded && "justify-between gap-3 px-1.5"
             )}
           >
             {folded && (

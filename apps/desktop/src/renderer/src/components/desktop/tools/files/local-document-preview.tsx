@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { RefreshCw } from "lucide-react"
-import { useAppearance } from "@renderer/components/appearance/appearance-provider"
 import { Button } from "@renderer/components/ui/button"
 import { Spinner } from "@renderer/components/ui/spinner"
 import { DOCUMENT_PREVIEW_URL } from "@shared/document-preview"
@@ -15,14 +14,19 @@ export function LocalDocumentPreview({
   const frame = useRef<HTMLIFrameElement>(null)
   const section = useRef<HTMLElement>(null)
   const ready = useRef(false)
-  const { resolvedTheme } = useAppearance()
   const [revision, setRevision] = useState(0)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const request = useMemo(() => ({ name, bytes, revision }), [name, bytes, revision])
+  const [loaded, setLoaded] = useState<{ request: typeof request; error: string | null }>()
+  const current = loaded?.request === request
+  const loading = !current
+  const error = current ? loaded.error : null
+  const previewUrl = typeof window.desktop === "undefined"
+    ? new URL("document-preview/index.html", document.baseURI).href
+    : DOCUMENT_PREVIEW_URL
 
   useEffect(() => {
-    setLoading(true)
-    setError(null)
+    const { name, bytes } = request
+    const settle = (error: string | null) => setLoaded({ request, error })
     const send = () => {
       const style = section.current && getComputedStyle(section.current)
       frame.current?.contentWindow?.postMessage(
@@ -49,23 +53,25 @@ export function LocalDocumentPreview({
       }
       if (["document:loaded", "document:error"].includes(event.data?.type))
         window.clearTimeout(timeout)
-      if (event.data?.type === "document:loaded") setLoading(false)
+      if (event.data?.type === "document:loaded") settle(null)
       if (event.data?.type === "document:error") {
-        setLoading(false)
-        setError(typeof event.data.detail === "string" ? event.data.detail : "文档预览失败。")
+        settle(typeof event.data.detail === "string" ? event.data.detail : "文档预览失败。")
       }
     }
     const timeout = window.setTimeout(() => {
-      setLoading(false)
-      setError("文档加载超时，请重试或使用本地应用打开。")
+      settle("文档加载超时，请重试或使用本地应用打开。")
     }, 60_000)
     window.addEventListener("message", receive)
+    // Both hosts apply theme colors to the root DOM. The Web host has no Desktop appearance provider.
+    const appearance = new MutationObserver(() => { if (ready.current) send() })
+    appearance.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] })
     if (ready.current) send()
     return () => {
+      appearance.disconnect()
       window.clearTimeout(timeout)
       window.removeEventListener("message", receive)
     }
-  }, [name, bytes, revision, resolvedTheme])
+  }, [request])
 
   return (
     <section
@@ -76,7 +82,7 @@ export function LocalDocumentPreview({
       <iframe
         ref={frame}
         title={`${name} 文档内容`}
-        src={DOCUMENT_PREVIEW_URL}
+        src={previewUrl}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
         className="min-h-0 w-full flex-1 border-0"

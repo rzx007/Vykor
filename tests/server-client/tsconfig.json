@@ -5,7 +5,7 @@
     "rootDir": "../..",
     "baseUrl": ".",
     "lib": [
-      "ES2022",
+      "ES2024",
       "DOM",
       "DOM.Iterable"
     ],
@@ -145,6 +145,12 @@
       ],
       "@vykor/agent-runtime/node/workflow": [
         "../../packages/agent-runtime/src/workflow-entry.ts"
+      ],
+      "@main/*": [
+        "../../apps/desktop/src/main/*"
+      ],
+      "@renderer/*": [
+        "../../apps/desktop/src/renderer/src/*"
       ],
       "@shared/*": [
         "../../apps/desktop/src/shared/*"

@@ -1,10 +1,14 @@
 import { z } from "zod"
+import { VykorApiError } from "@rzx/client"
 import {
   composerAttachmentSchema as attachment,
   composerDraftSchema as draft,
+  composerRecoverySchema,
   composerSubmissionSchema as submission,
 } from "@shared/business-data-schema"
 import { recoveryRecord, resetBusinessDataCache } from "@renderer/lib/business-data"
+import type { DesktopBusinessDataApi } from "@shared/business-data-types"
+import { classifyRecoverySessions } from "@shared/legacy-composer"
 import {
   composerDocument,
   sameComposerDocument,
@@ -12,7 +16,13 @@ import {
 } from "./composer-document"
 import type { ComposerDraftState } from "./composer-draft-state"
 import { createEmptySessionRuntime } from "./operation-state"
-import type { DesktopSessionRuntime, DesktopSessionState, PendingPromptSubmission } from "./types"
+import { sidebarQuery } from "./sidebar-query"
+import type {
+  DesktopSessionRuntime,
+  DesktopSessionState,
+  GoalComposerState,
+  PendingPromptSubmission,
+} from "./types"
 
 const key = "vykor.desktop.composer-recovery.v1"
 const transientSessions = new Set<string>()
@@ -22,11 +32,16 @@ export function markComposerSessionTransient(sessionId: string): void {
 }
 type RecoveredComposer = ComposerDraftState & {
   sessionRuntimes: Record<string, DesktopSessionRuntime>
+  goalComposersByScope: Record<string, GoalComposerState>
+  pendingForks: Record<string, string | { forkID: string; recovery: string }>
 }
-export async function readComposerRecovery(): Promise<RecoveredComposer> {
+export async function importLegacyComposerRecovery(
+  classify = window.desktop.businessData.classifySessions
+): Promise<void> {
   const storage = recoveryRecord({ kind: "composer" })
+  const stored = await storage.read()
   const raw = localStorage.getItem(key)
-  if (raw) {
+  if (raw && !stored?.legacyImported) {
     let value: unknown
     try {
       value = JSON.parse(raw)
@@ -42,12 +57,21 @@ export async function readComposerRecovery(): Promise<RecoveredComposer> {
         ...Object.keys(restored.sessionRuntimes),
       ]),
     ]
+    const connection = classify ? undefined : sidebarQuery.connection
+    const lookup: DesktopBusinessDataApi["classifySessions"] = classify ??
+      (connection && ((ids) => classifyRecoverySessions(ids, async (id) => {
+        try {
+          return await connection.readSession(id)
+        } catch (error) {
+          if (error instanceof VykorApiError && error.status === 403) return null
+          throw error
+        }
+      })))
     const classes: Record<string, "persistent" | "memory" | "unknown"> = Object.create(null)
-    for (let offset = 0; offset < ids.length; offset += 500)
-      Object.assign(
-        classes,
-        await window.desktop.businessData.classifySessions(ids.slice(offset, offset + 500))
-      )
+    for (let offset = 0; offset < ids.length; offset += 500) {
+      if (!lookup) throw new Error("无法核对旧草稿的会话。请连接原数据库后重试。")
+      Object.assign(classes, await lookup(ids.slice(offset, offset + 500)))
+    }
     const unresolved = ids.filter((id) => classes[id] === "unknown")
     const filtered = {
       ...restored,
@@ -62,14 +86,20 @@ export async function readComposerRecovery(): Promise<RecoveredComposer> {
         Object.entries(restored.sessionRuntimes).filter(([id]) => classes[id] === "persistent")
       ),
     }
+    connection?.signal.throwIfAborted()
     await storage.importLegacy(raw, exportComposerRecovery(filtered), unresolved)
   }
-  return decodeComposerRecovery((await storage.read())?.value)
+}
+
+export async function readComposerRecovery(): Promise<RecoveredComposer> {
+  return decodeComposerRecovery((await recoveryRecord({ kind: "composer" }).read())?.value)
 }
 export function decodeComposerRecovery(raw: unknown): RecoveredComposer {
   const result: RecoveredComposer = {
     composerDraftsByScope: {},
     sessionRuntimes: {},
+    goalComposersByScope: {},
+    pendingForks: {},
   }
   try {
     const envelope = z
@@ -77,9 +107,20 @@ export function decodeComposerRecovery(raw: unknown): RecoveredComposer {
         version: z.literal(1),
         drafts: z.record(z.string(), z.unknown()),
         submissions: z.array(z.unknown()),
+        goalRequests: composerRecoverySchema.shape.goalRequests,
+        pendingForks: composerRecoverySchema.shape.pendingForks,
       })
       .safeParse(raw)
     if (!envelope.success) return result
+    result.pendingForks = envelope.data.pendingForks ?? {}
+    result.goalComposersByScope = Object.fromEntries(
+      Object.entries(envelope.data.goalRequests ?? {})
+        .filter(([scope]) => scope === "new-conversation" || scope.startsWith("session:"))
+        .map(([scope, request]) => [
+          scope,
+          { ...request, busy: false, error: "上次目标请求的结果尚未确认，请核对后重试。" },
+        ])
+    )
     result.composerDraftsByScope = Object.fromEntries(
       Object.entries(envelope.data.drafts).flatMap(([scope, value]) => {
         const parsed = draft.safeParse(value)
@@ -116,14 +157,13 @@ export function decodeComposerRecovery(raw: unknown): RecoveredComposer {
 }
 
 function restoredAttachment(value: z.infer<typeof attachment>): z.infer<typeof attachment> {
-  if (value.status === "ready" && value.assetId && value.mediaType) return value
   return {
     ...value,
     status: "failed",
     progress: null,
     error: {
-      code: "source_unavailable",
-      message: "上传未完成或本地文件已失效，请移除此附件后重新选择。",
+      code: "attachment_source_expired",
+      message: "附件来源已失效，请移除后重新添加。",
       retryable: false,
     },
   }
@@ -131,7 +171,12 @@ function restoredAttachment(value: z.infer<typeof attachment>): z.infer<typeof a
 
 type RecoveryState = ComposerDraftState & {
   sessionRuntimes: Record<string, DesktopSessionRuntime>
-} & Partial<Pick<DesktopSessionState, "sessions" | "archivedSessions" | "sessionView">>
+} & Partial<
+    Pick<
+      DesktopSessionState,
+      "sessions" | "archivedSessions" | "sessionView" | "goalComposersByScope" | "pendingForks"
+    >
+  >
 
 export function isTransientComposerSession(state: RecoveryState, sessionId: string): boolean {
   return (
@@ -170,7 +215,47 @@ export function exportComposerRecovery(state: RecoveryState) {
         delete saved.draftDocument
       return saved
     })
-  return { version: 1 as const, drafts, submissions }
+  const goalRequests = Object.fromEntries(
+    Object.entries(state.goalComposersByScope ?? {}).flatMap(([scope, value]) => {
+      const { request, mode, maxAutoTurns, tokenBudget, creation, createdSessionId, editingGoal } =
+        value
+      if (
+        (!request?.recovery && !request?.libraryID) ||
+        request.actionInput ||
+        isTransientComposerSession(state, scope.replace(/^session:/, ""))
+      )
+        return []
+      return [
+        [
+          scope,
+          {
+            mode,
+            maxAutoTurns,
+            tokenBudget,
+            creation,
+            createdSessionId,
+            ...(editingGoal
+              ? { editingGoal: { id: editingGoal.id, revision: editingGoal.revision } }
+              : {}),
+            request: {
+              id: request.id,
+              fingerprint: request.fingerprint,
+              recovery: request.recovery,
+              libraryID: request.libraryID,
+            },
+          },
+        ],
+      ]
+    })
+  )
+  const pendingForks = state.pendingForks ?? {}
+  return {
+    version: 1 as const,
+    drafts,
+    submissions,
+    ...(Object.keys(goalRequests).length ? { goalRequests } : {}),
+    ...(Object.keys(pendingForks).length ? { pendingForks } : {}),
+  }
 }
 
 export async function saveComposerRecovery(state: RecoveryState): Promise<boolean> {

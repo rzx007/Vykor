@@ -12,7 +12,7 @@ function session(
   options: {
     parentId?: string
     standalone?: boolean
-    scheduledRunId?: string
+    scheduled?: boolean
     permissionId?: string
     attentionId?: string
   } = {}
@@ -36,7 +36,7 @@ function session(
     attentionState: "read",
     updatedAt: seq,
     runId: "model-run",
-    ...(options.scheduledRunId ? { scheduledRunId: options.scheduledRunId } : {}),
+    ...(options.scheduled ? { scheduled: true } : {}),
     ...(options.permissionId ? { permissionId: options.permissionId } : {}),
     ...(options.attentionId ? { attentionId: options.attentionId } : {}),
   }
@@ -148,7 +148,7 @@ describe("actionable task notifications and original conversation routing", () =
         {
           ...update(
             1,
-            [session("running", 1, { scheduledRunId: "scheduled-run" })],
+            [session("running", 1, { scheduled: true })],
             [scheduled("running", 1)]
           ),
           delivery: "baseline",
@@ -157,7 +157,7 @@ describe("actionable task notifications and original conversation routing", () =
       ).state
       const model = applyActivityUpdate(
         baseline,
-        update(2, [session(status, 2, { scheduledRunId: "scheduled-run" })]),
+        update(2, [session(status, 2, { scheduled: true })]),
         null
       )
       expect(model.notifications).toEqual([])
@@ -170,6 +170,21 @@ describe("actionable task notifications and original conversation routing", () =
       expect(scheduler.notifications).toHaveLength(1)
     }
   )
+
+  it("keeps separate progress for scheduled updates while ordinary activity is ahead", () => {
+    let state = applyActivityUpdate(createActivityState(), {
+      ...update(20, [session("running", 20)]), source: "scoped-session", delivery: "baseline",
+    }, null).state
+    state = applyActivityUpdate(state, {
+      ...update(1, [], [scheduled("running", 1)]), source: "scheduled", delivery: "baseline",
+    }, null).state
+    const finished = applyActivityUpdate(state, {
+      ...update(2, [], [scheduled("completed", 2)]), source: "scheduled",
+    }, null)
+    expect(finished.notifications).toMatchObject([{ taskId: "task", status: "completed" }])
+    expect(finished.state.sessions.conversation?.executionState).toBe("running")
+    expect(finished.state.cursor).toBe(20)
+  })
 
   it("announces each distinct goal question without repeating the same unresolved question", () => {
     const baseline = applyActivityUpdate(

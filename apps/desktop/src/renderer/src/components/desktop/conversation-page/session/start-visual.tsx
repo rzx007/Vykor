@@ -88,7 +88,7 @@ export function StartVisual({ name }: { name: string }) {
           />
         )
     } else {
-      const entry = findEntry(snapshot, selection, "start.visual")
+      const entry = findEntry(host?.appearanceSnapshot ?? snapshot, selection, "start.visual")
       if (entry)
         visual = (
           <PluginVisual

@@ -42,13 +42,15 @@ function fakeOnboarding(overrides: Partial<Record<string, unknown>> = {}) {
     allowAdd: vi.fn(async () => ({ configured: true, enabled: true, allowFrom: [] })),
     allowRemove: vi.fn(async () => ({ configured: true, enabled: true, allowFrom: [] })),
     startRegistration: vi.fn(async () => ({
+      instanceId: "test-instance",
       state: "qr_ready",
       attempt: 1,
       domain: "feishu",
       qrUrl: "https://example.com/qr",
     })),
-    registrationStatus: vi.fn(() => ({ state: "idle", attempt: 0, domain: "feishu" })),
-    cancelRegistration: vi.fn(() => ({ state: "cancelled", attempt: 1, domain: "feishu" })),
+    registrationStatus: vi.fn(() => ({ instanceId: "test-instance", state: "idle", attempt: 0, domain: "feishu" })),
+    registrationRequest: vi.fn(() => ({ status: "not_received" })),
+    cancelRegistration: vi.fn(() => ({ instanceId: "test-instance", state: "cancelled", attempt: 1, domain: "feishu" })),
     ...overrides,
   } as unknown as ChannelOnboardingService;
 }
@@ -164,12 +166,29 @@ describe("channel control routes", () => {
   it("starts and reads registration", async () => {
     const onboarding = fakeOnboarding();
     const routes = app({ onboarding });
-    const started = await routes.request("/feishu/registration", json({}));
+    const target = { instanceId: "test-instance", requestId: "request-id", expectedAttempt: 0 };
+    const started = await routes.request("/feishu/registration", json(target));
     expect(started.status).toBe(200);
     await expect(started.json()).resolves.toMatchObject({ state: "qr_ready", qrUrl: "https://example.com/qr" });
 
     const status = await routes.request("/feishu/registration");
     expect(status.status).toBe(200);
     await expect(status.json()).resolves.toMatchObject({ state: "idle" });
+    const receipt = await routes.request("/feishu/registration/requests/request-id?instanceId=test-instance&expectedAttempt=0");
+    expect(receipt.headers.get("cache-control")).toBe("no-store");
+    await expect(receipt.json()).resolves.toEqual({ status: "not_received" });
+    expect(onboarding.registrationRequest).toHaveBeenCalledExactlyOnceWith(target);
+  });
+
+  it("requires the original attempt to cancel registration", async () => {
+    const onboarding = fakeOnboarding();
+    const routes = app({ onboarding });
+    expect((await routes.request("/feishu/registration", { method: "DELETE" })).status).toBe(400);
+    expect(onboarding.cancelRegistration).not.toHaveBeenCalled();
+    const response = await routes.request("/feishu/registration", {
+      method: "DELETE", body: JSON.stringify({ instanceId: "test-instance", expectedAttempt: 1 }), headers: { "content-type": "application/json" },
+    });
+    expect(response.status).toBe(200);
+    expect(onboarding.cancelRegistration).toHaveBeenCalledExactlyOnceWith({ instanceId: "test-instance", expectedAttempt: 1 });
   });
 });

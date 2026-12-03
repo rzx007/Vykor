@@ -17,6 +17,8 @@ let handshake: ReturnType<typeof vi.fn>
 let request: ReturnType<typeof vi.fn>
 let discardSessionAction: ReturnType<typeof vi.fn>
 let session: ReturnType<typeof bindFramePort>
+let changeCatalog: (snapshot: NonNullable<FrameInputs["catalog"]>) => void
+let sessionChanged: (event: { bindingId: string }) => void
 
 function announce(source: Window | null, origin = "null") {
   window.dispatchEvent(new MessageEvent("message", { data: ready, source, origin }))
@@ -57,9 +59,13 @@ beforeEach(() => {
   session = bindFramePort(
     frame,
     "binding",
-    { handshake, request, discardSessionAction } as unknown as DesktopExtensionsAPI,
+    { handshake, request, discardSessionAction, onSessionChanged(listener: typeof sessionChanged) {
+      sessionChanged = listener
+      return () => {}
+    } } as unknown as DesktopExtensionsAPI,
     () => inputs,
-    vi.fn()
+    vi.fn(),
+    listener => { changeCatalog = listener; return () => {} }
   )
 })
 afterEach(() => {
@@ -85,6 +91,109 @@ it("drops a late handshake and closes its listener when the owning frame leaves"
   session.dispose()
   await flush()
   expect(send).not.toHaveBeenCalled()
+})
+
+it("drops a late session reply as soon as the original SDK read scope is revoked", async () => {
+  const controller = new AbortController()
+  inputs.scope = "first"
+  inputs.sessionSignal = controller.signal
+  session.update()
+  announce(frame.contentWindow)
+  await flush()
+  const reply = Promise.withResolvers<unknown>()
+  request.mockReturnValueOnce(reply.promise)
+  port.onmessage!(new MessageEvent("message", {
+    data: { version: 1, id: "messages", method: "session.readMessages" },
+  }))
+  expect(request).toHaveBeenCalledTimes(1)
+  controller.abort()
+  reply.resolve({ messages: [{ text: "stale content" }] })
+  await flush()
+  expect(port.postMessage).not.toHaveBeenCalled()
+})
+
+it("keeps a visible floating frame from reading Main without a current SDK session", async () => {
+  inputs.sessionSignal = new AbortController().signal
+  inputs.scope = "old"
+  session.update()
+  announce(frame.contentWindow)
+  await flush()
+  port.onmessage!({ data: { id: "subscribe", version: 1, method: "session.subscribe" } } as MessageEvent)
+  await flush()
+  inputs.scope = null
+  inputs.sessionSignal = undefined
+  session.update()
+  request.mockClear().mockResolvedValue({ messages: ["old contents"] })
+  port.postMessage.mockClear()
+  sessionChanged({ bindingId: "binding" })
+  port.onmessage!({ data: { id: "messages", version: 1, method: "session.readMessages" } } as MessageEvent)
+  await flush()
+  expect(request).not.toHaveBeenCalled()
+  expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ id: "messages", version: 1, error: expect.any(String) })
+  port.onmessage!({ data: { id: "theme", version: 1, method: "context.read" } } as MessageEvent)
+  await flush()
+  expect(request).toHaveBeenCalledOnce()
+})
+
+it("lets a following floating frame read and subscribe to the confirmed empty route", async () => {
+  Object.assign(inputs, { scope: null, emptySessionRoute: true })
+  session.update()
+  announce(frame.contentWindow)
+  await flush()
+  request.mockResolvedValueOnce(null).mockResolvedValueOnce({ cursor: null })
+
+  port.onmessage!({ data: { id: "summary", version: 1, method: "session.readSummary" } } as MessageEvent)
+  port.onmessage!({ data: { id: "subscribe", version: 1, method: "session.subscribe" } } as MessageEvent)
+  port.onmessage!({ data: { id: "messages", version: 1, method: "session.readMessages" } } as MessageEvent)
+  await flush()
+
+  expect(request.mock.calls.map(([input]) => input.request.method)).toEqual([
+    "session.readSummary", "session.subscribe",
+  ])
+  expect(port.postMessage).toHaveBeenCalledWith({ id: "summary", version: 1, result: null })
+  expect(port.postMessage).toHaveBeenCalledWith({ id: "subscribe", version: 1, result: { cursor: null } })
+  expect(port.postMessage).toHaveBeenCalledWith({ id: "messages", version: 1, error: expect.any(String) })
+})
+
+it("clears the current session in a subscribed floating frame when the route becomes empty", async () => {
+  inputs.scope = "chat"
+  inputs.sessionSignal = new AbortController().signal
+  session.update()
+  announce(frame.contentWindow)
+  await flush()
+  request.mockResolvedValueOnce({ cursor: 17 })
+  port.onmessage!(new MessageEvent("message", {
+    data: { id: "subscribe", version: 1, method: "session.subscribe" },
+  }))
+  await flush()
+  expect(port.postMessage).toHaveBeenCalledWith({ id: "subscribe", version: 1, result: { cursor: 17 } })
+
+  Object.assign(inputs, { scope: null, emptySessionRoute: true, sessionSignal: undefined })
+  session.update()
+  request.mockResolvedValueOnce({ cursor: 17 }).mockResolvedValueOnce({ cursor: null })
+  sessionChanged({ bindingId: "binding" })
+  await flush()
+  expect(port.postMessage).not.toHaveBeenCalledWith({ event: "session", version: 1, value: { cursor: 17 } })
+  sessionChanged({ bindingId: "binding" })
+  await flush()
+  expect(port.postMessage).toHaveBeenCalledWith({ event: "session", version: 1, value: { cursor: null } })
+})
+
+it("keeps an old summary and cursor out of the confirmed empty route", async () => {
+  Object.assign(inputs, { scope: null, emptySessionRoute: true })
+  session.update()
+  announce(frame.contentWindow)
+  await flush()
+  request.mockResolvedValueOnce({ title: "old chat" }).mockResolvedValueOnce({ cursor: 17 })
+
+  port.onmessage!({ data: { id: "summary", version: 1, method: "session.readSummary" } } as MessageEvent)
+  port.onmessage!({ data: { id: "subscribe", version: 1, method: "session.subscribe" } } as MessageEvent)
+  await flush()
+
+  expect(port.postMessage.mock.calls).toEqual([
+    [{ id: "summary", version: 1, error: expect.any(String) }],
+    [{ id: "subscribe", version: 1, error: expect.any(String) }],
+  ])
 })
 
 it("remembers a ready frame while the catalog is offline and connects it on resume", async () => {
@@ -193,6 +302,7 @@ it("does not deliver an older result after a disconnect and reconnect to the sam
 })
 
 it("ends a pending draft confirmation without exposing the previous session's result", async () => {
+  inputs.sessionSignal = new AbortController().signal
   announce(frame.contentWindow)
   await flush()
   inputs.scope = "first"
@@ -207,5 +317,32 @@ it("ends a pending draft confirmation without exposing the previous session's re
   await flush()
   expect(inputs.handleAction).not.toHaveBeenCalled()
   expect(discardSessionAction).toHaveBeenCalledExactlyOnceWith({ bindingId: "binding", actionId: "old" })
+  expect(port.postMessage.mock.calls).toEqual([[{ version: 1, id: "draft", error: "草稿请求已取消" }]])
+})
+
+it("drops a successful Main read and cancels an open draft confirmation on a catalog revision", async () => {
+  inputs.sessionSignal = new AbortController().signal
+  inputs.catalog = { online: true, revision: 1, connectionGeneration: 1 }
+  session.update()
+  announce(frame.contentWindow)
+  await flush()
+  let confirmSignal: AbortSignal | undefined
+  let confirm!: (success: boolean) => void
+  inputs.handleAction = (_method, _action, _text, signal) => {
+    confirmSignal = signal
+    return new Promise(resolve => { confirm = resolve })
+  }
+  request.mockResolvedValueOnce({ actionId: "action", sessionId: "chat" })
+  port.onmessage!({ data: { id: "draft", version: 1, method: "composer.insert", params: { text: "draft" } } } as MessageEvent)
+  await flush()
+  let deliver!: (value: unknown) => void
+  request.mockImplementationOnce(() => new Promise(resolve => { deliver = resolve }))
+  port.onmessage!({ data: { id: "pending", version: 1, method: "state.read" } } as MessageEvent)
+  changeCatalog({ ...inputs.catalog, online: false })
+  changeCatalog({ ...inputs.catalog, revision: 2 })
+  expect(confirmSignal?.aborted).toBe(true)
+  deliver("late private state")
+  confirm(true)
+  await flush()
   expect(port.postMessage.mock.calls).toEqual([[{ version: 1, id: "draft", error: "草稿请求已取消" }]])
 })

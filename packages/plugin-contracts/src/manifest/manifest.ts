@@ -49,4 +49,4 @@ export interface PluginAppManifest {
 }
 
 
-export type PluginAppBackendKind = PluginAppBackendDefinition["kind"];
+export type PluginAppBackendKind = "native-tools" | "mcp-server";

@@ -101,6 +101,38 @@ it("relocates only structured fields in the owned SQLite copy and keeps identiti
   expect(relocate(copy, moves()).changed).toBe(0);
 });
 
+it("moves the completed worktree receipt but discards the old filesystem identity of the copied directory", () => {
+  const before = new Database(copy);
+  const oldTree = join(source, "worktrees", "123456789abc", "ordinary-task");
+  const newTree = join(target, "worktrees", "123456789abc", "ordinary-task");
+  const binding = { id: "ordinary-task", path: oldTree, branch: "worktree-ordinary-task" };
+  try {
+    before.prepare("UPDATE session SET cwd=?,metadata_json=? WHERE id='formal'").run(oldTree, JSON.stringify({
+      desktop: {
+        settingsRoot: oldCwd,
+        worktree: { ...binding, managedByDaemon: true, directoryIdentity: { device: "1", inode: "2" } },
+        worktreeCleanup: { ...binding, status: "ready", disposable: true },
+      },
+    }));
+    before.prepare("INSERT INTO ordinary_session_creations VALUES (?, ?, ?, ?, ?, ?)").run(
+      binding.id, "original-request", oldTree, oldCwd, "{}", 1,
+    );
+  } finally { before.close(); }
+  expect(relocate(copy, moves()).unsupported).toEqual([]);
+  const after = new Database(copy, { readonly: true, fileMustExist: true });
+  try {
+    expect(after.prepare("SELECT cwd,project_path,fingerprint FROM ordinary_session_creations").get()).toEqual({
+      cwd: newTree, project_path: newCwd, fingerprint: "original-request",
+    });
+    const { metadata_json } = after.prepare("SELECT metadata_json FROM session WHERE id='formal'").get() as { metadata_json: string };
+    expect(JSON.parse(metadata_json).desktop).toEqual({
+      settingsRoot: newCwd,
+      worktree: { ...binding, path: newTree, managedByDaemon: true, relocated: true },
+      worktreeCleanup: { ...binding, path: newTree, status: "ready", disposable: true },
+    });
+  } finally { after.close(); }
+});
+
 it("returns only path registrations from a stopped copy and validates the schema", () => {
   const found = inspect(copy, { managedRoots: [] });
   expect(found.schema).toBe("supported"); expect(found.unsupported).toEqual([]);

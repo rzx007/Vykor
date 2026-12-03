@@ -176,13 +176,12 @@ export class SessionResource {
   /** `GET /sessions/:id/state` - atomic attach snapshot plus SSE cursor. */
   async getState(
     sessionId: string,
-    options: { signal?: AbortSignal; partView?: "summary" } = {},
+    options: { signal?: AbortSignal; partView?: "summary"; agentParentId?: string; agentTaskId?: string } = {},
   ): Promise<SessionStateSnapshot> {
+    const { signal, ...query } = options;
     const response = await this.transport.request<unknown>(
-      this.transport.path(`/sessions/${encodeURIComponent(sessionId)}/state`, { partView: options.partView }),
-      {
-        signal: options.signal,
-      },
+      this.transport.path(`/sessions/${encodeURIComponent(sessionId)}/state`, query),
+      { signal },
     );
     return decodeAgentSessionStateSnapshot(response);
   }
@@ -214,10 +213,11 @@ export class SessionResource {
   }
 
   /** Read full canonical content for one part in its session/message scope. */
-  async getMessagePart(sessionId: string, messageId: string, partId: string, options: { signal?: AbortSignal } = {}): Promise<SessionMessagePartRecord> {
+  async getMessagePart(sessionId: string, messageId: string, partId: string, options: { signal?: AbortSignal; agentParentId?: string; agentTaskId?: string } = {}): Promise<SessionMessagePartRecord> {
+    const { signal, ...query } = options;
     const response = await this.transport.request<{ part: SessionMessagePartRecord }>(
       `/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/parts/${encodeURIComponent(partId)}`,
-      options,
+      { signal, query },
     );
     return response.part;
   }
@@ -310,7 +310,7 @@ export class SessionResource {
   /** `POST /sessions/:id/interrupt` — 中断当前/排队中的 run。 */
   async interrupt(
     sessionId: string,
-    options: { signal?: AbortSignal; expectedRunId?: string; source?: "user" | "system" } = {},
+    options: { signal?: AbortSignal; expectedRunId?: string; source?: "user" | "system"; libraryID?: string } = {},
   ): Promise<InterruptSessionResponse> {
     return await this.transport.request<InterruptSessionResponse>(
       `/sessions/${encodeURIComponent(sessionId)}/interrupt`,
@@ -320,6 +320,7 @@ export class SessionResource {
           ? {
               ...(options.expectedRunId ? { expectedRunId: options.expectedRunId } : {}),
               ...(options.source ? { source: options.source } : {}),
+              ...(options.libraryID ? { libraryID: options.libraryID } : {}),
             }
           : undefined,
         signal: options.signal,

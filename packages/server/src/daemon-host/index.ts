@@ -41,6 +41,9 @@ export { setHostResponseLocale } from "@vykor/agent-contracts";
 
 export {
   parseBrowserBridgeEvent,
+  BROWSER_BRIDGE_MAX_SCREENSHOT_BYTES,
+  BROWSER_DEVELOPER_MAX_RESULT_BYTES,
+  BROWSER_MAX_TYPED_TEXT_LENGTH,
   type BrowserBridgeEvent,
 } from "../application/browser-tools/browser-bridge-protocol.js";
 export { BROWSER_BRIDGE_MAX_RESULT_BODY_BYTES, BROWSER_BRIDGE_RESULT_TOO_LARGE } from "../application/browser-tools/browser-bridge.js";
@@ -65,8 +68,8 @@ export {
   type ComputerRunIdentity,
 } from "../application/computer-tools/computer-bridge-protocol.js";
 
-export { isWindowsDaemonServiceEnabled, runRegisteredDaemon, type RegisteredDaemonControl } from "./registered-daemon.js";
-export { legacyDesktopDataLocation, readLegacyDataLocation, readRegisteredDataLocation, readRegisteredDataSwitchResult } from "./data-location.js";
+export { isWindowsDaemonServiceEnabled, runRegisteredDaemon } from "./registered-daemon.js";
+export { readLegacyDataLocation, readRegisteredDataLocation } from "./data-location.js";
 export { acquireRegistryLease, withDaemonControlLock } from "./registry-lease.js";
 export { requestDaemon } from "../http/daemon-request.js";
 export { inspectDataRootMigration, type DataRootMigrationRequest, type DataRootMigrationPreview, type MigrationBlocker, type MigrationSourceEntry } from "./data-root-sources.js";

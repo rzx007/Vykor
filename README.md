@@ -2,6 +2,8 @@
 
 Vykor 是一套能保存会话和运行记录的 Agent 应用。CLI、终端界面（TUI）、Desktop 和外部聊天渠道通过同一个后台服务（daemon）提交任务、读取状态；`@vykor/agent-runtime` 也可在程序中独立使用。
 
+Desktop 和独立 Web 的普通会话都通过 `@rzx/client` 访问 daemon。daemon 按凭据核对项目、会话和具体操作。Electron 提供本机目录和原生能力，Web 可独立完成普通会话流程。[会话直连与宿主边界](docs/superpowers/specs/2026-11-30-desktop-daemon-direct-connection.md)
+
 第一次了解项目，从[文档目录](docs/README.md)和[架构总览](docs/architecture-overview.md)开始。每个主题的维护入口见[文档维护约定](docs/documentation-policy.md)，历史计划不作为当前功能清单。
 
 ## 安装与使用
@@ -82,6 +84,7 @@ function vykor { vk @args }
 | [packages/tools](packages/tools/README.md)、[permissions](packages/permissions/README.md) | 基础工具与执行许可检查 |
 | [packages/environment](packages/environment/README.md)、[execution-node](packages/execution-node/README.md)、[sandbox](packages/sandbox/README.md) | Native/WSL 中的文件与进程执行、可选 SRT 限制 |
 | [packages/plugins](packages/plugins/README.md)、[plugin-sources](packages/plugin-sources/README.md)、[plugin-converters](packages/plugin-converters/README.md) | 插件校验安装、来源下载和外部格式转换 |
+| [packages/plugin-view](packages/plugin-view/README.md) | 隔离插件页面连接窗口宿主、读取上下文和请求操作 |
 | [packages/prompts](packages/prompts/README.md)、[memory](packages/memory/README.md)、[skills](packages/skills/README.md) | 提示词、长期记忆与 Skill |
 | [packages/channels](packages/channels/README.md) | 外部聊天渠道和消息桥接 |
 | [scripts](scripts/README.md) | 跨包检查、构建准备和发布脚本 |

@@ -6,6 +6,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { DesktopFeishuRegistrationSnapshot } from "@shared/channel-types"
 import { ConnectionsSettings } from "../connections-settings"
 
+let connection: { signal: AbortSignal; library: () => Promise<string>; platform: { channels: Record<string, unknown> } }
+let library = 0
+const signal = new AbortController().signal
+vi.mock("@renderer/stores/desktop-session/sidebar-query", () => ({
+  sidebarQuery: { revision: () => 0 },
+  useSidebarConnection: () => connection,
+}))
+vi.mock("qrcode", () => ({
+  default: { toDataURL: async (url: string) => `data:image/png;base64,${url.endsWith("/new") ? "new-qr" : "qr"}` },
+}))
+
 const runningRuntime = {
   bootId: "boot-1",
   connectors: [{ connector: "feishu", enabled: true, state: "running" as const }],
@@ -22,6 +33,7 @@ const feishuSnapshot = {
 
 const unconfiguredSnapshot = { configured: false, enabled: false, allowFrom: [] }
 const qrReady = {
+  instanceId: "registration-instance",
   state: "qr_ready" as const,
   attempt: 1,
   domain: "feishu" as const,
@@ -53,8 +65,8 @@ async function fillInput(label: string, value: string): Promise<void> {
 
 function installDesktop(overrides: Record<string, unknown> = {}) {
   const connections = {
-    snapshot: vi.fn(async () => ({ feishu: feishuSnapshot, runtime: runningRuntime })),
-    runtimeStatus: vi.fn(async () => ({ runtime: runningRuntime, newDenials: [] })),
+    getFeishu: vi.fn(async () => feishuSnapshot),
+    runtimeStatus: vi.fn(async () => runningRuntime),
     patch: vi.fn(async () => ({
       feishu: { ...feishuSnapshot, enabled: false },
       runtime: runningRuntime,
@@ -68,15 +80,31 @@ function installDesktop(overrides: Record<string, unknown> = {}) {
     allowRemove: vi.fn(async () => feishuSnapshot),
     startRegistration: vi.fn(),
     registrationStatus: vi.fn(),
-    cancelRegistration: vi.fn(async () => ({ state: "cancelled", attempt: 1, domain: "feishu" })),
+    registrationRequest: undefined as ReturnType<typeof vi.fn> | undefined,
+    cancelRegistration: vi.fn(async () => ({ instanceId: qrReady.instanceId, state: "cancelled", attempt: 1, domain: "feishu" })),
     startRuntime: vi.fn(),
     stopRuntime: vi.fn(),
     ...overrides,
   }
-  Object.defineProperty(window, "desktop", {
-    configurable: true,
-    value: { connections },
-  })
+  const libraryId = `library-${++library}`
+  connection = { signal, library: async () => libraryId, platform: { channels: {
+    getFeishu: connections.getFeishu,
+    runtimeStatus: connections.runtimeStatus,
+    patchFeishu: connections.patch,
+    connectFeishu: connections.connect,
+    removeFeishu: connections.remove,
+    addFeishuAllow: connections.allowAdd,
+    removeFeishuAllow: connections.allowRemove,
+    startFeishuRegistration: connections.startRegistration,
+    feishuRegistrationStatus: vi.fn(async () => ({ instanceId: qrReady.instanceId, attempt: 0, state: "idle", domain: "feishu" })),
+    getFeishuRegistrationRequest: connections.registrationRequest ?? (async (...args: unknown[]) => {
+      const registration = await connections.registrationStatus(...args)
+      return registration ? { status: "accepted", registration } : { status: "pending" }
+    }),
+    cancelFeishuRegistration: connections.cancelRegistration,
+    startRuntime: connections.startRuntime,
+    stopRuntime: connections.stopRuntime,
+  } } }
   return connections
 }
 
@@ -147,7 +175,7 @@ describe("ConnectionsSettings", () => {
     await act(async () => {
       toggle.dispatchEvent(new MouseEvent("click", { bubbles: true }))
     })
-    expect(connections.patch).toHaveBeenCalledWith({ enabled: false })
+    expect(connections.patch).toHaveBeenCalledWith({ enabled: false }, { signal })
 
     await clickButton("添加用户或群聊")
 
@@ -162,18 +190,12 @@ describe("ConnectionsSettings", () => {
         .find((button) => button.textContent?.includes("添加"))
         ?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
     })
-    expect(connections.allowAdd).toHaveBeenCalledWith({ id: "ou_new" })
+    expect(connections.allowAdd).toHaveBeenCalledWith({ id: "ou_new" }, { signal })
   })
 
   it("does not repeat an allowlist ID when it is also used as the display name", async () => {
     installDesktop({
-      snapshot: vi.fn(async () => ({
-        feishu: {
-          ...feishuSnapshot,
-          allowFrom: [{ name: "ou_same", id: "ou_same" }],
-        },
-        runtime: runningRuntime,
-      })),
+      getFeishu: vi.fn(async () => ({ ...feishuSnapshot, allowFrom: [{ name: "ou_same", id: "ou_same" }] })),
     })
     await act(async () => root.render(<ConnectionsSettings />))
     await clickButton("管理")
@@ -187,10 +209,8 @@ describe("ConnectionsSettings", () => {
     vi.useFakeTimers()
     const denial = { connector: "feishu", sender: "ou_denied", chatId: "chat-1", at: 1, seq: 5 }
     const connections = installDesktop({
-      runtimeStatus: vi.fn(async () => ({
-        runtime: { ...runningRuntime, recentDenials: [denial] },
-        newDenials: [denial],
-      })),
+      runtimeStatus: vi.fn().mockResolvedValueOnce(runningRuntime)
+        .mockResolvedValue({ ...runningRuntime, recentDenials: [denial] }),
     })
     await act(async () => {
       root.render(<ConnectionsSettings />)
@@ -205,17 +225,17 @@ describe("ConnectionsSettings", () => {
         .find((button) => button.textContent?.includes("加入白名单"))
         ?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
     })
-    expect(connections.allowAdd).toHaveBeenCalledWith({ id: "ou_denied" })
+    expect(connections.allowAdd).toHaveBeenCalledWith({ id: "ou_denied" }, { signal })
   })
 
   it("starts QR authorization in a dialog and refreshes the saved channel after authorization", async () => {
     vi.useFakeTimers()
     const snapshot = vi
       .fn()
-      .mockResolvedValueOnce({ feishu: unconfiguredSnapshot, runtime: runningRuntime })
-      .mockResolvedValue({ feishu: feishuSnapshot, runtime: runningRuntime })
+      .mockResolvedValueOnce(unconfiguredSnapshot)
+      .mockResolvedValue(feishuSnapshot)
     installDesktop({
-      snapshot,
+      getFeishu: snapshot,
       startRegistration: vi.fn(async () => qrReady),
       registrationStatus: vi.fn(async () => ({ ...qrReady, state: "succeeded" })),
     })
@@ -237,7 +257,7 @@ describe("ConnectionsSettings", () => {
 
   it("cancels QR authorization when switching to manual connection and clears secrets on failure", async () => {
     const connections = installDesktop({
-      snapshot: vi.fn(async () => ({ feishu: unconfiguredSnapshot, runtime: runningRuntime })),
+      getFeishu: vi.fn(async () => unconfiguredSnapshot),
       startRegistration: vi.fn(async () => qrReady),
       connect: vi.fn(async () => {
         throw new Error("凭据校验失败")
@@ -246,7 +266,7 @@ describe("ConnectionsSettings", () => {
     await act(async () => root.render(<ConnectionsSettings />))
     await clickButton("连接飞书")
     await clickButton("使用已有应用手动连接")
-    expect(connections.cancelRegistration).toHaveBeenCalledOnce()
+    expect(connections.cancelRegistration).toHaveBeenCalledExactlyOnceWith({ instanceId: qrReady.instanceId, expectedAttempt: 1 }, { signal })
     await fillInput("App ID", " cli_existing ")
     await fillInput("App Secret", " demo-secret ")
     await clickButton("验证并连接")
@@ -254,7 +274,7 @@ describe("ConnectionsSettings", () => {
       appId: "cli_existing",
       appSecret: " demo-secret ",
       domain: "feishu",
-    })
+    }, { signal })
     expect(
       document.body.querySelector<HTMLInputElement>('input[aria-label="App Secret"]')?.value
     ).toBe("")
@@ -264,7 +284,7 @@ describe("ConnectionsSettings", () => {
   it("stops polling after the connection dialog closes", async () => {
     vi.useFakeTimers()
     const connections = installDesktop({
-      snapshot: vi.fn(async () => ({ feishu: unconfiguredSnapshot, runtime: runningRuntime })),
+      getFeishu: vi.fn(async () => unconfiguredSnapshot),
       startRegistration: vi.fn(async () => qrReady),
       registrationStatus: vi.fn(async () => qrReady),
     })
@@ -279,6 +299,43 @@ describe("ConnectionsSettings", () => {
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()
   })
 
+  it("checks a lost scan start by its original request ID and cancels only that recovered attempt", async () => {
+    const requestStatus = vi.fn(async () => ({ status: "accepted", registration: qrReady }))
+    const connections = installDesktop({
+      getFeishu: vi.fn(async () => unconfiguredSnapshot),
+      startRegistration: vi.fn(async () => { throw new TypeError("Failed to fetch") }),
+      registrationRequest: requestStatus,
+    })
+    await act(async () => root.render(<ConnectionsSettings />))
+    await clickButton("连接飞书")
+    expect(connections.startRegistration).toHaveBeenCalledOnce()
+    const { requestId } = connections.startRegistration.mock.calls[0]![0]
+    expect(requestStatus).toHaveBeenCalledWith({ requestId, instanceId: "registration-instance", expectedAttempt: 0 }, { signal })
+    expect(document.body.querySelector('img[alt="飞书接入二维码"]')).toBeTruthy()
+    await clickButton("关闭连接弹窗")
+    expect(connections.cancelRegistration).toHaveBeenCalledExactlyOnceWith({ instanceId: "registration-instance", expectedAttempt: 1 }, { signal })
+    expect(connections.startRegistration).toHaveBeenCalledOnce()
+  })
+
+  it("reuses the original start ID only after the user sees that it was not received", async () => {
+    const requestStatus = vi.fn().mockResolvedValueOnce({ status: "unknown" }).mockResolvedValue({ status: "not_received" })
+    const connections = installDesktop({
+      getFeishu: vi.fn(async () => unconfiguredSnapshot),
+      startRegistration: vi.fn().mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValue(qrReady),
+      registrationRequest: requestStatus,
+    })
+    await act(async () => root.render(<ConnectionsSettings />))
+    await clickButton("连接飞书")
+    expect(document.body.textContent).toContain("扫码登记结果待核对")
+    expect(document.body.querySelector('img[alt="飞书接入二维码"]')).toBeNull()
+    await clickButton("核对扫码登记")
+    expect(document.body.textContent).toContain("后台未受理原扫码登记")
+    expect(connections.startRegistration).toHaveBeenCalledOnce()
+    await clickButton("重新生成")
+    expect(connections.startRegistration.mock.calls[1]).toEqual(connections.startRegistration.mock.calls[0])
+    expect(document.body.querySelector('img[alt="飞书接入二维码"]')).toBeTruthy()
+  })
+
   it("finishes cancelling a pending QR request before starting a reopened dialog", async () => {
     let resolveStart!: (value: typeof qrReady) => void
     const pending = new Promise<typeof qrReady>((resolve) => {
@@ -287,7 +344,7 @@ describe("ConnectionsSettings", () => {
     const calls: string[] = []
     let starts = 0
     installDesktop({
-      snapshot: vi.fn(async () => ({ feishu: unconfiguredSnapshot, runtime: runningRuntime })),
+      getFeishu: vi.fn(async () => unconfiguredSnapshot),
       startRegistration: vi.fn(async () => {
         calls.push("start")
         return starts++ === 0 ? pending : qrReady
@@ -319,10 +376,11 @@ describe("ConnectionsSettings", () => {
       ],
     }
     installDesktop({
-      snapshot: vi
+      getFeishu: vi
         .fn()
-        .mockResolvedValueOnce({ feishu: unconfiguredSnapshot, runtime: runningRuntime })
-        .mockResolvedValue({ feishu: feishuSnapshot, runtime: failedRuntime }),
+        .mockResolvedValueOnce(unconfiguredSnapshot)
+        .mockResolvedValue(feishuSnapshot),
+      runtimeStatus: vi.fn().mockResolvedValueOnce(runningRuntime).mockResolvedValue(failedRuntime),
       startRegistration: vi.fn(async () => qrReady),
       registrationStatus: vi.fn(async () => ({ ...qrReady, state: "succeeded" })),
     })
@@ -340,11 +398,11 @@ describe("ConnectionsSettings", () => {
   it("regenerates expired QR authorization instead of using the expired link", async () => {
     vi.useFakeTimers()
     const connections = installDesktop({
-      snapshot: vi.fn(async () => ({ feishu: unconfiguredSnapshot, runtime: runningRuntime })),
+      getFeishu: vi.fn(async () => unconfiguredSnapshot),
       startRegistration: vi
         .fn()
         .mockResolvedValueOnce(qrReady)
-        .mockResolvedValue({ ...qrReady, attempt: 2, qrDataUrl: "data:image/png;base64,new-qr" }),
+        .mockResolvedValue({ ...qrReady, attempt: 2, qrUrl: `${qrReady.qrUrl}/new` }),
       registrationStatus: vi.fn(async () => ({
         ...qrReady,
         state: "expired",
@@ -372,7 +430,7 @@ describe("ConnectionsSettings", () => {
       resolvePoll = resolve
     })
     installDesktop({
-      snapshot: vi.fn(async () => ({ feishu: unconfiguredSnapshot, runtime: runningRuntime })),
+      getFeishu: vi.fn(async () => unconfiguredSnapshot),
       startRegistration: vi.fn(async () => qrReady),
       registrationStatus: vi.fn(() => pending),
     })
@@ -414,7 +472,7 @@ describe("ConnectionsSettings", () => {
     const calls: string[] = []
     let starts = 0
     installDesktop({
-      snapshot: vi.fn(async () => ({ feishu: unconfiguredSnapshot, runtime: runningRuntime })),
+      getFeishu: vi.fn(async () => unconfiguredSnapshot),
       startRegistration: vi.fn(async () => {
         calls.push("start")
         return starts++ === 0 ? pending : qrReady

@@ -3,7 +3,7 @@ import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { expect, it, vi } from "vitest"
 vi.mock("../lib/business-data", () => ({ importOtherLegacyBusinessData: async () => {}, recordLegacyBusinessScan: async () => ({ id: "owned", ready: true }) }))
-vi.mock("../stores/desktop-session/composer-recovery", () => ({ readComposerRecovery: async () => ({}) }))
+vi.mock("../stores/desktop-session/composer-recovery", () => ({ importLegacyComposerRecovery: async () => {} }))
 import DataRootMaintenance from "../data-root-maintenance"
 it("dismisses the normal startup overlay when the restricted maintenance page commits", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)

@@ -1,23 +1,15 @@
 import { getDesktopDataDir } from "@vykor/host-config/paths"
 import { execFile } from "node:child_process"
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
-import { join, relative } from "node:path"
+import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { promisify } from "node:util"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 const host = vi.hoisted(() => ({
   userData: "",
   projectPath: "",
-  state: {
-    session: { status: "archived", metadata: {} as Record<string, unknown> },
-    runs: [],
-    tasks: [],
-  },
-  bindingFailure: false,
-  bindingRequests: [] as Array<{
-    sessionId: string
-    binding: { id: string; path: string; branch: string }
-  }>,
+  agentClient: vi.fn(),
+
 }))
 vi.mock("electron", () => ({
   app: { getPath: () => host.userData },
@@ -25,45 +17,16 @@ vi.mock("electron", () => ({
 }))
 vi.mock("../session/session-service", () => ({
   desktopSessionService: {
-    daemonTransport: async () => ({}),
-    agentClient: async () => ({
-      protocol: { capabilities: async () => ({ features: { gitWorktreeBindings: 1 } }) },
-      sessions: {
-        list: async () => [{ id: "session", title: "Task" }],
-        getState: async () => host.state,
+    assertLocalDaemon: () => {},
+    agentClient: host.agentClient.mockImplementation(async () => ({
+      system: { runtimeEnvironment: async () => ({ effective: { kind: "native" }, source: "用户默认" }) },
+      projects: {
+        list: async () => [{ id: "project", name: "Project", path: host.projectPath, available: true }],
       },
-    }),
+    })),
   },
 }))
-vi.mock("../session/project-resource", () => ({ ProjectResource: class {
-  async list() { return [{ id: "project", name: "Project", path: host.projectPath }] }
-} }))
-vi.mock("./worktree-binding-resource", () => ({ WorktreeBindingResource: class {
-  async clearWorktreeBinding(
-    sessionId: string,
-    binding: { id: string; path: string; branch: string }
-  ) {
-    host.bindingRequests.push({ sessionId, binding })
-    if (host.bindingFailure) throw new Error("Binding update unavailable")
-    const desktop = host.state.session.metadata.desktop as Record<string, unknown> | undefined
-    if (desktop) {
-      const { worktree: _worktree, ...rest } = desktop
-      host.state.session.metadata = { ...host.state.session.metadata, desktop: rest }
-    }
-    return host.state.session
-  }
-} }))
-vi.mock("./runtime-settings-service", () => ({
-  desktopRuntimeSettingsService: {
-    snapshot: async () => ({ effective: { kind: "native" }, source: "用户默认" }),
-  },
-}))
-vi.mock("@vykor/server", async () => ({
-  createDesktopGitWorktree: (
-    await import("../../../../../../packages/server/src/application/projects/desktop-git-workspaces")
-  ).createDesktopGitWorktree,
-}))
-import { GitSettingsService, worktreeCleanupAllowed } from "./git-settings-service"
+import { GitSettingsService } from "./git-settings-service"
 import { defaultGitPreferences } from "../../../shared/git-settings-types"
 import { readGitSettingsAt, writeGitSettingsAt } from "./git-settings-storage"
 const command = promisify(execFile)
@@ -98,28 +61,20 @@ describe("Git settings", () => {
       service.updatePreferences({ preferences: initial.preferences, expected: initial.preferences })
     ).rejects.toThrow("已被修改")
   })
-  it("saves only the selected repository identity and rejects stale input", async () => {
-    const input = {
-      scope: "project" as const,
-      projectId: "project",
-      environment: "native" as const,
-      name: "New Name",
-      email: "new@example.com",
-      expectedName: "Initial",
-      expectedEmail: "initial@example.com",
-    }
-    const value = await service.updateIdentity(input)
-    expect(value.projectIdentity?.configuredName).toBe("New Name")
-    expect(
-      (
-        await command("git", ["config", "--local", "user.email"], { cwd: host.projectPath })
-      ).stdout.trim()
-    ).toBe("new@example.com")
-    await expect(service.updateIdentity(input)).rejects.toThrow("已被修改")
-  })
-  it("creates a prefixed branch without overwriting a conflicting branch", async () => {
-    await command("git", ["branch", "test/task"], { cwd: host.projectPath })
-    expect(await service.uniqueBranch(host.projectPath, "task")).toBe("test/task-2")
+  it("keeps legacy worktree records intact when saving the local cleanup preference", async () => {
+    const directory = getDesktopDataDir()
+    const expected = readGitSettingsAt(directory).preferences
+    const worktrees = [{
+      id: "legacy", projectId: "project", projectPath: host.projectPath, path: join(base, "legacy"),
+      branch: "task/legacy", slug: "legacy", configDir: base, baseCommit: "abc", disposable: true,
+      directoryRemovedAt: 100,
+    }]
+    writeGitSettingsAt(directory, { version: 1, preferences: expected, worktrees })
+    host.agentClient.mockClear()
+    const preferences = { ...expected, autoCleanup: true }
+    await service.updatePreferences({ preferences, expected })
+    expect(host.agentClient).not.toHaveBeenCalled()
+    expect(readGitSettingsAt(directory)).toEqual({ version: 1, preferences, worktrees })
   })
   it("saves the global identity atomically without changing the project identity or other config", async () => {
     const previous = process.env.GIT_CONFIG_GLOBAL
@@ -130,9 +85,7 @@ describe("Git settings", () => {
         globalPath,
         "[core]\n\tautocrlf = false\n[user]\n\tname = Global Name\n\temail = global@example.com\n"
       )
-      const result = await service.updateIdentity({
-        scope: "global",
-        environment: "native",
+      const result = await service.updateLocalIdentity({
         name: "Updated Global",
         email: "updated@example.com",
         expectedName: "Global Name",
@@ -148,12 +101,10 @@ describe("Git settings", () => {
         (
           await command("git", ["config", "--local", "user.name"], { cwd: host.projectPath })
         ).stdout.trim()
-      ).toBe("New Name")
+      ).toBe("Initial")
       await writeFile(`${globalPath}.lock`, "held by another Git writer")
       await expect(
-        service.updateIdentity({
-          scope: "global",
-          environment: "native",
+        service.updateLocalIdentity({
           name: "Must not save",
           email: "mustnot@example.com",
           expectedName: "Updated Global",
@@ -174,111 +125,6 @@ describe("Git settings", () => {
     } finally {
       if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL
       else process.env.GIT_CONFIG_GLOBAL = previous
-    }
-  })
-  it("protects dirty worktrees, unmerged commits and active sessions", async () => {
-    const settings = readGitSettingsAt(getDesktopDataDir())
-    writeGitSettingsAt(getDesktopDataDir(), {
-      ...settings,
-      preferences: {
-        ...settings.preferences,
-        worktreeRoot: join(process.env.VYKOR_CONFIG_DIR!, "."),
-      },
-    })
-    const record = await service.createTaskWorktree("project", host.projectPath)
-    expect(record.configDir).toBe(process.env.VYKOR_CONFIG_DIR)
-    expect(relative(process.env.VYKOR_CONFIG_DIR!, record.path).replace(/\\/g, "/")).toMatch(
-      /^worktrees\/[^/]+\/task-/
-    )
-    expect(record.branch).toMatch(/^test\/task-/)
-    service.bindTaskWorktree(record.id, "session")
-    await writeFile(join(record.path, "file.txt"), "changed\n")
-    expect((await service.worktrees())[0]?.cleanupAllowed).toBe(false)
-    await expect(service.cleanup({ id: record.id })).rejects.toThrow("未提交")
-    await command("git", ["add", "."], { cwd: record.path })
-    await command("git", ["commit", "-m", "worktree result"], { cwd: record.path })
-    expect((await service.worktrees())[0]?.cleanupAllowed).toBe(false)
-    await expect(service.cleanup({ id: record.id })).rejects.toThrow("成果")
-    host.state.session.status = "running"
-    await expect(service.markDisposable({ id: record.id, disposable: true })).rejects.toThrow(
-      "已结束"
-    )
-    host.state.session.status = "archived"
-    await service.markDisposable({ id: record.id, disposable: true })
-    await service.cleanup({ id: record.id })
-    expect(await service.worktrees()).toEqual([])
-    expect(
-      (await command("git", ["show-ref", `refs/heads/${record.branch}`], { cwd: host.projectPath }))
-        .stdout
-    ).toBeTruthy()
-  })
-  it("never permits unknown state or foreign worktrees", () => {
-    const safe = { active: false, dirty: false, preserved: true, disposable: false, verified: true }
-    expect(worktreeCleanupAllowed(safe)).toBe(true)
-    expect(worktreeCleanupAllowed({ ...safe, dirty: null })).toBe(false)
-    expect(worktreeCleanupAllowed({ ...safe, verified: false })).toBe(false)
-  })
-  it("clears an archived session binding after removing its directory while preserving other metadata", async () => {
-    const record = await service.createTaskWorktree("project", host.projectPath)
-    service.bindTaskWorktree(record.id, "session")
-    host.state.session.metadata = {
-      desktop: {
-        worktree: { id: record.id, path: record.path, branch: record.branch },
-        settingsRoot: host.projectPath,
-        retained: true,
-      },
-      runtime: { model: "retained-model" },
-    }
-    await service.cleanup({ id: record.id })
-    expect(host.state.session.metadata).toEqual({
-      desktop: { settingsRoot: host.projectPath, retained: true },
-      runtime: { model: "retained-model" },
-    })
-    expect(host.bindingRequests.at(-1)).toEqual({
-      sessionId: "session",
-      binding: { id: record.id, path: record.path, branch: record.branch },
-    })
-    expect(readGitSettingsAt(getDesktopDataDir()).worktrees).toEqual([])
-  })
-  it("reports removed directories separately and retries failed binding updates without deleting again", async () => {
-    const record = await service.createTaskWorktree("project", host.projectPath)
-    service.bindTaskWorktree(record.id, "session")
-    host.state.session.metadata = {
-      desktop: {
-        worktree: { id: record.id, path: record.path, branch: record.branch },
-        settingsRoot: host.projectPath,
-      },
-    }
-    host.bindingFailure = true
-    try {
-      await expect(service.cleanup({ id: record.id })).rejects.toThrow("目录已清理")
-      expect(readGitSettingsAt(getDesktopDataDir()).worktrees).toHaveLength(1)
-      const pending = (await service.worktrees())[0]!
-      expect(pending.cleanupAllowed).toBe(true)
-      expect(pending.reason).toContain("绑定")
-    } finally {
-      host.bindingFailure = false
-    }
-    await new GitSettingsService().cleanup({ id: record.id })
-    expect(readGitSettingsAt(getDesktopDataDir()).worktrees).toEqual([])
-    expect(host.state.session.metadata).toEqual({ desktop: { settingsRoot: host.projectPath } })
-    expect(
-      (await command("git", ["show-ref", `refs/heads/${record.branch}`], { cwd: host.projectPath }))
-        .stdout
-    ).toBeTruthy()
-  })
-  it("rejects an old external worktreeRoot before allocating another task directory", async () => {
-    const current = readGitSettingsAt(getDesktopDataDir())
-    writeGitSettingsAt(getDesktopDataDir(), {
-      ...current,
-      preferences: { ...current.preferences, worktreeRoot: join(base, "old-worktrees") },
-    })
-    try {
-      await expect(service.createTaskWorktree("project", host.projectPath)).rejects.toThrow(
-        /old-worktrees.*迁移/
-      )
-    } finally {
-      writeGitSettingsAt(getDesktopDataDir(), current)
     }
   })
   it("rejects malformed saved formats instead of guessing a migration", () => {

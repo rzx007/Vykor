@@ -1,5 +1,16 @@
-export { type ScheduledTaskStatus, type ScheduledTaskDestination, type ScheduledTaskExecutionMode, type ScheduledRecurrenceFormat, type ScheduledOverlapPolicy, type ScheduledMissedRunPolicy, type ScheduledPermissionProfile, type ScheduledStopPolicy, type ScheduledTaskRecord, type ScheduledRunCause, type ScheduledRunStatus, type ScheduledRunRecord } from "@vykor/domain-contracts/schedules";
-import type { ScheduledTaskStatus, ScheduledTaskDestination, ScheduledTaskExecutionMode, ScheduledRecurrenceFormat, ScheduledOverlapPolicy, ScheduledMissedRunPolicy, ScheduledPermissionProfile, ScheduledStopPolicy, ScheduledTaskRecord } from "@vykor/domain-contracts/schedules";
+export { type ScheduledTaskStatus, type ScheduledTaskDestination, type ScheduledTaskExecutionMode, type ScheduledRecurrenceFormat, type ScheduledOverlapPolicy, type ScheduledMissedRunPolicy, type ScheduledPermissionProfile, type ScheduledStopPolicy, type ScheduledTaskRecord, type ScheduledTaskStatusSummary, type ScheduledRunCause, type ScheduledRunStatus, type ScheduledRunRecord } from "@vykor/domain-contracts/schedules";
+export type { ScheduledRunRequestAccepted, ScheduledRunRequestResult } from "@vykor/domain-contracts/schedules";
+import type { ScheduledRunRecord, ScheduledTaskStatus, ScheduledTaskDestination, ScheduledTaskExecutionMode, ScheduledRecurrenceFormat, ScheduledOverlapPolicy, ScheduledMissedRunPolicy, ScheduledPermissionProfile, ScheduledStopPolicy, ScheduledTaskRecord } from "@vykor/domain-contracts/schedules";
+
+export interface ScheduledActivityUpdate {
+  libraryID: string;
+  cursor: number;
+  delivery: "baseline" | "live";
+  runs: ScheduledRunRecord[];
+  eventType?: string;
+  previousStatus?: string;
+  removedTaskId?: string;
+}
 export interface CreateScheduledTaskInput {
   id?: string;
   name: string;
@@ -33,3 +44,14 @@ export type UpdateScheduledTaskInput = Partial<
   nextRunAt?: number | null;
   runCount?: number;
 };
+
+export type UpdateScheduledTaskRequest = UpdateScheduledTaskInput & { expectedUpdatedAt: number };
+
+export interface ScheduledTaskCreateRequest {
+  libraryID: string;
+  requestId: string;
+}
+
+export type ScheduledTaskCreateRequestResult =
+  | { status: "not_received" }
+  | { status: "accepted"; task?: ScheduledTaskRecord };

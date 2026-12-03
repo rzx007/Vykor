@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import { createActivityState } from "@renderer/stores/desktop-session/activity-state"
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 import { emptySessionView } from "@renderer/stores/desktop-session/store-test-fixtures"
 import type { DesktopSessionRecord } from "@shared/session-types"
 import type { DesktopExtensionEntry } from "@shared/desktop-extension-types"
@@ -104,6 +105,53 @@ describe("Sidebar collapsible sections and empty states", () => {
     container.remove()
     localStorage.clear()
     vi.clearAllMocks()
+  })
+
+  it("keeps connection errors above the footer with collapsed details and a single pending retry", async () => {
+    const descriptor = { baseUrl: "http://127.0.0.1:3210", connectionId: "fixture-connection" }
+    const { sidebarScope, loadStatus, refreshSidebar } = useDesktopSessionStore.getState()
+    let finishRetry!: () => void
+    const retry = vi.fn(() => new Promise<void>(resolve => { finishRetry = resolve }))
+    const recoveryButton = () => Array.from(container.querySelectorAll("button"))
+      .find(button => button.textContent?.trim() === "重新授权会话列表")
+    try {
+      await act(async () => {
+        sidebarQuery.connect(descriptor)
+        useDesktopSessionStore.setState({
+          loadStatus: "ready",
+          sidebarScope: { projects: new Set(), sessions: new Set() },
+          refreshSidebar: retry,
+        })
+        root.render(
+          <Sidebar open onOpenSettings={vi.fn()} onOpenScheduled={vi.fn()} onOpenPlugins={vi.fn()}
+            onOpenConversation={vi.fn()} onOpenNotes={vi.fn()} />
+        )
+      })
+      expect(recoveryButton()).toBeUndefined()
+
+      act(() => sidebarQuery.disconnect("后台连接已关闭，正在重新连接。"))
+      expect(recoveryButton()).toBeUndefined()
+      const banner = container.querySelector('[aria-label="后台连接状态"]')!
+      expect(banner.textContent).toContain("暂时无法连接后台")
+      const details = banner.querySelector("details")!
+      expect(details.open).toBe(false)
+      expect(details.textContent).toContain("后台连接已关闭，正在重新连接。")
+      expect(banner.parentElement?.nextElementSibling?.querySelector('[aria-label="打开设置"]')).not.toBeNull()
+      const retryButton = Array.from(banner.querySelectorAll("button")).find(button => button.textContent?.trim() === "重试")!
+      act(() => { retryButton.click(); retryButton.click() })
+      expect(retry).toHaveBeenCalledOnce()
+      expect(retryButton.disabled).toBe(true)
+      await act(async () => finishRetry())
+      expect(retryButton.disabled).toBe(false)
+
+      act(() => sidebarQuery.connect({ ...descriptor, connectionId: "replacement-connection" }))
+      expect(container.querySelector('[role="status"]')).toBeNull()
+    } finally {
+      act(() => {
+        sidebarQuery.disconnect("")
+        useDesktopSessionStore.setState({ sidebarScope, loadStatus, refreshSidebar })
+      })
+    }
   })
 
   it("keeps same-title workbenches independently focusable next to the built-in navigation", () => {

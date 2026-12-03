@@ -1,4 +1,4 @@
-import type { ReloadPluginsResponse } from "@vykor/daemon-admin/plugins";
+import type { ReloadPluginsResponse } from "@rzx/client";
 
 /** Reload invalidates runtimes; it does not prove that every plugin activated. */
 export function formatPluginReload(result: ReloadPluginsResponse): string {

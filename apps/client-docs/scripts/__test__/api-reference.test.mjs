@@ -26,19 +26,21 @@ test("API reference documents only the published modules without exposing implem
   assert.deepEqual(modules.map(module => module.name).sort(), ["index", "service"]);
 
   const client = modules.find(module => module.name === "index");
-  for (const name of ["VykorClient", "SessionResource", "SessionSyncController", "HttpTransport", "SseTransport"])
+  for (const name of [
+    "VykorClient", "SessionResource", "SessionSyncController", "HttpTransport", "SseTransport",
+    "ScheduledTaskRecord", "MarketplaceCatalog", "PluginAppRecord", "PluginAppConversationRequest", "ChannelStatusSnapshot",
+  ])
     assert.ok(client.getChildByName(name), `${name} must be documented in the browser entry`);
   const service = modules.find(module => module.name === "service");
   for (const name of ["Service", "discover", "ensure", "stop", "clientOptions", "ServiceEndpoint"])
     assert.ok(service.getChildByName(name), `${name} must be documented in the Node service entry`);
 
   const reflections = Object.values(project.reflections);
-  const businessExports = new Set([
+  const retiredOrInternalExports = new Set([
     "ApplicationClient", "WorkspaceResource", "PluginsResource", "NotesResource", "SchedulesResource",
-    "NoteRecord", "ScheduledTaskRecord", "MarketplaceCatalog", "PluginAppRecord", "OfficePreview",
-    "PluginAppBackendDefinition", "PluginAppConversationRequest", "ChannelStatusSnapshot", "SessionCommandHost",
+    "NoteRecord", "OfficePreview", "PluginAppBackendDefinition", "SessionCommandHost",
   ]);
-  assert.deepEqual(reflections.filter(reflection => businessExports.has(reflection.name)).map(reflection => reflection.name), []);
+  assert.deepEqual(reflections.filter(reflection => retiredOrInternalExports.has(reflection.name)).map(reflection => reflection.name), []);
   assert.equal(reflections.some(reflection => reflection.flags.isPrivate || reflection.flags.isProtected), false, "Private and protected members must stay out of the API");
   assert.equal(reflections.some(reflection => reflection.sources?.length), false, "Source file paths must stay out of the API");
 

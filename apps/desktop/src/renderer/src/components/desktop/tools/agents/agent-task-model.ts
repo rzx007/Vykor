@@ -1,4 +1,4 @@
-import type { DesktopAgentActivity, DesktopAuxSessionUpdate, DesktopSessionTask } from "@shared/session-types"
+import type { DesktopAgentActivity, DesktopSessionTask } from "@shared/session-types"
 
 export function agentTaskStatusLabel(status: DesktopSessionTask["status"]): string {
   return {
@@ -79,20 +79,4 @@ export function groupAgentTasks(tasks: DesktopSessionTask[]): AgentTaskGroups {
     incomplete: incomplete.sort(newestFirst),
     completed: completed.sort(newestFirst),
   }
-}
-
-export function matchesAgentSessionUpdate(
-  expectedSubscriptionId: string,
-  expectedSessionId: string | null,
-  update: DesktopAuxSessionUpdate
-): boolean {
-  const sessionId =
-    update.update.kind === "snapshot"
-      ? update.update.view.session.id
-      : update.update.sessionId
-  return Boolean(
-    expectedSessionId &&
-    update.subscriptionId === expectedSubscriptionId &&
-    sessionId === expectedSessionId
-  )
 }

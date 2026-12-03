@@ -2,8 +2,10 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { CURRENT_PROTOCOL_VERSION, DESKTOP_DOCUMENT_HEADER } from "@vykor/protocol"
 
 import { resetGitChangesQueryCacheForTests } from "@renderer/lib/git-changes-query"
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 import { emptySessionView } from "@renderer/stores/desktop-session/store-test-fixtures"
 import type { DesktopSessionView } from "@shared/session-types"
 import { SessionSummaryPopover } from "../session-summary-popover"
@@ -17,6 +19,7 @@ const pickFiles = vi.fn()
 const openFile = vi.fn()
 const openExternal = vi.fn()
 const openAttachment = vi.fn()
+const connectionId = "summary-fixture"
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -30,11 +33,32 @@ beforeEach(() => {
   Object.defineProperty(window, "desktop", {
     configurable: true,
     value: {
-      git: { changes },
       window: { openExternal },
-      attachments: { open: openAttachment },
+      workspace: { openAttachment },
     },
   })
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    const url = new URL(input)
+    if (url.pathname === "/capabilities")
+      return Response.json({ serverVersion: "fixture", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: {} })
+    if (url.pathname === "/terminals") return Response.json({ terminals: [] })
+    if (url.pathname === "/terminals/stream") {
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new TextEncoder().encode(": connected\n\n")) },
+      }), { headers: { "content-type": "text/event-stream" } })
+    }
+    if (url.pathname !== "/git/changes") throw new Error(`Unexpected Git fixture request ${url.pathname}`)
+    try {
+      return Response.json(await changes({
+        sessionId: url.searchParams.get("sessionId"),
+        scope: url.searchParams.get("scope"),
+        connectionId: new Headers(init?.headers).get(DESKTOP_DOCUMENT_HEADER),
+      }))
+    } catch (error) {
+      return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 503 })
+    }
+  })
+  sidebarQuery.connect({ baseUrl: "http://127.0.0.1:4310", connectionId })
   ;(
     globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
@@ -49,6 +73,8 @@ afterEach(() => {
   delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean })
     .IS_REACT_ACT_ENVIRONMENT
   resetGitChangesQueryCacheForTests()
+  sidebarQuery.disconnect("fixture released")
+  vi.unstubAllGlobals()
 })
 
 async function renderSummary(
@@ -98,6 +124,7 @@ it("queries only when opened and sends the same uncommitted scope to review", as
   await renderSummary()
   expect(changes).not.toHaveBeenCalled()
   await click("当前聊天的工作摘要")
+  expect(changes).toHaveBeenCalledExactlyOnceWith({ sessionId: "chat", scope: "uncommitted", connectionId })
   expect(document.body.textContent).toContain("+8")
   expect(document.body.textContent).toContain("−2")
   await click("查看工作区未提交变更")
@@ -257,7 +284,7 @@ it("opens discovered pages and sent attachments with their native actions", asyn
   expect(openExternal).toHaveBeenCalledWith("https://docs.example/guide")
   await click("当前聊天的工作摘要")
   await click("打开资料 spec.txt")
-  expect(openAttachment).toHaveBeenCalledWith({ assetId: "asset-1" })
+  expect(openAttachment).toHaveBeenCalledWith({ assetId: "asset-1", sessionId: view.session.id })
 })
 
 it("shows Git failures with retry and does not query non-Git directories", async () => {

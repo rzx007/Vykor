@@ -3,7 +3,16 @@ import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { expect, it, vi } from "vitest"
 import type { DesktopWorkflowSnapshot } from "@shared/workflow-types"
+import * as workflowReads from "@shared/read-workflows"
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
+import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import { WorkflowProvider, useWorkflows } from "../workflow-provider"
+
+function connect() {
+  const connection = sidebarQuery.connect({ baseUrl: "http://127.0.0.1:4310", token: "vks1_" + "a".repeat(64) })
+  connection.writeAccess = async () => ({ libraryID: "workflow-tests", operations: ["workflow.cancel"] })
+  return connection
+}
 
 it("does not let completion of a previous session cancellation invalidate the new session read", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
@@ -39,17 +48,10 @@ it("does not let completion of a previous session cancellation invalidate the ne
       : new Promise<DesktopWorkflowSnapshot>((resolve) => {
           resolveNew = resolve
         })
-  Object.defineProperty(window, "desktop", {
-    configurable: true,
-    value: {
-      workflows: {
-        read,
-        cancel: () =>
-          new Promise<void>((resolve) => {
-            releaseCancel = resolve
-          }),
-      },
-    },
+  const connection = connect()
+  const readWorkflows = vi.spyOn(workflowReads, "readDesktopWorkflows").mockImplementation((_jobs, sessionId) => read({ sessionId }))
+  connection.cancelWorkflow = async () => new Promise(resolve => {
+    releaseCancel = () => resolve({ snapshot: {} as never })
   })
   const container = document.createElement("div")
   const root = createRoot(container)
@@ -68,18 +70,19 @@ it("does not let completion of a previous session cancellation invalidate the ne
       </>
     )
   }
-  const render = (sessionId: string) => (
-    <WorkflowProvider sessionId={sessionId} revision={0} syncStatus="connected" onOpen={() => {}}>
+  const render = (sessionId: string) => {
+    useDesktopSessionStore.setState({ sessionReadAccess: { sessionID: sessionId, connection, signal: connection.signal } })
+    root.render(<WorkflowProvider sessionId={sessionId} revision={0} syncStatus="connected" onOpen={() => {}}>
       <Probe />
-    </WorkflowProvider>
-  )
+    </WorkflowProvider>)
+  }
   try {
-    await act(async () => root.render(render("old")))
+    await act(async () => render("old"))
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 130))
     })
     await act(async () => container.querySelector("button")!.click())
-    await act(async () => root.render(render("new")))
+    await act(async () => render("new"))
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 130))
     })
@@ -88,6 +91,8 @@ it("does not let completion of a previous session cancellation invalidate the ne
     expect(container.querySelector("p")?.textContent).toBe("new")
   } finally {
     await act(async () => root.unmount())
+    readWorkflows.mockRestore()
+    sidebarQuery.disconnect("test")
     vi.unstubAllGlobals()
   }
 })
@@ -102,27 +107,28 @@ it("ignores an old session response arriving after the user has switched session
         })
       : Promise.resolve({ sessionId, runs: [], errors: [], hasMore: false })
   )
-  vi.stubGlobal("desktop", { workflows: { read } })
-  Object.defineProperty(window, "desktop", { configurable: true, value: { workflows: { read } } })
+  const connection = connect()
+  const readWorkflows = vi.spyOn(workflowReads, "readDesktopWorkflows").mockImplementation((_jobs, sessionId) => read({ sessionId }))
   const container = document.createElement("div")
   const root = createRoot(container)
   function Probe() {
     const state = useWorkflows()
     return <p>{state?.snapshot?.sessionId ?? "loading"}</p>
   }
-  const render = (sessionId: string) => (
-    <WorkflowProvider sessionId={sessionId} revision={0} syncStatus="connected" onOpen={() => {}}>
+  const render = (sessionId: string) => {
+    useDesktopSessionStore.setState({ sessionReadAccess: { sessionID: sessionId, connection, signal: connection.signal } })
+    root.render(<WorkflowProvider sessionId={sessionId} revision={0} syncStatus="connected" onOpen={() => {}}>
       <Probe />
-    </WorkflowProvider>
-  )
+    </WorkflowProvider>)
+  }
   await act(async () => {
-    root.render(render("old"))
+    render("old")
   })
   await act(async () => {
     await new Promise((r) => setTimeout(r, 130))
   })
   await act(async () => {
-    root.render(render("new"))
+    render("new")
   })
   await act(async () => {
     await new Promise((r) => setTimeout(r, 130))
@@ -133,5 +139,7 @@ it("ignores an old session response arriving after the user has switched session
   })
   expect(container.textContent).toBe("new")
   await act(async () => root.unmount())
+  readWorkflows.mockRestore()
+  sidebarQuery.disconnect("test")
   vi.unstubAllGlobals()
 })

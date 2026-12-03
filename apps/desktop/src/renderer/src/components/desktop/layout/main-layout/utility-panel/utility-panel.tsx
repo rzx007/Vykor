@@ -17,6 +17,7 @@ import {
 } from "@renderer/components/desktop/tools/browser/browser-tool"
 import type { UtilityToolRequest } from "./utility-panel-tabs"
 import { FilesTool } from "@renderer/components/desktop/tools/files/files-tool"
+import { SessionFiles } from "@renderer/components/desktop/tools/files/session-files"
 import { AttachmentDocumentPanel } from "@renderer/components/desktop/conversation-page/message/attachments/attachment-document-panel"
 import { toLocalFileUrl } from "@renderer/components/desktop/tools/browser/browser-navigation"
 import { getFileIcon } from "@renderer/components/desktop/tools/files/file-icons"
@@ -54,7 +55,7 @@ import {
   useDesktopSessionStore,
 } from "@renderer/stores/desktop-session"
 import { NEW_CONVERSATION_SCOPE } from "@renderer/stores/desktop-session/composer-draft-state"
-import { parseAttachmentDocumentPath, prepareFileOpenRequest } from "./file-open-request"
+import { parseAttachmentDocumentPath, prepareFileOpenRequest, sessionFileOpenPath } from "./file-open-request"
 import {
   readPersistedUtilityFileTabs,
   writePersistedUtilityFileTabs,
@@ -72,8 +73,10 @@ import { useImageLeaveGuard, type ImageLeaveGuard } from "./use-image-leave-guar
 import { useUtilityPanelClose } from "./use-utility-panel-close"
 import { ImageViewerPanel } from "@renderer/components/desktop/image-viewer/image-viewer-panel"
 import {
+  imagePreviewKey,
   imageSourceAccess,
   imageSourceKey,
+  type AttachmentSource,
   type ImageOpenRequest,
 } from "@renderer/components/desktop/image-viewer/image-source"
 
@@ -84,7 +87,7 @@ type UtilityPanelProps = {
   onToggleMaximized: () => void
   onClose: () => void
   beforeCollapseRef?: React.RefObject<ImageLeaveGuard | null>
-  fileOpenRequest: { id: number; path: string; line?: number } | null
+  fileOpenRequest: { id: number; path: string; line?: number; attachment?: AttachmentSource } | null
   reviewOpenRequest: DesktopGitReviewRequest | null
   terminalOpenRequest: { id: number; terminalId: string } | null
   toolOpenRequest: { id: number; tool: UtilityToolRequest; taskId?: string; url?: string } | null
@@ -188,7 +191,8 @@ export function UtilityPanel({
         )
           ? imageOpenRequest.gallery
           : undefined
-        const id = gallery ? `image-gallery:${gallery.id}` : imageSourceKey(source)
+        const id = gallery ? `image-gallery:${gallery.id}`
+          : source.kind === "tool-read" ? imagePreviewKey(source) : imageSourceKey(source)
         const imageTab: UtilityTab = {
           id,
           tool: "image",
@@ -229,6 +233,8 @@ export function UtilityPanel({
   const workspaceProject = useDesktopSessionStore(selectActiveWorkspaceProject)
   const sessionCwd = useDesktopSessionStore((state) => selectActiveSessionRecord(state)?.cwd)
   const inSession = scopeId.startsWith("session:")
+  const [localFileScope, setLocalFileScope] = useState<string>()
+  const showSessionFiles = inSession && localFileScope !== scopeId
   const selectedProjectPath = inSession && (!workspaceProject || workspaceProject.localOnly)
     ? sessionCwd
     : workspaceProject?.path
@@ -246,9 +252,17 @@ export function UtilityPanel({
     }
   }, [fileOpenRequest, selectedProjectPath])
   const attachmentRequest = useMemo(
-    () => fileOpenRequest && parseAttachmentDocumentPath(fileOpenRequest.path),
+    (): AttachmentSource | undefined => {
+      if (!fileOpenRequest) return
+      if (fileOpenRequest.attachment) return fileOpenRequest.attachment
+      const path = parseAttachmentDocumentPath(fileOpenRequest.path)
+      return path ? { kind: "attachment", ...path } : undefined
+    },
     [fileOpenRequest]
   )
+  const sessionFilePath = showSessionFiles && fileOpenRequest && fileRequestMatchesRoot && !attachmentRequest
+    ? sessionFileOpenPath(fileOpenRequest.path, sessionCwd)
+    : undefined
   const preparedFileOpenRequest = useMemo(
     () => fileOpenRequest && fileRequestMatchesRoot && !attachmentRequest
       ? prepareFileOpenRequest(fileOpenRequest.path, selectedProjectPath, fileRequestRoot)
@@ -288,6 +302,24 @@ export function UtilityPanel({
   const extensionTabs: UtilityTab[] = (extensions?.views ?? [])
     .filter(view => view.sessionId === activeSessionId && view.entry.placement === "tools.panel")
     .map(view => ({ id: "desktop-extension:" + view.id, tool: "desktop-extension", title: view.entry.title }))
+  useLayoutEffect(() => {
+    const readTabs = tabs.filter(tab => tab.imageSource?.kind === "tool-read")
+    if (!readTabs.length) return
+    const closeExpired = () => {
+      const expired = readTabs.filter(({ imageSource: source }) =>
+        source?.kind === "tool-read" && !source.access.isCurrent(source)
+      ).map(tab => tab.id)
+      if (expired.length) closeOrdinaryTabs({
+        type: "closeOrdinaryTabs", tabIds: expired, selectedProjectPath,
+        appTabIds: [...appTabs, ...extensionTabs].map(tab => tab.id),
+      })
+    }
+    const listeners = readTabs.map(({ imageSource: source }) =>
+      source?.kind === "tool-read" ? source.access.subscribe(closeExpired) : undefined
+    )
+    closeExpired()
+    return () => { for (const unsubscribe of listeners) unsubscribe?.() }
+  }, [tabs, selectedProjectPath, appTabs, extensionTabs, closeOrdinaryTabs])
   const panelOptions = extensions?.sessionId === activeSessionId && catalog?.online ? catalog.entries
     .filter(entry => entry.placement === "tools.panel")
     .map(entry => ({ id: JSON.stringify([entry.pluginId, entry.id]), title: entry.title, open: () => leaveImage(() => extensions!.open(entry)) })) : []
@@ -309,8 +341,9 @@ export function UtilityPanel({
     handledExtensionRequest.current = panelRequest
     leaveImage(() => setActiveTabId("desktop-extension:" + panelRequest.id))
   }, [activeSessionId, leaveImage, panelRequest, setActiveTabId])
-  const retainedImageSessionId = open && activeTab?.imageSource
-    ? imageSourceAccess(activeTab.imageSource)?.sessionId
+  const retainedSource = activeTab?.imageSource ?? activeTab?.attachment
+  const retainedImageSessionId = open && retainedSource
+    ? imageSourceAccess(retainedSource)?.sessionId
     : undefined
   const appPanelRequest = pluginApps?.panelRequest
   useEffect(() => {
@@ -344,17 +377,18 @@ export function UtilityPanel({
   useEffect(() => {
     if (!fileOpenRequest || handledFileRequestId === fileOpenRequest.id) return
     if (!attachmentRequest && (
-      !preparedFileOpenRequest || preparedFileOpenRequest.placeholderPath || preparedFileOpenRequest.browserUrl
+      !preparedFileOpenRequest || preparedFileOpenRequest.placeholderPath || (!showSessionFiles && preparedFileOpenRequest.browserUrl)
     )) return
     const timer = window.setTimeout(() => {
       setHandledFileRequestId(fileOpenRequest.id)
       if (attachmentRequest) {
-        const id = `attachment:${attachmentRequest.assetId}`
+        if (attachmentRequest.access?.isCurrent(attachmentRequest) === false) return
+        const id = `attachment:${JSON.stringify([attachmentRequest.access?.id, attachmentRequest.assetId])}`
         leaveImage(() => {
           setTabs((current) =>
             current.some((tab) => tab.id === id) ? current : [...current, {
               id, tool: "attachment", title: attachmentRequest.name,
-              attachmentAssetId: attachmentRequest.assetId,
+              attachment: attachmentRequest,
             }]
           )
           setActiveTabId(id)
@@ -363,7 +397,7 @@ export function UtilityPanel({
       }
       leaveImage(() =>
         setTabs((current) => {
-          const existing = current.find((tab) => tab.id === filesTabId || tab.tool === "files")
+          const existing = current.find((tab) => tab.id === filesTabId || (!showSessionFiles && tab.tool === "files"))
           if (existing) {
             setActiveTabId(existing.id)
             return current
@@ -377,6 +411,7 @@ export function UtilityPanel({
   }, [
     attachmentRequest,
     fileOpenRequest,
+    showSessionFiles,
     handledFileRequestId,
     preparedFileOpenRequest,
     setActiveTabId,
@@ -438,7 +473,7 @@ export function UtilityPanel({
 
   useEffect(() => {
     if (
-      !fileOpenRequest ||
+      showSessionFiles || !fileOpenRequest ||
       handledFileRequestId === fileOpenRequest.id ||
       !preparedFileOpenRequest?.browserUrl
     )
@@ -450,6 +485,7 @@ export function UtilityPanel({
     }, 0)
     return () => window.clearTimeout(timer)
   }, [
+    showSessionFiles,
     fileOpenRequest,
     handledFileRequestId,
     openBrowserTab,
@@ -612,6 +648,7 @@ export function UtilityPanel({
   const closingSideChat = close.request?.phase === "side-chat" && close.request.busy
 
   const selectTabNow = (tab: UtilityTab): void => {
+    if (tab.tool === "files" && tab.filePath) setLocalFileScope(scopeId)
     setActiveTabId(tab.id)
     if (tab.filePath) {
       setActiveFilePath(tab.filePath)
@@ -948,11 +985,29 @@ export function UtilityPanel({
               onUpdate={(patch) => updateBrowserTab(tab.id, patch)}
             />
           ))}
-          {activeTab?.tool === "attachment" && activeTab.attachmentAssetId && (
-            <AttachmentDocumentPanel key={activeTab.id} assetId={activeTab.attachmentAssetId} />
+          {open && activeTab?.tool === "attachment" && activeTab.attachment && (
+            <AttachmentDocumentPanel key={activeTab.id} source={activeTab.attachment} />
           )}
-          {activeTab?.tool === "files" && (
-            <FilesTool
+          {activeTab?.tool === "files" && <div className="flex h-full min-h-0 flex-col">
+            {inSession && <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1">
+              <Button size="sm" variant={showSessionFiles ? "secondary" : "ghost"} onClick={() => setLocalFileScope(undefined)}>
+                会话文件
+              </Button>
+              <Button size="sm" variant={showSessionFiles ? "ghost" : "secondary"} onClick={() => {
+                setLocalFileScope(scopeId)
+                if (showSessionFiles && preparedFileOpenRequest?.browserUrl && handledFileRequestId === fileOpenRequest?.id)
+                  setHandledFileRequestId(null)
+              }}>
+                本机浏览
+              </Button>
+            </div>}
+            <div className="min-h-0 flex-1">
+            {showSessionFiles ? <>
+              {fileOpenRequest && fileRequestMatchesRoot && !attachmentRequest && !sessionFilePath &&
+                <p role="status" className="px-3 py-2 text-sm">此路径无法从会话工作区读取。若文件在本机，可以切换到「本机浏览」。</p>}
+              <SessionFiles sessionID={scopeId.slice("session:".length)}
+                requestedPath={sessionFilePath} />
+            </> : <FilesTool
               key={selectedProjectPath}
               scopeId={scopeId}
               rootPath={selectedProjectPath}
@@ -983,8 +1038,9 @@ export function UtilityPanel({
                   path.replace(/\\/g, "/").split("/").pop()
                 )
               }
-            />
-          )}
+            />}
+            </div>
+          </div>}
           {terminalMounted && (
             <TerminalTool
               active={activeTab?.tool === "terminal"}

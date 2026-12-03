@@ -4,16 +4,27 @@ import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import {
   desktopExtensionKey,
+  desktopExtensionHostSnapshot,
   type DesktopExtensionEntry,
+  type DesktopExtensionHostSnapshot,
   type DesktopExtensionSnapshot,
 } from "@shared/desktop-extension-types"
 import { DesktopExtensionsProvider } from "../provider"
 import { clampRect } from "../floating-layer"
 import { PluginDisplayLocations } from "@renderer/components/desktop/plugin-page/plugins/plugin-display-locations"
+import { StartVisual } from "@renderer/components/desktop/conversation-page/session/start-visual"
+import { catalogFixture } from "./catalog-fixture"
 
 const setTheme = vi.hoisted(() => vi.fn())
+const getAppearance = vi.hoisted(() => vi.fn())
+const scopedConnection = vi.hoisted(() => vi.fn())
+vi.mock("@renderer/stores/desktop-session/sidebar-query", async importOriginal => ({
+  ...await importOriginal<typeof import("@renderer/stores/desktop-session/sidebar-query")>(),
+  useSidebarConnection: scopedConnection,
+}))
 vi.mock("@renderer/components/appearance/appearance-provider", () => ({
   useAppearance: () => ({
+    preferences: getAppearance(),
     resolvedTheme: "light",
     resolvedReducedMotion: false,
     setExtensionTheme: setTheme,
@@ -21,6 +32,9 @@ vi.mock("@renderer/components/appearance/appearance-provider", () => ({
 }))
 vi.mock("../frame", () => ({
   ExtensionFrame: ({ entry }: { entry: DesktopExtensionEntry }) => <iframe title={entry.title} />,
+}))
+vi.mock("@renderer/components/desktop/shared/aora-bot/aora-avatar", () => ({
+  AoraAvatar: () => <span>默认形象</span>,
 }))
 
 const entry: DesktopExtensionEntry = {
@@ -37,7 +51,8 @@ const entry: DesktopExtensionEntry = {
 }
 const key = desktopExtensionKey(entry)
 let snapshot: DesktopExtensionSnapshot
-let changed: (snapshot: DesktopExtensionSnapshot) => void
+let changed: (snapshot: DesktopExtensionHostSnapshot) => void
+let scopedCatalog: ReturnType<typeof catalogFixture>
 let save: ReturnType<typeof vi.fn>
 const container = document.createElement("div")
 let root: ReturnType<typeof createRoot>
@@ -46,6 +61,7 @@ const render = async (path: string) => {
     root.render(
       <DesktopExtensionsProvider pathname={path} onOpenWorkbench={vi.fn()}>
         <PluginDisplayLocations pluginId="clock" />
+        <StartVisual name="桌面" />
       </DesktopExtensionsProvider>
     )
   )
@@ -64,9 +80,11 @@ async function chooseWindowAction(label: string) {
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+  getAppearance.mockReset()
   document.body.append(container)
   root = createRoot(container)
   snapshot = {
+    readAccessId: "scoped-fixture",
     connectionGeneration: 1,
     sourceKey: entry.sourceKey,
     revision: 1,
@@ -81,6 +99,8 @@ beforeEach(() => {
       floating: { [key]: { open: true, restore: true } },
     },
   }
+  scopedCatalog = catalogFixture(() => snapshot, "scoped-fixture")
+  scopedConnection.mockReturnValue(scopedCatalog.connection)
   save = vi.fn().mockImplementation(async ({ change }) => {
     snapshot = {
       ...snapshot,
@@ -89,11 +109,11 @@ beforeEach(() => {
         floating: { [key]: { ...snapshot.prefs.floating[key], ...change } },
       },
     }
-    return snapshot
+    return desktopExtensionHostSnapshot(snapshot)
   })
   vi.stubGlobal("desktop", {
     desktopExtensions: {
-      snapshot: async () => snapshot,
+      snapshot: async () => desktopExtensionHostSnapshot(snapshot),
       onChanged: (callback: typeof changed) => {
         changed = callback
         return () => {}
@@ -104,6 +124,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => root.unmount())
+  scopedCatalog.close()
   container.remove()
   vi.unstubAllGlobals()
 })
@@ -121,10 +142,69 @@ it("restores the opted-in window, retains its document across routes and collaps
   )
   expect(container.querySelector("iframe")).toBe(frame)
   expect(frame?.closest("[hidden]")).toBeNull()
-  snapshot = { ...snapshot, entries: [] }
-  await act(async () => changed(snapshot))
+  snapshot = { ...snapshot, revision: 2, entries: [] }
+  await act(async () => {
+    changed(desktopExtensionHostSnapshot(snapshot))
+    scopedCatalog.publish()
+  })
   expect(container.querySelector("iframe")).toBeNull()
   expect(container.querySelector('[aria-label="打开浮窗 计时器"]')).toBeNull()
+})
+
+it("removes unavailable contributions after Main rechecks a catalog with the same revision", async () => {
+  await render("/")
+  expect(container.querySelector('[aria-label="打开浮窗 计时器"]')).not.toBeNull()
+
+  const unavailable = { ...snapshot, entries: [], catalogEpoch: 1 }
+  await act(async () => {
+    snapshot = unavailable
+    changed(desktopExtensionHostSnapshot(unavailable))
+  })
+
+  expect(container.querySelector('[aria-label="打开浮窗 计时器"]')).toBeNull()
+  expect(container.querySelector('iframe[title="计时器"]')).toBeNull()
+})
+
+it("keeps the current theme and start page mounted while actions wait for a new catalog", async () => {
+  const theme = { ...entry, pluginId: "style", id: "theme", placement: "appearance.theme", uiFont: "inter" } as const
+  const visual = {
+    ...entry,
+    pluginId: "style",
+    id: "visual",
+    title: "起始图",
+    placement: "start.visual",
+    html: { mimeType: "text/html", resourceId: "visual:html", sha256: "visual-digest" },
+  } as const
+  getAppearance.mockReturnValue({ palettePreset: theme })
+  snapshot = { ...snapshot, entries: [entry, theme, visual], prefs: { ...snapshot.prefs, startVisual: visual } }
+  await render("/")
+  const frame = container.querySelector('iframe[title="起始图"]')
+  expect(frame).not.toBeNull()
+  expect(setTheme).toHaveBeenLastCalledWith(expect.objectContaining({ id: "theme" }))
+
+  const previous = snapshot
+  await act(async () => {
+    const refreshing = { ...snapshot, online: false, refreshing: true }
+    changed(desktopExtensionHostSnapshot(refreshing))
+  })
+  expect(container.querySelector('iframe[title="起始图"]')).toBe(frame)
+  expect(setTheme).toHaveBeenLastCalledWith(expect.objectContaining({ id: "theme" }))
+  expect(container.querySelector('[aria-label="打开浮窗 计时器"]')).toBeNull()
+
+  await act(async () => {
+    snapshot = { ...previous, revision: previous.revision + 1, entries: [theme, visual] }
+    changed(desktopExtensionHostSnapshot(snapshot))
+    scopedCatalog.publish()
+  })
+  expect(container.querySelector('iframe[title="起始图"]')).toBe(frame)
+
+  await act(async () => {
+    snapshot = { ...snapshot, revision: snapshot.revision + 1, entries: [] }
+    changed(desktopExtensionHostSnapshot(snapshot))
+    scopedCatalog.publish()
+  })
+  expect(container.querySelector('iframe[title="起始图"]')).toBeNull()
+  expect(setTheme).toHaveBeenLastCalledWith(null)
 })
 
 it("restores only open and opted-in entries, keeping an explicitly closed window closed", async () => {

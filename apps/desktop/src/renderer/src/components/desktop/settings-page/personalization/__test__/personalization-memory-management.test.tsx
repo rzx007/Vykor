@@ -36,6 +36,8 @@ vi.mock("@renderer/components/ui/select", () => ({
     <option value={value}>{children}</option>
   ),
 }))
+vi.mock("@renderer/stores/desktop-session/sidebar-query", () => ({ useSidebarConnection: () => connection }))
+let connection: unknown
 import { PersonalizationMemoryManagement } from "../personalization-memory-management"
 let container: HTMLDivElement
 let root: Root
@@ -79,17 +81,13 @@ beforeEach(() => {
   updateConfiguration.mockClear()
   showToast.mockClear()
   setToastDispatcher({ showToast, updateToast: vi.fn(), dismissToast: vi.fn() })
-  Object.defineProperty(window, "desktop", {
-    configurable: true,
-    value: {
-      personalizationManagement: {
-        snapshot: vi.fn(async () => structuredClone(stored)),
-        updateEntry,
-        removeEntry,
-        updateConfiguration,
-      },
+  connection = {
+    signal: new AbortController().signal,
+    platform: { system: { personalization: async () => structuredClone(stored), updatePersonalization: updateConfiguration },
+      knowledge: { updateMemory: updateEntry, removeMemory: (id: string, input: { cwd: string; expectedRevision: string }) =>
+        removeEntry({ id, cwd: input.cwd, expectedRevision: input.expectedRevision }), },
     },
-  })
+  }
   container = document.createElement("div")
   document.body.append(container)
   root = createRoot(container)
@@ -170,11 +168,11 @@ it("retains a rejected draft and lets the user compare and adopt the latest revi
   })
   await act(async () => button("保存记忆").click())
   expect(updateEntry).toHaveBeenLastCalledWith({
-    projectId: "project",
+    cwd: "/project",
     id: "memory",
     content: "My draft",
     expectedRevision: "r2",
-  })
+  }, { signal: expect.any(AbortSignal) })
 })
 it("does not delete a memory before the explicit confirmation", async () => {
   await selectProject()
@@ -183,7 +181,7 @@ it("does not delete a memory before the explicit confirmation", async () => {
   removeEntry.mockResolvedValueOnce({ ...stored, entries: [] })
   await act(async () => button("确认").click())
   expect(removeEntry).toHaveBeenCalledWith({
-    projectId: "project",
+    cwd: "/project",
     id: "memory",
     expectedRevision: "r1",
   })

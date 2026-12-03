@@ -133,7 +133,7 @@ export class SessionMaintenanceService {
     });
   }
 
-  async compact(sessionId: string): Promise<{
+  async compact(sessionId: string, guard?: () => void): Promise<{
     messageCount: number;
     messages: ReturnType<
       SessionStore["conversationTransactions"]["replaceTranscript"]
@@ -153,6 +153,7 @@ export class SessionMaintenanceService {
     );
     try {
       const agent = await this.context.agentPool.acquireSession(sessionId);
+      guard?.();
       const sourceParts = this.context.data.conversations.listMessageParts(sessionId);
       const before = this.context.events.checkpoint();
       this.appendCompactionPresentation(sessionId, "started");

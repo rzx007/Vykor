@@ -23,6 +23,7 @@ import {
   createDefaultModelService,
   createDefaultSettingsService,
 } from "../default-application-services.js";
+import { readProviderDefaultModel } from "../default-services/configuration/default-model-selection.js";
 
 let temporaryDirectory: string;
 
@@ -585,7 +586,12 @@ describe("default daemon application services", () => {
       ],
     });
 
-    await providers.disconnectCatalog!("remote");
+    const catalog = createDefaultModelService(ref);
+    const bootId = "provider-lifecycle-test";
+    const { snapshot } = await readProviderDefaultModel(createDefaultSettingsService(ref), catalog, bootId);
+    await providers.removeConnection!("remote", { kind: "disconnect", expectedRevision: snapshot.revision }, {
+      catalog, bootId, closeRuntimes: async () => {},
+    });
     expect(ref.current.customProviders).toEqual([]);
     await expect(providers.list()).resolves.toContainEqual(
       expect.objectContaining({

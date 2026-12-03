@@ -6,6 +6,8 @@
 
 权限控制器和存储代理创建请求、等待决定，再把回复交给运行；配置管理函数校验权限与隔离设置，返回可展示结果。
 
+管理连接按 daemon 可用的项目目录检查权限。后台从实际项目配置取出本机或 WSL 环境和命令解释器，再用权限检查器模拟给定工具与路径。启用隔离前由后台检查当前环境能否启动隔离实现。
+
 普通工具请求可以复用“本会话允许”。工具内部针对具体来源、安装候选或其他确切操作的请求使用 `confirmation: "once"`：它不会复用已有的工具级会话授权，批准回复也只能保存为单次授权。此标记由 `sessionPermissionRequest` 转交，并与具体参数一同保存；自动审查和父子会话的存储路由仍按原规则处理。
 
 运行时通过宿主 effect context 传入本次工具捕获的 `approvalMode`，不从工具参数读取。运行中切换方式只影响后续调用：待人工批准请求不会自动放行，进行中的自动审核继续按原方式完成。仅方式变化不更换运行实例版本；取消、归档、其他运行配置变化和插件操作有效性校验继续使旧请求失效。
@@ -36,7 +38,7 @@
 | [permission-broker.ts](./permission-broker.ts) | `PermissionReplyStatus`、`PermissionDecisionScope`、`PermissionAskInput`、`PermissionApprovalReviewHook` 等 |
 | [permission-controller.ts](./permission-controller.ts) | `PermissionControllerWaitInput`、`PermissionController` |
 | [session-approval.ts](./session-approval.ts) | `sessionPermissionRequest` |
-| [settings-management.ts](./settings-management.ts) | `inspectPermissionConfiguration`、`checkPermissionConfiguration`、`validatePermissionConfiguration`、`validateIsolationConfiguration` |
+| [settings-management.ts](./settings-management.ts) | `inspectPermissionConfiguration`、`checkPermissionConfiguration`、`validateIsolationConfiguration` |
 
 ## 测试与维护
 

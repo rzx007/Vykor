@@ -9,11 +9,11 @@ import { createAppContext, type AppContext } from "./core/app-context"
 import { IpcRegistry } from "./core/ipc/registry"
 import { quitApp, setForceQuit } from "./core/services/lifecycle"
 import { WindowManager } from "./core/services/window-manager"
+import { installRendererProtocol } from "./core/services/renderer-origin"
 import { allIpcContributions } from "./features"
 import { createMainWindow, showMainWindow } from "./features/main-window/window"
 import { createPetWindow } from "./features/pet/window"
 import { desktopSessionService } from "./features/session/session-service"
-import { desktopTerminalService } from "./features/terminal/terminal-service"
 import { desktopNoteService } from "./features/notes/note-service"
 import { createTray, destroyTray } from "./features/tray/tray"
 import { initializeNotificationActions } from "./features/tray/notification-actions"
@@ -27,13 +27,10 @@ import icon from "../../resources/icon.png?asset"
 
 import {
   installPluginAppDocumentProtocol,
-  installComponentProtocol,
   desktopPluginAppDocuments,
 } from "./features/plugin-apps/document-protocol"
 import { createDesktopExtensions } from "./features/desktop-extensions/runtime"
 import { desktopExtensionsIpc } from "./features/desktop-extensions/ipc"
-import { pluginAppMessageReady } from "./features/plugin-apps/message-ready"
-import { clientForPluginApps } from "./features/plugin-apps/plugin-app-client"
 import { DesktopPluginAppService } from "./features/plugin-apps/plugin-app-service"
 import {
   setDesktopPluginAppService,
@@ -98,16 +95,14 @@ function startDesktopApplication(): void {
       windowManager,
       createMainWindow: () => createMainWindow(requireContext()),
     })
+    installRendererProtocol(session.defaultSession, ctx.paths.indexHtml)
+    desktopSessionService.sessionHostInfo()
 
     const pluginApps = new DesktopPluginAppService({
-      messageReady: pluginAppMessageReady,
       documents: desktopPluginAppDocuments,
-      getClient: async () => {
-        const agent = await desktopSessionService.agentClient()
-        return clientForPluginApps(agent, await desktopSessionService.daemonTransport(agent))
-      },
+      getClient: () => desktopSessionService.agentClient(),
       getOwnerSessionToken: (id, sessionId) =>
-        desktopSessionService.subscriptions.getOwnerSessionToken(id, sessionId),
+        desktopSessionService.bindings.getOwnerSessionToken(id, sessionId),
     })
     setDesktopPluginAppService(pluginApps)
     desktopSessionService.connection.onInvalidated(() => pluginApps.invalidateConnection())
@@ -116,9 +111,8 @@ function startDesktopApplication(): void {
     )
 
     desktopExtensions = createDesktopExtensions(ctx)
-    installComponentProtocol(session.defaultSession, desktopExtensions.service.components)
     ipcRegistry = new IpcRegistry(ctx)
-    ipcRegistry.register(desktopExtensionsIpc(desktopExtensions.service))
+    ipcRegistry.register(desktopExtensionsIpc(desktopExtensions.serviceFor))
     const disconnectComputer = () => {
       void desktopSessionService.disconnectComputer()
     }
@@ -136,9 +130,10 @@ function startDesktopApplication(): void {
     const appContext = ctx
     initializeNotificationActions(
       () => desktopSessionService.agentClient(),
-      (sessionId) =>
+      (sessionId, libraryID) =>
         openNotificationSession(
           sessionId,
+          libraryID,
           () => appContext.windowManager.getMain() ?? appContext.createMainWindow()
         )
     )
@@ -194,7 +189,7 @@ function startDesktopApplication(): void {
       desktopPluginAppDocuments.clear()
       updaterRuntime?.service.dispose()
       updaterRuntime = null
-      await Promise.all([desktopTerminalService.dispose(), desktopSessionService.dispose()])
+      await desktopSessionService.dispose()
       destroyTray()
       shutdownComplete = true
       setForceQuit(true)

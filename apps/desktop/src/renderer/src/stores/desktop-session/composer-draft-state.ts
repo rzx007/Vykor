@@ -3,7 +3,6 @@ import type { BrowserAnnotationRecord } from "@shared/browser-annotation"
 import type { DesktopSessionState, PendingPromptSubmission } from "./types"
 import { readBrowserAnnotationContext } from "@renderer/components/desktop/tools/browser/browser-annotation-context"
 import type {
-  DesktopAttachmentCandidate,
   DesktopAttachmentDraft,
   DesktopAttachmentUploadEvent,
 } from "@shared/attachment-types"
@@ -116,30 +115,6 @@ export function clearBrowserAnnotations(state: ComposerDraftState, scope: string
   return replaceScope(state, scope, { ...current, browserAnnotations: [] })
 }
 
-export function addCandidates(
-  state: ComposerDraftState,
-  scope: string,
-  candidates: readonly (DesktopAttachmentCandidate & Pick<DesktopAttachmentDraft, "pastedText">)[]
-): ComposerDraftState {
-  if (candidates.length === 0) return state
-  const current = draftForScope(state, scope)
-  const additions = candidates.map<DesktopAttachmentDraft>((candidate) => ({
-    draftId: candidate.draftId,
-    taskId: "",
-    displayName: candidate.displayName,
-    declaredMediaType: candidate.declaredMediaType,
-    sizeBytes: candidate.sizeBytes,
-    status: "uploading",
-    bytesUploaded: 0,
-    progress: candidate.sizeBytes > 0 ? 0 : null,
-    ...(candidate.pastedText !== undefined ? { pastedText: candidate.pastedText } : {}),
-  }))
-  return replaceScope(state, scope, {
-    ...current,
-    attachments: [...current.attachments, ...additions],
-  })
-}
-
 export function expandPastedTextAttachment(
   state: ComposerDraftState,
   scope: string,
@@ -155,27 +130,6 @@ export function expandPastedTextAttachment(
       { type: "text", text: (current.document.items.length ? "\n\n" : "") + attachment.pastedText },
     ]),
     attachments: current.attachments.filter((item) => item.draftId !== draftId),
-  })
-}
-
-export function beginUpload(
-  state: ComposerDraftState,
-  scope: string,
-  draftId: string,
-  taskId: string
-): ComposerDraftState {
-  return updateAttachment(state, scope, draftId, (attachment) => {
-    const next: DesktopAttachmentDraft = {
-      ...attachment,
-      taskId,
-      status: "uploading",
-      bytesUploaded: 0,
-      progress: attachment.sizeBytes > 0 ? 0 : null,
-    }
-    delete next.assetId
-    delete next.mediaType
-    delete next.error
-    return next
   })
 }
 
@@ -310,6 +264,7 @@ export function clearSubmittedDraft(
   const sentDocument = pending.draftDocument ?? composerDocument(pending.items)
   const assets = new Set(pending.attachments.map((value) => value.assetId))
   const draftIds = pending.draftAttachmentIds ? new Set(pending.draftAttachmentIds) : null
+  const draftAssets = new Map(pending.draftAttachmentIds?.map((id, index) => [id, pending.attachments[index]?.assetId]))
   const sentSelections = new Set(pending.draftTextSelectionIds)
   const sentAnnotations = readBrowserAnnotationContext(pending.browserAnnotationContext ?? "")?.annotations ?? []
   const updated: DesktopComposerDraft = {
@@ -326,12 +281,14 @@ export function clearSubmittedDraft(
       : current.document,
     attachments: current.attachments.filter(
       (value) =>
-        value.status !== "ready" ||
+        (value.status !== "ready" && !(value.status === "failed" &&
+          value.error?.code === "attachment_source_expired" && draftAssets.get(value.draftId) === value.assetId)) ||
         !value.assetId ||
         !assets.has(value.assetId) ||
         (draftIds !== null &&
-          !draftIds.has(value.draftId) &&
-          value.draftId !== `recovered:${value.assetId}`)
+          (draftIds.has(value.draftId)
+            ? draftAssets.get(value.draftId) !== value.assetId
+            : value.draftId !== `recovered:${value.assetId}`))
     ),
   }
   return { composerDraftsByScope: { ...state.composerDraftsByScope, [scope]: updated } }
@@ -346,7 +303,8 @@ export function reconcileSubmittedDrafts(
   for (const pending of Object.values(
     state.sessionRuntimes[view.session.id]?.pendingPromptSubmissions ?? {}
   )) {
-    if (pending.phase !== "accepted" && ids.has(pending.id)) result = clearSubmittedDraft(result, pending)
+    if (pending.phase !== "accepted" && ids.has(pending.id) && (!pending.libraryID || pending.libraryID === view.libraryID))
+      result = clearSubmittedDraft(result, pending)
   }
   return { composerDraftsByScope: result.composerDraftsByScope }
 }

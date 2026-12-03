@@ -24,6 +24,7 @@ export {
   computeNextScheduledTime,
   parseRRule,
   validateScheduledRecurrence,
+  ScheduleConflictError,
   type NextOccurrenceOptions,
   type ScheduledRecurrence,
 } from "./schedules/index.js";

@@ -1,14 +1,9 @@
 import { businessDataFixture, resetBusinessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
-import { beforeEach, describe, expect, it, vi } from "vitest"
-import { createNoteRecoveryPort, readRecoveryDrafts } from "../note-recovery"
-
-type RecoveryDraft = {
-  draftId: string
-  noteId: string | null
-  baseRevision: number | null
-  content: string
-  updatedAt: number
-}
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import {
+  createNoteRecoveryPort, readRecoveryDrafts, readSelectedNoteId, removeRecoveryDraft,
+  writeRecoveryDraft, writeSelectedNoteId, type NoteRecoveryDraft,
+} from "../note-recovery"
 
 function memoryStorage(): Storage {
   const values = new Map<string, string>()
@@ -28,32 +23,19 @@ function memoryStorage(): Storage {
   }
 }
 
-async function recovery() {
-  const path = "../note-recovery"
-  const module = (await import(/* @vite-ignore */ path).catch(() => null)) as null | {
-    NOTE_RECOVERY_STORAGE_KEY: string
-    readRecoveryDrafts(storage: Storage): Promise<RecoveryDraft[]>
-    writeRecoveryDraft(storage: Storage, draft: RecoveryDraft): void
-    removeRecoveryDraft(storage: Storage, draftId: string): void
-    readSelectedNoteId(storage: Storage): string | null
-    writeSelectedNoteId(storage: Storage, noteId: string | null): void
-  }
-  expect(module).not.toBeNull()
-  return module!
-}
-
 describe("note recovery", () => {
-  let storage: Storage
-
   beforeEach(() => {
-    storage = memoryStorage()
     resetBusinessDataFixture()
     vi.stubGlobal("window", { desktop: { businessData: businessDataFixture } })
   })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
 
   it("keeps the main and quick-window drafts for the same note independent", async () => {
-    const main = createNoteRecoveryPort(storage)
-    const quick = createNoteRecoveryPort(storage, "quick")
+    const main = createNoteRecoveryPort()
+    const quick = createNoteRecoveryPort("quick")
     const original = {
       draftId: "same-note",
       noteId: "same-note",
@@ -63,51 +45,48 @@ describe("note recovery", () => {
     }
     await main.write(original)
     await quick.write({ ...original, content: "quick text" })
-    expect((await readRecoveryDrafts(storage))[0]?.content).toBe("main text")
-    expect((await readRecoveryDrafts(storage, "quick"))[0]?.content).toBe("quick text")
+    expect((await readRecoveryDrafts())[0]?.content).toBe("main text")
+    expect((await readRecoveryDrafts("quick"))[0]?.content).toBe("quick text")
     await main.remove(original.draftId)
-    expect((await readRecoveryDrafts(storage, "quick"))[0]?.content).toBe("quick text")
+    expect((await readRecoveryDrafts("quick"))[0]?.content).toBe("quick text")
   })
 
   it("keeps drafts separately and removes only the confirmed draft", async () => {
-    const api = await recovery()
-    const draftA: RecoveryDraft = {
+    const draftA: NoteRecoveryDraft = {
       draftId: "a",
       noteId: "n1",
       baseRevision: 1,
       content: "one",
       updatedAt: 1,
     }
-    const draftB: RecoveryDraft = {
+    const draftB: NoteRecoveryDraft = {
       draftId: "b",
       noteId: null,
       baseRevision: null,
       content: "two",
       updatedAt: 2,
     }
-    await api.writeRecoveryDraft(storage, draftA)
-    await api.writeRecoveryDraft(storage, draftB)
-    expect(await api.readRecoveryDrafts(storage)).toEqual([draftA, draftB])
-    await api.removeRecoveryDraft(storage, "a")
-    expect(await api.readRecoveryDrafts(storage)).toEqual([draftB])
+    await writeRecoveryDraft(draftA)
+    await writeRecoveryDraft(draftB)
+    expect(await readRecoveryDrafts()).toEqual([draftA, draftB])
+    await removeRecoveryDraft("a")
+    expect(await readRecoveryDrafts()).toEqual([draftB])
   })
 
-  it("reports invalid legacy values without replacing or deleting the source", async () => {
-    const api = await recovery()
-    storage.setItem(api.NOTE_RECOVERY_STORAGE_KEY, "broken")
-    await expect(api.readRecoveryDrafts(storage)).rejects.toThrow(/INVALID_/)
-    storage.setItem(
-      api.NOTE_RECOVERY_STORAGE_KEY,
-      JSON.stringify({ version: 1, drafts: [{ draftId: "", content: 42 }] })
-    )
-    await expect(api.readRecoveryDrafts(storage)).rejects.toThrow(/INVALID_/)
+  it("reports invalid saved values without replacing the record", async () => {
+    vi.spyOn(businessDataFixture, "read").mockResolvedValue({
+      version: 1, revision: 1, value: { version: 1, drafts: [{ draftId: "", content: 42 }] },
+    })
+    const write = vi.spyOn(businessDataFixture, "write")
+    await expect(readRecoveryDrafts()).rejects.toThrow(/INVALID_VALUE/)
+    expect(write).not.toHaveBeenCalled()
   })
 
   it("persists only a nonempty selected note id", async () => {
-    const api = await recovery()
-    api.writeSelectedNoteId(storage, "n1")
-    expect(api.readSelectedNoteId(storage)).toBe("n1")
-    api.writeSelectedNoteId(storage, null)
-    expect(api.readSelectedNoteId(storage)).toBeNull()
+    const storage = memoryStorage()
+    writeSelectedNoteId(storage, "n1")
+    expect(readSelectedNoteId(storage)).toBe("n1")
+    writeSelectedNoteId(storage, null)
+    expect(readSelectedNoteId(storage)).toBeNull()
   })
 })

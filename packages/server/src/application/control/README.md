@@ -6,6 +6,8 @@
 
 `DaemonOperationGate` 为普通操作和维护屏障分配使用许可；`DaemonControlService` 汇总状态和控制流程；运行检查器读取已保存的运行与投影信息。
 
+归档和删除用 `tryEnterClosingBarrier` 先保留当前会话的关闭位置，阻止新的使用进入，再由会话命令标记 closing、中断运行并等待既有使用释放。输入目录读取和 Agent 初始化因此不会让关闭入口一直返回忙碌；它们结束后继续核验和删除。其它排他维护已经持有同一会话或工作区时仍拒绝关闭，普通配置变更与维护继续使用原 `tryEnterBarrier`，不绕过运行检查。SSE 观察本身不占用这个使用许可。
+
 启动时的 `/health` 调用 `healthSnapshot()`，只读取会话列表和当前运行、排队数量，不遍历历史消息、运行尝试或生成诊断指标。完整历史统计仍由 `/debug/runtime` 调用 `runtimeSnapshot()` 返回，避免历史数据增加后阻塞后台连接。
 
 ## 状态归属

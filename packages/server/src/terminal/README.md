@@ -4,7 +4,7 @@
 
 ## 入口与流程
 
-`DaemonTerminalService` 校验请求范围并调用终端宿主，提供创建、列表、输入、输出和关闭等操作，返回统一结果或应用错误。
+`DaemonTerminalService` 根据项目或会话核对工作目录，依实际执行环境选择 Shell，再启动终端。桌面启动带原窗口授权，后台在准备和进程启动前核对授权及目标。它提供列表、输入、输出和关闭。关闭回执表示后台已请求停止，终端状态从 `stopping` 更新为 `killed` 后确认进程结束。
 
 ## 状态归属
 
@@ -15,6 +15,7 @@
 | 文件 | 主要接口或用途 |
 | --- | --- |
 | [daemon-terminal-service.ts](./daemon-terminal-service.ts) | `ListDaemonTerminalsOptions`、`DaemonTerminalSessionScopeQueries`、`DaemonTerminalServiceOptions`、`DaemonTerminalService` 等 |
+| [detect-terminal-shells.ts](./detect-terminal-shells.ts) | 探测当前机器的 Shell。桌面本机选择器与 daemon 的启动校验共用 |
 | [index.ts](./index.ts) | 汇总本分类的公开接口 |
 
 ## 测试与维护

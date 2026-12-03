@@ -3,7 +3,28 @@ title: 权限请求
 description: 并行观察待审批工具操作，并明确回复一次批准、会话批准或拒绝。
 ---
 
+import { Code } from '@astrojs/starlight/components';
+import runWithPermissions from '../../../../examples/node/run-with-permissions.ts?raw';
+
 工具操作可能等待权限决定。SDK 不会自动批准请求，`waitForRun` 也不负责审批；如果应用只等待任务完成而不处理待审批请求，运行可能一直等待用户决定。
+
+## 限权会话
+
+为项目凭据签发 `--controls`。等待结果时并行消费 `client.session.subscribe({ sessionID, signal })`，从 `view.permissions` 找到状态为 `pending` 的请求。用户批准后，用请求上的运行 ID 回复一次。
+
+```ts
+if (request.status === "pending" && request.runId) {
+  await client.session.replyPermission({
+    sessionID,
+    requestID: request.id,
+    runID: request.runId,
+    status: "approved",
+    decision: "once",
+  }, { signal });
+}
+```
+
+用户拒绝时传 `status: "denied"`，省略 `decision`。如果是 `AskUser` 提问，把用户的回答放入 `answer`。实例管理凭据使用下文的示例。
 
 ## 读取并回复
 
@@ -57,7 +78,11 @@ await client.permissions.reply(request.id, {
 
 ## 与结果等待并行
 
-一个观察流程负责显示和回复权限或问题，另一个用 `waitForRun` 等待指定 Run。完整 Node 示例见[运行第一个任务](../../getting-started/first-run/)。
+一个观察流程负责显示和回复权限或问题，另一个用 `waitForRun` 等待指定 Run。下面的 Node 示例使用实例管理凭据，交互式终端会请用户回答 `AskUser` 的单条文字问题，并拒绝工具审批请求。
+
+将源码保存为 `run-with-permissions.ts`。设置 `VYKOR_BASE_URL`、`VYKOR_TOKEN`、`VYKOR_MODEL` 和 `VYKOR_DAEMON_CWD` 后，用 Node.js 24 执行。工作目录属于 daemon 所在机器。
+
+<Code code={runWithPermissions} lang="ts" title="examples/node/run-with-permissions.ts" />
 
 关闭面板或切换会话时可以取消旧观察的 signal。取消观察不会拒绝待审批请求，也不会中断后台运行；需要中断时调用 `sessions.interrupt()`。
 

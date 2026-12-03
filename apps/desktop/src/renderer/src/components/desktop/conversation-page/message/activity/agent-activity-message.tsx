@@ -1,7 +1,6 @@
 import { Bot, ChevronRight } from "lucide-react"
 import { AgentAvatar } from "@renderer/components/desktop/shared/agent-avatar/agent-avatar"
 import { Spinner } from "@renderer/components/ui/spinner"
-import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import { useAgentTaskPresentation } from "@renderer/components/desktop/tools/agents/use-agent-task-presentation"
 import type { DesktopSessionPart, DesktopSessionTask } from "@shared/session-types"
 import { cn } from "@renderer/lib/utils"
@@ -32,14 +31,9 @@ export function AgentActivityMessage({
   const jobId = agentJobId(output)
   // 只按派出结果中的任务 ID 关联，避免同名任务串状态。
   const task = tasks.find((item) => item.type === "agent" && item.id === jobId)
-  const needsInput = useDesktopSessionStore((state) =>
-    Boolean(
-      task?.childSessionId &&
-      state.activity.sessions[task.childSessionId]?.executionState === "needs_input"
-    )
-  )
   const dispatchStatus = toolCallStatus(call, result)
   const presentation = useAgentTaskPresentation(task)
+  const needsInput = presentation?.needsInput === true
   const failed = task
     ? presentation?.tone === "error"
     : dispatchStatus === "failed" || dispatchStatus === "interrupted"

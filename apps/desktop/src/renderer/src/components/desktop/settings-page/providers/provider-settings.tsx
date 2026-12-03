@@ -26,6 +26,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@renderer/components/ui
 import { toast } from "@renderer/lib/toast"
 import { cn } from "@renderer/lib/utils"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import type {
   DesktopCustomProviderInput,
   DesktopProviderInfo,
@@ -36,6 +37,8 @@ import {
   type ProviderConnectionSubmitValue,
 } from "./provider-connection-dialog"
 import { CustomProviderDialog } from "./custom-provider-dialog"
+import { DesktopProviderService } from "./provider-settings-service"
+import { readProviderDefaults } from "./provider-defaults-service"
 import {
   MoreProvidersDialog,
   ProviderList,
@@ -57,6 +60,10 @@ const popularProviderNames = [
 ]
 
 export function ProviderSettings(): React.JSX.Element {
+  const connection = useSidebarConnection()
+  const platform = connection?.platform
+  const signal = connection?.signal
+  const service = useMemo(() => platform && signal ? new DesktopProviderService(platform, { signal }) : null, [platform, signal])
   const [snapshot, setSnapshot] = useState<DesktopProviderSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [busyProvider, setBusyProvider] = useState<string | null>(null)
@@ -70,47 +77,62 @@ export function ProviderSettings(): React.JSX.Element {
   const mutationInFlight = useRef(false)
   const [defaults, setDefaults] = useState<ProviderDefaultsSnapshot | null>(null)
   const [replacementKey, setReplacementKey] = useState("")
+  const [removalRevision, setRemovalRevision] = useState<string | null>(null)
   const [testTarget, setTestTarget] = useState<DesktopProviderInfo | null>(null)
   const [testModel, setTestModel] = useState("")
 
   const load = useCallback(async (): Promise<void> => {
+    if (!service || !platform || !signal || signal.aborted) return
     setLoading(true)
     try {
-      setSnapshot(await window.desktop.providers.snapshot({ refresh: true }))
-      setDefaults(await window.desktop.providerDefaults.snapshot())
+      setSnapshot(await service.snapshot({ refresh: true }))
+      setDefaults(await readProviderDefaults(platform.providers, { signal }))
       await useDesktopSessionStore.getState().refreshBootstrap()
     } catch (loadError) {
-      toast.error(errorMessage(loadError))
+      if (!signal.aborted) toast.error(errorMessage(loadError))
     } finally {
-      setLoading(false)
+      if (!signal.aborted) setLoading(false)
     }
-  }, [])
+  }, [service, platform, signal])
 
   useEffect(() => {
+    setSnapshot(null)
+    setDefaults(null)
+    setConnectTarget(null)
+    setDisconnectTarget(null)
+    setCustomDialogOpen(false)
+    setCustomEditTarget(null)
+    setCustomRemoveTarget(null)
+    setTestTarget(null)
+    setBusyProvider(null)
+    if (!service || !platform || !signal) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
     let cancelled = false
-    void window.desktop.providers
+    void service
       .snapshot()
       .then((nextSnapshot) => {
-        if (!cancelled) setSnapshot(nextSnapshot)
+        if (!cancelled && !signal.aborted) setSnapshot(nextSnapshot)
       })
       .catch((loadError: unknown) => {
-        if (!cancelled) toast.error(errorMessage(loadError))
+        if (!cancelled && !signal.aborted) toast.error(errorMessage(loadError))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
       })
-    void window.desktop.providerDefaults
-      .snapshot()
+    void readProviderDefaults(platform.providers, { signal })
       .then((value) => {
-        if (!cancelled) setDefaults(value)
+        if (!cancelled && !signal.aborted) setDefaults(value)
       })
       .catch((failure) => {
-        if (!cancelled) toast.error(`默认模型状态读取失败：${errorMessage(failure)}`)
+        if (!cancelled && !signal.aborted) toast.error(`默认模型状态读取失败：${errorMessage(failure)}`)
       })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [service, platform, signal])
 
   const connectedProviders = useMemo(
     () => snapshot?.providers.filter((provider) => provider.connected) ?? [],
@@ -153,21 +175,31 @@ export function ProviderSettings(): React.JSX.Element {
     )
   }, [additionalAvailableProviders, providerQuery])
 
+  const refreshDefaults = async () => {
+    if (!platform || !signal || signal.aborted) return
+    setDefaults(await readProviderDefaults(platform.providers, { signal }))
+    await useDesktopSessionStore.getState().refreshBootstrap()
+  }
+
   const runMutation = async (
     providerName: string,
     operation: () => Promise<DesktopProviderSnapshot>,
     successMessage: string
   ): Promise<boolean> => {
-    if (mutationInFlight.current) return false
+    if (mutationInFlight.current || !signal || signal.aborted) return false
     mutationInFlight.current = true
     setBusyProvider(providerName)
     try {
       const nextSnapshot = await operation()
+      signal.throwIfAborted()
       setSnapshot(nextSnapshot)
+      if (nextSnapshot.mutationNotice) {
+        setDefaults(null)
+        toast.error(nextSnapshot.mutationNotice)
+        return false
+      }
       try {
-        setDefaults(await window.desktop.providerDefaults.snapshot())
-        await useDesktopSessionStore.getState().refreshBootstrap()
-        setSnapshot(await window.desktop.providers.snapshot())
+        await refreshDefaults()
       } catch (refreshError) {
         toast.error(`供应商设置已生效，但对话模型刷新失败：${errorMessage(refreshError)}`)
         return true
@@ -175,18 +207,20 @@ export function ProviderSettings(): React.JSX.Element {
       toast.success(successMessage)
       return true
     } catch (mutationError) {
+      if (signal.aborted) return false
       console.error("供应商设置失败", mutationError)
+      setDefaults(null)
       toast.error(errorMessage(mutationError))
       return false
     } finally {
       mutationInFlight.current = false
-      setBusyProvider(null)
+      if (!signal.aborted) setBusyProvider(null)
     }
   }
 
   const connect = (value: ProviderConnectionSubmitValue): void => {
     if (
-      !connectTarget ||
+      !service || !connectTarget ||
       (!value.apiKey.trim() &&
         !(connectTarget.source === "catalog" && value.headers !== undefined)) ||
       busyProvider
@@ -197,14 +231,13 @@ export function ProviderSettings(): React.JSX.Element {
       target.name,
       () =>
         value.apiKey.trim()
-          ? window.desktop.providers.connect({
+          ? service.connect({
               provider: target.name,
               apiKey: value.apiKey,
               ...(value.headers !== undefined ? { headers: value.headers } : {}),
               ...(value.secretHeaders !== undefined ? { secretHeaders: value.secretHeaders } : {}),
-              setActive: false,
             })
-          : window.desktop.providers.updateCatalogHeaders({
+          : service.updateCatalogHeaders({
               provider: target.name,
               headers: value.headers ?? {},
               ...(value.secretHeaders !== undefined ? { secretHeaders: value.secretHeaders } : {}),
@@ -223,23 +256,25 @@ export function ProviderSettings(): React.JSX.Element {
   }
 
   const disconnect = (): void => {
-    if (!disconnectTarget || busyProvider) return
+    const choice = removalChoice()
+    if (!service || !disconnectTarget || !choice || busyProvider) return
     const target = disconnectTarget
     void runMutation(
       target.name,
-      () => window.desktop.providers.disconnect({ provider: target.name, ...removalChoice() }),
+      () => service.disconnect({ provider: target.name, ...choice }),
       `已断开 ${providerDisplayName(target)}。`
-    ).then((succeeded) => succeeded && setDisconnectTarget(null))
+    ).then(() => setDisconnectTarget(null))
   }
 
   const saveCustomProvider = (value: DesktopCustomProviderInput): void => {
+    if (!service) return
     const target = customEditTarget
     void runMutation(
       target?.name ?? value.id,
       () =>
         target
-          ? window.desktop.providers.updateCustom({ provider: target.name, value })
-          : window.desktop.providers.createCustom({ ...value, setActive: false }),
+          ? service.updateCustom({ provider: target.name, value })
+          : service.createCustom(value),
       target ? `已更新 ${value.displayName}。` : `已添加 ${value.displayName}。`
     ).then((succeeded) => {
       if (!succeeded) return
@@ -249,54 +284,83 @@ export function ProviderSettings(): React.JSX.Element {
   }
 
   const removeCustomProvider = (): void => {
-    if (!customRemoveTarget || busyProvider) return
+    const choice = removalChoice()
+    if (!service || !customRemoveTarget || !choice || busyProvider) return
     const target = customRemoveTarget
     void runMutation(
       target.name,
-      () => window.desktop.providers.removeCustom({ provider: target.name, ...removalChoice() }),
+      () => service.removeCustom({ provider: target.name, ...choice }),
       `已删除 ${target.displayName}。`
-    ).then((succeeded) => succeeded && setCustomRemoveTarget(null))
+    ).then(() => setCustomRemoveTarget(null))
   }
 
   function removalChoice() {
-    if (replacementKey === "__disabled") return { disableDefault: true }
-    const model = defaults?.models.find(
+    if (!removalRevision || defaults?.revision !== removalRevision) return null
+    const expectedRevision = removalRevision
+    if (replacementKey === "__disabled") return { expectedRevision, disableDefault: true }
+    const model = defaults.models.find(
       (item) => `${item.providerName}:${item.id}` === replacementKey
     )
-    return model ? { replacement: { provider: model.providerName, model: model.id } } : {}
+    return model
+      ? { expectedRevision, replacement: { provider: model.providerName, model: model.id } }
+      : { expectedRevision }
+  }
+
+  function removalDisabled(target: DesktopProviderInfo | null) {
+    const choice = removalChoice()
+    return (
+      !target ||
+      busyProvider !== null ||
+      !choice ||
+      (removalNeedsReplacement(target) && !choice.replacement && !choice.disableDefault)
+    )
+  }
+
+  function removalNeedsReplacement(target: DesktopProviderInfo) {
+    return (
+      defaults !== null &&
+      !defaults.disabled &&
+      (defaults.provider === target.name || defaults.configuredProvider === target.name)
+    )
   }
 
   async function testConnection() {
-    if (!testTarget || !testModel || busyProvider) return
+    if (!platform || !signal || signal.aborted || !testTarget || !testModel || busyProvider) return
     setBusyProvider(testTarget.name)
     try {
-      const result = await window.desktop.providerDefaults.test({
+      const result = await platform.providers.testConnection({
         provider: testTarget.name,
         model: testModel,
-      })
+      }, { signal })
+      signal.throwIfAborted()
       if (result.status === "verified") toast.success(result.detail)
       else
         toast.error(
           `${{ authentication: "认证", address: "服务地址", network: "网络", model: "模型", unsupported: "不支持", service: "服务异常" }[result.category ?? "service"]}：${result.detail}`
         )
-      setDefaults(await window.desktop.providerDefaults.snapshot())
+      setDefaults(await readProviderDefaults(platform.providers, { signal }))
     } catch (failure) {
-      toast.error(errorMessage(failure))
+      if (!signal.aborted) toast.error(errorMessage(failure))
     } finally {
-      setBusyProvider(null)
-      setTestTarget(null)
+      if (!signal.aborted) {
+        setBusyProvider(null)
+        setTestTarget(null)
+      }
     }
   }
 
   function replacementControl(target: DesktopProviderInfo | null) {
-    if (!target?.active) return null
+    if (!target) return null
     if (!defaults)
       return (
         <p role="alert" className="text-sm text-destructive">
           默认模型状态尚未读取，请先重新检测供应商后选择替代结果。
         </p>
       )
-    const models = defaults?.models.filter((model) => model.providerName !== target.name) ?? []
+    if (defaults.revision !== removalRevision)
+      return <p role="alert">默认模型状态已变化，请关闭并重新打开此窗口。</p>
+    if (!removalNeedsReplacement(target)) return null
+    const models = defaults.models.filter((model) => model.providerName !== target.name)
     return (
       <div className="space-y-2 text-sm">
         <p>
@@ -396,6 +460,7 @@ export function ProviderSettings(): React.JSX.Element {
           onDisconnect={(provider) => {
             setDisconnectTarget(provider)
             setReplacementKey("")
+            setRemovalRevision(defaults?.revision ?? null)
           }}
           verified={defaults?.verified ?? {}}
           onTest={(provider) => {
@@ -409,6 +474,7 @@ export function ProviderSettings(): React.JSX.Element {
           onRemoveCustom={(provider) => {
             setCustomRemoveTarget(provider)
             setReplacementKey("")
+            setRemovalRevision(defaults?.revision ?? null)
           }}
         />
       </section>
@@ -465,10 +531,7 @@ export function ProviderSettings(): React.JSX.Element {
             <AlertDialogCancel disabled={busyProvider !== null}>取消</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              disabled={
-                busyProvider !== null ||
-                Boolean(disconnectTarget?.active && (!replacementKey || !defaults))
-              }
+              disabled={removalDisabled(disconnectTarget)}
               onClick={disconnect}
             >
               {busyProvider ? "断开中..." : "断开连接"}
@@ -493,10 +556,7 @@ export function ProviderSettings(): React.JSX.Element {
             <AlertDialogCancel disabled={busyProvider !== null}>取消</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              disabled={
-                busyProvider !== null ||
-                Boolean(customRemoveTarget?.active && (!replacementKey || !defaults))
-              }
+              disabled={removalDisabled(customRemoveTarget)}
               onClick={removeCustomProvider}
             >
               {busyProvider ? "删除中..." : "删除供应商"}

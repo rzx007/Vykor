@@ -16,6 +16,7 @@ import type { AdmitPromptInput, AdmitPromptResult } from "../../application/sess
 import { parseSessionObservationTarget } from "../../application/session/execution/session-observation-grant.js";
 import { ComputerSessionUnavailableError } from "../../application/session/session-application-error.js";
 import { COMPUTER_SESSION_UNAVAILABLE } from "../../application/computer-tools/computer-bridge-protocol.js";
+import { SessionAccessDenied, type SessionAccess } from "../control/session-access.js";
 
 export interface RunExecutionRoutesContext {
   application: Pick<
@@ -28,6 +29,10 @@ export interface RunExecutionRoutesContext {
     | "resumeRun"
   >;
   traces: Pick<RequestTraceRegistry, "get">;
+  ordinaryPrompt?: ReturnType<typeof import("./ordinary-prompt.js").ordinaryPromptRoute>;
+  access?: SessionAccess;
+  libraryId?: string;
+  allowsEditAttachment?(sessionId: string, messageId: string, requestId: string, assetId: string): boolean;
 }
 
 async function submitPrompt(
@@ -80,7 +85,18 @@ export function createRunExecutionRoutes(
       if (!sessionId) return errorResponse(400, "sessionId is required");
       try {
         const body = await readJson(c);
+        if (context.access?.isScoped(c.req.raw) && context.ordinaryPrompt)
+          return context.ordinaryPrompt(c.req.raw, sessionId, body, context.traces.get(c.req.raw));
         return submitPrompt(input => context.application.admitPrompt(sessionId, input), body, context.traces.get(c.req.raw), true);
+      } catch (error) {
+        return protocolValidationErrorResponse(error);
+      }
+    })
+    .post("/:sessionId/prompts/:inputId/reconcile", async (c) => {
+      if (!context.access?.isScoped(c.req.raw) || !context.ordinaryPrompt)
+        return errorResponse(403, "An ordinary session credential is required");
+      try {
+        return context.ordinaryPrompt(c.req.raw, c.req.param("sessionId"), await readJson(c), undefined, c.req.param("inputId"));
       } catch (error) {
         return protocolValidationErrorResponse(error);
       }
@@ -88,12 +104,18 @@ export function createRunExecutionRoutes(
     .post("/:sessionId/prompts/latest/edit", async (c) => {
       const sessionId = c.req.param("sessionId");
       if (!sessionId) return errorResponse(400, "sessionId is required");
+      const scoped = context.access?.isScoped(c.req.raw);
+      const denied = context.access?.checkTarget(c.req.raw, sessionId);
+      if (denied) return denied;
       let body;
       let attachments;
       let items;
       let outputSchema;
       try {
         body = await readJson(c);
+        if (scoped && Object.keys(body).some(key =>
+          !["libraryID", "id", "sourceMessageId", "items", "attachments", "outputSchema"].includes(key)))
+          return errorResponse(400, "Unsupported ordinary history edit fields");
         const parsed = parseAdmitPromptRequest(body);
         if (parsed.expectedActiveRunId !== undefined) {
           throw new ProtocolValidationError("Editing requires a queued Run", "expectedActiveRunId");
@@ -113,6 +135,19 @@ export function createRunExecutionRoutes(
         return errorResponse(400, "metadata must be an object");
 
       try {
+        const { id, sourceMessageId } = body;
+        const guard = context.access?.mutationGuard(c.req.raw, sessionId, context.libraryId!, body.libraryID);
+        const authorize = guard ? () => {
+          guard();
+          for (const item of items) {
+            if (item.type !== "context") continue;
+            const denied = context.access?.checkTarget(c.req.raw, item.id);
+            if (denied) throw new SessionAccessDenied(denied);
+          }
+          if (attachments?.some(item => !context.allowsEditAttachment?.(sessionId, sourceMessageId, id, item.assetId)))
+            throw new SessionAccessDenied(errorResponse(403, "Attachment does not belong to the original message"));
+        } : undefined;
+        authorize?.();
         const admitted = await context.application.editLatestPrompt(sessionId, {
           id: body.id,
           items,
@@ -122,9 +157,11 @@ export function createRunExecutionRoutes(
           ...(isRecord(body.metadata) ? { metadata: body.metadata } : {}),
           interactiveChat: true,
           traceId: context.traces.get(c.req.raw),
+          authorize,
         });
-        return jsonResponse(admitted, 202);
+        return context.access?.checkTarget(c.req.raw, sessionId) ?? jsonResponse(admitted, 202);
       } catch (error) {
+        if (error instanceof SessionAccessDenied) return error.response;
         return applicationErrorResponse(
           error,
           sessionMutationErrorStatus(error),
@@ -145,14 +182,17 @@ export function createRunExecutionRoutes(
       )
         return errorResponse(400, "expectedActiveRunId is required");
       try {
+        const guard = context.access?.mutationGuard(c.req.raw, sessionId, context.libraryId!, body.libraryID);
+        guard?.();
         return jsonResponse(
           await context.application.promoteQueuedPrompt(sessionId, inputId, {
             queuedRunId: body.queuedRunId,
             expectedActiveRunId: body.expectedActiveRunId,
-          }),
+          }, ...(guard ? [guard] as const : [])),
           200,
         );
       } catch (error) {
+        if (error instanceof SessionAccessDenied) return error.response;
         return applicationErrorResponse(
           error,
           sessionMutationErrorStatus(error),
@@ -168,13 +208,16 @@ export function createRunExecutionRoutes(
       if (typeof body.queuedRunId !== "string" || !body.queuedRunId.trim())
         return errorResponse(400, "queuedRunId is required");
       try {
+        const guard = context.access?.mutationGuard(c.req.raw, sessionId, context.libraryId!, body.libraryID);
+        guard?.();
         return jsonResponse(
           await context.application.cancelQueuedPrompt(sessionId, inputId, {
             queuedRunId: body.queuedRunId,
-          }),
+          }, ...(guard ? [guard] as const : [])),
           200,
         );
       } catch (error) {
+        if (error instanceof SessionAccessDenied) return error.response;
         return applicationErrorResponse(
           error,
           sessionMutationErrorStatus(error),
@@ -226,11 +269,19 @@ export function createRunExecutionRoutes(
         return errorResponse(400, "expectedRunId must be a non-empty string");
       }
       const expectedRunId = body.expectedRunId as string | undefined;
+      const guard = context.access?.mutationGuard(c.req.raw, sessionId, context.libraryId!, body.libraryID);
+      if (guard && (!expectedRunId || body.source !== undefined))
+        return errorResponse(400, "A Run ID and ordinary user action are required");
       if (body.source !== undefined && body.source !== "user" && body.source !== "system") {
         return errorResponse(400, "source must be user or system");
       }
-      return jsonResponse(
-        await context.application.interruptSession(sessionId, expectedRunId, body.source ?? "user"),
-      );
+      try {
+        guard?.();
+        return jsonResponse(await context.application.interruptSession(sessionId, expectedRunId, body.source ?? "user",
+          ...(guard ? [guard] as const : [])));
+      } catch (error) {
+        if (error instanceof SessionAccessDenied) return error.response;
+        return applicationErrorResponse(error, sessionMutationErrorStatus(error));
+      }
     });
 }

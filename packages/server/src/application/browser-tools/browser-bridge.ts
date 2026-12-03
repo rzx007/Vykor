@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { ToolResult } from "@vykor/agent-contracts";
 import type { BrowserApproval, BrowserDeveloperExecuteInput, BrowserDeveloperResult, BrowserHost, BrowserObservation } from "./browser-host.js";
-import type { BrowserBridgeCommand, BrowserBridgeEvent } from "./browser-bridge-protocol.js";
+import { BROWSER_BRIDGE_MAX_SCREENSHOT_BYTES, type BrowserBridgeCommand, type BrowserBridgeEvent } from "./browser-bridge-protocol.js";
 
 const maxPending = 16;
 const maxExecutionMs = 5 * 60_000;
-export const BROWSER_BRIDGE_MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 export const BROWSER_BRIDGE_MAX_RESULT_BODY_BYTES = 12 * 1024 * 1024;
 export const BROWSER_BRIDGE_RESULT_TOO_LARGE = "The browser result was too large to return. The operation may already have run.";
 
@@ -100,7 +99,7 @@ export class DesktopBrowserBridge implements BrowserHost {
 
   complete(connectionId: string, requestId: string, body: Record<string, unknown>): boolean {
     const pending = this.lookup(connectionId, requestId);
-    if (!pending || pending.approvalPending) return false;
+    if (!pending || (pending.approvalPending && typeof body.error !== "string")) return false;
     pending.finish(parseResult(pending.command, body));
     return true;
   }
@@ -153,7 +152,11 @@ export class DesktopBrowserBridge implements BrowserHost {
 
 function parseResult(command: BrowserBridgeCommand, body: Record<string, unknown>): BrowserResult | Error {
   if (typeof body.error === "string" && body.error.length > 0 && body.error.length <= 4_096
-    && body.result === undefined && body.screenshotBase64 === undefined) return new Error(body.error);
+    && body.result === undefined && body.screenshotBase64 === undefined) {
+    const state = body.executionState;
+    if (state === "not_started" || state === "unknown") return new BrowserBridgeError(body.error, state);
+    if (state === undefined) return new Error(body.error);
+  }
   const result = body.result;
   if (!result || typeof result !== "object" || Array.isArray(result) || body.error !== undefined) {
     throw new Error("Invalid browser result.");

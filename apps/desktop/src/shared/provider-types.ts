@@ -1,3 +1,7 @@
+import type {
+  ConnectCatalogProviderInput, CustomProviderInput, RemoveProviderConnectionInput, UpdateCatalogProviderHeadersInput,
+} from "@vykor/protocol"
+
 export type DesktopProviderCredentialSource =
   "credentials" | "environment" | "subscription" | "local" | "configured" | "none"
 
@@ -38,62 +42,20 @@ export interface DesktopProviderSnapshot {
   providers: DesktopProviderInfo[]
   activeProvider?: string
   activeModel?: string
+  mutationNotice?: string
 }
 
-export interface ConnectDesktopProviderInput {
-  provider: string
-  apiKey: string
-  headers?: Record<string, string>
-  secretHeaders?: Record<string, string | null>
-  setActive?: boolean
-}
+export type ConnectDesktopProviderInput = ConnectCatalogProviderInput & { provider: string }
 
-export interface UpdateDesktopCatalogProviderHeadersInput {
-  provider: string
-  headers: Record<string, string>
-  secretHeaders?: Record<string, string | null>
-}
+export type UpdateDesktopCatalogProviderHeadersInput = UpdateCatalogProviderHeadersInput & { provider: string }
 
-export interface ActivateDesktopProviderInput {
-  provider: string
-  model?: string
-}
+export type DisconnectDesktopProviderInput = Omit<RemoveProviderConnectionInput, "kind"> & { provider: string }
 
-export interface DisconnectDesktopProviderInput {
-  provider: string
-  replacement?: { provider: string; model: string }
-  disableDefault?: boolean
-}
-
-export interface DesktopCustomProviderInput {
-  id: string
-  displayName: string
-  baseUrl: string
-  apiFormat: "openai"
-  apiKey?: string
-  models: Array<{
-    id: string
-    displayName: string
-    imageInputSupport?: DesktopInputSupport
-    /** 留空则由服务端按模型 id 到模型目录匹配。 */
-    contextWindow?: number
-    maxOutputTokens?: number
-  }>
-  headers?: Record<string, string>
-  secretHeaders?: Record<string, string | null>
-}
-
-export interface CreateDesktopCustomProviderInput extends DesktopCustomProviderInput {
-  setActive?: boolean
-}
+export type DesktopCustomProviderInput = CustomProviderInput
 
 export interface UpdateDesktopCustomProviderInput {
   provider: string
   value: DesktopCustomProviderInput
 }
 
-export interface RemoveDesktopCustomProviderInput {
-  provider: string
-  replacement?: { provider: string; model: string }
-  disableDefault?: boolean
-}
+export type RemoveDesktopCustomProviderInput = DisconnectDesktopProviderInput

@@ -1,9 +1,10 @@
 import { mkdir, rmdir } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { buildChildAgentWorktreeSlug, createChildAgentWorktreeManager } from "@vykor/agent-runtime";
 import type { Settings } from "@vykor/host-config";
 import { getWorkspacesDir } from "@vykor/host-config/paths";
 import type { ScheduledRunRecord, ScheduledTaskRecord } from "@vykor/domain-contracts/schedules";
+import { isOrdinarySessionReadTarget, type ProjectRecord, type SessionRecord } from "@vykor/domain-contracts/sessions";
 import type { SessionCommandService } from "../session/session-command-service.js";
 import type { SessionInteractionService } from "../session/interactions/session-interaction-service.js";
 import type { SessionQueryService } from "../session/session-query-service.js";
@@ -20,6 +21,34 @@ export interface ScheduledTaskExecutorOptions {
   getSettingsForCwd?: (cwd: string) => Promise<Settings>;
   createWorktreeManager?: typeof createChildAgentWorktreeManager;
   allocateWorkspace?: (root: string | undefined, runId: string) => Promise<string>;
+}
+
+export function scheduledRunProjectIds(
+  task: ScheduledTaskRecord, projects: ProjectRecord[], session: SessionRecord | undefined,
+): string[] {
+  const ids = new Set<string>();
+  for (const path of task.projectPaths) {
+    const owner = isAbsolute(path) && projects.find(project => relative(project.path, path) === "");
+    if (!owner) return [];
+    ids.add(owner.id);
+  }
+  if (task.destination === "chat") {
+    if (!session || !isOrdinarySessionReadTarget(session)) return [];
+    if (session.projectId) {
+      if (!projects.some(project => project.id === session.projectId)) return [];
+      ids.add(session.projectId);
+    } else {
+      let owner: ProjectRecord | undefined;
+      if (isAbsolute(session.cwd)) for (const project of projects) {
+        const path = relative(project.path, session.cwd);
+        if (path !== ".." && !path.startsWith(".." + sep) && !isAbsolute(path) &&
+          (!owner || project.path.length > owner.path.length)) owner = project;
+      }
+      if (!owner) return [];
+      ids.add(owner.id);
+    }
+  }
+  return [...ids];
 }
 
 /** Executes one claimed scheduled run; timer/claim ownership stays in ScheduledTaskService. */

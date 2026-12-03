@@ -40,6 +40,7 @@ function writableEditor(sessionId: string) {
   const state = useDesktopSessionStore.getState()
   if (
     state.activeSessionId !== sessionId ||
+    state.sessionReadAccess?.sessionID !== sessionId || state.sessionReadAccess.signal.aborted ||
     state.sessionView?.session.id !== sessionId ||
     state.sessionView.session.status === "archived" ||
     selectActiveSessionSending(state) ||
@@ -67,6 +68,7 @@ export function useSessionActions(sessionId: string | null, showConversation: ()
     return (
       id === current.current.sessionId &&
       state.activeSessionId === id &&
+      state.sessionReadAccess?.sessionID === id && !state.sessionReadAccess.signal.aborted &&
       state.sessionView?.session.id === id
     )
   }
@@ -87,24 +89,26 @@ export function useSessionActions(sessionId: string | null, showConversation: ()
       void api.discardSessionAction(action).catch(() => {})
       return false
     }
+    const readAccess = useDesktopSessionStore.getState().sessionReadAccess!
+    const actionSignal = AbortSignal.any([signal, readAccess.signal])
     if (method === "navigation.revealMessage") {
       const confirmed = await api.confirmSessionAction({
         bindingId: action.bindingId,
         actionId: action.actionId,
       })
-      if (!confirmed.messageId || signal.aborted || !isCurrent(confirmed.sessionId)) return false
+      const canReveal = () =>
+        isCurrent(confirmed.sessionId) &&
+        useDesktopSessionStore.getState().sessionReadAccess === readAccess
+      if (!confirmed.messageId || actionSignal.aborted || !canReveal()) return false
       const scroller = transcript.current
       if (scroller?.id !== confirmed.sessionId) return false
-      // The host owns this operation after confirmation; hiding its requesting tab is expected.
+      // 确认后由宿主完成滚动。切回对话会隐藏请求页，期间只沿用刚核对的会话授权。
       flushSync(() => current.current.showConversation())
-      if (
-        !isCurrent(confirmed.sessionId) ||
-        !scroller.scroller.scrollToMessage(confirmed.messageId)
-      )
+      if (!canReveal() || !scroller.scroller.scrollToMessage(confirmed.messageId))
         return false
       const selector = '[data-message-id="' + CSS.escape(confirmed.messageId) + '"]'
       const viewport = scroller.scroller.viewportRef.current
-      for (let attempt = 0; attempt < 60 && viewport && isCurrent(confirmed.sessionId); attempt++) {
+      for (let attempt = 0; attempt < 60 && viewport && canReveal(); attempt++) {
         const row = viewport.querySelector<HTMLElement>(selector)
         if (row) {
           const bounds = viewport.getBoundingClientRect(),
@@ -135,7 +139,7 @@ export function useSessionActions(sessionId: string | null, showConversation: ()
         editor,
         finish(success) {
           if (pending.current !== item) return
-          signal.removeEventListener("abort", cancel)
+          actionSignal.removeEventListener("abort", cancel)
           off()
           pending.current = null
           setPreview(null)
@@ -145,7 +149,7 @@ export function useSessionActions(sessionId: string | null, showConversation: ()
         },
       }
       pending.current = item
-      signal.addEventListener("abort", cancel, { once: true })
+      actionSignal.addEventListener("abort", cancel, { once: true })
       setPreview(item)
     })
   }

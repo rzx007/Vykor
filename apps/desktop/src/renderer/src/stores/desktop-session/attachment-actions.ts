@@ -1,15 +1,10 @@
 import type {
-  DesktopAttachmentCandidate,
   DesktopAttachmentDraft,
-  DesktopAttachmentError,
   DesktopAttachmentUploadEvent,
   UploadDesktopAttachmentMemoryInput,
 } from "@shared/attachment-types"
-
 import {
-  addCandidates,
   applyUploadEvent,
-  beginUpload,
   expandPastedTextAttachment,
   findUploadEventScope,
   migrateComposerScope,
@@ -22,65 +17,133 @@ import {
 } from "./composer-draft-state"
 import type { AttachmentActions, DesktopStoreContext } from "./types"
 import { emptyComposerDocument, composerDocument, type ComposerDocument } from "./composer-document"
+import { createAttachmentUploads, pickBrowserAttachmentFiles } from "./attachment-upload"
+import { sidebarQuery } from "./sidebar-query"
 
 export function createAttachmentActions(context: DesktopStoreContext): AttachmentActions {
   const { get, set } = context
-
+  const uploads = createAttachmentUploads(
+    (draftId) =>
+      Object.values(get().composerDraftsByScope)
+        .flatMap((draft) => draft.attachments)
+        .find((item) => item.draftId === draftId),
+    (draftId, taskId, change) =>
+      set((state) => {
+        const scope = findUploadEventScope(state, draftId, taskId)
+        if (!scope) return state
+        const draft = state.composerDraftsByScope[scope]!
+        return {
+          composerDraftsByScope: {
+            ...state.composerDraftsByScope,
+            [scope]: {
+              ...draft,
+              attachments: draft.attachments.map((item) =>
+                item.draftId === draftId ? change(item) : item
+              ),
+            },
+          },
+        }
+      })
+  )
+  const addFiles = async (scope: string, files: readonly File[]) => {
+    const connection = sidebarQuery.connection
+    if (!get().attachmentSupport?.interactionEnabled || !connection || connection.signal.aborted)
+      return
+    if (!withinLimits(scope, files)) return
+    await Promise.all(
+      files.map((file) =>
+        uploads.add(connection, file, file.name || "粘贴图片", (draft) => addDraft(scope, draft))
+      )
+    )
+  }
+  function addDraft(scope: string, attachment: DesktopAttachmentDraft) {
+    set((state) => {
+      const draft = state.composerDraftsByScope[scope] ?? {
+        document: emptyComposerDocument,
+        attachments: [],
+      }
+      return {
+        composerDraftsByScope: {
+          ...state.composerDraftsByScope,
+          [scope]: { ...draft, attachments: [...draft.attachments, attachment] },
+        },
+      }
+    })
+  }
+  function withinLimits(scope: string, files: readonly Blob[]): boolean {
+    const limits = get().attachmentSupport?.limits
+    const current = selectDraftAttachments(get(), scope)
+    if (
+      !limits ||
+      (current.length + files.length <= limits.maxFilesPerPrompt &&
+        files.every((file) => file.size <= limits.maxBytesPerFile) &&
+        current.reduce((sum, file) => sum + file.sizeBytes, 0) +
+          files.reduce((sum, file) => sum + file.size, 0) <=
+          limits.maxBytesPerPrompt)
+    ) {
+      set((state) => {
+        const draft = state.composerDraftsByScope[scope]
+        if (!draft?.attachmentPreparation?.error) return state
+        return {
+          composerDraftsByScope: {
+            ...state.composerDraftsByScope,
+            [scope]: {
+              ...draft,
+              attachmentPreparation: { ...draft.attachmentPreparation, error: null },
+            },
+          },
+        }
+      })
+      return true
+    }
+    set((state) => {
+      const draft = state.composerDraftsByScope[scope] ?? {
+        document: emptyComposerDocument,
+        attachments: [],
+      }
+      return {
+        composerDraftsByScope: {
+          ...state.composerDraftsByScope,
+          [scope]: {
+            ...draft,
+            attachmentPreparation: {
+              pending: draft.attachmentPreparation?.pending ?? [],
+              error: "附件超过当前聊天的数量或大小限制。",
+            },
+          },
+        },
+      }
+    })
+    return false
+  }
   const uploadClipboardAttachment = async (
     scope: string,
     input: Omit<UploadDesktopAttachmentMemoryInput, "draftId" | "taskId">,
     pastedText?: string
-  ): Promise<void> => {
-    if (!get().attachmentSupport?.interactionEnabled) return
-    const draftId = crypto.randomUUID()
-    const taskId = crypto.randomUUID()
-    const candidate = {
-      draftId,
-      sourceToken: "",
-      displayName: input.displayName,
-      declaredMediaType: input.mediaType,
-      sizeBytes: input.bytes.byteLength,
-      pastedText,
-    }
-    set((state) => beginUpload(addCandidates(state, scope, [candidate]), scope, draftId, taskId))
-    try {
-      await window.desktop.attachments.uploadClipboardImage({ ...input, draftId, taskId })
-    } catch (cause) {
-      set((state) =>
-        applyUploadEvent(state, findUploadEventScope(state, draftId, taskId) ?? scope, {
-          type: "failed",
-          draftId,
-          taskId,
-          error: actionError(cause),
-        })
-      )
-    }
+  ) => {
+    const connection = sidebarQuery.connection
+    if (!get().attachmentSupport?.interactionEnabled || !connection || connection.signal.aborted)
+      return
+    const file = new Blob([input.bytes], { type: input.mediaType })
+    if (!withinLimits(scope, [file])) return
+    await uploads.add(
+      connection,
+      file,
+      input.displayName,
+      (draft) => addDraft(scope, draft),
+      pastedText
+    )
   }
-
-  const discardAttachment = async (attachment: DesktopAttachmentDraft): Promise<void> => {
-    try {
-      if (attachment.status === "uploading") {
-        await window.desktop.attachments.cancelUpload({ taskId: attachment.taskId })
-      } else if (attachment.status === "ready" && attachment.assetId) {
-        await window.desktop.attachments.deleteUnreferenced({ assetId: attachment.assetId })
-      } else {
-        await window.desktop.attachments.discardDraft({ draftId: attachment.draftId })
-      }
-    } catch {
-      // 清理失败不恢复卡片；daemon 的附件 GC 会兜底。
-    }
-  }
-
-  // Keep intake feedback with the draft so switching chats cannot clear the send guard.
-  const prepare = async (
-    scope: string,
-    action: (currentScope: () => string | null) => Promise<void>
-  ): Promise<void> => {
+  // Preparation follows its original draft through new-session creation. A removed draft stays removed.
+  const prepare = async (scope: string, imagesOnly: boolean) => {
+    const connection = sidebarQuery.connection
+    if (!get().attachmentSupport?.interactionEnabled || !connection || connection.signal.aborted)
+      return
     const id = crypto.randomUUID()
-    const currentScope = (): string | null =>
+    const currentScope = () =>
       Object.entries(get().composerDraftsByScope).find(([, draft]) =>
         draft.attachmentPreparation?.pending.includes(id)
-      )?.[0] ?? null
+      )?.[0]
     set((state) => {
       const draft = state.composerDraftsByScope[scope] ?? {
         document: emptyComposerDocument,
@@ -101,65 +164,34 @@ export function createAttachmentActions(context: DesktopStoreContext): Attachmen
     })
     let error: string | null = null
     try {
-      await action(currentScope)
+      const files = await pickBrowserAttachmentFiles(imagesOnly)
+      const targetScope = currentScope()
+      if (targetScope && sidebarQuery.connection === connection && !connection.signal.aborted)
+        await addFiles(targetScope, files)
     } catch {
       error = "添加或读取附件失败，请重新添加。正文草稿已保留。"
     } finally {
-      set((state) => {
-        const targetScope = currentScope()
-        if (!targetScope) return state
-        const draft = state.composerDraftsByScope[targetScope]!
-        return {
-          composerDraftsByScope: {
-            ...state.composerDraftsByScope,
-            [targetScope]: {
-              ...draft,
-              attachmentPreparation: {
-                pending: (draft.attachmentPreparation?.pending ?? []).filter(
-                  (value) => value !== id
-                ),
-                error: error ?? draft.attachmentPreparation?.error ?? null,
+      const targetScope = currentScope()
+      if (targetScope)
+        set((state) => {
+          const draft = state.composerDraftsByScope[targetScope]!
+          return {
+            composerDraftsByScope: {
+              ...state.composerDraftsByScope,
+              [targetScope]: {
+                ...draft,
+                attachmentPreparation: {
+                  pending: (draft.attachmentPreparation?.pending ?? []).filter(
+                    (value) => value !== id
+                  ),
+                  error: error ?? draft.attachmentPreparation?.error ?? null,
+                },
               },
             },
-          },
-        }
-      })
+          }
+        })
     }
   }
-
-  const startCandidates = async (
-    scope: string,
-    candidates: readonly DesktopAttachmentCandidate[]
-  ): Promise<void> => {
-    set((state) => addCandidates(state, scope, candidates))
-    await Promise.all(
-      candidates.map(async (candidate) => {
-        const taskId = crypto.randomUUID()
-        set((state) => beginUpload(state, scope, candidate.draftId, taskId))
-        try {
-          await window.desktop.attachments.startUpload({
-            draftId: candidate.draftId,
-            taskId,
-            sourceToken: candidate.sourceToken,
-          })
-        } catch (cause) {
-          set((state) =>
-            applyUploadEvent(
-              state,
-              findUploadEventScope(state, candidate.draftId, taskId) ?? scope,
-              {
-                type: "failed",
-                draftId: candidate.draftId,
-                taskId,
-                error: actionError(cause),
-              }
-            )
-          )
-        }
-      })
-    )
-  }
-
   return {
     async addImageFeedback(scope, input) {
       const support = get().attachmentSupport
@@ -204,147 +236,65 @@ export function createAttachmentActions(context: DesktopStoreContext): Attachmen
       set((state) => setDraftDocument(state, scope, document))
     },
 
-    async pickAttachmentFiles(scope) {
-      if (!get().attachmentSupport?.interactionEnabled) return
-      await prepare(scope, async (currentScope) => {
-        const candidates = await window.desktop.attachments.pickFiles()
-        const targetScope = currentScope()
-        if (targetScope) await startCandidates(targetScope, candidates)
-      })
-    },
-
-    async pickAttachmentImages(scope) {
-      if (!get().attachmentSupport?.interactionEnabled) return
-      await prepare(scope, async (currentScope) => {
-        const candidates = await window.desktop.attachments.pickImages()
-        const targetScope = currentScope()
-        if (targetScope) await startCandidates(targetScope, candidates)
-      })
-    },
-
-    async addDroppedAttachments(scope, files) {
-      if (!get().attachmentSupport?.interactionEnabled || files.length === 0) return
-      await prepare(scope, async (currentScope) => {
-        const candidates = await window.desktop.attachments.stageDroppedFiles(files)
-        const targetScope = currentScope()
-        if (targetScope) await startCandidates(targetScope, candidates)
-      })
-    },
-
-    async addClipboardFiles(scope, files) {
-      if (!get().attachmentSupport?.interactionEnabled || files.length === 0) return
-      await prepare(scope, async (currentScope) => {
-        const payloads = await Promise.all(
-          files.map(async (file) => ({
-            bytes: await file.arrayBuffer(),
-            displayName: file.name || "粘贴图片",
-            mediaType: file.type || "application/octet-stream",
-          }))
-        )
-        const targetScope = currentScope()
-        if (targetScope)
-          await Promise.all(
-            payloads.map((input) => get().addClipboardAttachment(targetScope, input))
-          )
-      })
-    },
-
+    pickAttachmentFiles: (scope) => prepare(scope, false),
+    pickAttachmentImages: (scope) => prepare(scope, true),
+    addDroppedAttachments: addFiles,
+    addClipboardFiles: addFiles,
     addClipboardAttachment: uploadClipboardAttachment,
-
     addPastedTextAttachment(scope, text) {
-      return uploadClipboardAttachment(scope, {
-        bytes: new TextEncoder().encode(text).buffer as ArrayBuffer,
-        displayName: "pasted-text.txt",
-        mediaType: "text/plain",
-      }, text)
+      return uploadClipboardAttachment(
+        scope,
+        {
+          bytes: new TextEncoder().encode(text).buffer as ArrayBuffer,
+          displayName: "pasted-text.txt",
+          mediaType: "text/plain",
+        },
+        text
+      )
     },
-
     async showPastedTextAttachment(scope, draftId) {
       const attachment = selectDraftAttachments(get(), scope).find(
         (item) => item.draftId === draftId
       )
       if (attachment?.pastedText === undefined) return
       set((state) => expandPastedTextAttachment(state, scope, draftId))
-      await discardAttachment(attachment)
+      await uploads.discard(attachment)
     },
-
     async cancelAttachment(scope, draftId) {
       const attachment = selectDraftAttachments(get(), scope).find(
         (item) => item.draftId === draftId
       )
       if (!attachment || attachment.status !== "uploading") return
-      await window.desktop.attachments.cancelUpload({ taskId: attachment.taskId })
       set((state) =>
-        applyUploadEvent(state, findUploadEventScope(state, draftId, attachment.taskId) ?? scope, {
-          type: "cancelled",
-          draftId,
-          taskId: attachment.taskId,
-        })
+        applyUploadEvent(state, scope, { type: "cancelled", draftId, taskId: attachment.taskId })
       )
+      await uploads.discard(attachment)
     },
-
     async retryAttachment(scope, draftId) {
-      const attachment = selectDraftAttachments(get(), scope).find(
-        (item) => item.draftId === draftId
-      )
-      if (!attachment || attachment.status !== "failed" || !attachment.error?.retryable) return
-      const taskId = crypto.randomUUID()
-      set((state) => beginUpload(state, scope, draftId, taskId))
-      try {
-        await window.desktop.attachments.retryUpload({ draftId, taskId })
-      } catch (cause) {
-        set((state) =>
-          applyUploadEvent(state, findUploadEventScope(state, draftId, taskId) ?? scope, {
-            type: "failed",
-            draftId,
-            taskId,
-            error: actionError(cause),
-          })
-        )
-      }
+      if (!selectDraftAttachments(get(), scope).some((item) => item.draftId === draftId)) return
+      await uploads.retry(draftId)
     },
-
     async removeAttachment(scope, draftId) {
       const attachment = selectDraftAttachments(get(), scope).find(
         (item) => item.draftId === draftId
       )
       if (!attachment) return
       set((state) => removeDraftAttachment(state, scope, draftId))
-      await discardAttachment(attachment)
+      await uploads.discard(attachment)
     },
-
     migrateComposerDraft(fromScope, toScope) {
       set((state) => migrateComposerScope(state, fromScope, toScope))
     },
-
     resetComposerDraft(scope) {
+      const attachments = selectDraftAttachments(get(), scope)
       set((state) => resetComposerScope(state, scope))
+      for (const attachment of attachments) void uploads.discard(attachment)
     },
-
     applyAttachmentUploadEvent(event: DesktopAttachmentUploadEvent) {
       set((state) => {
         const scope = findUploadEventScope(state, event.draftId, event.taskId)
         return scope ? applyUploadEvent(state, scope, event) : state
       })
     },
-  }
-}
-
-function actionError(cause: unknown): DesktopAttachmentError {
-  const message = cause instanceof Error ? cause.message : String(cause)
-  if (
-    message.includes("attachment_retry_unavailable") ||
-    message.includes("attachment_source_expired")
-  ) {
-    return {
-      code: "attachment_source_expired",
-      message: "附件来源已失效，请移除后重新添加。",
-      retryable: false,
-    }
-  }
-  return {
-    code: "attachment_action_failed",
-    message: "附件操作失败，请重试。",
-    retryable: true,
   }
 }

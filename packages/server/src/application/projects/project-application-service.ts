@@ -4,6 +4,10 @@ import { isAbsolute, relative, sep } from "node:path";
 import type { ProjectRecord, SessionRecord } from "@vykor/domain-contracts/sessions";
 import { ApplicationError } from "../../shared/application-error.js";
 
+export async function isDaemonDirectory(path: string): Promise<boolean> {
+  return (await stat(path).catch(() => undefined))?.isDirectory() === true;
+}
+
 interface ProjectRebindRuntime {
   listSessions(): SessionRecord[];
   hasWork(sessionId: string): boolean;
@@ -30,8 +34,9 @@ export class ProjectApplicationService {
     return this.projects.list(options);
   }
 
-  async inspect(path: string) {
+  async inspect(path: string, assertCurrent?: () => void) {
     await this.assertDirectory(path);
+    assertCurrent?.();
     return this.projects.inspect(path);
   }
 
@@ -47,8 +52,9 @@ export class ProjectApplicationService {
     return this.projects.setDefaultShell(projectId, shell);
   }
 
-  async rebind(projectId: string, path: string) {
+  async rebind(projectId: string, path: string, assertCurrent?: () => void) {
     await this.assertDirectory(path);
+    assertCurrent?.();
     if (!this.runtime) return this.projects.rebind(projectId, path);
     const previous = this.projects.list({ includeArchived: true }).find(project => project.id === projectId);
     if (!previous) throw new ApplicationError(404, `Project not found: ${projectId}`);
@@ -58,8 +64,12 @@ export class ProjectApplicationService {
     try {
       for (const session of sessions) {
         const path = relative(previous.path, session.cwd);
-        if (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path)) await this.runtime.closeAgent(session.id);
+        if (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path)) {
+          assertCurrent?.();
+          await this.runtime.closeAgent(session.id);
+        }
       }
+      assertCurrent?.();
       const before = this.runtime.events.checkpoint();
       const project = this.projects.rebind(projectId, path);
       this.runtime.events.publishSince(before);

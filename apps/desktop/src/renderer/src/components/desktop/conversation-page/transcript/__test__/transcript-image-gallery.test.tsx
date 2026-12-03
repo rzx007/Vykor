@@ -9,6 +9,7 @@ import {
 } from "@renderer/components/desktop/image-viewer/image-viewer-provider"
 import { makeChatAttachmentImageSource } from "@renderer/components/desktop/image-viewer/image-source"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import type { SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { ConversationTranscript } from "../transcript"
 import type { DesktopAttachmentSessionPart, DesktopSessionMessage } from "@shared/session-types"
 
@@ -16,12 +17,12 @@ import type { DesktopAttachmentSessionPart, DesktopSessionMessage } from "@share
 vi.mock("../virtual-transcript", () => ({ VirtualTranscript: () => <ImageProbe /> }))
 function ImageProbe() {
   const viewer = useImageViewer()
-  const access = useConversationImageAccess()
+  const access = useConversationImageAccess("attachment")
   return (
     <button
       type="button"
       onClick={() => {
-        if (access) {
+        if (access?.sessionId) {
           viewer?.openImage(makeChatAttachmentImageSource(access.sessionId, "visible", "visible.png", false, access))
         }
       }}
@@ -61,6 +62,8 @@ it.each([undefined, "session:actual-side"])(
   "uses the transcript's real session and loaded offscreen images with composer scope %s",
   async (imageComposerScope) => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+    const signal = new AbortController().signal
+    const access = { sessionID: "actual-side", signal, connection: { signal } as SidebarConnection }
     const container = document.createElement("div"),
       root = createRoot(container),
       onOpenImage = vi.fn()
@@ -75,6 +78,7 @@ it.each([undefined, "session:actual-side"])(
         root.render(
           <ImageViewerProvider scopeId="panel:main" onOpenImage={onOpenImage}>
             <ConversationTranscript
+              ordinaryImageAccess={access}
               messages={[message("visible-message", 2), message("offscreen-message", 1)]}
               parts={[part("visible", "visible-message"), part("offscreen", "offscreen-message")]}
               imageComposerScope={imageComposerScope}

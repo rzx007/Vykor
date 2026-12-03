@@ -13,6 +13,8 @@ import {
   invalidateDesktopScan,
   recordDesktopScan,
 } from "./legacy-import"
+const emptyComposerDigest = digestBusinessValue({ version: 1, drafts: {}, submissions: [] })
+
 export class BusinessDataService {
   // ponytail: one queue for desktop recovery volume; split by record only if throughput requires it.
   private tail: Promise<unknown> = Promise.resolve()
@@ -64,7 +66,17 @@ export class BusinessDataService {
   read(input: BusinessDataKey): Promise<BusinessDataRecord | null> {
     return this.enqueue(async () => {
       const { key, path } = this.location(input)
-      return this.load(key, path)
+      const record = await this.load(key, path)
+      if (
+        record &&
+        key.kind === "composer" &&
+        Object.hasOwn(
+          readLegacyImportManifest(this.paths().legacyImportFilePath).sources,
+          "composer"
+        )
+      )
+        return { ...record, legacyImported: true }
+      return record
     })
   }
   write(
@@ -122,9 +134,11 @@ export class BusinessDataService {
       )
         throw new Error("business-data import INVALID_UNRESOLVED_IDS")
       const manifestPath = this.paths().legacyImportFilePath,
-        manifest = readLegacyImportManifest(manifestPath), prior = manifest.sources[id]
-      if (manifest.desktopScan && manifest.desktopScan.sources[id] !== sourceDigest) invalidateDesktopScan(manifestPath)
-      let current = await this.load(key, path)
+        manifest = readLegacyImportManifest(manifestPath),
+        prior = manifest.sources[id]
+      if (manifest.desktopScan && manifest.desktopScan.sources[id] !== sourceDigest)
+        invalidateDesktopScan(manifestPath)
+      const current = await this.load(key, path)
       if (prior) {
         if (prior.sourceDigest !== sourceDigest) {
           invalidateDesktopScan(manifestPath)
@@ -134,11 +148,16 @@ export class BusinessDataService {
         return current
       }
       const targetDigest = digestBusinessValue(parsed)
-      if (current && digestBusinessValue(current.value) !== targetDigest)
-        throw new Error(`business-data ${key.kind} import LEGACY_CONFLICT`)
-      if (!current) {
-        current = { version: 1, revision: 1, value: parsed }
-        await this.replace(path, current)
+      const currentDigest = current && digestBusinessValue(current.value)
+      if (currentDigest !== targetDigest) {
+        // An earlier offline startup could save an empty composer before classifying legacy sessions.
+        if (current && !(key.kind === "composer" && currentDigest === emptyComposerDigest))
+          throw new Error(`business-data ${key.kind} import LEGACY_CONFLICT`)
+        await this.replace(path, {
+          version: 1,
+          revision: (current?.revision ?? 0) + 1,
+          value: parsed,
+        })
       }
       const verified = await this.load(key, path)
       if (!verified || digestBusinessValue(verified.value) !== targetDigest)
@@ -159,7 +178,10 @@ export class BusinessDataService {
       acknowledgeUnresolvedComposer(this.paths().legacyImportFilePath, digest)
     )
   }
-  recordDesktopScan(sources: Record<string, string>, host: { userDataDir: string; documentsDir: string; legacySources?: LegacyDesktopSourceReceipt }): Promise<{ id: string; ready: boolean }> {
+  recordDesktopScan(
+    sources: Record<string, string>,
+    host: { userDataDir: string; documentsDir: string; legacySources?: LegacyDesktopSourceReceipt }
+  ): Promise<{ id: string; ready: boolean }> {
     return this.enqueue(async () => {
       if (!sources || typeof sources !== "object" || Array.isArray(sources)) {
         invalidateDesktopScan(this.paths().legacyImportFilePath)
@@ -175,7 +197,11 @@ export class BusinessDataService {
         const { key, path } = this.location(input)
         if (manifest.sources[id]) {
           let valid = false
-          try { valid = !!await this.load(key, path) } catch { /* Invalid records are not exported. */ }
+          try {
+            valid = !!(await this.load(key, path))
+          } catch {
+            /* Invalid records are not exported. */
+          }
           if (!valid) {
             invalidateDesktopScan(this.paths().legacyImportFilePath)
             throw new Error("business-data desktop-scan TARGET_MISSING")

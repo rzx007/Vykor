@@ -12,4 +12,4 @@
 
 daemon 保存持久记录，类型只约定请求及返回形状；本地会话视图由 state 模块构造。metadata、工具输入与输出保留通用扩展数据。
 
-新增类型按所属资源放置，跨分类公开契约用本包根层 `__test__/` 验证。共享管理类型随管理模块导入。Desktop 由会话提交模块构造 `pluginAppContexts`，同时保留公开资源的输入 ID 与协议校验。 [管理入口](../../../daemon-admin/README.md) · [桌面会话提交](../../../../apps/desktop/src/main/features/session/session-operations.ts)
+新增类型按所属资源放置，跨分类公开契约用本包根层 `__test__/` 验证。平台资源所用的公开请求和结果也由同一个 SDK 导出。Desktop 在可信宿主内构造 `pluginAppContexts`，并保留输入 ID 与协议校验。 [SDK 资源](../resources/README.md) · [桌面会话提交](../../../../apps/desktop/src/main/features/session/session-operations.ts)

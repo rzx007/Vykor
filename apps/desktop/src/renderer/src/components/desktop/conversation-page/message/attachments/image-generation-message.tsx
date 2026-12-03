@@ -81,7 +81,7 @@ function NativeGeneratedImage({
   part: DesktopGeneratedImageSessionPart
   animate: boolean
 }): React.JSX.Element {
-  const access = useConversationImageAccess()
+  const access = useConversationImageAccess("generated")
   if (part.status === "pending" || part.status === "running") {
     return <ImageGenerationWaitingCard createdAt={part.createdAt} ratio="1:1" />
   }
@@ -239,7 +239,7 @@ function GeneratedImageGallery({
   ratio: ImageGenerationRatio
   animate?: boolean
 }): React.JSX.Element {
-  const access = useConversationImageAccess()
+  const access = useConversationImageAccess("attachment")
   const [expanded, setExpanded] = useState(false)
   const visible = expanded ? parts : parts.slice(0, 4)
   const hiddenCount = parts.length - visible.length

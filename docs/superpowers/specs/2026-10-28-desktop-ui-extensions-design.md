@@ -3,9 +3,11 @@
 > 第一批已接入起始页造型、全局浮窗、主题和应用内品牌。[第一批验收记录](../plans/2026-11-30-desktop-ui-extensions-batch-1.md)覆盖安装与重启。[第二批实施记录](../plans/2026-11-30-desktop-ui-extensions-batch-2.md#实施与验收记录)覆盖会话数据、视图、按钮和扩展设置。[第三批实施记录](../plans/2026-11-30-desktop-ui-extensions-batch-3.md)覆盖侧栏工作台。
 > 初稿写于 2026-10-28，2026-11-30 补充源码核对。
 > 本次核对 Vykor `efa0ff032` 和 DeepSeek Harness `841f76d3c5`（`v0.2.3-alpha.3`）。初稿参考 Vykor `1c55cd15` 和 DeepSeek Harness `ddefc45fbc`。
-> 2026-12-01 的[会话输入框扩展方案](./2026-12-01-composer-slots.md)统一了输入框上方和工具栏左右的位置声明，并补充了原生 React 控件的加载方式。
+> 2026-12-01 的[会话输入框扩展方案](./2026-12-01-composer-slots.md)统一了输入框上方和工具栏左右的位置声明。本轮保留组件声明、代码和插槽，停用同页面 React 执行；`targetId` 入口继续打开隔离视图，组件隔离方案另行确认。
 
 ## 1. 目标与已确定需求
+
+普通会话直连沿用这里的 Desktop 扩展入口。阶段 4A 已拆出可信窗口绑定，4B 已将贡献目录、资源和专用修订通知迁到普通限权 SDK；Main 的扩展会话数据订阅仍待后续迁移。[阶段 4B 实施记录](../plans/2026-12-01-desktop-daemon-direct-phase-4b.md)
 
 用户可以通过扩展定制客户端外观，也可以增加新的功能界面。扩展有明确的接入位置、数据与动作接口；在自己的区域内可以自由组织布局和交互。
 
@@ -28,7 +30,7 @@
 
 | 方向 | 优点 | 对本项目的主要代价 | 判断 |
 | --- | --- | --- | --- |
-| 直接向主界面加载第三方 React 模块 | 与内置组件接入方式接近 | 第三方代码接触宿主页面，需说明执行权限 | 后续方案用于输入框三个位置的原生控件 |
+| 直接向主界面加载第三方 React 模块 | 与内置组件接入方式接近 | 第三方代码继承宿主页面可用权限，无法满足页面隔离边界 | 本轮停用；保留声明与资源，待确认隔离方案 |
 | 所有内容继续套进现有会话 Apps | 复用现有完整调用链 | 纯客户端小组件被迫依赖会话、后台与业务操作生命周期 | 保留给现有业务 Apps |
 | 客户端贡献与有限 SDK，共用隔离页面基础 | 窗口与会话归属清楚，界面内部自由 | 新增贡献定义、有限桥接和客户端宿主 | 推荐 |
 
@@ -83,7 +85,7 @@ Native Plugin 安装记录及不可变资源
               |
     Server 插件应用服务：校验并提供客户端贡献
               |
-       DesktopPluginResource 插件资源接口
+   @rzx/client.desktopExtensions：普通限权读取
               |
 Desktop Main：核对目录、资源及已批准能力，绑定视图，保存偏好
               |
@@ -221,7 +223,7 @@ Desktop 通过 Client 获取资源并核对摘要，不把安装记录中的绝�
 | `shell.floating` | 跨页面浮动视图 | 主窗口根部常驻，由用户明确打开或恢复 |
 | `main.page` | 独立工作台 | 宿主根据页面上的 `navigation` 生成侧栏入口，点击后在主区域打开 |
 | `conversation.header.actions` | 会话头部按钮 | 原生按钮，指向本插件已声明视图 |
-| `composer.above` | 输入框上方 | 三个输入框位置均支持打开视图的按钮或原生 React 组件 |
+| `composer.above` | 输入框上方 | 三个输入框位置均可用 `targetId` 打开隔离视图；`component` 声明保留，本轮不执行 |
 | `composer.toolbar.left` | 输入框内工具栏左侧 | 位于左侧内置控件之后 |
 | `composer.toolbar.right` | 输入框内工具栏右侧 | 位于模型选择器之前 |
 | `settings.extension` | 扩展偏好或设置视图 | 位于扩展设置分组，不插入权限审批等核心设置 |
@@ -232,7 +234,7 @@ Desktop 通过 Client 获取资源并核对摘要，不把安装记录中的绝�
 
 ## 7. Desktop SDK：只开放具体用途
 
-当前入口是 `@vykor/plugins/desktop-sdk` 的 `connectDesktopHost()`，供作者构建到离线 HTML 中。它通过消息端口访问承载此视图的宿主。表中列出已实现的方法。[SDK 导出](../../../packages/plugins/src/desktop-sdk.ts) · [宿主逐项校验](../../../apps/desktop/src/main/features/desktop-extensions/service.ts)
+当前入口是 `@rzx/plugin-view` 的 `connectDesktopHost()`，供作者构建到离线 HTML 中。它通过消息端口访问承载此视图的宿主。表中列出已实现的方法。[SDK 导出](../../../packages/plugin-view/src/index.ts) · [宿主逐项校验](../../../apps/desktop/src/main/features/desktop-extensions/service.ts)
 
 | 接口组 | 提供什么 | 限制 |
 | --- | --- | --- |
@@ -376,18 +378,21 @@ SDK 按请求 ID 匹配应答，订阅返回取消函数，文档关闭时结束
 
 ### 新增服务端读取入口
 
-桌面主进程通过 `DesktopPluginResource` 读取贡献目录和指定资源。该模块沿用插件管理的后台连接。插件包校验先核实安装身份、声明和内容摘要。桌面目录再按已批准能力返回条目，工具执行入口另行核对所需授权。撤回工具权限后，已获显示授权的离线页面仍可打开。[桌面插件资源](../../../apps/desktop/src/main/features/plugin/desktop-plugin-resource.ts) · [插件管理资源](../../../packages/daemon-admin/src/plugins/plugin-resource.ts)
+阶段 4B 为这两类读取增加了普通凭据授权，并提供只报告目录修订的专用 SSE。普通凭据使用目录里的修订号请求资源。Desktop 与普通浏览器共用公开 SDK，安装与授权管理沿用原入口。[阶段 4B 实施记录](../plans/2026-12-01-desktop-daemon-direct-phase-4b.md)
+
+Desktop Main 使用当前可信窗口文档获授 `readDesktopExtensions` 的普通凭据，通过 `@rzx/client.desktopExtensions` 读取目录、资源和修订通知。独立 Web 的可信主页面使用同一公开 SDK 和同类授权。daemon 先核实安装来源、包摘要及已批准能力，再返回获准贡献；安装、卸载和修改授权继续由管理入口执行。读取失败或撤权时不回退到管理连接。工具执行入口另行核对本次授权，撤回工具权限不会自动撤回独立批准的显示能力。[公开读取 SDK](../../../packages/client/src/resources/extensions/desktop-extension-resource.ts) · [Desktop 限权读取接线](../../../apps/desktop/src/main/features/desktop-extensions/runtime.ts)
 
 | 读取入口 | 参数和返回内容 |
 | --- | --- |
-| `plugins.desktopCatalog()`，对应 `GET /plugins/desktop` | 返回已核对的贡献描述、scope、版本、内容摘要、资源目录、所需能力和诊断 |
-| `plugins.desktopResource()`，对应 `GET /plugins/:id/desktop/resources/:resourceId` | 要求 scope 和期望内容摘要；返回精确资源字节、MIME 和 SHA-256 |
+| `desktopExtensions.catalog()`，对应 `GET /plugins/desktop` | SDK 请求并核对目录格式版本 2，返回目录修订号、获准贡献及设置定义；普通读取不返回管理诊断 |
+| `desktopExtensions.readResource()`，对应 `GET /plugins/:id/desktop/resources/:resourceId` | 要求 `scope`、`revision`、`expectedPackageDigest` 及资源 ID；返回精确资源字节、MIME 和 SHA-256，宿主与目录资源摘要核对 |
+| `desktopExtensions.subscribe()`，对应 `GET /plugins/desktop/revisions` | 先报告当前修订，再报告变化；断流立即暂停旧目录授权，重新核实目录后恢复 |
 
-已批准能力不由目录字段自行授予。Main 挂载前仍取得安装验证结果，绑定使用已批准的实际子集。资源只按已声明 resourceId 读取，不接受页面提交相对文件路径。
+已批准能力不由目录字段自行授予。宿主挂载前核对 daemon 给出的安装批准结果，绑定使用已批准的实际子集。资源只按已声明 resourceId 读取，不接受页面提交相对文件路径。`component` 资源可以按相同规则读取字节；声明、显示授权和资源读取均不构成在可信主页面执行代码的权限，本轮宿主拒绝同页面组件挂载。
 
-目录返回可公开描述、资源 ID 和摘要，不返回绝对安装路径。资源读取必须带已核对摘要；服务端拒绝已撤销或身份不匹配的资源。Desktop 缓存字节只是副本，不成为安装状态的权威来源。
+目录返回可公开描述、资源 ID 和摘要，不返回绝对安装路径。资源读取必须带已核对摘要；daemon 在异步读取结束后再次检查普通凭据、安装修订和启用状态，拒绝已撤销或身份不匹配的资源。Desktop 缓存字节只是副本，不成为安装状态的权威来源。
 
-这些读取入口属于客户端与 daemon 的通信协议，当前由 Desktop Main 通过管理连接访问。接口变更按仓库规则同步更新 Client、Server 和协议版本。独立 Web 接入时，只向可信主页面开放限权的目录和资源读取。安装、卸载、修改授权继续由管理入口执行。插件 iframe 沿用有限 SDK 自己的版本握手和专属消息通道。
+这些读取入口属于客户端与 daemon 的公开通信协议，接口变更同步更新 Client、Server 和协议版本。插件 iframe 不取得可信主页面的普通凭据，也不自行订阅 daemon；它沿用有限 SDK 的版本握手和专属消息通道，由宿主逐项核验能力、实际文档和当前挂载身份。
 
 客户端偏好保存于 Main 管理的独立 JSON 文件，原子替换后再通知界面；保存失败不先显示成功。每个插件的当前版本共用 256 KiB 私有状态额度。新版从空状态开始，首次成功保存后替换上一版本状态。某个视图更改状态格式时，只替换该视图的状态。写入超限时返回错误并保留上次成功保存的内容。这里不保存密钥，也不创建数据库迁移。
 

@@ -7,6 +7,37 @@ import type { SessionEventRecord } from "@vykor/domain-contracts/sessions";
 import { ApplicationEventService } from "../application-event-service.js";
 
 describe("session event scope across durable replay and live delivery", () => {
+  it("projects only the requested deletion ID consistently for restricted history, replay and live", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "vykor-restricted-event-scope-"));
+    const store = new SessionStore({ path: join(directory, "sessions.db") });
+    const events = new ApplicationEventService(store.conversations);
+    try {
+      store.sessions.create({ id: "parent", cwd: directory, model: "fixture" });
+      store.sessions.create({ id: "child", parentId: "parent", cwd: directory, model: "fixture" });
+      const other = store.sessions.create({ id: "other", cwd: directory, model: "fixture" });
+      const before = store.conversations.latestEventSeq();
+      const live = ["parent", "child", "other"].map(sessionId => ({ sessionId,
+        iterator: events.subscribe({ after: before, sessionId, includeGlobal: false }).stream[Symbol.asyncIterator](),
+      }));
+      store.conversationTransactions.deleteSessionTree("parent");
+      const fence = store.conversations.appendEvent({ type: "session.updated", sessionId: "other", payload: { session: other } });
+      events.broadcastSince(before);
+      for (const { sessionId, iterator } of live) {
+        const history = events.list({ afterSeq: before, sessionId, includeGlobal: false, limit: 1 });
+        expect(history).toHaveLength(1);
+        if (sessionId === "other") expect(history).toEqual([fence]);
+        else expect(history[0]).toMatchObject({ type: "session.deleted", payload: { sessionIds: [sessionId] } });
+        expect(await iterator.next()).toEqual({ done: false, value: history[0] });
+        const replay = events.subscribe({ after: before, sessionId, includeGlobal: false }).stream[Symbol.asyncIterator]();
+        try { expect(await replay.next()).toEqual({ done: false, value: history[0] }); }
+        finally { await replay.return?.(); await iterator.return?.(); }
+      }
+      expect(events.list({ afterSeq: before, includeGlobal: false })).toEqual([]);
+      expect(store.conversations.listEvents({ afterSeq: before })[0])
+        .toMatchObject({ type: "session.deleted", payload: { sessionIds: ["parent", "child"] } });
+    } finally { events.close(); store.close(); rmSync(directory, { recursive: true, force: true }); }
+  });
+
   it("delivers a parent-tree deletion to parent, child and global subscribers just as replay does", async () => {
     const directory = mkdtempSync(join(tmpdir(), "vykor-event-scope-"));
     const store = new SessionStore({ path: join(directory, "sessions.db") });

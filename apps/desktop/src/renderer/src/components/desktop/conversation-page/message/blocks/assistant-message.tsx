@@ -41,12 +41,11 @@ import { ContentEntrance } from "./content-entrance"
 import { AgentActivityMessage } from "../activity/agent-activity-message"
 import { toolOutputText } from "../models/message-content"
 import { isToolGenerationPresentation } from "../activity/tool-generation-presentation"
-import { readImagePath } from "../attachments/read-image-preview"
 import { ToolDetails } from "../tool-details"
 import { useConversationScroller } from "../../transcript/conversation-scroll-context"
 import { WorkflowSummary } from "../../../tools/workflows/workflow-summary"
 import { ReadToolRow } from "../tool-details/read-tool-row"
-import { readFileReference } from "../tool-details/read-tool-model"
+import { readFileReference, readImageDetails } from "../tool-details/read-tool-model"
 import { PluginUiHistoryCard } from "../tool-details/plugin-ui-history-card"
 import { PluginAppToolResultEntries } from "../../../shell/plugin-apps/tool-result-entry"
 import { TerminalActivityCard, type TerminalActivityInfo } from "../activity/terminal-activity-card"
@@ -444,14 +443,14 @@ function ToolActivityGroup({
   const [open, setOpen] = useState(() => expansion?.get(groupKey) ?? false)
   const [activeId, setActiveId] = useState<string | null>(
     () =>
-      tools.find((tool) => !readImagePath(tool.call) && expansion?.get(`tool:${tool.id}`))?.id ??
+      tools.find((tool) => !readImageDetails(tool.call, tool.result) && expansion?.get(`tool:${tool.id}`))?.id ??
       null
   )
   const [expandedImages, setExpandedImages] = useState<ReadonlySet<string>>(
     () =>
       new Set(
         tools
-          .filter((tool) => readImagePath(tool.call) && expansion?.get(`tool:${tool.id}`))
+          .filter((tool) => readImageDetails(tool.call, tool.result) && expansion?.get(`tool:${tool.id}`))
           .map((tool) => tool.id)
       )
   )
@@ -461,16 +460,24 @@ function ToolActivityGroup({
   }
   const toggleTool = (id: string, active: boolean, image: boolean) => {
     expansion?.set(`tool:${id}`, !active)
-    if (image)
+    if (active) {
+      if (activeId === id) setActiveId(null)
+      if (expandedImages.has(id)) {
+        setExpandedImages((previous) => {
+          const next = new Set(previous)
+          next.delete(id)
+          return next
+        })
+      }
+    } else if (image)
       setExpandedImages((previous) => {
         const next = new Set(previous)
-        if (active) next.delete(id)
-        else next.add(id)
+        next.add(id)
         return next
       })
     else {
       if (activeId && activeId !== id) expansion?.set(`tool:${activeId}`, false)
-      setActiveId(active ? null : id)
+      setActiveId(id)
     }
     // 单行详情打开后追加相邻工具时，保留当前展开。
     if (tools.length === 1) changeOpen(!active)
@@ -553,8 +560,8 @@ function ToolActivityGroup({
                 </Tooltip>
               )
             const summary = summarizeToolCall(tool.call)
-            const imagePath = readImagePath(tool.call)
-            const active = imagePath ? expandedImages.has(tool.id) : activeId === tool.id
+            const image = readImageDetails(tool.call, tool.result)
+            const active = expandedImages.has(tool.id) || activeId === tool.id
             const calling = isToolInFlight(tool)
             const input = tool.call.input
             const parseError =
@@ -590,7 +597,7 @@ function ToolActivityGroup({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => toggleTool(tool.id, active, Boolean(imagePath))}
+                    onClick={() => toggleTool(tool.id, active, Boolean(image))}
                     aria-expanded={active}
                     className={cn(
                       "group/tool-row flex min-h-7 w-full min-w-0 items-center gap-2 text-left hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
@@ -651,6 +658,8 @@ export function ChangedFilesSummary({
   onOpenReview: (path?: string, scope?: DesktopGitDiffScope, rootPath?: string) => void
 }): React.JSX.Element | null {
   const workspaceProject = useDesktopSessionStore(selectActiveWorkspaceProject)
+  const sessionId = useDesktopSessionStore((state) => state.activeSessionId ?? undefined)
+  const connectionVersion = useDesktopSessionStore((state) => sessionId ? state.daemonStatus?.updatedAt : undefined)
   const selectedProjectPath = observation?.repositoryRoot ?? workspaceProject?.path
   const [expanded, setExpanded] = useState(false)
   const [gitStatsByPath, setGitStatsByPath] = useState<Record<string, ChangedFileStats>>({})
@@ -694,8 +703,9 @@ export function ChangedFilesSummary({
 
       void queryGitChanges({
         rootPath: selectedProjectPath,
+        ...(sessionId ? { sessionId } : {}),
         scope: "uncommitted",
-      })
+      }, { connectionVersion })
         .then((result) => {
           if (cancelled) return
           const stats: Record<string, ChangedFileStats> = {}
@@ -718,7 +728,7 @@ export function ChangedFilesSummary({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [canOpenReview, fileKey, needsGitStats, selectedProjectPath])
+  }, [canOpenReview, fileKey, needsGitStats, selectedProjectPath, sessionId, connectionVersion])
 
   const observedPaths = useMemo(
     () =>

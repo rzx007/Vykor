@@ -4,6 +4,7 @@ import type { AppContext } from "../../../core/app-context"
 import { IpcChannels } from "../../../../shared/ipc-channels"
 
 const service = vi.hoisted(() => ({
+  connection: { onInvalidated: vi.fn() },
   sendPrompt: vi.fn(),
   sendComputerPrompt: vi.fn(),
   controlComputer: vi.fn(),
@@ -11,12 +12,12 @@ const service = vi.hoisted(() => ({
   revokeComputerRun: vi.fn(),
   disconnectComputer: vi.fn(async (): Promise<boolean> => true),
   invalidateComputerView: vi.fn(),
-  subscriptions: {
+  bindings: {
     getOwnerSessionId: vi.fn(),
     getOwnerSessionRecord: vi.fn(),
-    onOwnerInvalidated: vi.fn((_listener: (ownerId: number, change?: { nextSessionId?: string }) => void) => () => {}),
-    onOwnerSnapshot: vi.fn(() => () => {}),
+    onOwnerInvalidated: vi.fn((_listener: (ownerId: number) => void) => () => {}),
   },
+  subscriptions: { onOwnerSnapshot: vi.fn(() => () => {}), waitForPendingHostBinding: vi.fn(async () => {}) },
 }))
 vi.mock("../../session/session-service", () => ({ desktopSessionService: service }))
 const preferences = vi.hoisted(() => ({ computerEnabled: true, computerAlwaysForeground: false }))
@@ -45,10 +46,10 @@ function fixture() {
   service.sendComputerPrompt.mockClear()
   service.sendPrompt.mockClear()
   service.invalidateComputerView.mockClear()
-  service.subscriptions.onOwnerInvalidated.mockClear()
+  service.bindings.onOwnerInvalidated.mockClear()
   service.controlComputer.mockReset().mockResolvedValue(true)
-  service.subscriptions.getOwnerSessionId.mockReturnValue("session")
-  service.subscriptions.getOwnerSessionRecord.mockReturnValue({ id: "session", status: "idle", metadata: {} })
+  service.bindings.getOwnerSessionId.mockReturnValue("session")
+  service.bindings.getOwnerSessionRecord.mockReturnValue({ id: "session", status: "idle", metadata: {} })
   const source = "http://127.0.0.1:5173/"
   const frame = { url: source + "#/" }
   const contents = Object.assign(new EventEmitter(), { id: 8, mainFrame: frame, isDestroyed: () => false, send: vi.fn() })
@@ -79,8 +80,8 @@ it("waits for input release on disable and reports if release could not be confi
   const disable = update!(event, { setting: "enabled", value: false })
   const reopened = read(event)
   const prompt = { sessionId: "session", id: "during-disable", items: [] }
-  await registration.handler(event, prompt)
-  expect(service.sendPrompt).toHaveBeenCalledWith(prompt)
+  await expect(registration.handler(event, prompt)).rejects.toThrow(/电脑操作暂不可用/)
+  expect(service.sendPrompt).not.toHaveBeenCalled()
   expect(service.sendComputerPrompt).not.toHaveBeenCalled()
   await expect(update!(event, { setting: "enabled", value: true })).rejects.toThrow(/正在更新/)
   cleanup.resolve(false)
@@ -89,28 +90,38 @@ it("waits for input release on disable and reports if release could not be confi
   await expect(update!(event, { setting: "enabled", value: true })).rejects.toThrow(/重启/)
 })
 
-it("preserves ordinary sends without giving Computer to companion, subframe, or navigated document", async () => {
+it("rejects native submission from the companion, subframe, or navigated document", async () => {
   const { registration, contents, frame } = fixture()
-  const input = { sessionId: "session", id: "input", items: [] }
-  await registration.handler({ sender: {}, senderFrame: frame } as never, input)
-  await registration.handler({ sender: contents, senderFrame: { ...frame } } as never, input)
+  const input = { sessionId: "session", id: "input", items: [], requireComputer: true }
+  await expect(registration.handler({ sender: {}, senderFrame: frame } as never, input)).rejects.toThrow(/电脑操作暂不可用/)
+  await expect(registration.handler({ sender: contents, senderFrame: { ...frame } } as never, input)).rejects.toThrow(/电脑操作暂不可用/)
   frame.url = "https://example.test/"
-  await registration.handler({ sender: contents, senderFrame: frame } as never, input)
-  expect(service.sendPrompt).toHaveBeenCalledTimes(3)
+  await expect(registration.handler({ sender: contents, senderFrame: frame } as never, input)).rejects.toThrow(/电脑操作暂不可用/)
+  expect(service.sendPrompt).not.toHaveBeenCalled()
   expect(service.sendComputerPrompt).not.toHaveBeenCalled()
 })
 
-it.each(["steer", "plan", "hidden", "other"] as const)("keeps %s messages on the ordinary path", async scenario => {
+it("does not send through the instance client when a requested Computer binding is unavailable", async () => {
+  const { registration, contents, frame } = fixture()
+  service.bindings.getOwnerSessionRecord.mockReturnValue(undefined)
+  const event = { sender: contents, senderFrame: frame } as never
+  const input = { sessionId: "session", id: "input", items: [], requireComputer: true }
+  await expect(registration.handler(event, input)).rejects.toThrow(/电脑操作暂不可用/)
+  expect(service.sendPrompt).not.toHaveBeenCalled()
+  expect(service.sendComputerPrompt).not.toHaveBeenCalled()
+})
+
+it.each(["steer", "plan", "hidden", "other"] as const)("cannot open the Computer path for %s", async scenario => {
   const { registration, contents, frame, window } = fixture()
   if (scenario === "plan")
-    service.subscriptions.getOwnerSessionRecord.mockReturnValue({ id: "session", status: "idle", metadata: { runtime: { workMode: "plan" } } })
+    service.bindings.getOwnerSessionRecord.mockReturnValue({ id: "session", status: "idle", metadata: { runtime: { workMode: "plan" } } })
   if (scenario === "hidden") window.isVisible = () => false
   const input = {
-    sessionId: scenario === "other" ? "other" : "session", id: "input", items: [],
+    sessionId: scenario === "other" ? "other" : "session", id: "input", items: [], requireComputer: true,
     ...(scenario === "steer" ? { delivery: "steer", expectedActiveRunId: "active" } : {}),
   }
-  await registration.handler({ sender: contents, senderFrame: frame } as never, input)
-  expect(service.sendPrompt).toHaveBeenCalledExactlyOnceWith(input)
+  await expect(registration.handler({ sender: contents, senderFrame: frame } as never, input)).rejects.toThrow(/电脑操作暂不可用/)
+  expect(service.sendPrompt).not.toHaveBeenCalled()
   expect(service.sendComputerPrompt).not.toHaveBeenCalled()
 })
 
@@ -125,17 +136,17 @@ it("shares only from the main chat and drops the picture when the user changes c
   const request = share({ sender: contents, senderFrame: frame } as never)
   await vi.waitFor(() => expect(shareWindowsPicture).toHaveBeenCalledOnce())
   const signal = shareWindowsPicture.mock.calls[0]![1]
-  service.subscriptions.onOwnerInvalidated.mock.calls[0]![0](contents.id, { nextSessionId: "other" })
+  service.bindings.onOwnerInvalidated.mock.calls[0]![0](contents.id)
   expect(signal.aborted).toBe(true)
   captured.resolve({ bytes: new Uint8Array([1, 2]) })
   await expect(request).resolves.toBeNull()
   expect(service.sendComputerPrompt).not.toHaveBeenCalled()
 })
 
-it("revokes the caller scope when the main document leaves and ignores history or subframe navigation", () => {
+it("revokes the caller scope when the main document leaves and ignores history or subframe navigation", async () => {
   const { registration, contents, frame } = fixture()
-  const input = { sessionId: "session", id: "input", items: [] }
-  registration.handler({ sender: contents, senderFrame: frame } as never, input)
+  const input = { sessionId: "session", id: "input", items: [], requireComputer: true }
+  await registration.handler({ sender: contents, senderFrame: frame } as never, input)
   expect(service.sendComputerPrompt).toHaveBeenCalledExactlyOnceWith(contents, input, expect.any(Function), expect.any(AbortSignal),
     expect.objectContaining({ authorizeApp: expect.any(Function), chooseTarget: expect.any(Function) }))
   const [, , authorize, signal] = service.sendComputerPrompt.mock.calls[0]!
@@ -152,13 +163,13 @@ it("revokes the caller scope when the main document leaves and ignores history o
 it("scopes an app approval to its original chat and rejects the reply after a switch", async () => {
   const { registration, registrations, contents, frame } = fixture()
   const event = { sender: contents, senderFrame: frame } as never
-  registration.handler(event, { sessionId: "session", id: "input", items: [] })
+  await registration.handler(event, { sessionId: "session", id: "input", items: [], requireComputer: true })
   const [, , , , interaction] = service.sendComputerPrompt.mock.calls[0]!
   const authorization = interaction.authorizeApp({ id: "calculator", name: "计算器" }, new AbortController().signal, "session")
   const { prompt } = contents.send.mock.lastCall![1]
   expect(prompt).toMatchObject({ kind: "authorize", sessionId: "session", appName: "计算器" })
   const reply = registrations.find(item => item.channel === IpcChannels.computerReply)!.handler
-  service.subscriptions.getOwnerSessionId.mockReturnValue("other")
+  service.bindings.getOwnerSessionId.mockReturnValue("other")
   expect(reply(event, { id: prompt.id, choice: "always" })).toBe(false)
   await expect(authorization).resolves.toBe(false)
   expect(contents.send.mock.lastCall![1]).toEqual({ type: "dismissed", id: prompt.id })
@@ -167,7 +178,7 @@ it("scopes an app approval to its original chat and rejects the reply after a sw
 it("only accepts controls for the exact run visible to the owning main chat", async () => {
   const { registration, registrations, contents, frame } = fixture()
   const event = { sender: contents, senderFrame: frame } as never
-  registration.handler(event, { sessionId: "session", id: "input", items: [] })
+  await registration.handler(event, { sessionId: "session", id: "input", items: [], requireComputer: true })
   const [, , , , interaction] = service.sendComputerPrompt.mock.calls[0]!
   interaction.publishActivity("session", { runId: "new", phase: "paused" })
   const get = registrations.find(item => item.channel === IpcChannels.computerActivityGet)!.handler
@@ -179,18 +190,17 @@ it("only accepts controls for the exact run visible to the owning main chat", as
   const resume = { sessionId: "session", runId: "new", action: "resume" }
   await expect(control(event, resume)).resolves.toBe(true)
   expect(service.controlComputer).toHaveBeenCalledExactlyOnceWith(resume)
-  service.subscriptions.getOwnerSessionId.mockReturnValue("other")
+  service.bindings.getOwnerSessionId.mockReturnValue("other")
   expect(get(event, "session")).toBeNull()
   expect(control(event, resume)).toBe(false)
 })
 
-it("revokes a view's Computer submissions on switching or hiding before the first activity arrives", () => {
+it("releases Computer input on hiding before the first activity arrives", async () => {
   const { registration, contents, frame, window } = fixture()
-  registration.handler({ sender: contents, senderFrame: frame } as never, { sessionId: "session", id: "input", items: [] })
-  const invalidate = service.subscriptions.onOwnerInvalidated.mock.calls[0]?.[0]
+  await registration.handler({ sender: contents, senderFrame: frame } as never, { sessionId: "session", id: "input", items: [], requireComputer: true })
+  const invalidate = service.bindings.onOwnerInvalidated.mock.calls[0]?.[0]
   expect(invalidate).toBeTypeOf("function")
-  invalidate!(contents.id, { nextSessionId: "other" })
-  expect(service.invalidateComputerView).toHaveBeenCalledExactlyOnceWith("other")
+  invalidate!(contents.id)
   window.emit("hide")
   expect(service.invalidateComputerView).toHaveBeenLastCalledWith(undefined)
 })

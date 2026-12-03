@@ -7,6 +7,7 @@ export type {
   TerminalRuntime,
   TerminalSessionInfo,
   TerminalSessionStatus,
+  TerminalShellPreferences,
   TerminalSignal,
   TerminalSignalRequest,
   TerminalScope,

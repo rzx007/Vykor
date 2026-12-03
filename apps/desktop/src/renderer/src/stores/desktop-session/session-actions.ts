@@ -1,5 +1,5 @@
+import { withProjectClient } from "./helpers"
 import { toast } from "@renderer/lib/toast"
-import { reconcileSubmittedDrafts } from "./composer-draft-state"
 import type { UpdateDesktopSessionPermissionModeInput } from "@shared/session-types"
 import { forgetSessionActivity } from "./activity-state"
 import { saveActivityPersistence } from "./activity-persistence"
@@ -21,14 +21,16 @@ import {
   failOperation,
   removeOperation,
 } from "./operation-state"
-import { clearPersistedActiveSessionId, writePersistedActiveSessionId } from "./persistence"
+import { clearPersistedActiveSessionId } from "./persistence"
 import { createStartSessionAction } from "./start-session-action"
-import {
-  acceptActiveSessionView,
-  reconcileRuntimeWithView,
-  releaseAcknowledgedRuntime,
-} from "./session-view-state"
+import { releaseAcknowledgedRuntime } from "./session-view-state"
 import { parseDesktopContextUsageSnapshot } from "@shared/parse-context-usage-snapshot"
+import { sidebarQuery } from "./sidebar-query"
+import { destroyOwnedTemporary, ordinarySessionWrite } from "./ordinary-operation"
+import { saveComposerRecovery } from "./composer-recovery"
+import { desktopSessionRecord } from "@shared/session-view"
+import type { SessionRecord, SessionWriteOperation } from "@vykor/protocol"
+import { VykorApiError } from "@rzx/client"
 import type {
   DesktopSessionRuntime,
   DesktopSessionState,
@@ -38,6 +40,7 @@ import type {
 
 interface SessionActionsContext extends DesktopStoreContext {
   scheduleSelectedProjectGitRefresh: (force: boolean) => void
+  readDirectSession: (refresh?: boolean) => Promise<void>
 }
 
 type OpenSessionResult = "applied" | "cancelled" | "failed"
@@ -45,7 +48,6 @@ type OpenSessionResult = "applied" | "cancelled" | "failed"
 export function createSessionActions(context: SessionActionsContext): SessionActions {
   const { get, set, projectDetailsCoordinator } = context
   let primaryNavigationGeneration = 0
-  let defaultSettingsGeneration = 0
   let contextUsageGeneration = 0
   let latestContextUsageRequest: Promise<boolean | void> | undefined
   const runtimeConfigGeneration = new Map<string, number>()
@@ -55,7 +57,32 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
     runtimeConfigGeneration.set(sessionId, generation)
     return generation
   }
-  let defaultSettingsWrite: Promise<void> = Promise.resolve()
+  const writeSession = async (
+    sessionId: string,
+    operation: SessionWriteOperation,
+    submit: Parameters<typeof ordinarySessionWrite<SessionRecord>>[3],
+    isCurrent?: () => boolean
+  ) => {
+    const state = get()
+    const session =
+      state.sessionView?.session.id === sessionId
+        ? state.sessionView.session
+        : [...state.sessions, ...state.archivedSessions].find((item) => item.id === sessionId)
+    const active = state.activeSessionId === sessionId
+    const selection = primaryNavigationGeneration
+    const record = await ordinarySessionWrite(
+      sessionId,
+      operation,
+      {
+        access:
+          state.sessionReadAccess?.sessionID === sessionId ? state.sessionReadAccess : undefined,
+        isCurrent: () =>
+          (!active || primaryNavigationGeneration === selection) && (!isCurrent || isCurrent()),
+      },
+      submit
+    )
+    return desktopSessionRecord(record, session?.workspaceMode === "outside_project")
+  }
   const advancePrimaryNavigation = (): number => {
     primaryNavigationGeneration += 1
     return primaryNavigationGeneration
@@ -76,6 +103,8 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       return {
         activeSessionId: sessionId,
         sessionView: null,
+        sessionReadAccess: undefined,
+        sessionReadError: undefined,
         contextUsageSnapshot: null,
         sessionRuntimes: {
           ...state.sessionRuntimes,
@@ -91,69 +120,14 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       }
     })
     try {
-      const view = await window.desktop.sessions.open(sessionId)
-      let opened = false
-      set((state) => {
-        const runtime = state.sessionRuntimes[sessionId]
-        const operation = runtime?.operations[operationId]
-        if (!operation || operation.phase !== "pending") {
-          // A session update can settle the open operation before its reply arrives.
-          opened = !operation && state.activeSessionId === sessionId &&
-            state.sessionView?.session.id === sessionId
-          return state
-        }
-        if (state.activeSessionId !== sessionId) {
-          return {
-            sessionRuntimes: {
-              ...state.sessionRuntimes,
-              [sessionId]: removeOperation(runtime, operationId),
-            },
-          }
-        }
-
-        const acceptedView = acceptActiveSessionView(state.activeSessionId, state.sessionView, view)
-        const settledRuntime = reconcileRuntimeWithView(removeOperation(runtime, operationId), view)
-        opened = acceptedView?.session.id === sessionId
-        if (acceptedView !== view) {
-          return {
-            sessionRuntimes: {
-              ...state.sessionRuntimes,
-              [sessionId]: settledRuntime,
-            },
-          }
-        }
-
-        const workspace = resolveSessionWorkspace(state.projects, view.session)
-        const ownsProjectSelection = projectDetailsCoordinator.ownsSelection(
-          projectSelectionGeneration
-        )
-        return {
-          ...(ownsProjectSelection ? workspace : {}),
-          ...reconcileSubmittedDrafts(state, view),
-          sessionView: view,
-          selectedModel: view.session.model,
-          selectedProvider: sessionProvider(view.session, state.defaultProvider),
-          selectedPermissionMode: sessionPermissionMode(view.session, state.defaultPermissionMode),
-          selectedWorkMode: sessionWorkMode(view.session),
-          selectedEffort: sessionEffort(view.session),
-          sessions:
-            view.session.status === "archived"
-              ? state.sessions.filter((session) => session.id !== view.session.id)
-              : upsertSession(state.sessions, view.session),
-          archivedSessions:
-            view.session.status === "archived"
-              ? upsertSession(state.archivedSessions, view.session)
-              : state.archivedSessions,
-          sessionRuntimes: {
-            ...state.sessionRuntimes,
-            [sessionId]: settledRuntime,
-          },
-        }
-      })
-      if (!opened || navigationGeneration !== primaryNavigationGeneration) return "cancelled"
+      await context.readDirectSession(true)
+      const view = get().sessionView
+      if (view?.session.id !== sessionId || navigationGeneration !== primaryNavigationGeneration)
+        return "cancelled"
+      if (projectDetailsCoordinator.ownsSelection(projectSelectionGeneration))
+        set((state) => resolveSessionWorkspace(state.projects, view.session))
 
       get().markActivitySessionRead(sessionId)
-      if (view.session.storage !== "memory") writePersistedActiveSessionId(sessionId)
       const workspace = resolveSessionWorkspace(get().projects, view.session)
       if (
         workspace.selectedProject &&
@@ -161,30 +135,27 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       ) {
         const projectId = workspace.selectedProject.id
         const projectDetailsGeneration = projectDetailsCoordinator.beginDetails(projectId)
-        try {
-          const details = await window.desktop.sessions.inspectProject(
-            workspace.selectedProject.path
-          )
-          if (
-            get().activeSessionId !== sessionId ||
-            get().selectedProject?.id !== projectId ||
-            !projectDetailsCoordinator.ownsDetails(projectId, projectDetailsGeneration)
-          )
-            return "cancelled"
-          set((state) => ({
-            projects: upsertProject(state.projects, details.project),
-            selectedProject: details.project,
-            selectedProjectGit: details.git ?? Boolean(details.branch || details.branches?.length),
-            selectedProjectGitCheckedAt: Date.now(),
-            branch: details.branch,
-            branches: details.branches ?? [],
-          }))
-        } catch {
-          if (
-            get().activeSessionId === sessionId &&
-            get().selectedProject?.id === projectId &&
-            projectDetailsCoordinator.ownsDetails(projectId, projectDetailsGeneration)
-          ) {
+        const path = workspace.selectedProject.path
+        const isCurrent = () =>
+          primaryNavigationGeneration === navigationGeneration &&
+          get().activeSessionId === sessionId &&
+          get().selectedProject?.id === projectId &&
+          projectDetailsCoordinator.ownsDetails(projectId, projectDetailsGeneration)
+        const inspectProject = async () => {
+          try {
+            const details = await withProjectClient((projects, signal) => projects.inspect({ path }, { signal }))
+            if (!isCurrent()) return "cancelled"
+            set((state) => ({
+              projects: upsertProject(state.projects, details.project),
+              selectedProject: details.project,
+              selectedProjectGit:
+                details.git ?? Boolean(details.branch || details.branches?.length),
+              selectedProjectGitCheckedAt: Date.now(),
+              branch: details.branch,
+              branches: details.branches ?? [],
+            }))
+          } catch {
+            if (!isCurrent()) return
             set({
               selectedProjectGit: false,
               selectedProjectGitCheckedAt: Date.now(),
@@ -192,7 +163,9 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
               branches: [],
             })
           }
+          return undefined
         }
+        void inspectProject()
       }
       return "applied"
     } catch (error) {
@@ -203,7 +176,10 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
         if (!operation || operation.phase !== "pending") {
           return state
         }
-        if (state.activeSessionId !== sessionId) {
+        if (
+          state.activeSessionId !== sessionId ||
+          navigationGeneration !== primaryNavigationGeneration
+        ) {
           return {
             sessionRuntimes: {
               ...state.sessionRuntimes,
@@ -233,15 +209,27 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
     if (get().pendingModeChanges[sessionId]) throw new Error("模式正在保存，请稍后再试。")
     set((state) => ({ pendingModeChanges: { ...state.pendingModeChanges, [sessionId]: true } }))
     try {
-      const session = await window.desktop.sessions.updatePermissionMode(input)
+      const { permissionMode, workMode } = input
+      const session = await writeSession(
+        sessionId,
+        "session.configure",
+        (connection, target, options) =>
+          connection.configure({ ...target, permissionMode, workMode }, options),
+        isCurrent
+      )
       if (isCurrent && !isCurrent()) return
       set((state) => ({
         sessions: upsertSession(state.sessions, session),
-        ...(state.activeSessionId === sessionId ? {
-          selectedPermissionMode: sessionPermissionMode(session, state.selectedPermissionMode),
-          selectedWorkMode: sessionWorkMode(session),
-        } : {}),
-        sessionView: state.sessionView?.session.id === sessionId ? { ...state.sessionView, session } : state.sessionView,
+        ...(state.activeSessionId === sessionId
+          ? {
+              selectedPermissionMode: sessionPermissionMode(session, state.selectedPermissionMode),
+              selectedWorkMode: sessionWorkMode(session),
+            }
+          : {}),
+        sessionView:
+          state.sessionView?.session.id === sessionId
+            ? { ...state.sessionView, session }
+            : state.sessionView,
       }))
     } catch (error) {
       toast.error("模式未能保存", errorMessage(error))
@@ -254,7 +242,7 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
   return {
     async startNewConversation() {
       advancePrimaryNavigation()
-      await window.desktop.sessions.close()
+      void window.desktop.sessions.unbindHostSession?.().catch(() => undefined)
       clearPersistedActiveSessionId()
       const newConversationRuntime = createEmptySessionRuntime()
       set((state) => {
@@ -285,35 +273,10 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
     },
 
     async selectPermissionMode(permissionMode) {
-      const generation = ++defaultSettingsGeneration
-      const navigationGeneration = primaryNavigationGeneration
-      set((state) => ({ pendingModeChanges: { ...state.pendingModeChanges, new: true } }))
-      try {
-        const request = defaultSettingsWrite.then(() =>
-          window.desktop.sessions.setDefaultPermissionMode({ permissionMode })
-        )
-        defaultSettingsWrite = request.then(
-          () => undefined,
-          () => undefined
-        )
-        await request
-        if (generation !== defaultSettingsGeneration) return
-        set((state) => ({
-          defaultPermissionMode: permissionMode,
-          ...(!state.activeSessionId && navigationGeneration === primaryNavigationGeneration
-            ? {
-                selectedPermissionMode: permissionMode,
-                newSessionModes: { ...state.newSessionModes, permissionMode },
-              }
-            : {}),
-        }))
-      } catch (error) {
-        if (generation !== defaultSettingsGeneration) return
-        toast.error("批准方式未能保存", errorMessage(error))
-      } finally {
-        if (generation === defaultSettingsGeneration)
-          set((state) => ({ pendingModeChanges: { ...state.pendingModeChanges, new: false } }))
-      }
+      set((state) => ({
+        selectedPermissionMode: permissionMode,
+        newSessionModes: { ...state.newSessionModes, permissionMode },
+      }))
     },
 
     selectWorkMode(workMode) {
@@ -331,11 +294,16 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       const generation = nextRuntimeConfigGeneration(sessionId)
       const previousContextWindow =
         get().activeSessionId === sessionId ? get().contextUsageSnapshot?.contextWindow : undefined
-      const session = await window.desktop.sessions.updateModel({
+      const session = await writeSession(
         sessionId,
-        model: model.id,
-        provider: model.providerName,
-      })
+        "session.configure",
+        (connection, input, options) =>
+          connection.configure(
+            { ...input, model: model.id, provider: model.providerName },
+            options
+          ),
+        isCurrent
+      )
       if (isCurrent && !isCurrent()) return
       if (runtimeConfigGeneration.get(sessionId) !== generation) return
       set((state) => ({
@@ -364,7 +332,12 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
 
     async updateSessionEffort(sessionId, effort, isCurrent) {
       const generation = nextRuntimeConfigGeneration(sessionId)
-      const session = await window.desktop.sessions.updateEffort({ sessionId, effort })
+      const session = await writeSession(
+        sessionId,
+        "session.configure",
+        (connection, input, options) => connection.configure({ ...input, effort }, options),
+        isCurrent
+      )
       if (isCurrent && !isCurrent()) return
       if (runtimeConfigGeneration.get(sessionId) !== generation) return
       set((state) => ({
@@ -381,7 +354,12 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
     async updateSessionPluginSelection(sessionId, preferences, isCurrent) {
       const generation = (pluginSelectionGeneration.get(sessionId) ?? 0) + 1
       pluginSelectionGeneration.set(sessionId, generation)
-      const session = await window.desktop.sessions.updatePluginSelection({ sessionId, ...preferences })
+      const session = await writeSession(
+        sessionId,
+        "session.configure",
+        (connection, input, options) => connection.configure({ ...input, ...preferences }, options),
+        isCurrent
+      )
       if (isCurrent && !isCurrent()) return
       if (pluginSelectionGeneration.get(sessionId) !== generation) return
       set((state) => ({
@@ -414,8 +392,7 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       )
         return
       try {
-        const view = await window.desktop.sessions.open(sessionId)
-        if (get().activeSessionId === sessionId) get().applySessionUpdate(view)
+        await context.readDirectSession(true)
       } catch (error) {
         // A resync is only a recovery read. It must not replace a user-owned open error.
         if (options?.throwOnError) throw error
@@ -424,7 +401,7 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
 
     async startConversationFrom(session) {
       advancePrimaryNavigation()
-      await window.desktop.sessions.close()
+      void window.desktop.sessions.unbindHostSession?.().catch(() => undefined)
       clearPersistedActiveSessionId()
       const workspace = resolveSessionWorkspace(get().projects, session)
       const newConversationRuntime = createEmptySessionRuntime()
@@ -454,11 +431,74 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       if (!sessionId) throw new Error("会话 ID 不能为空")
       const navigationOwnerSessionId = get().activeSessionId
       const navigationOwnerGeneration = primaryNavigationGeneration
-      const session = await window.desktop.sessions.fork({
+      const session = await writeSession(
         sessionId,
-        ...(options?.beforeMessageId ? { beforeMessageId: options.beforeMessageId } : {}),
-        ...(options?.afterMessageId ? { afterMessageId: options.afterMessageId } : {}),
-      })
+        "session.fork",
+        async (connection, input, request) => {
+          await get().restoreComposerRecovery()
+          const key = JSON.stringify([
+            get().sessionView?.libraryID,
+            sessionId,
+            options?.beforeMessageId,
+            options?.afterMessageId,
+          ])
+          const previous = get().pendingForks[key]
+          const forkID =
+            typeof previous === "string"
+              ? previous
+              : (previous?.forkID ?? "fork-" + crypto.randomUUID())
+          const prepared = await connection.prepare(
+            {
+              ...input,
+              ...options,
+              forkID,
+              ...(typeof previous === "object"
+                ? { recovery: previous.recovery }
+                : typeof previous === "string"
+                  ? { libraryID: JSON.parse(key)[0] }
+                  : {}),
+            },
+            request
+          )
+          set((state) => ({
+            pendingForks: { ...state.pendingForks, [key]: { forkID, recovery: prepared.recovery } },
+          }))
+          if (!(await saveComposerRecovery(get())))
+            throw new Error("分支创建记录未保存，本次未提交。")
+          request.signal.throwIfAborted()
+          if (
+            navigationOwnerSessionId === sessionId &&
+            primaryNavigationGeneration !== navigationOwnerGeneration
+          )
+            throw new Error("原会话选择已切换，请核对后重试。")
+          const forget = () => {
+            set((state) => {
+              if (
+                (typeof state.pendingForks[key] === "string"
+                  ? state.pendingForks[key]
+                  : (state.pendingForks[key] as { forkID: string } | undefined)?.forkID) !== forkID
+              )
+                return state
+              const { [key]: _, ...pendingForks } = state.pendingForks
+              return { pendingForks }
+            })
+            void saveComposerRecovery(get())
+          }
+          try {
+            const saved = await connection.fork(prepared, request)
+            forget()
+            return saved
+          } catch (error) {
+            if (
+              error instanceof VykorApiError &&
+              error.status === 410 &&
+              (error.body as { code?: unknown } | null)?.code === "ordinary_fork_deleted"
+            )
+              forget()
+            throw error
+          }
+        }
+      )
       set((state) => ({
         sessions: upsertSession(state.sessions, session),
         archivedSessions: state.archivedSessions.filter((item) => item.id !== session.id),
@@ -475,7 +515,12 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
     async renameSession(sessionId, title) {
       const normalizedTitle = title.replace(/\s+/g, " ").trim()
       if (!normalizedTitle) return
-      const session = await window.desktop.sessions.rename({ sessionId, title: normalizedTitle })
+      const session = await writeSession(
+        sessionId,
+        "session.rename",
+        (connection, input, options) =>
+          connection.rename({ ...input, title: normalizedTitle }, options)
+      )
       set((state) => ({
         sessions: upsertSession(state.sessions, session),
         sessionView:
@@ -488,10 +533,9 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
     async togglePinSession(sessionId) {
       const existing = get().sessions.find((session) => session.id === sessionId)
       if (!existing) return
-      const session = await window.desktop.sessions.setPinned({
-        sessionId,
-        pinned: !isSessionPinned(existing),
-      })
+      const session = await writeSession(sessionId, "session.pin", (connection, input, options) =>
+        connection.pin({ ...input, pinned: !isSessionPinned(existing) }, options)
+      )
       set((state) => ({
         sessions: upsertSession(state.sessions, session),
         sessionView:
@@ -506,7 +550,11 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       if (!existing) return
       const invalidatesPrimaryNavigation = get().activeSessionId === sessionId
       if (invalidatesPrimaryNavigation) advancePrimaryNavigation()
-      const archived = await window.desktop.sessions.archive(sessionId)
+      const archived = await writeSession(
+        sessionId,
+        "session.archive",
+        (connection, input, options) => connection.archive(input, options)
+      )
       const isActive = get().activeSessionId === sessionId
       set((state) => ({
         ...(isActive ? resolveSessionWorkspace(state.projects, existing) : {}),
@@ -539,7 +587,22 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       if (!existing) return
       const invalidatesPrimaryNavigation = get().activeSessionId === sessionId
       if (invalidatesPrimaryNavigation) advancePrimaryNavigation()
-      const deletedSessionIds = await window.desktop.sessions.delete(sessionId)
+      const state = get()
+      const expected = {
+        access:
+          state.sessionReadAccess?.sessionID === sessionId ? state.sessionReadAccess : undefined,
+      }
+      const deletedSessionIds =
+        existing.storage === "memory"
+          ? await destroyOwnedTemporary(sessionId, expected, existing.parentId).then(() => [
+              sessionId,
+            ])
+          : await ordinarySessionWrite(
+              sessionId,
+              "session.delete",
+              expected,
+              (connection, input, options) => connection.delete(input, options)
+            )
       const deleted = new Set(deletedSessionIds)
       const activeSessionId = get().activeSessionId
       const isActive = activeSessionId !== null && deleted.has(activeSessionId)
@@ -578,6 +641,8 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
 
     startSession: createStartSessionAction(context, {
       navigationGeneration: () => primaryNavigationGeneration,
+      projectSelection: projectDetailsCoordinator.currentSelection,
+      ownsProjectSelection: projectDetailsCoordinator.ownsSelection,
       advancePrimaryNavigation,
       openPrimarySession,
     }),
@@ -585,11 +650,10 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
     refreshContextUsage(options) {
       const generation = ++contextUsageGeneration
       const state = get()
-      const cwd =
-        state.sessionView?.session.cwd ??
-        state.selectedProject?.path ??
-        state.outsideProjectWorkspaceRoot
       const sessionId = state.activeSessionId ?? undefined
+      const connection = sidebarQuery.connection
+      const access =
+        state.sessionReadAccess?.sessionID === sessionId ? state.sessionReadAccess : undefined
       const request = (async (): Promise<boolean | void> => {
         let parsed: ReturnType<typeof parseDesktopContextUsageSnapshot> = null
         try {
@@ -598,22 +662,35 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
           if (generation !== contextUsageGeneration) return latestContextUsageRequest
           if (fromCatalog !== undefined) {
             parsed = parseDesktopContextUsageSnapshot(fromCatalog)
-          } else if (cwd && typeof window.desktop.sessions.getContextUsage === "function") {
+          } else if (connection && !state.selectedProject?.localOnly) {
             parsed = parseDesktopContextUsageSnapshot(
-              await window.desktop.sessions.getContextUsage({
-                cwd,
-                ...(sessionId ? { sessionId } : {}),
-                ...(options?.refresh !== undefined ? { refresh: options.refresh } : {}),
-                ...(options?.previousContextWindow !== undefined
-                  ? { previousContextWindow: options.previousContextWindow }
-                  : {}),
-              })
+              (
+                await connection.contextUsage(
+                  {
+                    ...(sessionId
+                      ? { sessionID: sessionId }
+                      : state.workspaceMode === "project"
+                        ? { projectId: state.selectedProject?.id }
+                        : {}),
+                    ...(options?.refresh !== undefined ? { refresh: options.refresh } : {}),
+                    ...(options?.previousContextWindow !== undefined
+                      ? { previousContextWindow: options.previousContextWindow }
+                      : {}),
+                  },
+                  { signal: access?.signal }
+                )
+              ).snapshot
             )
           }
         } catch {
           // 保留上次成功快照，由显式打开面板的调用方显示失败。
         }
-        if ((get().activeSessionId ?? undefined) !== sessionId) return
+        if (
+          (get().activeSessionId ?? undefined) !== sessionId ||
+          connection?.signal.aborted ||
+          access?.signal.aborted
+        )
+          return
         // 后台刷新接替了同会话读取时，让面板等待最新结果，不能提前结束加载。
         if (generation !== contextUsageGeneration) return latestContextUsageRequest
         if (!parsed) return false
@@ -624,7 +701,6 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       return request
     },
   }
-
 }
 
 function removeSessionRuntimes(

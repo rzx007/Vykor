@@ -308,10 +308,17 @@ describe("local service management", () => {
   it("registers SDK control writes before waiting for the registry lock and releases ownership after timeout", async () => {
     const root = join(directory, ".vykor"), registry = join(root, "data", "daemon", "registry.json");
     const control = await acquireStartupLock(registry, Date.now() + 5000);
+    const admitted = Promise.withResolvers<void>();
+    const acquire = rootWriters.acquireDataRootWriter;
+    vi.spyOn(rootWriters, "acquireDataRootWriter").mockImplementation(async input => {
+      const lease = await acquire(input);
+      admitted.resolve();
+      return lease;
+    });
     const pending = Service.ensure({ env: { HOME: directory, USERPROFILE: directory }, command: ["must-not-start"], timeoutMs: 1800 }).catch(error => error);
     try {
-      let writers: Awaited<ReturnType<typeof listDataRootWriters>> = [];
-      for (let count = 0; count < 10 && !writers.length; count++) { await sleep(20); writers = await withDataRootLock(directory, () => listDataRootWriters(root)); }
+      await Promise.race([admitted.promise, pending.then(error => { throw error; })]);
+      const writers = await withDataRootLock(directory, () => listDataRootWriters(root));
       expect(writers).toMatchObject([{ kind: "sdk-control", pid: process.pid }]);
       // Migration holding home sees busy and can refuse without acquiring control.
       await withDataRootLock(directory, async () => { expect(await listDataRootWriters(root)).toHaveLength(1); });

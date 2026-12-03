@@ -1,46 +1,57 @@
 import { useEffect, useState } from "react"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import type { DesktopComposerCatalog } from "@shared/session-types"
+import { parseDesktopContextUsageSnapshot } from "@shared/parse-context-usage-snapshot"
+import { useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
+import type { SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
 
-export function useComposerCatalog(cwd: string | null, enabled = true, sessionId?: string) {
+export function useComposerCatalog(cwd: string | null, enabled = true, sessionId?: string, auxiliary?: SessionReadAccess) {
+  const connection = useSidebarConnection()
+  const project = useDesktopSessionStore(state => state.workspaceMode === "project" ? state.selectedProject : null)
+  const primary = useDesktopSessionStore(state => state.sessionReadAccess)
+  const access = auxiliary ?? (primary?.sessionID === sessionId ? primary : undefined)
+  const projectId = sessionId ? undefined : project?.id
   const [snapshot, setSnapshot] = useState<
-    (DesktopComposerCatalog & { cwd: string; sessionId?: string; error?: string }) | null
+    (DesktopComposerCatalog & {
+      cwd: string; sessionId?: string; projectId?: string; connection: typeof connection; access?: SessionReadAccess; error?: string
+    }) | null
   >(null)
 
   useEffect(() => {
-    if (!cwd || !enabled) return
-    let cancelled = false
+    if (!cwd || !enabled || !connection || project?.localOnly || (sessionId && !access)) return
+    const current = new AbortController()
+    const signal = AbortSignal.any([current.signal, connection.signal, ...(access ? [access.signal] : [])])
     // Give React's development-mode effect cleanup a chance to discard the first load.
     queueMicrotask(() => {
-      if (cancelled) return
+      if (signal.aborted) return
       const state = useDesktopSessionStore.getState()
-      if (sessionId && state.activeSessionId !== sessionId) return
-      const request = sessionId
-        ? window.desktop.sessions.getComposerCatalog(cwd, sessionId)
-        : window.desktop.sessions.getComposerCatalog(cwd)
-      if (sessionId) {
+      if (sessionId && !auxiliary && state.activeSessionId !== sessionId) return
+      const request = connection.composerCatalog(sessionId ? { sessionID: sessionId } : { projectId }, { signal })
+      if (sessionId && !auxiliary) {
         void state.refreshContextUsage({
           fromCatalog: request.then(
-            ({ contextUsage }) => cancelled ? null : contextUsage,
-            () => cancelled ? null : undefined
+            ({ contextUsage }) => signal.aborted ? null : parseDesktopContextUsageSnapshot(contextUsage),
+            () => signal.aborted ? null : undefined
           ),
         })
       }
       void request.then(
         (catalog) => {
-          if (!cancelled) setSnapshot({ cwd, sessionId, ...catalog })
+          if (!signal.aborted) setSnapshot({ cwd, sessionId, projectId, connection, access, ...catalog,
+            contextUsage: parseDesktopContextUsageSnapshot(catalog.contextUsage) })
         },
         () => {
-          if (!cancelled) {
-            setSnapshot({ cwd, sessionId, commands: [], plugins: [], error: "命令或插件列表暂时无法加载，请稍后重试。" })
+          if (!signal.aborted) {
+            setSnapshot({ cwd, sessionId, projectId, connection, access, commands: [], plugins: [],
+              error: "命令或插件列表暂时无法加载，请稍后重试。" })
           }
         }
       )
     })
-    return () => {
-      cancelled = true
-    }
-  }, [cwd, enabled, sessionId])
+    return () => current.abort()
+  }, [cwd, enabled, sessionId, connection, projectId, project?.localOnly, access, auxiliary])
 
-  return snapshot?.cwd === cwd && (!snapshot.error || snapshot.sessionId === sessionId) ? snapshot : null
+  return enabled && snapshot?.cwd === cwd && snapshot.connection === connection && snapshot.sessionId === sessionId &&
+    snapshot.projectId === projectId && snapshot.access === access &&
+    (!sessionId || access && !access.signal.aborted) ? snapshot : null
 }

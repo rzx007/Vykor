@@ -1,10 +1,12 @@
 import {
   computeNextScheduledTime,
+  ScheduleConflictError,
   validateScheduledRecurrence,
 } from "@vykor/services";
-import type { CreateScheduledRunInput, UpdateScheduledRunInput, CreateScheduledTaskInput as CreateScheduledTaskCommand, UpdateScheduledTaskInput as UpdateScheduledTaskCommand } from "@vykor/services";
+import type { CreateScheduledRunInput, ScheduledRunTarget, ScheduledTaskCreationIdentity, ScheduledTaskCreationReceipt, UpdateScheduledRunInput, CreateScheduledTaskInput as CreateScheduledTaskCommand, UpdateScheduledTaskInput as UpdateScheduledTaskCommand } from "@vykor/services";
 import type { CreateScheduledTaskInput, UpdateScheduledTaskInput } from "../application/schedule/inputs.js";
-import type { ScheduledRunRecord, ScheduledTaskRecord } from "@vykor/domain-contracts/schedules";
+import type { ScheduledRunRecord, ScheduledRunRequestAccepted, ScheduledRunRequestResult, ScheduledTaskRecord, ScheduledTaskStatusSummary } from "@vykor/domain-contracts/schedules";
+import { ApplicationError } from "../shared/application-error.js";
 
 const MAX_TIMER_DELAY_MS = 2_147_000_000;
 const DAEMON_RESTART_REASON =
@@ -17,12 +19,21 @@ export interface ScheduledTaskExecutionResult {
 
 export interface ScheduleOperations {
   createTask(input: CreateScheduledTaskCommand): ScheduledTaskRecord;
+  getTaskCreationRequest(requestId: string): ScheduledTaskCreationReceipt | undefined;
+  createTaskForRequest(input: CreateScheduledTaskCommand, request: ScheduledTaskCreationIdentity):
+    { created: true; receipt: Required<ScheduledTaskCreationReceipt> } | { created: false; receipt: ScheduledTaskCreationReceipt };
   getTask(id: string): ScheduledTaskRecord | undefined;
   listTasks(options?: { status?: ScheduledTaskRecord["status"] }): ScheduledTaskRecord[];
-  updateTask(id: string, patch: UpdateScheduledTaskCommand): ScheduledTaskRecord;
+  updateTask(id: string, patch: UpdateScheduledTaskCommand, expectedUpdatedAt?: number): ScheduledTaskRecord;
   deleteTask(id: string): boolean;
   createRun(input: CreateScheduledRunInput): ScheduledRunRecord;
-  listRuns(options?: { taskId?: string; unread?: boolean; limit?: number }): ScheduledRunRecord[];
+  getManualRunRequest(taskId: string, requestId: string): ScheduledRunRequestAccepted | undefined;
+  createManualRunRequest(taskId: string, requestId: string, scheduledFor: number, originalTarget?: ScheduledRunTarget):
+    { created: true; run: ScheduledRunRecord } | { created: false; receipt: ScheduledRunRequestAccepted };
+  getRun(id: string): ScheduledRunRecord | undefined;
+  getRunTarget?(id: string): ScheduledRunTarget | undefined;
+  listRuns(options?: { taskId?: string; unread?: boolean; limit?: number; includes?: (run: ScheduledRunRecord) => boolean }): ScheduledRunRecord[];
+  listActivityRuns(): ScheduledRunRecord[];
   updateRun(id: string, patch: UpdateScheduledRunInput): ScheduledRunRecord;
   linkRunSession(id: string, sessionId: string): ScheduledRunRecord;
   interruptActiveRuns(reason: string): number;
@@ -33,6 +44,7 @@ export interface ScheduledTaskServiceOptions {
   deferStart?: boolean;
   latestEventSeq?: () => number;
   onDurableEvent?: (previousEventSeq: number) => void;
+  resolveRunTarget?: (task: ScheduledTaskRecord) => ScheduledRunTarget;
   execute(
     task: ScheduledTaskRecord,
     run: ScheduledRunRecord,
@@ -40,10 +52,13 @@ export interface ScheduledTaskServiceOptions {
   ): Promise<ScheduledTaskExecutionResult>;
 }
 
+type ScheduledDispatchCheck = (task: ScheduledTaskRecord) => Promise<boolean>;
+
 export class ScheduledTaskService {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly active = new Map<string, Promise<ScheduledRunRecord>>();
-  private shuttingDown = false;
+  private readonly dispatches = new Set<Promise<unknown>>();
+  private closing?: Promise<void>;
   private started: boolean;
 
   constructor(private readonly options: ScheduledTaskServiceOptions) {
@@ -65,27 +80,24 @@ export class ScheduledTaskService {
   }
 
   start(): void {
-    if (this.started || this.shuttingDown) return;
+    if (this.started || this.closing) return;
     this.started = true;
     for (const task of this.options.schedules.listTasks()) this.install(task);
   }
 
-  status(): {
-    running: true;
-    tasks: number;
-    active: number;
-    paused: number;
-    executing: number;
-    unread: number;
-  } {
-    const tasks = this.listTasks();
+  status(scope?: { allowsTask: (task: ScheduledTaskRecord) => boolean; allowsRun: (run: ScheduledRunRecord) => boolean }): ScheduledTaskStatusSummary {
+    const tasks = scope ? this.listTasks().filter(scope.allowsTask) : this.listTasks();
+    const executing = scope ? new Set(this.listActivityRuns()
+      .filter(run => (run.status === "queued" || run.status === "running") &&
+        this.active.has(run.taskId) && scope.allowsRun(run))
+      .map(run => run.taskId)).size : this.active.size;
     return {
       running: true,
       tasks: tasks.length,
       active: tasks.filter((task) => task.status === "active").length,
       paused: tasks.filter((task) => task.status === "paused").length,
-      executing: this.active.size,
-      unread: this.options.schedules.listRuns({ unread: true, limit: 500 })
+      executing,
+      unread: this.options.schedules.listRuns({ unread: true, limit: 500, ...(scope && { includes: scope.allowsRun }) })
         .length,
     };
   }
@@ -103,12 +115,47 @@ export class ScheduledTaskService {
   }
 
   listRuns(
-    options: { taskId?: string; unread?: boolean; limit?: number } = {},
+    options: Parameters<ScheduleOperations["listRuns"]>[0] = {},
   ): ScheduledRunRecord[] {
     return this.options.schedules.listRuns(options);
   }
 
+  getRun(id: string): ScheduledRunRecord {
+    const run = this.options.schedules.getRun(id);
+    if (!run) throw new Error(`Scheduled run not found: ${id}`);
+    return run;
+  }
+
+  getRunTarget(id: string): ScheduledRunTarget | undefined {
+    return this.options.schedules.getRunTarget?.(id);
+  }
+
+  listActivityRuns(): ScheduledRunRecord[] {
+    return this.options.schedules.listActivityRuns();
+  }
+
   createTask(input: CreateScheduledTaskInput): ScheduledTaskRecord {
+    const task = this.options.schedules.createTask(this.taskCommand(input));
+    this.install(task);
+    return task;
+  }
+
+  getTaskCreationRequest(requestId: string) {
+    return this.options.schedules.getTaskCreationRequest(requestId);
+  }
+
+  createTaskForRequest(input: CreateScheduledTaskInput, request: ScheduledTaskCreationIdentity) {
+    const prior = this.getTaskCreationRequest(request.requestId);
+    if (prior) return prior;
+    let command: CreateScheduledTaskCommand;
+    try { command = this.taskCommand(input); }
+    catch (error) { throw new ApplicationError(400, error instanceof Error ? error.message : String(error)); }
+    const result = this.options.schedules.createTaskForRequest(command, request);
+    if (result.created) this.install(result.receipt.task);
+    return result.receipt;
+  }
+
+  private taskCommand(input: CreateScheduledTaskInput): CreateScheduledTaskCommand {
     this.assertAvailable();
     this.validateInput(input);
     const timestamp = Date.now();
@@ -123,17 +170,15 @@ export class ScheduledTaskService {
               timezone: input.timezone,
             },
           );
-    const task = this.options.schedules.createTask({
-      ...input,
-      nextRunAt,
-    });
-    this.install(task);
-    return task;
+    return { ...input, nextRunAt };
   }
 
-  updateTask(id: string, patch: UpdateScheduledTaskInput): ScheduledTaskRecord {
+  updateTask(id: string, patch: UpdateScheduledTaskInput, expectedUpdatedAt?: number): ScheduledTaskRecord {
     this.assertAvailable();
     const current = this.getTask(id);
+    if (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt) {
+      throw new ScheduleConflictError("Scheduled task changed since it was read");
+    }
     const candidate = { ...current, ...patch } as ScheduledTaskRecord;
     const scheduleChanged =
       patch.recurrence !== undefined ||
@@ -162,7 +207,7 @@ export class ScheduledTaskService {
     const task = this.options.schedules.updateTask(id, {
       ...patch,
       ...(scheduleChanged ? { nextRunAt } : {}),
-    });
+    }, expectedUpdatedAt);
     this.install(task);
     return task;
   }
@@ -180,7 +225,44 @@ export class ScheduledTaskService {
   async trigger(id: string): Promise<ScheduledRunRecord> {
     this.assertAvailable();
     const task = this.getTask(id);
-    return await this.startRun(task, "manual", Date.now());
+    return this.trackDispatch(this.startRun(task, "manual", Date.now()));
+  }
+
+  requestRun(taskId: string, requestId: string, checkQueuedDispatch?: ScheduledDispatchCheck): ScheduledRunRequestAccepted {
+    const existing = this.options.schedules.getManualRunRequest(taskId, requestId);
+    if (existing) return existing;
+    this.assertAvailable();
+    const task = this.getTask(taskId);
+    const scheduledFor = Date.now();
+    const queued = this.active.has(taskId) && task.overlapPolicy === "queue";
+    const target = !queued || checkQueuedDispatch ? this.options.resolveRunTarget?.(task) : undefined;
+    const result = this.commitScheduleChange(() =>
+      this.options.schedules.createManualRunRequest(taskId, requestId, scheduledFor, target));
+    if (!result.created) return result.receipt;
+
+    const { run } = result;
+    const checkDispatch = checkQueuedDispatch && (async (latest: ScheduledTaskRecord) => {
+      const latestTarget = this.options.resolveRunTarget?.(latest);
+      return task.destination === latest.destination && task.sessionId === latest.sessionId &&
+        task.projectPaths[0] === latest.projectPaths[0] &&
+        JSON.stringify(target) === JSON.stringify(latestTarget) && await checkQueuedDispatch(latest);
+    });
+    const dispatch = this.startRun(task, "manual", scheduledFor, run, checkDispatch).catch(error => {
+      const current = this.options.schedules.getManualRunRequest(taskId, requestId)?.run;
+      if (current?.status === "queued" || current?.status === "running") {
+        this.commitScheduleChange(() => this.options.schedules.updateRun(run.id, {
+          status: "interrupted", error: String(error), unread: true, finishedAt: Date.now(),
+        }));
+      }
+    }).catch(() => {
+      // If storage is unavailable, startup will mark the remaining queued or running record interrupted.
+    });
+    void this.trackDispatch(dispatch);
+    return { status: "accepted", runId: run.id, run };
+  }
+
+  getRunRequest(taskId: string, requestId: string): ScheduledRunRequestResult {
+    return this.options.schedules.getManualRunRequest(taskId, requestId) ?? { status: "not_received" };
   }
 
   markRunRead(id: string, unread = false): ScheduledRunRecord {
@@ -196,11 +278,17 @@ export class ScheduledTaskService {
     return value;
   }
 
-  async shutdown(): Promise<void> {
-    if (this.shuttingDown) return;
-    this.shuttingDown = true;
+  shutdown(): Promise<void> {
+    if (this.closing) return this.closing;
+    this.closing = Promise.allSettled(this.dispatches).then(() => undefined);
     for (const id of this.timers.keys()) this.clearTimer(id);
-    await Promise.allSettled(this.active.values());
+    return this.closing;
+  }
+
+  private trackDispatch<T>(dispatch: Promise<T>): Promise<T> {
+    const tracked = dispatch.finally(() => { this.dispatches.delete(tracked); });
+    this.dispatches.add(tracked);
+    return tracked;
   }
 
   private install(task: ScheduledTaskRecord): void {
@@ -209,7 +297,7 @@ export class ScheduledTaskService {
       !this.started ||
       task.status !== "active" ||
       task.nextRunAt === undefined ||
-      this.shuttingDown ||
+      this.closing ||
       this.active.has(task.id)
     )
       return;
@@ -226,7 +314,7 @@ export class ScheduledTaskService {
           this.install(latest);
           return;
         }
-        void this.startRun(latest, "scheduled", latest.nextRunAt!);
+        void this.trackDispatch(this.startRun(latest, "scheduled", latest.nextRunAt!));
       },
       Math.min(delay, MAX_TIMER_DELAY_MS),
     );
@@ -237,38 +325,50 @@ export class ScheduledTaskService {
     task: ScheduledTaskRecord,
     cause: ScheduledRunRecord["cause"],
     scheduledFor: number,
+    acceptedRun?: ScheduledRunRecord,
+    checkQueuedDispatch?: ScheduledDispatchCheck,
   ): Promise<ScheduledRunRecord> {
+    if (this.closing) {
+      return this.skipRun(task, cause, scheduledFor, "Skipped because the scheduled task service is shutting down", acceptedRun);
+    }
     const existing = this.active.get(task.id);
     if (existing) {
       if (task.overlapPolicy === "queue") {
-        return await existing.then(() => {
+        return await existing.then(async () => {
           const latest = this.options.schedules.getTask(task.id);
           if (!latest)
             throw new Error(`Scheduled task not found: ${task.id}`);
-          if (this.shuttingDown || latest.status !== "active") {
+          if (this.closing || latest.status !== "active") {
             return this.skipRun(
-              task.id,
+              task,
               cause,
               scheduledFor,
-              this.shuttingDown
+              this.closing
                 ? "Skipped because the scheduled task service is shutting down"
                 : `Skipped because the scheduled task is ${latest.status}`,
+              acceptedRun,
             );
           }
-          return this.startRun(latest, cause, scheduledFor);
+          if (checkQueuedDispatch && (!await checkQueuedDispatch(latest) ||
+            this.options.schedules.getTask(task.id)?.updatedAt !== latest.updatedAt)) {
+            return this.skipRun(task, cause, scheduledFor, "Skipped because the scheduled target could not be authorized", acceptedRun);
+          }
+          return this.startRun(latest, cause, scheduledFor, acceptedRun, checkQueuedDispatch);
         });
       }
       return this.skipRun(
-        task.id,
+        task,
         cause,
         scheduledFor,
         "Skipped because the previous scheduled run is still active",
+        acceptedRun,
       );
     }
-    const run = this.commitScheduleChange(() => this.options.schedules.createRun({
+    const run = acceptedRun ?? this.commitScheduleChange(() => this.options.schedules.createRun({
       taskId: task.id,
       cause,
       scheduledFor,
+      originalTarget: this.options.resolveRunTarget?.(task),
     }));
     const promise = this.executeRun(task, run);
     this.active.set(task.id, promise);
@@ -288,6 +388,7 @@ export class ScheduledTaskService {
     this.commitScheduleChange(() => this.options.schedules.updateRun(run.id, {
       status: "running",
       startedAt: Date.now(),
+      ...(this.options.resolveRunTarget && { originalTarget: this.options.resolveRunTarget(task) }),
     }));
     try {
       const result = await this.options.execute(task, run, (sessionId) => {
@@ -388,18 +489,20 @@ export class ScheduledTaskService {
   }
 
   private skipRun(
-    taskId: string,
+    task: ScheduledTaskRecord,
     cause: ScheduledRunRecord["cause"],
     scheduledFor: number,
     summary: string,
+    acceptedRun?: ScheduledRunRecord,
   ): ScheduledRunRecord {
-    const skipped = this.commitScheduleChange(() => this.options.schedules.createRun({
-      taskId,
+    const skipped = acceptedRun ?? this.commitScheduleChange(() => this.options.schedules.createRun({
+      taskId: task.id,
       cause,
       scheduledFor,
     }));
     return this.commitScheduleChange(() => this.options.schedules.updateRun(skipped.id, {
       status: "skipped",
+      ...(this.options.resolveRunTarget && { originalTarget: this.options.resolveRunTarget(task) }),
       summary,
       unread: true,
       finishedAt: Date.now(),
@@ -491,7 +594,7 @@ export class ScheduledTaskService {
   }
 
   private assertAvailable(): void {
-    if (this.shuttingDown)
+    if (this.closing)
       throw new Error("Scheduled task service is shutting down");
   }
 }

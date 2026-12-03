@@ -9,6 +9,7 @@ export type * from "./file-types.js";
 
 /** `VykorClient` 构造参数。 */
 export interface VykorClientOptions {
+  handshakeTimeoutMs?: number;
   /** daemon HTTP 根地址，例如 `http://127.0.0.1:8787`。 */
   baseUrl: string;
   /** Bearer token；与 daemon registry 中的 token 对应。 */
@@ -111,6 +112,8 @@ export interface ListClientMessagePartsOptions {
 
 /** `GET /events` 查询参数。 */
 export interface ListEventsOptions {
+  agentParentId?: string;
+  agentTaskId?: string;
   partView?: "summary";
   cursor?: number;
   afterSeq?: number;

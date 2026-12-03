@@ -116,7 +116,8 @@ export function reconcilePendingPromptSubmissions(
     : undefined
   return Object.fromEntries(
     Object.entries(submissions).flatMap(([id, submission]) => {
-      if (submission.sessionId !== view.session.id) return [[id, submission]]
+      if (submission.sessionId !== view.session.id || submission.libraryID && submission.libraryID !== view.libraryID)
+        return [[id, submission]]
       if (projectedInputIds.has(id) || finishedInputIds.has(id) || followUps?.get(id) === "failed") return []
       if (confirmedInputIds.has(id)) {
         return [[id, { ...submission, phase: "accepted" as const, error: undefined }]]

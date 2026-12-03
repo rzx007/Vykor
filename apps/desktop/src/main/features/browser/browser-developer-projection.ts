@@ -1,6 +1,5 @@
-import type { DeveloperDiagnosticsPage, DeveloperDomView } from "./browser-developer-inspector";
-
-export const DEVELOPER_MAX_RESULT_BYTES = 48 * 1024
+import { BROWSER_DEVELOPER_MAX_RESULT_BYTES } from "@vykor/server/daemon-host"
+import type { DeveloperDiagnosticsPage, DeveloperDomView } from "./browser-developer-inspector"
 
 export const MAX_DOM_NODES = 150
 export const MAX_DOM_DEPTH = 3
@@ -33,8 +32,7 @@ export type RawDomNode = {
 
 const SENSITIVE_ATTRIBUTE =
   /token|secret|password|passwd|credential|api[-_]?key|cvv|cvc|nonce|integrity|authorization/i
-const SENSITIVE_FIELD =
-  /password|secret|token|auth|credential|card|cvv|cvc/i
+const SENSITIVE_FIELD = /password|secret|token|auth|credential|card|cvv|cvc/i
 
 export function toDomView(
   node: RawDomNode | undefined,
@@ -143,13 +141,13 @@ export function sanitizeUrl(value: unknown): string {
 }
 
 export function capDiagnosticsPage(page: DeveloperDiagnosticsPage): DeveloperDiagnosticsPage {
-  if (serializedBytes(page) <= DEVELOPER_MAX_RESULT_BYTES) return page
+  if (serializedBytes(page) <= BROWSER_DEVELOPER_MAX_RESULT_BYTES) return page
   page.truncated = true
   // Drop from the largest stream first, then console, until the page fits.
-  while (serializedBytes(page) > DEVELOPER_MAX_RESULT_BYTES && page.network.length > 0) {
+  while (serializedBytes(page) > BROWSER_DEVELOPER_MAX_RESULT_BYTES && page.network.length > 0) {
     page.network.pop()
   }
-  while (serializedBytes(page) > DEVELOPER_MAX_RESULT_BYTES && page.console.length > 0) {
+  while (serializedBytes(page) > BROWSER_DEVELOPER_MAX_RESULT_BYTES && page.console.length > 0) {
     page.console.pop()
   }
   return page

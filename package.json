@@ -47,6 +47,7 @@
     "@vykor/agent-runtime": "workspace:*",
     "@vykor/api": "workspace:*",
     "@rzx/client": "workspace:*",
+    "@rzx/plugin-view": "workspace:*",
     "@vykor/coordinator": "workspace:*",
     "@vykor/core": "workspace:*",
     "@vykor/execution-node": "workspace:*",
@@ -67,8 +68,7 @@
     "@vykor/permissions": "workspace:*",
     "@vykor/prompts": "workspace:*",
     "@anthropic-ai/sdk": "catalog:",
-    "openai": "catalog:",
-    "@vykor/daemon-admin": "workspace:*"
+    "openai": "catalog:"
   },
   "packageManager": "pnpm@10.30.2"
 }

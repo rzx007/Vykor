@@ -1,7 +1,7 @@
 # Slash Commands Flow
 
 > 状态：当前 daemon/TUI 主线。斜杠命令**不是**通用 `runCommand`；按三层分流。
-> TUI 的 `dispatchSessionCommand` 负责命令的呈现和派发。它用 `@rzx/client` 操作会话和作业，用 `@vykor/daemon-admin` 的对应入口发送管理请求。
+> TUI 的 `dispatchSessionCommand` 负责命令的呈现和派发。它用 `@rzx/client` 的具名资源操作会话、作业和 daemon 管理功能。
 > 命令清单参考 [slash-commands.md](./slash-commands.md)；daemon 协议见 [daemon-application-architecture.md](./daemon-application-architecture.md)、[client-sync-flow.md](./client-sync-flow.md)。
 
 ## 目标

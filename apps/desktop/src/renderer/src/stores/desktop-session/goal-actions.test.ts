@@ -6,6 +6,7 @@ import { useDesktopSessionStore } from "./store"
 import { emptyGoalComposer, forgetSessionGoals } from "./goal-actions"
 import { emptySessionView, resetDesktopSessionStore } from "./store-test-fixtures"
 import { composerDocument, selectComposerDocumentText } from "./composer-document"
+import { sidebarQuery } from "./sidebar-query"
 import {
   NEW_CONVERSATION_SCOPE,
   selectDraftAttachments,
@@ -48,56 +49,80 @@ const deferred = <T>(): { promise: Promise<T>; resolve: (value: T) => void } => 
 }
 
 describe("goal actions", () => {
+  const requests = {
+    getGoal: vi.fn<() => Promise<SessionGoal | null>>(),
+    create: vi.fn<(input: Record<string, unknown>) => Promise<ReturnType<typeof emptySessionView>["session"]>>(),
+    createGoal: vi.fn<(input: Record<string, unknown>) => Promise<SessionGoal>>(),
+    updateGoal: vi.fn<(input: Record<string, unknown>) => Promise<SessionGoal>>(),
+    goalAction: vi.fn<(input: Record<string, unknown>) => Promise<SessionGoal>>(),
+  }
   it("shows a friendly wait message for a resume race without automatically retrying", async () => {
     useDesktopSessionStore.setState({ goalsBySession: { s1: goal("s1", { status: "paused" }) } })
-    vi.mocked(window.desktop.sessions.goalAction).mockRejectedValueOnce(
+    vi.mocked(requests.goalAction).mockRejectedValueOnce(
       new Error("Error invoking remote method 'session:goal:action': VykorApiError: 请先等待用户任务结束")
     )
     await useDesktopSessionStore.getState().applyGoalAction("s1", { action: "resume" })
     expect(useDesktopSessionStore.getState().goalComposersByScope[sessionComposerScope("s1")]?.error)
       .toBe("补充消息仍在排队或处理中，请等待处理结束后再继续目标。")
-    expect(window.desktop.sessions.goalAction).toHaveBeenCalledTimes(1)
+    expect(requests.goalAction).toHaveBeenCalledTimes(1)
   })
   it("follows a refresh requested during a slow GET with one fresh read", async () => {
     const first = deferred<SessionGoal>();
-    vi.mocked(window.desktop.sessions.getGoal).mockReturnValueOnce(first.promise)
+    vi.mocked(requests.getGoal).mockReturnValueOnce(first.promise)
       .mockResolvedValueOnce(goal("s1", { usage: { ...goal().usage, knownTokens: 13, seq: 2 } }));
     const reading = useDesktopSessionStore.getState().refreshGoal("s1");
     const newer = useDesktopSessionStore.getState().refreshGoal("s1");
-    expect(window.desktop.sessions.getGoal).toHaveBeenCalledTimes(1);
+    expect(requests.getGoal).toHaveBeenCalledTimes(1);
     first.resolve(goal("s1", { usage: { ...goal().usage, knownTokens: 10, seq: 1 } }));
     await Promise.all([reading, newer]);
-    expect(window.desktop.sessions.getGoal).toHaveBeenCalledTimes(2);
+    expect(requests.getGoal).toHaveBeenCalledTimes(2);
     expect(useDesktopSessionStore.getState().goalsBySession.s1?.usage).toMatchObject({ knownTokens: 13, seq: 2 });
   });
   it("merges usage independently from an older Goal state", async () => {
     const current = goal("s1", { revision: 8, status: "cancelled", usage: { ...goal().usage, knownTokens: 10, seq: 10 } });
     useDesktopSessionStore.setState({ goalsBySession: { s1: current } });
-    vi.mocked(window.desktop.sessions.getGoal).mockResolvedValue(goal("s1", { revision: 7, status: "active", usage: { ...goal().usage, knownTokens: 11, seq: 11 } }));
+    vi.mocked(requests.getGoal).mockResolvedValue(goal("s1", { revision: 7, status: "active", usage: { ...goal().usage, knownTokens: 11, seq: 11 } }));
     await useDesktopSessionStore.getState().refreshGoal("s1");
     expect(useDesktopSessionStore.getState().goalsBySession.s1).toMatchObject({ revision: 8, status: "cancelled", usage: { knownTokens: 11, seq: 11 } });
-    vi.mocked(window.desktop.sessions.getGoal).mockResolvedValue(goal("s1", { revision: 9, status: "cancelled", usage: { ...goal().usage, knownTokens: 8, seq: 8 } }));
+    vi.mocked(requests.getGoal).mockResolvedValue(goal("s1", { revision: 9, status: "cancelled", usage: { ...goal().usage, knownTokens: 8, seq: 8 } }));
     await useDesktopSessionStore.getState().refreshGoal("s1");
     expect(useDesktopSessionStore.getState().goalsBySession.s1).toMatchObject({ revision: 9, status: "cancelled", usage: { knownTokens: 11, seq: 11 } });
   });
   beforeEach(() => {
     resetDesktopSessionStore()
-    useDesktopSessionStore.setState({ selectedModel: "test", workspaceMode: "outside_project" })
     vi.stubGlobal("window", {
-      desktop: { businessData: businessDataFixture,
-        sessions: {
-          getGoal: vi.fn().mockResolvedValue(null),
-          create: vi.fn().mockResolvedValue(emptySessionView("s1").session),
-          setDefaultPermissionMode: vi.fn().mockResolvedValue(undefined),
-          createGoal: vi.fn().mockResolvedValue(goal()),
-          updateGoal: vi.fn().mockResolvedValue(goal("s1", { revision: 1 })),
-          goalAction: vi.fn().mockResolvedValue(goal("s1", { status: "paused", revision: 1 })),
-        },
-      },
+      desktop: { businessData: businessDataFixture, sessions: {} },
     })
-    useDesktopSessionStore.setState({ openSession: vi.fn().mockResolvedValue(undefined) })
+    requests.getGoal.mockReset().mockResolvedValue(null)
+    requests.create.mockReset().mockResolvedValue(emptySessionView("s1").session)
+    requests.createGoal.mockReset().mockResolvedValue(goal())
+    requests.updateGoal.mockReset().mockResolvedValue(goal("s1", { revision: 1 }))
+    requests.goalAction.mockReset().mockResolvedValue(goal("s1", { status: "paused", revision: 1 }))
+    const connection = sidebarQuery.connect({ baseUrl: "http://127.0.0.1:4310", connectionId: "fixture-connection" })
+    vi.spyOn(connection.platform!.projects, "gitState").mockResolvedValue({
+      git: false, branch: null, branches: [],
+    })
+    Object.assign(connection, {
+      prepare: async <T extends object>(input: T) => ({ ...input, recovery: "test-recovery" }),
+      writeAccess: async () => ({ libraryID: "library", operations: ["create", "create.reconcile", "goal.write"] }),
+      create: async ({ recovery: _, sessionID: __, location: ___, ...input }) => ({ status: "created", session: await requests.create(input) }),
+      reconcileCreation: async () => ({ status: "not_created" }),
+      goal: () => requests.getGoal(),
+      goalRequest: async () => null,
+      createGoal: ({ sessionID, recovery: _, attachmentDraftIDs: __, ...input }) => requests.createGoal({ sessionId: sessionID, ...input }),
+      updateGoal: ({ sessionID, goalID, recovery: _, attachmentDraftIDs: __, ...input }) =>
+        requests.updateGoal({ sessionId: sessionID, goalId: goalID, ...input }),
+      applyGoalAction: ({ sessionID, goalID, recovery: _, ...input }) =>
+        requests.goalAction({ sessionId: sessionID, goalId: goalID, ...input }),
+    } satisfies Partial<typeof connection>)
+    useDesktopSessionStore.setState({
+      selectedModel: "test", workspaceMode: "outside_project", activeSessionId: "s1",
+      sessionReadAccess: { sessionID: "s1", connection, signal: connection.signal },
+      openSession: vi.fn().mockResolvedValue(undefined),
+    })
   })
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
     resetDesktopSessionStore()
   })
@@ -110,24 +135,90 @@ describe("goal actions", () => {
     }))
   }
 
+  it("keeps a prior goal without original scope pending instead of preparing it again", async () => {
+    const scope = sessionComposerScope("s1")
+    useDesktopSessionStore.getState().setGoalMode(scope, true)
+    draft(scope, "原目标")
+    requests.createGoal.mockRejectedValueOnce(new Error("reply lost"))
+    await useDesktopSessionStore.getState().submitGoal(scope)
+    const composer = useDesktopSessionStore.getState().goalComposersByScope[scope]!
+    useDesktopSessionStore.setState({ goalComposersByScope: { [scope]: {
+      ...composer, request: { ...composer.request!, recovery: undefined, libraryID: undefined },
+    } } })
+    const prepare = vi.spyOn(sidebarQuery.connection!, "prepare")
+    await useDesktopSessionStore.getState().submitGoal(scope)
+    expect(prepare).not.toHaveBeenCalled()
+    expect(requests.createGoal).toHaveBeenCalledOnce()
+    expect(useDesktopSessionStore.getState().goalComposersByScope[scope]?.error).toContain("缺少原会话库")
+  })
+
   it("registers a newly chosen local folder before creating a session for a goal", async () => {
     const path = "D:/code/repo"
-    const project = { id: "project-id", path, name: "repo", available: true, lastOpenedAt: 0 }
-    const inspectProject = vi.fn(async () => ({ project, git: false, branch: null, branches: [] }))
-    Object.assign(window.desktop.sessions, { inspectProject })
+    const project = { id: "project-id", path, name: "repo", available: true, lastOpenedAt: 0, createdAt: 0, updatedAt: 0 }
+    const connection = sidebarQuery.connection!
+    const inspectProject = vi.spyOn(connection.platform!.projects, "inspect")
+      .mockResolvedValue({ project, git: false, branch: null, branches: [] })
     useDesktopSessionStore.setState({
       workspaceMode: "project",
+      activeSessionId: null, sessionReadAccess: undefined,
       selectedProject: { ...project, id: `local:${path}`, localOnly: true },
     })
     useDesktopSessionStore.getState().setGoalMode(NEW_CONVERSATION_SCOPE, true)
     draft(NEW_CONVERSATION_SCOPE, "完成项目检查")
     await useDesktopSessionStore.getState().submitGoal(NEW_CONVERSATION_SCOPE)
 
-    expect(inspectProject).toHaveBeenCalledWith(path)
-    expect(window.desktop.sessions.create).toHaveBeenCalledWith(expect.objectContaining({
-      projectId: project.id, cwd: path,
+    expect(inspectProject).toHaveBeenCalledExactlyOnceWith({ path }, { signal: connection.signal })
+    expect(requests.create).toHaveBeenCalledWith(expect.objectContaining({
+      projectId: project.id,
     }))
     expect(useDesktopSessionStore.getState().projects).toContainEqual(project)
+  })
+
+  it("does not create a new goal after leaving and reselecting its project during access lookup", async () => {
+    const project = { id: "a", path: "D:/a", name: "A", available: true, lastOpenedAt: 0 }
+    useDesktopSessionStore.setState({ activeSessionId: null, sessionReadAccess: undefined })
+    const actions = useDesktopSessionStore.getState()
+    await actions.selectProject(project)
+    actions.setGoalMode(NEW_CONVERSATION_SCOPE, true)
+    draft(NEW_CONVERSATION_SCOPE, "检查 A")
+    const connection = sidebarQuery.connection!
+    const access = await connection.writeAccess()
+    const wait = deferred<typeof access>()
+    const lookup = vi.spyOn(connection, "writeAccess").mockReturnValueOnce(wait.promise)
+    const submitting = actions.submitGoal(NEW_CONVERSATION_SCOPE)
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalled())
+    await actions.selectProject({ ...project, id: "b", path: "D:/b" })
+    await actions.selectProject(project)
+    wait.resolve(access)
+    await submitting
+    expect(requests.create).not.toHaveBeenCalled()
+    expect(requests.createGoal).not.toHaveBeenCalled()
+    expect(selectComposerDocumentText(selectDraftDocument(useDesktopSessionStore.getState(), NEW_CONVERSATION_SCOPE))).toBe("检查 A")
+  })
+
+  it.each(["creation", "goal"])("requires the original project to recover a lost %s reply", async lost => {
+    const a = { id: "a", path: "D:/a", name: "A", available: true, lastOpenedAt: 0 }
+    useDesktopSessionStore.setState({ activeSessionId: null, sessionReadAccess: undefined })
+    const actions = useDesktopSessionStore.getState()
+    await actions.selectProject(a)
+    actions.setGoalMode(NEW_CONVERSATION_SCOPE, true)
+    draft(NEW_CONVERSATION_SCOPE, "检查 A")
+    if (lost === "creation") requests.create.mockRejectedValueOnce(new Error("lost"))
+    else requests.createGoal.mockRejectedValueOnce(new Error("lost"))
+    await actions.submitGoal(NEW_CONVERSATION_SCOPE)
+    const original = useDesktopSessionStore.getState().goalComposersByScope[NEW_CONVERSATION_SCOPE]!
+    const reconcile = vi.spyOn(sidebarQuery.connection!, "reconcileCreation")
+    await actions.selectProject({ ...a, id: "b", path: "D:/b" })
+    draft(NEW_CONVERSATION_SCOPE, "检查 B")
+    await actions.submitGoal(NEW_CONVERSATION_SCOPE)
+    expect(requests.create).toHaveBeenCalledTimes(1)
+    expect(requests.createGoal).toHaveBeenCalledTimes(lost === "creation" ? 0 : 1)
+    expect(reconcile).not.toHaveBeenCalled()
+    expect(useDesktopSessionStore.getState().goalComposersByScope[NEW_CONVERSATION_SCOPE]?.request).toEqual(original.request)
+    await actions.selectProject(a)
+    draft(NEW_CONVERSATION_SCOPE, "检查 A")
+    await actions.submitGoal(NEW_CONVERSATION_SCOPE)
+    expect(requests.createGoal.mock.lastCall?.[0]).toMatchObject({ objective: "检查 A", requestId: original.request!.id })
   })
 
   it("submits an optional positive total budget and keeps invalid input in the draft", async () => {
@@ -136,11 +227,11 @@ describe("goal actions", () => {
     draft(scope, "目标");
     useDesktopSessionStore.getState().setGoalTokenBudget(scope, "1e3");
     await useDesktopSessionStore.getState().submitGoal(scope);
-    expect(window.desktop.sessions.createGoal).not.toHaveBeenCalled();
+    expect(requests.createGoal).not.toHaveBeenCalled();
     expect(useDesktopSessionStore.getState().goalComposersByScope[scope]?.tokenBudget).toBe("1e3");
     useDesktopSessionStore.getState().setGoalTokenBudget(scope, "50000");
     await useDesktopSessionStore.getState().submitGoal(scope);
-    expect(window.desktop.sessions.createGoal).toHaveBeenCalledWith(expect.objectContaining({ tokenBudget: 50000 }));
+    expect(requests.createGoal).toHaveBeenCalledWith(expect.objectContaining({ tokenBudget: 50000 }));
   });
 
   it("keeps new-goal text on exit, and restores ordinary text and files after editing", () => {
@@ -164,8 +255,8 @@ describe("goal actions", () => {
     ).toBe("新目标")
     expect(selectDraftAttachments(useDesktopSessionStore.getState(), scope)).toHaveLength(1)
     expect(useDesktopSessionStore.getState().goalsBySession.s1?.objective).toBe("完成测试")
-    expect(window.desktop.sessions.updateGoal).not.toHaveBeenCalled()
-    expect(window.desktop.sessions.goalAction).not.toHaveBeenCalled()
+    expect(requests.updateGoal).not.toHaveBeenCalled()
+    expect(requests.goalAction).not.toHaveBeenCalled()
   })
 
   it("keeps the ordinary annotation package after creating a goal", async () => {
@@ -185,7 +276,7 @@ describe("goal actions", () => {
     useDesktopSessionStore.getState().putBrowserAnnotation(scope, annotation)
     useDesktopSessionStore.getState().setGoalMode(scope, true)
     await useDesktopSessionStore.getState().submitGoal(scope)
-    expect(window.desktop.sessions.createGoal).toHaveBeenCalledWith(
+    expect(requests.createGoal).toHaveBeenCalledWith(
       expect.objectContaining({ items: [{ type: "text", text: "创建目标" }] })
     )
     expect(useDesktopSessionStore.getState().composerDraftsByScope[scope]?.browserAnnotations).toEqual([
@@ -199,7 +290,7 @@ describe("goal actions", () => {
     useDesktopSessionStore.setState({ goalsBySession: { s1: goal() } })
     useDesktopSessionStore.getState().setGoalMode(scope, true)
     draft(scope, "未保存的目标修改")
-    vi.mocked(window.desktop.sessions.goalAction).mockResolvedValue(goal("s1", { status: "cancelled", revision: 1 }))
+    vi.mocked(requests.goalAction).mockResolvedValue(goal("s1", { status: "cancelled", revision: 1 }))
     await useDesktopSessionStore.getState().applyGoalAction("s1", { action: "cancel" })
     const state = useDesktopSessionStore.getState()
     expect(state.goalComposersByScope[scope]).toMatchObject({ mode: false, editingGoal: undefined })
@@ -217,17 +308,17 @@ describe("goal actions", () => {
     useDesktopSessionStore.getState().setGoalTokenBudget(scope, "invalid creation budget")
     useDesktopSessionStore.getState().setGoalMode(scope, true)
     draft(scope, "新的完整目标")
-    vi.mocked(window.desktop.sessions.updateGoal).mockResolvedValue({
+    vi.mocked(requests.updateGoal).mockResolvedValue({
       ...current, objective: "新的完整目标", objectiveVersion: 2, revision: 4,
     })
 
     await useDesktopSessionStore.getState().submitGoal(scope)
 
-    expect(window.desktop.sessions.updateGoal).toHaveBeenCalledExactlyOnceWith({
+    expect(requests.updateGoal).toHaveBeenCalledExactlyOnceWith({
       sessionId: "s1", goalId: "g1", requestId: expect.any(String), expectedRevision: 3,
       objective: "新的完整目标", items: [{ type: "text", text: "新的完整目标" }], attachments: [],
     })
-    expect(window.desktop.sessions.goalAction).not.toHaveBeenCalled()
+    expect(requests.goalAction).not.toHaveBeenCalled()
     const state = useDesktopSessionStore.getState()
     expect(state.goalsBySession.s1?.status).toBe(status)
     expect(state.goalComposersByScope[scope]).toMatchObject({ mode: false, editingGoal: undefined })
@@ -240,7 +331,7 @@ describe("goal actions", () => {
     useDesktopSessionStore.setState({ goalsBySession: { s1: goal() } })
     useDesktopSessionStore.getState().setGoalMode(scope, true)
     draft(scope, "保留这份编辑草稿")
-    vi.mocked(window.desktop.sessions.goalAction).mockRejectedValue(new Error("连接失败"))
+    vi.mocked(requests.goalAction).mockRejectedValue(new Error("连接失败"))
     await useDesktopSessionStore.getState().applyGoalAction("s1", { action: "cancel" })
     expect(useDesktopSessionStore.getState().goalComposersByScope[scope].mode).toBe(true)
     expect(selectComposerDocumentText(selectDraftDocument(useDesktopSessionStore.getState(), scope))).toBe("保留这份编辑草稿")
@@ -248,9 +339,10 @@ describe("goal actions", () => {
 
   it("retries a failed new goal in its already-created session with the same request", async () => {
     const scope = NEW_CONVERSATION_SCOPE
+    useDesktopSessionStore.setState({ activeSessionId: null, sessionReadAccess: undefined })
     draft(scope, "目标正文", [attachment()])
     useDesktopSessionStore.getState().setGoalMode(scope, true)
-    vi.mocked(window.desktop.sessions.createGoal).mockRejectedValueOnce(new Error("offline"))
+    vi.mocked(requests.createGoal).mockRejectedValueOnce(new Error("offline"))
     await useDesktopSessionStore.getState().submitGoal(scope)
     expect(useDesktopSessionStore.getState().goalComposersByScope[scope]).toMatchObject({
       mode: true,
@@ -260,8 +352,8 @@ describe("goal actions", () => {
     })
     expect(selectDraftAttachments(useDesktopSessionStore.getState(), scope)).toHaveLength(1)
     await useDesktopSessionStore.getState().submitGoal(scope)
-    expect(window.desktop.sessions.create).toHaveBeenCalledTimes(1)
-    const calls = vi.mocked(window.desktop.sessions.createGoal).mock.calls
+    expect(requests.create).toHaveBeenCalledTimes(1)
+    const calls = vi.mocked(requests.createGoal).mock.calls
     expect(calls[0]![0]).toEqual(calls[1]![0])
     expect(calls[1]![0]).toMatchObject({
       items: [{ type: "text", text: "目标正文" }],
@@ -273,9 +365,10 @@ describe("goal actions", () => {
 
   it("shows the maintenance operation while preserving the goal draft", async () => {
     const scope = NEW_CONVERSATION_SCOPE
+    useDesktopSessionStore.setState({ activeSessionId: null, sessionReadAccess: undefined })
     draft(scope, "目标正文", [attachment()])
     useDesktopSessionStore.getState().setGoalMode(scope, true)
-    vi.mocked(window.desktop.sessions.createGoal).mockRejectedValueOnce(
+    vi.mocked(requests.createGoal).mockRejectedValueOnce(
       new Error("VykorApiError: Daemon operation is blocked by maintenance: 压缩上下文")
     )
     await useDesktopSessionStore.getState().submitGoal(scope)
@@ -309,7 +402,7 @@ describe("goal actions", () => {
     })
     expect(useDesktopSessionStore.getState().composerDraftsByScope[`goal-ordinary:${scope}`]?.attachmentPreparation?.pending).toEqual(["reading"])
     await useDesktopSessionStore.getState().submitGoal(scope)
-    expect(window.desktop.sessions.updateGoal).toHaveBeenCalledWith(
+    expect(requests.updateGoal).toHaveBeenCalledWith(
       expect.objectContaining({ attachments: [], objective: "完成测试", expectedRevision: 0 })
     )
     expect(
@@ -323,20 +416,21 @@ describe("goal actions", () => {
 
   it("changes request identity when attachments change but reuses the new session", async () => {
     const scope = NEW_CONVERSATION_SCOPE
+    useDesktopSessionStore.setState({ activeSessionId: null, sessionReadAccess: undefined })
     draft(scope, "目标正文", [attachment()])
     useDesktopSessionStore.getState().setGoalMode(scope, true)
-    vi.mocked(window.desktop.sessions.createGoal).mockRejectedValue(new Error("offline"))
+    vi.mocked(requests.createGoal).mockRejectedValue(new Error("offline"))
     await useDesktopSessionStore.getState().submitGoal(scope)
     draft(scope, "目标正文", [attachment("a2")])
     await useDesktopSessionStore.getState().submitGoal(scope)
-    const calls = vi.mocked(window.desktop.sessions.createGoal).mock.calls
+    const calls = vi.mocked(requests.createGoal).mock.calls
     expect(calls[0]![0].requestId).not.toBe(calls[1]![0].requestId)
-    expect(window.desktop.sessions.create).toHaveBeenCalledTimes(1)
+    expect(requests.create).toHaveBeenCalledTimes(1)
   })
 
   it("settles a submission only in its original scope after navigation", async () => {
     const waiting = deferred<SessionGoal>()
-    vi.mocked(window.desktop.sessions.createGoal).mockReturnValue(waiting.promise)
+    vi.mocked(requests.createGoal).mockReturnValue(waiting.promise)
     const scope = sessionComposerScope("s1")
     draft(scope, "目标正文", [attachment()])
     useDesktopSessionStore.getState().setGoalMode(scope, true)
@@ -355,7 +449,7 @@ describe("goal actions", () => {
 
   it("does not allow a stale read to overwrite a successful action", async () => {
     const waiting = deferred<SessionGoal>()
-    vi.mocked(window.desktop.sessions.getGoal).mockReturnValue(waiting.promise)
+    vi.mocked(requests.getGoal).mockReturnValue(waiting.promise)
     useDesktopSessionStore.setState({ goalsBySession: { s1: goal() } })
     const read = useDesktopSessionStore.getState().refreshGoal("s1")
     await useDesktopSessionStore.getState().applyGoalAction("s1", { action: "pause" })
@@ -365,9 +459,9 @@ describe("goal actions", () => {
   })
 
   it("hides a cancelled banner while retaining its ledger and keeps a completed result", async () => {
-    vi.mocked(window.desktop.sessions.getGoal).mockResolvedValue(null)
+    vi.mocked(requests.getGoal).mockResolvedValue(null)
     useDesktopSessionStore.setState({ goalsBySession: { s1: goal() } })
-    vi.mocked(window.desktop.sessions.goalAction).mockResolvedValueOnce(
+    vi.mocked(requests.goalAction).mockResolvedValueOnce(
       goal("s1", { status: "cancelled", revision: 1 })
     )
 
@@ -376,12 +470,12 @@ describe("goal actions", () => {
     expect(useDesktopSessionStore.getState().goalComposersByScope[sessionComposerScope("s1")]?.dismissedGoalId).toBe("g1")
     await useDesktopSessionStore.getState().refreshGoal("s1")
     expect(useDesktopSessionStore.getState().goalsBySession.s1?.status).toBe("cancelled")
-    vi.mocked(window.desktop.sessions.getGoal).mockResolvedValue(goal("s1", { status: "cancelled", revision: 1, usage: { ...goal().usage, knownTokens: 12, seq: 2 } }))
+    vi.mocked(requests.getGoal).mockResolvedValue(goal("s1", { status: "cancelled", revision: 1, usage: { ...goal().usage, knownTokens: 12, seq: 2 } }))
     await useDesktopSessionStore.getState().refreshGoal("s1")
     expect(useDesktopSessionStore.getState().goalsBySession.s1?.usage.knownTokens).toBe(12)
 
     useDesktopSessionStore.setState({ goalsBySession: { s1: goal() } })
-    vi.mocked(window.desktop.sessions.getGoal).mockResolvedValue(goal("s1", { status: "completed", revision: 2 }))
+    vi.mocked(requests.getGoal).mockResolvedValue(goal("s1", { status: "completed", revision: 2 }))
     await useDesktopSessionStore.getState().refreshGoal("s1")
     expect(useDesktopSessionStore.getState().goalsBySession.s1?.status).toBe("completed")
   })
@@ -394,8 +488,8 @@ describe("goal actions", () => {
 
   it("replays the original action revision after a lost response and newer snapshot", async () => {
     useDesktopSessionStore.setState({ goalsBySession: { s1: goal("s1", { status: "paused" }) } })
-    vi.mocked(window.desktop.sessions.goalAction).mockRejectedValueOnce(new Error("lost response"))
-    vi.mocked(window.desktop.sessions.getGoal).mockResolvedValue(goal("s1", { revision: 1 }))
+    vi.mocked(requests.goalAction).mockRejectedValueOnce(new Error("lost response"))
+    vi.mocked(requests.getGoal).mockResolvedValue(goal("s1", { revision: 1 }))
     await useDesktopSessionStore
       .getState()
       .applyGoalAction("s1", { action: "resume", additionalAutoTurns: 20 })
@@ -403,13 +497,14 @@ describe("goal actions", () => {
     await useDesktopSessionStore
       .getState()
       .applyGoalAction("s1", { action: "resume", additionalAutoTurns: 20 })
-    const calls = vi.mocked(window.desktop.sessions.goalAction).mock.calls
+    const calls = vi.mocked(requests.goalAction).mock.calls
     expect(calls[0]![0]).toEqual(calls[1]![0])
     expect(calls[1]![0].expectedRevision).toBe(0)
   })
 
   it("rejects a reference-only objective without creating a session", async () => {
     const scope = NEW_CONVERSATION_SCOPE
+    useDesktopSessionStore.setState({ activeSessionId: null, sessionReadAccess: undefined })
     useDesktopSessionStore
       .getState()
       .setComposerDraftDocument(
@@ -418,12 +513,13 @@ describe("goal actions", () => {
       )
     useDesktopSessionStore.getState().setGoalMode(scope, true)
     await useDesktopSessionStore.getState().submitGoal(scope)
-    expect(window.desktop.sessions.create).not.toHaveBeenCalled()
-    expect(window.desktop.sessions.createGoal).not.toHaveBeenCalled()
+    expect(requests.create).not.toHaveBeenCalled()
+    expect(requests.createGoal).not.toHaveBeenCalled()
   })
 
   it("carries approval, plan mode and effort into a goal-created session", async () => {
     const scope = NEW_CONVERSATION_SCOPE
+    useDesktopSessionStore.setState({ activeSessionId: null, sessionReadAccess: undefined })
     draft(scope, "目标正文")
     useDesktopSessionStore.getState().setGoalMode(scope, true)
     useDesktopSessionStore.getState().selectEffort("high")
@@ -432,7 +528,7 @@ describe("goal actions", () => {
 
     await useDesktopSessionStore.getState().submitGoal(scope)
 
-    expect(window.desktop.sessions.create).toHaveBeenCalledWith({
+    expect(requests.create).toHaveBeenCalledWith({
       model: "test",
       permissionMode: "full_access",
       workMode: "plan",

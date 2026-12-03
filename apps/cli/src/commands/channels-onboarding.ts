@@ -1,9 +1,14 @@
 import { createInterface } from "node:readline/promises";
+import { randomUUID } from "node:crypto";
 
 import type {
   FeishuChannelSnapshot,
+  FeishuRegistrationRequestInput,
+  FeishuRegistrationRequestResult,
   FeishuRegistrationSnapshot,
-} from "@vykor/daemon-admin/channels";
+  FeishuRegistrationStartInput,
+  VykorClient,
+} from "@rzx/client";
 
 /**
  * `vk channels add feishu` / `vk channels allow` 的向导逻辑。
@@ -28,11 +33,10 @@ export interface ChannelsAllowResult {
 /** daemon 渠道接口的最小客户端面（便于测试注入）。 */
 export interface ChannelsClientLike {
   channels: {
-    startFeishuRegistration(input?: {
-      domain?: FeishuDomain;
-    }): Promise<FeishuRegistrationSnapshot>;
+    startFeishuRegistration(input: FeishuRegistrationStartInput): Promise<FeishuRegistrationSnapshot>;
     feishuRegistrationStatus(): Promise<FeishuRegistrationSnapshot>;
-    cancelFeishuRegistration(): Promise<FeishuRegistrationSnapshot>;
+    getFeishuRegistrationRequest(input: FeishuRegistrationRequestInput): Promise<FeishuRegistrationRequestResult>;
+    cancelFeishuRegistration(input: { instanceId: string; expectedAttempt: number }): Promise<FeishuRegistrationSnapshot>;
     getFeishu(): Promise<FeishuChannelSnapshot>;
     connectFeishu(input: {
       appId: string;
@@ -134,13 +138,11 @@ function tailLog(): string[] {
   ];
 }
 
-async function createLocalChannelsClient(): Promise<ChannelsClientLike> {
+export async function createLocalChannelsClient(): Promise<VykorClient> {
   const { ensureLocalDaemon } = await import("../ensure-daemon.js");
   const daemon = await ensureLocalDaemon();
-  const [{ HttpTransport }, { ChannelResource }] = await Promise.all([
-    import("@rzx/client"), import("@vykor/daemon-admin/channels"),
-  ]);
-  return { channels: new ChannelResource(new HttpTransport({ baseUrl: daemon.url, token: daemon.token })) };
+  const { VykorClient } = await import("@rzx/client");
+  return new VykorClient({ baseUrl: daemon.url, token: daemon.token });
 }
 
 /** 真实环境默认依赖：交互用 readline，client 延迟 import，测试不触发。 */
@@ -205,6 +207,7 @@ async function runScan(
   const deadline = Date.now() + 10 * 60_000;
   let lastRendered: string | undefined;
   let lastAttempt = -1;
+  let activeRegistration: Pick<FeishuRegistrationSnapshot, "instanceId" | "attempt"> | undefined;
   let sawActive = false;
   let aborted = false;
 
@@ -222,11 +225,32 @@ async function runScan(
 
   const onSigint = () => {
     aborted = true;
-    void client.channels.cancelFeishuRegistration().catch(() => undefined);
+    if (activeRegistration) {
+      void cancel(activeRegistration).catch(() => undefined);
+    }
   };
+  const cancel = ({ instanceId, attempt }: Pick<FeishuRegistrationSnapshot, "instanceId" | "attempt">) =>
+    client.channels.cancelFeishuRegistration({ instanceId, expectedAttempt: attempt });
+  async function start(domain: FeishuDomain, baseline: FeishuRegistrationSnapshot): Promise<FeishuRegistrationSnapshot> {
+    const target = { instanceId: baseline.instanceId, expectedAttempt: baseline.attempt, requestId: randomUUID() };
+    try {
+      return await client.channels.startFeishuRegistration({ ...target, domain });
+    } catch (error) {
+      const receipt = await client.channels.getFeishuRegistrationRequest(target).catch(() => undefined);
+      if (receipt?.status === "accepted") return receipt.registration;
+      throw error;
+    }
+  }
   process.on("SIGINT", onSigint);
   try {
-    const initial = await client.channels.startFeishuRegistration({ domain: "feishu" });
+    const baseline = await client.channels.feishuRegistrationStatus();
+    if (aborted) return undefined;
+    const initial = await start("feishu", baseline);
+    activeRegistration = initial;
+    if (aborted) {
+      await cancel(initial).catch(() => undefined);
+      return undefined;
+    }
     if (ACTIVE_REGISTRATION_STATES.includes(initial.state)) sawActive = true;
     await renderIfNeeded(initial);
 
@@ -236,6 +260,10 @@ async function runScan(
         return undefined;
       }
       const current = await client.channels.feishuRegistrationStatus();
+      if (current.instanceId !== activeRegistration.instanceId || current.attempt !== activeRegistration.attempt) {
+        deps.log("注册状态已变化，请重新运行 vk channels add feishu。");
+        return undefined;
+      }
       if (current.state === "succeeded") {
         const feishu = await client.channels.getFeishu();
         return {
@@ -252,13 +280,18 @@ async function runScan(
       if (current.state === "expired") {
         const refresh = await deps.promptConfirm("二维码已过期，是否重新生成？");
         if (!refresh) {
-          await client.channels.cancelFeishuRegistration();
+          await cancel(activeRegistration);
           deps.log("已取消飞书接入。");
           return undefined;
         }
-        await renderIfNeeded(
-          await client.channels.startFeishuRegistration({ domain: current.domain }),
-        );
+        if (aborted) return undefined;
+        const refreshed = await start(current.domain, current);
+        activeRegistration = refreshed;
+        if (aborted) {
+          await cancel(refreshed).catch(() => undefined);
+          return undefined;
+        }
+        await renderIfNeeded(refreshed);
         continue;
       }
 
@@ -271,7 +304,7 @@ async function runScan(
       await renderIfNeeded(current);
 
       if (Date.now() > deadline) {
-        await client.channels.cancelFeishuRegistration();
+        await cancel(activeRegistration);
         deps.log("等待扫码超时，已取消。请重新运行 vk channels add feishu。");
         return undefined;
       }

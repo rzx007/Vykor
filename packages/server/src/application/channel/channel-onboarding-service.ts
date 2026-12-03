@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
 import type { ChannelConfigStore, FeishuChannelConfig } from "@vykor/auth";
 import type {
   FeishuRegistrationCredentials,
   FeishuRegistrationStatus,
 } from "@vykor/channels";
-import type { FeishuChannelSnapshot, FeishuRegistrationSnapshot } from "./query-models.js";
+import type { ChannelDomain, FeishuChannelSnapshot, FeishuRegistrationRequestResult, FeishuRegistrationSnapshot } from "./query-models.js";
 
 import type { ObservabilityEvent } from "../../shared/observability.js";
 
@@ -29,6 +30,7 @@ export interface ChannelOnboardingServiceOptions {
 }
 
 export type ChannelOnboardingErrorCode =
+  | "registration_changed"
   | "not_configured"
   | "verify_failed"
   | "invalid_input";
@@ -44,6 +46,16 @@ const CONNECTOR = "feishu";
 const MISSING_OPEN_ID_WARNING =
   "未获取到扫码者 open_id，白名单为空，所有消息都会被拒绝";
 const UNSAFE_ALLOW_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_REGISTRATION_REQUESTS = 128;
+
+type RegistrationTarget = { instanceId: string; expectedAttempt: number };
+type RegistrationRequest = RegistrationTarget & { requestId: string };
+type TrackedRegistration = {
+  expectedAttempt: number;
+  domain: ChannelDomain;
+  progress: { attempt?: number };
+  result: Promise<FeishuRegistrationSnapshot>;
+};
 
 /**
  * daemon 侧唯一写 channel-credentials.json 的入口：接入、校验、白名单、启停。
@@ -57,6 +69,8 @@ export class ChannelOnboardingService {
   private registrationWarning: string | undefined;
   private lastAttempt = 0;
   private lastDomain: "feishu" | "lark" = "feishu";
+  private readonly registrationInstanceId = randomUUID();
+  private readonly registrationRequests = new Map<string, TrackedRegistration>();
 
   constructor(private readonly options: ChannelOnboardingServiceOptions) {}
 
@@ -144,20 +158,63 @@ export class ChannelOnboardingService {
   }
 
   async startRegistration(
-    input: { domain?: "feishu" | "lark" } = {},
+    input: RegistrationRequest & { domain?: ChannelDomain },
   ): Promise<FeishuRegistrationSnapshot> {
-    const registration = await this.ensureRegistration();
-    this.registrationWarning = undefined;
-    registration.start({ domain: input.domain ?? "feishu" });
-    return this.registrationSnapshot();
+    const current = this.checkInstance(input.instanceId);
+    const domain = input.domain ?? "feishu";
+    const existing = this.registrationRequests.get(input.requestId);
+    if (existing) {
+      if (existing.expectedAttempt !== input.expectedAttempt || existing.domain !== domain ||
+        (existing.progress.attempt !== undefined && existing.progress.attempt !== current.attempt)) throw registrationChanged();
+      return existing.progress.attempt === undefined ? existing.result : current;
+    }
+    if (current.attempt !== input.expectedAttempt) throw registrationChanged();
+    if (this.registrationRequests.size >= MAX_REGISTRATION_REQUESTS) {
+      const old = [...this.registrationRequests].find(([, request]) =>
+        request.progress.attempt !== undefined && request.progress.attempt !== current.attempt);
+      if (old) this.registrationRequests.delete(old[0]);
+      else throw registrationChanged();
+    }
+    const progress: TrackedRegistration["progress"] = {};
+    const result = (async () => {
+      const registration = await this.ensureRegistration();
+      if (this.registrationSnapshot().attempt !== input.expectedAttempt) throw registrationChanged();
+      this.registrationWarning = undefined;
+      registration.start({ domain });
+      const state = this.registrationSnapshot();
+      progress.attempt = state.attempt;
+      return state;
+    })();
+    this.registrationRequests.set(input.requestId, { expectedAttempt: input.expectedAttempt, domain, progress, result });
+    try {
+      return await result;
+    } catch (error) {
+      this.registrationRequests.delete(input.requestId);
+      throw error;
+    }
   }
 
   registrationStatus(): FeishuRegistrationSnapshot {
     return this.registrationSnapshot();
   }
 
-  cancelRegistration(): FeishuRegistrationSnapshot {
+  registrationRequest(input: RegistrationRequest): FeishuRegistrationRequestResult {
+    const current = this.checkInstance(input.instanceId);
+    const request = this.registrationRequests.get(input.requestId);
+    if (!request) return { status: current.attempt === input.expectedAttempt ? "not_received" : "unknown" };
+    if (request.expectedAttempt !== input.expectedAttempt) throw registrationChanged();
+    if (request.progress.attempt === undefined) return { status: "pending" };
+    return request.progress.attempt === current.attempt ? { status: "accepted", registration: current } : { status: "replaced" };
+  }
+
+  cancelRegistration(input: RegistrationTarget): FeishuRegistrationSnapshot {
+    if (this.checkInstance(input.instanceId).attempt !== input.expectedAttempt) throw registrationChanged();
     this.registration?.cancel();
+    return this.registrationSnapshot();
+  }
+
+  private checkInstance(instanceId: string): FeishuRegistrationSnapshot {
+    if (instanceId !== this.registrationInstanceId) throw registrationChanged();
     return this.registrationSnapshot();
   }
 
@@ -229,12 +286,13 @@ export class ChannelOnboardingService {
 
   private registrationSnapshot(): FeishuRegistrationSnapshot {
     if (!this.registration) {
-      return { state: "idle", attempt: this.lastAttempt, domain: this.lastDomain };
+      return { instanceId: this.registrationInstanceId, state: "idle", attempt: this.lastAttempt, domain: this.lastDomain };
     }
     const status = this.registration.status();
     this.lastAttempt = status.attempt;
     this.lastDomain = status.domain;
     return {
+      instanceId: this.registrationInstanceId,
       state: status.state,
       attempt: status.attempt,
       domain: status.domain,
@@ -268,6 +326,10 @@ export class ChannelOnboardingService {
       ...(config.sendToolHints !== undefined ? { sendToolHints: config.sendToolHints } : {}),
     };
   }
+}
+
+function registrationChanged(): ChannelOnboardingError {
+  return new ChannelOnboardingError("registration_changed", "飞书扫码登记已变化，请重新读取原登记状态。");
 }
 
 function requireAllowKey(key: string): string {

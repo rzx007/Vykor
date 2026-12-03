@@ -10,6 +10,7 @@ import {
   UnsupportedSessionEventSchemaVersionError,
 } from "./reducer.js";
 import { applySessionStreamEvent, applySessionStreamSnapshot } from "./session-stream-state.js";
+import { IncompatibleProtocolError } from "../protocol/protocol-client.js";
 import { VykorApiError } from "../transport/http-transport.js";
 import type {
   EventSyncOptions, ListEventsOptions, VykorClientState, SessionEventRecord,
@@ -22,7 +23,7 @@ export interface SyncEventsClient {
   };
   events: {
     list(options?: ListEventsOptions & { signal?: AbortSignal }): Promise<SessionEventRecord[]>;
-    stream(options?: EventSyncOptions & { transportReconnect?: boolean }): AsyncIterable<SessionEventRecord>;
+    stream(options?: EventSyncOptions & { transportReconnect?: boolean; agentParentId?: string; agentTaskId?: string }): AsyncIterable<SessionEventRecord>;
   };
 }
 
@@ -97,22 +98,22 @@ export async function* runEventSync(
     }
   };
 
+  let initialSnapshot = Boolean(options.sessionId);
   try {
-    if (options.sessionId) {
-      await refreshSession(true);
-    } else {
+    if (!initialSnapshot) {
       yield* replayHistory(true);
+      if (signal?.aborted) return;
+      yield { state, source: "snapshot" };
     }
-    if (signal?.aborted) return;
-    yield { state, source: "snapshot" };
 
-    let needsSnapshot = false;
+    let needsSnapshot = initialSnapshot;
     while (!signal?.aborted) {
       try {
         if (needsSnapshot) {
-          await refreshSession(false);
+          await refreshSession(initialSnapshot);
           if (signal?.aborted) return;
           needsSnapshot = false;
+          initialSnapshot = false;
           yield { state, source: "snapshot" };
         }
         if (signal?.aborted) return;
@@ -134,16 +135,21 @@ export async function* runEventSync(
           if (state !== before) yield { event, state, source: "live" };
         }
       } catch (error) {
-        if (error instanceof UnsupportedSessionEventSchemaVersionError) throw error;
+        if (error instanceof UnsupportedSessionEventSchemaVersionError || error instanceof IncompatibleProtocolError) throw error;
         if (isAbortError(error) || signal?.aborted) return;
-        // 请求无效、失去权限或会话已删除时，重连无法恢复；超时、过早请求和限流仍可重试。
-        if (error instanceof VykorApiError && error.status >= 400 && error.status < 500
-          && ![408, 425, 429].includes(error.status)) throw error;
+        if (error instanceof VykorApiError) {
+          const retryableStatus = [408, 425, 429].includes(error.status) ||
+            (error.status >= 500 && error.status !== 501);
+          if (!retryableStatus) throw error;
+        } else if (initialSnapshot && !(error instanceof TypeError ||
+          error instanceof Error && error.name === "TimeoutError")) {
+          throw error;
+        }
       }
       if (signal?.aborted) return;
       // 刷新失败也走同一退避入口；needsSnapshot 保持为真，绝不跳过快照恢复。
       needsSnapshot = Boolean(options.sessionId);
-      yield { state, source: "reconnecting" };
+      if (!initialSnapshot) yield { state, source: "reconnecting" };
       if (!(await waitForReconnect(delayMs(attempt), signal))) return;
       attempt += 1;
     }

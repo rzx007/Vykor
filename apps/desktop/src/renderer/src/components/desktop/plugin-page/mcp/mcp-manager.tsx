@@ -1,3 +1,5 @@
+import { VykorApiError, type McpConfigOperationResult, type McpResource } from "@rzx/client"
+import type { OAuthOperationView } from "@vykor/protocol"
 import { Fragment, useEffect, useRef, useState } from "react"
 import { Download, Globe, Pencil, Terminal, Trash2 } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@renderer/components/ui/alert"
@@ -26,17 +28,19 @@ import { Switch } from "@renderer/components/ui/switch"
 import { Textarea } from "@renderer/components/ui/textarea"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@renderer/components/motion/tabs"
 import { toast } from "@renderer/lib/toast"
+import { useSidebarConnection, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import type {
   DesktopMcpAuthMode,
   DesktopMcpAuthStatus,
-  DesktopMcpOperationResult,
-  DesktopMcpLoginState,
   DesktopMcpRuntimeStatus,
   DesktopMcpServer,
   DesktopMcpSnapshot,
 } from "@shared/mcp-types"
 import type { McpConfig, McpDocument } from "./mcp-config"
 import { McpEditor } from "./mcp-editor"
+
+type LoginRequest = { name: string; oauthInstanceId: string; requestId: string; sending: boolean; opened: boolean; loginId?: string }
+const loginRequests = new WeakMap<object, LoginRequest>()
 
 export interface McpManagerProps {
   query: string
@@ -104,12 +108,18 @@ function canAuthorize(server: DesktopMcpServer): boolean {
   return server.transport === "http" && server.authMode === "oauth"
 }
 
-export function McpManager({
+export function McpManager(props: McpManagerProps): React.JSX.Element {
+  const connection = useSidebarConnection()
+  return <McpManagerContent key={connection?.readAccessId} {...props} connection={connection} />
+}
+
+function McpManagerContent({
+  connection,
   query,
   addRequest,
   refreshRequest,
   notify,
-}: McpManagerProps): React.JSX.Element {
+}: McpManagerProps & { connection?: SidebarConnection }): React.JSX.Element {
   const [snapshot, setSnapshot] = useState<DesktopMcpSnapshot | null>(null)
   const [loadError, setLoadError] = useState("")
   const [filter, setFilter] = useState("all")
@@ -122,14 +132,30 @@ export function McpManager({
   const [exportJson, setExportJson] = useState("")
   const [exportError, setExportError] = useState("")
   const [busyName, setBusyName] = useState<string | null>(null)
-  const [loginOperation, setLoginOperation] = useState<DesktopMcpLoginState | null>(null)
+  const [loginOperation, setLoginOperation] = useState<Pick<OAuthOperationView, "name" | "state"> | null>(null)
+  const startingLogin = useRef(false)
   const seenAdd = useRef(addRequest)
 
   const servers = snapshot?.servers ?? []
 
+  async function callMcp<T>(operation: (mcp: McpResource, signal: AbortSignal) => Promise<T>): Promise<T> {
+    if (!connection?.platform) throw new Error("后台尚未连接，请在连接恢复后重试。")
+    connection.signal.throwIfAborted()
+    const result = await operation(connection.platform.mcp, connection.signal)
+    connection.signal.throwIfAborted()
+    return result
+  }
+
+  async function changeMcp(operation: (mcp: McpResource, signal: AbortSignal) => Promise<McpConfigOperationResult>) {
+    const result = await callMcp(operation)
+    await load()
+    connection?.signal.throwIfAborted()
+    return result
+  }
+
   async function load(): Promise<DesktopMcpSnapshot | null> {
     try {
-      const next = await window.desktop.mcp.snapshot()
+      const next = await callMcp((mcp, signal) => mcp.list({ signal }))
       setSnapshot(next)
       setLoadError("")
       return next
@@ -147,7 +173,7 @@ export function McpManager({
     return () => {
       disposed = true
     }
-  }, [refreshRequest])
+  }, [refreshRequest, connection])
 
   useEffect(() => {
     if (addRequest <= seenAdd.current) {
@@ -160,35 +186,31 @@ export function McpManager({
   }, [addRequest])
 
   useEffect(() => {
-    if (loginOperation?.state !== "pending") return
+    const request = loginRequests.get(window.desktop)
+    if (!connection?.platform || !request) return
     let disposed = false
-    const timer = window.setInterval(() => {
-      void window.desktop.mcp
-        .loginStatus({ loginId: loginOperation.loginId })
-        .then(async (next) => {
-          if (disposed) return
-          setLoginOperation(next)
-          if (next.state !== "pending") {
-            await load()
-            if (next.credentialCommitted && next.runtimeWarning)
-              notify(`授权已保存，但重连失败：${next.name}`)
-            else if (next.credentialCommitted) notify(`${next.name} 授权已保存`)
-            else if (next.state === "failed") notify(`授权失败：${next.errorCode ?? "请重试"}`)
-          }
-        })
-        .catch((error) => {
-          if (!disposed) notify(errorMessage(error))
-        })
-    }, 800)
+    let timer: number | undefined
+    const poll = async (): Promise<void> => {
+      try {
+        if (!request.sending) await checkLogin(request, () => !disposed)
+      } catch (error) {
+        if (!disposed && !connection?.signal.aborted && error instanceof VykorApiError && error.status === 409) {
+          loginRequests.delete(window.desktop)
+          setLoginOperation(null)
+          notify("后台 OAuth 实例已变化，请重新发起授权。")
+        }
+      } finally {
+        if (!disposed && loginRequests.get(window.desktop) === request) timer = window.setTimeout(poll, 800)
+      }
+    }
+    timer = window.setTimeout(poll, 800)
     return () => {
       disposed = true
-      window.clearInterval(timer)
+      window.clearTimeout(timer)
     }
-    // The operation ID determines this subscription; load and notify come from the current component.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loginOperation?.loginId, loginOperation?.state])
+  }, [connection, loginOperation?.name])
 
-  function reportResult(result: DesktopMcpOperationResult, action: string, name: string): void {
+  function reportResult(result: McpConfigOperationResult, action: string, name: string): void {
     if (!result.persisted) {
       notify(`服务配置仍在，但已退出登录：${name}`)
       return
@@ -209,20 +231,19 @@ export function McpManager({
     if (!entry) throw new Error("请填写服务器配置")
     const config = entry.config as Record<string, unknown>
     const result = editor?.editingName
-      ? await window.desktop.mcp.update({
-          name: editor.editingName,
+      ? await changeMcp((mcp, signal) => mcp.update({
+          name: editor.editingName!,
           config,
           expectedConfig: (editor.expectedConfig ?? {}) as Record<string, unknown>,
-        })
-      : await window.desktop.mcp.add({ name: entry.name, config })
-    setSnapshot(result.snapshot)
+        }, { signal }))
+      : await changeMcp((mcp, signal) => mcp.add({ name: entry.name, config }, { signal }))
     reportResult(result, editor?.editingName ? "更新" : "添加", entry.name)
   }
 
   async function openEditor(server: DesktopMcpServer): Promise<void> {
     setDetailName(null)
     try {
-      const config = (await window.desktop.mcp.getConfig({ name: server.name })) as McpConfig
+      const config = (await callMcp((mcp, signal) => mcp.getConfig(server.name, { signal }))) as McpConfig
       setEditor({
         initial: serverDocument(server, config),
         editingName: server.name,
@@ -238,7 +259,7 @@ export function McpManager({
     setDetailName(server.name)
     setDetailJson("")
     try {
-      const config = await window.desktop.mcp.getConfig({ name: server.name })
+      const config = await callMcp((mcp, signal) => mcp.getConfig(server.name, { signal }))
       setDetailJson(JSON.stringify(config, null, 2))
     } catch {
       // Status still renders; the full JSON stays hidden.
@@ -248,8 +269,7 @@ export function McpManager({
   async function toggle(server: DesktopMcpServer, enabled: boolean): Promise<void> {
     setBusyName(server.name)
     try {
-      const result = await window.desktop.mcp.setEnabled({ name: server.name, enabled })
-      setSnapshot(result.snapshot)
+      const result = await changeMcp((mcp, signal) => mcp.setEnabled({ name: server.name, enabled }, { signal }))
       reportResult(result, enabled ? "启用" : "停用", server.name)
     } catch (error) {
       toast.error("MCP 操作失败", errorMessage(error))
@@ -264,8 +284,7 @@ export function McpManager({
     const name = removeName
     setBusyName(name)
     try {
-      const result = await window.desktop.mcp.remove({ name })
-      setSnapshot(result.snapshot)
+      const result = await changeMcp((mcp, signal) => mcp.remove(name, { signal }))
       setRemoveName(null)
       setDetailName(null)
       if (!result.persisted) notify(`服务配置仍在，但已退出登录：${name}`)
@@ -277,19 +296,90 @@ export function McpManager({
     }
   }
 
-  async function login(server: DesktopMcpServer): Promise<void> {
-    setBusyName(server.name)
+  async function showLogin(request: LoginRequest, view: OAuthOperationView): Promise<void> {
+    if (loginRequests.get(window.desktop) !== request || connection?.signal.aborted) return
+    request.loginId = view.loginId
+    const warning = Boolean(view.runtimeSync?.failures.length || view.runtimeSync?.status === "error")
+    setLoginOperation({ name: view.name, state: view.state })
+    if (view.state !== "pending") {
+      loginRequests.delete(window.desktop)
+      await load()
+      if (connection?.signal.aborted) return
+      if (view.credentialCommitted && warning) notify(`授权已保存，但重连失败：${view.name}`)
+      else if (view.credentialCommitted) notify(`${view.name} 授权已保存`)
+      else if (view.state === "cancelled") notify(`${view.name} 授权已取消`)
+      else if (view.state === "failed") notify(`授权失败：${view.errorCode ?? "请重试"}`)
+      return
+    }
+    if (!view.authorizationReady || request.opened) return
+    const current = await callMcp((mcp, signal) => mcp.getLogin(view.loginId, { signal }))
+    if (current.loginId !== view.loginId || current.name !== view.name || !current.authorizationUrl ||
+      current.state !== "pending" || request.opened || loginRequests.get(window.desktop) !== request) return
+    const url = new URL(current.authorizationUrl)
+    if (url.protocol !== "https:" || url.username || url.password || url.hash) throw new Error("OAuth 授权地址无效。")
+    request.opened = true
     try {
-      const next = await window.desktop.mcp.login({ name: server.name, scopes: [] })
-      setLoginOperation(next)
-      if (next.state !== "pending") {
-        await load()
-        if (next.credentialCommitted && next.runtimeWarning)
-          notify(`授权已保存，但重连失败：${server.name}`)
-        else if (next.credentialCommitted) notify(`${server.name} 授权已保存`)
-        else notify(`授权失败：${next.errorCode ?? "请重试"}`)
+      await window.desktop.window.openExternal(url.href)
+    } catch (error) {
+      toast.error("无法打开 OAuth 授权页面", errorMessage(error))
+    }
+  }
+
+  async function checkLogin(request: LoginRequest, active: () => boolean): Promise<void> {
+    try {
+      const { operation } = await callMcp((mcp, signal) => mcp.getLoginRequest({
+        name: request.name, requestId: request.requestId, oauthInstanceId: request.oauthInstanceId,
+      }, { signal }))
+      if (active()) await showLogin(request, operation)
+    } catch (error) {
+      if (!active() || connection?.signal.aborted) return
+      if (error instanceof VykorApiError && error.status === 404) {
+        if (loginRequests.get(window.desktop) !== request) return
+        loginRequests.delete(window.desktop)
+        setLoginOperation(null)
+        notify("后台未找到原授权请求，请重新发起授权。")
+      } else throw error
+    }
+  }
+
+  async function login(server: DesktopMcpServer): Promise<void> {
+    const previous = loginRequests.get(window.desktop)
+    if (previous) {
+      if (!previous.sending) await checkLogin(previous, () => true).catch((error) => notify(errorMessage(error)))
+      return
+    }
+    if (!connection?.platform || startingLogin.current) return
+    startingLogin.current = true
+    setBusyName(server.name)
+    let request: LoginRequest | undefined
+    try {
+      const oauthInstanceId = (await connection.capabilities({ signal: connection.signal })).mcpOAuth?.instanceId
+      if (!oauthInstanceId) throw new Error("后台缺少 OAuth 实例标识。")
+      connection.signal.throwIfAborted()
+      const origin: LoginRequest = { name: server.name, oauthInstanceId, requestId: globalThis.crypto.randomUUID(), sending: true, opened: false }
+      request = origin
+      loginRequests.set(window.desktop, origin)
+      setLoginOperation({ name: origin.name, state: "pending" })
+      try {
+        const result = await callMcp((mcp, signal) => mcp.startLogin(origin.name, {
+          oauthInstanceId, requestId: origin.requestId, callbackMode: "local", scopes: [],
+        }, { signal }))
+        await showLogin(origin, result.operation)
+      } catch (error) {
+        if (!origin.loginId && error instanceof VykorApiError && error.status >= 400 && error.status < 500) {
+          loginRequests.delete(window.desktop)
+          setLoginOperation(null)
+          throw error
+        }
+        if (!origin.loginId) {
+          await checkLogin(origin, () => true).catch(() => undefined)
+          if (!origin.loginId && loginRequests.get(window.desktop) === origin && !connection.signal.aborted) {
+            notify("暂未确认授权请求，正在核对原授权。")
+          }
+        } else throw error
       }
     } catch (error) {
+      if (connection.signal.aborted) return
       const refreshed = await load()
       const current = refreshed?.servers.find((item) => item.name === server.name)
       if (current?.authStatus === "valid" || current?.authStatus === "expired-refreshable") {
@@ -299,31 +389,36 @@ export function McpManager({
         notify(errorMessage(error))
       }
     } finally {
+      startingLogin.current = false
+      if (request) request.sending = false
       setBusyName(null)
     }
   }
 
   async function cancelLogin(): Promise<void> {
-    if (!loginOperation) return
+    const request = loginRequests.get(window.desktop)
+    if (!request || request.sending) return
     try {
-      const next = await window.desktop.mcp.cancelLogin({ loginId: loginOperation.loginId })
-      setLoginOperation(next)
-      if (next.state !== "pending") await load()
-      if (next.credentialCommitted && next.runtimeWarning)
-        notify(`授权已保存，但重连失败：${next.name}`)
-      else if (next.credentialCommitted) notify(`${next.name} 授权已保存`)
-      else if (next.state === "cancelled") notify(`${next.name} 授权已取消`)
-      else notify(`授权状态：${next.state}`)
+      const view = await callMcp(async (mcp, signal) => {
+        const { operation } = await mcp.getLoginRequest(request, { signal })
+        if (operation.state !== "pending") return operation
+        return mcp.cancelLogin(operation.loginId, { signal })
+      })
+      await showLogin(request, view)
     } catch (error) {
-      notify(errorMessage(error))
+      if (!connection?.signal.aborted) {
+        await checkLogin(request, () => true).catch(() => undefined)
+        notify(errorMessage(error))
+      }
     }
   }
 
   async function logout(server: DesktopMcpServer): Promise<void> {
     setBusyName(server.name)
     try {
-      const next = await window.desktop.mcp.logout({ name: server.name })
-      setSnapshot(next)
+      await callMcp((mcp, signal) => mcp.logout(server.name, { signal }))
+      await load()
+      connection?.signal.throwIfAborted()
       notify(`${server.name} 已退出登录`)
     } catch (error) {
       const refreshed = await load()
@@ -342,7 +437,7 @@ export function McpManager({
   async function openExport(): Promise<void> {
     setExportError("")
     try {
-      const result = await window.desktop.mcp.exportConfig()
+      const result = await callMcp((mcp, signal) => mcp.exportConfig({ signal }))
       setExportJson(JSON.stringify({ mcpServers: result.mcpServers }, null, 2))
       setExportOpen(true)
     } catch (error) {

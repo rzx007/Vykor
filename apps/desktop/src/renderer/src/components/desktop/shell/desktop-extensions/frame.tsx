@@ -121,6 +121,7 @@ function MountedFrame({
   const [error, setError] = useState("")
   const element = useRef<HTMLIFrameElement>(null)
   const host = useDesktopExtensions()!
+  const observeCatalog = host.observeCatalog
   const sessionViews = useSessionViews()
   const [started, setStarted] = useState(!sessionId)
   const workbenchPaused =
@@ -140,7 +141,7 @@ function MountedFrame({
   const connection = useRef<ReturnType<typeof bindFramePort> | null>(null)
   const api = window.desktop.desktopExtensions
   // A pending mount can be retried on recovery. A mounted document keeps its DOM and local edits.
-  const shouldMount = started && (!workbenchPaused || !!mount)
+  const shouldMount = started && ((host.snapshot?.online && !workbenchPaused) || !!mount)
 
   useLayoutEffect(() => {
     current.current = inputs
@@ -203,9 +204,14 @@ function MountedFrame({
       const { host, collapsed, sessionViews, onClose, replaced, workbenchPaused } = current.current
       const rect = frame.getBoundingClientRect()
       const entry = findEntry(host.snapshot, pinned, pinned.placement)
+      const followingSession = pinned.placement === "shell.floating" && pinned.followSession === true
+      const routeReady = sessionViews?.sessionRouteReady === true
       return {
+        catalog: host.snapshot,
         context: host.context,
         scope: sessionId || pinned.followSession ? sessionViews?.sessionId : undefined,
+        sessionSignal: sessionId || pinned.followSession ? sessionViews?.sessionSignal : undefined,
+        emptySessionRoute: followingSession && routeReady && sessionViews?.sessionId === null,
         handleAction: sessionViews?.handleAction,
         open: async (
           key: Parameters<typeof host.open>[0],
@@ -238,7 +244,8 @@ function MountedFrame({
           else await host.close(key)
         },
         collapsed,
-        connected: !workbenchPaused && !replaced && !!entry && sameExtensionDocument(entry, pinned),
+        connected: !workbenchPaused && !replaced && !!entry && sameExtensionDocument(entry, pinned) &&
+          (!followingSession || routeReady),
         surface: {
           width: Math.round(rect.width),
           height: Math.round(rect.height),
@@ -252,7 +259,7 @@ function MountedFrame({
         },
       }
     }
-    const port = bindFramePort(frame, mount.bindingId, api, read, setError)
+    const port = bindFramePort(frame, mount.bindingId, api, read, setError, observeCatalog)
     connection.current = port
     const observer = new ResizeObserver(port.update)
     observer.observe(frame)
@@ -263,7 +270,7 @@ function MountedFrame({
       observer.disconnect()
       window.removeEventListener("resize", port.update)
     }
-  }, [api, error, mount, pinned, sessionId])
+  }, [api, error, mount, observeCatalog, pinned, sessionId])
 
   useEffect(() => {
     if (error && mount) void api.release({ bindingId: mount.bindingId }).catch(() => {})

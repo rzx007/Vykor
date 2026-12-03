@@ -16,6 +16,12 @@ function source() {
     conversations: { listEvents: ({ sessionId }: { sessionId: string }) => events.filter(event => event.sessionId === sessionId) } } as unknown as Parameters<typeof readUsageReport>[0];
 }
 describe("maintenance request usage", () => {
+  it("applies the session scope to rows, totals and selection options", () => {
+    const report = readUsageReport(source(), {}, undefined, id => id === "root");
+    expect(report.requests.map(row => row.sessionId)).toEqual(["root", "root"]);
+    expect(report.totals).toMatchObject({ requests: 2, input: 12 });
+    expect(report.options.projects).toEqual(["/p"]);
+  });
   it("counts retries and child requests once, preserves unknown and genuine zero, ignores run rollups", () => {
     const report = readUsageReport(source(), { project: "/p" });
     expect(report.totals).toMatchObject({ requests: 3, unknown: 1, partial: 1, input: 15, output: 2, cacheRead: 2 });

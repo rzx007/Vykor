@@ -14,6 +14,7 @@ import {
 import { Button } from "@renderer/components/ui/button"
 import { Skeleton } from "@renderer/components/ui/skeleton"
 import { Switch } from "@renderer/components/ui/switch"
+import { useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import type {
   DesktopPermissionSettingsSnapshot,
   RevokeDesktopApprovalInput,
@@ -24,6 +25,9 @@ import { PermissionApprovalsDialog } from "./permission-approvals-dialog"
 import { errorMessage } from "../shared/settings-error-message"
 
 export function PermissionSettings() {
+  const connection = useSidebarConnection()
+  const platform = connection?.platform
+  const signal = connection?.signal
   const [snapshot, setSnapshot] = useState<DesktopPermissionSettingsSnapshot | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -38,30 +42,49 @@ export function PermissionSettings() {
   const locked = useRef(false)
   const mounted = useRef(true)
 
+  async function read(): Promise<DesktopPermissionSettingsSnapshot> {
+    if (!platform || !signal) throw new Error("后台服务未连接。")
+    signal.throwIfAborted()
+    const [permission, toolApprovals, browser] = await Promise.all([
+      platform.system.permissionSettings({}, { signal }),
+      platform.permissions.listApprovalSummaries({ signal }),
+      window.desktop.permissionSettings.browserSnapshot(),
+    ])
+    signal.throwIfAborted()
+    return { ...permission, ...browser, toolApprovals }
+  }
+
   useEffect(() => {
     mounted.current = true
-    void window.desktop.permissionSettings.snapshot().then(
+    setSnapshot(null)
+    setError(null)
+    setConfirmation(null)
+    if (!platform || !signal) {
+      setError("后台服务未连接。")
+      return
+    }
+    void read().then(
       (value) => {
         if (mounted.current) setSnapshot(value)
       },
       (failure) => {
-        if (mounted.current) setError(errorMessage(failure))
+        if (mounted.current && !signal.aborted) setError(errorMessage(failure))
       }
     )
     return () => {
       mounted.current = false
     }
-  }, [])
+  }, [platform, signal])
 
   async function run(operation: () => Promise<void>) {
-    if (locked.current) return
+    if (locked.current || !signal || signal.aborted) return
     locked.current = true
     setBusy(true)
     setError(null)
     try {
       await operation()
     } catch (failure) {
-      if (mounted.current) setError(errorMessage(failure))
+      if (mounted.current && !signal.aborted) setError(errorMessage(failure))
     } finally {
       locked.current = false
       if (mounted.current) setBusy(false)
@@ -75,7 +98,7 @@ export function PermissionSettings() {
   }
 
   function changeProtection(enabled: boolean) {
-    if (!snapshot || busy) return
+    if (!snapshot || busy || !platform || !signal) return
     const expectedSandbox = snapshot.sandbox
     setConfirmation({
       title: enabled ? "开启文件与网络保护？" : "关闭文件与网络保护？",
@@ -83,9 +106,9 @@ export function PermissionSettings() {
         ? "后续命令按已有访问规则运行；无法提供保护时停止执行。已有任务不变。"
         : "后续命令不再使用这层保护，批准方式和已有规则不变。已有任务不受影响。",
       action: enabled ? "开启保护" : "关闭保护",
-      apply: async () =>
-        accept(
-          await window.desktop.permissionSettings.updateIsolation({
+      apply: async () => {
+        signal.throwIfAborted()
+        await platform.system.updatePreferences({
             sandbox: {
               ...expectedSandbox,
               enabled,
@@ -93,13 +116,14 @@ export function PermissionSettings() {
               ...(enabled ? { failIfUnavailable: true } : {}),
             },
             expectedSandbox,
-          }),
-          "已保存，后续任务生效。"
-        ),
+          }, { signal })
+        accept(await read(), "已保存，后续任务生效。")
+      },
     })
   }
 
   function revoke(input: RevokeDesktopApprovalInput) {
+    if (!platform || !signal) return
     setConfirmation({
       title: "撤销这项授权？",
       description:
@@ -107,8 +131,12 @@ export function PermissionSettings() {
           ? "停止当前页面捕获，后续诊断需要重新批准。"
           : "此对话后续工具调用会重新检查权限，已完成操作不会撤回。",
       action: "确认撤销",
-      apply: async () =>
-        accept(await window.desktop.permissionSettings.revoke(input), "授权已撤销。"),
+      apply: async () => {
+        signal.throwIfAborted()
+        if (input.kind === "browser") await window.desktop.permissionSettings.revokeBrowser(input)
+        else await platform.permissions.revokeSavedApproval(input.id, { signal })
+        accept(await read(), "授权已撤销。")
+      },
     })
   }
 
@@ -156,7 +184,7 @@ export function PermissionSettings() {
                 disabled={busy}
                 onClick={() =>
                   void run(async () => {
-                    accept(await window.desktop.permissionSettings.snapshot(), "已重新读取。")
+                    accept(await read(), "已重新读取。")
                     if (mounted.current) setRevision((current) => current + 1)
                   })
                 }
@@ -248,7 +276,7 @@ export function PermissionSettings() {
           variant="outline"
           disabled={busy}
           onClick={() =>
-            void run(async () => accept(await window.desktop.permissionSettings.snapshot(), ""))
+            void run(async () => accept(await read(), ""))
           }
         >
           重新读取

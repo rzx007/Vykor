@@ -182,13 +182,16 @@ describe("protocol validation at HTTP routes", () => {
 
   it("rejects invalid nested Schedule fields before creating a task", async () => {
     const createTask = vi.fn();
+    const markRunRead = vi.fn();
     const app = createScheduleRoutes({
+      libraryId: "fixture-library",
       schedules: {
         createTask,
         getTask: vi.fn(),
+        getRunRequest: vi.fn(),
         listRuns: vi.fn(() => []),
         listTasks: vi.fn(() => []),
-        markRunRead: vi.fn(),
+        markRunRead,
         removeTask: vi.fn(),
         status: vi.fn(() => ({
           running: true,
@@ -198,7 +201,7 @@ describe("protocol validation at HTTP routes", () => {
           executing: 0,
           unread: 0,
         })),
-        trigger: vi.fn(),
+        requestRun: vi.fn(),
         updateTask: vi.fn(),
       },
     });
@@ -219,6 +222,11 @@ describe("protocol validation at HTTP routes", () => {
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toEqual(invalidRequest("projectPaths"));
     expect(createTask).not.toHaveBeenCalled();
+    const invalidUnread = await app.request("/runs/fixture/read", {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: '{"unread":"false"}',
+    });
+    expect(invalidUnread.status).toBe(400);
+    expect(markRunRead).not.toHaveBeenCalled();
   });
 
   it("returns the same error code for malformed JSON", async () => {

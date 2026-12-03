@@ -143,6 +143,19 @@ describe("CredentialStorage", () => {
     expect(await fresh.loadApiKey("openai")).toBeUndefined();
   });
 
+  it("serializes simultaneous updates from separate storage instances", async () => {
+    const path = join(tempDir, "new-directory", "credentials.json");
+    const first = new CredentialStorage(path);
+    const second = new CredentialStorage(path);
+    await Promise.all([
+      first.storeApiKey("anthropic", "fixture-anthropic"),
+      second.storeApiKey("openai", "fixture-openai"),
+    ]);
+    const fresh = new CredentialStorage(path);
+    expect(await fresh.loadApiKey("anthropic")).toBe("fixture-anthropic");
+    expect(await fresh.loadApiKey("openai")).toBe("fixture-openai");
+  });
+
   it("returns undefined for missing provider", async () => {
     const key = await storage.loadApiKey("nonexistent");
     expect(key).toBeUndefined();

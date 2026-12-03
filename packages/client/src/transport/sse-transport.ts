@@ -10,7 +10,7 @@
  * - Last-Event-ID 透传与错误处理
  */
 
-import type { HttpTransport } from "./http-transport.js";
+import { VykorApiError, type HttpTransport } from "./http-transport.js";
 
 export interface SseStreamOptions<T = unknown> {
   headers?: RequestInit["headers"];
@@ -19,6 +19,7 @@ export interface SseStreamOptions<T = unknown> {
   decode?: (value: unknown) => T;
   reconnect?: boolean;
   reconnectDelayMs?: number;
+  onConnected?: () => void;
   noBodyMessage?: string;
   /** 超过该毫秒数没有收到任何原始 SSE 帧（含注释帧）就中止当前连接；0/未设置表示关闭。 */
   idleTimeoutMs?: number;
@@ -162,6 +163,7 @@ export class SseTransport {
         if (!response.body) {
           throw new Error(options.noBodyMessage ?? "Event stream response has no body");
         }
+        options.onConnected?.();
         resetIdleTimer();
         try {
           for await (const frame of readRawSseFrames(response.body, resetIdleTimer)) {
@@ -174,6 +176,11 @@ export class SseTransport {
         } catch (error) {
           if (!idleExpired) throw error;
         }
+      } catch (error) {
+        if (!options.reconnect || options.signal?.aborted ||
+            !(error instanceof TypeError || error instanceof VykorApiError && error.status >= 500))
+          throw error;
+        reconnectDelayMs = Math.min(5_000, Math.max(250, reconnectDelayMs * 2));
       } finally {
         connection.abort();
         if (idleTimer) clearTimeout(idleTimer);

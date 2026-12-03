@@ -1,23 +1,25 @@
 # Desktop 会话 Store：目录职责与运行规则
 
-本目录把 Desktop renderer（桌面端渲染进程）中的会话状态和动作拆开，但仍只创建一个 Zustand store。这样切换会话、IPC 返回和 SSE 更新可以在一次状态写入中对账，又不会让会话 A 的请求把会话 B 的加载状态或错误清掉。
+本目录把 Desktop renderer（桌面端渲染进程）中的会话状态和动作拆开，但仍只创建一个 Zustand store。这样切换会话、请求回执和 SSE 更新可以在一次状态写入中对账，又不会让会话 A 的请求把会话 B 的加载状态或错误清掉。
 
 ## 目录边界
 
-这里负责 renderer 一侧的会话页面状态：初始化、项目与会话目录、当前会话的权威快照、本地尚未被快照确认的操作、每个输入框自己的附件草稿，以及调用 `window.desktop.sessions`/`window.desktop.attachments` IPC。
+普通会话按持久记录识别。Agent 详情需要 daemon 核对真实父任务，侧聊需要核对内存分支来源和所有者，顶层内存会话绑定创建它的 Desktop 文档。
+
+这里负责页面启动、会话选择、SDK 会话视图、本地待确认操作和草稿。Desktop 主页面经 preload（向页面提供桌面方法的脚本）取得 daemon 地址和连接编号，Main 为可信页面请求补鉴权。独立 Web 则把用户提供的 token 交给 `sidebar-query.ts`。两端都由 `session-observation.ts` 合并连续文本刷新，`store.ts` 在切换会话或连接时取消旧观察。SDK 返回新快照或工作流事件时，页面刷新工作流面板。具名原生能力由 preload 交给 Main 独立核实。
+
+桌面路由在首次读取会话前注册监听。Main 发送失效的窗口连接编号，`bootstrap-actions.ts` 核对当前连接后用同一队列恢复。初次连接或侧栏读取临时失败也进入该队列，重试间隔最多增加到 15 秒。恢复重新读取会话列表。保留上次会话选择前，`store.ts` 先核对新连接的库 ID，再观察该会话并向 Main 申请原生绑定。会话快照临时失败由 SDK 退避重试，恢复流程不会再次发送消息。
 
 这里不负责：
 
 - 不实现 daemon 的会话、排队、幂等 ID 或 cursor 语义；
-- 不维护第二个 primary SSE（Server-Sent Events，服务端持续推送的事件流）订阅；
-- 不改 Electron main process 的 IPC 协议；
 - 不保存完整消息副本。完整 transcript 只来自当前 `sessionView` 的权威快照。
 
 组件从本目录入口导入 `useDesktopSessionStore`；业务代码也保持在本目录。
 
-系统弹窗选中的目录先保存为本机选择，供文件面板立即读取。普通消息和 `/goal` 创建会话前共用 `helpers.ts` 的项目识别入口，用该路径请求 daemon，把返回的项目记录加入 `projects`，再用项目 ID 创建会话。点击消息里的相对路径时，桌面按来源会话的工作目录定位文件，再通过 Electron Main 读取本机文件。
+系统弹窗选中的目录先保存为本机选择，供文件面板立即读取。普通消息和 `/goal` 创建会话前共用 `helpers.ts` 的项目识别入口，用该路径请求 daemon，把返回的项目记录加入 `projects`，再用项目 ID 创建会话。会话中的文件按会话 ID 和相对路径交给 SDK。本机浏览继续用原文件工具。
 
-新会话的 `newSessionModes` 记录输入框里明确选过的模式，也记录从已有会话发起新会话时沿用的模式。创建普通会话和 `/goal` 时，Electron Main 用全局审批和项目工作模式填入未指定的值。会话创建后，页面从会话快照读取实际模式。
+新会话的 `newSessionModes` 记录输入框里明确选过的模式，也记录从已有会话发起新会话时沿用的模式。普通创建提交模型、推理强度、模式和项目 ID。daemon 从获准项目查工作目录和默认模式，并核对显式模式是否超过该工作区策略。创建后，页面从会话快照读取实际模式。
 
 浏览器保存成功的批注进入 `composerDraftsByScope[scope].browserAnnotations`，和正文、附件共用 `new-conversation` 或 `session:<id>` 范围。输入框可修改意见、删除单条或清空待发送批注；这些操作只改变当前草稿包。批注随草稿迁移，并由 `composer-recovery.ts` 在本机校验、保存和恢复；只有批注、没有正文或附件的草稿也会保留。
 
@@ -26,6 +28,10 @@
 `PendingPromptSubmission.browserAnnotationContext` 保存发送时的批注快照，空值表示没有批注。快照与待发送记录一起保存，失败、重启恢复及重试均复用原快照。发送成功只移除已发送且未改动的批注，保留期间新增或修改的意见；失败保留草稿。历史编辑先移除正文中的旧批注块，再附回原快照，避免重复追加。
 
 普通提交首次发送时在待发送记录保存「生成交互界面（Beta）」的开启状态。重启恢复与重试读取原记录。旧记录没有该字段时按关闭处理。
+
+普通业务请求只提交会话、消息和操作字段。需要跨刷新或重试的请求，先交给 `connection.prepare`，再把 SDK 返回的 `recovery` 连同原 ID 和原 payload 一起保存。`recovery` 是 SDK 用来核对原会话库及临时聊天所有者的恢复记录，页面只保存和转交，不解析或从当前连接补写。临时请求使用 `{ temporary: true }`，其后发送、编辑、关闭均沿用同一份恢复记录。
+
+`libraryID` 仍可作为草稿分区或观察到的库事实；它不再由页面生成或比对后写入新业务请求。旧草稿中的原身份只在恢复读取边界交给 SDK 兼容解析。结果不明时保留原 ID、内容与恢复记录，先核对原结果，再决定是否重试。
 
 ## 四层状态放在哪里
 
@@ -69,14 +75,16 @@
 
 ## 新会话创建流程
 
+`ordinary-temporary.ts` 共用临时会话创建、核对和销毁：每次携带原 `libraryID` / `clientID`，先从当前凭据核对 owner，再查原临时 ID；只有同 owner 下明确 `unknown` 的创建可重试。`ordinary-prompt.ts` 对临时输入在核对与提交前保留同一客户端身份，避免 daemon 重启后重放到新内存归属。
+
 入口是新会话页的 composer，调用 `startSession(content, options)`。
 
-1. **入口 → 创建。** `session-actions.ts` 先在 `newConversationRuntime.operations` 写入 `create-session`，随后调用 `sessions.create`。
-2. **调用返回 → 绑定状态。** main process 返回真实 `sessionId` 后，创建 operation 从 `newConversationRuntime` 原子移动到 `sessionRuntimes[sessionId]`；首条普通消息同时写为 `placement: transcript` 的本地 submission。
-3. **是否接管页面 → 打开 primary。** 只有这次创建仍拥有当前导航代次时，才调用 `sessions.open(sessionId)`，并把返回 snapshot 写到 `activeSessionId/sessionView`；用户期间改去别的会话时，首条消息仍会发送，但不会抢回 primary。
-4. **发送 → 等待 SSE。** 首条消息统一调用 `sendPrompt` 后标成 `accepted`；Skill 引用与正文按顺序放在 `items` 中，由运行时按引用的真实名称和路径加载。首条消息在确认接收前保留迁移后的草稿，与普通发送一致。打开失败会把错误留在新 session 的 `open-session` owner、向 composer 返回失败并保留草稿。IPC 只表示请求已接收，不能伪造 cursor 或 transcript。
+1. **入口 → 创建。** `start-session-action.ts` 先登记 `create-session`。页面保存会话库 ID、创建 ID、首条输入 ID 和原始参数，再通过限权 SDK 创建。用工作区和导航版本确认此次点击仍属于当前选择。
+2. **调用返回 → 绑定状态。** 取得 daemon 确认的 `sessionId` 后，创建 operation 从 `newConversationRuntime` 移到 `sessionRuntimes[sessionId]`。首条消息同时写为 `placement: transcript` 的本地 submission。
+3. **是否接管页面 → 打开会话。** 创建仍属于当前选择时，走与侧栏相同的 SDK 打开流程。切换后的旧回包只记录创建结果，保留首条消息供用户明确核对。
+4. **发送 → 等待 SSE。** 首条消息复用既有会话的提交与核对流程。正文、Skill、其他结构化引用、附件草稿和已格式化批注都走限权 SDK。明确启用 Computer 的提交使用原窗口绑定，经具名宿主请求派发。
 5. **SSE 返回 → 清理。** `applySessionUpdate` 接受同会话、cursor 不倒退的快照；`reconcileRuntimeWithView` 按 input/run ID 清掉已经确认的 submission 与 operation。
-6. **失败 → 留给所属页面。** 创建尚未返回 session 时，失败写回 `newConversationRuntime`；已拿到 session 后，失败写到对应 `sessionRuntimes[sessionId]`。SSE 已确认首条消息时，迟到的 IPC 失败不改写为失败。
+6. **失败 → 留给所属页面。** 创建尚未确认时，界面保留原创建请求。已确认创建的首条输入失败写入对应 `sessionRuntimes[sessionId]`。SSE 已证实输入时，迟到的请求错误不会推翻结果。
 
 ## 附件从添加到消息展示的流程
 
@@ -84,20 +92,20 @@
 
 `addPastedTextAttachment` 为自动折叠的长文本保留 `pastedText` 原文，随附件卡片迁移和本机恢复；原文不作为额外字段传给上传接口。`showPastedTextAttachment` 在一次状态写入中把原文追加到结构化正文并移除卡片，随后复用附件取消或清理流程。重复点击和迟到上传事件不会恢复卡片，手动上传的文本文件没有此入口。
 
-1. **入口。** 文件选择、图片选择和拖放先由 preload 把文件交给 Electron Main；剪贴板图片以二进制交给 Main。Renderer 只收到安全展示名、大小、媒体类型、`draftId` 和一次性的 `sourceToken`，拿不到真实路径。文件夹入口保留在菜单里，但当前禁用。
-2. **状态位置。** `attachment-actions.ts` 把候选项写入 `composerDraftsByScope[scope].attachments`，随后生成 `taskId` 并开始上传。卡片顺序就是用户加入顺序；即使 daemon 对相同内容复用了同一个 asset，多个 UI 卡片也不会自动合并。
-3. **上传事件返回。** Main 持有文件流、并发队列和取消控制，通过 `attachments.onUploadEvent` 返回 progress/success/failed/cancelled。`store.ts` 只注册一份引用计数监听；事件必须同时匹配 `scope + draftId + 当前 taskId` 才能改状态，所以重试后的旧事件会被忽略。
-4. **发送快照。** 只有文字非空或至少有一张卡片，且所有卡片都是 ready 时才允许发送。点击发送会复制有序的 `{ assetId, intent, displayName }` 快照；上传中的变化不会修改这次请求。纯附件消息允许 `content` 为空。
+1. **入口。** Desktop 与 Web 都通过浏览器文件选择、拖放和粘贴取得 `File` / `Blob`，经原限权连接的 `attachments.uploadDraft` 上传字节。新会话无需先有 session ID。渲染进程不保存真实路径；文件夹入口继续禁用。
+2. **状态位置。** `attachment-actions.ts` 把卡片写入 `composerDraftsByScope[scope].attachments`。`attachment-upload.ts` 仅在当前进程保存原始文件、原连接和取消控制，使用 `draftId + taskId` 更新原卡片。卡片顺序就是用户加入顺序，相同资产的多个卡片不会自动合并。
+3. **结果核实。** 上传期间显示不确定进度，仅在 daemon 返回 ready 资产后显示已就绪。丢失回执先查 `draftStatus`；结果仍未知或上传中时留待核对，不自动重传。用户重试也先核对，明确 unknown 或 failed 才用保留的原文件重传。取消会先终结本地卡片并中止请求，再通过原连接为草稿登记取消，迟到结果不能恢复卡片。
+4. **发送快照。** 卡片均上传成功后，点击发送保存原顺序和 `draftId`、`assetId`、用途及展示名。daemon 核对当前凭据是否拥有每个草稿对应的资产。纯附件消息可以留空正文。
 5. **新会话迁移。** session 创建成功后，`new-conversation` 的文字和附件在一次 store 写入中迁移到 `session:<id>`。创建失败不迁移；打开或首条发送失败时草稿留在新 session scope，避免重新上传和双份卡片。
-6. **IPC 与 SSE 对账。** IPC 成功只代表 daemon 接受请求，本地 submission 继续显示。权威 snapshot/SSE 出现同一个 input ID 后，才移除 optimistic 消息；成功清理也只删除仍与发送快照匹配的文字和卡片，发送后新加的附件不会被误删。
+6. **发送回执和 SSE 对账。** SDK 返回 daemon 已接受的输入 ID。消息快照或后续事件到达后清理本地占位，期间新增的文字和卡片保留。
 7. **历史展示。** 权威消息中的 `attachment`/`transformation` part 直接进入 transcript。安全位图缩略图从 daemon 副本读取，并校验媒体类型和真实文件头；SVG、HTML 或伪装内容只显示文件图标。打开和另存为都走专用附件 IPC，不生成 `file://` 或裸下载 URL。
 8. **编辑。** 最近一条用户消息可以只改文字。附件卡片只读，提交时从权威 input 重新取得原有 ordered refs，不从页面反推、不重新上传。
 
-草稿按 scope 保存在数据根 `data/desktop/composer-recovery.json` 中，输入变化延迟 250ms 异步保存，窗口关闭握手会等待保存回执；发送记录在 IPC 调用前等待原输入 ID、正文和有序附件快照写盘成功。重启不自动发送，上传完成的附件保留资产引用，上传未完成或已失败的卡片提示移除后重新选择文件。临时会话不写入；删除会话和切换数据目录时清理对应记录。草稿保存失败会提示复制重要内容；发送记录保存失败会停止提交，保留原 ID 和草稿，避免重启后以新 ID 重复执行。已经发送的附件由 daemon 资产和会话引用恢复。支持图片的模型直接接收原生图片；不支持或图片能力未知的模型收到受控附件资源提示，由主 Agent 按需调用 `ImageToText` 做纯本地 OCR。OCR 只能提取可见文字，不能描述图片。PDF/Word/文本提取、工具挂载、分片上传、文件夹遍历和 Blob GC 仍属于后续阶段。
+草稿按 scope 保存在数据根 `data/desktop/composer-recovery.json` 中，输入变化延迟 250ms 异步保存，窗口关闭握手会等待保存回执；发送记录在 IPC 调用前等待原输入 ID、正文和有序附件快照写盘成功。重启不自动发送；所有恢复的草稿附件都提示移除后重新选择文件，避免把旧凭据的草稿资产交给新授权。待核对提交中的原输入 ID、附件资产和顺序保持不变，继续核对原请求。临时会话不写入；删除会话和切换数据目录时清理对应记录。草稿保存失败会提示复制重要内容；发送记录保存失败会停止提交，保留原 ID 和草稿，避免重启后以新 ID 重复执行。已经发送的附件由 daemon 资产和会话引用恢复。支持图片的模型直接接收原生图片；不支持或图片能力未知的模型收到受控附件资源提示，由主 Agent 按需调用 `ImageToText` 做纯本地 OCR。OCR 只能提取可见文字，不能描述图片。PDF/Word/文本提取、工具挂载、分片上传、文件夹遍历和 Blob GC 仍属于后续阶段。
 
 ## 发送失败恢复
 
-`composer-recovery.ts` 校验本地记录，保留原输入 ID，将关闭时仍未确认的提交恢复为待核对状态。`prompt-submission.ts` 是普通发送、首条消息和重试的共用发送与结果处理入口。`retryPromptSubmission` 先通过 `sessions.checkPromptAccepted` 读取服务端记录：已接收就清理匹配草稿并等待真实消息；明确未接收时才使用原 ID、原有序内容和附件重新提交。读取失败时不发送，不因错误生成新 ID；服务端的输入 ID 去重继续防住查询与提交之间的并发。快速重复点击同一提交只发一次，正文、附件和当前应用上下文均相同的失败发送会复用原 ID；普通发送严格使用当前上下文，显式“核对并重试”保留原请求快照。
+`composer-recovery.ts` 校验本地记录，将关闭时仍未确认的提交恢复为待核对状态。`prompt-submission.ts` 是普通发送、首条消息和重试的共用入口。普通重试先通过 `client.session.reconcilePrompt` 在原会话库核对。已接收就清理匹配草稿并等待真实消息，明确未接收才用原 ID 和原内容重提。Computer 由 Main 在原绑定下核对已保存的输入。切换窗口会话、库或凭据时，原请求留待用户核对。
 
 权威快照确认输入时，只清理仍与提交内容一致的草稿和已发送附件；发送后新写的文字与新加附件保留。不同内容、附件顺序或新选择的上下文仍视为用户的新消息。错误通知的刷新入口只读状态，编辑入口只打开原消息编辑框；用户明确提交编辑后才开始新的执行。重复打开编辑入口只聚焦同一编辑状态，保留未提交文字。
 
@@ -110,8 +118,8 @@
 ### 普通发送
 
 1. **入口 → 分类。** `classifyPromptPlacement` 同时看当前会话的权威 run 和本地未确认 submission。两者都没有进行中工作时，固定为 `transcript`。
-2. **调用 → 状态写入位置。** 在 `sessionRuntimes[activeSessionId]` 写入 submission 与同 ID 的 `send-prompt` operation，再调用 `sessions.sendPrompt`。
-3. **IPC 返回 → 保留覆盖。** 成功后 operation 为 `acknowledged`，submission 为 `accepted`；它们仍保留，直到 SSE 确认 input ID。
+2. **调用 → 状态写入位置。** 在 `sessionRuntimes[activeSessionId]` 保存提交和同 ID 的 `send-prompt`。普通提交通过限权 SDK。App 上下文由 Main 根据当前挂载登记，普通消息只带已登记的引用，daemon 在受理时核对租约和会话。明确请求 Computer 时，Main 核实原窗口绑定后走专用宿主提交。
+3. **受理回执 → 保留覆盖。** 成功后 operation 为 `acknowledged`，submission 为 `accepted`，直到 SSE 确认 input ID。
 4. **SSE 返回 → 清理。** 快照确认 input 后清理 operation；正文消息可见或对应 run 已结束时，再移除本地 submission。取消的排队任务不会生成正文，也按对应 run 的结束状态清理，避免重新显示“等待处理”。这里只清理本地占位，不重新提交输入。普通发送不会传给 `PendingPromptQueue`。
 5. **失败 → 重试。** 未被 SSE 确认时，把该 submission 标为 `failed` 并保留错误；同内容重试沿用原 ID 和 placement。
 
@@ -123,23 +131,24 @@
 
 ## Primary SSE 所有权与会话切换
 
-renderer 只有一处订阅入口：`store.ts` 的 `attachDesktopSessionEvents`。第一个调用者注册 `sessions.onUpdated`，后续调用只增加计数；最后一个清理函数解除订阅并取消 Git 刷新，因而不会留下重复监听。若曾全部解绑，下一次从 0 变为 1 时调用 `resyncActiveSessionSnapshot` 对仍是 active 的会话补快照；它不会推进导航代次、不会替换在途 `open-session`，同一轮的第二个引用也不会重复打开。
+桌面由 `store.ts` 管理订阅。路由可在界面挂载前打开会话，此时按需启动 SDK 观察。`attachDesktopSessionEvents` 复用已有观察。最后一次清理取消观察、监听和 Git 刷新。重新接入时，当前持久或内存会话均通过限权 SDK 读取。
 
 所有权威 durable `SessionView` 状态更新统一收口于唯一的对账入口 `applySessionUpdate`：
-- 所有来自 IPC 的权威快照（`sessions.onUpdated` 与 `resyncActiveSessionSnapshot`）必须经过该入口完成受控写入；
+- SDK 的快照和结构变更经过该入口对账。
 - 各 feature actions（prompt、attachment、goal、project）只修改其自身的 operation/draft/view 临时交互状态，不直接绕过权威入口伪造持久化 terminal 状态；
-- 打开会话 `openSession` 在验证 generation 与 operation 所有权后，仅将初次权威 snapshot 与项目工作区原子写入，随后由 `applySessionUpdate` 负责后续所有增量对账；
-- 系统通知由全局活动订阅触发，不依赖当前打开的 `SessionView`；通知处理不二次分发或重新应用会话事件。
+- 普通打开由 SDK 首次快照结束加载。在当前导航下更新项目工作区，随后独立检查本机项目详情。
+- 会话通知从限权摘要流获得，与当前打开的会话独立。系统托盘和定时任务使用各自的宿主入口。
 
-高频文本更新走独立的轻量路径：Renderer 用 `applySessionPartDeltas` 校验会话、part 与文本偏移，只替换目标 part 和 cursor，不运行快照的 runtime 对账、项目刷新或 goal 刷新。每条主/辅投递在同步写入本地 view 后发送 ACK（消费确认）；主进程每订阅只保留一条在途更新，并将未确认期间的待发文本增量限制为 500 项或 1 MiB。结构变化、缓冲超限、应用失败或 5 秒内未确认时，以当前最新完整快照恢复。辅助会话在自己的 view ref 中应用同一 reducer，ACK/watchdog 随订阅卸载清理。
+普通聊天的连续文本由 SDK 合并，界面只更新文本部件和游标。Agent 详情和侧聊也使用 SDK 观察。Agent 读取传入父会话与任务 ID，侧聊由 daemon 核对内存分支、fork 来源和所有者。关闭或切换视图会取消原观察和图片读取。
 
 打开会话的流程如下：
 
-1. **入口 → 标记所有者。** 路由或侧边栏调用 `openSession(sessionId)`；它推进导航代次，在该会话 runtime 写 `open-session` operation，并先把该 ID 设为 active。
-2. **调用 → 获取 primary snapshot。** `openPrimarySession` 调用唯一的 `sessions.open(sessionId)`。
-3. **返回 → 只让当前请求写入。** 只有 active ID 仍相同、operation ID 仍是 pending 时，返回 snapshot 才能写入 `sessionView`。重复打开同一会话时，旧 `open-session` operation 先被移除。
-4. **SSE 返回 → 防倒退。** `acceptActiveSessionView` 只接受 active 会话、且 cursor 不小于当前 cursor 的更新；背景会话更新和旧 cursor 直接忽略。
-5. **清理位置。** 成功的打开 operation 被删除；请求失败只在它自己的 runtime 留失败。fork、归档、删除和新建会话都会推进导航代次，迟到的请求不能抢回 primary。
+1. 路由或侧边栏调用 `openSession(sessionId)`。页面登记当前会话和打开操作，取消旧的普通观察。同 ID 重开也重新读取。
+2. 普通和内存会话从 `SidebarConnection.observe` 取快照和事件。桌面同时请求 `bindHostSession`，由 Main 独立核实宿主可操作的会话。每个已读会话的已核实游标保留到连接结束。
+3. 普通订阅、手动刷新和换连接均核对当前会话。断线可保留已收到的文字，生成图片和 Read 图片的读权随原观察失效。手动刷新得到的快照若落后于当前视图，页面保留历史和错误，终止本次观察并解除宿主绑定。再次刷新取得跟上当前视图的快照后，页面恢复图片读取。
+4. 页面用当前观察、导航和打开操作核对回包归属。归档、删除、新建会话和切换连接后，旧读取和旧绑定均不能接管当前会话。
+
+`SidebarConnection.readPartImage` 将原会话、消息和片段 ID 交给 `session.messagePartImage`，沿用连接和调用方的取消信号。能力版本不足时由图片详情提示，已有聊天读取继续使用原连接。
 
 ## IPC/SSE 对账顺序
 
@@ -159,27 +168,27 @@ operation 的阶段是 `pending`、`acknowledged`、`failed`。
 | 阶段           | 何时写入                                                                              | 后续处理                                                                 |
 | -------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | `pending`      | 点击动作时，由 `beginOperation` 或 scoped operation helper 以唯一 ID 写入所属 scope。 | 页面 selector 只锁需要锁的控件。                                         |
-| `acknowledged` | IPC 接收成功但仍要等 SSE 证实结果时。                                                 | SSE 对账到稳定 ID 后删除。                                               |
-| `failed`       | IPC 失败且 SSE 尚未证明成功时。                                                       | 错误留在最具体的 owner，重试同类动作会清掉旧失败；成功或明确清理时移除。 |
+| `acknowledged` | 请求已受理但仍要等 SSE 证实结果时。                                                 | SSE 对账到稳定 ID 后删除。                                               |
+| `failed`       | 请求失败且 SSE 尚未证明成功时。                                                       | 错误留在最具体的 owner，重试同类动作会清掉旧失败；成功或明确清理时移除。 |
 
-完成后不需要 SSE 的操作（例如编辑、停止、授权回复和项目动作）在 IPC 完成时删除。Slash Skill 不再创建单独的命令 operation，而是作为普通 prompt submission 跟随 input/run 对账。失败操作不进入全局 `error`：应用失败在 `appOperations`，项目失败在 `projectOperations[projectId]`，新会话失败在 `newConversationRuntime`，会话失败在 `sessionRuntimes[sessionId]`，prompt/排队项的错误跟随各自实体。这样切换会话不会串错错误。
+完成后不需要 SSE 的操作（例如编辑、停止、授权回复和项目动作）在收到已核实的结果时删除。Slash Skill 不再创建单独的命令 operation，而是作为普通 prompt submission 跟随 input/run 对账。失败操作不进入全局 `error`：应用失败在 `appOperations`，项目失败在 `projectOperations[projectId]`，新会话失败在 `newConversationRuntime`，会话失败在 `sessionRuntimes[sessionId]`，prompt/排队项的错误跟随各自实体。这样切换会话不会串错错误。
 
 ## 新增状态或动作的放置检查清单
 
 - [ ] 先判断 owner：全局应用、某个项目、当前导航，还是具体 session/new conversation。
 - [ ] 共享类型只放在 `types.ts`；初始字段放在 `initial-state.ts`。
 - [ ] 纯判断、cursor、placement 或对账规则放到对应 `*-state.ts`；不要把它们复制进 action 或组件。
-- [ ] 需要 IPC 的用户动作放到职责相符的 `*-actions.ts`，通过 `set/get` 更新 store，不直接调用另一个 action 模块内部函数。
+- [ ] 发出请求的用户动作放到职责相符的 `*-actions.ts`，通过 `set/get` 更新 store，不直接调用另一个 action 模块内部函数。
 - [ ] 每个异步动作使用稳定 operation ID，并只确认、失败或删除自己的 ID；跨模型/权限的默认设置和跨入口的项目详情必须共用最新意图协调器。
 - [ ] 会影响页面 pending/error 的规则增加到 `selectors.ts`；组件不遍历 operation 表自己拼规则。
-- [ ] 需要 SSE 确认时，同时覆盖「IPC 先到」「SSE 先到」「切换会话后返回」测试。
+- [ ] 需要 SSE 确认时，同时覆盖「请求回执先到」「SSE 先到」「切换会话后返回」测试。
 - [ ] 新文件保持依赖向上：`types` 与纯状态模块不导入 action 或 store；action 由 `store.ts` 组合，目录入口和组件只消费它们。
 
 ## 不可破坏约束
 
 1. 背景会话不能调用 primary `sessions.open`。
 2. 旧 operation 只能结束自己的 ID，不能结束较新的 loading/sending。
-3. SSE 已确认成功后，迟到的 IPC 失败不能改回失败。
+3. SSE 已确认成功后，迟到的请求错误不能改回失败。
 4. 一个会话的错误不能显示到另一个会话。
 5. active view 只接受同一 session 且 cursor 不更旧的更新。
 6. 普通发送不能短暂出现在 `PendingPromptQueue`。
@@ -189,18 +198,18 @@ operation 的阶段是 `pending`、`acknowledged`、`failed`。
 10. renderer 不生成假的服务端 cursor，也不伪造权威 transcript。
 11. operation、submission 与 queued action 用稳定 ID 对账。
 12. 成功 operation 会清理；失败状态有明确可见 owner，不能无界积累。
-13. renderer 永远不保存附件真实路径；上传错误也不能包含路径、授权值、source token 或堆栈。
-14. production 构建在 daemon 声明附件能力时默认开放；`VYKOR_DESKTOP_ATTACHMENTS=0` 关闭时 picker、drop、paste 和附件发送入口都不能绕过，但纯文字发送保持原流程。
+13. renderer 永远不保存附件真实路径；上传错误也不能包含路径、授权值或堆栈。
+14. production 构建在 daemon 同时声明附件能力与草稿核对协议 `ordinarySessionPrompt >= 3` 时默认开放上传；旧版本的限权历史读取能力保持独立。`VYKOR_DESKTOP_ATTACHMENTS=0` 关闭时 picker、drop、paste 和附件发送入口都不能绕过，但纯文字发送保持原流程。
 
 ## 后台活动与通知
 
-主进程把全局事件转换成 `DesktopActivityUpdate`，经 `store.ts` 的活动订阅交给 `activity-state.ts`。后者保存各会话和定时运行的最新状态、已读位置与通知位置，返回本次需要发送的通知；`store.ts` 再读取通知偏好并调用桌面通知入口。历史回放和初始快照只恢复状态，不重新弹出旧通知。
+Web 与 Desktop 从公开 SDK 接收限权会话活动。 `store.ts` 把已核实的基线和变化交给 `activity-state.ts`，保存运行状态、已读位置和通知进度。凭据替换立即清空旧摘要。已读位置按会话库保存。重连后的当前基线用于补收状态及移除失效会话，弹窗和声音只响应实时状态变化。Desktop 托盘仍使用单独的本机通知入口。
 
 需要处理权限请求时，通知将当前 `permissionId` 作为独立字段一路传给主进程，不从去重用的 `eventId` 反推请求。主进程据此读取后台请求，决定可用动作并提交准确的授权回复；通知不使用当前页面选中的会话或权限请求替代原目标。
 
 普通会话的完成、失败和等待回复按状态变化产生提醒。子会话和独立定时会话的完成结果由所属任务汇总，但它们需要人工授权或回复时立即提醒，并携带实际等待的会话 ID。目标模式的问题使用 `attentionId` 区分每次提问，避免没有授权记录的问题被漏掉，也避免同一个问题重复提醒。
 
-带 `scheduledRunId` 的会话运行由定时记录统一发送结束通知，包括在已有对话中执行的定时任务。是否属于定时执行以当前运行判断；独立定时会话以后收到的普通用户消息照常提醒，不能被会话保留的旧定时标记屏蔽。定时通知携带运行记录中的 `sessionId`，点击后由根路由打开原对话；尚未创建会话的失败没有可打开的对话 ID，不使用当前页面的会话替代。窗口焦点、通知偏好和原生投递确认由主进程托盘模块判断。
+定时运行由定时记录统一发送结束通知。会话摘要根据当前运行标记这次结果是否属于定时任务。定时任务之后新发起的普通运行照常提醒。renderer 通过 SDK 的 `schedule.activity` 订阅定时活动，普通会话和定时活动各自保存订阅进度。窗口焦点、通知偏好、结果核实和投递由主进程托盘模块处理。
 
 新增通知状态规则放在 `activity-state.ts`，副作用沿用 `store.ts` 的统一活动入口；对应回归测试放在 `__test__/activity-notifications.test.ts`。
 
@@ -213,17 +222,17 @@ operation 的阶段是 `pending`、`acknowledged`、`failed`。
 | `session-view-state.test.ts`                               | active session 与 cursor 防倒退、runtime 对账范围。                                                      |
 | `runtime-cleanup.test.ts`                                  | primary 离开后，只释放已确认的本地覆盖，保留仍在执行或失败的状态。                                       |
 | `selectors.test.ts`                                        | 新会话/当前会话的 sending、opening 和错误作用域。                                                        |
-| `prompt-actions.test.ts`                                   | 发送、快速连续发送、编辑、停止、授权、排队操作、后台成功后的覆盖清理，以及 SSE 先确认后的迟到 IPC 失败。 |
+| `prompt-actions.test.ts`                                   | 发送、快速连续发送、编辑、停止、授权、排队操作、后台成功后的覆盖清理，以及 SSE 先确认后的迟到请求失败。 |
 | `session-actions.test.ts`                                  | 新建/打开/fork/归档/删除的导航所有权、后台创建清理和 primary 防抢占。                                    |
 | `project-actions.test.ts`、`project-git-scheduler.test.ts` | bootstrap、项目错误隔离、项目响应过期和 Git 刷新清理。                                                   |
-| `store.integration.test.ts`                                | 监听器只订阅一次且可释放重挂、跨模块快速发送、SSE/IPC 对账与跨会话错误隔离。                             |
+| `store.integration.test.ts`                                | 监听器只订阅一次且可释放重挂、跨模块快速发送、SSE 和请求回执对账与跨会话错误隔离。                             |
 | `permission-card.test.ts`                                  | 单个授权项 pending 时禁用两种决定，并在卡片内显示该项错误。                                              |
 
 修改这些规则时，优先在对应职责测试中增加断言；跨模块竞态才放入 `store.integration.test.ts`。
 
 ### 附件准备与失败反馈
 
-`attachment-actions.ts` 统一处理文件选择、拖放和 `addClipboardFiles` 的准备过程。`DesktopComposerDraft.attachmentPreparation` 仅保存本次运行中的准备数量与错误；稳定标识用于在草稿迁移后找到当前归属，草稿被删除后不重新创建。准备期间输入区阻止发送，正文保持独立。上传回调按 draftId 和 taskId 找到当前草稿，终态忽略迟到结果；重试会创建新的 taskId。图片预览失败只属于卡片本地状态，不改变上传状态。
+`attachment-actions.ts` 统一处理浏览器文件选择、拖放和 `addClipboardFiles`。`DesktopComposerDraft.attachmentPreparation` 仅保存本次运行中的准备数量与错误；稳定标识用于在草稿迁移后找到当前归属，草稿被删除后不重新创建。准备期间输入区阻止发送，正文保持独立。上传回调按 draftId 和 taskId 找到原草稿，即使新会话创建后发生迁移也沿用原归属；终态忽略迟到结果，重试创建新的 taskId。连接撤销会清空原文件来源并把草稿卡片标为需重新添加，不改写正文或待核对提交。图片预览失败只属于卡片本地状态，不改变上传状态。
 
 ## 停止与上下文读取反馈
 
@@ -238,3 +247,14 @@ operation 的阶段是 `pending`、`acknowledged`、`failed`。
 `sendMessage` 为本次提交固定投递方式和目标 Run，恢复时以同一 Input ID 核对。侧聊使用显式会话目标发送、提升、取消和恢复草稿。队列显示从目标 Run 已应用的输入列表判断何时结束等待。
 
 完全访问下直接补充的消息先显示在对话流里，接收后标记为「等候进入当前回复」。目标 Run 实际应用输入后，服务端消息按同一 Input ID 替换临时显示。补充失败时，待处理区提示原因并提供恢复草稿或重试入口。
+
+`sidebar-query.ts` 保存当前页面的限权连接，统一通过公开 SDK 查询活动、归档、项目和搜索。切换时终止在途请求，回包还要核对取消状态。`bootstrap-actions.ts` 分别读取本机根、侧栏和运行配置。刷新侧栏时，同一后台尚未返回的运行配置仍可更新。侧栏只显示查询核实的 ID。未导入的旧草稿等 daemon 可用后再分类，导入成功后才启用自动保存和持久会话发送。
+
+草稿恢复与打开会话可以并发。恢复的待发送项按输入 ID 并入当前运行状态，当前请求已有的状态优先。若当前快照已确认原输入受理或完成，沿用普通会话更新的核对流程处理。一次恢复中，已处理的输入不会因后续旧数据分类再次出现。主窗口开始初始化时补读迁移后的活动游标；实时活动已经到达时继续使用当前状态。
+普通发送经 [ordinary-prompt.ts](./ordinary-prompt.ts) 调用限权 SDK。Desktop 和 Web 用同一套提交及核对判定，Desktop 文件与 Web 本地存储复用草稿编解码。[ordinary-creation.ts](./ordinary-creation.ts) 用保存的请求核对并继续创建，创建与首条消息各有独立 ID。页面标记待核对并保存原请求，运行进度来自 SDK 快照和事件。
+
+`session-observation.ts` 为每路观察独立检查事件位置是否递增；同连接只保存该会话库已核实的最高位置，供后续重开核对旧快照。两路同时读取同一会话时，较慢一路的正常事件不会被较快一路误判为倒退。
+
+恢复先查询原 ID 的创建或受理结果。已核实成功时可以在关闭写权限后接回原会话；只有确需创建或发送时，共用提交函数才检查当前库和对应写权限。权限不足时保留原记录，不能借恢复入口重发。
+
+附件入口回归位于 `__test__/direct-attachment-upload.test.ts`，直接通过限权 SDK 核对无桌面桥、丢失回执、取消、切换聊天和草稿迁移。`__test__/attachment-actions.test.ts` 覆盖批注与能力开关；附件测试辅助文件同放在 `__test__/`。

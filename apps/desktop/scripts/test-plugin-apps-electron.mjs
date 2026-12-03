@@ -83,7 +83,8 @@ child.on("close", (code) => {
         !/^\(node:\d+\) electron: Failed to load URL: data:text\/html,<script>window\.escaped=1<\/script> with error: ERR_BLOCKED_BY_CSP$/.test(
           line
         ) &&
-        !/^\(Use .electron --trace-warnings \.\.\.. to show where the warning was created\)$/.test(
+        !/^\(node:\d+\) \[DEP0040\] DeprecationWarning: The `punycode` module is deprecated\. Please use a userland alternative instead\.$/.test(line) &&
+        !/^\(Use `electron --trace-(?:warnings|deprecation) \.\.\.. to show where the warning was created\)$/.test(
           line
         )
     )

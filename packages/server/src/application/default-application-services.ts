@@ -63,14 +63,16 @@ export function createDefaultApplicationServices(
   hostVersion: string | undefined,
   getSettingsForCwd: (cwd: string) => Promise<Settings>,
 ) {
+  const provider = createDefaultProviderService(ref);
   return {
     settings: createDefaultSettingsService(ref, {
       agentEnvironment: createDefaultAgentEnvironmentService(activeDefault ?? ref.current.agentEnvironment),
+      invalidateProviderConnections: provider.invalidateConnectionChecks,
     }),
-    provider: createDefaultProviderService(ref),
+    provider,
     model: createDefaultModelService(ref),
     memory: createDefaultMemoryService(executionOwner),
-    auth: createDefaultAuthService(),
+    auth: createDefaultAuthService(provider.invalidateConnectionChecks),
     context: createDefaultContextService(ref, undefined, { getSettingsForCwd }),
     dream: createDefaultDreamService(ref, executionOwner),
     profile: createDefaultProfileService(),

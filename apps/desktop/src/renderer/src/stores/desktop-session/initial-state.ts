@@ -31,6 +31,7 @@ function createInitialDaemonStatus(): DesktopDaemonStatus {
 export function createInitialRuntimeState(): DesktopRuntimeState {
   return {
     appOperations: {},
+    pendingForks: {},
     projectOperations: {},
     newConversationRuntime: createEmptySessionRuntime(),
     sessionRuntimes: {},
@@ -53,6 +54,8 @@ export function createInitialState(): Omit<
 > {
   return {
     loadStatus: "idle" as const,
+    composerRecoveryReady: false,
+    sidebarScope: undefined,
     goalsBySession: {},
     goalComposersByScope: {},
     daemonStatus: createInitialDaemonStatus(),
@@ -80,6 +83,8 @@ export function createInitialState(): Omit<
     branches: [],
     activeSessionId: null,
     sessionView: null,
+    sessionReadAccess: undefined,
+    sessionReadError: undefined,
     activity: createActivityState(readActivityPersistence()),
     selectedScheduledTaskId: null,
     contextUsageSnapshot: null,

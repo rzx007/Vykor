@@ -148,7 +148,7 @@ export class DaemonControlService {
 
   acquireComposerCatalogUsage(sessionId: string, cwd: string): DaemonOperationLease | undefined {
     const session = this.context.store.sessions.get(sessionId);
-    if (!session) return undefined;
+    if (!session || session.status === "closing" || session.status === "archived") return undefined;
     try {
       return this.context.operationGate.enter({ sessionId: session.id, cwd: session.cwd || cwd });
     } catch (error) {

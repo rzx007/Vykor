@@ -10,7 +10,7 @@ afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
-async function fixture(version: 1 | 2 | 3 | 4 = 4) {
+async function fixture(version: 1 | 2 | 3 | 4 = 4, signal = new AbortController().signal) {
   const directory = await mkdtemp(join(tmpdir(), "desktop-combined-backup-"))
   temporaryDirectories.push(directory)
   const liveRoot = join(directory, "live")
@@ -51,7 +51,7 @@ async function fixture(version: 1 | 2 | 3 | 4 = 4) {
   })
   const recordBackup = vi.fn(async () => {})
   const service = new DesktopBackupService({
-    liveRoot: () => liveRoot, createDaemon, verifyDaemon, restoreDaemon,
+    liveRoot: () => liveRoot, assertCurrent: () => signal.throwIfAborted(), createDaemon, verifyDaemon, restoreDaemon,
     flushDesktop, validateNotes, backupNotes, importNotes, recordBackup,
   })
   return { directory, liveRoot, service, createDaemon, verifyDaemon, restoreDaemon, flushDesktop, validateNotes, backupNotes, importNotes, recordBackup }
@@ -106,6 +106,24 @@ it("returns the published backup even if its history entry could not be recorded
     path: destination, historyRecorded: false,
   })
   await expect(f.service.verify(destination)).resolves.toMatchObject({ path: destination, desktopNotes: true })
+})
+
+it("discards a completed staging directory if authorization expires before publication", async () => {
+  const document = new AbortController()
+  const f = await fixture(4, document.signal)
+  const destination = join(f.directory, "backup")
+  await mkdir(destination)
+  const validate = f.validateNotes.getMockImplementation()!
+  f.validateNotes.mockImplementationOnce(async (notes) => {
+    await validate(notes)
+    document.abort(new Error("Original document expired"))
+  })
+  await expect(f.service.backup({ destination, includeMemory: false, includeOutput: false }))
+    .rejects.toThrow("Original document expired")
+  expect(f.verifyDaemon).toHaveBeenCalledTimes(1)
+  expect(f.recordBackup).not.toHaveBeenCalled()
+  expect(await readdir(destination)).toEqual([])
+  expect((await readdir(f.directory)).sort()).toEqual(["backup", "live"])
 })
 
 it("rejects a replacement daemon snapshot with the same ID before publishing a recovery", async () => {

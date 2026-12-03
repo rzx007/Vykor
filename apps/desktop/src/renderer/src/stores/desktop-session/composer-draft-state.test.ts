@@ -1,14 +1,12 @@
 import { describe, expect, it } from "vitest"
 
 import type {
-  DesktopAttachmentCandidate,
+  DesktopAttachmentDraft,
   DesktopAttachmentUploadEvent,
 } from "@shared/attachment-types"
 import {
   NEW_CONVERSATION_SCOPE,
-  addCandidates,
   applyUploadEvent,
-  beginUpload,
   emptyComposerDraftState,
   findUploadEventScope,
   migrateComposerScope,
@@ -23,20 +21,24 @@ import {
 } from "./composer-draft-state"
 import { composerDocument } from "./composer-document"
 
-const candidateA: DesktopAttachmentCandidate = {
+const candidateA: DesktopAttachmentDraft = {
   draftId: "draft-a",
-  sourceToken: "source-a",
   displayName: "a.png",
   declaredMediaType: "image/png",
   sizeBytes: 10,
+  taskId: "task-a", status: "uploading", bytesUploaded: 0, progress: null,
 }
 
-const candidateB: DesktopAttachmentCandidate = {
+const candidateB: DesktopAttachmentDraft = {
   draftId: "draft-b",
-  sourceToken: "source-b",
   displayName: "b.pdf",
   declaredMediaType: "application/pdf",
   sizeBytes: 20,
+  taskId: "task-b", status: "uploading", bytesUploaded: 0, progress: null,
+}
+
+function draftState(scope: string, attachments: DesktopAttachmentDraft[]) {
+  return { composerDraftsByScope: { [scope]: { document: composerDocument([]), attachments } } }
 }
 
 describe("composer draft state", () => {
@@ -55,29 +57,8 @@ describe("composer draft state", () => {
     expect(selectDraftDocument(state, "session:a")).toEqual(document)
     expect(selectDraftText(state, "session:a")).toBe("使用 $writing-plans")
   })
-  it("isolates text and ordered attachments by composer scope", () => {
-    const state = setDraftText(
-      addCandidates(emptyComposerDraftState(), "session:a", [candidateA, candidateB]),
-      "session:a",
-      "A 的文字"
-    )
-
-    expect(selectDraftText(state, "session:a")).toBe("A 的文字")
-    expect(selectDraftText(state, "session:b")).toBe("")
-    expect(selectDraftAttachments(state, "session:a").map((item) => item.draftId)).toEqual([
-      "draft-a",
-      "draft-b",
-    ])
-    expect(selectDraftAttachments(state, "session:b")).toEqual([])
-  })
-
   it("applies ready metadata only when scope, draft id, and current task id match", () => {
-    const uploading = beginUpload(
-      addCandidates(emptyComposerDraftState(), "session:a", [candidateA]),
-      "session:a",
-      candidateA.draftId,
-      "task-new"
-    )
+    const uploading = draftState("session:a", [{ ...candidateA, taskId: "task-new" }])
     const lateFailure: DesktopAttachmentUploadEvent = {
       draftId: candidateA.draftId,
       taskId: "task-old",
@@ -108,11 +89,10 @@ describe("composer draft state", () => {
   })
 
   it("keeps order while removing one item and resetting only the requested scope", () => {
-    const initial = addCandidates(
-      addCandidates(emptyComposerDraftState(), "session:a", [candidateA, candidateB]),
-      "session:b",
-      [candidateB]
-    )
+    const initial = { composerDraftsByScope: {
+      ...draftState("session:a", [candidateA, candidateB]).composerDraftsByScope,
+      ...draftState("session:b", [candidateB]).composerDraftsByScope,
+    } }
     const removed = removeDraftAttachment(initial, "session:a", candidateA.draftId)
     const reset = resetComposerScope(removed, "session:a")
 
@@ -125,7 +105,7 @@ describe("composer draft state", () => {
 
   it("migrates a new-conversation draft atomically to a session scope", () => {
     const initial = setDraftText(
-      addCandidates(emptyComposerDraftState(), NEW_CONVERSATION_SCOPE, [candidateA]),
+      draftState(NEW_CONVERSATION_SCOPE, [candidateA]),
       NEW_CONVERSATION_SCOPE,
       "第一条"
     )
@@ -139,12 +119,7 @@ describe("composer draft state", () => {
   })
 
   it("finds the owning scope only for the current task", () => {
-    const state = beginUpload(
-      addCandidates(emptyComposerDraftState(), "session:a", [candidateA]),
-      "session:a",
-      candidateA.draftId,
-      "task-a"
-    )
+    const state = draftState("session:a", [candidateA])
 
     expect(findUploadEventScope(state, candidateA.draftId, "task-a")).toBe("session:a")
     expect(findUploadEventScope(state, candidateA.draftId, "task-old")).toBeNull()

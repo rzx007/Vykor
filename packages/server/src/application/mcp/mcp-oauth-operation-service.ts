@@ -174,6 +174,18 @@ export class McpOAuthOperationService {
     return record ? this.toView(record) : undefined;
   }
 
+  getByRequest(input: { oauthInstanceId: string; name: string; requestId: string }): OAuthOperationView | undefined {
+    if (input.oauthInstanceId !== this.oauthInstanceId) {
+      throw new McpOAuthOperationError("oauth-instance-conflict", "MCP OAuth instance changed; start the authorization again");
+    }
+    this.purgeExpired();
+    const record = this.findByRequestId(input.requestId);
+    if (record && record.name !== input.name) {
+      throw new McpOAuthOperationError("oauth-request-conflict", "The request belongs to another MCP server");
+    }
+    return record ? this.toView(record) : undefined;
+  }
+
   /** Only for the authenticated GET response; never sent over SSE. */
   authorizationUrl(loginId: string): string | undefined {
     this.purgeExpired();

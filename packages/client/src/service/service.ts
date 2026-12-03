@@ -2,7 +2,10 @@ import { acquireDataRootWriter, dataRootHome, isCompleteAbsolutePath, readDataRo
 import { access, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { VykorClient } from "../transport/http-client.js";
+import { SESSION_ACCESS_FEATURE } from "@vykor/protocol";
+import { ProtocolClient } from "../protocol/index.js";
+import { SessionResource } from "../resources/session/session-resource.js";
+import { HttpTransport } from "../transport/http-transport.js";
 import { defaultCommand, startProcess, abandonProcess } from "./process.js";
 import { pidAlive, readEndpoint, registryFile, registryFileForRoot, sameInstance, type ServiceEndpoint } from "./registry.js";
 import { acquireStartupLock } from "./startup-lock.js";
@@ -59,19 +62,25 @@ async function probe(endpoint: ServiceEndpoint, options: DiscoverServiceOptions)
   const deadline = AbortSignal.timeout(timeout(options.timeoutMs, 1_000));
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   try {
-    // Each probe owns its whole client, including the normally shared handshake.
+    // Each probe owns its transport, including the normally shared handshake.
     // Bound every fetch so a timed-out capability request also releases its socket.
-    const client = new VykorClient({
+    const transport = new HttpTransport({
       ...clientOptions(endpoint),
       fetch: (input, init) => fetch(input, {
         ...init,
+        redirect: "error",
         signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
       }),
     });
-    const health = await client.protocol.health({ signal });
+    const health = await new ProtocolClient(transport).health({ signal });
     if (!health.ok || health.ready === false || health.restartPrepared || health.version !== endpoint.version) return false;
-    // This also verifies the protocol and the credential against an authenticated route.
-    const sessions = await client.sessions.list({ limit: 1, signal });
+    const capabilities = await transport.ensureProtocol(signal);
+    if ((capabilities.features[SESSION_ACCESS_FEATURE] ?? 0) >= 1) {
+      const proof = await transport.requestResponse("/session-access", { signal });
+      return proof.status === 204;
+    }
+    // Older daemons retain the original authenticated discovery probe.
+    const sessions = await new SessionResource(transport).list({ limit: 1, signal });
     return Array.isArray(sessions);
   } catch {
     options.signal?.throwIfAborted();

@@ -1,5 +1,9 @@
 import type { BrowserAction, BrowserDeveloperAction } from "./browser-host.js";
 
+export const BROWSER_DEVELOPER_MAX_RESULT_BYTES = 48 * 1024;
+export const BROWSER_BRIDGE_MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
+export const BROWSER_MAX_TYPED_TEXT_LENGTH = 4_000;
+
 interface BrowserBridgeCommandBase {
   type: "command";
   requestId: string;

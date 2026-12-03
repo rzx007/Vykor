@@ -3,6 +3,7 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { webcrypto } from "node:crypto"
+import { sidebarQuery, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { useReviewedFiles } from "../reviewed-files"
 
 const mocks = vi.hoisted(() => ({ queryGitChanges: vi.fn() }))
@@ -12,7 +13,8 @@ const store = vi.hoisted(() => ({
     sessionView: null,
   } as Record<string, unknown>,
 }))
-vi.mock("@renderer/lib/git-changes-query", () => ({
+vi.mock("@renderer/lib/git-changes-query", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@renderer/lib/git-changes-query")>(),
   queryGitChanges: mocks.queryGitChanges,
 }))
 vi.mock("@renderer/components/appearance/appearance-provider", () => ({
@@ -66,6 +68,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean })
     .IS_REACT_ACT_ENVIRONMENT
@@ -128,6 +131,10 @@ it("keeps the current diff mounted and its scroll position while refreshing", as
 })
 
 it("clears an active reviewed mark when an equal-length patch changes", async () => {
+  vi.spyOn(sidebarQuery, "connection", "get").mockReturnValue({
+    signal: new AbortController().signal,
+    platform: { development: { fileDiff: window.desktop.git.fileDiff } },
+  } as unknown as SidebarConnection)
   mocks.queryGitChanges.mockResolvedValue(listing())
   vi.mocked(window.desktop.git.fileDiff).mockResolvedValue({
     path: "manual.ts",
@@ -375,6 +382,7 @@ it("loads changes for an outside-project session instead of showing the empty st
     {
       rootPath: "D:/repo",
       scope: "uncommitted",
+      sessionId: "session-1",
     },
     { force: false }
   )

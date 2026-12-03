@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import type { ChannelDenialNotice } from "@vykor/protocol"
+import type { ChannelResource } from "@rzx/client"
 import {
   CircleCheck,
   CircleHelp,
@@ -34,6 +35,7 @@ import { Separator } from "@renderer/components/ui/separator"
 import { Spinner } from "@renderer/components/ui/spinner"
 import { Switch } from "@renderer/components/ui/switch"
 import { cn } from "@renderer/lib/utils"
+import { sidebarQuery, useSidebarConnection, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import type {
   DesktopConnectionsSnapshot,
   DesktopFeishuAllowInput,
@@ -43,11 +45,19 @@ import { ConnectionChannelRow, FeishuConnectionIcon } from "./connection-channel
 import { FeishuConnectionDetails } from "./feishu-connection-details"
 import { FeishuConnectionDialog } from "./feishu-connection-dialog"
 import { errorMessage } from "../shared/settings-error-message"
+import { readChannelSnapshot, readNewDenials } from "./channel-snapshot"
 
 const POLL_INTERVAL_MS = 3000
 const MAX_POLL_INTERVAL_MS = 30_000
 
 export function ConnectionsSettings(): React.JSX.Element {
+  const connection = useSidebarConnection()
+  return connection?.platform
+    ? <ConnectedChannels key={sidebarQuery.revision()} channels={connection.platform.channels} signal={connection.signal} getLibrary={connection.library} />
+    : <p role="status">渠道连接暂不可用。{sidebarQuery.reason}</p>
+}
+
+function ConnectedChannels({ channels, signal, getLibrary }: { channels: ChannelResource; signal: AbortSignal; getLibrary: SidebarConnection["library"] }): React.JSX.Element {
   const [snapshot, setSnapshot] = useState<DesktopConnectionsSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<string | null>(null)
@@ -59,8 +69,7 @@ export function ConnectionsSettings(): React.JSX.Element {
 
   useEffect(() => {
     let cancelled = false
-    void window.desktop.connections
-      .snapshot()
+    void readChannelSnapshot(channels, signal)
       .then((value) => {
         if (!cancelled) setSnapshot(value)
       })
@@ -73,7 +82,7 @@ export function ConnectionsSettings(): React.JSX.Element {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [channels, signal])
 
   useEffect(() => {
     let cancelled = false
@@ -81,11 +90,12 @@ export function ConnectionsSettings(): React.JSX.Element {
     let delay = POLL_INTERVAL_MS
     const poll = async (): Promise<void> => {
       try {
-        const delta = await window.desktop.connections.runtimeStatus()
-        if (cancelled) return
-        setSnapshot((current) => (current ? { ...current, runtime: delta.runtime } : current))
-        if (delta.newDenials.length > 0)
-          setDenials((current) => [...delta.newDenials, ...current].slice(0, 20))
+        const runtime = await channels.runtimeStatus({ signal })
+        if (cancelled || signal.aborted) return
+        const newDenials = readNewDenials(runtime)
+        setSnapshot((current) => (current ? { ...current, runtime } : current))
+        if (newDenials.length > 0)
+          setDenials((current) => [...newDenials, ...current].slice(0, 20))
         delay = POLL_INTERVAL_MS
       } catch {
         delay = Math.min(delay * 2, MAX_POLL_INTERVAL_MS)
@@ -98,7 +108,7 @@ export function ConnectionsSettings(): React.JSX.Element {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [])
+  }, [channels, signal])
 
   const connected = useCallback((value: DesktopConnectionsSnapshot): void => {
     setSnapshot(value)
@@ -106,7 +116,7 @@ export function ConnectionsSettings(): React.JSX.Element {
     setError(null)
   }, [])
   const refresh = async (): Promise<void> => {
-    setSnapshot(await window.desktop.connections.snapshot())
+    setSnapshot(await readChannelSnapshot(channels, signal))
   }
   const run = async (label: string, action: () => Promise<void>): Promise<boolean> => {
     setBusy(label)
@@ -115,6 +125,9 @@ export function ConnectionsSettings(): React.JSX.Element {
       await action()
       return true
     } catch (cause) {
+      if (signal.aborted) return false
+      await refresh().catch(() => undefined)
+      if (signal.aborted) return false
       setError(errorMessage(cause))
       return false
     } finally {
@@ -122,16 +135,16 @@ export function ConnectionsSettings(): React.JSX.Element {
     }
   }
   const patch = (input: DesktopFeishuPatchInput): void => {
-    void run("patch", async () => setSnapshot(await window.desktop.connections.patch(input)))
+    void run("patch", async () => setSnapshot(await channels.patchFeishu(input, { signal })))
   }
   const addAllow = async (input: DesktopFeishuAllowInput): Promise<boolean> =>
     run("allow", async () => {
-      const feishu = await window.desktop.connections.allowAdd(input)
+      const feishu = await channels.addFeishuAllow(input, { signal })
       setSnapshot((current) => (current ? { ...current, feishu } : current))
     })
   const removeAllow = (name: string): void => {
     void run("allow", async () => {
-      const feishu = await window.desktop.connections.allowRemove(name)
+      const feishu = await channels.removeFeishuAllow(name, { signal })
       setSnapshot((current) => (current ? { ...current, feishu } : current))
     })
   }
@@ -145,13 +158,13 @@ export function ConnectionsSettings(): React.JSX.Element {
   }
   const retryRuntime = (): void => {
     void run("runtime", async () => {
-      await window.desktop.connections.startRuntime()
+      await channels.startRuntime({}, { signal })
       await refresh()
     })
   }
   const removeChannel = (): void => {
     void run("remove", async () => {
-      setSnapshot(await window.desktop.connections.remove())
+      setSnapshot(await channels.removeFeishu({ signal }))
       setRemoveOpen(false)
       setDetailsOpen(false)
       setDenials([])
@@ -278,7 +291,7 @@ export function ConnectionsSettings(): React.JSX.Element {
                         disabled={busy !== null || connector?.state !== "running"}
                         onClick={() =>
                           void run("runtime", async () => {
-                            await window.desktop.connections.stopRuntime()
+                            await channels.stopRuntime({}, { signal })
                             await refresh()
                           })
                         }
@@ -406,6 +419,9 @@ export function ConnectionsSettings(): React.JSX.Element {
         </Button>
       </p>
       <FeishuConnectionDialog
+        channels={channels}
+        signal={signal}
+        getLibrary={getLibrary}
         open={connectOpen}
         snapshot={snapshot}
         onOpenChange={setConnectOpen}

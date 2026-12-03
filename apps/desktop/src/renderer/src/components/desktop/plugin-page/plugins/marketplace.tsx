@@ -1,11 +1,12 @@
 import { InstallPermissionFields } from "./install-permission-fields"
 import { useEffect, useRef, useState } from "react"
-import type { MarketplaceCatalog, MarketplaceEntry, MarketplaceOperation } from "@vykor/protocol"
+import { VykorApiError } from "@rzx/client"
+import type { MarketplaceCatalog, MarketplaceEntry, MarketplaceOperation, MarketplacePreview } from "@vykor/protocol"
 import type {
-  DesktopMarketplacePreview,
   DesktopPluginSnapshot,
   DesktopPluginInfo,
 } from "@shared/plugin-types"
+import { selectedPluginPermissions } from "@shared/plugin-types"
 import { Button } from "@renderer/components/ui/button"
 import { Input } from "@renderer/components/ui/input"
 import { Switch } from "@renderer/components/ui/switch"
@@ -18,10 +19,15 @@ import {
   DialogFooter,
 } from "@renderer/components/ui/dialog"
 import { pluginErrorMessage } from "@renderer/lib/plugin-error"
+import { useSidebarConnection, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { CircleCheck, Plus, RefreshCw, Settings2 } from "lucide-react"
 import { Skeleton } from "@renderer/components/ui/skeleton"
 import { ExtensionRow } from "../shared/plugin-catalog"
 import { MarketplaceDetail } from "./marketplace-detail"
+
+type Candidate = { cwd: string; library: string; connection: SidebarConnection; preview: MarketplacePreview; entry: MarketplaceEntry }
+type OperationScope = { id: string; cwd: string; library: string }
+const emptyCatalog: MarketplaceCatalog = { entries: [], sources: [] }
 
 function marketplaceInstallation(snapshot: DesktopPluginSnapshot | null, pluginId?: string) {
   return snapshot?.plugins.find((item) => item.scope === "user" && item.identity.id === pluginId)
@@ -60,8 +66,11 @@ export function Marketplace({
   onDetailChange?: (open: boolean) => void
   isActive?: boolean
 }): React.JSX.Element {
-  const api = window.desktop?.plugins
-  const [catalog, setCatalog] = useState<MarketplaceCatalog>({ entries: [], sources: [] })
+  const connection = useSidebarConnection()
+  const api = connection?.platform?.plugins
+  const signal = connection?.signal
+  const [currentLibrary, setCurrentLibrary] = useState<{ connection: SidebarConnection; cwd: string; id: string }>()
+  const [loadedCatalog, setCatalog] = useState<MarketplaceCatalog>(emptyCatalog)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
@@ -69,19 +78,21 @@ export function Marketplace({
   const [url, setUrl] = useState("")
   const [selected, setSelected] = useState<MarketplaceEntry | null>(null)
   const [optionalPermissions, setOptionalPermissions] = useState<string[]>([])
-  const [approval, setApproval] = useState<DesktopMarketplacePreview | null>(null)
+  const [approval, setApproval] = useState<MarketplacePreview | null>(null)
   const [operation, setOperation] = useState<MarketplaceOperation | null>(null)
   const [installed, setInstalled] = useState<DesktopPluginSnapshot | null>(null)
   const generation = useRef(0)
   const navigation = useRef(0)
-  const handle = useRef<string | null>(null)
+  const handle = useRef<Candidate | null>(null)
   const lock = useRef(false)
   const previousRefresh = useRef(refreshRequest)
   const previousAdd = useRef(sourceAddRequest)
-  const approvalEntry = useRef<MarketplaceEntry | null>(null)
+  const operationScope = useRef<OperationScope | null>(null)
   const operationEntry = useRef<MarketplaceEntry | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const wasDetailOpen = useRef(false)
+  const sameScope = currentLibrary?.connection === connection && currentLibrary?.cwd === projectPath
+  const catalog = sameScope ? loadedCatalog : emptyCatalog
   const detail =
     selected &&
     catalog.entries.find(
@@ -101,15 +112,20 @@ export function Marketplace({
     onDetailChange?.(detailOpen)
   }, [detailOpen, onDetailChange])
   async function load(refresh = false) {
-    if (!api?.marketplaceCatalog) {
+    if (!api || !connection || !signal) {
       setLoading(false)
       return
     }
     const current = generation.current
     try {
-      const result = await api.marketplaceCatalog({ cwd: projectPath, refresh })
-      const snapshot = await api.snapshot({ cwd: projectPath })
-      if (current === generation.current) {
+      const [result, plugins, id] = await Promise.all([
+        api.marketplaceCatalog({ cwd: projectPath, refresh }, { signal }),
+        api.list({ cwd: projectPath, signal }),
+        connection.library({ signal }),
+      ])
+      const snapshot = { cwd: projectPath, ...plugins }
+      if (current === generation.current && !signal.aborted) {
+        setCurrentLibrary({ connection, cwd: projectPath, id })
         setCatalog(result)
         setInstalled(snapshot ?? null)
         setError("")
@@ -123,18 +139,20 @@ export function Marketplace({
     return undefined
   }
   useEffect(() => {
+    if (!isActive) return
     generation.current++
     void load()
     return () => {
       generation.current++
-      if (handle.current) void api?.marketplaceCancel({ selectionId: handle.current })
+      const candidate = handle.current
       handle.current = null
+      if (candidate) void discard(candidate)
     }
-  }, [projectPath, api])
+  }, [projectPath, connection, isActive])
   useEffect(() => {
     if (previousRefresh.current === refreshRequest) return
     previousRefresh.current = refreshRequest
-    void load(true)
+    if (isActive) void load(true)
   }, [refreshRequest])
   useEffect(() => {
     if (previousAdd.current === sourceAddRequest) return
@@ -177,11 +195,11 @@ export function Marketplace({
       if (current === generation.current) setError(pluginErrorMessage(cause))
     } finally {
       lock.current = false
-      if (current === generation.current) setBusy(false)
+      setBusy(false)
     }
   }
   async function preview(entry: MarketplaceEntry): Promise<void> {
-    if (!api) return
+    if (!api || !connection || !signal || !sameScope || !currentLibrary) return
     const current = generation.current
     await run(async (stillBrowsing) => {
       const result = await api.marketplacePreview({
@@ -189,26 +207,68 @@ export function Marketplace({
         sourceId: entry.sourceId,
         pluginId: entry.plugin.id,
         version: entry.plugin.version,
-      })
-      if (current !== generation.current || (!result.operation && !stillBrowsing())) {
-        await api.marketplaceCancel({ selectionId: result.selectionId })
+      }, { signal })
+      const candidate = { cwd: projectPath, library: currentLibrary.id, connection, preview: result, entry }
+      if (signal.aborted || current !== generation.current || !stillBrowsing()) {
+        await discard(candidate)
         return
       }
-      if (result.operation) await receive(result.operation, stillBrowsing, entry)
+      handle.current = candidate
+      if (!result.approvalRequired && !result.replacementRequired) await install(stillBrowsing, [])
       else {
-        approvalEntry.current = entry
-        handle.current = result.selectionId
         setOptionalPermissions([])
         setApproval(result)
       }
     })
   }
+  async function discard(candidate: Candidate): Promise<void> {
+    await candidate.connection.platform?.plugins.marketplaceCancel(
+      { candidateId: candidate.preview.candidateId }, { signal: candidate.connection.signal },
+    ).catch(() => undefined)
+  }
   async function cancel(): Promise<void> {
-    const selectionId = handle.current
+    const candidate = handle.current
     handle.current = null
     setApproval(null)
-    approvalEntry.current = null
-    if (selectionId) await api?.marketplaceCancel({ selectionId })
+    if (candidate) await discard(candidate)
+  }
+  async function install(stillBrowsing: () => boolean, optional: string[]): Promise<void> {
+    const candidate = handle.current
+    if (!api || !signal || !candidate || candidate.connection !== connection || candidate.cwd !== projectPath) return
+    signal.throwIfAborted()
+    handle.current = null
+    setApproval(null)
+    const current = generation.current
+    const id = globalThis.crypto.randomUUID()
+    const scope = { id, cwd: candidate.cwd, library: candidate.library }
+    operationScope.current = scope
+    operationEntry.current = candidate.entry
+    const unknown = { operationId: id, status: "unknown" as const, message: "安装结果暂时无法确认，请检查安装结果。" }
+    setOperation({ ...unknown, status: "pending" })
+    const { candidateId, approvalRequired, replacementRequired, requestedPermissions } = candidate.preview
+    let result: MarketplaceOperation
+    try {
+      result = await api.marketplaceInstall({
+        cwd: scope.cwd, candidateId, operationId: id,
+        approvedPermissions: approvalRequired || replacementRequired ? selectedPluginPermissions(requestedPermissions, optional) : [],
+        ...(replacementRequired ? { allowSourceChange: true } : {}),
+      }, { signal })
+    } catch (cause) {
+      result = cause instanceof VykorApiError && cause.status >= 400 && cause.status < 500
+        ? { operationId: id, status: "failed", message: pluginErrorMessage(cause) }
+        : await api.marketplaceOperation(id, { signal }).catch(() => unknown)
+    }
+    if (!signal.aborted && current === generation.current && result.operationId === id) {
+      await receive(result, stillBrowsing, candidate.entry)
+    }
+  }
+  async function checkOperation(stillBrowsing: () => boolean): Promise<void> {
+    const scope = operationScope.current
+    if (!api || !connection || !signal || !scope || scope.cwd !== projectPath) return
+    const current = generation.current
+    if (await connection.library({ signal }) !== scope.library) return
+    const result = await api.marketplaceOperation(scope.id, { signal })
+    if (!signal.aborted && current === generation.current && result.operationId === scope.id) await receive(result, stillBrowsing)
   }
   const entries = catalog.entries.filter((entry) =>
     [entry.plugin.displayName, entry.plugin.name, entry.plugin.description, entry.plugin.category]
@@ -327,24 +387,15 @@ export function Marketplace({
             {s.updatedAt ? ` · 缓存时间 ${new Date(s.updatedAt).toLocaleString()}` : ""}
           </p>
         ))}
-      {operation && operation.status !== "installed" && (!detail || ownsReceipt) ? (
+      {operation && operation.status !== "installed" && sameScope &&
+      operationScope.current?.library === currentLibrary?.id && operationScope.current?.cwd === projectPath && (!detail || ownsReceipt) ? (
         <div role="status" className="flex items-center gap-3 text-sm">
           <span>{operation.message}</span>
           {operation.status === "unknown" || operation.status === "pending" ? (
             <Button
               variant="outline"
               disabled={busy}
-              onClick={() =>
-                void run(async (stillBrowsing) => {
-                  if (!api) return
-                  const current = generation.current
-                  const result = await api.marketplaceOperation({
-                    cwd: projectPath,
-                    operationId: operation.operationId,
-                  })
-                  if (current === generation.current) await receive(result, stillBrowsing)
-                })
-              }
+              onClick={() => void run(checkOperation)}
             >
               检查安装结果
             </Button>
@@ -432,14 +483,14 @@ export function Marketplace({
         <p className="py-6 text-sm text-muted-foreground">没有找到匹配的市场插件。</p>
       )}
       <Dialog
-        open={Boolean(approval)}
+        open={sameScope && Boolean(approval) && Boolean(handle.current)}
         onOpenChange={(open) => {
           if (!open && !busy) void cancel()
         }}
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>安装「{approval?.pluginName}」？</DialogTitle>
+            <DialogTitle>安装「{approval?.identity.displayName ?? approval?.identity.name}」？</DialogTitle>
             <DialogDescription>
               {approval?.replacementRequired
                 ? `将用「${approval.sourceName}」提供的版本替换现有安装，并更换其来源。`
@@ -460,21 +511,7 @@ export function Marketplace({
             </Button>
             <Button
               disabled={busy}
-              onClick={() =>
-                void run(async (stillBrowsing) => {
-                  if (!api || !approval) return
-                  const current = generation.current
-                  const result = await api.marketplaceConfirm({
-                    cwd: projectPath,
-                    selectionId: approval.selectionId,
-                    ...(optionalPermissions.length > 0 ? { optionalPermissions } : {}),
-                  })
-                  handle.current = null
-                  if (current !== generation.current) return
-                  setApproval(null)
-                  await receive(result, stillBrowsing, approvalEntry.current)
-                })
-              }
+              onClick={() => void run((stillBrowsing) => install(stillBrowsing, optionalPermissions))}
             >
               确认安装
             </Button>
@@ -501,7 +538,7 @@ export function Marketplace({
               onClick={() =>
                 void run(async () => {
                   if (!api) return
-                  await api.marketplaceAddSource({ url: url.trim() })
+                  await api.marketplaceAddSource({ url: url.trim() }, { signal })
                   setUrl("")
                   await load(true)
                 })
@@ -528,7 +565,7 @@ export function Marketplace({
                     void run(async () => {
                       if (!api) return
                       await cancel()
-                      await api.marketplaceSetSourceEnabled({ sourceId: source.id, enabled })
+                      await api.marketplaceSetSourceEnabled(source.id, { enabled }, { signal })
                       await load(true)
                     })
                   }
@@ -541,7 +578,7 @@ export function Marketplace({
                       void run(async () => {
                         if (!api) return
                         await cancel()
-                        await api.marketplaceRemoveSource({ sourceId: source.id })
+                        await api.marketplaceRemoveSource(source.id, { signal })
                         await load(true)
                       })
                     }

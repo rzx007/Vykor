@@ -11,6 +11,18 @@ export function parseAttachmentDocumentPath(path: string): { assetId: string; na
   }
 }
 
+export function sessionFileOpenPath(rawPath: string, cwd?: string): string | undefined {
+  const path = rawPath.trim().replace(/:(\d+)(?::\d+)?$/, "").replace(/\\/g, "/")
+    .replace(/^\/(?=[a-z]:\/)/i, "")
+  if (path.split("/").includes("..")) return undefined
+  if (!path.startsWith("/") && !/^[a-z][a-z0-9+.-]*:/i.test(path)) return path
+  const root = cwd?.replace(/\\/g, "/").replace(/\/+$/, "")
+  if (!root) return undefined
+  const compare = /^[a-z]:\/|^\/\//i.test(root) ? (value: string) => value.toLowerCase() : (value: string) => value
+  if (compare(path).startsWith(compare(root + "/"))) return path.slice(root.length + 1)
+  return undefined
+}
+
 export function prepareFileOpenRequest(
   rawPath: string,
   projectPath: string | undefined,

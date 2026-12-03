@@ -46,7 +46,7 @@ export default defineConfig({
       ],
     },
     plugins: [
-      { name: "build-document-preview", buildStart: buildDocumentPreview },
+      { name: "build-document-preview", buildStart: () => buildDocumentPreview() },
       copyRuntimeResources(), browserAnnotationSelectorPlugin(),
     ],
     build: {
@@ -54,7 +54,6 @@ export default defineConfig({
         // workspace 包打进主进程 bundle，安装包就不必再拷整棵 monorepo 依赖树
         exclude: [
           "@electron-toolkit/utils",
-          "@vykor/daemon-admin",
           "@vykor/host-config",
           "@vykor/protocol",
           "@rzx/client",
@@ -83,6 +82,7 @@ export default defineConfig({
     },
   },
   renderer: {
+    server: { headers: { "Content-Security-Policy": "frame-ancestors 'none'" } },
     worker: {
       format: "es",
     },

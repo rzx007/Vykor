@@ -21,13 +21,22 @@ import {
 } from "@renderer/stores/desktop-session/store-test-fixtures"
 import {
   desktopExtensionKey,
+  desktopExtensionHostSnapshot,
   type DesktopExtensionEntry,
+  type DesktopExtensionHostSnapshot,
   type DesktopExtensionSnapshot,
 } from "@shared/desktop-extension-types"
 import { DesktopExtensionsProvider } from "../../../shell/desktop-extensions/provider"
 import { useDesktopExtensions } from "../../../shell/desktop-extensions/context"
+import { catalogFixture } from "../../../shell/desktop-extensions/__test__/catalog-fixture"
 import { Sidebar } from "../sidebar/sidebar"
 import { openWorkbench } from "../workbench-navigation"
+
+const scopedConnection = vi.hoisted(() => vi.fn())
+vi.mock("@renderer/stores/desktop-session/sidebar-query", async importOriginal => ({
+  ...await importOriginal<typeof import("@renderer/stores/desktop-session/sidebar-query")>(),
+  useSidebarConnection: scopedConnection,
+}))
 
 function TestShell() {
   const router = useRouter()
@@ -103,10 +112,11 @@ const entry: DesktopExtensionEntry = {
 }
 const other = { ...entry, pluginId: "second", packageDigest: "second-digest" }
 let snapshot: DesktopExtensionSnapshot
-let changed: (snapshot: DesktopExtensionSnapshot) => void
+let changed: (snapshot: DesktopExtensionHostSnapshot) => void
+let scopedCatalog: ReturnType<typeof catalogFixture>
 let container: HTMLDivElement
 let root: Root
-const catalog = vi.fn<() => Promise<DesktopExtensionSnapshot>>()
+const catalog = vi.fn<() => Promise<DesktopExtensionHostSnapshot>>()
 const mount = vi.fn<Window["desktop"]["desktopExtensions"]["mount"]>()
 const release = vi.fn<Window["desktop"]["desktopExtensions"]["release"]>()
 const request = vi.fn<Window["desktop"]["desktopExtensions"]["request"]>()
@@ -143,8 +153,11 @@ const dialogButton = (label: string) =>
   Array.from(dialog()!.querySelectorAll("button")).find((button) => button.textContent === label)!
 const locationFor = (key: string) => "/workbench/" + encodeURIComponent(key)
 async function publish(next: Partial<DesktopExtensionSnapshot>) {
-  snapshot = { ...snapshot, ...next }
-  await act(async () => changed(snapshot))
+  snapshot = { ...snapshot, ...(next.entries && { revision: snapshot.revision + 1 }), ...next }
+  await act(async () => {
+    changed(desktopExtensionHostSnapshot(snapshot))
+    scopedCatalog.publish()
+  })
 }
 
 beforeEach(() => {
@@ -161,6 +174,7 @@ beforeEach(() => {
   vi.stubGlobal("scrollTo", () => {})
   resetDesktopSessionStore()
   snapshot = {
+    readAccessId: "scoped-fixture",
     sourceKey: entry.sourceKey,
     online: true,
     connectionGeneration: 1,
@@ -171,8 +185,10 @@ beforeEach(() => {
     reloadRequiredBindings: [],
     prefs: { startVisual: "builtin", brand: null, floating: {} },
   }
+  scopedCatalog = catalogFixture(() => snapshot, "scoped-fixture")
+  scopedConnection.mockReturnValue(scopedCatalog.connection)
   count = 0
-  catalog.mockReset().mockImplementation(async () => snapshot)
+  catalog.mockReset().mockImplementation(async () => desktopExtensionHostSnapshot(snapshot))
   mount
     .mockReset()
     .mockImplementation(async () => ({ bindingId: String(++count), url: "about:blank#" + count }))
@@ -200,8 +216,18 @@ beforeEach(() => {
 })
 afterEach(async () => {
   await act(async () => root.unmount())
+  scopedCatalog.close()
   container.remove()
   vi.unstubAllGlobals()
+})
+
+it("waits for the host and the scoped catalog to agree on the same authorization", async () => {
+  snapshot = { ...snapshot, readAccessId: "previous-grant" }
+  await start()
+  expect(buttons()).toHaveLength(0)
+  expect(mount).not.toHaveBeenCalled()
+  await publish({ readAccessId: "scoped-fixture" })
+  expect(buttons()).toHaveLength(2)
 })
 
 it("opens the selected identity, focuses repeats and releases it across history and host close", async () => {

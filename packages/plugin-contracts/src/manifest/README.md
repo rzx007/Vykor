@@ -15,7 +15,7 @@
 
 插件作者通过 `DesktopSlotDeclarations` 查看每个位置接受的字段。设置页只接受 `render`。浮窗声明 `followSession: true` 后可以申请会话能力。插件加载器验证实际 JSON，类型检查会核对它接受的字段与这里的声明是否一致。
 
-桌面挂载输入框原生组件时，会传入会话、所在位置和插入草稿的回调。 [桌面扩展说明](../../../../apps/desktop/src/renderer/src/components/desktop/shell/desktop-extensions/README.md)
+输入框组件的声明和类型继续保留；当前桌面不支持在主页面执行插件组件。已有按钮可打开隔离视图。 [桌面扩展说明](../../../../apps/desktop/src/renderer/src/components/desktop/shell/desktop-extensions/README.md)
 
 来源和安装模块引用这些定义，对输入字段与限额执行纯校验，再决定是否进入后续处理。
 

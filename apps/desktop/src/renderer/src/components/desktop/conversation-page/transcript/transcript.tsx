@@ -45,6 +45,8 @@ import { RunErrorNotice, type RunErrorAction } from "../message/notices/run-erro
 import { ContentEntrance } from "../message/blocks/content-entrance"
 import { usePluginAppResults } from "../../shell/plugin-apps/use-plugin-app-results"
 import { ImageGalleryProvider, useConversationImageScope } from "@renderer/components/desktop/image-viewer/image-viewer-provider"
+import { TranscriptAccess } from "./transcript-access"
+import type { SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
 import { collectConversationImageGallery } from "@renderer/components/desktop/image-viewer/image-gallery"
 
 const emptyInputs: DesktopSessionInput[] = []
@@ -55,6 +57,7 @@ interface ConversationTranscriptProps {
   imageComposerScope?: string
   imageCanFeedback?: () => boolean
   imageIsCurrent?: () => boolean
+  ordinaryImageAccess?: SessionReadAccess | null
   inputs?: DesktopSessionInput[]
   parts: DesktopSessionPart[]
   runs: DesktopSessionRun[]
@@ -79,6 +82,7 @@ export const ConversationTranscript = memo(function ConversationTranscript({
   imageComposerScope,
   imageCanFeedback,
   imageIsCurrent,
+  ordinaryImageAccess,
   inputs = emptyInputs,
   parts,
   runs,
@@ -230,8 +234,9 @@ export const ConversationTranscript = memo(function ConversationTranscript({
   // 外层滚动容器随聊天或加载状态重新挂载，这份初始记录只属于当前聊天。
   const [initialPartIds] = useState(() => new Set(parts.map((part) => part.id)))
 
-  const imageAccess = useConversationImageScope(messages[0]?.sessionId, parts, imageIsCurrent ?? imageCanFeedback)
+  const imageAccess = useConversationImageScope(messages[0]?.sessionId, parts, imageIsCurrent ?? imageCanFeedback, ordinaryImageAccess)
   return (
+    <TranscriptAccess.Provider value={ordinaryImageAccess}>
     <ImageGalleryProvider
       getGallery={() =>
         collectConversationImageGallery(messages, parts, imageComposerScope, imageCanFeedback, imageAccess)
@@ -325,6 +330,7 @@ export const ConversationTranscript = memo(function ConversationTranscript({
         }}
       />
     </ImageGalleryProvider>
+    </TranscriptAccess.Provider>
   )
 })
 

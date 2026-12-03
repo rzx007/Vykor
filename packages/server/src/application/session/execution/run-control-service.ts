@@ -282,6 +282,7 @@ export class RunControlService {
     inputId: string,
     queuedRunId: string,
     expectedActiveRunId: string,
+    assertCurrent?: () => void,
   ): Promise<PromoteQueuedRunResult | { completion: Promise<PromoteQueuedRunResult> } | undefined> {
     if (!this.accepting) throw new Error("Session run engine is stopping");
     const input = this.options.durableInputs.getInput(inputId);
@@ -318,7 +319,7 @@ export class RunControlService {
       "activeRunId" in promotion && typeof promotion.activeRunId === "string"
     ) {
       const promotedActiveRun = this.options.durableRuns.getRun(promotion.activeRunId);
-      if (promotedActiveRun?.sessionId !== sessionId) {
+      if (promotedActiveRun?.sessionId !== sessionId || assertCurrent && promotion.activeRunId !== expectedActiveRunId) {
         throw new SessionApplicationError(409, "The promoted prompt no longer has its target run");
       }
       return { input, queued_run: queuedRun, active_run: promotedActiveRun };
@@ -335,6 +336,8 @@ export class RunControlService {
       !activeRun || activeRun.sessionId !== sessionId ||
       (activeRun.status !== "pending" && activeRun.status !== "running")
     ) throw new SessionApplicationError(409, "The prompt or active run changed before promotion completed");
+    if (assertCurrent && (activeRun.metadata.hostPrivate === true || queuedRun.metadata.hostPrivate === true))
+      throw new SessionApplicationError(409, "The selected Run is controlled by its owning host");
     const inputPluginId = typeof input.metadata.pluginId === "string" ? input.metadata.pluginId : undefined;
     const activePluginId = typeof activeRun.metadata.pluginId === "string" ? activeRun.metadata.pluginId : undefined;
     const storedActiveSelection = activeRun.metadata.pluginSelection as RunPluginSelection | undefined;
@@ -366,6 +369,7 @@ export class RunControlService {
       throw new SessionApplicationError(409, "session_capability_requires_queued_run");
     }
     const content = await this.materializeSteerInput(sessionId, input.items);
+    assertCurrent?.();
     const currentQueuedRun = this.options.durableRuns.getRun(queuedRunId);
     const previousPromotion = currentQueuedRun?.metadata.promotion;
     if (currentQueuedRun?.status !== "pending" ||

@@ -1,5 +1,5 @@
 import { Box, Folder, GitBranch, Monitor, PanelRight, Plus, Search, X } from "lucide-react"
-import { useRef, useState } from "react"
+import { useRef, useState, type ReactNode } from "react"
 
 import { StartVisual } from "./start-visual"
 import { Popover, PopoverContent, PopoverTrigger } from "@renderer/components/ui/popover"
@@ -71,6 +71,7 @@ export function NewConversationStart({
   onWorkModeChange,
   effort,
   operationError,
+  creationRecovery,
   skills,
   plugins = [],
   pluginMentionsEnabled = defaultPluginMentionsEnabled,
@@ -130,6 +131,7 @@ export function NewConversationStart({
   onWorkModeChange?: (mode: DesktopWorkMode) => void
   effort: string | null
   operationError: string | null
+  creationRecovery?: ReactNode
   skills: readonly ComposerSkill[]
   plugins?: readonly DesktopPluginCatalogEntry[]
   pluginMentionsEnabled?: boolean
@@ -258,6 +260,7 @@ export function NewConversationStart({
         <div className="relative w-full min-w-0">
           <div className="mx-3 mb-2 space-y-2">
             <ScopedOperationError error={operationError} />
+            {creationRecovery}
             <ScopedOperationError error={goalError} onDismiss={onDismissGoalError} />
             {setupStep ? (
               <Alert

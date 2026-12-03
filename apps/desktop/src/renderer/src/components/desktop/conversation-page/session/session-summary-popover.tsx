@@ -124,6 +124,7 @@ function SessionSummary({
   const changes = useSessionSummaryChanges({
     open,
     rootPath: workspace?.path,
+    sessionId: view?.session.id,
     enabled: canOpenReview,
     revision,
   })
@@ -141,7 +142,7 @@ function SessionSummary({
     try {
       if (source.kind === "file") onOpenFile(source.path)
       else if (source.kind === "url") await window.desktop.window.openExternal(source.url)
-      else await window.desktop.attachments.open({ assetId: source.assetId })
+      else if (view) await window.desktop.workspace.openAttachment({ assetId: source.assetId, sessionId: view.session.id })
       setOpen(false)
     } catch (error) {
       setSourceError(error instanceof Error ? error.message : String(error))

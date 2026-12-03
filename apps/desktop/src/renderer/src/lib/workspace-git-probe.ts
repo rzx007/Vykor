@@ -1,4 +1,5 @@
-import { normalizedRootPath } from "./git-changes-query"
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
+import { normalizedRootPath, readGitRepository } from "./git-changes-query"
 
 const defaultMaxAgeMs = 1_000
 const maxEntries = 64
@@ -22,10 +23,11 @@ function setEntry(key: string, entry: ProbeEntry): void {
   }
 }
 
-export async function probeWorkspaceGit(path: string): Promise<boolean> {
+export async function probeWorkspaceGit(path: string, sessionId?: string, connectionVersion?: number): Promise<boolean> {
   if (!path.trim()) return false
 
-  const key = normalizedRootPath(path)
+  const key = JSON.stringify([sessionId, connectionVersion,
+    sessionId ? sidebarQuery.connection?.readAccessId : undefined, normalizedRootPath(path)])
   const current = entries.get(key)
   if (current?.inFlight) return current.inFlight
 
@@ -39,8 +41,7 @@ export async function probeWorkspaceGit(path: string): Promise<boolean> {
 
   let pending: Promise<{ isRepository?: boolean } | undefined>
   try {
-    const bridge = window.desktop?.git
-    pending = bridge ? bridge.isRepository({ path }) : Promise.resolve(undefined)
+    pending = readGitRepository({ path, sessionId }) ?? Promise.resolve(undefined)
   } catch {
     entries.delete(key)
     return false

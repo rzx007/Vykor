@@ -27,6 +27,10 @@
       "import": "./src/schedules/index.ts",
       "types": "./src/schedules/index.ts"
     },
+    "./settings": {
+      "import": "./src/settings/index.ts",
+      "types": "./src/settings/index.ts"
+    },
     "./channels": {
       "import": "./src/channels/index.ts",
       "types": "./src/channels/index.ts"

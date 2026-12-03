@@ -3,8 +3,10 @@ import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixtur
 import { act, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import type { DesktopSessionView, InterruptDesktopSessionInput } from "@shared/session-types"
+import type { DesktopSessionView } from "@shared/session-types"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { sidebarFixture } from "@renderer/stores/desktop-session/store-test-fixtures"
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 import { ConversationStatus } from "../conversation-status"
 
 const initialState = useDesktopSessionStore.getState()
@@ -86,6 +88,7 @@ afterEach(() => {
   act(() => root.unmount())
   container.remove()
   useDesktopSessionStore.setState(initialState, true)
+  sidebarQuery.disconnect("test finished")
   Reflect.deleteProperty(window, "desktop")
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -158,27 +161,37 @@ it("restores the conversation through the summary action without stopping the ta
 })
 
 it("uses the existing interrupt action, targets the current run and disables duplicate requests", async () => {
-  let finish!: () => void
-  const requests: InterruptDesktopSessionInput[] = []
-  Object.assign(window, {
-    desktop: { businessData: businessDataFixture,
-      sessions: {
-        interrupt: (input: InterruptDesktopSessionInput) => {
-          requests.push(input)
-          return new Promise<void>((resolve) => {
-            finish = resolve
-          })
-        },
-      },
-    },
+  const pending = Promise.withResolvers<void>()
+  const requests: unknown[] = []
+  const sessions = sidebarFixture(undefined, () => snapshot())
+  const credential = await sessions.connect()
+  const readRequest = globalThis.fetch
+  vi.stubGlobal("fetch", async (url: string, options?: RequestInit) => {
+    const path = new URL(url).pathname
+    if (path === "/capabilities") {
+      const capabilities = await (await readRequest(url, options)).json()
+      return Response.json({ ...capabilities, features: { ...capabilities.features, ordinarySessionControl: 1 } })
+    }
+    if (path === "/sessions/chat/interrupt") {
+      expect(options?.method).toBe("POST")
+      expect(new Headers(options?.headers).get("authorization")).toBeNull()
+      requests.push(JSON.parse(String(options?.body)))
+      await pending.promise
+      return Response.json({ interrupted: true, queuedRunIds: [] })
+    }
+    return readRequest(url, options)
   })
+  Object.assign(window, { desktop: { businessData: businessDataFixture, sessions } })
+  sidebarQuery.connect(credential)
+  await initialState.openSession("chat")
+  expect(useDesktopSessionStore.getState().sessionReadAccess?.sessionID).toBe("chat")
   render()
   await act(async () => button("停止当前任务")!.click())
-  expect(requests).toEqual([{ sessionId: "chat", expectedRunId: "run" }])
+  expect(requests).toEqual([{ libraryID: "fixture-library", expectedRunId: "run" }])
   expect(button("停止当前任务")?.disabled).toBe(true)
   await act(async () => button("停止当前任务")!.click())
   expect(requests).toHaveLength(1)
-  await act(async () => finish())
+  await act(async () => pending.resolve())
   act(() =>
     useDesktopSessionStore.setState({
       sessionView: {

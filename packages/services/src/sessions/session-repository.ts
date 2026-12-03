@@ -2,9 +2,12 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { getDataRoot, getDesktopDataDir } from "@vykor/host-config/paths";
+import { ORDINARY_PROMPT_ID_PATTERN } from "@vykor/domain-contracts/inputs";
+import { eq } from "drizzle-orm";
+import { ordinarySessionCreations } from "../session-runtime/schema.js";
 
 import type { AppendEventInput } from "../conversations/commands.js";
-import type { CreateSessionInput, ListSessionsOptions, UpdateSessionInput, ClearSessionWorktreeBindingInput } from "./commands.js";
+import type { CreateSessionInput, ListSessionsOptions, UpdateSessionInput, ClearSessionWorktreeBindingInput, SessionWorktreeCleanupState } from "./commands.js";
 import type { ProjectRecord, SessionEventRecord, SessionRecord } from "@vykor/domain-contracts/sessions";
 
 import { atomicWrite } from "../database/transactions/atomic-write.js";
@@ -32,6 +35,14 @@ class SessionWorktreeBindingError extends Error {
 
 function isOutsideDirectory(pathFromRoot: string): boolean {
   return pathFromRoot === ".." || pathFromRoot.startsWith(`..${sep}`) || isAbsolute(pathFromRoot);
+}
+
+function object(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function matchesWorktree(value: Record<string, unknown> | undefined, expected: ClearSessionWorktreeBindingInput): boolean {
+  return value?.id === expected.id && value.path === expected.path && value.branch === expected.branch;
 }
 
 function isRegisteredDesktopWorktree(input: CreateSessionInput, project: ProjectRecord, cwd: string): boolean {
@@ -83,10 +94,23 @@ export class SessionRepository {
     }
   }
 
+  getOrdinaryCreation(id: string) {
+    return this.storage.database.orm.select().from(ordinarySessionCreations)
+      .where(eq(ordinarySessionCreations.id, id)).get();
+  }
+
+  reserveOrdinaryCreation(plan: typeof ordinarySessionCreations.$inferInsert): void {
+    this.storage.atomic(() => this.storage.database.orm.insert(ordinarySessionCreations).values(plan).run());
+  }
+
   create(input: CreateSessionInput): SessionRecord {
     return atomicWrite(this.storage, () => {
       this.storage.assertWritable();
       const id = input.id ?? randomUUID();
+      const plan = input.ordinaryCreation ? this.getOrdinaryCreation(id) : undefined;
+      if (ORDINARY_PROMPT_ID_PATTERN.test(id) &&
+          (!plan || plan.completed || input.parentId || input.storage === "memory" || plan.cwd !== input.cwd))
+        throw new Error("Session ID is reserved for ordinary session creation");
       if (this.storage.state.sessions[id])
         throw new Error(`Session already exists: ${id}`);
       const timestamp = now();
@@ -95,6 +119,8 @@ export class SessionRepository {
         throw new Error("A temporary chat cannot own a persistent child chat");
       }
       const storage = input.storage ?? parent?.storage ?? "sqlite";
+      const { memorySessionNonce: _, ...metadata } = input.metadata ?? {};
+      if (storage === "memory") metadata.memorySessionNonce = randomUUID();
       const projectId =
         input.projectId ??
         (input.parentId
@@ -111,7 +137,7 @@ export class SessionRepository {
         const assigned = Object.values(this.storage.state.sessions).some((session) =>
           !session.parentId && session.projectId === project.id && relative(cwd, session.cwd) === ""
         );
-        if (assigned || !isRegisteredDesktopWorktree(input, project, cwd))
+        if (assigned || !(plan && plan.projectPath === project.path || isRegisteredDesktopWorktree(input, project, cwd)))
           throw new Error("Session cwd must be within the project directory");
       }
       const session: SessionRecord = {
@@ -125,13 +151,15 @@ export class SessionRepository {
         ...(input.agent ? { agent: input.agent } : {}),
         status: "idle",
         ...(storage === "memory" ? { storage: "memory" as const } : {}),
-        metadata: input.metadata ?? {},
+        metadata,
         createdAt: timestamp,
         updatedAt: timestamp,
       };
       this.storage.rollback?.capture(this.storage.state.sessions, id);
       this.storage.state.sessions[id] = session;
       this.storage.mutations.sessions.add(id);
+      if (plan) this.storage.database.orm.update(ordinarySessionCreations)
+        .set({ completed: true }).where(eq(ordinarySessionCreations.id, id)).run();
       this.appendEvent?.({
         type: "session.created",
         sessionId: id,
@@ -154,7 +182,11 @@ export class SessionRepository {
         if (input.agent === null) delete session.agent;
         else session.agent = input.agent;
       }
-      if (input.metadata !== undefined) session.metadata = input.metadata;
+      if (input.metadata !== undefined) {
+        const { memorySessionNonce: _, ...metadata } = input.metadata;
+        if (session.storage === "memory") metadata.memorySessionNonce = session.metadata.memorySessionNonce;
+        session.metadata = metadata;
+      }
       session.updatedAt = timestamp;
       this.storage.mutations.sessions.add(sessionId);
       this.appendEvent?.({
@@ -167,9 +199,32 @@ export class SessionRepository {
   }
 
   /** This maintenance exception never unlocks ordinary edits to archived sessions. */
+  getWorktreeCleanupState(sessionId: string): SessionWorktreeCleanupState | undefined {
+    const session = this.storage.state.sessions[sessionId];
+    const state = object(object(session?.metadata.desktop)?.worktreeCleanup);
+    if (!state || typeof state.id !== "string" || typeof state.path !== "string" ||
+        typeof state.branch !== "string" || typeof state.disposable !== "boolean" ||
+        (state.status !== "ready" && state.status !== "removing" && state.status !== "removed")) return;
+    return clone(state) as unknown as SessionWorktreeCleanupState;
+  }
+
+  recordWorktreeCleanupState(sessionId: string, state: SessionWorktreeCleanupState): void {
+    atomicWrite(this.storage, () => {
+      this.storage.assertWritable();
+      const session = assertSession(this.storage.state, sessionId);
+      const desktop = object(session.metadata.desktop);
+      if (session.status !== "archived" || !matchesWorktree(object(desktop?.worktree), state) || state.status === "removed")
+        throw new SessionWorktreeBindingError("Worktree binding changed before recording cleanup");
+      this.storage.rollback?.capture(this.storage.state.sessions, sessionId);
+      session.metadata = { ...session.metadata, desktop: { ...desktop, worktreeCleanup: clone(state) } };
+      this.storage.mutations.sessions.add(sessionId);
+    }, this.saveChanges);
+  }
+
   clearWorktreeBinding(
     sessionId: string,
     expected: ClearSessionWorktreeBindingInput,
+    cleanup?: SessionWorktreeCleanupState,
   ): SessionRecord {
     const session = assertSession(this.storage.state, sessionId);
     if (session.status !== "archived")
@@ -190,11 +245,7 @@ export class SessionRepository {
         "Worktree binding metadata cannot be verified",
       );
     const binding = current as Record<string, unknown>;
-    if (
-      binding.id !== expected.id ||
-      binding.path !== expected.path ||
-      binding.branch !== expected.branch
-    )
+    if (!matchesWorktree(binding, expected))
       throw new SessionWorktreeBindingError(
         "Worktree binding changed; refresh before clearing it",
       );
@@ -224,7 +275,10 @@ export class SessionRepository {
       this.storage.assertWritable();
       this.storage.rollback?.capture(this.storage.state.sessions, sessionId);
       const { worktree: _worktree, ...retained } = fields;
-      session.metadata = { ...session.metadata, desktop: retained };
+      session.metadata = { ...session.metadata, desktop: {
+        ...retained,
+        ...(cleanup && { worktreeCleanup: { ...cleanup, status: "removed" } satisfies SessionWorktreeCleanupState }),
+      } };
       session.updatedAt = now();
       this.storage.mutations.sessions.add(sessionId);
       this.appendEvent?.({
@@ -284,6 +338,7 @@ export class SessionRepository {
   list(options: ListSessionsOptions = {}): SessionRecord[] {
     const cwd = options.cwd ? resolve(options.cwd) : undefined;
     let sessions = Object.values(this.storage.state.sessions);
+    if (options.filter) sessions = sessions.filter(options.filter);
     if (cwd) sessions = sessions.filter((session) => session.cwd === cwd);
     if (!options.includeArchived)
       sessions = sessions.filter((session) => session.status !== "archived");

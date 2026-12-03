@@ -24,6 +24,7 @@ import type { StoreApi } from "zustand"
 import type { ComposerDraftState, DesktopComposerDraft } from "./composer-draft-state"
 import type { ComposerDocument } from "./composer-document"
 import type { ProjectDetailsCoordinator } from "./project-details-coordinator"
+import type { SessionReadAccess } from "./session-observation"
 
 export type LoadStatus = "idle" | "loading" | "ready" | "error"
 
@@ -31,9 +32,10 @@ export interface SubmitPromptOptions {
   delivery?: "queue" | "steer"
   expectedActiveRunId?: string
   taskLocation?: "current" | "worktree"
+  resumeCreationSessionId?: string
   document?: ComposerDocument
   attachments?: readonly DesktopAttachmentDraft[]
-  target?: { sessionId: string; view: DesktopSessionView | null }
+  target?: { sessionId: string; view: DesktopSessionView | null; access?: SessionReadAccess }
   contextItems?: readonly SessionUserInputItem[]
   draftTextSelectionIds?: string[]
 }
@@ -44,7 +46,14 @@ export interface PendingPromptAttachmentSnapshot extends DesktopPromptAttachment
 }
 
 export interface PendingPromptSubmission {
+  /** SDK-owned scope record; callers save and replay it without decoding. */
+  recovery?: string
+  libraryID?: string
+  /** Temporary submissions stay with the original daemon memory owner. */
+  clientID?: string
+  creation?: import("@rzx/client").OrdinarySessionCreateInput
   interactiveUiEnabled?: true
+  requireComputer?: true
   delivery?: "queue" | "steer"
   expectedActiveRunId?: string
   /** Serialized feedback shown in the composer; retries reuse the same snapshot. */
@@ -66,7 +75,9 @@ export interface PendingPromptSubmission {
 }
 
 export interface PendingPromptEdit {
+  recovery?: string
   browserAnnotationContext?: string | null
+  libraryID?: string
   id: string
   sessionId: string
   sourceMessageId: string
@@ -118,6 +129,7 @@ export interface DesktopSessionRuntime {
 
 export interface DesktopRuntimeState {
   appOperations: Record<string, DesktopOperation>
+  pendingForks: Record<string, string | { forkID: string; recovery: string }>
   projectOperations: Record<string, Record<string, DesktopOperation>>
   newConversationRuntime: DesktopSessionRuntime
   sessionRuntimes: Record<string, DesktopSessionRuntime>
@@ -125,7 +137,10 @@ export interface DesktopRuntimeState {
 
 export interface BootstrapActions {
   initialize: () => Promise<void>
+  attachDaemonEvents: () => () => void
+  restoreComposerRecovery: () => Promise<void>
   refreshBootstrap: () => Promise<void>
+  refreshSidebar: () => Promise<void>
 }
 
 export interface ProjectActions {
@@ -199,9 +214,16 @@ export interface GoalComposerState {
   maxAutoTurns: number
   tokenBudget?: string
   ordinaryDraft?: DesktopComposerDraft
-  editingGoal?: SessionGoal
+  editingGoal?: Pick<SessionGoal, "id" | "revision">
   createdSessionId?: string
-  request?: { fingerprint: string; id: string; actionInput?: DesktopSessionGoalActionInput }
+  creation?: import("@rzx/client").OrdinarySessionCreateInput
+  request?: {
+    fingerprint: string
+    id: string
+    recovery?: string
+    libraryID?: string
+    actionInput?: DesktopSessionGoalActionInput
+  }
   dismissedGoalId?: string
 }
 
@@ -228,8 +250,18 @@ export interface GoalActions {
 }
 
 export interface PromptActions {
-  submitPromptSubmission: (submission: PendingPromptSubmission, mode?: "retry") => Promise<void>
-  retryPromptSubmission: (inputId: string, targetSessionId?: string) => Promise<void>
+  waitForPromptSubmissions(sessionId: string): Promise<void>
+  /** 仅在内存中传递点击时的会话授权。省略时取本次尝试的授权，null 表示原点击没有可用授权。 */
+  submitPromptSubmission: (
+    submission: PendingPromptSubmission,
+    mode?: "retry",
+    computerAccess?: SessionReadAccess | null
+  ) => Promise<void>
+  retryPromptSubmission: (
+    inputId: string,
+    targetSessionId?: string,
+    access?: import("./session-observation").SessionReadAccess
+  ) => Promise<void>
   restoreFollowUp: (inputId: string, target?: SubmitPromptOptions["target"]) => Promise<boolean>
   dismissPromptSubmission: (inputId: string, targetSessionId?: string) => void
   sendMessage: (content: string, options?: SubmitPromptOptions) => Promise<void>
@@ -242,9 +274,10 @@ export interface PromptActions {
   replyPermission: (
     permissionId: string,
     status: "approved" | "denied",
-    decision?: "once" | "session",
+    decision?: "once",
     answer?: string,
-    sessionId?: string
+    sessionId?: string,
+    target?: { view: DesktopSessionView | null; access?: SessionReadAccess }
   ) => Promise<void>
 }
 
@@ -253,9 +286,15 @@ export interface QueuedPromptActions {
     inputId: string,
     queuedRunId: string,
     expectedActiveRunId: string,
-    targetSessionId?: string
+    targetSessionId?: string,
+    access?: SessionReadAccess
   ) => Promise<void>
-  cancelQueuedPrompt: (inputId: string, queuedRunId: string, targetSessionId?: string) => Promise<void>
+  cancelQueuedPrompt: (
+    inputId: string,
+    queuedRunId: string,
+    targetSessionId?: string,
+    access?: SessionReadAccess
+  ) => Promise<void>
 }
 
 export interface BrowserAnnotationDraftActions {
@@ -310,6 +349,8 @@ export interface DesktopSessionState
   goalsBySession: Record<string, SessionGoal | null>
   goalComposersByScope: Record<string, GoalComposerState>
   loadStatus: LoadStatus
+  composerRecoveryReady: boolean
+  sidebarScope?: { sessions: ReadonlySet<string>; projects: ReadonlySet<string> }
   daemonStatus: DesktopDaemonStatus
   projects: DesktopProject[]
   sessions: DesktopSessionRecord[]
@@ -335,6 +376,8 @@ export interface DesktopSessionState
   branches: string[]
   activeSessionId: string | null
   sessionView: DesktopSessionView | null
+  sessionReadError?: string
+  sessionReadAccess?: SessionReadAccess
   activity: import("./activity-state").ActivityState
   selectedScheduledTaskId: string | null
   applyActivityUpdate: (update: import("@shared/activity-types").DesktopActivityUpdate) => void

@@ -92,9 +92,11 @@ describe("parseFeishuPatchInput", () => {
 
 describe("parseFeishuRegistrationStartInput", () => {
   it("accepts an optional known domain", () => {
-    expect(parseFeishuRegistrationStartInput(undefined)).toEqual({});
-    expect(parseFeishuRegistrationStartInput({ domain: "lark" })).toEqual({ domain: "lark" });
-    expect(() => parseFeishuRegistrationStartInput({ domain: "x" })).toThrow(
+    const target = { instanceId: "test-instance", expectedAttempt: 0, requestId: "original-request" };
+    expect(() => parseFeishuRegistrationStartInput(undefined)).toThrow(/must be an object/);
+    expect(parseFeishuRegistrationStartInput(target)).toEqual(target);
+    expect(parseFeishuRegistrationStartInput({ ...target, domain: "lark" })).toEqual({ ...target, domain: "lark" });
+    expect(() => parseFeishuRegistrationStartInput({ ...target, domain: "x" })).toThrow(
       /domain must be feishu or lark/,
     );
   });

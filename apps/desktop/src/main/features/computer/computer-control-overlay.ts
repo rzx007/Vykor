@@ -11,7 +11,10 @@ const page = `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 </style>
 <body><p role="status">Vykor 正在使用你的电脑 · 按 Esc 停止</p></body></html>`
 
-export async function showComputerControlOverlay(signal: AbortSignal, onUnavailable: () => void): Promise<void> {
+export async function showComputerControlOverlay(
+  signal: AbortSignal,
+  onUnavailable: () => void
+): Promise<void> {
   signal.throwIfAborted()
   const overlays: BrowserWindow[] = []
   const ready = Promise.withResolvers<void>()
@@ -41,27 +44,45 @@ export async function showComputerControlOverlay(signal: AbortSignal, onUnavaila
     if (!displays.length) throw new Error("没有可用显示器。")
     const loads = displays.map(async ({ bounds }) => {
       const overlay = new BrowserWindow({
-        ...bounds, show: false, frame: false, transparent: true, focusable: false,
-        alwaysOnTop: true, skipTaskbar: true, hasShadow: false, resizable: false, movable: false,
-        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false },
+        ...bounds,
+        show: false,
+        frame: false,
+        transparent: true,
+        focusable: false,
+        alwaysOnTop: true,
+        skipTaskbar: true,
+        hasShadow: false,
+        resizable: false,
+        movable: false,
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+          javascript: false,
+        },
       })
       overlays.push(overlay)
       overlay.setIgnoreMouseEvents(true)
       overlay.setContentProtection(true)
       overlay.once("closed", fail)
       overlay.webContents.once("render-process-gone", fail)
-      const painted = new Promise<void>(resolve => overlay.once("ready-to-show", resolve))
-      await Promise.all([painted, overlay.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(page)}`)])
+      const painted = new Promise<void>((resolve) => overlay.once("ready-to-show", resolve))
+      await Promise.all([
+        painted,
+        overlay.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(page)}`),
+      ])
     })
-    void Promise.all(loads).then(() => {
-      if (closed) return
-      for (const overlay of overlays) {
-        overlay.showInactive()
-        if (!overlay.isVisible()) throw new Error("前台控制提示不可见。")
-      }
-      shown = true
-      ready.resolve()
-    }).catch(fail)
+    void Promise.all(loads)
+      .then(() => {
+        if (closed) return
+        for (const overlay of overlays) {
+          overlay.showInactive()
+          if (!overlay.isVisible()) throw new Error("前台控制提示不可见。")
+        }
+        shown = true
+        ready.resolve()
+      })
+      .catch(fail)
   } catch {
     fail()
   }

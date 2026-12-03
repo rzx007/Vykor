@@ -1,4 +1,5 @@
-import { mkdirSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import Database from "better-sqlite3";
@@ -14,11 +15,18 @@ export interface SessionDatabaseOptions {
 
 export class SessionDatabase {
   readonly path: string;
+  readonly libraryId: string;
   readonly connection: Database.Database;
   readonly orm: BetterSQLite3Database<typeof schema>;
 
   private constructor(path: string, connection: Database.Database) {
     this.path = path;
+    const file = statSync(path, { bigint: true });
+    // A database moved on the same volume retains its identity. A new file at
+    // the same path does not inherit cursors from the previous library.
+    this.libraryId = file.ino && file.birthtimeNs > 0n
+      ? createHash("sha256").update(`${file.dev}:${file.ino}:${file.birthtimeNs}`).digest("hex")
+      : randomUUID();
     this.connection = connection;
     this.orm = drizzle(connection, { schema });
   }

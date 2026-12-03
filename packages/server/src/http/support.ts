@@ -52,7 +52,7 @@ export const SSE_HEADERS = {
   "connection": "keep-alive",
   "content-type": "text/event-stream; charset=utf-8",
 };
-export const CORS_METHODS = "GET, POST, PATCH, DELETE, OPTIONS";
+export const CORS_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 export const CORS_HEADERS =
   `authorization, content-type, last-event-id, x-vykor-filename, x-vykor-trace-id, range, if-none-match, ${PROTOCOL_VERSION_HEADER}`;
 export const CORS_EXPOSE_HEADERS =

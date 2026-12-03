@@ -24,6 +24,19 @@ export function createAuthRoutes(context: AuthRoutesContext): Hono {
         return errorResponse(500, error instanceof Error ? error.message : String(error));
       }
     })
+    .get("/provider-connections", async () => {
+      if (!context.authService) return errorResponse(501, "Auth service is not configured");
+      try {
+        const { codex, storedProviders, envProviders } = await context.authService.status();
+        return jsonResponse({
+          codex: { configured: codex.configured, profileLabel: codex.profileLabel },
+          storedProviders,
+          envProviders,
+        });
+      } catch {
+        return errorResponse(500, "无法读取供应商的凭据状态。");
+      }
+    })
     .post("/login", async (c) => {
       if (!context.authService) return errorResponse(501, "Auth service is not configured");
       const body = await readJson(c);

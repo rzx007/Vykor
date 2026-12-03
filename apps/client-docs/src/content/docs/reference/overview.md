@@ -22,6 +22,7 @@ API 参考从发布包的两个公开入口生成：
 | --- | --- |
 | `protocol` | 健康检查、协议和功能能力查询 |
 | `runtime` | `getDefaults`、`listCommands`、`listModels`、`listAgentPersonas`、`listSkills`、`getSessionMcp`，只读查询 daemon 已配置的能力 |
+| `session` | 限权会话的创建、提交、等待指定 Run、持续观察和消息读取 |
 | `sessions` | 会话创建和配置、输入准入与队列、运行中断和恢复、历史、分叉、回退、Goal、用量、归档和删除 |
 | `permissions` | 查询、批准、拒绝和撤销权限批准 |
 | `attachments` | 上传、读取附件记录、下载和删除 |
@@ -29,7 +30,7 @@ API 参考从发布包的两个公开入口生成：
 | `events` | 查询历史事件和订阅 SSE |
 | `files` | 会话工作区的只读目录、信息、文本、文件名与内容搜索 |
 
-通常从资源方法开始。需要持续状态时，用 `syncEvents` 或 `SessionSyncController`；只等待一个 Run 时，用 `waitForRun`。选择函数从已合并状态中读取消息、权限和运行记录。
+限权会话用 `session.waitForRun` 等待一次执行，用 `session.subscribe` 持续观察。在管理连接里，可以通过根入口的 `waitForRun` 等待一次执行。需要自行维护同步状态时，用 `syncEvents` 或 `SessionSyncController`。
 
 底层传输类也作为构件公开，但 `VykorClient` 实例不暴露 transport 属性。应用应通过资源方法调用公开能力，避免自行拼接 daemon 的内部业务 endpoint。
 

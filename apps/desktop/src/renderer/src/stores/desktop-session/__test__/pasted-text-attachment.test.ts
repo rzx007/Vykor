@@ -6,21 +6,18 @@ import { readComposerRecovery, saveComposerRecovery } from "../composer-recovery
 import { selectDraftText } from "../composer-draft-state"
 import { resetDesktopSessionStore } from "../store-test-fixtures"
 import { useDesktopSessionStore } from "../store"
+import { attachmentConnectionFixture } from "./attachment-connection-fixture"
 
 const scope = "session:pasted-text"
 const text = "  保留缩进🙂\n" + "长文本\n".repeat(1_500) + "\n末尾  "
-const attachments = {
-  uploadClipboardImage: vi.fn().mockResolvedValue(undefined),
-  cancelUpload: vi.fn().mockResolvedValue(undefined),
-  deleteUnreferenced: vi.fn().mockResolvedValue(undefined),
-  discardDraft: vi.fn().mockResolvedValue(undefined),
-}
+let attachments: ReturnType<typeof attachmentConnectionFixture>
 
 beforeEach(() => {
   resetDesktopSessionStore()
   localStorage.clear()
   vi.clearAllMocks()
-  Object.assign(window, { desktop: { businessData: businessDataFixture, attachments } })
+  Object.assign(window, { desktop: { businessData: businessDataFixture } })
+  attachments = attachmentConnectionFixture()
   useDesktopSessionStore.setState({ attachmentSupport: { interactionEnabled: true } as never })
 })
 
@@ -48,8 +45,8 @@ it("keeps pasted text locally and restores it once without losing references, ot
   const draft = useDesktopSessionStore.getState().composerDraftsByScope[scope]!
   const pasted = draft.attachments[1]!
   expect(pasted).toMatchObject({ displayName: "pasted-text.txt", pastedText: text })
-  const upload = attachments.uploadClipboardImage.mock.calls[1]![0]
-  expect(new TextDecoder().decode(upload.bytes)).toBe(text)
+  const upload = attachments.uploadDraft.mock.calls[1]![0]
+  expect(upload.body.size).toBe(new TextEncoder().encode(text).byteLength)
   expect(upload).not.toHaveProperty("pastedText")
 
   await store.showPastedTextAttachment(scope, pasted.draftId)
@@ -61,7 +58,7 @@ it("keeps pasted text locally and restores it once without losing references, ot
   ])
   expect(restored.attachments).toEqual([draft.attachments[0]])
   expect(selectDraftText(useDesktopSessionStore.getState(), "session:other")).toBe("另一个聊天")
-  expect(attachments.cancelUpload).toHaveBeenCalledExactlyOnceWith({ taskId: pasted.taskId })
+  expect(attachments.discardDraft).toHaveBeenCalledExactlyOnceWith({ draftID: pasted.draftId }, expect.anything())
 })
 
 it("restores a moved uploading card and ignores its late upload event", async () => {
@@ -117,11 +114,7 @@ it.each(["ready", "failed"] as const)(
     await store.showPastedTextAttachment(scope, pasted.draftId)
     expect(selectDraftText(useDesktopSessionStore.getState(), scope)).toBe(text)
     expect(useDesktopSessionStore.getState().composerDraftsByScope[scope]!.attachments).toEqual([])
-    if (status === "ready") {
-      expect(attachments.deleteUnreferenced).toHaveBeenCalledExactlyOnceWith({ assetId: "ready" })
-    } else {
-      expect(attachments.discardDraft).toHaveBeenCalledExactlyOnceWith({ draftId: pasted.draftId })
-    }
+    expect(attachments.discardDraft).toHaveBeenCalledExactlyOnceWith({ draftID: pasted.draftId }, expect.anything())
   }
 )
 
@@ -139,7 +132,7 @@ it("does not convert manually attached TXT files or lose restored text if cleanu
   ])
   await store.addPastedTextAttachment(scope, text)
   const pasted = useDesktopSessionStore.getState().composerDraftsByScope[scope]!.attachments[1]!
-  attachments.cancelUpload.mockRejectedValueOnce(new Error("offline"))
+  attachments.discardDraft.mockRejectedValueOnce(new Error("offline"))
   await store.showPastedTextAttachment(scope, pasted.draftId)
   expect(selectDraftText(useDesktopSessionStore.getState(), scope)).toBe(text)
   expect(useDesktopSessionStore.getState().composerDraftsByScope[scope]!.attachments).toEqual([

@@ -23,6 +23,7 @@ import { Card, CardContent, CardHeader } from "@renderer/components/ui/card"
 import { Separator } from "@renderer/components/ui/separator"
 import { Skeleton } from "@renderer/components/ui/skeleton"
 import { toast } from "@renderer/lib/toast"
+import { useSidebarConnection, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import {
   canCollectStorage,
   canRepairStorage,
@@ -43,6 +44,14 @@ type Feedback = {
 }
 
 export function AttachmentStorageSettings(): React.JSX.Element {
+  const connection = useSidebarConnection()
+  return <AttachmentStorage key={connection?.readAccessId} connection={connection} />
+}
+
+function AttachmentStorage({ connection }: { connection?: SidebarConnection }): React.JSX.Element {
+  const api = connection?.platform?.attachments
+  const signal = connection?.signal
+  const isCurrent = () => mounted.current && !signal?.aborted
   const mounted = useRef(true)
   const [report, setReport] = useState<AttachmentStorageReport | null>(null)
   const [operation, setOperation] = useState<Operation>("scanning")
@@ -63,13 +72,11 @@ export function AttachmentStorageSettings(): React.JSX.Element {
     else toast.success(feedback.title, feedback.description)
   }
 
-  const api = attachmentDiagnosticsApi()
   const busy = operation !== "idle"
 
   async function loadInitialReport(): Promise<void> {
-    const initialApi = attachmentDiagnosticsApi()
-    if (!initialApi) {
-      if (mounted.current) {
+    if (!api) {
+      if (isCurrent()) {
         setUnsupported(true)
         setOperation("idle")
       }
@@ -79,12 +86,12 @@ export function AttachmentStorageSettings(): React.JSX.Element {
     setOperation("scanning")
     setInitialError(null)
     try {
-      const nextReport = await initialApi.scanStorage()
-      if (mounted.current) setReport(nextReport)
+      const nextReport = await api.scanStorage({ signal })
+      if (isCurrent()) setReport(nextReport)
     } catch (error) {
-      if (mounted.current) setInitialError(errorMessage(error))
+      if (isCurrent()) setInitialError(errorMessage(error))
     } finally {
-      if (mounted.current) setOperation("idle")
+      if (isCurrent()) setOperation("idle")
     }
   }
 
@@ -92,12 +99,12 @@ export function AttachmentStorageSettings(): React.JSX.Element {
     if (!api || busy) return
     setOperation("scanning")
     try {
-      const nextReport = await api.scanStorage()
-      if (!mounted.current) return
+      const nextReport = await api.scanStorage({ signal })
+      if (!isCurrent()) return
       setReport(nextReport)
       setInitialError(null)
     } catch (error) {
-      if (!mounted.current) return
+      if (!isCurrent()) return
       if (report) {
         notifyFeedback({
           tone: "destructive",
@@ -108,7 +115,7 @@ export function AttachmentStorageSettings(): React.JSX.Element {
         setInitialError(errorMessage(error))
       }
     } finally {
-      if (mounted.current) setOperation("idle")
+      if (isCurrent()) setOperation("idle")
     }
   }
 
@@ -117,9 +124,9 @@ export function AttachmentStorageSettings(): React.JSX.Element {
     setOperation("repairing")
     let result: AttachmentStorageRepairResult
     try {
-      result = await api.repairStorage()
+      result = await api.repairStorage({ signal })
     } catch (error) {
-      if (mounted.current) {
+      if (isCurrent()) {
         notifyFeedback({
           tone: "destructive",
           title: "安全修复失败",
@@ -131,12 +138,12 @@ export function AttachmentStorageSettings(): React.JSX.Element {
     }
 
     try {
-      const nextReport = await api.scanStorage()
-      if (!mounted.current) return
+      const nextReport = await api.scanStorage({ signal })
+      if (!isCurrent()) return
       setReport(nextReport)
       notifyFeedback(repairFeedback(result))
     } catch (error) {
-      if (mounted.current) {
+      if (isCurrent()) {
         notifyFeedback({
           tone: "destructive",
           title: "安全修复完成，状态刷新失败",
@@ -144,7 +151,7 @@ export function AttachmentStorageSettings(): React.JSX.Element {
         })
       }
     } finally {
-      if (mounted.current) setOperation("idle")
+      if (isCurrent()) setOperation("idle")
     }
   }
 
@@ -154,9 +161,9 @@ export function AttachmentStorageSettings(): React.JSX.Element {
     setOperation("collecting")
     let result: AttachmentStorageGcResult
     try {
-      result = await api.gcStorage()
+      result = await api.gcStorage({ signal })
     } catch (error) {
-      if (mounted.current) {
+      if (isCurrent()) {
         notifyFeedback({
           tone: "destructive",
           title: "附件清理失败",
@@ -168,12 +175,12 @@ export function AttachmentStorageSettings(): React.JSX.Element {
     }
 
     try {
-      const nextReport = await api.scanStorage()
-      if (!mounted.current) return
+      const nextReport = await api.scanStorage({ signal })
+      if (!isCurrent()) return
       setReport(nextReport)
       notifyFeedback(collectionFeedback(result))
     } catch (error) {
-      if (mounted.current) {
+      if (isCurrent()) {
         notifyFeedback({
           tone: "destructive",
           title: "附件清理完成，状态刷新失败",
@@ -181,7 +188,7 @@ export function AttachmentStorageSettings(): React.JSX.Element {
         })
       }
     } finally {
-      if (mounted.current) setOperation("idle")
+      if (isCurrent()) setOperation("idle")
     }
   }
 
@@ -341,19 +348,6 @@ function StorageSettingsSkeleton(): React.JSX.Element {
   )
 }
 
-function attachmentDiagnosticsApi():
-  | Pick<Window["desktop"]["attachments"], "scanStorage" | "repairStorage" | "gcStorage">
-  | undefined {
-  const attachments = window.desktop?.attachments
-  if (
-    typeof attachments?.scanStorage !== "function" ||
-    typeof attachments.repairStorage !== "function" ||
-    typeof attachments.gcStorage !== "function"
-  ) {
-    return undefined
-  }
-  return attachments
-}
 
 function repairFeedback(result: AttachmentStorageRepairResult): Feedback {
   return {

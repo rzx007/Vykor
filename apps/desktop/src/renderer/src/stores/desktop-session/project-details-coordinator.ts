@@ -1,5 +1,6 @@
 export interface ProjectDetailsCoordinator {
   beginSelection(): number
+  currentSelection(): number
   ownsSelection(generation: number): boolean
   beginDetails(projectId: string): number
   ownsDetails(projectId: string, generation: number): boolean
@@ -10,6 +11,7 @@ export function createProjectDetailsCoordinator(): ProjectDetailsCoordinator {
   const detailGenerations = new Map<string, number>()
 
   return {
+    currentSelection: () => selectionGeneration,
     beginSelection() {
       selectionGeneration += 1
       return selectionGeneration

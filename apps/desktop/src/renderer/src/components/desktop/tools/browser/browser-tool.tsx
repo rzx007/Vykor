@@ -30,7 +30,7 @@ import { Separator } from "@renderer/components/ui/separator"
 import { cn } from "@renderer/lib/utils"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import { NEW_CONVERSATION_SCOPE } from "@renderer/stores/desktop-session/composer-draft-state"
-import { isSafeImagePreviewLayout } from "@shared/safe-image-preview"
+import { isSafeImagePreviewLayout } from "@vykor/protocol"
 import { useImageViewer } from "../../image-viewer/image-viewer-provider"
 import type { ImageSource } from "../../image-viewer/image-source"
 

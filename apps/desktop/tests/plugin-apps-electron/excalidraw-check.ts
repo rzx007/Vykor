@@ -6,10 +6,8 @@ import { pathToFileURL } from "node:url"
 import { BrowserWindow, ipcMain } from "electron"
 import { VykorApiError, HttpTransport, VykorClient } from "@rzx/client"
 import type { PluginAppListResponse } from "@vykor/protocol"
-import { clientForPluginApps } from "../../src/main/features/plugin-apps/plugin-app-client"
 import { DesktopPluginAppService } from "../../src/main/features/plugin-apps/plugin-app-service"
 import { createPluginAppsIpcContribution } from "../../src/main/features/plugin-apps/ipc"
-import { pluginAppMessageReady } from "../../src/main/features/plugin-apps/message-ready"
 import type { PluginAppDocumentStore } from "../../src/main/features/plugin-apps/document-store"
 import { attachPluginAppWindowPolicy } from "../../src/main/features/plugin-apps/window-policy"
 
@@ -34,7 +32,7 @@ export async function checkExcalidrawApp(root: string, documents: PluginAppDocum
   })
   const options = { baseUrl: ready.baseUrl, token: ready.token }
   const transport = new HttpTransport(options)
-  const client = clientForPluginApps(new VykorClient(options), transport)
+  const client = new VykorClient(options)
   const readApps = () => transport.request<PluginAppListResponse>(`/sessions/${encodeURIComponent(ready.sessionId)}/plugin-apps`)
   const traceCalls = process.env.VYKOR_UI_TEST_EXCALIDRAW_TRACE === "1"
   const startedAt = Date.now(), timings: Array<{ method: string; label: string; startedMs: number; durationMs?: number }> = []
@@ -51,9 +49,9 @@ export async function checkExcalidrawApp(root: string, documents: PluginAppDocum
   const rawPrepare = client.pluginApps.prepare.bind(client.pluginApps), rawReadResource = client.pluginApps.readResource.bind(client.pluginApps)
   const rawInvoke = client.pluginApps.invoke.bind(client.pluginApps), rawGetAction = client.pluginApps.getAction.bind(client.pluginApps)
   client.pluginApps.prepare = (...args) => timed("prepare", args[0].appId, () => rawPrepare(...args))
-  client.pluginApps.readResource = (...args) => timed("readResource", args[2], () => rawReadResource(...args))
+  client.pluginApps.readResource = (...args) => timed("readResource", args[0].uri, () => rawReadResource(...args))
   client.pluginApps.invoke = (...args) => timed("invoke", `${args[0].toolName}:${args[0].requestId}`, () => rawInvoke(...args))
-  client.pluginApps.getAction = (...args) => timed("getAction", args[1], () => rawGetAction(...args))
+  client.pluginApps.getAction = (...args) => timed("getAction", args[0].requestId, () => rawGetAction(...args))
   const timingSummary = () => ({ elapsedMs: Date.now() - startedAt, activeCalls, peakCalls,
     pending: timings.filter(timing => timing.durationMs === undefined),
     methods: Object.fromEntries(["prepare", "readResource", "invoke", "getAction"].map(method => {
@@ -66,7 +64,7 @@ export async function checkExcalidrawApp(root: string, documents: PluginAppDocum
     contextIsolation: true, sandbox: false, backgroundThrottling: false,
   } })
   const token = {}; let selectedSession = ready.sessionId
-  const service = new DesktopPluginAppService({ documents, getClient: async () => client, messageReady: pluginAppMessageReady,
+  const service = new DesktopPluginAppService({ documents, getClient: async () => client,
     getOwnerSessionToken: (ownerId, sessionId) => ownerId === owner.webContents.id && sessionId === selectedSession ? token : undefined })
   let resourceReads = 0
   const originalRead = service.readResource.bind(service)

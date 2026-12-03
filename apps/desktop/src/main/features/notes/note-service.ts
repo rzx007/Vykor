@@ -11,26 +11,29 @@ import {
   NoteOrganizationConflictError,
   NoteRevisionConflictError,
   noteFilePath,
+  openDesktopNoteRepository,
   type NoteRepository,
 } from "@vykor/services/notes"
 import type { DesktopNote, DesktopNoteOrganizationSnapshot } from "../../../shared/note-types"
-import { openDesktopNotes } from "./desktop-note-repository"
 
 type NotesHandle = {
-  repository: Pick<NoteRepository, "list" | "create" | "update" | "remove" | "organization" | "saveOrganization">
+  repository: Pick<
+    NoteRepository,
+    "list" | "create" | "update" | "remove" | "organization" | "saveOrganization"
+  >
   backupTo(destination: string): Promise<void>
   close(): void
 }
 
 interface DesktopNoteServiceOptions {
   directory(): string
-  open(directory: string): Promise<NotesHandle>
+  open(directory: string): NotesHandle | Promise<NotesHandle>
   openPath(directory: string): Promise<string>
 }
 
 const defaults: DesktopNoteServiceOptions = {
   directory: () => join(getDesktopDataDir(), "notes"),
-  open: openDesktopNotes,
+  open: openDesktopNoteRepository,
   openPath: async (directory) => (await import("electron")).shell.openPath(directory),
 }
 
@@ -100,24 +103,28 @@ export class DesktopNoteService {
   }
 
   close(): Promise<void> {
-    return this.closing ??= this.enqueue(() => {
+    return (this.closing ??= this.enqueue(() => {
       this.handle?.close()
       this.handle = undefined
     }).catch((error) => {
       this.closing = undefined
       throw error
-    })
+    }))
   }
 
   private run<T>(operation: (handle: NotesHandle) => T | Promise<T>): Promise<T> {
     if (this.closing) return Promise.reject(new Error("便签已关闭，请重新启动桌面。"))
     return this.enqueue(async () => {
       this.handle ??= await this.options.open(this.options.directory())
-      try { return await operation(this.handle) }
-      catch (error) {
+      try {
+        return await operation(this.handle)
+      } catch (error) {
         if (error instanceof VykorApiError) throw error
         const message = error instanceof Error ? error.message : String(error)
-        if (error instanceof NoteRevisionConflictError || error instanceof NoteOrganizationConflictError)
+        if (
+          error instanceof NoteRevisionConflictError ||
+          error instanceof NoteOrganizationConflictError
+        )
           throw noteError(409, message)
         if (error instanceof ProtocolValidationError) throw validationError(error)
         if (message.startsWith("Note not found:")) throw noteError(404, message)
@@ -128,7 +135,10 @@ export class DesktopNoteService {
 
   private enqueue<T>(operation: () => T | Promise<T>): Promise<T> {
     const result = this.pending.then(operation)
-    this.pending = result.then(() => {}, () => {})
+    this.pending = result.then(
+      () => {},
+      () => {}
+    )
     return result
   }
 }
@@ -137,14 +147,18 @@ export const desktopNoteService = new DesktopNoteService()
 
 function parseId(id: unknown): string {
   if (typeof id !== "string") throw noteError(400, "Invalid note file ID")
-  try { noteFilePath("", id) }
-  catch { throw noteError(400, "Invalid note file ID") }
+  try {
+    noteFilePath("", id)
+  } catch {
+    throw noteError(400, "Invalid note file ID")
+  }
   return id
 }
 
 function validate<T>(parse: () => T): T {
-  try { return parse() }
-  catch (error) {
+  try {
+    return parse()
+  } catch (error) {
     if (error instanceof ProtocolValidationError) throw validationError(error)
     throw error
   }

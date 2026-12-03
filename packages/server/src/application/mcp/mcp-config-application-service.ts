@@ -1,4 +1,5 @@
 import type { McpOAuthCredentialStore as McpOAuthCredentialStoreContract } from "@vykor/mcp";
+import type { McpConfigOperationResult, McpRuntimeSyncResult, McpServerSummary } from "@vykor/domain-contracts/settings";
 import { McpOAuthCredentialStore as FileMcpOAuthCredentialStore } from "@vykor/auth";
 import {
   assertValidMcpServerConfig,
@@ -6,12 +7,8 @@ import {
   McpServerConfigError,
   SettingsConflictError,
   updateSettings,
-  type McpAuthMode,
   type McpAuthServerSnapshot,
-  type McpOAuthAuthStatus,
   type McpRemoteServerConfig,
-  type McpRuntimeStatus,
-  type McpRuntimeSyncResult,
   type McpServerConfig,
   type Settings,
 } from "@vykor/host-config";
@@ -43,29 +40,7 @@ export class McpConfigApplicationError extends Error {
   }
 }
 
-/**
- * Result of one configuration operation. `persisted` is about the settings
- * file; `runtimeFailures` is about the daemon's active-session reconciliation.
- * A saved config with a failed reconcile is still `persisted: true`.
- */
-export interface McpConfigOperationResult {
-  persisted: boolean;
-  credentialRemoved: boolean;
-  runtimeFailures: Array<{ runtimeId: string; message: string }>;
-}
-
-/** Secret-free list row for one globally configured MCP server. */
-export interface McpServerSummary {
-  name: string;
-  enabled: boolean;
-  transport: "stdio" | "http" | "sse";
-  /** Endpoint without userinfo/query/fragment, or the stdio command. */
-  summary: string;
-  authMode: McpAuthMode;
-  authStatus: McpOAuthAuthStatus;
-  scopes: string[];
-  runtimeStatus: McpRuntimeStatus;
-}
+export type { McpConfigOperationResult, McpServerSummary } from "@vykor/domain-contracts/settings";
 
 export interface McpConfigApplicationServiceDeps {
   loadSettings(): Promise<Settings>;

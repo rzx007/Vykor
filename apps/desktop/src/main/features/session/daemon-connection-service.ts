@@ -1,9 +1,7 @@
-import { randomUUID } from "node:crypto"
-import { existsSync } from "node:fs"
-import { dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { dirname, join, relative } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { app, BrowserWindow } from "electron"
-import { HttpTransport, VykorApiError, VykorClient } from "@rzx/client"
+import { HttpTransport, IncompatibleProtocolError, VykorApiError, VykorClient } from "@rzx/client"
 import { Service, type ServiceEndpoint } from "@rzx/client/service"
 import { getDataRoot } from "@vykor/host-config/paths"
 import {
@@ -11,7 +9,6 @@ import {
   getDaemonRegistryPath,
   readDaemonRegistry,
   readRegisteredDataLocation,
-  readRegisteredDataSwitchResult,
   reconcileDaemonSystemServiceForConnection,
   shouldStartManagedDaemon,
   stopDaemonProcess,
@@ -27,10 +24,8 @@ import { createDesktopComputerHost } from "../computer/windows-computer-platform
 import type { ComputerInteraction } from "../computer/interaction"
 import { computerAvailability } from "../computer/availability"
 import { isWindowsOnDemandDaemon } from "../computer/windows-daemon-identity"
-import { TerminalResource } from "../terminal/terminal-resource"
 import { IpcEvents } from "../../../shared/ipc-channels"
 import type { DesktopDaemonStatus, DesktopDaemonStatusPhase } from "../../../shared/session-types"
-import { DaemonMaintenanceResource } from "./daemon-maintenance-resource"
 
 // The daemon's Windows capability check can spend 10 seconds in wsl.exe.
 const probeTimeoutMs = 15_000
@@ -39,7 +34,7 @@ type ComputerPairing = { endpoint: ServiceEndpoint; token: string }
 
 export interface DaemonConnectionServiceOptions {
   onConnected?: (endpoint: ServiceEndpoint) => () => void
-  onComputerDaemonRestarted?: (client: VykorClient) => Promise<void>
+  onDaemonRestarted?: (client: VykorClient) => Promise<void>
 }
 
 export class DaemonConnectionService {
@@ -56,9 +51,12 @@ export class DaemonConnectionService {
   private computerOwner?: { signal: AbortSignal; revoke: () => void }
   private readonly invalidationListeners = new Set<() => void>()
   private daemonStatus: DesktopDaemonStatus = {
-    phase: "idle", message: "等待连接 daemon", updatedAt: Date.now(),
+    phase: "idle",
+    message: "等待连接 daemon",
+    updatedAt: Date.now(),
   }
   private restarting = false
+  private externalRestart = false
 
   constructor(private readonly options: DaemonConnectionServiceOptions = {}) {}
 
@@ -72,19 +70,46 @@ export class DaemonConnectionService {
 
   getClient(): Promise<VykorClient> {
     if (this.pairingRestart) return this.pairingRestart.catch(() => {}).then(() => this.getClient())
-    if (this.restarting) return Promise.reject(new Error("后台服务正在重启或切换数据，请稍候。"))
+    if (this.restarting)
+      return Promise.reject(new VykorApiError("后台服务正在重启或切换数据，请稍候。", 503, null))
     return this.getOrConnectClient()
   }
 
   connectedStorePath(client: VykorClient): string {
-    if (this.restarting || this.connection?.client !== client || !this.connection.endpoint.storePath)
+    if (
+      this.restarting ||
+      this.connection?.client !== client ||
+      !this.connection.endpoint.storePath
+    )
       throw new Error("桌面扩展的数据来源已变化。")
     return this.connection.endpoint.storePath
   }
 
+  assertLocalDaemon(client: VykorClient): void {
+    if (this.restarting || this.connection?.client !== client) {
+      throw new Error("后台连接已变化，请重新连接后重试。")
+    }
+    const registry = this.requireLocalRegistry(this.connection.endpoint)
+    if (!daemonPidAlive(registry.pid)) throw new Error("本机后台服务已关闭。")
+  }
+
+  invalidateIfDaemonReplaced(client: VykorClient): void {
+    const current = this.connection
+    if (this.restarting || current?.client !== client) return
+    const registered = readDaemonRegistry()
+    if (
+      registered
+        ? !sameRegistration(current.endpoint, registered)
+        : !daemonPidAlive(current.endpoint.pid)
+    ) {
+      this.externalRestart = true
+      this.invalidateClient()
+    }
+  }
+
   async getTransport(client?: VykorClient): Promise<HttpTransport> {
-    const agent = client ?? await this.getClient()
-    if (this.restarting) throw new Error("后台服务正在重启或切换数据，请稍候。")
+    const agent = client ?? (await this.getClient())
+    if (this.restarting) throw new VykorApiError("后台服务正在重启或切换数据，请稍候。", 503, null)
     return this.connectedTransport(agent)
   }
 
@@ -101,12 +126,14 @@ export class DaemonConnectionService {
   }
 
   async resumeComputer(sessionId: string, runId: string): Promise<boolean> {
-    return await this.computerHost?.resume(sessionId, runId) ?? false
+    return (await this.computerHost?.resume(sessionId, runId)) ?? false
   }
 
   async setComputerCapture(sessionId: string, runId: string, enabled: boolean): Promise<boolean> {
     if (!this.computerHost?.setCaptureEnabled(sessionId, enabled, runId)) return false
-    return enabled || (await this.computerBridge?.invalidateCapturedImage(sessionId, runId) ?? true)
+    return (
+      enabled || ((await this.computerBridge?.invalidateCapturedImage(sessionId, runId)) ?? true)
+    )
   }
 
   async confirmComputerCleanup(sessionId: string, runId: string): Promise<boolean> {
@@ -132,7 +159,11 @@ export class DaemonConnectionService {
     if (run) this.revokeComputerRun(run.sessionId, run.runId)
   }
 
-  async replyComputerApproval(sessionId: string, requestId: string, status: "approved" | "denied"): Promise<void> {
+  async replyComputerApproval(
+    sessionId: string,
+    requestId: string,
+    status: "approved" | "denied"
+  ): Promise<void> {
     if (!this.computerBridge) throw new Error("这次电脑操作的审批已失效。")
     await this.computerBridge.replyApproval(sessionId, requestId, status)
   }
@@ -140,8 +171,7 @@ export class DaemonConnectionService {
   async getComputerBridge(
     authorizeOwner: () => void,
     ownerSignal: AbortSignal,
-    onControlledReset?: () => void,
-    interaction?: ComputerInteraction,
+    interaction?: ComputerInteraction
   ): Promise<DesktopComputerBridge> {
     const assertOpen = () => {
       if (this.computerAdmissionClosed) throw new Error("Desktop 正在退出或更新，电脑操作已关闭。")
@@ -152,11 +182,14 @@ export class DaemonConnectionService {
     }
     authorize()
     const availability = await computerAvailability(ownerSignal)
-    if (availability !== "ready") throw new Error({
-      unsupported: "此电脑操作需要 Windows x64 Desktop。",
-      disabled: "当前 Desktop 未启用电脑操作。",
-      missing_driver: "电脑操作驱动不完整。请重新安装经过核验的版本。",
-    }[availability])
+    if (availability !== "ready")
+      throw new Error(
+        {
+          unsupported: "此电脑操作需要 Windows x64 Desktop。",
+          disabled: "当前 Desktop 未启用电脑操作。",
+          missing_driver: "电脑操作驱动不完整。请重新安装经过核验的版本。",
+        }[availability]
+      )
     authorize()
     const client = await this.getClient()
     authorize()
@@ -164,18 +197,30 @@ export class DaemonConnectionService {
     if (!connection || connection.client !== client) throw new Error("后台连接已变化，请重试。")
     if (!this.computerPairing) {
       const registry = this.requireLocalRegistry(connection.endpoint)
-      if (registry.launcher !== "desktop" || registry.supervised !== false || await shouldStartManagedDaemon())
+      if (
+        registry.launcher !== "desktop" ||
+        registry.supervised !== false ||
+        (await shouldStartManagedDaemon())
+      )
         throw new Error("当前后台无法完成电脑操作配对。")
       authorize()
       if (!this.computerPairing) {
-        this.pairingRestart ??= this.restartForComputerPairing(connection.endpoint, authorize, onControlledReset)
-          .finally(() => { this.pairingRestart = undefined })
+        this.pairingRestart ??= this.restartForComputerPairing(
+          connection.endpoint,
+          authorize
+        ).finally(() => {
+          this.pairingRestart = undefined
+        })
         await this.pairingRestart
       }
     }
     authorize()
     const pairing = this.computerPairing
-    if (!pairing || !this.connection || !sameComputerEndpoint(this.connection.endpoint, pairing.endpoint))
+    if (
+      !pairing ||
+      !this.connection ||
+      !sameComputerEndpoint(this.connection.endpoint, pairing.endpoint)
+    )
       throw new Error("当前后台无法为电脑操作完成私有配对。")
     const authorizeDaemon = () => this.assertComputerRegistration(pairing)
     authorizeDaemon()
@@ -187,10 +232,16 @@ export class DaemonConnectionService {
       this.computerOwner = { signal: ownerSignal, revoke }
     }
     if (!this.computerBridge) {
-      const host = interaction && createDesktopComputerHost({
-        ...interaction,
-        invalidateCapturedImage: (sessionId, runId) => this.computerBridge?.invalidateCapturedImage(sessionId, runId),
-      }, this.computerInputCleanup)
+      const host =
+        interaction &&
+        createDesktopComputerHost(
+          {
+            ...interaction,
+            invalidateCapturedImage: (sessionId, runId) =>
+              this.computerBridge?.invalidateCapturedImage(sessionId, runId),
+          },
+          this.computerInputCleanup
+        )
       this.computerHost = host
       this.computerBridge = new DesktopComputerBridge({
         baseUrl: pairing.endpoint.url,
@@ -199,12 +250,16 @@ export class DaemonConnectionService {
         computerToken: pairing.token,
         authorizeDaemon,
         onDaemonIdentityMismatch: () => this.invalidateComputerPairing(pairing),
-        ...(host ? {
-          execute: (event, signal, connection, approve, authorizeDispatch) =>
-            host.execute(event, signal, connection, approve, authorizeDispatch),
-          cancel: (sessionId, runId) => { host.pause(sessionId, runId) },
-          revoke: (sessionId, runId) => host.revoke(sessionId, runId),
-        } : {}),
+        ...(host
+          ? {
+              execute: (event, signal, connection, approve, authorizeDispatch) =>
+                host.execute(event, signal, connection, approve, authorizeDispatch),
+              cancel: (sessionId, runId) => {
+                host.pause(sessionId, runId)
+              },
+              revoke: (sessionId, runId) => host.revoke(sessionId, runId),
+            }
+          : {}),
       })
     }
     return this.computerBridge
@@ -214,11 +269,16 @@ export class DaemonConnectionService {
     if (this.computerPairing === pairing) {
       try {
         const current = readDaemonRegistry(pairing.endpoint.file)
-        if (this.connection && sameComputerEndpoint(this.connection.endpoint, pairing.endpoint) &&
-            !relative(getDaemonRegistryPath(), pairing.endpoint.file) &&
-            sameComputerEndpoint(pairing.endpoint, current) &&
-            current?.launcher === "desktop" && current.supervised === false &&
-            daemonPidAlive(current.pid)) return
+        if (
+          this.connection &&
+          sameComputerEndpoint(this.connection.endpoint, pairing.endpoint) &&
+          !relative(getDaemonRegistryPath(), pairing.endpoint.file) &&
+          sameComputerEndpoint(pairing.endpoint, current) &&
+          current?.launcher === "desktop" &&
+          current.supervised === false &&
+          daemonPidAlive(current.pid)
+        )
+          return
       } catch {
         // Missing or invalid registration revokes the Computer connection.
       }
@@ -234,90 +294,124 @@ export class DaemonConnectionService {
   }
 
   private async restartForComputerPairing(
-    endpoint: ServiceEndpoint, authorize: () => void, onControlledReset?: () => void
+    endpoint: ServiceEndpoint,
+    authorize: () => void
   ): Promise<void> {
     this.beginMaintenance()
     let client: VykorClient
     try {
       const registry = this.requireLocalRegistry(endpoint)
       const file = getDaemonRegistryPath()
-      const transport = new HttpTransport(Service.clientOptions(endpoint))
-      await withDaemonControlLock(async controllerSignal => {
+      const original = new VykorClient(Service.clientOptions(endpoint))
+      await withDaemonControlLock(async (controllerSignal) => {
         const signal = AbortSignal.any([controllerSignal, AbortSignal.timeout(60_000)])
         const expected = await readRegisteredDataLocation()
         const verified = await isWindowsOnDemandDaemon(registry, signal)
-        if (!expected || relative(expected.storePath, registry.storePath) ||
-            !sameComputerEndpoint(endpoint, registry) || !verified || await shouldStartManagedDaemon())
+        if (
+          !expected ||
+          relative(expected.storePath, registry.storePath) ||
+          !sameComputerEndpoint(endpoint, registry) ||
+          !verified ||
+          (await shouldStartManagedDaemon())
+        )
           throw new Error("现有后台需要保持运行，无法为电脑操作重新配对。")
         const current = readDaemonRegistry(file)
-        if (relative(file, getDaemonRegistryPath()) || !sameComputerEndpoint(endpoint, current) ||
-          current?.launcher !== "desktop" || current.supervised !== false)
+        if (
+          relative(file, getDaemonRegistryPath()) ||
+          !sameComputerEndpoint(endpoint, current) ||
+          current?.launcher !== "desktop" ||
+          current.supervised !== false
+        )
           throw new Error("后台登记在核对期间发生变化，请重试。")
         authorize()
-        const maintenance = new DaemonMaintenanceResource(transport)
         try {
           // This uses the daemon's atomic restart barrier, including in-memory chats.
-          if ((await maintenance.prepareRestartWithTemporaryChatProtection(signal)).prepared !== true)
+          if (
+            (await original.maintenance.prepareRootMigration({ signal })).prepared !== true
+          )
             throw new Error("后台未确认安全收尾。")
         } catch (error) {
-          if (error instanceof VykorApiError && error.status < 500) throw error
-          if (!(error instanceof VykorApiError || error instanceof TypeError ||
-            (error instanceof DOMException && ["TimeoutError", "AbortError"].includes(error.name)))) throw error
-          // The response can be lost after the daemon sealed admission and started to close.
-          const recovery = AbortSignal.any([controllerSignal, AbortSignal.timeout(8_000)])
-          const recovered = await this.confirmPreparedRestart(endpoint, maintenance, recovery).catch(() => false)
-          if (!recovered) throw error
+          await this.recoverPreparedRestart(error, endpoint, original, controllerSignal)
         }
-        onControlledReset?.()
         this.invalidateClient()
-        await stopRegisteredDaemon(async candidate => {
-          if (!sameComputerEndpoint(endpoint, candidate) ||
-            candidate.launcher !== "desktop" || candidate.supervised !== false) return false
+        await stopRegisteredDaemon(async (candidate) => {
+          if (
+            !sameComputerEndpoint(endpoint, candidate) ||
+            candidate.launcher !== "desktop" ||
+            candidate.supervised !== false
+          )
+            return false
           const verification = AbortSignal.any([controllerSignal, AbortSignal.timeout(6_500)])
           if (await isWindowsOnDemandDaemon(candidate, verification)) return true
           // The earlier OS check identified the owner. A completed restart and the
           // exact PID on its authenticated endpoint also verify a transient CIM failure.
           const fallback = AbortSignal.any([controllerSignal, AbortSignal.timeout(3_000)])
-          return maintenance.isPreparedRestartComplete(candidate.pid, fallback).catch(() => false)
+          return this.isPreparedRestartComplete(original, candidate.pid, fallback).catch(() => false)
         }, file)
       })
       client = await this.getOrConnectClient()
     } finally {
       this.restarting = false
     }
-    await this.options.onComputerDaemonRestarted?.(client)
+    await this.options.onDaemonRestarted?.(client)
   }
 
   private async confirmPreparedRestart(
-    endpoint: ServiceEndpoint, maintenance: DaemonMaintenanceResource, signal: AbortSignal
+    endpoint: ServiceEndpoint,
+    client: VykorClient,
+    signal: AbortSignal
   ): Promise<boolean> {
     while (!signal.aborted && sameComputerEndpoint(endpoint, readDaemonRegistry(endpoint.file))) {
-      if (await maintenance.isPreparedRestartComplete(endpoint.pid, signal).catch(() => false)) return true
+      if (await this.isPreparedRestartComplete(client, endpoint.pid, signal).catch(() => false))
+        return true
       await delay(100, undefined, { signal })
     }
     return false
   }
 
+  private async recoverPreparedRestart(error: unknown, endpoint: ServiceEndpoint, client: VykorClient, signal: AbortSignal) {
+    if (!(error instanceof VykorApiError ? error.status >= 500 :
+      error instanceof TypeError || (error instanceof DOMException && ["TimeoutError", "AbortError"].includes(error.name))))
+      throw error
+    // A lost response can follow successful preparation. Check the same process without sending another write.
+    const recovery = AbortSignal.any([signal, AbortSignal.timeout(8_000)])
+    if (!(await this.confirmPreparedRestart(endpoint, client, recovery).catch(() => false))) throw error
+  }
+
+  private async isPreparedRestartComplete(client: VykorClient, pid: number, signal: AbortSignal): Promise<boolean> {
+    if (!(await client.protocol.health({ signal })).restartPrepared) return false
+    if ((await client.maintenance.readiness({ signal })).phase !== "closed") return false
+    return (await client.maintenance.processIdentity({ signal })).pid === pid
+  }
+
   private connectedTransport(client: VykorClient): HttpTransport {
     const connection = this.connection
     if (connection?.client !== client) throw new Error("后台连接已变化，请重新连接后重试。")
-    return connection.transport ??= new HttpTransport({
+    return (connection.transport ??= new HttpTransport({
       ...Service.clientOptions(connection.endpoint),
       handshakeTimeoutMs: probeTimeoutMs,
-    })
+    }))
   }
 
   private getOrConnectClient(): Promise<VykorClient> {
     if (!this.clientPromise) {
       const controller = new AbortController()
       this.connectionAbort = controller
-      this.clientPromise = this.connect(controller.signal).catch((error: unknown) => {
-        if (this.connectionAbort === controller) {
-          this.clientPromise = null
-          this.setDaemonStatus("error", "后台连接失败", { detail: errorMessage(error) })
-        }
-        throw error
-      })
+      this.clientPromise = this.connect(controller.signal)
+        .then((client) => {
+          if (this.externalRestart && !controller.signal.aborted) {
+            this.externalRestart = false
+            void this.options.onDaemonRestarted?.(client).catch(() => undefined)
+          }
+          return client
+        })
+        .catch((error: unknown) => {
+          if (this.connectionAbort === controller) {
+            this.clientPromise = null
+            this.setDaemonStatus("error", "后台连接失败", { detail: errorMessage(error) })
+          }
+          throw error
+        })
     }
     return this.clientPromise
   }
@@ -328,87 +422,58 @@ export class DaemonConnectionService {
     return this.getClient()
   }
 
-  async restart(options: { stopActive?: boolean } = {}): Promise<VykorClient> {
+  async restart(options: { stopActive?: boolean; expected?: { client: VykorClient; signal: AbortSignal } } = {}): Promise<VykorClient> {
+    const expected = options.expected
+    let original: typeof this.connection
+    if (expected) {
+      expected.signal.throwIfAborted()
+      this.assertLocalDaemon(expected.client)
+      original = this.connection
+    }
     this.beginMaintenance()
     try {
-      const endpoint = await Service.discover({ file: getDaemonRegistryPath(), timeoutMs: probeTimeoutMs })
+      const endpoint = await Service.discover({
+        file: getDaemonRegistryPath(),
+        timeoutMs: probeTimeoutMs,
+      })
+      if (original && !sameRegistration(original.endpoint, endpoint ?? undefined))
+        throw new Error("后台连接已变化，请重新检查后再重启。")
       if (!endpoint) {
         this.invalidateClient()
         return await this.getOrConnectClient()
       }
       const registry = this.requireLocalRegistry(endpoint)
-      const supervised = registry.supervised ?? await shouldStartManagedDaemon()
+      const supervised = registry.supervised ?? (await shouldStartManagedDaemon())
       await withDaemonControlLock(async (signal) => {
         if (!sameRegistration(registry, readDaemonRegistry()))
           throw new Error("后台连接已变化，请重新连接后重试。")
-        const clientOptions = Service.clientOptions(endpoint)
-        const transport = new HttpTransport(clientOptions)
-        if (options.stopActive) await this.stopActiveWork(new VykorClient(clientOptions), transport)
-        if ((await new DaemonMaintenanceResource(transport).prepareRestart({
-          signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
-        })).prepared !== true) throw new Error("后台未确认安全收尾。")
+        expected?.signal.throwIfAborted()
+        const client = new VykorClient(Service.clientOptions(endpoint))
+        if (options.stopActive) await this.stopActiveWork(client)
+        const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(60_000)])
+        requestSignal.throwIfAborted()
+        try {
+          if ((await client.maintenance.prepareRestart({ signal: requestSignal })).prepared !== true)
+            throw new Error("后台未确认安全收尾。")
+        } catch (error) {
+          await this.recoverPreparedRestart(error, endpoint, client, signal)
+        }
         if (!sameRegistration(registry, readDaemonRegistry()))
           throw new Error("后台连接在准备期间发生变化，请重新连接后重试。")
         this.invalidateClient()
-        if (supervised && await shouldStartManagedDaemon()) {
+        if (supervised && (await shouldStartManagedDaemon())) {
           const systemService = createDesktopDaemonSystemService()
           systemService.stop()
-          if (sameRegistration(registry, readDaemonRegistry())) await stopDaemonProcess(registry.pid)
+          if (sameRegistration(registry, readDaemonRegistry()))
+            await stopDaemonProcess(registry.pid)
           systemService.start()
         } else {
           await stopDaemonProcess(registry.pid)
         }
       })
-      if (supervised && await shouldStartManagedDaemon())
+      if (supervised && (await shouldStartManagedDaemon()))
         return this.useEndpoint(await this.waitForReplacement(registry))
       return await this.getOrConnectClient()
-    } finally {
-      this.restarting = false
-    }
-  }
-
-  async switchDataDirectory(
-    directory: string,
-    options: { stopActive?: boolean; storePath?: string } = {},
-  ): Promise<VykorClient> {
-    this.beginMaintenance()
-    try {
-      if (!isAbsolute(directory)) throw new Error("数据目录必须是完整路径。")
-      const target = resolve(directory)
-      const storePath = resolve(options.storePath ?? join(target, "session-runtime", "sessions.db"))
-      const offset = relative(target, storePath)
-      if (offset.startsWith("..") || isAbsolute(offset)) throw new Error("数据库必须位于所选数据目录内。")
-      if (!existsSync(storePath)) throw new Error("请先恢复并校验目标数据库，再切换数据目录。")
-      const client = await this.getOrConnectClient()
-      const registry = this.requireLocalRegistry()
-      if (await shouldStartManagedDaemon())
-        throw new Error("请先停用系统常驻服务，再切换数据目录。")
-      const transport = this.connectedTransport(client)
-      if (options.stopActive) await this.stopActiveWork(client, transport)
-      const id = randomUUID()
-      try {
-        await new DaemonMaintenanceResource(transport).requestDataSwitch({ id, directory: target, storePath }, { signal: AbortSignal.timeout(60_000) })
-      } catch (error) {
-        // The response can be lost after the daemon has durably accepted the switch.
-        if (!await readRegisteredDataSwitchResult(id).catch(() => undefined)) throw error
-      }
-      this.invalidateClient()
-      let endpoint: ServiceEndpoint
-      try {
-        endpoint = await this.waitForReplacement(registry)
-      } catch (error) {
-        const result = await readRegisteredDataSwitchResult(id).catch(() => undefined)
-        if (result?.status === "rollback_failed")
-          throw new Error([result.error, result.rollbackError].filter(Boolean).join("；"))
-        throw error
-      }
-      const next = await this.useEndpoint(endpoint)
-      const result = await new DaemonMaintenanceResource(this.connectedTransport(next)).getDataSwitchResult(id)
-      if (result.status !== "succeeded") {
-        const detail = [result.error, result.rollbackError].filter(Boolean).join("；")
-        throw new Error(detail || "数据切换未完成。")
-      }
-      return next
     } finally {
       this.restarting = false
     }
@@ -431,7 +496,9 @@ export class DaemonConnectionService {
 
   onInvalidated(listener: () => void): () => void {
     this.invalidationListeners.add(listener)
-    return () => { this.invalidationListeners.delete(listener) }
+    return () => {
+      this.invalidationListeners.delete(listener)
+    }
   }
 
   private beginMaintenance(): void {
@@ -441,20 +508,21 @@ export class DaemonConnectionService {
 
   private requireLocalRegistry(endpoint = this.connection?.endpoint): DaemonRegistry {
     const registry = readDaemonRegistry()
-    if (!registry || !isLoopbackDaemonUrl(registry.url)) throw new Error("需要已登记的本机后台服务。")
+    if (!registry || !isLoopbackDaemonUrl(registry.url))
+      throw new Error("需要已登记的本机后台服务。")
     if (!endpoint || !sameRegistration(endpoint, registry))
       throw new Error("后台连接已变化，请重新连接后重试。")
     return registry
   }
 
-  private async stopActiveWork(client: VykorClient, transport: HttpTransport): Promise<void> {
-    const preview = await new DaemonMaintenanceResource(transport).getRestartPreview()
+  private async stopActiveWork(client: VykorClient): Promise<void> {
+    const preview = await client.maintenance.restartPreview()
     const sessions = new Set([...preview.runs, ...preview.tasks].map((item) => item.sessionId))
-    for (const sessionId of sessions) await client.sessions.interrupt(sessionId, { source: "system" })
-    const terminals = new TerminalResource(transport)
-    for (const terminal of await terminals.list()) {
+    for (const sessionId of sessions)
+      await client.sessions.interrupt(sessionId, { source: "system" })
+    for (const terminal of await client.terminal.list()) {
       if (["pending", "running", "stopping"].includes(terminal.status))
-        await terminals.close(terminal.id)
+        await client.terminal.close({ terminalId: terminal.id })
     }
   }
 
@@ -487,7 +555,11 @@ export class DaemonConnectionService {
     const probe = async () => {
       const timeout = AbortSignal.timeout(probeTimeoutMs)
       try {
-        const endpoint = await Service.discover({ file, timeoutMs: probeTimeoutMs, signal: AbortSignal.any([signal, timeout]) })
+        const endpoint = await Service.discover({
+          file,
+          timeoutMs: probeTimeoutMs,
+          signal: AbortSignal.any([signal, timeout]),
+        })
         return { endpoint, timeout }
       } catch (error) {
         if (signal.aborted || !timeout.aborted) throw error
@@ -506,12 +578,25 @@ export class DaemonConnectionService {
       } else {
         existing.timeout.throwIfAborted()
       }
-      throw new Error("已登记的后台暂时不可达，请稍后重试。")
+      if (isLoopbackDaemonUrl(registry.url)) {
+        // Discovery deliberately hides individual probe failures. Report an
+        // incompatible protocol to the user when the registered host is reachable.
+        await new VykorClient({ baseUrl: registry.url }).protocol
+          .capabilities({
+            signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
+          })
+          .catch((error) => {
+            if (error instanceof IncompatibleProtocolError) throw error
+          })
+      }
+      throw new VykorApiError("已登记的后台暂时不可达，请稍后重试。", 503, null)
     }
     this.setDaemonStatus("starting", "正在启动独立 daemon")
     if (await shouldStartManagedDaemon()) {
       signal.throwIfAborted()
-      const { autoStart } = await reconcileDaemonSystemServiceForConnection(createDesktopDaemonSystemService())
+      const { autoStart } = await reconcileDaemonSystemServiceForConnection(
+        createDesktopDaemonSystemService()
+      )
       if (autoStart)
         return this.useEndpoint(await this.waitForReplacement(undefined, signal), signal)
     }
@@ -523,13 +608,24 @@ export class DaemonConnectionService {
     if (process.platform === "win32") command.push(`--user-data-dir=${app.getPath("userData")}`)
     const logPath = join(dirname(dirname(file)), "logs", "daemon.log")
     const endpoint = await Service.ensure({
-      file, command, timeoutMs: startupTimeoutMs, signal, logPath,
-      ...(process.platform === "win32" && process.arch === "x64" ? {
-        pairSpawned: async (child, candidate, startupSignal) => {
-          const token = await pairDesktopComputerDaemon(child, candidate, getDataRoot(), startupSignal)
-          if (token) this.computerPairing = { endpoint: candidate, token }
-        },
-      } : {}),
+      file,
+      command,
+      timeoutMs: startupTimeoutMs,
+      signal,
+      logPath,
+      ...(process.platform === "win32" && process.arch === "x64"
+        ? {
+            pairSpawned: async (child, candidate, startupSignal) => {
+              const token = await pairDesktopComputerDaemon(
+                child,
+                candidate,
+                getDataRoot(),
+                startupSignal
+              )
+              if (token) this.computerPairing = { endpoint: candidate, token }
+            },
+          }
+        : {}),
     })
     return this.useEndpoint(endpoint, signal)
   }
@@ -541,7 +637,7 @@ export class DaemonConnectionService {
     const capabilities = await client.protocol.capabilities({
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
-    const expected = await readRegisteredDataLocation(undefined, join(app.getPath("userData"), "runtime-data-location.json"))
+    const expected = await readRegisteredDataLocation()
     if (expected && (!endpoint.storePath || relative(expected.storePath, endpoint.storePath)))
       throw new Error("当前后台使用其他数据目录。请先停止后台，再从桌面重新连接。")
     signal?.throwIfAborted()
@@ -559,13 +655,20 @@ export class DaemonConnectionService {
     return client
   }
 
-  private async waitForReplacement(previous?: DaemonRegistry, signal?: AbortSignal): Promise<ServiceEndpoint> {
+  private async waitForReplacement(
+    previous?: DaemonRegistry,
+    signal?: AbortSignal
+  ): Promise<ServiceEndpoint> {
     const file = getDaemonRegistryPath()
     const timeout = AbortSignal.timeout(startupTimeoutMs)
     const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout
     try {
       while (!deadline.aborted) {
-        const endpoint = await Service.discover({ file, timeoutMs: startupTimeoutMs, signal: deadline })
+        const endpoint = await Service.discover({
+          file,
+          timeoutMs: startupTimeoutMs,
+          signal: deadline,
+        })
         if (endpoint && (!previous || !sameRegistration(previous, endpoint))) return endpoint
         await delay(100, undefined, { signal: deadline })
       }
@@ -578,7 +681,7 @@ export class DaemonConnectionService {
   private setDaemonStatus(
     phase: DesktopDaemonStatusPhase,
     message: string,
-    options: { detail?: string; url?: string } = {},
+    options: { detail?: string; url?: string } = {}
   ): void {
     this.daemonStatus = { phase, message, ...options, updatedAt: Date.now() }
     for (const window of BrowserWindow.getAllWindows()) {
@@ -590,15 +693,31 @@ export class DaemonConnectionService {
 
 function sameRegistration(
   left: Pick<DaemonRegistry, "pid" | "url" | "token" | "startedAt">,
-  right: Pick<DaemonRegistry, "pid" | "url" | "token" | "startedAt"> | undefined,
+  right: Pick<DaemonRegistry, "pid" | "url" | "token" | "startedAt"> | undefined
 ): boolean {
-  return Boolean(right && left.pid === right.pid && left.url === right.url
-    && left.token === right.token && left.startedAt === right.startedAt)
+  return Boolean(
+    right &&
+    left.pid === right.pid &&
+    left.url === right.url &&
+    left.token === right.token &&
+    left.startedAt === right.startedAt
+  )
 }
 
-function sameComputerEndpoint(endpoint: ServiceEndpoint, candidate: Pick<ServiceEndpoint, "pid" | "url" | "token" | "startedAt" | "version" | "storePath"> | undefined): boolean {
-  return Boolean(candidate && sameRegistration(endpoint, candidate) && endpoint.version === candidate.version &&
-    endpoint.storePath && candidate.storePath && !relative(endpoint.storePath, candidate.storePath))
+function sameComputerEndpoint(
+  endpoint: ServiceEndpoint,
+  candidate:
+    | Pick<ServiceEndpoint, "pid" | "url" | "token" | "startedAt" | "version" | "storePath">
+    | undefined
+): boolean {
+  return Boolean(
+    candidate &&
+    sameRegistration(endpoint, candidate) &&
+    endpoint.version === candidate.version &&
+    endpoint.storePath &&
+    candidate.storePath &&
+    !relative(endpoint.storePath, candidate.storePath)
+  )
 }
 
 function errorMessage(error: unknown): string {

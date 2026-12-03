@@ -189,10 +189,10 @@ pnpm run typecheck:web
 原生入口输出 JSON，包含 1,000／10,000 轮的尾部增高、两侧开合、鼠标拖动、键盘调整、快速开合、最大化恢复、历史阅读、返回最新及其 Chromium 指标。只有所有断言通过才输出最终 `result: passed`。profile 位于系统临时目录，清理前检查父目录和专用前缀，不读取真实用户会话。
 
 ```powershell
-pnpm exec vitest bench --run src/renderer/src/stores/desktop-session/session-view-state.bench.ts src/renderer/src/components/desktop/conversation-page/message/incremental-markdown.bench.ts --maxWorkers=2
+pnpm exec vitest bench --run src/renderer/src/components/desktop/conversation-page/message/incremental-markdown.bench.ts --maxWorkers=2
 ```
 
-这两组 benchmark 内置“原线性查找／每次全文解析”的对照，不需要手动覆盖产品代码。完整 Markdown 组件路径还有 `message/assistant-markdown.bench.tsx`，它的 jsdom 与测试 Worker 不能当作生产 Electron 的主线程计时。
+Markdown benchmark 内置每次全文解析的对照。完整 Markdown 组件路径还有 `message/assistant-markdown.bench.tsx`，在 jsdom 测试环境运行。旧 Desktop 数据 IPC 的增量合并对照在阶段 4D 随原协议退役。
 
 ```powershell
 $conversationRegression = @(

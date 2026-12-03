@@ -5,6 +5,15 @@ export type ScheduledRecurrenceFormat = "rrule" | "once";
 export type ScheduledOverlapPolicy = "skip" | "queue";
 export type ScheduledMissedRunPolicy = "skip" | "run_once";
 
+export interface ScheduledTaskStatusSummary {
+  running: true;
+  tasks: number;
+  active: number;
+  paused: number;
+  executing: number;
+  unread: number;
+}
+
 export interface ScheduledPermissionProfile {
   mode: "read_only" | "workspace_write" | "full_access";
   network?: boolean;
@@ -76,3 +85,11 @@ export interface ScheduledRunRecord {
   finishedAt?: number;
   updatedAt: number;
 }
+
+export interface ScheduledRunRequestAccepted {
+  status: "accepted";
+  runId: string;
+  run?: ScheduledRunRecord;
+}
+
+export type ScheduledRunRequestResult = ScheduledRunRequestAccepted | { status: "not_received" };

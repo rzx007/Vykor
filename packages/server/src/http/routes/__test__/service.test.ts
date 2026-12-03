@@ -3,6 +3,13 @@ import { DaemonControlService } from "../../../application/control/daemon-contro
 import { DaemonOperationGate } from "../../../application/control/daemon-operation-gate.js";
 import { createServiceRoutes } from "../service.js";
 
+function archiveUpload(metadata: Record<string, unknown>, filename = "plugin.zip"): RequestInit {
+  const form = new FormData();
+  form.set("metadata", JSON.stringify({ cwd: "C:/workspace", ...metadata }));
+  form.set("archive", new File(["plugin bytes"], filename));
+  return { method: "POST", body: form };
+}
+
 function createPluginRoutes() {
   const release = vi.fn();
   const acquireGlobalMutation = vi.fn(() => ({ release }));
@@ -82,7 +89,7 @@ describe("user-scoped plugin mutation routes", () => {
   it.each([
     ["/plugins/install-local", { sourcePath: "C:/plugin", scope: "user" }],
     ["/plugins/link-local", { sourcePath: "C:/plugin", scope: "user" }],
-    ["/plugins/archive/install", { archivePath: "C:/plugin.zip", expectedArchiveDigest: "digest" }],
+    ["/plugins/archive/install", { expectedArchiveDigest: "digest" }],
     ["/plugins/git/install", { url: "https://example.test/plugin.git", expectedSourceDigest: "digest" }],
   ] as const)("installs through %s during active work without closing runtimes or cancelling plugin actions", async (path, source) => {
     const acquireGlobalMutation = vi.fn(() => undefined);
@@ -96,7 +103,7 @@ describe("user-scoped plugin mutation routes", () => {
       pluginLifecycle: { withMutation },
       control: { ...createPluginControl(), acquireGlobalMutation, closeAllRuntimes, invalidateRuntimes },
     });
-    const response = await routes.request(path, {
+    const response = await routes.request(path, path === "/plugins/archive/install" ? archiveUpload({ approvedPermissions: [], ...source }) : {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ cwd: "C:/workspace", approvedPermissions: [], ...source }),
     });
@@ -267,11 +274,22 @@ describe("plugin archive routes", () => {
     const acquireGlobalMutation = vi.fn(() => ({ release }));
     const closeAllRuntimes = vi.fn(async () => {});
     const invalidateRuntimes = vi.fn(async () => {});
-    const previewArchive = vi.fn(async () => ({
-      archiveDigest: "a".repeat(64), identity: { id: "dev.example.archive", name: "archive", version: "1" },
-      requestedPermissions: [], approvalRequired: false, inventory: { skills: 1 }, diagnostics: [],
-    }));
-    const installArchive = vi.fn(async () => ({ message: "Installed plugin 'dev.example.archive'." }));
+    const temporaryPaths: string[] = [];
+    const inspectUpload = (archivePath: string) => {
+      expect(archivePath).toMatch(/[\\/]archive\.tar\.gz$/);
+      temporaryPaths.push(archivePath);
+    };
+    const previewArchive = vi.fn(async ({ archivePath }: { archivePath: string }) => {
+      inspectUpload(archivePath);
+      return {
+        archiveDigest: "a".repeat(64), identity: { id: "dev.example.archive", name: "archive", version: "1" },
+        requestedPermissions: [], approvalRequired: false, inventory: { skills: 1 }, diagnostics: [],
+      };
+    });
+    const installArchive = vi.fn(async ({ archivePath }: { archivePath: string }) => {
+      inspectUpload(archivePath);
+      return { message: "Installed plugin 'dev.example.archive'." };
+    });
     const routes = createServiceRoutes({
       pluginService: { list: async () => ({ plugins: [], warnings: [] }), setEnabled: async () => ({ message: "" }), previewArchive, installArchive } as any,
       control: {
@@ -281,26 +299,26 @@ describe("plugin archive routes", () => {
       },
     });
 
-    await expect((await routes.request("/plugins/archive/preview", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ cwd: "C:/workspace", archivePath: "C:/archive.zip" }),
-    })).json()).resolves.toMatchObject({ archiveDigest: "a".repeat(64) });
+    await expect((await routes.request("/plugins/archive/preview", archiveUpload({}, "../../candidate.TGZ"))).json())
+      .resolves.toMatchObject({ archiveDigest: "a".repeat(64) });
     expect(acquireGlobalMutation).not.toHaveBeenCalled();
     expect(invalidateRuntimes).not.toHaveBeenCalled();
 
-    expect((await routes.request("/plugins/archive/install", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ cwd: "C:/workspace", archivePath: "C:/archive.zip", expectedArchiveDigest: "a".repeat(64), approvedPermissions: [] }),
-    })).status).toBe(200);
+    const approval = { expectedArchiveDigest: "a".repeat(64), approvedPermissions: ["desktop:render"], allowSourceChange: true };
+    expect((await routes.request("/plugins/archive/install", archiveUpload(approval, "bundle.TAR.GZ"))).status).toBe(200);
+    expect(installArchive).toHaveBeenCalledWith({ cwd: "C:/workspace", archivePath: temporaryPaths[1], ...approval });
+    expect(temporaryPaths).toHaveLength(2);
+    expect(new Set(temporaryPaths).size).toBe(2);
     expect(acquireGlobalMutation).not.toHaveBeenCalled();
     expect(closeAllRuntimes).not.toHaveBeenCalled();
     expect(invalidateRuntimes).toHaveBeenCalledOnce();
     expect(release).not.toHaveBeenCalled();
   });
 
-  it("returns a structured archive error for malformed JSON", async () => {
+  it("rejects the previous JSON path, malformed metadata, and oversized uploads before using the archive backend", async () => {
+    const previewArchive = vi.fn();
     const routes = createServiceRoutes({
-      pluginService: { list: async () => ({ plugins: [], warnings: [] }), setEnabled: async () => ({ message: "" }), previewArchive: vi.fn() } as any,
+      pluginService: { list: async () => ({ plugins: [], warnings: [] }), setEnabled: vi.fn(), previewArchive },
       control: {
         ...createPluginControl(),
         acquireGlobalMutation: vi.fn(() => ({ release: vi.fn() })), acquireCwdMutation: vi.fn(() => undefined),
@@ -309,22 +327,39 @@ describe("plugin archive routes", () => {
       },
     });
 
-    const response = await routes.request("/plugins/archive/preview", { method: "POST", body: "{" });
+    const path = "/plugins/archive/preview";
+    const response = await routes.request(path, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ cwd: "C:/workspace", archivePath: "C:/old.zip" }) });
     expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toEqual({
-      code: "plugin_archive_invalid_request",
-      message: "Request body must be valid JSON",
-    });
+    await expect(response.json()).resolves.toMatchObject({ code: "plugin_archive_invalid_request" });
+    const malformed = archiveUpload({});
+    (malformed.body as FormData).set("metadata", "{");
+    expect((await routes.request(path, malformed)).status).toBe(400);
+    expect((await routes.request(path, archiveUpload({}, "bundle.zip.exe"))).status).toBe(400);
+    const body = new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(new Uint8Array(102 * 1024 * 1024));
+      controller.close();
+    } });
+    const url = "http://daemon.test" + path;
+    const oversized = await routes.request(new Request(url, { method: "POST", body, duplex: "half",
+      headers: { "content-type": "multipart/form-data; boundary=archive" } }));
+    expect(oversized.status).toBe(413);
+    await expect(oversized.json()).resolves.toMatchObject({ code: "plugin_archive_too_large" });
+    expect(previewArchive).not.toHaveBeenCalled();
   });
 
   it("does not refresh or close runtimes when installation fails", async () => {
     const release = vi.fn();
     const closeAllRuntimes = vi.fn(async () => {});
     const invalidateRuntimes = vi.fn(async () => {});
+    let temporaryPath = "";
     const routes = createServiceRoutes({
       pluginService: {
         list: async () => ({ plugins: [], warnings: [] }), setEnabled: async () => ({ message: "" }),
-        installArchive: async () => { throw { body: { code: "plugin_archive_changed", message: "Select the archive again", diagnostics: [] } }; },
+        installArchive: async ({ archivePath }: { archivePath: string }) => {
+          temporaryPath = archivePath;
+          throw { body: { code: "plugin_archive_changed", message: "Select the archive again", diagnostics: [] } };
+        },
       } as any,
       control: {
         acquireGlobalMutation: vi.fn(() => ({ release })), acquireCwdMutation: vi.fn(() => undefined), closeAllRuntimes, invalidateRuntimes,
@@ -333,15 +368,13 @@ describe("plugin archive routes", () => {
       },
     });
 
-    const response = await routes.request("/plugins/archive/install", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ cwd: "C:/workspace", archivePath: "C:/archive.zip", expectedArchiveDigest: "a".repeat(64), approvedPermissions: [] }),
-    });
+    const response = await routes.request("/plugins/archive/install", archiveUpload({ expectedArchiveDigest: "a".repeat(64), approvedPermissions: [] }));
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toEqual({ code: "plugin_archive_changed", message: "Select the archive again", diagnostics: [] });
     expect(closeAllRuntimes).not.toHaveBeenCalled();
     expect(invalidateRuntimes).not.toHaveBeenCalled();
     expect(release).not.toHaveBeenCalled();
+    expect(temporaryPath).toMatch(/[\\/]archive\.zip$/);
   });
 
   it("reports a committed install as successful even if idle runtime cleanup fails", async () => {
@@ -350,8 +383,7 @@ describe("plugin archive routes", () => {
         installArchive: async () => ({ message: "Installed plugin 'dev.example'." }) },
       control: { ...createPluginControl(), invalidateRuntimes: async () => { throw new Error("cleanup failed"); } },
     });
-    const response = await routes.request("/plugins/archive/install", { method: "POST",
-      body: JSON.stringify({ cwd: "C:/workspace", archivePath: "C:/plugin.zip", expectedArchiveDigest: "digest", approvedPermissions: [] }) });
+    const response = await routes.request("/plugins/archive/install", archiveUpload({ expectedArchiveDigest: "digest", approvedPermissions: [] }));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ message: expect.stringContaining("/reload-plugins") });
   });

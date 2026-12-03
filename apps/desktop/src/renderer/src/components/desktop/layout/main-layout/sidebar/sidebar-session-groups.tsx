@@ -32,10 +32,10 @@ import { SidebarSectionLabel } from "./sidebar-controls"
 
 export type SessionActions = {
   onOpen: (session: DesktopSessionRecord) => void
-  onRename: (session: DesktopSessionRecord) => void
-  onArchive: (session: DesktopSessionRecord) => void
-  onDelete: (session: DesktopSessionRecord) => void
-  onFork: (session: DesktopSessionRecord) => void
+  onRename?: (session: DesktopSessionRecord) => void
+  onArchive?: (session: DesktopSessionRecord) => void
+  onDelete?: (session: DesktopSessionRecord) => void
+  onFork?: (session: DesktopSessionRecord) => void
 }
 
 export type ProjectActions = {
@@ -102,11 +102,13 @@ export function SessionRow({
     !archived &&
     (activity?.executionState === "running" || (!activity && session.status === "running"))
   const title = sessionTitle(session)
+  const readOnly = !actions.onRename && !actions.onArchive && !actions.onDelete && !actions.onFork
 
   return (
     <div
       className="group/session relative flex min-w-0 items-center"
       onContextMenu={(event) => {
+        if (readOnly) return
         event.preventDefault()
         triggerRef.current?.click()
       }}
@@ -126,7 +128,7 @@ export function SessionRow({
         {title}
         {!archived && !active && activity ? <SessionActivityIndicator activity={activity} /> : null}
       </button>
-      <SessionMoreMenu
+      {!readOnly ? <SessionMoreMenu
         session={session}
         archived={archived}
         align="end"
@@ -142,10 +144,10 @@ export function SessionRow({
             )}
           />
         }
-        onRename={() => actions.onRename(session)}
-        onArchive={() => actions.onArchive(session)}
-        onDelete={() => actions.onDelete(session)}
-        onFork={() => actions.onFork(session)}
+        onRename={() => actions.onRename?.(session)}
+        onArchive={() => actions.onArchive?.(session)}
+        onDelete={() => actions.onDelete?.(session)}
+        onFork={() => actions.onFork?.(session)}
       >
         {running ? (
           <>
@@ -158,7 +160,7 @@ export function SessionRow({
         ) : (
           <MoreHorizontal />
         )}
-      </SessionMoreMenu>
+      </SessionMoreMenu> : null}
     </div>
   )
 }
@@ -193,7 +195,7 @@ export function ProjectGroup({
   expanded: boolean
   running: boolean
   onToggle: () => void
-  projectActions: ProjectActions
+  projectActions?: ProjectActions
   actions: SessionActions
 }): React.JSX.Element {
   const [showAll, setShowAll] = useState(false)
@@ -206,6 +208,7 @@ export function ProjectGroup({
         <div
           className="group/project relative flex min-w-0 items-center"
           onContextMenu={(event) => {
+            if (!projectActions) return
             event.preventDefault()
             triggerRef.current?.click()
           }}
@@ -245,6 +248,7 @@ export function ProjectGroup({
               />
             ) : null}
           </button>
+          {projectActions ? <>
           <DropdownMenuTrigger
             ref={triggerRef}
             aria-label={`管理项目 ${project.name}`}
@@ -262,8 +266,9 @@ export function ProjectGroup({
           >
             <SquarePen className="size-3.5" />
           </button>
+          </> : null}
         </div>
-        <DropdownMenuContent align="start" className="min-w-56">
+        {projectActions ? <DropdownMenuContent align="start" className="min-w-56">
           {projectMenuItems(Boolean(project.pinnedAt)).map((item) => (
             <Fragment key={item.id}>
               {item.id === "remove" ? <DropdownMenuSeparator /> : null}
@@ -276,7 +281,7 @@ export function ProjectGroup({
               </DropdownMenuItem>
             </Fragment>
           ))}
-        </DropdownMenuContent>
+        </DropdownMenuContent> : null}
       </DropdownMenu>
       <AnimatePresence initial={false}>
         {expanded && sessions.length > 0 ? (

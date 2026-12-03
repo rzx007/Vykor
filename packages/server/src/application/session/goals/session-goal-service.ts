@@ -240,7 +240,7 @@ export class SessionGoalService {
     if (!request || request.sessionId !== sessionId) throw new SessionApplicationError(404, `Goal request not found: ${requestId}`);
     return request;
   }
-  create(sessionId: string, input: CreateSessionGoalInput): Promise<SessionGoal> {
+  create(sessionId: string, input: CreateSessionGoalInput, authorize?: () => void): Promise<SessionGoal> {
     let pluginId: string | undefined;
     let pluginScope: InputPluginScope | undefined;
     return this.command(sessionId, input.requestId, { operation: "create", ...input }, async () => {
@@ -260,10 +260,10 @@ export class SessionGoalService {
     }, async () => {
       ({ pluginId } = await this.context.pluginCapabilities.admit(this.requireSession(sessionId), input.items ?? []));
       if (!pluginId) pluginScope = await this.context.pluginCapabilities.captureScope?.(this.requireSession(sessionId)) ?? emptyPluginScope();
-    });
+    }, authorize);
   }
 
-  update(sessionId: string, goalId: string, input: UpdateSessionGoalInput): Promise<SessionGoal> {
+  update(sessionId: string, goalId: string, input: UpdateSessionGoalInput, authorize?: () => void): Promise<SessionGoal> {
     let pluginId: string | undefined;
     let pluginScope: InputPluginScope | undefined;
     return this.command(sessionId, input.requestId, { operation: "update", goalId, ...input }, async () => {
@@ -301,6 +301,7 @@ export class SessionGoalService {
       }
       this.waitObserver.clear(goalId);
       await this.stopRuns(paused, "目标正文已修改");
+      authorize?.();
       request = this.context.goals.getGoalRequest(input.requestId)!;
       const updated = this.context.transaction.transaction(() => {
         const current = this.requireGoal(sessionId, goalId);
@@ -325,19 +326,20 @@ export class SessionGoalService {
       ({ pluginId } = await this.context.pluginCapabilities.admit(this.requireSession(sessionId), input.items ?? []));
       if (!pluginId && !this.requireGoal(sessionId, goalId).pluginId)
         pluginScope = await this.context.pluginCapabilities.captureScope?.(this.requireSession(sessionId)) ?? emptyPluginScope();
-    });
+    }, authorize);
   }
 
-  action(sessionId: string, goalId: string, input: GoalActionInput): Promise<SessionGoal> {
-    return this.executeAction(sessionId, goalId, input);
+  action(sessionId: string, goalId: string, input: GoalActionInput, authorize?: () => void): Promise<SessionGoal> {
+    return this.executeAction(sessionId, goalId, input, false, authorize);
   }
 
-  private executeAction(sessionId: string, goalId: string, input: GoalActionInput, consumeQueue = false): Promise<SessionGoal> {
+  private executeAction(sessionId: string, goalId: string, input: GoalActionInput, consumeQueue = false, authorize?: () => void): Promise<SessionGoal> {
     const preparation = input.action === "resume" ? this.admission.captureUserInputPreparation?.(sessionId) : undefined;
     return this.command(sessionId, input.requestId, { operation: "action", goalId, ...input }, async () => {
       const completed = this.context.goals.getGoalRequest(input.requestId)?.status === "completed";
       if (preparation && !completed && !await preparation)
         throw new SessionApplicationError(409, "补充消息未正常完成，请检查后重新继续目标。");
+      authorize?.();
       const queued = consumeQueue ? this.context.goals.getGoalRequest(input.requestId) : undefined;
       const acceptedQueue = queued?.status === "pending" && queued.result?.phase === "queued-resume";
       const replay = acceptedQueue ? undefined : await this.replay(input.requestId);
@@ -446,7 +448,7 @@ export class SessionGoalService {
         result: { goal: stopped },
       });
       return stopped;
-    });
+    }, undefined, authorize);
   }
 
   async settleRun(sessionId: string, runId: string): Promise<void> {
@@ -725,6 +727,7 @@ export class SessionGoalService {
     payload: Record<string, unknown>,
     work: () => Promise<SessionGoal>,
     preflight?: () => Promise<void>,
+    authorize?: () => void,
   ): Promise<SessionGoal> {
     const fingerprint = JSON.stringify({ sessionId, ...payload });
     const pending = this.requests.get(requestId);
@@ -735,6 +738,7 @@ export class SessionGoalService {
     const promise = this.context.operationRunner
       .run(sessionId, async () => {
         try {
+          authorize?.();
           const existing = this.context.goals.getGoalRequest(requestId);
           if (existing && (existing.sessionId !== sessionId || existing.fingerprint !== fingerprint)) {
             throw new Error("session_goal_request_conflict");
@@ -742,6 +746,7 @@ export class SessionGoalService {
           // A durable result already accepted this selection. Only unaccepted attempts
           // need admission; execution still checks the current runtime for every Run.
           if (!existing?.result) await preflight?.();
+          authorize?.();
           this.context.goals.beginGoalRequest({
             requestId,
             sessionId,

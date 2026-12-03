@@ -27,7 +27,7 @@ const harness = join(profile, "desktop-extensions-check.cjs")
 const env = { ...process.env, USERPROFILE: profile, HOME: profile }
 for (const name of Object.keys(env)) if (name.startsWith("VYKOR_")) delete env[name]
 delete env.ELECTRON_RUN_AS_NODE
-Object.assign(env, { VYKOR_CONFIG_DIR: dataRoot, VYKOR_UI_TEST_PROFILE: profile, VYKOR_UI_TEST_DESKTOP: desktop, VYKOR_AGENT_ENVIRONMENT: "native" })
+Object.assign(env, { VYKOR_CONFIG_DIR: dataRoot, VYKOR_UI_TEST_PROFILE: profile, VYKOR_UI_TEST_DESKTOP: desktop, VYKOR_AGENT_ENVIRONMENT: "native", VYKOR_DISABLE_MODELS_FETCH: "1" })
 const launch = { cwd: profile, env, windowsHide: true }
 const require = createRequire(import.meta.url)
 let daemon
@@ -41,7 +41,7 @@ try {
   zip.file("ui/desktop.json", JSON.stringify(slots))
   const probe = await build({
     stdin: {
-      contents: `import { connectDesktopHost } from "./packages/plugins/src/desktop-sdk.ts";
+      contents: `import { connectDesktopHost } from "./packages/plugin-view/src/index.ts";
         window.desktopHost = connectDesktopHost();`,
       resolveDir: root,
     },

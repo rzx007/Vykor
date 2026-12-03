@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import { IncompatibleProtocolError, VykorApiError, type ManagedGitWorktree, type VykorClient } from "@rzx/client"
 import { Button } from "@renderer/components/ui/button"
 import { Input } from "@renderer/components/ui/input"
 import { Switch } from "@renderer/components/ui/switch"
@@ -15,7 +16,11 @@ import {
 } from "@renderer/components/ui/alert-dialog"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import {
-  defaultGitPreferences,
+  sidebarQuery,
+  useSidebarConnection,
+  type SidebarConnection,
+} from "@renderer/stores/desktop-session/sidebar-query"
+import {
   type GitDetection,
   type GitIdentity,
   type GitPreferences,
@@ -28,19 +33,48 @@ import {
   SettingsSelect,
   SettingsFoldout,
 } from "../shared/settings-group"
-import { SettingsResetButton } from "../shared/settings-reset-button"
 import { SettingsStatus } from "../shared/settings-status"
 import { errorMessage } from "../shared/settings-error-message"
 
+type GitIdentityTarget = { connection: SidebarConnection; target: string }
+type GitIdentityDraft = {
+  scope: "global" | "project"
+  expected: GitIdentity
+  target?: GitIdentityTarget
+}
+
+function worktreeSignal(connection: SidebarConnection | undefined, page: AbortSignal | undefined) {
+  if (
+    !connection?.platform ||
+    connection !== sidebarQuery.connection ||
+    connection.signal.aborted ||
+    !page ||
+    page.aborted
+  ) return
+  return AbortSignal.any([connection.signal, page])
+}
+
 export function GitSettings() {
   const projects = useDesktopSessionStore((state) => state.projects)
+  const connection = useSidebarConnection()
+  const [worktreeSnapshot, setWorktreeSnapshot] = useState<{
+    connection: SidebarConnection
+    items?: ManagedGitWorktree[]
+    error?: string
+  }>()
+  const worktreeVersion = useRef(0)
+  const worktreePage = useRef<AbortSignal>(undefined)
   const [projectId, setProjectId] = useState<string | undefined>()
   const [environment, setEnvironment] = useState<"native" | "wsl">("native")
-  const [snapshot, setSnapshot] = useState<GitSettingsSnapshot | null>(null)
+  const [snapshot, setSnapshot] = useState<(GitSettingsSnapshot & { identityTarget?: GitIdentityTarget }) | null>(null)
   const [draft, setDraft] = useState<GitPreferences | null>(null)
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("")
-  const [identityEditing, setIdentityEditing] = useState(false)
+  const [identityDraft, setIdentityDraft] = useState<GitIdentityDraft | null>(null)
+  const identityTarget = snapshot?.identityTarget?.connection === connection && !connection?.signal.aborted
+    ? snapshot?.identityTarget : undefined
+  const identityEditing = identityDraft && (!identityDraft.target || identityDraft.target === identityTarget)
+    ? identityDraft : null
   const [confirmation, setConfirmation] = useState<{
     title?: string
     text: string
@@ -48,20 +82,78 @@ export function GitSettings() {
   } | null>(null)
   const version = useRef(0),
     locked = useRef(false)
+  useEffect(() => {
+    const page = new AbortController()
+    worktreePage.current = page.signal
+    return () => page.abort()
+  }, [])
+  const refreshWorktrees = useCallback(async (access = connection) => {
+    const projects = access?.platform?.projects
+    const signal = worktreeSignal(access, worktreePage.current)
+    if (!projects || !access || !signal) return
+    const request = ++worktreeVersion.current
+    const isCurrent = () =>
+      !signal.aborted && access === sidebarQuery.connection && request === worktreeVersion.current
+    try {
+      const items = await projects.listWorktrees({ signal })
+      if (!isCurrent()) return
+      setWorktreeSnapshot({ connection: access, items })
+      return items
+    } catch (failure) {
+      if (isCurrent()) setWorktreeSnapshot({ connection: access, error: errorMessage(failure) })
+      return undefined
+    }
+  }, [connection])
+  const gitSettingsLoaded = snapshot !== null
+  useEffect(() => {
+    // The local preferences read also imports a legacy Git settings file when present.
+    if (gitSettingsLoaded) void refreshWorktrees()
+    return () => { worktreeVersion.current += 1 }
+  }, [gitSettingsLoaded, refreshWorktrees])
+  const worktreeView =
+    worktreeSnapshot?.connection === connection && !connection?.signal.aborted
+      ? worktreeSnapshot
+      : undefined
+  const worktrees = worktreeView?.items
   const reload = useCallback(async () => {
     const request = ++version.current
-    const value = await window.desktop.gitSettings.snapshot({ projectId, environment })
-    if (request !== version.current) return
-    setSnapshot(value)
-    setDraft(value.preferences)
+    const signal = worktreeSignal(connection, worktreePage.current)
+    const [local, remote] = await Promise.all([
+      window.desktop.gitSettings.readLocal(),
+      signal && connection?.platform?.projects
+        ? connection.platform.projects.gitSettings({ projectId, environment }, { signal }).then(
+            value => ({ value, error: "" }), error => ({ value: undefined, error: errorMessage(error) }),
+          )
+        : undefined,
+    ])
+    if (request !== version.current || connection !== sidebarQuery.connection) return
+    const source = signal?.aborted ? undefined : remote?.value
+    setSnapshot(current => ({
+      ...local,
+      agentGit: { environment, available: false, error: "后台尚未提供此范围的 Git 状态。" },
+      agentEnvironmentSource: "后台不可用", identityEnvironment: environment,
+      repository: false, projectIdentity: null,
+      ...source,
+      identityTarget: connection && source?.target
+        ? current?.identityTarget?.connection === connection && current.identityTarget.target === source.target
+          ? current.identityTarget : { connection, target: source.target }
+        : undefined,
+      globalIdentity: environment === "native" ? local.globalIdentity : source?.globalIdentity ?? null,
+      errors: [...local.errors, ...(source?.errors ?? []), ...(remote?.error ? [remote.error] : [])],
+    }))
+    setDraft(local.preferences)
     setError("")
-  }, [projectId, environment])
+  }, [projectId, environment, connection])
   useEffect(() => {
     void reload().catch((failure) => setError(errorMessage(failure)))
     return () => {
       version.current += 1
     }
   }, [reload])
+  async function redetect() {
+    await reload()
+    if (gitSettingsLoaded) await refreshWorktrees()
+  }
   async function run(operation: () => Promise<void>, success: string) {
     if (locked.current) return
     locked.current = true
@@ -79,13 +171,26 @@ export function GitSettings() {
       setBusy(false)
     }
   }
+  async function changeWorktree(
+    access: SidebarConnection | undefined,
+    action: (projects: VykorClient["projects"], signal: AbortSignal) => Promise<void>,
+  ) {
+    const projects = access?.platform?.projects
+    const signal = worktreeSignal(access, worktreePage.current)
+    if (!projects || !signal) throw new Error("后台连接已变化，请重新读取独立工作目录。")
+    try {
+      await action(projects, signal)
+    } finally {
+      await refreshWorktrees(access)
+    }
+  }
   async function persistPreference(patch: Partial<GitPreferences>) {
     if (!snapshot) return
     const preferences = await window.desktop.gitSettings.updatePreferences({
       preferences: { ...snapshot.preferences, ...patch },
       expected: snapshot.preferences,
     })
-    setSnapshot({ ...snapshot, preferences })
+    setSnapshot(current => current && { ...current, preferences })
     setDraft((current) => ({
       ...preferences,
       branchPrefix:
@@ -93,6 +198,20 @@ export function GitSettings() {
           ? (current?.branchPrefix ?? preferences.branchPrefix)
           : preferences.branchPrefix,
     }))
+    const projects = connection?.platform?.projects
+    const signal = worktreeSignal(connection, worktreePage.current)
+    if (!preferences.autoCleanup || !projects || !signal) return
+    const eligible = (await refreshWorktrees(connection))?.filter(item => item.cleanupAllowed)
+    if (!eligible?.length) return
+    try {
+      for (const item of eligible) {
+        if (signal.aborted || connection !== sidebarQuery.connection) return
+        // Each eligible directory gets one attempt. The final read also reports pending detachment.
+        await projects.cleanupWorktree({ id: item.id }, { signal }).catch(() => {})
+      }
+    } finally {
+      await refreshWorktrees(connection)
+    }
   }
   async function preference(patch: Partial<GitPreferences>) {
     await run(() => persistPreference(patch), "已保存，新差异面板和任务生效。")
@@ -116,21 +235,63 @@ export function GitSettings() {
   async function saveIdentity(
     scope: "global" | "project",
     name: string,
-    email: string,
-    expected: GitIdentity
+    email: string
   ) {
-    return run(async () => {
-      const next = await window.desktop.gitSettings.updateIdentity({
-        projectId,
-        environment,
-        scope,
-        name,
-        email,
-        expectedName: expected.configuredName,
-        expectedEmail: expected.configuredEmail,
-      })
-      setSnapshot(next)
+    const draft = identityEditing
+    if (!draft || draft.scope !== scope) return
+    const saved = await run(async () => {
+      const { expected } = draft
+      const edit = { name, email, expectedName: expected.configuredName, expectedEmail: expected.configuredEmail }
+      if (!draft.target) {
+        const local = await window.desktop.gitSettings.updateLocalIdentity(edit)
+        setSnapshot(current => current && { ...current, ...local })
+        return
+      }
+      const { connection: originalConnection, target } = draft.target
+      const signal = worktreeSignal(originalConnection, worktreePage.current)
+      const projects = originalConnection.platform?.projects
+      if (!signal || !projects) throw new Error("后台连接已变化，请重新读取 Git 身份。")
+      const selection = { projectId, environment }
+      const invalidate = () => setSnapshot(current => current?.identityTarget === draft.target && current
+        ? { ...current, identityTarget: undefined, target: undefined, projectIdentity: null,
+          globalIdentity: environment === "native" ? current.globalIdentity : null }
+        : current)
+      const applyReadback = (readback: Awaited<ReturnType<typeof projects.gitSettings>>) => {
+        setSnapshot(current => current?.identityTarget === draft.target && current
+          ? { ...current, ...readback, globalIdentity: environment === "native" ? current.globalIdentity : readback.globalIdentity }
+          : current)
+      }
+      let next: Awaited<ReturnType<typeof projects.gitSettings>>
+      try {
+        next = await projects.updateGitIdentity({ ...edit, ...selection, scope, target }, { signal })
+      } catch (failure) {
+        signal.throwIfAborted()
+        if (failure instanceof IncompatibleProtocolError || failure instanceof VykorApiError && failure.status < 500 && failure.status !== 409)
+          throw failure
+        const readback = await projects.gitSettings(selection, { signal }).catch(() => undefined)
+        signal.throwIfAborted()
+        if (!readback || readback.target !== target) {
+          invalidate()
+          throw new Error("提交身份结果待核对，请重新读取原库和目录后再操作。", { cause: failure })
+        }
+        const saved = scope === "project" ? readback.projectIdentity : readback.globalIdentity
+        if (failure instanceof VykorApiError && failure.status === 409 ||
+            saved?.configuredName !== name.trim() || saved?.configuredEmail !== email.trim()) {
+          applyReadback(readback)
+          if (saved?.configuredName !== expected.configuredName || saved.configuredEmail !== expected.configuredEmail)
+            setIdentityDraft(current => current === draft ? null : current)
+          throw new Error("提交身份已重新读取，请核对当前值后再编辑。", { cause: failure })
+        }
+        next = readback
+      }
+      signal.throwIfAborted()
+      if (next.target !== target) {
+        invalidate()
+        throw new Error("原 Git 设置目标已变化，请重新读取。")
+      }
+      applyReadback(next)
     }, "提交身份已保存。")
+    if (saved) setIdentityDraft(current => current === draft ? null : current)
   }
   return (
     <div className="settings-content-column" aria-busy={busy}>
@@ -148,7 +309,7 @@ export function GitSettings() {
               { value: "global", label: "用户默认" },
               ...projects.map((project) => ({ value: project.id, label: project.name })),
             ]}
-            disabled={busy || identityEditing}
+            disabled={busy || !!identityEditing}
             onChange={changeProject}
           />
         }
@@ -165,14 +326,14 @@ export function GitSettings() {
           <Button
             size="sm"
             variant="ghost"
-            disabled={busy || identityEditing}
+            disabled={busy || !!identityEditing}
             onClick={() => {
               if (prefixDirty)
                 setConfirmation({
                   text: "重新检测会放弃未保存的分支前缀，是否继续？",
-                  apply: reload,
+                  apply: redetect,
                 })
-              else void run(reload, "检测完成。")
+              else void run(redetect, "检测完成。")
             }}
           >
             重新检测
@@ -267,7 +428,7 @@ export function GitSettings() {
                     { value: "native", label: "本机 Git" },
                     { value: "wsl", label: "WSL Git" },
                   ]}
-                  disabled={busy || identityEditing}
+                  disabled={busy || !!identityEditing}
                   onChange={(value) => selectScope(projectId, value as typeof environment)}
                 />
               }
@@ -275,22 +436,26 @@ export function GitSettings() {
             <IdentityEditor
               key={`global-${environment}-${projectId}`}
               label="用户全局身份"
-              identity={snapshot.globalIdentity}
+              identity={environment === "native" || identityTarget ? snapshot.globalIdentity : null}
               busy={busy}
-              onEditingChange={setIdentityEditing}
-              editingLocked={identityEditing}
-              save={(name, email, expected) => saveIdentity("global", name, email, expected)}
+              editing={identityEditing?.scope === "global"}
+              editingLocked={!!identityEditing}
+              startEditing={expected => setIdentityDraft({ scope: "global", expected, target: environment === "native" ? undefined : identityTarget })}
+              cancel={() => setIdentityDraft(null)}
+              save={(name, email) => saveIdentity("global", name, email)}
             />
             {projectId ? (
-              snapshot.repository ? (
+              identityTarget && snapshot.repository ? (
                 <IdentityEditor
                   key={`project-${environment}-${projectId}`}
                   label="项目提交身份"
                   identity={snapshot.projectIdentity}
                   busy={busy}
-                  onEditingChange={setIdentityEditing}
-                  editingLocked={identityEditing}
-                  save={(name, email, expected) => saveIdentity("project", name, email, expected)}
+                  editing={identityEditing?.scope === "project"}
+                  editingLocked={!!identityEditing}
+                  startEditing={expected => setIdentityDraft({ scope: "project", expected, target: identityTarget })}
+                  cancel={() => setIdentityDraft(null)}
+                  save={(name, email) => saveIdentity("project", name, email)}
                 />
               ) : (
                 <p className="py-3 text-xs text-muted-foreground">
@@ -360,39 +525,10 @@ export function GitSettings() {
                   </div>
                 }
               />
-              <SettingsRow
-                title="目录位置"
-                titleAction={
-                  snapshot.preferences.worktreeRoot !== defaultGitPreferences.worktreeRoot ? (
-                    <SettingsResetButton
-                      label="恢复默认目录位置"
-                      disabled={busy}
-                      onReset={() =>
-                        void preference({ worktreeRoot: defaultGitPreferences.worktreeRoot })
-                      }
-                    />
-                  ) : null
-                }
-                description={snapshot.preferences.worktreeRoot ?? "使用系统管理的任务目录。"}
-                control={
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() =>
-                      void run(async () => {
-                        const path = await window.desktop.gitSettings.chooseDirectory()
-                        if (path) {
-                          await persistPreference({ worktreeRoot: path })
-                          toast.success("目录设置已保存。")
-                        }
-                      }, "")
-                    }
-                  >
-                    选择目录
-                  </Button>
-                }
-              />
+              <SettingsRow title="目录位置" description="新任务使用后台管理的任务目录。" control={null} />
+              {snapshot.preferences.worktreeRoot && (
+                <SettingsRow title="历史目录位置" description={snapshot.preferences.worktreeRoot} control={null} />
+              )}
               <SettingsRow
                 title="自动清理已结束目录"
                 description="仅清理任务已结束、无未提交改动且成果已保留或明确放弃的目录。"
@@ -414,11 +550,17 @@ export function GitSettings() {
                 }
               />
             </SettingsGroup>
-            <SettingsGroup title={`独立工作目录（${snapshot.worktrees.length}）`}>
-              {snapshot.worktrees.length === 0 ? (
+            <SettingsGroup title={worktrees ? `独立工作目录（${worktrees.length}）` : "独立工作目录"}>
+              {!connection?.platform || connection.signal.aborted ? (
+                <p className="text-sm text-muted-foreground">连接后台后可读取和清理独立工作目录。</p>
+              ) : worktreeView?.error ? (
+                <p className="text-sm text-destructive">独立目录状态不可用：{worktreeView.error}</p>
+              ) : !worktrees ? (
+                <p className="text-sm text-muted-foreground">正在读取独立工作目录…</p>
+              ) : worktrees.length === 0 ? (
                 <p className="text-sm text-muted-foreground">没有 Vykor 管理的独立工作目录。</p>
               ) : (
-                snapshot.worktrees.map((item) => (
+                worktrees.map((item) => (
                   <div key={item.id} className="space-y-2 border-b border-border py-3 text-sm">
                     <p>
                       {projects.find((project) => project.id === item.projectId)?.name ??
@@ -435,20 +577,15 @@ export function GitSettings() {
                       · {item.reason}
                     </p>
                     <div className="flex gap-2">
-                      {!item.preserved && !item.active && item.dirty === false && (
+                      {!item.directoryRemoved && !item.disposable && !item.preserved && !item.active && item.dirty === false && (
                         <Button
                           variant="ghost"
                           disabled={busy}
                           onClick={() =>
                             setConfirmation({
                               text: `确认 ${item.path} 的分支成果可以删除？此标记允许清理独立工作目录；分支会保留。`,
-                              apply: async () => {
-                                await window.desktop.gitSettings.markDisposable({
-                                  id: item.id,
-                                  disposable: true,
-                                })
-                                await reload()
-                              },
+                              apply: () => changeWorktree(connection, (projects, signal) =>
+                                projects.setWorktreeDisposable({ id: item.id, disposable: true }, { signal })),
                             })
                           }
                         >
@@ -463,10 +600,8 @@ export function GitSettings() {
                             text: item.directoryRemoved
                               ? `${item.path} 已经清理，重试只刷新会话绑定；不会删除目录或 Git 分支。`
                               : `清理 ${item.path}？已确认任务结束、没有未提交改动，${item.preserved ? "成果已保留" : "已明确允许删除"}。Git 分支保留。`,
-                            apply: async () => {
-                              await window.desktop.gitSettings.cleanup({ id: item.id })
-                              await reload()
-                            },
+                            apply: () => changeWorktree(connection, (projects, signal) =>
+                              projects.cleanupWorktree({ id: item.id }, { signal })),
                           })
                         }
                       >
@@ -547,23 +682,22 @@ function IdentityEditor({
   identity,
   busy,
   save,
-  onEditingChange,
+  startEditing,
+  cancel,
+  editing,
   editingLocked,
 }: {
   label: string
   identity: GitIdentity | null
   busy: boolean
-  save(name: string, email: string, expected: GitIdentity): Promise<boolean | undefined>
-  onEditingChange(editing: boolean): void
+  save(name: string, email: string): Promise<void>
+  startEditing(expected: GitIdentity): void
+  cancel(): void
+  editing: boolean
   editingLocked: boolean
 }) {
-  const [editing, setEditing] = useState(false),
-    [name, setName] = useState(""),
+  const [name, setName] = useState(""),
     [email, setEmail] = useState("")
-  function close() {
-    setEditing(false)
-    onEditingChange(false)
-  }
   return (
     <div className="py-3">
       <SettingsRow
@@ -582,8 +716,7 @@ function IdentityEditor({
               onClick={() => {
                 setName(identity.configuredName)
                 setEmail(identity.configuredEmail)
-                setEditing(true)
-                onEditingChange(true)
+                startEditing(identity)
               }}
             >
               编辑
@@ -626,15 +759,11 @@ function IdentityEditor({
             <Button
               size="sm"
               disabled={busy || !name.trim() || !email.trim()}
-              onClick={() =>
-                void save(name, email, identity).then((saved) => {
-                  if (saved) close()
-                })
-              }
+              onClick={() => void save(name, email)}
             >
               保存身份
             </Button>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={close}>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={cancel}>
               取消
             </Button>
           </div>

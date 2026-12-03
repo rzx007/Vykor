@@ -8,6 +8,8 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("../attachment-storage-settings", () => ({
   AttachmentStorageSettings: () => <div>原有附件存储设计</div>,
 }))
+vi.mock("@renderer/stores/desktop-session/sidebar-query", () => ({ useSidebarConnection: () => connection }))
+let connection: unknown
 import { StorageSettings } from "../storage-settings"
 describe("storage settings reading order and safety", () => {
   let container: HTMLDivElement, root: Root
@@ -20,9 +22,9 @@ describe("storage settings reading order and safety", () => {
   beforeEach(async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
     updateStoragePolicy.mockClear()
-    Object.defineProperty(window, "desktop", {
-      configurable: true,
-      value: {
+    connection = {
+      signal: new AbortController().signal,
+      platform: {
         maintenance: {
           storage: async () => ({
             scannedAt: 1,
@@ -38,7 +40,8 @@ describe("storage settings reading order and safety", () => {
           updateStoragePolicy,
         },
       },
-    })
+    }
+    vi.stubGlobal("desktop", { maintenance: {} })
     container = document.createElement("div")
     document.body.append(container)
     root = createRoot(container)

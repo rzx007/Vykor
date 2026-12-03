@@ -150,9 +150,10 @@ revision 只用于保证迁移后的新 scope 读取已经移动完成的运行�
 
 图片入口调用 `useImageViewer().openImage(source)`，由 MainLayout 里的 Provider 转发给 controller。controller 展开右侧面板并记录发起时的 scope，UtilityPanel 消费请求后创建或激活图片标签。图片标签沿用现有关闭、最大化、会话缓存和草稿迁移，不另建标签管理器。
 
-`image-viewer/image-source.ts` 仅区分三种来源：
+`image-viewer/image-source.ts` 按图片来源确定读取方式：
 
 - `attachment`：用 assetId 读取用户附件或生成图片，名称不参与去重。
+- `generated` 和 `tool-read`：用原会话、消息和片段 ID 经 SDK 读取生成图和 Read 工具图片。Read 大图在原会话读取权失效后自动关掉标签。
 - `file`：用路径区分项目图片，传入已经读取的字节，不把图片查看器接到文件树的加载逻辑上。文件面板直接复用 `ImageViewerPanel`，在当前文件标签中缩放、批注和加入聊天，不再先显示简单预览后点击新开图片标签。图片来源对象保持稳定，文件搜索等无关更新不重建查看器。
 - `memory`：用生产者提供的稳定 id 区分字节图片，不要求项目路径或先上传。浏览器截图使用这一入口，同一张截图重复查看批注时保持相同 id。
 

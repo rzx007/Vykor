@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { withoutGeneratedImageOutput } from "@vykor/domain-contracts/sessions";
 import { isDeepStrictEqual } from "node:util";
+import { eq } from "drizzle-orm";
 
 import { type AdmitPromptInput, type AdmitPromptWithRunInput, type ReplaceTranscriptInput } from "./commands.js";
 import { type AttachmentAssetRecord, type AttachmentLimits, type SessionInputAttachmentRecord, parseAttachmentLimits } from "@vykor/domain-contracts/attachments";
@@ -8,7 +9,7 @@ import { type CreateSessionInput } from "../sessions/commands.js";
 import { type ListPermissionRequestsOptions } from "../permissions/commands.js";
 import { type PermissionRequestRecord, type SessionInputRecord, type SessionMessagePartRecord, type SessionMessageRecord, type SessionRecord, type SessionRunRecord, settleSessionToolMetadata } from "@vykor/domain-contracts/sessions";
 import { type SessionStateSnapshot } from "./query-models.js";
-import { type SessionUserInputItem, normalizeSessionUserInputItems, sessionUserInputText } from "@vykor/domain-contracts/inputs";
+import { type SessionUserInputItem, normalizeSessionUserInputItems, ORDINARY_PROMPT_ID_PATTERN, sessionUserInputText } from "@vykor/domain-contracts/inputs";
 import { DEFAULT_ATTACHMENT_LIMITS } from "../attachments/attachment-policy.js";
 
 import type { StorageContext } from "../database/storage-context.js";
@@ -32,6 +33,9 @@ import {
   uniqueReferencedBytes,
 } from "../attachments/prompt-attachments.js";
 import { formatSessionTitle, isPlaceholderSessionTitle } from "../sessions/title.js";
+import { ordinaryPromptReceipts } from "../session-runtime/schema.js";
+
+type OrdinaryAdmission = { fingerprint: string; runId?: string };
 
 export type AdmitPromptTransactionInput = Omit<AdmitPromptInput, "content" | "items"> & {
   content?: string;
@@ -138,9 +142,14 @@ export class ConversationTransactions {
     return undefined;
   }
 
+  getOrdinaryPromptReceipt(inputId: string) {
+    return this.storage.database.orm.select().from(ordinaryPromptReceipts)
+      .where(eq(ordinaryPromptReceipts.inputId, inputId)).get();
+  }
+
   admitPrompt(
     input: AdmitPromptTransactionInput,
-    options: { attachmentLimits?: Partial<AttachmentLimits> } = {},
+    options: { attachmentLimits?: Partial<AttachmentLimits>; ordinaryAdmission?: OrdinaryAdmission } = {},
   ): SessionInputRecord {
     return this.storage.atomic(() => {
       const attachmentLimits = options.attachmentLimits
@@ -172,6 +181,8 @@ export class ConversationTransactions {
       }
 
       const id = input.id ?? randomUUID();
+      if (ORDINARY_PROMPT_ID_PATTERN.test(id) !== Boolean(options.ordinaryAdmission))
+        throw new AttachmentError("prompt_id_conflict", "Input ID is reserved for ordinary prompt admission");
       const delivery =
         normalized.length > 0 && input.delivery === "steer"
           ? "queue"
@@ -179,6 +190,8 @@ export class ConversationTransactions {
       const metadata = input.metadata ?? {};
       const existing = this.storage.state.inputs[id];
       if (existing) {
+        if (options.ordinaryAdmission)
+          throw new AttachmentError("prompt_id_conflict", "Input ID already exists without a matching admission receipt");
         const existingRequested = existing.attachments.map((reference) => ({
           assetId: reference.assetId,
           intent: reference.intent,
@@ -295,6 +308,11 @@ export class ConversationTransactions {
       this.storage.rollback?.capture(this.storage.state.inputs, id);
       this.storage.state.inputs[id] = row;
       this.storage.mutations.inputs.add(id);
+      if (options.ordinaryAdmission) {
+        const { fingerprint, runId } = options.ordinaryAdmission;
+        this.storage.database.orm.insert(ordinaryPromptReceipts)
+          .values({ inputId: id, sessionId: session.id, fingerprint, runId }).run();
+      }
       this.testHooks?.afterInputWrite?.();
 
       for (let i = 0; i < attachments.length; i++) {
@@ -343,7 +361,7 @@ export class ConversationTransactions {
 
   admitPromptWithRun(
     input: AdmitPromptWithRunInput,
-    options: { attachmentLimits?: Partial<AttachmentLimits> } = {},
+    options: { attachmentLimits?: Partial<AttachmentLimits>; ordinaryAdmission?: OrdinaryAdmission } = {},
   ): {
     input: SessionInputRecord;
     run: SessionRunRecord;
@@ -366,7 +384,7 @@ export class ConversationTransactions {
       if (existingRun) return { input: admitted, run: existingRun };
       this.testHooks?.beforeRunCreation?.();
       const run = runs.createRun({
-        id: input.run?.id,
+        id: options.ordinaryAdmission?.runId ?? input.run?.id,
         sessionId: admitted.sessionId,
         inputId: admitted.id,
         metadata: input.run?.metadata,

@@ -29,6 +29,42 @@ console.log(await client.sessions.list());
 
 浏览器使用同一个主入口，由应用提供地址与 token。服务端需通过 `--allow-origin` 配置网页的准确来源。远程连接直接传远端地址；`cwd` 指向服务端机器的工作目录。构造参数也允许自定义 `fetch`，例如接入应用自己的传输处理。
 
+Vykor Desktop 的可信主页面只向 SDK 传本机 daemon 地址。Electron Main 为该页面发往当前 daemon 的请求补鉴权头，daemon 按登记的窗口和项目范围校验。独立浏览器和 CLI 仍通过 `token` 参数传入凭据。
+
+## 定时任务
+
+把已有的 daemon 管理凭据传给 `VykorClient`。daemon 核对权限并返回任务状态、任务列表和运行历史。
+
+```js
+const signal = AbortSignal.timeout(10_000);
+const status = await client.schedule.getStatus({ signal });
+const tasks = await client.schedule.list({ status: "active" }, { signal });
+const runs = tasks[0]
+  ? await client.schedule.listRuns({ taskId: tasks[0].id, unread: true, limit: 20 }, { signal })
+  : [];
+console.log(status, tasks, runs);
+```
+
+`list()` 可以省略状态筛选。`listRuns()` 可以按任务和未读状态筛选，`unread: false` 表示只看已读记录。Desktop 定时页通过可信窗口的限权连接直接调用这些方法。侧栏使用 `schedule.activity()` 获取当前活动基线和后续变化。 [定时任务资源](../packages/client/src/resources/schedule/README.md)
+
+同一连接也可创建、编辑、暂停、恢复、删除任务和更新未读状态。编辑、暂停和恢复时，把读取任务得到的 `updatedAt` 作为 `expectedUpdatedAt` 传给 `schedule.update`。收到 409 时重新读取目标任务，核对并发修改。
+
+立即运行使用 `schedule.prepareRun({ taskId }, { signal })` 生成请求记录。调用方保存记录后交给 `schedule.trigger(prepared, { signal })`。回包丢失、连接中断或后台重启时，用 `schedule.reconcileRun(prepared, { signal })` 查原请求。返回 `accepted` 时使用原运行 ID，明确返回 `not_received` 时才可以重新派发同一条记录。连接换到其他库时，daemon 返回 409 和 `schedule_library_changed`，原请求仍可在原库核对。
+
+## 设置和执行环境
+
+`client.system` 使用已有管理连接读取全局设置、输出样式和 Profile 用户档案。用 `runtimeEnvironment({ cwd }, { signal })`、`permissionSettings({ cwd }, { signal })` 获取 daemon 的实际环境和权限配置。检查工具路径时，使用 `checkPermissionSettings({ cwd, toolName, path, permission }, { signal })`。两次查询中的 `cwd` 与工具路径由 daemon 根据 Agent 的工作目录解释。
+
+导出配置用 `exportPortable({ signal })`。导入时把已读的 JSON 交给 `previewPortable(value, { signal })`，从结果取得 `libraryID`、`value` 和 `baseline`。用户确认后用 `applyPortable({ libraryID, value, expected: baseline, categories }, { signal })` 提交。daemon 核对库和当前基线，保护预览之后其他端保存的配置。 [设置和运行权限资源](../packages/client/src/resources/configuration/README.md)
+
+个性化设置从 `system.personalization({ projectId }, { signal })` 读取。查询或修改记忆条目及项目环境事实时，调用 `client.knowledge` 并传入 daemon 的工作目录。记忆整理返回后台任务 ID，可查看 `client.jobs` 的运行结果。 [项目知识资源](../packages/client/src/resources/knowledge/README.md)
+
+## 项目与 Git
+
+`client.projects` 通过管理连接列出登记项目，并由 daemon 核对工作目录和分支。分支操作使用 `checkoutBranch({ path, branch }, { signal })` 或 `createBranch({ path, branch }, { signal })`。回包丢失时查询原路径的 `gitState({ path }, { signal })`。
+
+`client.development.changes({ sessionId, scope }, { signal })` 读取会话实际仓库的结构化改动。选择某个文件后，可调用 `fileDiff({ sessionId, path, status, scope }, { signal })`。daemon 从会话确定仓库位置。 [项目与 Git 资源](../packages/client/src/resources/workspace/README.md)
+
 ## 提交任务与读取结果
 
 下面的 Node 示例连接已有 daemon，使用其已配置的模型，在后台观察权限请求并拒绝它们，然后等待指定 Run 的终态。运行前提供 `VYKOR_BASE_URL`、`VYKOR_TOKEN`、`VYKOR_MODEL` 和 daemon 机器上的 `VYKOR_DAEMON_CWD`。`admitPrompt` 只返回输入接纳结果；完成状态和消息由同步流程取得。
@@ -95,6 +131,15 @@ try {
 
 ## 会话工作区文件（只读）
 
+普通会话预览可用 `client.file` 的对象参数入口。两种调用共用原文件 API、路径校验及错误类型。
+
+```ts
+const directory = await client.file.list({ sessionID, path: "." }, { signal });
+const text = await client.file.readText({ sessionID, path: "README.md" }, { signal });
+```
+
+`sessionID` 由会话列表取得。限权凭据仅开放列目录与读文本。
+
 `client.files` 按会话访问 daemon 所在机器的实际工作目录，包括子会话自己的目录和独立代码工作树（worktree）。调用方提供会话 ID 和相对路径，不提交宿主目录、执行环境或权限配置。路径用 `/` 分隔，`.` 表示根目录；返回路径同样相对于会话工作区。
 
 先检查 `capabilities.features.sessionFiles >= 1`。旧 daemon 未声明此能力时应提示升级；本次增加能力标记，不改变通信协议版本。
@@ -155,6 +200,32 @@ HTTP 错误仍由 `VykorApiError` 携带 `status` 与原始 `body`，文件错�
 | `file_not_ready` | 503，服务尚未就绪、配置缺失或工作区正在维护 |
 | `file_timeout` / `file_cancelled` | 408，直接操作超时或已取消 |
 | `file_operation_failed` | 500，其它读取失败；响应不包含宿主绝对路径 |
+
+## 观察单个会话
+
+可信聊天页面可以使用 `client.session.create`、`client.session.prompt` 和 `client.session.subscribe`。请求操作使用对象参数，`signal` 放在第二个参数。普通凭据由后台的可信签发方按项目和操作授予，`session.writeAccess()` 返回当前可用操作和库身份。使用创建接口时只传项目 ID、工作位置和可选模型，目录由后台决定。`libraryID`、`clientID` 由 SDK 自动绑定和核实，业务调用无需传递；换库或临时归属变化会拒绝旧请求。临时请求的恢复记录使用 `prepare(input, { temporary: true })`。SDK 不自动选择本地存储，也不在结果不明时换新 ID 重试。
+
+创建和发送前保存请求。创建使用 `sessionID`，首条消息用独立的 `inputID`。这两个由页面保存的 ID 使用 `ordinary-` 加 UUID。只发送文本的临时脚本可省略 `prompt` 的输入 ID。要在刷新后找回原请求，先用 `client.session.prepare(input)` 取得带 SDK 恢复信息的请求，再保存整条记录，并用同一份内容调用 `reconcileCreation` 或 `reconcilePrompt`。发送核对返回 `not_admitted` 时，才用同一个输入 ID 重试。受理回执可以有运行 ID，运行状态和工具结果从订阅读取。
+
+队列操作分别使用 `session.promoteQueuedPrompt` 和 `session.cancelQueuedPrompt`。停止用 `session.interrupt`，同时传目标运行 ID。普通审批用 `session.replyPermission`，传会话、审批和运行 ID。原来的 `sessions` 和 `permissions` 方法仍可供 CLI、TUI 及原生入口使用。[可运行的普通会话示例](../apps/client-docs/examples/node/ordinary-session.ts)
+
+信任的 CLI 可以用 `vykor daemon session-access issue --session-operations` 授予改名、置顶、会话配置、持久分支、归档、删除、历史编辑、压缩、Goal 和工作流停止。比如 `client.session.rename({ sessionID, title }, { signal })`。读取输入目录用 `client.session.composerCatalog({ sessionID }, { signal })`，新草稿可传已授权的 `projectId`。动态能力从协议握手和 `client.session.writeAccess()` 查询。普通凭据可查询所属会话的工作流，使用相同的目标调用 `cancelWorkflow`。全局设置、密钥和安装管理由单独的管理入口办理。
+
+持久分支使用 `client.session.fork({ sessionID, forkID, afterMessageId }, { signal })`。要核对丢失的回包，调用方先保存 `fork-` 加 UUID 的 `forkID`，然后用相同切点和 ID 重试。daemon 把分支和受理记录一起提交。原分支已删除时返回 410，原请求到此结束。
+
+```ts
+const client = new VykorClient({ baseUrl, token });
+const controller = new AbortController();
+for await (const view of client.session.subscribe({ sessionID, signal: controller.signal })) {
+  showConversation(view.messages, view.parts, view.runs, view.permissions, view.status);
+}
+```
+
+第一条视图来自只读快照。后续视图含已合并的事件，`status` 为 `connected` 或 `reconnecting`。调用方可在读取首条视图前显示连接中。断线时仍可显示上一份视图，SDK 先核实库身份、重新取快照，再从快照记录的位置接收事件。取消迭代或调用 `controller.abort()` 只结束观察。
+
+连接时把普通凭据放进 SDK 构造参数，SSE（持续接收后台事件的 HTTP 连接）仍使用请求头。凭据变更后创建新客户端，401 表示需要重新授权，409 表示会话库已更换。新版 daemon 通过 `features.scopedSessionReads >= 2` 声明限权观察能力。`client.session.library({ signal })` 返回当前鉴权连接的库 ID。`client.session.messagePart({ sessionID, messageID, partID }, { signal })` 按需读取工具等消息片段详情。
+
+普通凭据可读取获准项目中的顶层持久会话及用户创建的持久分支。分支须有与父会话 ID 一致的分叉来源记录，子 Agent 和临时会话仍被排除。默认会话列表继续隐藏带 `parentId` 的记录，已知分支 ID 可直接观察。普通事件订阅只提供目标会话的事件和只含该目标 ID 的删除通知，不包含定时任务等全局事件。收到目标删除事件时订阅以 404 结束，调用方应清除旧视图；发生积压或断线时，可能先结束流，再由新快照的拒读确认目标不可用。首次读取失败会向调用方报错；Web 用户可以用“刷新列表”重新观察当前会话，成功接流后的断线恢复仍由 SDK 负责。
 
 ## 结构化交付
 
@@ -234,7 +305,7 @@ pnpm release:client:dry -- 0.1.0
 - [产品接入](./product-surface-integration.md)：各产品共用会话与执行记录的规则。
 
 
-## Jobs 协议 7
+## Jobs 协议 8
 
 `client.jobs.list` 返回 `{jobs,errors}`；read/wait/send/cancel 的首参数为快照中的完整 target。Agent target 含 kind、jobId、runId，其他类型含 kind、jobId。send 可返回新轮接纳 receipt。具体请求见 [Jobs 协议](./jobs-protocol.md)，旧版连接会被明确拒绝。
 

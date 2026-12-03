@@ -724,6 +724,7 @@ export const scheduledRuns = sqliteTable(
     cause: text("cause").notNull(),
     status: text("status").notNull(),
     scheduledFor: integer("scheduled_for").notNull(),
+    originalTargetJson: text("original_target_json"),
     sessionId: text("session_id"),
     runId: text("run_id"),
     summary: text("summary"),
@@ -741,6 +742,18 @@ export const scheduledRuns = sqliteTable(
     index("scheduled_run_unread_idx").on(table.unread, table.createdAt),
   ],
 );
+
+export const scheduledRunRequests = sqliteTable("scheduled_run_request", {
+  requestId: text("request_id").primaryKey(),
+  taskId: text("task_id").notNull(),
+  runId: text("run_id").notNull(),
+});
+
+export const scheduledTaskCreateRequests = sqliteTable("scheduled_task_create_request", {
+  requestId: text("request_id").primaryKey(),
+  taskId: text("task_id").notNull(),
+  fingerprint: text("fingerprint").notNull(),
+}, table => [uniqueIndex("scheduled_task_create_request_task_idx").on(table.taskId)]);
 
 export const notes = sqliteTable(
   "note",
@@ -772,4 +785,20 @@ export const noteFileIndex = sqliteTable("note_file_index", {
   updatedAt: integer("updated_at").notNull(),
   sha256: text("sha256").notNull(),
   deletedAt: integer("deleted_at"),
+});
+// This record outlives transcript edits, which can remove an admitted input.
+export const ordinaryPromptReceipts = sqliteTable("ordinary_prompt_receipts", {
+  inputId: text("input_id").primaryKey(),
+  sessionId: text("session_id").notNull(),
+  fingerprint: text("fingerprint").notNull(),
+  runId: text("run_id"),
+});
+
+export const ordinarySessionCreations = sqliteTable("ordinary_session_creations", {
+  id: text("id").primaryKey(),
+  fingerprint: text("fingerprint").notNull(),
+  cwd: text("cwd").notNull(),
+  projectPath: text("project_path"),
+  settingsJson: text("settings_json").notNull(),
+  completed: integer("completed", { mode: "boolean" }).notNull().default(false),
 });

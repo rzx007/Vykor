@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { IncompatibleProtocolError, VykorApiError } from "@rzx/client"
 import { Download, RefreshCw } from "lucide-react"
 import { OverflowActions } from "@renderer/components/motion/overflow-actions"
 import { Button } from "@renderer/components/ui/button"
@@ -18,6 +19,11 @@ import type {
   UsageReport,
 } from "@shared/maintenance-settings-types"
 import { errorMessage } from "../shared/settings-error-message"
+import { withDaemonMaintenance } from "../shared/daemon-maintenance"
+import {
+  useSidebarConnection,
+  type SidebarConnection,
+} from "@renderer/stores/desktop-session/sidebar-query"
 import {
   buildUsageAnalytics,
   formatCount,
@@ -48,7 +54,17 @@ export function maintenanceApi(): MaintenanceSettingsAPI {
   return api
 }
 
-type Snapshot = { report: UsageReport; window: UsageWindow; filter: UsageFilter; key: string }
+type Budget = UsageReport["settings"]["budget"]
+type BudgetCheck = { message: string; pending?: { desired: Budget; afterRead: number } }
+type Snapshot = {
+  report: UsageReport
+  budget: Budget
+  connection: SidebarConnection
+  libraryID: string
+  window: UsageWindow
+  filter: UsageFilter
+  key: string
+}
 const rangeOptions = [
   { id: "1", label: "今天" },
   { id: "7", label: "最近 7 天" },
@@ -121,6 +137,7 @@ function readableWarnings(warnings: string[]) {
 }
 
 export function UsageSettings() {
+  const connection = useSidebarConnection()
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [filter, setFilter] = useState<UsageFilter>({})
   const [range, setRange] = useState("7")
@@ -130,25 +147,59 @@ export function UsageSettings() {
   const [busy, setBusy] = useState(false)
   const [actionBusy, setActionBusy] = useState(false)
   const [error, setError] = useState("")
+  const [budgetChecks, setBudgetChecks] = useState<Record<string, BudgetCheck | undefined>>({})
   const sequence = useRef(0)
+  const budgetRevision = useRef(0)
+  const budgetWriting = useRef(false)
   const queryKey = JSON.stringify([filter.project, filter.provider, filter.model, range, from, to])
 
   const load = useCallback(async () => {
     const current = ++sequence.current
+    const revision = budgetRevision.current
     setBusy(true)
     try {
+      if (!connection) throw new Error("后台服务未连接。")
       const window = resolveUsageWindow(range, from, to)
       const requestFilter = { ...filter, ...window }
-      const report = await maintenanceApi().usage(requestFilter)
+      const [report, libraryID] = await Promise.all([
+        withDaemonMaintenance(connection, (maintenance, options) =>
+          maintenance.usage(requestFilter, options)
+        ),
+        connection.libraryID ?? connection.library({ signal: connection.signal }),
+      ])
       if (current !== sequence.current) return
-      setSnapshot({ report, window, filter: requestFilter, key: queryKey })
+      const startedBeforeSave = revision !== budgetRevision.current
+      setSnapshot((previous) => ({
+        report,
+        connection,
+        libraryID,
+        window,
+        filter: requestFilter,
+        key: queryKey,
+        budget:
+          startedBeforeSave && previous?.connection === connection
+            ? previous.budget
+            : report.settings.budget,
+      }))
+      setBudgetChecks((previous) => {
+        const pending = previous[libraryID]?.pending
+        if (!pending || current <= pending.afterRead) return previous
+        const message = sameBudget(report.settings.budget, pending.desired)
+          ? "已从后台核实用量提醒。"
+          : "已重新读取用量提醒，请核对当前设置后重新编辑。"
+        return { ...previous, [libraryID]: { message } }
+      })
       setError("")
     } catch (failure) {
       if (current === sequence.current) setError(errorMessage(failure))
     } finally {
       if (current === sequence.current) setBusy(false)
     }
-  }, [filter, range, from, to, queryKey])
+  }, [filter, range, from, to, queryKey, connection])
+
+  useEffect(() => {
+    setSnapshot(null)
+  }, [connection])
 
   useEffect(() => {
     let active = true
@@ -170,6 +221,10 @@ export function UsageSettings() {
   )
   const stale = !!snapshot && snapshot.key !== queryKey
   const locked = actionBusy || busy || stale
+  const exportSnapshot = !locked && snapshot?.connection === connection ? snapshot : null
+  const budgetCheck =
+    snapshot?.connection === connection && snapshot ? budgetChecks[snapshot.libraryID] : undefined
+  const awaitingBudgetCheck = !!budgetCheck?.pending
   const chooseRange = (value: string) => {
     if (value === "custom" && (!from || !to)) {
       const start = new Date()
@@ -180,10 +235,14 @@ export function UsageSettings() {
     setRange(value)
   }
   const exportUsage = async (format: "csv" | "json") => {
-    if (!snapshot) return
+    if (!exportSnapshot || exportSnapshot.connection.signal.aborted) return
     setActionBusy(true)
     try {
-      const result = await maintenanceApi().exportUsage(snapshot.filter, format)
+      const result = await maintenanceApi().exportUsage({
+        filter: exportSnapshot.filter,
+        report: exportSnapshot.report,
+        format,
+      })
       if (result) toast.success("导出完成", result)
       else toast.info("导出已取消")
     } catch (failure) {
@@ -192,20 +251,54 @@ export function UsageSettings() {
       setActionBusy(false)
     }
   }
-  const saveBudget = async (value: Parameters<MaintenanceSettingsAPI["budget"]>[0]) => {
+  const saveBudget = async ({ expected, ...desired }: Budget & { expected: Budget }) => {
+    if (
+      !connection ||
+      snapshot?.connection !== connection ||
+      connection.signal.aborted ||
+      locked ||
+      awaitingBudgetCheck ||
+      budgetWriting.current
+    )
+      return false
+    const { libraryID } = snapshot
+    budgetWriting.current = true
     setActionBusy(true)
+    setBudgetChecks((previous) => ({ ...previous, [libraryID]: undefined }))
     try {
-      const settings = await maintenanceApi().budget(value)
-      setSnapshot((previous) =>
-        previous ? { ...previous, report: { ...previous.report, settings } } : null
+      const settings = await withDaemonMaintenance(connection, (maintenance, options) =>
+        maintenance.updateUsageBudget({ ...desired, expected }, options)
       )
-      toast.success(value.enabled ? "用量提醒已保存" : "用量提醒已关闭")
+      budgetRevision.current++
+      setSnapshot((previous) =>
+        previous && previous.connection === connection && !previous.connection.signal.aborted
+          ? { ...previous, budget: settings.budget }
+          : previous
+      )
+      toast.success(desired.enabled ? "用量提醒已保存" : "用量提醒已关闭")
       setError("")
       return true
     } catch (failure) {
-      setError(errorMessage(failure))
+      const conflict = failure instanceof VykorApiError && failure.status === 409
+      if (
+        !conflict &&
+        (failure instanceof IncompatibleProtocolError ||
+          (failure instanceof VykorApiError && (failure.status < 500 || failure.status === 501)))
+      ) {
+        if (!connection.signal.aborted) setError(errorMessage(failure))
+      } else {
+        const afterRead = sequence.current
+        const message = conflict
+          ? errorMessage(failure)
+          : "用量提醒保存结果待核对。请刷新后查看当前设置。"
+        setBudgetChecks((previous) => ({
+          ...previous,
+          [libraryID]: { message, pending: { desired, afterRead } },
+        }))
+      }
       return false
     } finally {
+      budgetWriting.current = false
       setActionBusy(false)
     }
   }
@@ -282,14 +375,14 @@ export function UsageSettings() {
                   id: "export-csv",
                   label: "导出 CSV",
                   icon: <Download aria-hidden="true" className="size-3.5" strokeWidth={1.75} />,
-                  disabled: !snapshot || locked,
+                  disabled: !exportSnapshot || exportSnapshot.connection.signal.aborted,
                   onClick: () => void exportUsage("csv"),
                 },
                 {
                   id: "export-json",
                   label: "导出 JSON",
                   icon: <Download aria-hidden="true" className="size-3.5" strokeWidth={1.75} />,
-                  disabled: !snapshot || locked,
+                  disabled: !exportSnapshot || exportSnapshot.connection.signal.aborted,
                   onClick: () => void exportUsage("json"),
                 },
               ]}
@@ -454,14 +547,28 @@ export function UsageSettings() {
               <UsageDistribution analytics={analytics} metric={metric} />
             </div>
             <UsageRequestTable key={snapshot.key} rows={analytics.rows} />
+            {budgetCheck && (
+              <p role="status" className="text-xs text-muted-foreground">
+                {budgetCheck.message}
+              </p>
+            )}
             <UsageTokenBudget
-              budget={snapshot.report.settings.budget}
-              busy={locked}
+              budget={snapshot.budget}
+              busy={locked || snapshot.connection !== connection || awaitingBudgetCheck}
               onSave={saveBudget}
             />
           </>
         )}
       </Tabs>
     </TooltipProvider>
+  )
+}
+
+function sameBudget(left: Budget, right: Budget): boolean {
+  return (
+    left.enabled === right.enabled &&
+    left.tokens === right.tokens &&
+    left.amount === right.amount &&
+    left.currency === right.currency
   )
 }

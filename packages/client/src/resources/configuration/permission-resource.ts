@@ -1,4 +1,4 @@
-import type { PermissionRequestRecord } from "@vykor/protocol";
+import type { PermissionRequestRecord, SavedApprovalSummary } from "@vykor/protocol";
 import type { HttpTransport } from "../../transport/http-transport.js";
 import type {
   ListPermissionsOptions,
@@ -7,6 +7,15 @@ import type {
 
 export class PermissionResource {
   constructor(private readonly transport: HttpTransport) {}
+
+  async listApprovalSummaries(options: { signal?: AbortSignal } = {}): Promise<SavedApprovalSummary[]> {
+    const { approvals } = await this.transport.request<{ approvals: SavedApprovalSummary[] }>("/permissions/approvals/summary", options);
+    return approvals;
+  }
+
+  revokeSavedApproval(requestId: string, options: { signal?: AbortSignal } = {}): Promise<{ revoked: true }> {
+    return this.transport.request(`/permissions/approvals/${encodeURIComponent(requestId)}/revoke`, { ...options, method: "POST" });
+  }
 
   async listApprovals(): Promise<PermissionRequestRecord[]> {
     const response = await this.transport.request<{ requests: PermissionRequestRecord[] }>("/permissions/approvals");

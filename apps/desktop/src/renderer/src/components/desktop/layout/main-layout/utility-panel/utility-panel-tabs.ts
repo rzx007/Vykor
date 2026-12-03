@@ -13,6 +13,7 @@ import {
 
 import type { FileViewerTab } from "@renderer/components/desktop/tools/files/file-viewer"
 import type {
+  AttachmentSource,
   ImageGallery,
   ImageSource,
 } from "@renderer/components/desktop/image-viewer/image-source"
@@ -46,7 +47,7 @@ export type UtilityTab = {
   terminalId?: string
   imageSource?: ImageSource
   imageGallery?: ImageGallery
-  attachmentAssetId?: string
+  attachment?: AttachmentSource
 }
 
 export const utilityToolMeta: Record<

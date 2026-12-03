@@ -5,7 +5,7 @@ import { SessionViewAnchor, useSessionViews } from "../shell/desktop-extensions/
 import { submitConversationDraft } from "./session/submit-conversation-draft"
 import { pluginAppModelContexts } from "../shell/plugin-apps/plugin-app-model-context"
 import { MoreHorizontal, PanelRight, SquarePen } from "lucide-react"
-import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { useNavigate } from "@tanstack/react-router"
 
 import { OpenWithSplitButton } from "@renderer/components/desktop/open-with"
@@ -20,6 +20,7 @@ import {
   ConversationScrollerViewport as MessageScrollerViewport,
 } from "./transcript/conversation-scroller"
 import { Spinner } from "@renderer/components/ui/spinner"
+import { Button } from "@renderer/components/ui/button"
 import { MessagePluginCatalog } from "./message/blocks/plugin-mention-icon"
 import {
   Select,
@@ -35,6 +36,7 @@ import {
   disabledDesktopAttachmentSupport,
 } from "@shared/attachment-types"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { usesDirectSessionRead } from "@renderer/stores/desktop-session/session-observation"
 import {
   NEW_CONVERSATION_SCOPE,
   selectDraftAttachments,
@@ -73,10 +75,11 @@ import type { ComposerPickerCommand } from "./composer/composer-picker"
 import { toComposerCommands } from "./composer/composer-command-catalog"
 import { toComposerSkills } from "./composer/composer-picker-model"
 import { useComposerCatalog } from "./composer/use-composer-catalog"
+import { ordinarySessionWrite } from "@renderer/stores/desktop-session/ordinary-operation"
 import type { ComposerSkill } from "./composer/rich-prompt-input"
 import { HeaderIconButton } from "./composer/controls"
 import { resolveEffortTiers } from "./composer/effort-picker"
-import { isSessionPinned } from "@renderer/stores/desktop-session/helpers"
+import { formatSessionTitle, isSessionPinned } from "@renderer/stores/desktop-session/helpers"
 import { NewConversationStart } from "./session/new-conversation-start"
 import { PermissionStack } from "./message/blocks/permission-stack"
 import { requiresPermissionReply } from "./message/blocks/permission-presentation"
@@ -124,6 +127,8 @@ function ConversationPane({
   const messageViewportRef = useRef<HTMLDivElement>(null)
   const activeSessionId = useDesktopSessionStore((state) => state.activeSessionId)
   const sessionView = useDesktopSessionStore((state) => state.sessionView)
+  const sessionReadAccess = useDesktopSessionStore((state) => state.sessionReadAccess)
+  const sessionReadError = useDesktopSessionStore((state) => state.sessionReadError)
   const activeSession = useDesktopSessionStore(selectActiveSessionRecord)
   const conversationActivities = useDesktopSessionStore((state) => state.activity.sessions)
   const openingSession = useDesktopSessionStore(selectActiveSessionOpening)
@@ -222,6 +227,10 @@ function ConversationPane({
     (state) => state.attachmentSupport ?? disabledDesktopAttachmentSupport
   )
   const hasSession = activeSessionId !== null
+  const sessionRuntimes = useDesktopSessionStore(state => state.sessionRuntimes)
+  const pendingCreations = useMemo(() => Object.values(sessionRuntimes)
+    .flatMap(runtime => Object.values(runtime.pendingPromptSubmissions))
+    .filter(submission => submission.creation && submission.phase !== "accepted"), [sessionRuntimes])
   const composerScope = activeSessionId
     ? sessionComposerScope(activeSessionId)
     : NEW_CONVERSATION_SCOPE
@@ -291,9 +300,7 @@ function ConversationPane({
             })
           }
         } catch (error) {
-          if (goalMode)
-            setComposerValidationError(error instanceof Error ? error.message : String(error))
-          // The store keeps the error and the draft stays available for retry.
+          setComposerValidationError(error instanceof Error ? error.message : String(error))
         }
       }
     )
@@ -433,8 +440,10 @@ function ConversationPane({
   const executeComposerCommand = useCallback(
     async (command: ComposerPickerCommand): Promise<void> => {
       if (command.id === "compact") {
-        if (!activeSessionId || running) throw new Error("当前会话无法压缩。")
-        await window.desktop.sessions.compact({ sessionId: activeSessionId })
+        if (!activeSessionId || !sessionReadAccess || running) throw new Error("当前会话无法压缩。")
+        await ordinarySessionWrite(activeSessionId, "session.compact", { access: sessionReadAccess },
+          (connection, target, options) => connection.compact(target, options))
+        if (sessionReadAccess.signal.aborted) return
         await resyncActiveSessionSnapshot()
         void refreshContextUsage({ refresh: true })
         return
@@ -490,6 +499,7 @@ function ConversationPane({
       navigate,
       refreshContextUsage,
       resyncActiveSessionSnapshot,
+      sessionReadAccess,
       running,
       activeSession,
       selectedWorkMode,
@@ -515,7 +525,7 @@ function ConversationPane({
             !archived && !interrupting
           ) {
             stopChatOnEscape(event, () =>
-              void interrupt({ sessionId: activeSessionId, view: sessionView })
+              void interrupt({ sessionId: activeSessionId, view: sessionView, access: sessionReadAccess })
             )
           }
         }}
@@ -537,6 +547,9 @@ function ConversationPane({
                   正在重连
                 </span>
               ) : null}
+              {sessionReadError && <span role="status" title={sessionReadError} className="truncate text-ui-caption text-ui-muted">
+                会话读取暂不可用。{sessionReadError}
+              </span>}
               {sessionView ? (
                 <SessionMoreMenu
                   session={sessionView.session}
@@ -602,6 +615,14 @@ function ConversationPane({
             onWorkModeChange={changeWorkMode}
             effort={selectedEffort}
             operationError={composerValidationError ?? newConversationError ?? catalogError}
+            creationRecovery={pendingCreations.map(submission => (
+              <Button key={submission.id} variant="outline" size="sm" disabled={sending}
+                onClick={() => void startSession(submission.content, {
+                  resumeCreationSessionId: submission.sessionId,
+                }).catch(error => setComposerValidationError(error instanceof Error ? error.message : String(error)))}>
+                核对原创建请求 · {formatSessionTitle(submission.content)}
+              </Button>
+            ))}
             goalError={goalComposer.error}
             onDismissGoalError={() => dismissGoalError(composerScope)}
             goalMode={goalMode}
@@ -677,6 +698,7 @@ function ConversationPane({
                       {openingSession && !sessionView ? null : (
                         <ConversationTranscript
                           imageComposerScope={composerScope}
+                          ordinaryImageAccess={usesDirectSessionRead(sessionView?.session) ? sessionReadAccess ?? null : undefined}
                           tasks={sessionView?.tasks}
                           onRunErrorAction={resolveRunError}
                           onOpenAgents={onOpenAgents}

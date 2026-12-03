@@ -29,3 +29,13 @@
 与本目录职责一起修改的代码放在这里；跨分类的公共入口由上层目录组织。
 
 测试位于 [`__test__/`](./__test__)；只覆盖下级分类的测试放在对应分类的 `__test__/`。
+
+`session-access.ts` 定义普通凭据、项目范围、具名写操作、读写能力、创建和输入回执。可信签发方可以用 `allRegisteredProjects: true` 跟随项目登记，或用 `projectIds` 固定范围。普通写操作逐项授予。受管项目外创建由 `allowManagedOutsideProject` 明确授权。
+
+可信签发方可另授 `readDesktopExtensions: true`，让该凭据读取获准扩展目录、指定修订的资源和目录修订流。这个字段独立于会话项目范围。
+
+可信桌面宿主用实例 token 登记当前窗口文档。`DESKTOP_DOCUMENT_HEADER` 标记 Main 已核实的窗口连接，daemon 按登记的来源、项目范围和具名操作授权。文档连接关闭后，原窗口标识立即失效。
+
+`isOrdinarySessionReadTarget` 统一识别顶层持久会话和用户创建的持久分支。分支的 `fork.sourceSessionId` 必须与 `parentId` 一致，带子 Agent 标记或临时存储的会话仍不属于普通读取目标。这个函数只识别目标类型，项目授权由 daemon 核对，页面不能据此授予权限。
+
+`session-activity.ts` 定义限权活动的基线和变化。摘要包括侧栏记录、执行状态和必要的运行或审批标识。 `activity-projection.ts` 以最近运行、目标及待处理审批为依据确定摘要状态，不读取正文。

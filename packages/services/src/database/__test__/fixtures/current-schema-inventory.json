@@ -128,6 +128,12 @@
     },
     {
       "type": "index",
+      "name": "scheduled_task_create_request_task_idx",
+      "tbl_name": "scheduled_task_create_request",
+      "sql": "CREATE UNIQUE INDEX `scheduled_task_create_request_task_idx` ON `scheduled_task_create_request` (`task_id`)"
+    },
+    {
+      "type": "index",
       "name": "scheduled_task_session_idx",
       "tbl_name": "scheduled_task",
       "sql": "CREATE INDEX `scheduled_task_session_idx` ON `scheduled_task` (`session_id`)"
@@ -392,6 +398,18 @@
     },
     {
       "type": "table",
+      "name": "ordinary_prompt_receipts",
+      "tbl_name": "ordinary_prompt_receipts",
+      "sql": "CREATE TABLE `ordinary_prompt_receipts` (\n\t`input_id` text PRIMARY KEY NOT NULL,\n\t`session_id` text NOT NULL,\n\t`fingerprint` text NOT NULL,\n\t`run_id` text\n)"
+    },
+    {
+      "type": "table",
+      "name": "ordinary_session_creations",
+      "tbl_name": "ordinary_session_creations",
+      "sql": "CREATE TABLE `ordinary_session_creations` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`fingerprint` text NOT NULL,\n\t`cwd` text NOT NULL,\n\t`project_path` text,\n\t`settings_json` text NOT NULL,\n\t`completed` integer DEFAULT false NOT NULL\n)"
+    },
+    {
+      "type": "table",
       "name": "permission_request",
       "tbl_name": "permission_request",
       "sql": "CREATE TABLE `permission_request` (\n\t`id` text PRIMARY KEY,\n\t`session_id` text NOT NULL,\n\t`run_id` text,\n\t`tool_name` text NOT NULL,\n\t`payload_json` text NOT NULL,\n\t`status` text NOT NULL,\n\t`decision` text,\n\t`decided_by_client_id` text,\n\t`created_at` integer NOT NULL,\n\t`updated_at` integer NOT NULL\n)"
@@ -424,13 +442,25 @@
       "type": "table",
       "name": "scheduled_run",
       "tbl_name": "scheduled_run",
-      "sql": "CREATE TABLE `scheduled_run` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`task_id` text NOT NULL,\n\t`cause` text NOT NULL,\n\t`status` text NOT NULL,\n\t`scheduled_for` integer NOT NULL,\n\t`session_id` text,\n\t`run_id` text,\n\t`summary` text,\n\t`error` text,\n\t`unread` integer NOT NULL,\n\t`attention_reason` text,\n\t`created_at` integer NOT NULL,\n\t`started_at` integer,\n\t`finished_at` integer,\n\t`updated_at` integer NOT NULL\n)"
+      "sql": "CREATE TABLE `scheduled_run` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`task_id` text NOT NULL,\n\t`cause` text NOT NULL,\n\t`status` text NOT NULL,\n\t`scheduled_for` integer NOT NULL,\n\t`session_id` text,\n\t`run_id` text,\n\t`summary` text,\n\t`error` text,\n\t`unread` integer NOT NULL,\n\t`attention_reason` text,\n\t`created_at` integer NOT NULL,\n\t`started_at` integer,\n\t`finished_at` integer,\n\t`updated_at` integer NOT NULL\n, `original_target_json` text)"
+    },
+    {
+      "type": "table",
+      "name": "scheduled_run_request",
+      "tbl_name": "scheduled_run_request",
+      "sql": "CREATE TABLE `scheduled_run_request` (\n\t`request_id` text PRIMARY KEY NOT NULL,\n\t`task_id` text NOT NULL,\n\t`run_id` text NOT NULL\n)"
     },
     {
       "type": "table",
       "name": "scheduled_task",
       "tbl_name": "scheduled_task",
       "sql": "CREATE TABLE `scheduled_task` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`name` text NOT NULL,\n\t`description` text,\n\t`prompt` text NOT NULL,\n\t`recurrence` text NOT NULL,\n\t`recurrence_format` text NOT NULL,\n\t`timezone` text NOT NULL,\n\t`status` text NOT NULL,\n\t`destination` text NOT NULL,\n\t`session_id` text,\n\t`project_paths_json` text NOT NULL,\n\t`execution_mode` text NOT NULL,\n\t`model` text,\n\t`effort` text,\n\t`skill_names_json` text NOT NULL,\n\t`plugin_names_json` text NOT NULL,\n\t`permission_profile_json` text NOT NULL,\n\t`overlap_policy` text NOT NULL,\n\t`missed_run_policy` text NOT NULL,\n\t`stop_policy_json` text,\n\t`created_by` text NOT NULL,\n\t`created_from_session_id` text,\n\t`last_run_at` integer,\n\t`next_run_at` integer,\n\t`run_count` integer NOT NULL,\n\t`created_at` integer NOT NULL,\n\t`updated_at` integer NOT NULL\n)"
+    },
+    {
+      "type": "table",
+      "name": "scheduled_task_create_request",
+      "tbl_name": "scheduled_task_create_request",
+      "sql": "CREATE TABLE `scheduled_task_create_request` (\n\t`request_id` text PRIMARY KEY NOT NULL,\n\t`task_id` text NOT NULL,\n\t`fingerprint` text NOT NULL\n)"
     },
     {
       "type": "table",
@@ -532,7 +562,7 @@
       "type": "table",
       "name": "tool_result",
       "tbl_name": "tool_result",
-      "sql": "CREATE TABLE `tool_result` (\r\n `id` text PRIMARY KEY NOT NULL, `session_id` text NOT NULL, `run_id` text NOT NULL,\r\n `tool_use_id` text NOT NULL, `tool_name` text NOT NULL, `source_kind` text NOT NULL,\r\n `source_id` text, `text` text NOT NULL, `total_chars` integer NOT NULL, `created_at` integer NOT NULL\r\n)"
+      "sql": "CREATE TABLE `tool_result` (\n `id` text PRIMARY KEY NOT NULL, `session_id` text NOT NULL, `run_id` text NOT NULL,\n `tool_use_id` text NOT NULL, `tool_name` text NOT NULL, `source_kind` text NOT NULL,\n `source_id` text, `text` text NOT NULL, `total_chars` integer NOT NULL, `created_at` integer NOT NULL\n)"
     },
     {
       "type": "table",
@@ -1388,6 +1418,98 @@
       "foreignKeys": []
     },
     {
+      "name": "ordinary_prompt_receipts",
+      "columns": [
+        {
+          "cid": 0,
+          "name": "input_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "cid": 1,
+          "name": "session_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 2,
+          "name": "fingerprint",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 3,
+          "name": "run_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreignKeys": []
+    },
+    {
+      "name": "ordinary_session_creations",
+      "columns": [
+        {
+          "cid": 0,
+          "name": "id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "cid": 1,
+          "name": "fingerprint",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 2,
+          "name": "cwd",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 3,
+          "name": "project_path",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 4,
+          "name": "settings_json",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 5,
+          "name": "completed",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": "false",
+          "pk": 0
+        }
+      ],
+      "foreignKeys": []
+    },
+    {
       "name": "permission_request",
       "columns": [
         {
@@ -1886,6 +2008,44 @@
           "notnull": 1,
           "dflt_value": null,
           "pk": 0
+        },
+        {
+          "cid": 15,
+          "name": "original_target_json",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreignKeys": []
+    },
+    {
+      "name": "scheduled_run_request",
+      "columns": [
+        {
+          "cid": 0,
+          "name": "request_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "cid": 1,
+          "name": "task_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 2,
+          "name": "run_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
         }
       ],
       "foreignKeys": []
@@ -2105,6 +2265,36 @@
           "cid": 26,
           "name": "updated_at",
           "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreignKeys": []
+    },
+    {
+      "name": "scheduled_task_create_request",
+      "columns": [
+        {
+          "cid": 0,
+          "name": "request_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "cid": 1,
+          "name": "task_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "cid": 2,
+          "name": "fingerprint",
+          "type": "TEXT",
           "notnull": 1,
           "dflt_value": null,
           "pk": 0

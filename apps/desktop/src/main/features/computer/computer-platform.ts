@@ -27,7 +27,10 @@ export interface ComputerApps<Window extends ComputerWindow> {
 }
 
 export class ComputerAppUnavailableError extends Error {
-  constructor(message: string, readonly reason: "desktop_unavailable" | "window_restricted" | "app_changed") {
+  constructor(
+    message: string,
+    readonly reason: "desktop_unavailable" | "window_restricted" | "app_changed"
+  ) {
     super(message)
   }
 }
@@ -73,7 +76,10 @@ export interface ComputerDriver {
 }
 
 export class ComputerDriverError extends Error {
-  constructor(message: string, readonly executionState: "not_started" | "unknown" = "not_started") {
+  constructor(
+    message: string,
+    readonly executionState: "not_started" | "unknown" = "not_started"
+  ) {
     super(message)
     this.name = "ComputerDriverError"
   }
@@ -95,20 +101,43 @@ export interface ComputerForegroundFrame {
   data: string
   width: number
   height: number
-  geometry: { left: number; top: number; width: number; height: number; dpi: number; monitor: string }
+  geometry: {
+    left: number
+    top: number
+    width: number
+    height: number
+    dpi: number
+    monitor: string
+  }
   /** Native pixels relative to the captured window, when only part of it was captured. */
   region?: ComputerCaptureRegion
   signature?: string
   focusIdentity?: string
 }
 
-export type ComputerForegroundRevokeReason = "focus_lost" | "physical_input" | "emergency_stop" |
-  "window_changed" | "desktop_unavailable" | "driver_lost" | "release_unverified"
+export type ComputerForegroundRevokeReason =
+  | "focus_lost"
+  | "physical_input"
+  | "emergency_stop"
+  | "window_changed"
+  | "desktop_unavailable"
+  | "driver_lost"
+  | "release_unverified"
 
-export interface ComputerForegroundRelease { released: boolean; exited: boolean }
-export interface ComputerForegroundResult { state: "sent" | "refused" | "unknown"; released: boolean }
+export interface ComputerForegroundRelease {
+  released: boolean
+  exited: boolean
+}
+export interface ComputerForegroundResult {
+  state: "sent" | "refused" | "unknown"
+  released: boolean
+}
 export interface ComputerForegroundLease {
-  perform(action: ComputerInputAction, frame: ComputerForegroundFrame | undefined, signal: AbortSignal): Promise<ComputerForegroundResult>
+  perform(
+    action: ComputerInputAction,
+    frame: ComputerForegroundFrame | undefined,
+    signal: AbortSignal
+  ): Promise<ComputerForegroundResult>
   release(): Promise<ComputerForegroundRelease>
 }
 export type ComputerForegroundCrop = {
@@ -121,11 +150,18 @@ export interface ComputerForeground<Window extends ComputerWindow> {
     signal: AbortSignal,
     crop?: ComputerForegroundCrop
   ): Promise<ComputerForegroundFrame>
-  enter(window: Window, onRevoked: (reason: ComputerForegroundRevokeReason) => void, signal: AbortSignal): Promise<ComputerForegroundLease>
+  enter(
+    window: Window,
+    onRevoked: (reason: ComputerForegroundRevokeReason) => void,
+    signal: AbortSignal
+  ): Promise<ComputerForegroundLease>
 }
 
 export class ComputerForegroundStartError extends Error {
-  constructor(message: string, readonly cleanup: ComputerForegroundRelease) {
+  constructor(
+    message: string,
+    readonly cleanup: ComputerForegroundRelease
+  ) {
     super(message)
   }
 }
@@ -185,10 +221,22 @@ export function cropFromFrame(
   }
 }
 
-export function sameCaptureEvidence(saved: ComputerForegroundFrame, latest: ComputerForegroundFrame): boolean {
+export function sameCaptureEvidence(
+  saved: ComputerForegroundFrame,
+  latest: ComputerForegroundFrame
+): boolean {
   const before = saved.geometry
   const after = latest.geometry
-  return saved.focusIdentity === latest.focusIdentity && saved.data === latest.data && saved.width === latest.width && saved.height === latest.height &&
-    before.left === after.left && before.top === after.top && before.width === after.width && before.height === after.height &&
-    before.monitor === after.monitor && before.dpi === after.dpi
+  return (
+    saved.focusIdentity === latest.focusIdentity &&
+    saved.data === latest.data &&
+    saved.width === latest.width &&
+    saved.height === latest.height &&
+    before.left === after.left &&
+    before.top === after.top &&
+    before.width === after.width &&
+    before.height === after.height &&
+    before.monitor === after.monitor &&
+    before.dpi === after.dpi
+  )
 }

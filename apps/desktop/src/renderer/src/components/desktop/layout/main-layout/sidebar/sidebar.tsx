@@ -44,6 +44,7 @@ import { Label } from "@renderer/components/ui/label"
 import { ScrollArea } from "@renderer/components/ui/scroll-area"
 import { cn } from "@renderer/lib/utils"
 import { isChannelSession, useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 import {
   groupImSessions,
   selectActiveSessionId,
@@ -58,6 +59,7 @@ import type { DesktopSidebarIcon } from "@vykor/protocol"
 import { useSessionActionDialogs } from "../../../conversation-page/session/session-action-dialogs"
 import { DaemonAutoStartCard } from "../daemon-autostart-card"
 import { SidebarNavigationButton, SidebarSectionHeader } from "./sidebar-controls"
+import { SidebarConnectionBanner } from "./sidebar-connection-banner"
 import {
   ArchivedSessionList,
   ImSessionGroup,
@@ -134,6 +136,9 @@ export function Sidebar({
   const imGroups = useMemo(() => groupImSessions(sessions), [sessions])
   const activeSessionId = useDesktopSessionStore(selectActiveSessionId)
   const loadStatus = useDesktopSessionStore(selectLoadStatus)
+  const refreshSidebar = useDesktopSessionStore(state => state.refreshSidebar)
+  const hasScopedSidebar = useDesktopSessionStore(state => Boolean(state.sidebarScope))
+  useSyncExternalStore(sidebarQuery.subscribe, sidebarQuery.revision)
   const selectOutsideProject = useDesktopSessionStore((state) => state.selectOutsideProject)
   const renameProject = useDesktopSessionStore((state) => state.renameProject)
   const togglePinProject = useDesktopSessionStore((state) => state.togglePinProject)
@@ -192,7 +197,7 @@ export function Sidebar({
   const runningRecent = recentSessions.some((session) => runningSessionIds.has(session.id))
 
   const extensions = useDesktopExtensions()
-  const brand = selectedBrand(extensions?.snapshot)
+  const brand = selectedBrand(extensions?.appearanceSnapshot ?? extensions?.snapshot)
   const notify = (): void => {
     void window.desktop.tray.notify({
       title: "Vykor",
@@ -533,6 +538,10 @@ export function Sidebar({
         </ScrollArea>
 
         <DaemonAutoStartCard />
+
+        {hasScopedSidebar && loadStatus !== "loading" && !sidebarQuery.connection ? (
+          <SidebarConnectionBanner reason={sidebarQuery.reason} onRetry={refreshSidebar} />
+        ) : null}
 
         <div className="flex min-w-0 items-center justify-between border-t border-sidebar-border/80 px-2 py-2">
           <Button

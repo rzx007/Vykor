@@ -2,6 +2,7 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { VykorApiError, type PluginArchivePreview } from "@rzx/client"
 import type { DesktopPluginInfo, DesktopPluginSnapshot } from "@shared/plugin-types"
 import { ExtensionContext } from "../../../shell/desktop-extensions/context"
 
@@ -16,13 +17,46 @@ const toastMocks = vi.hoisted(() => ({
 }))
 
 vi.mock("@renderer/lib/toast", () => ({ toast: toastMocks }))
+vi.mock("@renderer/stores/desktop-session/sidebar-query", () => ({
+  sidebarQuery: { revision: () => revision },
+  useSidebarConnection: () => connection,
+}))
 vi.mock("streamdown", () => ({
   Streamdown: ({ children }: { children: string }) => <div>{children}</div>,
 }))
 
 import { PluginManager, type PluginManagerProps } from "../plugin-manager"
 
-const snapshot = { cwd: "D:/project", plugins: [], warnings: [] }
+const snapshot: DesktopPluginSnapshot = { cwd: "D:/project", plugins: [], warnings: [] }
+let revision = 0
+const signal = new AbortController().signal
+const plugins = {
+  list: vi.fn(async () => snapshot),
+  marketplaceCatalog: vi.fn(async () => ({ entries: [], sources: [] }) as unknown),
+  previewArchive: vi.fn(),
+  installArchive: vi.fn(),
+  previewGit: vi.fn(),
+  installGit: vi.fn(),
+  enable: vi.fn(),
+  disable: vi.fn(),
+  uninstall: vi.fn(),
+}
+const connection = { signal, library: async () => "test-library", platform: { plugins } }
+const archive = new File(["archive contents"], "plugin.zip")
+function archivePreview(
+  displayName = "Archive Plugin",
+  overrides: Partial<PluginArchivePreview> = {}
+): PluginArchivePreview {
+  return {
+    archiveDigest: "archive-digest",
+    identity: { id: "archive.plugin", name: "archive", version: "1.0.0", displayName },
+    requestedPermissions: [],
+    approvalRequired: false,
+    inventory: {},
+    diagnostics: [],
+    ...overrides,
+  }
+}
 const plugin = (overrides: Partial<DesktopPluginInfo> = {}): DesktopPluginInfo => ({
   identity: { id: "alpha", name: "alpha", version: "1.0.0", displayName: "Alpha" },
   origin: "native",
@@ -69,6 +103,7 @@ describe("PluginManager archive import", () => {
   let props: PluginManagerProps
 
   beforeEach(() => {
+    revision = 0
     ;(
       globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
     ).IS_REACT_ACT_ENVIRONMENT = true
@@ -88,22 +123,17 @@ describe("PluginManager archive import", () => {
       removeEventListener: vi.fn(),
     }))
     vi.clearAllMocks()
+    Object.values(plugins).forEach((method) => method.mockReset())
+    plugins.list.mockResolvedValue(snapshot)
+    plugins.marketplaceCatalog.mockResolvedValue({ entries: [], sources: [] })
+    plugins.previewArchive.mockResolvedValue(archivePreview())
+    plugins.installArchive.mockResolvedValue({ message: "installed" })
     Object.defineProperty(window, "desktop", {
       configurable: true,
       value: {
         plugins: {
           loadIcon: vi.fn(async () => "data:image/png;base64,aGVsbG8="),
-          snapshot: vi.fn(async () => snapshot),
           reload: vi.fn(async () => snapshot),
-          importArchive: vi.fn(),
-          confirmArchive: vi.fn(),
-          cancelArchive: vi.fn(),
-          importGit: vi.fn(),
-          confirmGit: vi.fn(),
-          cancelGit: vi.fn(),
-          enable: vi.fn(),
-          disable: vi.fn(),
-          uninstall: vi.fn(),
         },
       },
     })
@@ -131,16 +161,14 @@ describe("PluginManager archive import", () => {
   const api = (): {
     snapshot: ReturnType<typeof vi.fn>
     reload: ReturnType<typeof vi.fn>
-    importArchive: ReturnType<typeof vi.fn>
-    confirmArchive: ReturnType<typeof vi.fn>
-    cancelArchive: ReturnType<typeof vi.fn>
-    importGit: ReturnType<typeof vi.fn>
-    confirmGit: ReturnType<typeof vi.fn>
-    cancelGit: ReturnType<typeof vi.fn>
+    previewArchive: ReturnType<typeof vi.fn>
+    installArchive: ReturnType<typeof vi.fn>
+    previewGit: ReturnType<typeof vi.fn>
+    installGit: ReturnType<typeof vi.fn>
     enable: ReturnType<typeof vi.fn>
     disable: ReturnType<typeof vi.fn>
     uninstall: ReturnType<typeof vi.fn>
-  } => window.desktop!.plugins as never
+  } => ({ ...window.desktop!.plugins, ...plugins, snapshot: plugins.list }) as never
 
   async function render(next: Partial<PluginManagerProps> = {}): Promise<void> {
     props = { ...props, ...next }
@@ -165,13 +193,21 @@ describe("PluginManager archive import", () => {
     })
   }
 
-  async function requestImport(): Promise<void> {
-    await render({ addRequest: props.addRequest + 1 })
+  async function requestImport(file: File | null = archive): Promise<void> {
+    const input = host.querySelector<HTMLInputElement>('input[type="file"]')!
+    const showPicker = vi.spyOn(input, "click").mockImplementation(() => {})
+    try {
+      await render({ addRequest: props.addRequest + 1 })
+      if (!file || !showPicker.mock.calls.length) return
+      Object.defineProperty(input, "files", { configurable: true, value: [file] })
+      await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })))
+    } finally {
+      showPicker.mockRestore()
+    }
   }
 
   it("reports only the active market detail so hidden installed content cannot restore the page heading", async () => {
-    Object.assign(window.desktop!.plugins, {
-      marketplaceCatalog: vi.fn(async () => ({
+    plugins.marketplaceCatalog.mockResolvedValue({
         sources: [],
         entries: [
           {
@@ -190,7 +226,6 @@ describe("PluginManager archive import", () => {
             },
           },
         ],
-      })),
     })
     const onDetailChange = vi.fn()
     await render({ onDetailChange })
@@ -251,7 +286,7 @@ describe("PluginManager archive import", () => {
       expect(marketTab).not.toBeNull()
       await act(async () => marketTab!.click())
       expect(marketTab?.getAttribute("aria-selected")).toBe("true")
-      expect(api().importArchive).not.toHaveBeenCalled()
+      expect(api().previewArchive).not.toHaveBeenCalled()
     } finally {
       if (previous) Object.defineProperty(window, "electron", previous)
       else delete (window as unknown as { electron?: unknown }).electron
@@ -272,26 +307,27 @@ describe("PluginManager archive import", () => {
     })
     api().snapshot.mockResolvedValue({ ...snapshot, plugins: [installed] })
     const operation = enabled ? api().disable : api().enable
-    operation.mockResolvedValue({ ...snapshot, plugins: [{ ...installed, enabled: !enabled }] })
+    operation.mockImplementation(async () => {
+      plugins.list.mockResolvedValue({ ...snapshot, plugins: [{ ...installed, enabled: !enabled }] })
+      return { message: "updated" }
+    })
     await render()
 
     expect(host.querySelector(`[aria-label="查看 ${name} 详情"]`)).not.toBeNull()
     expect(host.querySelector(`[aria-label="更新${name}"]`)).toBeNull()
-    expect(api().importArchive).not.toHaveBeenCalled()
+    expect(api().previewArchive).not.toHaveBeenCalled()
     expect(api().uninstall).not.toHaveBeenCalled()
     await click(`${enabled ? "禁用" : "启用"} ${name}`)
-    expect(operation).toHaveBeenCalledWith({ cwd: "D:/project", pluginId: id })
+    expect(operation).toHaveBeenCalledWith(id, { cwd: "D:/project" }, { signal })
     expect(host.querySelector(`[aria-label="${enabled ? "启用" : "禁用"} ${name}"]`)).not.toBeNull()
     expect(props.notify).toHaveBeenCalledWith(`${name} 已${enabled ? "禁用" : "启用"}。`)
   })
 
   it("explains App permissions in the host approval dialog", async () => {
-    api().importArchive.mockResolvedValue({
-      status: "approval-required",
-      selectionId: "ui-selection",
-      pluginName: "UI Fixture",
+    api().previewArchive.mockResolvedValue(archivePreview("UI Fixture", {
+      approvalRequired: true,
       requestedPermissions: ["ui:render", "ui:invoke-own-tools", "pluginData:write"],
-    })
+    }))
     await render()
     await requestImport()
     expect(document.body.textContent).toContain("显示插件的隔离交互界面")
@@ -317,7 +353,11 @@ describe("PluginManager archive import", () => {
   })
 
   it("opens a Git install dialog from the top-menu request and installs with cwd", async () => {
-    api().importGit.mockResolvedValue({ status: "installed", pluginName: "Git Plugin", snapshot })
+    api().previewGit.mockResolvedValue({
+      identity: { id: "git", name: "Git Plugin", version: "1.0.0" },
+      sourceDigest: "preview-digest", requestedPermissions: [], approvalRequired: false,
+    })
+    api().installGit.mockResolvedValue({ message: "installed" })
     await render()
     await requestGitImport()
 
@@ -329,11 +369,15 @@ describe("PluginManager archive import", () => {
     await typeInto("Git ref", "v1.0.0")
     await click("安装")
 
-    expect(api().importGit).toHaveBeenCalledWith({
+    expect(api().previewGit).toHaveBeenCalledWith({
       cwd: "D:/project",
       url: "https://github.com/acme/plugin.git",
       ref: "v1.0.0",
-    })
+    }, { signal })
+    expect(api().installGit).toHaveBeenCalledExactlyOnceWith({
+      cwd: "D:/project", url: "https://github.com/acme/plugin.git", ref: "v1.0.0",
+      expectedSourceDigest: "preview-digest", approvedPermissions: [],
+    }, { signal })
     expect(props.notify).toHaveBeenCalledWith("Git Plugin 已安装或更新，将在下次对话中生效。")
   })
 
@@ -345,18 +389,17 @@ describe("PluginManager archive import", () => {
           resolveSnapshot = resolve
         })
     )
-    api().importArchive.mockResolvedValue({ status: "cancelled" })
     await render()
-    await render({ addRequest: 1 })
+    await requestImport()
 
-    expect(api().importArchive).not.toHaveBeenCalled()
+    expect(api().previewArchive).not.toHaveBeenCalled()
     await act(async () => {
       resolveSnapshot(snapshot)
       await Promise.resolve()
       await Promise.resolve()
     })
 
-    expect(api().importArchive).toHaveBeenCalledWith({ cwd: "D:/project" })
+    expect(api().previewArchive).toHaveBeenCalledWith({ cwd: "D:/project", archive }, { signal })
   })
 
   it("refreshes the market through a read instead of reloading active runtimes", async () => {
@@ -373,22 +416,22 @@ describe("PluginManager archive import", () => {
   });
 
   it("handles a refresh requested while an archive import is still in progress", async () => {
-    let finishImport!: (value: { status: "cancelled" }) => void;
-    api().importArchive.mockImplementationOnce(() => new Promise(resolve => { finishImport = resolve; }));
+    let finishImport!: (value: PluginArchivePreview) => void;
+    api().previewArchive.mockImplementationOnce(() => new Promise(resolve => { finishImport = resolve; }));
     await render();
     await requestImport();
     await render({ refreshRequest: 1 });
     api().snapshot.mockResolvedValue(populatedSnapshot);
 
-    await act(async () => { finishImport({ status: "cancelled" }); });
+    await act(async () => { finishImport(archivePreview("Archive Plugin", { approvalRequired: true })); });
 
     expect(host.textContent).toContain("Alpha");
     expect(api().snapshot).toHaveBeenCalledTimes(2);
   });
 
-  it("starts only one archive import while the picker request is busy", async () => {
-    let resolveImport!: (value: { status: "cancelled" }) => void
-    api().importArchive.mockImplementation(
+  it("queues the next selected file while the current archive preview is busy", async () => {
+    let resolveImport!: (value: PluginArchivePreview) => void
+    api().previewArchive.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           resolveImport = resolve
@@ -396,28 +439,29 @@ describe("PluginManager archive import", () => {
     )
     await render()
     await requestImport()
-    await requestImport()
+    const second = new File(["another archive"], "another.zip")
+    await requestImport(second)
 
-    expect(api().importArchive).toHaveBeenCalledTimes(1)
-    expect(api().importArchive).toHaveBeenCalledWith({ cwd: "D:/project" })
-    await act(async () => resolveImport({ status: "cancelled" }))
+    expect(api().previewArchive).toHaveBeenCalledTimes(1)
+    expect(api().previewArchive).toHaveBeenCalledWith({ cwd: "D:/project", archive }, { signal })
+    await act(async () => resolveImport(archivePreview()))
+    expect(api().previewArchive).toHaveBeenNthCalledWith(2, { cwd: "D:/project", archive: second }, { signal })
   })
 
   it("keeps cancellation silent", async () => {
-    api().importArchive.mockResolvedValue({ status: "cancelled" })
     await render()
-    await requestImport()
+    await requestImport(null)
 
+    expect(api().previewArchive).not.toHaveBeenCalled()
     expect(props.notify).not.toHaveBeenCalled()
     expect(document.querySelector('[role="alert"]')).toBeNull()
   })
 
   it("sends only the optional session permissions the user selected", async () => {
-    api().importArchive.mockResolvedValue({
-      status: "approval-required", selectionId: "records", pluginName: "记录",
+    api().previewArchive.mockResolvedValue(archivePreview("记录", {
+      approvalRequired: true,
       requestedPermissions: ["desktop:render", "desktop:session.readContent", "desktop:session.readSummary"],
-    })
-    api().confirmArchive.mockResolvedValue({ status: "installed", pluginName: "记录" })
+    }))
     await render()
     await requestImport()
     const summary = document.querySelector<HTMLElement>('[role="switch"][data-permission="desktop:session.readSummary"]')!
@@ -428,25 +472,25 @@ describe("PluginManager archive import", () => {
     await act(async () => content.click())
     await act(async () => summary.closest("label")!.click())
     expect(summary.getAttribute("aria-checked")).toBe("true")
-    expect(api().confirmArchive).not.toHaveBeenCalled()
+    expect(api().installArchive).not.toHaveBeenCalled()
     await click("安装")
-    expect(api().confirmArchive).toHaveBeenCalledWith({
-      cwd: "D:/project", selectionId: "records", optionalPermissions: ["desktop:session.readSummary"],
-    })
+    expect(api().installArchive).toHaveBeenCalledExactlyOnceWith({
+      cwd: "D:/project", archive, expectedArchiveDigest: "archive-digest",
+      approvedPermissions: ["desktop:render", "desktop:session.readSummary"],
+    }, { signal })
   })
 
   it("shows one accessible permission confirmation and confirms without resending permissions", async () => {
-    api().importArchive.mockResolvedValue({
-      status: "approval-required",
-      selectionId: "selection-1",
-      pluginName: "Archive Plugin",
+    api().previewArchive.mockResolvedValue(archivePreview("Archive Plugin", {
+      approvalRequired: true,
       requestedPermissions: [
         "filesystem:read:workspace",
         "network:api.example.com",
-        "network:api.example.com",
       ],
+    }))
+    api().installArchive.mockImplementationOnce(async () => {
+      api().snapshot.mockRejectedValueOnce(new Error("list unavailable"))
     })
-    api().confirmArchive.mockResolvedValue({ status: "installed", pluginName: "Archive Plugin" })
     await render()
     await requestImport()
 
@@ -467,62 +511,79 @@ describe("PluginManager archive import", () => {
 
     await click("安装")
 
-    expect(api().confirmArchive).toHaveBeenCalledWith({
-      cwd: "D:/project",
-      selectionId: "selection-1",
-    })
-    expect(api().cancelArchive).not.toHaveBeenCalled()
+    expect(api().installArchive).toHaveBeenCalledExactlyOnceWith({
+      cwd: "D:/project", archive, expectedArchiveDigest: "archive-digest",
+      approvedPermissions: ["filesystem:read:workspace", "network:api.example.com"],
+    }, { signal })
     expect(props.notify).toHaveBeenCalledWith(expect.stringContaining("插件列表可刷新"))
   })
 
-  it("cancels one pending permission selection exactly once", async () => {
-    api().importArchive.mockResolvedValue({
-      status: "approval-required",
-      selectionId: "selection-2",
-      pluginName: "Archive Plugin",
+  it("discards the selected archive when permission confirmation is cancelled", async () => {
+    api().previewArchive.mockResolvedValue(archivePreview("Archive Plugin", {
+      approvalRequired: true,
       requestedPermissions: ["process:node"],
-    })
+    }))
     await render()
     await requestImport()
 
     await click("取消")
 
-    expect(api().cancelArchive).toHaveBeenCalledTimes(1)
-    expect(api().cancelArchive).toHaveBeenCalledWith({ selectionId: "selection-2" })
+    expect(api().installArchive).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+  })
+
+  it("discards a preview received after switching to another project", async () => {
+    let finishPreview!: (value: PluginArchivePreview) => void
+    plugins.previewArchive.mockImplementationOnce(() => new Promise(resolve => { finishPreview = resolve }))
+    await render()
+    await requestImport()
+    await render({ projectPath: "D:/other-project" })
+
+    await act(async () => finishPreview(archivePreview()))
+
+    expect(plugins.installArchive).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+  })
+
+  it("does not reopen the system picker when the same window reconnects", async () => {
+    await render()
+    await requestImport(null)
+    const clickPicker = vi.spyOn(HTMLInputElement.prototype, "click")
+    try {
+      revision += 1
+      await render()
+      expect(clickPicker).not.toHaveBeenCalled()
+      expect(plugins.previewArchive).not.toHaveBeenCalled()
+    } finally {
+      clickPicker.mockRestore()
+    }
   })
 
   it("reports a failed import and allows another import", async () => {
-    api()
-      .importArchive.mockResolvedValueOnce({
-        status: "failed",
-        message: "压缩包无法安装",
-        details: [{ code: "plugin_archive_invalid", path: "plugin/manifest.json" }],
-      })
-      .mockResolvedValueOnce({ status: "installed", pluginName: "Retry Plugin", snapshot })
+    api().previewArchive
+      .mockRejectedValueOnce(new VykorApiError("压缩包无法安装", 400, { code: "plugin_archive_invalid" }))
+      .mockResolvedValueOnce(archivePreview("Retry Plugin"))
     await render()
     await requestImport()
 
-    expect(toastMocks.error).toHaveBeenCalledWith("压缩包无法安装", "plugin_archive_invalid")
+    expect(toastMocks.error).toHaveBeenCalledWith("导入插件包失败，请检查插件包后重试。", "plugin_archive_invalid")
 
     await requestImport()
-    expect(api().importArchive).toHaveBeenCalledTimes(2)
+    expect(api().previewArchive).toHaveBeenCalledTimes(2)
     expect(props.notify).toHaveBeenCalledWith("Retry Plugin 已安装或更新，将在下次对话中生效。")
   })
 
   it("treats an unknown result as a refreshable warning rather than installation", async () => {
-    api().importArchive.mockResolvedValue({
-      status: "unknown",
-      pluginName: "Uncertain Plugin",
-      message: "安装结果暂时无法确认，请刷新插件列表。",
-      details: [{ code: "plugin_archive_install_unknown" }],
-    })
+    api().installArchive.mockRejectedValueOnce(new TypeError("connection lost"))
     await render()
     await requestImport()
 
     expect(toastMocks.success).toHaveBeenCalledWith(
       "安装结果暂时无法确认，请刷新插件列表。",
-      "plugin_archive_install_unknown"
+      undefined
     )
+    expect(api().installArchive).toHaveBeenCalledOnce()
+    expect(api().snapshot).toHaveBeenLastCalledWith({ cwd: "D:/project", signal })
     expect(props.notify).not.toHaveBeenCalled()
   })
 
@@ -530,9 +591,8 @@ describe("PluginManager archive import", () => {
     const getItem = vi.spyOn(Storage.prototype, "getItem")
     const setItem = vi.spyOn(Storage.prototype, "setItem")
     const removeItem = vi.spyOn(Storage.prototype, "removeItem")
-    api().importArchive.mockResolvedValue({ status: "cancelled" })
     await render()
-    await requestImport()
+    await requestImport(null)
 
     expect(getItem).not.toHaveBeenCalled()
     expect(setItem).not.toHaveBeenCalled()
@@ -573,24 +633,24 @@ describe("PluginManager archive import", () => {
 
   it("disables a user plugin with its project context and updates the list snapshot", async () => {
     api().snapshot.mockResolvedValue(populatedSnapshot)
-    api().disable.mockResolvedValue({
-      ...populatedSnapshot,
-      plugins: populatedSnapshot.plugins.filter((item) => item.identity.id !== "alpha"),
+    api().disable.mockImplementation(async () => {
+      api().snapshot.mockResolvedValue({ ...populatedSnapshot, plugins: populatedSnapshot.plugins.filter((item) => item.identity.id !== "alpha") })
+      return { message: "disabled" }
     })
     await render()
 
     await click("禁用 Alpha")
 
-    expect(api().disable).toHaveBeenCalledWith({ cwd: "D:/project", pluginId: "alpha" })
+    expect(api().disable).toHaveBeenCalledWith("alpha", { cwd: "D:/project" }, { signal })
     expect(host.textContent).not.toContain("Alpha ·")
     expect(host.textContent).toContain("Beta")
   })
 
   it("uninstalls a user plugin through its confirmation dialog and updates the list snapshot", async () => {
     api().snapshot.mockResolvedValue(populatedSnapshot)
-    api().uninstall.mockResolvedValue({
-      ...populatedSnapshot,
-      plugins: populatedSnapshot.plugins.filter((item) => item.identity.id !== "alpha"),
+    api().uninstall.mockImplementation(async () => {
+      api().snapshot.mockResolvedValue({ ...populatedSnapshot, plugins: populatedSnapshot.plugins.filter((item) => item.identity.id !== "alpha") })
+      return { message: "uninstalled" }
     })
     await render()
 
@@ -601,7 +661,7 @@ describe("PluginManager archive import", () => {
     )
     await click("确认卸载")
 
-    expect(api().uninstall).toHaveBeenCalledWith({ cwd: "D:/project", pluginId: "alpha" })
+    expect(api().uninstall).toHaveBeenCalledWith("alpha", { cwd: "D:/project" }, { signal })
     expect(host.textContent).not.toContain("Alpha ·")
   })
 

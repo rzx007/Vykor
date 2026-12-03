@@ -1,82 +1,56 @@
-import { requireDesktopPluginAppService } from "../plugin-apps/service-runtime"
+import { stat } from "node:fs/promises"
+import { isAbsolute } from "node:path"
+import { mainDocumentOrigin } from "../../core/ipc/trusted-sender"
 import { IpcChannels } from "../../../shared/ipc-channels"
-import type {
-  CheckoutDesktopProjectBranchInput,
-  CloseDesktopAuxSessionInput,
-  DesktopSessionResyncRequest,
-  DesktopSessionUpdateAck,
-  CreateDesktopProjectBranchInput,
-  CreateDesktopSessionInput,
-  EditLatestDesktopPromptInput,
-  ForkDesktopSessionInput,
-  InterruptDesktopSessionInput,
-  PromoteDesktopQueuedPromptInput,
-  CancelDesktopQueuedPromptInput,
-  OpenDesktopAuxSessionInput,
-  PinDesktopSessionInput,
-  PinDesktopProjectInput,
-  RenameDesktopProjectInput,
-  RenameDesktopSessionInput,
-  ReplyDesktopPermissionInput,
-  SetDefaultDesktopProjectShellInput,
-  SendDesktopPromptInput,
-  SetDefaultDesktopModelInput,
-  SetDefaultDesktopPermissionModeInput,
-  UpdateDesktopSessionModelInput,
-  UpdateDesktopSessionPermissionModeInput,
-  UpdateDesktopSessionEffortInput,
-  UpdateDesktopSessionPluginSelectionInput,
-  GetDesktopContextUsageInput,
-  SearchSessionsOptions,
+import {
+  isRetryableSessionConnectionError,
+  type BindDesktopAgentSessionInput,
+  type ReplyDesktopComputerPermissionInput,
+  type SendDesktopPromptInput,
 } from "../../../shared/session-types"
 import type { IpcContribution } from "../../core/ipc/types"
 import { assertComputerSender, computerPromptOwner } from "../computer/ipc"
 import { desktopSessionService } from "./session-service"
+import { desktopRendererSessionAccess } from "./renderer-session-access"
 
 export const sessionIpcContribution: IpcContribution = {
   id: "session",
   register(ctx) {
-    // Includes local context preparation, before sendPrompt reaches daemon admission.
-    const promptSubmissions = new Map<string, Set<Promise<void>>>()
+    const claimSessionAccess = desktopRendererSessionAccess(ctx)
     return [
       {
-        channel: IpcChannels.sessionAgentActivity,
-        handler: (event, input) => desktopSessionService.readAgentActivity(
-          event.sender, input as import("../../../shared/session-types").ReadDesktopAgentActivityInput
-        ),
+        channel: IpcChannels.sessionConnect,
+        handler: async (event) => {
+          try {
+            return (await claimSessionAccess(event)).connection
+          } catch (error) {
+            if (!isRetryableSessionConnectionError(error)) throw error
+            return { retryableError: error.message }
+          }
+        },
       },
       {
-        channel: IpcChannels.workflowRead,
-        handler: (event, input) =>
-          desktopSessionService.readWorkflows(
-            event.sender,
-            input as import("../../../shared/workflow-types").DesktopWorkflowInput
-          ),
+        channel: IpcChannels.sessionHostInfo,
+        handler: () => desktopSessionService.sessionHostInfo(),
       },
       {
-        channel: IpcChannels.workflowCancel,
-        handler: (event, input) =>
-          desktopSessionService.cancelWorkflow(
-            event.sender,
-            input as import("../../../shared/workflow-types").DesktopWorkflowCancelInput
-          ),
-      },
-      {
-        channel: IpcChannels.activityOpen,
-        handler: (event) => desktopSessionService.openActivity(event.sender),
-      },
-      {
-        channel: IpcChannels.sessionBootstrap,
-        handler: () => desktopSessionService.bootstrap(),
-      },
-      {
-        channel: IpcChannels.sessionList,
-        handler: () => desktopSessionService.listSessions(),
-      },
-      {
-        channel: IpcChannels.sessionSearch,
-        handler: (_event, input) =>
-          desktopSessionService.searchSessions(input as SearchSessionsOptions),
+        channel: IpcChannels.sessionLocalProjectAvailability,
+        handler: (_event, paths) => {
+          if (
+            !Array.isArray(paths) ||
+            paths.length > 400 ||
+            !paths.every((path) => typeof path === "string" && isAbsolute(path))
+          )
+            throw new Error("项目目录必须使用本机绝对路径。")
+          return Promise.all(
+            paths.map((path) =>
+              stat(path).then(
+                (info) => info.isDirectory(),
+                () => false
+              )
+            )
+          )
+        },
       },
       {
         channel: IpcChannels.sessionDaemonStatus,
@@ -88,279 +62,122 @@ export const sessionIpcContribution: IpcContribution = {
       },
       {
         channel: IpcChannels.sessionReadLocalProjectDirectory,
-        handler: (_event, path) => desktopSessionService.readLocalProjectDirectory(String(path ?? "")),
+        handler: (_event, path) =>
+          desktopSessionService.readLocalProjectDirectory(String(path ?? "")),
       },
       {
-        channel: IpcChannels.sessionInspectProject,
-        handler: (_event, path) => desktopSessionService.inspectProject(String(path ?? "")),
-      },
-      {
-        channel: IpcChannels.sessionListCommands,
-        handler: (_event, cwd) => desktopSessionService.listCommands(String(cwd ?? "")),
-      },
-      {
-        channel: IpcChannels.sessionGetComposerCatalog,
-        handler: (_event, cwd, sessionId) =>
-          desktopSessionService.getComposerCatalog(String(cwd ?? ""), typeof sessionId === "string" ? sessionId : undefined),
-      },
-      {
-        channel: IpcChannels.sessionCompact,
-        handler: (_event, input) =>
-          desktopSessionService.compactSession(
-            input as import("../../../shared/session-types").CompactDesktopSessionInput
-          ),
-      },
-      {
-        channel: IpcChannels.sessionGoalGet,
-        handler: (_event, input) =>
-          desktopSessionService.getGoal(
-            input as import("../../../shared/session-types").GetDesktopSessionGoalInput
-          ),
-      },
-      {
-        channel: IpcChannels.sessionMessagePartGet,
-        handler: (event, input) =>
-          desktopSessionService.getMessagePart(
-            input as import("../../../shared/session-types").GetDesktopMessagePartInput,
-            event.sender
-          ),
-      },
-      {
-        channel: IpcChannels.sessionToolImagePreview,
-        handler: (_event, input) =>
-          desktopSessionService.readToolImagePreview(
-            input as import("../../../shared/session-types").GetDesktopMessagePartInput
-          ),
-      },
-      {
-        channel: IpcChannels.sessionGoalCreate,
-        handler: (_event, input) =>
-          desktopSessionService.createGoal(
-            input as import("../../../shared/session-types").CreateDesktopSessionGoalInput
-          ),
-      },
-      {
-        channel: IpcChannels.sessionGoalUpdate,
-        handler: (_event, input) =>
-          desktopSessionService.updateGoal(
-            input as import("../../../shared/session-types").UpdateDesktopSessionGoalInput
-          ),
-      },
-      {
-        channel: IpcChannels.sessionGoalAction,
-        handler: async (_event, value) => {
-          const input = value as import("../../../shared/session-types").DesktopSessionGoalActionInput
-          if (input.action === "resume") {
-            while (promptSubmissions.has(input.sessionId)) {
-              await Promise.all(promptSubmissions.get(input.sessionId)!)
+        channel: IpcChannels.sessionBindHost,
+        handler: async (event, sessionId) => {
+          if (!mainDocumentOrigin(ctx, event)) throw new Error("只有可信主窗口可以绑定主会话。")
+          if (typeof sessionId !== "string") throw new Error("会话 ID 必须是文本。")
+          const id = sessionId
+          desktopSessionService.bindings.documentSignal(event.sender).throwIfAborted()
+          await desktopSessionService.subscriptions.bindPrimary(event.sender, id, async () => {
+            const access = await claimSessionAccess(event)
+            const client = access.scopedClient
+            return {
+              client,
+              access: {
+                client: access.client,
+                scopedSignal: access.signal,
+                getMessagePart: (messageId, partId, signal) =>
+                  client.sessions.getMessagePart(id, messageId, partId, { signal }),
+              },
             }
-          }
-          return desktopSessionService.goalAction(input)
+          })
         },
       },
       {
-        channel: IpcChannels.projectRename,
-        handler: (_event, input) =>
-          desktopSessionService.renameProject(input as RenameDesktopProjectInput),
+        channel: IpcChannels.sessionBindHostAgent,
+        handler: (event, input) => {
+          if (!mainDocumentOrigin(ctx, event)) throw new Error("只有可信主窗口可以绑定子智能体。")
+          return desktopSessionService.subscriptions.bindAgent(
+            event.sender,
+            input as BindDesktopAgentSessionInput,
+            () => claimSessionAccess(event)
+          )
+        },
       },
       {
-        channel: IpcChannels.projectSetPinned,
-        handler: (_event, input) =>
-          desktopSessionService.setProjectPinned(input as PinDesktopProjectInput),
+        channel: IpcChannels.sessionUnbindHostAgent,
+        handler: (event, bindingId) => {
+          if (!mainDocumentOrigin(ctx, event))
+            throw new Error("只有可信主窗口可以解除子智能体绑定。")
+          desktopSessionService.bindings.documentSignal(event.sender).throwIfAborted()
+          if (typeof bindingId !== "string") throw new Error("绑定 ID 必须是文本。")
+          desktopSessionService.subscriptions.closeAgentBinding(event.sender.id, bindingId)
+        },
       },
       {
-        channel: IpcChannels.projectSetDefaultShell,
-        handler: (_event, input) =>
-          desktopSessionService.setProjectDefaultShell(input as SetDefaultDesktopProjectShellInput),
-      },
-      {
-        channel: IpcChannels.projectRemove,
-        handler: (_event, path) => desktopSessionService.removeProject(String(path ?? "")),
-      },
-      {
-        channel: IpcChannels.projectRebind,
-        handler: (event, projectId) =>
-          desktopSessionService.rebindProject(event.sender, String(projectId ?? "")),
-      },
-      {
-        channel: IpcChannels.projectCheckoutBranch,
-        handler: (_event, input) =>
-          desktopSessionService.checkoutProjectBranch(input as CheckoutDesktopProjectBranchInput),
-      },
-      {
-        channel: IpcChannels.projectCreateBranch,
-        handler: (_event, input) =>
-          desktopSessionService.createProjectBranch(input as CreateDesktopProjectBranchInput),
-      },
-      {
-        channel: IpcChannels.sessionCreate,
-        handler: (_event, input) =>
-          desktopSessionService.createSession(input as CreateDesktopSessionInput),
-      },
-      {
-        channel: IpcChannels.sessionOpen,
-        handler: (event, sessionId) =>
-          desktopSessionService.openSession(event.sender, String(sessionId ?? "")),
-      },
-      {
-        channel: IpcChannels.sessionAuxOpen,
-        handler: (event, input) =>
-          desktopSessionService.openAuxSession(event.sender, input as OpenDesktopAuxSessionInput),
-      },
-      {
-        channel: IpcChannels.sessionAuxClose,
-        handler: (event, input) =>
-          desktopSessionService.closeAuxSession(
-            event.sender.id,
-            input as CloseDesktopAuxSessionInput
-          ),
-      },
-      {
-        channel: IpcChannels.sessionUpdateAck,
-        handler: (event, ack) =>
-          desktopSessionService.acknowledgeSessionUpdate(
-            event.sender.id,
-            ack as DesktopSessionUpdateAck
-          ),
-      },
-      {
-        channel: IpcChannels.sessionUpdateResync,
-        handler: (event, request) =>
-          desktopSessionService.requestSessionUpdateResync(
-            event.sender.id,
-            request as DesktopSessionResyncRequest
-          ),
-      },
-      {
-        channel: IpcChannels.sessionFork,
-        handler: (_event, input) =>
-          desktopSessionService.forkSession(input as ForkDesktopSessionInput),
-      },
-      {
-        channel: IpcChannels.sessionClose,
-        handler: (event) => desktopSessionService.closeSession(event.sender.id),
+        channel: IpcChannels.sessionUnbindHost,
+        handler: (event) => {
+          if (!mainDocumentOrigin(ctx, event)) throw new Error("只有可信主窗口可以解除主会话绑定。")
+          desktopSessionService.bindings.documentSignal(event.sender).throwIfAborted()
+          desktopSessionService.closeSession(event.sender.id)
+        },
       },
       {
         channel: IpcChannels.sessionSendPrompt,
-        handler: (event, input) => {
+        handler: async (event, input) => {
           const prompt = input as SendDesktopPromptInput
-          const submitting = (async () => {
-            if (!prompt.pluginAppContextIds?.length) {
-              const owner = prompt.delivery !== "steer" && prompt.expectedActiveRunId === undefined &&
-                computerPromptOwner(ctx, event, prompt.sessionId)
-              return owner
-                ? desktopSessionService.sendComputerPrompt(event.sender, prompt, owner.authorize, owner.signal, owner.interaction)
-                : desktopSessionService.sendPrompt(prompt)
-            }
-            const apps = requireDesktopPluginAppService()
-            if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !apps.isOwner(event.sender.id)) throw new Error("plugin_app_owner_unavailable")
-            const contexts = await apps.composerContext(event.sender.id, prompt.sessionId, prompt.pluginAppContextIds)
-            return desktopSessionService.sendPrompt(prompt, contexts)
-          })()
-          const pending = promptSubmissions.get(prompt.sessionId) ?? new Set<Promise<void>>()
-          pending.add(submitting)
-          promptSubmissions.set(prompt.sessionId, pending)
-          void submitting.finally(() => {
-            pending.delete(submitting)
-            if (!pending.size) promptSubmissions.delete(prompt.sessionId)
-          }).catch(() => {})
-          return submitting
+          const unavailable = "当前会话的电脑操作暂不可用，请在宿主绑定核实后重试。"
+          if (
+            prompt.requireComputer !== true ||
+            !mainDocumentOrigin(ctx, event) ||
+            prompt.pluginAppContextIds?.length ||
+            prompt.delivery === "steer" ||
+            prompt.expectedActiveRunId !== undefined
+          )
+            throw new Error(unavailable)
+          try {
+            await desktopSessionService.subscriptions.waitForPendingHostBinding(
+              event.sender.id,
+              prompt.sessionId
+            )
+          } catch (error) {
+            throw new Error(unavailable, { cause: error })
+          }
+          const owner = computerPromptOwner(ctx, event, prompt.sessionId)
+          if (!owner) throw new Error(unavailable)
+          if (prompt.attachments?.length) {
+            const binding = desktopSessionService.bindings.getOwnerSessionToken(
+              event.sender.id,
+              prompt.sessionId
+            )
+            if (!binding) throw new Error(unavailable)
+            const grant = await claimSessionAccess(event)
+            const signal = AbortSignal.any([binding, grant.signal, owner.signal])
+            await Promise.all(
+              prompt.attachments.map(({ assetId }) =>
+                grant.scopedClient.attachments.getScoped({ assetID: assetId }, { signal })
+              )
+            )
+            signal.throwIfAborted()
+          }
+          return desktopSessionService.sendComputerPrompt(
+            event.sender,
+            prompt,
+            owner.authorize,
+            owner.signal,
+            owner.interaction
+          )
         },
       },
       {
-        channel: IpcChannels.sessionCheckPromptAccepted,
-        handler: (_event, input) =>
-          desktopSessionService.checkPromptAccepted(
-            input as { sessionId: string; inputId: string }
-          ),
+        channel: IpcChannels.sessionCancelPendingComputerPrompt,
+        handler: (event, sessionId) =>
+          desktopSessionService.cancelPendingComputerPrompt(event.sender, String(sessionId ?? "")),
       },
       {
-        channel: IpcChannels.sessionEditLatestPrompt,
-        handler: (_event, input) =>
-          desktopSessionService.editLatestPrompt(input as EditLatestDesktopPromptInput),
-      },
-      {
-        channel: IpcChannels.sessionPromoteQueuedPrompt,
-        handler: (_event, input) =>
-          desktopSessionService.promoteQueuedPrompt(input as PromoteDesktopQueuedPromptInput),
-      },
-      {
-        channel: IpcChannels.sessionCancelQueuedPrompt,
-        handler: (_event, input) =>
-          desktopSessionService.cancelQueuedPrompt(input as CancelDesktopQueuedPromptInput),
-      },
-      {
-        channel: IpcChannels.sessionInterrupt,
-        handler: (_event, input) =>
-          desktopSessionService.interruptSession(input as InterruptDesktopSessionInput),
-      },
-      {
-        channel: IpcChannels.sessionReplyPermission,
+        channel: IpcChannels.sessionReplyComputerPermission,
         handler: (event, input) =>
-          desktopSessionService.replyPermission(input as ReplyDesktopPermissionInput, event.sender, () => {
-            assertComputerSender(ctx, event, event.senderFrame)
-          }),
-      },
-      {
-        channel: IpcChannels.sessionSetDefaultModel,
-        handler: (_event, input) =>
-          desktopSessionService.setDefaultModel(input as SetDefaultDesktopModelInput),
-      },
-      {
-        channel: IpcChannels.sessionSetDefaultPermissionMode,
-        handler: (_event, input) =>
-          desktopSessionService.setDefaultPermissionMode(
-            input as SetDefaultDesktopPermissionModeInput
+          desktopSessionService.replyComputerPermission(
+            input as ReplyDesktopComputerPermissionInput,
+            event.sender,
+            () => {
+              assertComputerSender(ctx, event, event.senderFrame)
+            }
           ),
-      },
-      {
-        channel: IpcChannels.sessionUpdateModel,
-        handler: (_event, input) =>
-          desktopSessionService.updateSessionModel(input as UpdateDesktopSessionModelInput),
-      },
-      {
-        channel: IpcChannels.sessionUpdatePermissionMode,
-        handler: (_event, input) =>
-          desktopSessionService.updateSessionPermissionMode(
-            input as UpdateDesktopSessionPermissionModeInput
-          ),
-      },
-      {
-        channel: IpcChannels.sessionUpdateEffort,
-        handler: (_event, input) =>
-          desktopSessionService.updateSessionEffort(input as UpdateDesktopSessionEffortInput),
-      },
-      {
-        channel: IpcChannels.sessionUpdatePluginSelection,
-        handler: (_event, input) =>
-          desktopSessionService.updateSessionPluginSelection(
-            input as UpdateDesktopSessionPluginSelectionInput
-          ),
-      },
-      {
-        channel: IpcChannels.sessionGetContextUsage,
-        handler: (_event, input) =>
-          desktopSessionService.getContextUsage(input as GetDesktopContextUsageInput),
-      },
-      {
-        channel: IpcChannels.sessionRename,
-        handler: (_event, input) =>
-          desktopSessionService.renameSession(input as RenameDesktopSessionInput),
-      },
-      {
-        channel: IpcChannels.sessionSetPinned,
-        handler: (_event, input) =>
-          desktopSessionService.setSessionPinned(input as PinDesktopSessionInput),
-      },
-      {
-        channel: IpcChannels.sessionArchive,
-        handler: (event, sessionId) =>
-          desktopSessionService.archiveSession(event.sender.id, String(sessionId ?? "")),
-      },
-      {
-        channel: IpcChannels.sessionDelete,
-        handler: (event, sessionId) =>
-          desktopSessionService.deleteSession(event.sender.id, String(sessionId ?? "")),
       },
     ]
   },

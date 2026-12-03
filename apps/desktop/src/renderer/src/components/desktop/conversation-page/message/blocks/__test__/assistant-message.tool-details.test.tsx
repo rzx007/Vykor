@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
-import { act } from "react"
+import { createHash } from "node:crypto"
+import { act, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { DesktopSessionPart } from "@shared/session-types"
+import { VykorApiError } from "@rzx/client"
+import { CURRENT_PROTOCOL_VERSION } from "@vykor/protocol"
 
 vi.mock("@renderer/stores/desktop-session", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@renderer/stores/desktop-session")>()
@@ -15,9 +18,32 @@ import { sourcePart as pluginSource } from "../../tool-details/__test__/plugin-u
 import { summarizePart } from "../../../../../../../../../../../packages/server/src/http/mappers/part-wire-view.js"
 import { buildAssistantContent } from "../../models/message-render-model"
 import { useToolDetails } from "../../tool-details/use-tool-details"
-import { ImageViewerProvider } from "@renderer/components/desktop/image-viewer/image-viewer-provider"
+import { ImageGalleryProvider, ImageViewerProvider, useConversationImageScope } from "@renderer/components/desktop/image-viewer/image-viewer-provider"
+import type { ImageSource } from "@renderer/components/desktop/image-viewer/image-source"
+import { ImageViewerPanel } from "@renderer/components/desktop/image-viewer/image-viewer-panel"
+import { useImagePreview } from "@renderer/components/desktop/image-viewer/use-chat-image-preview"
 
 import { ConversationScrollerProvider } from "../../../transcript/conversation-scroller"
+import { TranscriptAccess } from "../../../transcript/transcript-access"
+import type { SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
+import { SidebarQuery, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
+
+let detailConnection: SidebarConnection | undefined
+let readAccess: SessionReadAccess | undefined
+let readController: AbortController
+function stubToolDetails(readPart: SidebarConnection["readPart"], readPartImage?: SidebarConnection["readPartImage"], attachments?: SidebarConnection["attachments"]) {
+  detailConnection = { readPart, readPartImage, attachments, signal: new AbortController().signal } as SidebarConnection
+  readAccess = undefined
+}
+function scopeFor(sessionID?: string) {
+  if (!sessionID || !detailConnection) return undefined
+  if (readAccess?.sessionID !== sessionID) {
+    readController?.abort()
+    readController = new AbortController()
+    readAccess = { sessionID, connection: detailConnection, signal: readController.signal }
+  }
+  return readAccess
+}
 
 const openReadImage = vi.fn()
 
@@ -31,11 +57,13 @@ beforeEach(() => {
   document.body.append(container)
   root = createRoot(container)
 })
-afterEach(() => {
-  act(() => root.unmount())
+afterEach(async () => {
+  await act(async () => root.unmount())
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
   openReadImage.mockClear()
+  detailConnection = undefined
+  readAccess = undefined
   container.remove()
   delete document.documentElement.dataset.reducedMotion
   delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean })
@@ -64,25 +92,52 @@ function part(
   } as DesktopSessionPart
 }
 
+function OpenedReadImage({ source }: { source: ImageSource }) {
+  const { preview } = useImagePreview(source)
+  return preview && <output aria-label="大图已加载">{preview.bytes.byteLength}</output>
+}
+
+function TranscriptFixture({ parts, streaming, showToolSummary, onOpenFile, showTurn, showViewer = false, hideViewer = false }: {
+  parts: DesktopSessionPart[]
+  streaming: boolean
+  showToolSummary: boolean
+  showTurn: boolean
+  showViewer?: boolean
+  hideViewer?: boolean
+  onOpenFile: (path: string, line?: number) => void
+}) {
+  const sessionId = parts[0]?.sessionId
+  const read = scopeFor(sessionId)
+  const scopes = useConversationImageScope(sessionId, parts, undefined, read)
+  const [opened, setOpened] = useState<ImageSource>()
+  return <TranscriptAccess.Provider value={read}>
+    <ImageViewerProvider onOpenImage={(source) => { openReadImage(source); setOpened(source) }}>
+      <ImageGalleryProvider access={scopes} getGallery={() => undefined}>
+        {showTurn && <TooltipProvider><AssistantMessage
+          parts={parts}
+          streaming={streaming}
+          showToolSummary={showToolSummary}
+          onOpenFile={onOpenFile}
+          canOpenReview={false}
+          onOpenReview={vi.fn()}
+          onOpenTerminal={vi.fn()}
+        /></TooltipProvider>}
+      </ImageGalleryProvider>
+    </ImageViewerProvider>
+    {opened && !hideViewer && (showViewer
+      ? <ImageViewerPanel scopeId={`session:${sessionId}`} source={opened} />
+      : <OpenedReadImage source={opened} />)}
+  </TranscriptAccess.Provider>
+}
+
 function render(
   parts: DesktopSessionPart[],
   streaming = false,
   onOpenFile = vi.fn(),
-  showToolSummary = true
+  showToolSummary = true,
+  showTurn = true
 ) {
-  act(() =>
-    root.render(
-      <ImageViewerProvider onOpenImage={openReadImage}><TooltipProvider><AssistantMessage
-        parts={parts}
-        streaming={streaming}
-        showToolSummary={showToolSummary}
-        onOpenFile={onOpenFile}
-        canOpenReview={false}
-        onOpenReview={vi.fn()}
-        onOpenTerminal={vi.fn()}
-      /></TooltipProvider></ImageViewerProvider>
-    )
-  )
+  act(() => root.render(<TranscriptFixture {...{ parts, streaming, showToolSummary, onOpenFile, showTurn }} />))
 }
 
 function groupLabel(): Element | null {
@@ -426,59 +481,389 @@ describe("inline tool group status", () => {
 })
 
 describe("Read image previews", () => {
-  it("uses the canonical Read record when a legacy result has a null body", async () => {
-    const readToolImagePreview = vi.fn().mockResolvedValue({ bytes: new ArrayBuffer(8), mediaType: "image/png" })
-    vi.stubGlobal("desktop", { sessions: { readToolImagePreview } })
-    vi.stubGlobal("URL", { createObjectURL: vi.fn().mockReturnValue("blob:legacy"), revokeObjectURL: vi.fn() })
-    const call = part("Read", { file_path: "legacy.png" }, { output: { content: [{ type: "image", source: { type: "file", path: "legacy.png", mediaType: "image/png" } }] } })
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64")
+  const pngResponse = (bytes: Buffer<ArrayBuffer>) => new Response(bytes, {
+    headers: { "Content-Type": "image/png", "Content-Length": String(bytes.length) },
+  })
+  const response = () => pngResponse(png)
+  const output = (path: string) => ({ content: [{ type: "image", source: { type: "file", path, mediaType: "image/png" } }] })
+  const authorizations = (readPartImage: SidebarConnection["readPartImage"], readPart = vi.fn()) => {
+    stubToolDetails(readPart, readPartImage)
+    vi.stubGlobal("URL", { createObjectURL: vi.fn().mockReturnValue("blob:preview"), revokeObjectURL: vi.fn() })
+  }
+  const ids = (part: DesktopSessionPart) => ({ sessionID: part.sessionId, messageID: part.messageId, partID: part.id })
+
+  it("uses the original call when a legacy result has a null body", async () => {
+    const read = vi.fn().mockImplementation(response)
+    authorizations(read)
+    const call = part("Read", { file_path: "legacy.png" }, { output: output("C:/workspace/legacy.png") })
     const result = { ...call, id: "legacy-result", type: "tool_result", seq: 2, output: null } as DesktopSessionPart
     render([call, result])
     await act(async () => click("读取文件"))
-    expect(readToolImagePreview).toHaveBeenCalledWith({ sessionId: call.sessionId, messageId: call.messageId, partId: call.id })
+    expect(read).toHaveBeenCalledWith(expect.objectContaining(ids(call)), expect.any(AbortSignal))
   })
-  it("loads on expansion, keeps two previews open, and opens the existing viewer", async () => {
-    const readToolImagePreview = vi.fn().mockResolvedValue({ bytes: new ArrayBuffer(8), mediaType: "image/png" })
-    vi.stubGlobal("desktop", { sessions: { readToolImagePreview } })
-    vi.stubGlobal("URL", { createObjectURL: vi.fn().mockReturnValue("blob:preview"), revokeObjectURL: vi.fn() })
-    const first = part("Read", { file_path: "C:\\Temp\\first.png" })
-    const second = { ...part("Read", { file_path: "second.png" }), id: "read-2", seq: 2 }
+
+  it("uses a successful legacy result for an attachment reference with no extension", async () => {
+    const read = vi.fn().mockImplementation(response)
+    authorizations(read)
+    const call = part("Read", { file_path: "attachment://asset/photo" })
+    const result = { ...call, id: "legacy-image-result", type: "tool_result", seq: 2, output: output("C:/workspace/photo") } as DesktopSessionPart
+    render([call, result])
+    await act(async () => click("读取文件"))
+    expect(container.querySelector('img[alt="图片.png"]')).not.toBeNull()
+    expect(read).toHaveBeenCalledWith(expect.objectContaining(ids(result)), expect.any(AbortSignal))
+  })
+
+  it.each([
+    [{ file_path: "not-an-image.png" }, { content: [{ type: "text", text: "文本结果" }] }, "completed", "文本结果"],
+    [{ file_path: "not-an-image.png", info_only: true }, output("C:/workspace/not-an-image.png"), "completed", "结果"],
+    [{ file_path: "not-an-image.png" }, { ...output("C:/workspace/not-an-image.png"), isError: true }, "failed", "结果"],
+  ] as const)("keeps non-image Read details visible (%j)", async (input, saved, status, text) => {
+    const read = vi.fn()
+    authorizations(read)
+    render([part("Read", input, { output: saved, status })])
+    await act(async () => {
+      const details = container.querySelector<HTMLButtonElement>('[aria-label="查看读取结果"]')
+      if (details) details.click()
+      else click("读取文件")
+    })
+    expect(container.textContent).toContain(text)
+    expect(container.querySelector("img")).toBeNull()
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it("keeps the viewer authorized after collapse and row unmount while sharing the thumbnail read", async () => {
+    const read = vi.fn().mockImplementation(response)
+    authorizations(read)
+    const first = part("Read", { file_path: "C:/Temp/first.png" }, { output: output("C:/Temp/first.png") })
+    const second = { ...part("Read", { file_path: "second.png" }, { output: output("C:/Temp/second.png") }), id: "read-2", seq: 2 }
     render([first, second])
-    expect(readToolImagePreview).not.toHaveBeenCalled()
-    act(() => click("查看了内容"))
+    expect(read).not.toHaveBeenCalled()
+    click("查看了内容")
     await act(async () => click("first.png"))
-    expect(readToolImagePreview).toHaveBeenCalledWith({ sessionId: first.sessionId, messageId: first.messageId, partId: first.id })
+    expect(read).toHaveBeenCalledWith(expect.objectContaining(ids(first)), expect.any(AbortSignal))
     expect(container.querySelector('img[alt="first.png"]')).not.toBeNull()
-    await act(async () => { click("second.png") })
+    await act(async () => click("second.png"))
     expect(container.querySelectorAll("img")).toHaveLength(2)
-    act(() => container.querySelector<HTMLButtonElement>('[aria-label="查看图片 first.png"]')!.click())
-    expect(openReadImage).toHaveBeenCalledWith(expect.objectContaining({ kind: "file", path: "C:\\Temp\\first.png", mediaType: "image/png" }))
-    act(() => click("first.png"))
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="查看图片 first.png"]')!.click())
+    expect(openReadImage).toHaveBeenCalledWith(expect.objectContaining({ kind: "tool-read", sessionId: first.sessionId }))
+    expect(container.querySelector('output[aria-label="大图已加载"]')).not.toBeNull()
+    expect(read).toHaveBeenCalledTimes(2)
+    await act(async () => click("first.png"))
     expect(container.querySelector('img[alt="first.png"]')).toBeNull()
+    expect(container.querySelector('output[aria-label="大图已加载"]')).not.toBeNull()
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+    await act(async () => render([first, second], false, vi.fn(), true, false))
+    expect(container.querySelector("img")).toBeNull()
+    expect(container.querySelector('output[aria-label="大图已加载"]')).not.toBeNull()
+    expect(read).toHaveBeenCalledTimes(2)
+    await act(async () => readController.abort())
+    expect(container.querySelector("img, output")).toBeNull()
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview")
   })
+
   it("shows read failures and can retry", async () => {
-    const readToolImagePreview = vi.fn().mockRejectedValueOnce(new Error("图片文件已不存在")).mockResolvedValueOnce({ bytes: new ArrayBuffer(8), mediaType: "image/png" })
-    vi.stubGlobal("desktop", { sessions: { readToolImagePreview } })
-    vi.stubGlobal("URL", { createObjectURL: vi.fn().mockReturnValue("blob:retry"), revokeObjectURL: vi.fn() })
-    render([part("Read", { file_path: "missing.png" })])
+    const read = vi.fn().mockRejectedValueOnce(new Error("图片文件已不存在")).mockImplementation(response)
+    authorizations(read)
+    render([part("Read", { file_path: "missing.png" }, { output: output("C:/Temp/missing.png") })])
     await act(async () => click("读取文件"))
     expect(container.textContent).toContain("图片文件已不存在")
     await act(async () => click("重试"))
     expect(container.querySelector('img[alt="missing.png"]')).not.toBeNull()
   })
-  it("ignores a response after collapse", async () => {
-    let resolvePreview!: (preview: unknown) => void
-    const readToolImagePreview = vi.fn().mockReturnValue(new Promise(resolve => { resolvePreview = resolve }))
-    const createObjectURL = vi.fn()
-    vi.stubGlobal("desktop", { sessions: { readToolImagePreview } })
-    vi.stubGlobal("URL", { createObjectURL, revokeObjectURL: vi.fn() })
-    render([part("Read", { file_path: "late.png" })])
+
+  it("re-reads and refreshes both consumers after the thumbnail fails to decode", async () => {
+    const repaired = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAADklEQVR4nGP4DwYMEAoAU7oL9ZisIGcAAAAASUVORK5CYII=", "base64")
+    const read = vi.fn().mockImplementationOnce(response).mockImplementation(() => pngResponse(repaired))
+    authorizations(read)
+    vi.mocked(URL.createObjectURL).mockReturnValueOnce("blob:before").mockReturnValueOnce("blob:repaired")
+    render([part("Read", { file_path: "photo.png" }, { output: output("C:/Temp/photo.png") })])
     await act(async () => click("读取文件"))
-    expect(readToolImagePreview).toHaveBeenCalledTimes(1)
-    act(() => click("读取文件"))
-    await act(async () => resolvePreview({ bytes: new ArrayBuffer(8), mediaType: "image/png" }))
-    expect(createObjectURL).not.toHaveBeenCalled()
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="查看图片 photo.png"]')!.click())
+    const viewer = () => container.querySelector('output[aria-label="大图已加载"]')
+    expect(viewer()?.textContent).toBe(String(png.length))
+    expect(read).toHaveBeenCalledOnce()
+
+    await act(async () => container.querySelector("img")!.dispatchEvent(new Event("error")))
+    expect(container.textContent).toContain("图片无法显示")
+    await act(async () => click("重试"))
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:repaired")
+    expect(viewer()?.textContent).toBe(String(repaired.length))
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:before")
+  })
+
+  it.each([
+    { content: [{ type: "text", text: "new text".repeat(1000) }] },
+    { content: [{ type: "text", text: "error".repeat(1000) }], isError: true },
+    { content: [{ type: "text", text: "unknown".repeat(1000) }], executionState: "unknown" },
+  ])("revokes an open image when its same-timestamp output summary changes", async (changedOutput) => {
+    const read = vi.fn().mockImplementation(response)
+    const raw = part("Read", { file_path: "photo.png" }, {
+      output: { content: [{ type: "text", text: "old summary".repeat(1000) }, ...output("C:/Temp/photo.png").content] },
+    })
+    // Keep the changed detail read pending so only the observed summary can revoke the first image.
+    const details = vi.fn().mockResolvedValueOnce(raw).mockResolvedValueOnce(raw)
+      .mockReturnValue(new Promise(() => {}))
+    authorizations(read, details)
+    const summary = summarizePart(raw) as DesktopSessionPart
+    render([summary])
+    const expandDetails = () => container.querySelector<HTMLButtonElement>('[aria-label="查看读取结果"]')!.click()
+    await act(async () => expandDetails())
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="查看图片 photo.png"]')!.click())
+    expect(container.querySelector('output[aria-label="大图已加载"]')).not.toBeNull()
+    await act(async () => render([structuredClone(summary)], false, vi.fn(), true, false))
+    expect(container.querySelector('output[aria-label="大图已加载"]')).not.toBeNull()
+    await act(async () => render([structuredClone(summary)]))
+    await act(async () => expandDetails())
+    expect(details).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('img[alt="photo.png"]')).not.toBeNull()
+    const changed = summarizePart({ ...raw, output: changedOutput }) as DesktopSessionPart
+    expect(changed.bodyView?.output).toBe("preview")
+    expect(changed.updatedAt).toBe(summary.updatedAt)
+    await act(async () => render([changed]))
+    expect(container.querySelector('output[aria-label="大图已加载"]')).toBeNull()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview")
+    expect(details).toHaveBeenCalledTimes(3)
+    expect(read).toHaveBeenCalledOnce()
+  })
+
+  async function readWithViewer(record: DesktopSessionPart) {
+    await import("@renderer/components/desktop/image-viewer/image-viewer")
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} })
+    vi.stubGlobal("desktop", undefined)
+    let urlNumber = 0
+    vi.mocked(URL.createObjectURL).mockImplementation(() => `blob:current-${++urlNumber}`)
+    const update = (part: DesktopSessionPart, hideViewer = false) => root.render(
+      <TranscriptFixture parts={[part]} streaming={false} showToolSummary showTurn showViewer hideViewer={hideViewer} onOpenFile={vi.fn()} />
+    )
+    await act(async () => update(record))
+    return update
+  }
+
+  async function downloadReadImage(name: string, expectedBytes: Uint8Array) {
+    const open = container.querySelector<HTMLButtonElement>(`[aria-label="查看图片 ${name}"]`)
+    expect(open).not.toBeNull()
+    await act(async () => open!.click())
+    await downloadOpenImage(name, expectedBytes)
+  }
+
+  async function downloadOpenImage(name: string, expectedBytes: Uint8Array) {
+    const viewerImage = container.querySelector<HTMLImageElement>('[data-image-sheet] img')!
+    expect(viewerImage?.alt).toBe(name)
+    Object.defineProperties(viewerImage, { naturalWidth: { value: 2 }, naturalHeight: { value: 2 } })
+    await act(async () => viewerImage.dispatchEvent(new Event("load")))
+
+    let downloaded: { name: string; url: string } | undefined
+    const anchor = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      downloaded = { name: this.download, url: this.getAttribute("href")! }
+    })
+    const download = container.querySelector<HTMLButtonElement>('button[aria-label="下载原图"]')!
+    expect(download.disabled).toBe(false)
+    vi.useFakeTimers()
+    try {
+      await act(async () => download.click())
+      await act(async () => vi.advanceTimersByTimeAsync(1000))
+    } finally {
+      vi.useRealTimers()
+      anchor.mockRestore()
+    }
+    const objectUrl = vi.mocked(URL.createObjectURL)
+    expect(downloaded).toEqual({ name, url: objectUrl.mock.results.at(-1)?.value })
+    const [blob] = objectUrl.mock.calls.at(-1)!
+    expect(blob).toBeInstanceOf(Blob)
+    const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const file = new FileReader()
+      file.onload = () => resolve(file.result as ArrayBuffer)
+      file.onerror = () => reject(file.error)
+      file.readAsArrayBuffer(blob as Blob)
+    })
+    expect(Buffer.from(bytes)).toEqual(Buffer.from(expectedBytes))
+  }
+
+  const attachmentHash = createHash("sha256").update(png).digest("hex")
+  const attachmentInput = { file_path: "attachment://att_image/misleading.txt" }
+  const attachmentMeta = { id: "att_image", displayName: "结构图.png", sha256: attachmentHash,
+    sizeBytes: png.length, status: "ready" as const, mediaType: "image/png" }
+  function savedAttachmentRead() {
+    const path = `C:/private/attachments/blobs/${attachmentHash.slice(0, 2)}/${attachmentHash}`
+    return part("Read", attachmentInput, { output: { ...output(path), executionState: "completed",
+      compactSummary: "Read completed: attachment://att_image/misleading.txt; image" } })
+  }
+
+  it.each(["metadata missing", "bytes changed"] as const)(
+    "downloads a reopened historical Read under the fallback name when %s", async fail => {
+      const second = Buffer.from(png)
+      if (fail === "bytes changed") second[29] = second[29]! ^ 1
+      const read = vi.fn<SidebarConnection["readPartImage"]>()
+        .mockImplementationOnce(async () => response()).mockImplementation(async () => pngResponse(second))
+      const getScoped = vi.fn().mockResolvedValueOnce(attachmentMeta)
+      if (fail === "bytes changed") getScoped.mockResolvedValue(attachmentMeta)
+      else getScoped.mockRejectedValue(new VykorApiError("not found", 404, null))
+      authorizations(read)
+      stubToolDetails(vi.fn(), read, { getScoped } as unknown as SidebarConnection["attachments"])
+      const record = savedAttachmentRead()
+      const update = await readWithViewer(record)
+      const digest = vi.spyOn(crypto.subtle, "digest")
+      try {
+        await act(async () => {
+          click("读取文件")
+          await vi.waitFor(() => expect(digest).toHaveBeenCalledOnce())
+          await digest.mock.results[0]?.value
+        })
+        const open = container.querySelector<HTMLButtonElement>('[aria-label="查看图片 结构图.png"]')!
+        await act(async () => open.click())
+        expect(container.querySelector('[data-image-sheet] img')?.getAttribute("alt")).toBe("结构图.png")
+        await act(async () => click("读取文件"))
+        await act(async () => update(record, true))
+        expect(container.querySelector("img")).toBeNull()
+        await act(async () => {
+          update(record)
+        })
+        if (fail === "bytes changed") await act(async () => {
+          await vi.waitFor(() => expect(digest).toHaveBeenCalledTimes(2))
+          await digest.mock.results[1]?.value
+        })
+      } finally {
+        digest.mockRestore()
+      }
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(getScoped).toHaveBeenCalledTimes(2)
+      await downloadOpenImage("图片.png", second)
+    }
+  )
+
+  it("discards legacy Read bytes after a 401 before the session stream reports revocation", async () => {
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL = vi.fn(() => "blob:revoked")
+      static revokeObjectURL = vi.fn()
+    })
+    const endpoint = "/sessions/s1/messages/m1/parts/tool-1/image"
+    const fetchFixture = vi.fn<typeof fetch>(async input => {
+      switch (new URL(String(input)).pathname) {
+        case "/capabilities":
+          return Response.json({ serverVersion: "fixture", protocol: { version: CURRENT_PROTOCOL_VERSION },
+            features: { scopedSessionReads: 3, ordinarySessionPrompt: 3 } })
+        case endpoint:
+          return response()
+        case "/sessions/s1/attachments/att_image":
+          expect(readController.signal.aborted).toBe(false)
+          return Response.json({ error: "ordinary access revoked" }, { status: 401 })
+        default:
+          throw new Error("unexpected SDK request")
+      }
+    })
+    const query = new SidebarQuery(fetchFixture)
+    detailConnection = query.connect({ baseUrl: "http://127.0.0.1:4310", token: "vks1_" + "a".repeat(64) })
+    render([savedAttachmentRead()])
+    await act(async () => click("读取文件"))
+    expect(fetchFixture.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      "/capabilities", endpoint, "/sessions/s1/attachments/att_image",
+    ])
+    expect(readController.signal.aborted).toBe(false)
     expect(container.querySelector("img")).toBeNull()
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    expect(container.textContent).toContain("图片来源已失效")
+  })
+
+  it("downloads the current Read image under its current name when only the input needed details", async () => {
+    const secondPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAADklEQVR4nGP4DwYMEAoAU7oL9ZisIGcAAAAASUVORK5CYII=", "base64")
+    const first = part("Read", { file_path: "first.png", extra: "x".repeat(5000) }, { output: output("C:/Temp/first.png") })
+    const current = { ...first, output: output("C:/Temp/second.png") }
+    const details = vi.fn().mockResolvedValue(first)
+    const read = vi.fn().mockImplementationOnce(response).mockImplementation(() => pngResponse(secondPng))
+    authorizations(read, details)
+    const originalView = summarizePart(first) as DesktopSessionPart
+    const currentView = summarizePart(current) as DesktopSessionPart
+    expect(originalView.bodyView).toEqual({ input: "preview", output: "full" })
+    expect(currentView.updatedAt).toBe(originalView.updatedAt)
+    const update = await readWithViewer(originalView)
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="查看读取结果"]')!.click())
+    expect(container.querySelector('img[alt="first.png"]')).not.toBeNull()
+    await act(async () => update(currentView))
+    expect(container.querySelector('img[alt="first.png"]')).toBeNull()
+    expect(details).toHaveBeenCalledOnce()
+    await downloadReadImage("second.png", secondPng)
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ["saved name", "结构图.png"],
+    ["verified historical metadata", "结构图.png"],
+    ["missing historical metadata", "图片.png"],
+    ["mismatched historical bytes", "图片.png"],
+  ] as const)("downloads an attachment Read with %s", async (history, name) => {
+    const hash = createHash("sha256").update(png).digest("hex")
+    const input = { file_path: "attachment://att_image/misleading.txt" }
+    const storedPath = `C:/private/attachments/blobs/${hash.slice(0, 2)}/${hash}`
+    const result = {
+      content: [{ type: "image", source: { type: "file", path: storedPath, mediaType: "image/png", sizeBytes: png.length } }],
+      executionState: "completed",
+      compactSummary: history === "saved name" ? "Read completed: attachment://att_image/%E7%BB%93%E6%9E%84%E5%9B%BE.png; image"
+        : "Read completed: attachment://att_image/misleading.txt; image",
+      ...(history === "saved name" ? { metadata: { attachmentReadImage: { assetId: "att_image", displayName: "结构图.png" } } } : {}),
+    }
+    const served = Buffer.from(png)
+    if (history === "mismatched historical bytes") served[29] = served[29]! ^ 1
+    const getScoped = vi.fn(async () => {
+      if (history === "missing historical metadata") throw new Error("unavailable")
+      return { id: "att_image", displayName: "结构图.png", sha256: hash, sizeBytes: png.length, status: "ready", mediaType: "image/png" }
+    })
+    const read = vi.fn(async () => pngResponse(served))
+    authorizations(read)
+    stubToolDetails(vi.fn(), read, { getScoped } as unknown as SidebarConnection["attachments"])
+    const record = summarizePart(part("Read", input, { output: result })) as DesktopSessionPart
+    await readWithViewer(record)
+    const digest = vi.spyOn(crypto.subtle, "digest")
+    try {
+      await act(async () => {
+        click("读取文件")
+        if (history === "verified historical metadata" || history === "mismatched historical bytes") {
+          await vi.waitFor(() => expect(digest).toHaveBeenCalledOnce())
+          await digest.mock.results[0]?.value
+        }
+      })
+    } finally {
+      digest.mockRestore()
+    }
+    await downloadReadImage(name, served)
+    if (history === "saved name") expect(getScoped).not.toHaveBeenCalled()
+    else expect(getScoped).toHaveBeenCalledExactlyOnceWith({ assetID: "att_image", sessionID: "s1" }, { signal: expect.any(AbortSignal) })
+    expect(read).toHaveBeenCalledOnce()
+  })
+
+  it("shows a local upgrade message for a daemon without Read images", async () => {
+    const read = vi.fn().mockRejectedValue(new VykorApiError("unsupported", 426, null))
+    authorizations(read)
+    render([part("Read", { file_path: "old.png" }, { output: output("C:/Temp/old.png") })])
+    await act(async () => click("读取文件"))
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("请更新 daemon")
+    expect(container.querySelector("img")).toBeNull()
+  })
+
+  it("ignores a response after collapse", async () => {
+    let resolvePreview!: (value: Response) => void
+    const read = vi.fn().mockReturnValue(new Promise(resolve => { resolvePreview = resolve }))
+    authorizations(read)
+    render([part("Read", { file_path: "late.png" }, { output: output("C:/Temp/late.png") })])
+    await act(async () => click("读取文件"))
+    expect(read).toHaveBeenCalledTimes(1)
+    await act(async () => click("读取文件"))
+    await act(async () => resolvePreview(response()))
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    expect(container.querySelector("img")).toBeNull()
+  })
+
+  it("keeps the expanded wait state when an image Read completes", async () => {
+    const read = vi.fn().mockImplementation(response)
+    authorizations(read)
+    const call = part("Read", { file_path: "waiting.png" }, { status: "running" })
+    render([call])
+    click("读取文件")
+    expect(container.textContent).toContain("等待图片读取完成")
+    expect(read).not.toHaveBeenCalled()
+    await act(async () => render([{ ...call, status: "completed", output: output("C:/Temp/waiting.png") }]))
+    expect(container.querySelector('img[alt="waiting.png"]')).not.toBeNull()
   })
 })
 
@@ -486,7 +871,7 @@ describe("tool parameter and result display", () => {
   it("keeps preview semantics when a separate legacy Plugin UI result has null output", async () => {
     const full = { ...pluginSource, output: "CANONICAL_PLUGIN_BODY" }
     const getMessagePart = vi.fn().mockResolvedValue(full)
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     render([{ ...pluginSource, output: "PLUGIN_PREVIEW", bodyView: { input: "unavailable", output: "preview" } }, { ...pluginSource, id: "legacy-result", seq: 2, type: "tool_result", output: null, metadata: {} }])
     expect(container.textContent).toContain("结果预览")
     const details = container.querySelector("details")!
@@ -497,12 +882,12 @@ describe("tool parameter and result display", () => {
   it("reads only canonical bodies while live status and metadata stay owned by the current part", async () => {
     const source = part("Write", {}, { status: "failed", isError: true, metadata: { fact: "CURRENT_FACT" }, bodyView: { input: "preview", output: "unavailable" } })
     const getMessagePart = vi.fn().mockResolvedValue({ ...source, status: "completed", isError: false, metadata: { fact: "OLD_FACT" }, input: { content: "CANONICAL_BODY" }, output: "CANONICAL_OUTPUT" })
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     function Probe() {
       const detail = useToolDetails(source, undefined, true)
       return <p>{detail.call.status} {String(detail.call.isError)} {String(detail.call.metadata.fact)} {String(detail.call.input?.content ?? "")} {String(detail.call.output ?? "")}</p>
     }
-    await act(async () => { root.render(<Probe />) })
+    await act(async () => { root.render(<TranscriptAccess.Provider value={scopeFor(source.sessionId)}><Probe /></TranscriptAccess.Provider>) })
     expect(container.textContent).toContain("failed true CURRENT_FACT")
     expect(container.textContent).toContain("CANONICAL_BODY")
     expect(container.textContent).toContain("CANONICAL_OUTPUT")
@@ -528,7 +913,7 @@ describe("tool parameter and result display", () => {
   })
   it.each(["plugin", "image"] as const)("states unavailable %s detail without disguising the remaining preview", async kind => {
     const getMessagePart = vi.fn().mockRejectedValue(new Error("404 unavailable"))
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     const preview = kind === "plugin" ? { ...pluginSource, output: "REMAINING_PREVIEW", bodyView: { input: "unavailable", output: "preview" } } as DesktopSessionPart
       : part("ImageGeneration", {}, { status: "failed", metadata: { hostImageGeneration: true }, output: "REMAINING_PREVIEW", bodyView: { input: "full", output: "preview" } })
     render([preview])
@@ -543,7 +928,7 @@ describe("tool parameter and result display", () => {
     const full = part("Write", { content: "OLD_SCOPE_BODY" })
     const next = { ...full, sessionId: changed === "session" ? "s2" : full.sessionId, id: changed === "part" ? "part-2" : full.id, input: { content: "NEW_SCOPE_BODY" } }
     const getMessagePart = vi.fn().mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve })).mockResolvedValueOnce(next)
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     const preview = { ...full, input: { file_path: "a.ts" }, bodyView: { input: "preview", output: "unavailable" } } as DesktopSessionPart
     render([preview]); click("写入")
     await act(async () => { render([{ ...next, input: preview.input, bodyView: preview.bodyView }]); })
@@ -556,7 +941,7 @@ describe("tool parameter and result display", () => {
     let resolveOld!: (value: DesktopSessionPart) => void
     const full = part("Write", { content: "UNMOUNTED_BODY" })
     const getMessagePart = vi.fn().mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve })).mockResolvedValueOnce({ ...full, input: { content: "REOPENED_BODY" } })
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     const preview = { ...full, input: { file_path: "a.ts" }, bodyView: { input: "preview", output: "unavailable" } } as DesktopSessionPart
     render([preview]); click("写入")
     render([])
@@ -568,7 +953,7 @@ describe("tool parameter and result display", () => {
   it("marks Plugin UI result text as preview and reads the canonical body only on expansion", async () => {
     const full = { ...pluginSource, output: { content: [{ type: "text", text: "PLUGIN_FULL_BODY" }] } }
     const getMessagePart = vi.fn().mockResolvedValue(full)
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     render([{ ...pluginSource, output: { content: [{ type: "text", text: "PLUGIN_PREVIEW" }] }, bodyView: { input: "unavailable", output: "preview" } }])
     expect(container.textContent).toContain("结果预览")
     expect(getMessagePart).not.toHaveBeenCalled()
@@ -576,12 +961,12 @@ describe("tool parameter and result display", () => {
     expect(details).not.toBeNull()
     await act(async () => { details.open = true; details.dispatchEvent(new Event("toggle")); })
     expect(container.textContent).toContain("PLUGIN_FULL_BODY")
-    expect(getMessagePart).toHaveBeenCalledWith({ sessionId: "session", messageId: "message", partId: "part" })
+    expect(getMessagePart).toHaveBeenCalledWith({ sessionID: "session", messageID: "message", partID: "part" }, expect.any(AbortSignal))
   })
   it("marks previewed image failure output and reads it only when its existing details open", async () => {
     const full = part("ImageGeneration", { ratio: "16:9" }, { status: "failed", metadata: { hostImageGeneration: true }, output: "IMAGE_COMPLETE_ERROR" })
     const getMessagePart = vi.fn().mockResolvedValue(full)
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     render([{ ...full, output: "IMAGE_PREVIEW", bodyView: { input: "full", output: "preview" } }])
     expect(container.textContent).toContain("预览")
     expect(getMessagePart).not.toHaveBeenCalled()
@@ -594,7 +979,7 @@ describe("tool parameter and result display", () => {
     const running = part("Write", { content: "FULL_INPUT" }, { status: "running", output: undefined })
     const finished = { ...running, status, isError: status === "failed", output: { content: [{ type: "text", text: "NEW_TERMINAL_RESULT" }] } }
     const getMessagePart = vi.fn().mockResolvedValueOnce(running).mockResolvedValueOnce(finished)
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     const summary = { ...running, input: { file_path: "a.ts" }, bodyView: { input: "preview", output: "unavailable" } } as DesktopSessionPart
     render([summary])
     await act(async () => { click("写入"); })
@@ -608,7 +993,7 @@ describe("tool parameter and result display", () => {
     const running = part("Write", { content: "STALE_RUNNING" }, { status: "running", output: undefined })
     const completed = { ...running, status: "completed" as const, input: { content: "CURRENT_INPUT" }, output: "CURRENT_RESULT" }
     const getMessagePart = vi.fn().mockReturnValueOnce(new Promise(resolve => { resolveRunning = resolve })).mockResolvedValueOnce(completed)
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     const summary = { ...running, input: { file_path: "a.ts" }, bodyView: { input: "preview", output: "unavailable" } } as DesktopSessionPart
     render([summary]); click("写入")
     await act(async () => { render([{ ...completed, input: summary.input, bodyView: { input: "preview", output: "full" } } as DesktopSessionPart]); })
@@ -623,12 +1008,12 @@ describe("tool parameter and result display", () => {
   })
   it("loads full previewed arguments only after expansion and states unavailable detail", async () => {
     const getMessagePart = vi.fn().mockResolvedValue(part("Write", { content: "FULL_WRITE_BODY" }));
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } });
+    stubToolDetails(getMessagePart);
     render([part("Write", { file_path: "sample.ts" }, { bodyView: { input: "preview", output: "unavailable" } } as any)]);
     expect(getMessagePart).not.toHaveBeenCalled();
     await act(async () => { click("写入"); });
     expect(container.textContent).toContain("FULL_WRITE_BODY");
-    expect(getMessagePart).toHaveBeenCalledWith({ sessionId: "s1", messageId: "m1", partId: "tool-1" });
+    expect(getMessagePart).toHaveBeenCalledWith({ sessionID: "s1", messageID: "m1", partID: "tool-1" }, expect.any(AbortSignal));
     getMessagePart.mockRejectedValue(new Error("expired"));
     click("写入");
     await act(async () => { click("写入"); });
@@ -640,7 +1025,7 @@ describe("tool parameter and result display", () => {
     let resolveOld!: (value: DesktopSessionPart) => void
     const older = new Promise<DesktopSessionPart>(resolve => { resolveOld = resolve })
     const getMessagePart = vi.fn().mockReturnValueOnce(older).mockResolvedValueOnce(part("Write", { content: "CURRENT_FULL_BODY" }, { updatedAt: 3 }))
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     const summary = part("Write", { file_path: "sample.ts" }, { bodyView: { input: "preview", output: "unavailable" } } as any)
     render([summary])
     click("写入")
@@ -1082,7 +1467,7 @@ describe("tool parameter and result display", () => {
   it("opens a read file at its starting line without loading historical details", () => {
     const onOpenFile = vi.fn()
     const getMessagePart = vi.fn()
-    vi.stubGlobal("desktop", { sessions: { getMessagePart } })
+    stubToolDetails(getMessagePart)
     render([part("Read", { arguments: { file_path: "C:/workspace/source.ts", offset: 12 } }, {
       output: "HISTORICAL_CONTENT", bodyView: { input: "full", output: "preview" },
     })], false, onOpenFile)

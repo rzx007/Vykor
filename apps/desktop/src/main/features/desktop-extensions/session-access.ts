@@ -3,17 +3,14 @@ import {
   type SessionInputRecord,
   type SessionMessagePartRecord,
   type SessionMessageRecord,
-  type VykorClientState,
 } from "@rzx/client"
 import { readBrowserAnnotationContext } from "../../../shared/browser-annotation-context"
+import type { WindowPrimarySession } from "../session/window-session-bindings"
 
-/** Only the primary subscription may issue this reference. Its token changes on reconnect. */
-export interface ExtensionSession {
-  client: object
-  sessionId: string
+/** A projection of the verified Main binding, consumed by extension view methods. */
+export interface ExtensionSession extends Omit<WindowPrimarySession, "token" | "signal"> {
   token: object
   signal?: AbortSignal
-  state: VykorClientState
 }
 
 const unavailable = (): never => {

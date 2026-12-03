@@ -35,6 +35,7 @@ import type {
 } from "@shared/terminal-settings-types"
 import type { DesktopDetectedTerminalShell } from "@shared/terminal-types"
 import { TerminalTool, type TerminalPanelCommand } from "../../tools/terminal/terminal-tool"
+import { useTerminalAccess } from "../../tools/terminal/terminal-access"
 import { errorMessage } from "../shared/settings-error-message"
 
 const TERMINAL_FONT_OPTIONS = CODE_FONT_OPTIONS.filter((font) => font.source !== "system-generic")
@@ -53,7 +54,8 @@ export function TerminalSettings() {
   const [testing, setTesting] = useState(false)
   const [testTerminal, setTestTerminal] = useState<string | null>(null)
   const [testCommand, setTestCommand] = useState<TerminalPanelCommand | null>(null)
-  const testIds = useRef(new Set<string>())
+  const terminalApi = useTerminalAccess()
+  const testIds = useRef(new Map<string, NonNullable<typeof terminalApi>>())
   const locked = useRef(false)
   const selectedProject = useDesktopSessionStore(selectActiveWorkspaceProject)
   const { preferences: appearance, fontAvailability } = useAppearance()
@@ -92,7 +94,7 @@ export function TerminalSettings() {
   useEffect(() => {
     void load()
     return () => {
-      for (const id of testIds.current) void window.desktop.terminal.kill(id).catch(() => {})
+      for (const [id, api] of testIds.current) void api.close(id).catch(() => {})
     }
   }, [])
 
@@ -167,9 +169,9 @@ export function TerminalSettings() {
     setTestCommand(null)
     const ids = [...testIds.current]
     testIds.current.clear()
-    for (const id of ids) {
+    for (const [id, api] of ids) {
       try {
-        await window.desktop.terminal.kill(id)
+        await api.close(id)
       } catch (failure) {
         setError(errorMessage(failure))
       }
@@ -579,7 +581,7 @@ export function TerminalSettings() {
               openRequest={null}
               command={testCommand}
               onSessionUpsert={(record, activate) => {
-                testIds.current.add(record.id)
+                if (terminalApi && !terminalApi.signal.aborted) testIds.current.set(record.id, terminalApi)
                 if (activate) setTestTerminal(record.id)
               }}
               onSessionRemove={(id) => {

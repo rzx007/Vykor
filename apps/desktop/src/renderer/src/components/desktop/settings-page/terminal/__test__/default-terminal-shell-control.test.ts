@@ -133,20 +133,14 @@ const shells: DesktopDetectedTerminalShell[] = [
 
 function settingsSnapshot(defaultTerminalShellId: string | null): DesktopSettingsSnapshot {
   return {
-        notificationMode: "when_unfocused",
+    notificationMode: "when_unfocused",
     notificationSounds: {
       completed: "staplebops-01",
       needs_input: "staplebops-02",
       failed: "nope-03",
     },
-    agentEnvironment: "native",
-    showReasoning: true,
     browserDeveloperMode: false,
-    restartRequired: false,
     defaultOpenerId: null,
     defaultTerminalShellId,
-    customInstructions: "",
-    memoryEnabled: true,
-    autoExtractEnabled: true,
   }
 }

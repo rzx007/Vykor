@@ -1,9 +1,13 @@
+import { EventEmitter } from "node:events"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { SessionMessagePartRecord, VykorClientState } from "@rzx/client"
-import type { DesktopContributionCatalog, DesktopContributionEntry, DesktopContributionResource } from "@vykor/protocol"
+import { CURRENT_PROTOCOL_VERSION, DESKTOP_DOCUMENT_HEADER, type DesktopContributionCatalog, type DesktopContributionEntry, type DesktopContributionResource } from "@vykor/protocol"
+import { IpcChannels } from "../../../../shared/ipc-channels"
+import { sessionIpcContribution } from "../../session/ipc"
+import { desktopSessionService } from "../../session/session-service"
 import { DesktopExtensionService } from "../service"
 import { ExtensionPreferences } from "../preferences"
 import { DesktopExtensionDocumentStore } from "../documents"
@@ -38,6 +42,8 @@ const part = (
   type,
   text,
   status: "completed" as const,
+  createdAt: 1,
+  updatedAt: 1,
   metadata: {},
 })
 function chat() {
@@ -145,9 +151,11 @@ describe("desktop extension primary session projections", () => {
 const cleanups: (() => void)[] = []
 afterEach(() => {
   for (const fn of cleanups.splice(0)) fn()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   vi.useRealTimers()
 })
-function host() {
+function host(connected?: { primarySession: () => ReturnType<typeof desktopSessionService.bindings.primarySession>; client: object }) {
   const dir = mkdtempSync(join(tmpdir(), "desktop-session-"))
   const prefs = new ExtensionPreferences(dir),
     docs = new DesktopExtensionDocumentStore(new WindowDocumentBudget())
@@ -201,7 +209,6 @@ function host() {
     }
   })
   const changed = vi.fn()
-  const componentRevoked = vi.fn()
   const detail = vi.fn(async (_session: string, _message: string, _part: string, _signal: AbortSignal) =>
     sessionToolPart(state.primary, "m2", "tool"))
   const catalog = vi.fn(async () => ({
@@ -210,26 +217,33 @@ function host() {
     diagnostics: [],
     revision: state.revision,
   }))
-  const bytes = vi.fn(async (): Promise<DesktopContributionResource & { bytes: Uint8Array }> =>
+  const bytes = vi.fn(async (): Promise<DesktopContributionResource & { bytes: Uint8Array<ArrayBuffer> }> =>
     ({ ...resource, bytes: html }))
+  const grantSignal = new AbortController().signal
   const service = new DesktopExtensionService({
     preferences: prefs,
     defaultStorePath: dir,
     documents: docs,
     ownerEpoch: (id) => (id === 5 ? 0 : undefined),
-    primarySession: () => state.primary,
+    primarySession: connected?.primarySession ?? (() => ({
+      ...state.primary,
+      getMessagePart: (messageId, partId, signal) => detail(state.primary.sessionId, messageId, partId, signal),
+    })),
     onSessionUpdate: observe,
     sessionChanged: changed,
-    componentRevoked,
     changed: () => {},
     chooseFile: async () => null,
     getConnection: async () => ({
-      client: state.primary.client,
+      client: connected?.client ?? state.primary.client,
+      signal: grantSignal,
       storePath: dir,
-      getMessagePart: detail,
       resources: {
-        desktopCatalog: catalog,
-        desktopResource: bytes,
+        catalog,
+        readResource: bytes,
+        async *subscribe({ signal } = {}) {
+          yield { revision: state.revision }
+          if (!signal?.aborted) await new Promise<void>(resolve => signal?.addEventListener("abort", () => resolve(), { once: true }))
+        },
       },
     }),
   })
@@ -278,13 +292,204 @@ function host() {
     catalog,
     bytes,
     changed,
-    componentRevoked,
     observe,
     emit: () => onUpdate?.(5),
     listening: () => !!onUpdate,
   }
 }
-it("mounts approved code only in its owner toolbar and checks insertion again on confirmation", async () => {
+it("binds a scoped primary opened through IPC to extension reads without forwarding chat updates", async () => {
+  vi.useFakeTimers()
+  const mainFrame = { url: "vykor-desktop://app/index.html#/" }
+  const owner = Object.assign(new EventEmitter(), {
+    id: 5, mainFrame, isDestroyed: () => false, send: vi.fn(),
+    session: { webRequest: {
+      onBeforeRequest: vi.fn(), onBeforeSendHeaders: vi.fn(), onHeadersReceived: vi.fn(), onErrorOccurred: vi.fn(),
+    } },
+  })
+  const connections = desktopSessionService.connection
+  const nativeClient = {}
+  vi.spyOn(connections, "getClient").mockResolvedValue(nativeClient as never)
+  const token = "instance-token"
+  let connectionId: string
+  let closeRegistration: () => void
+  vi.spyOn(desktopSessionService, "daemonTransport").mockResolvedValue({
+    baseUrl: "http://127.0.0.1:4310",
+    token,
+    requestResponse: async (path: string, init: RequestInit) => {
+      expect(path).toBe("/session-access/desktop")
+      connectionId = JSON.parse(String(init.body)).clientId
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("ready\n"))
+          closeRegistration = () => controller.close()
+        },
+      }))
+    },
+  } as never)
+  const { subscriptions, bindings } = desktopSessionService
+  const snapshots = vi.fn()
+  const stopSnapshots = subscriptions.onOwnerSnapshot(snapshots)
+  cleanups.push(() => { owner.emit("destroyed"); stopSnapshots() })
+  const h = host({ client: nativeClient, primarySession: () => bindings.primarySession(owner.id) })
+  const bucket = h.state.primary.state.buckets.chat!
+  const session = { ...bucket.session!, cwd: "D:/repo", model: "fixture" }
+  const permission = {
+    id: "computer-approval", sessionId: session.id, toolName: "Computer", status: "pending",
+    payload: { computerApproval: true }, createdAt: 1, updatedAt: 1,
+  }
+  const changed = {
+    id: "e556", seq: 556, schemaVersion: 1, type: "session.updated", sessionId: session.id,
+    createdAt: 3, payload: { session: { ...session, title: "实时标题", updatedAt: 3 } },
+  }
+  const part = sessionToolPart(h.state.primary, "m2", "tool")
+  const parts = Object.values(bucket.partsByMessageId).flat().filter(value => value.type === "text" || value.type === "tool")
+  const detail = vi.fn(async (signal: AbortSignal) => {
+    signal.throwIfAborted()
+    return Response.json({ part: { ...part, output: { result: "scoped detail" } } })
+  })
+  const pendingSnapshot = Promise.withResolvers<Response>()
+  const snapshotRequested = Promise.withResolvers<void>()
+  let snapshotCount = 0
+  const lateReads: Array<{ signal: AbortSignal; resolve: (response: Response) => void }> = []
+  let race = false
+  let closeStream: (() => void) | undefined
+  const recovered = Promise.withResolvers<Response>()
+  vi.stubGlobal("fetch", async (input: string, init: RequestInit) => {
+    const url = new URL(input)
+    const headers = new Headers(init.headers)
+    expect(headers.get("origin")).toBe("vykor-desktop://app")
+    expect(headers.get(DESKTOP_DOCUMENT_HEADER)).toBe(connectionId)
+    if (url.pathname === "/capabilities") return Response.json({
+      serverVersion: "fixture", protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { scopedSessionReads: 2 },
+    })
+    expect(headers.get("authorization")).toBe("Bearer " + token)
+    if (race && /^\/sessions\/(chat|other)\/state$/.test(url.pathname)) return new Promise<Response>(resolve => {
+      lateReads.push({ signal: init.signal!, resolve })
+    })
+    if (url.pathname === "/sessions/chat/state") {
+      if (++snapshotCount > 1) return recovered.promise
+      snapshotRequested.resolve()
+      return pendingSnapshot.promise
+    }
+    if (url.pathname === "/sessions/outside/state")
+      return Response.json({ error: "Session is outside the credential scope" }, { status: 403 })
+    if (url.pathname === "/sessions/chat/messages/m2/parts/tool") return detail(init.signal!)
+    expect(url.pathname).toBe("/events/stream")
+    expect(url.searchParams.get("sessionId")).toBe("chat")
+    return new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(changed)}\n\n`))
+      const close = () => { controller.close(); init.signal!.removeEventListener("abort", close) }
+      closeStream = close
+      init.signal!.addEventListener("abort", close, { once: true })
+    } }), { headers: { "content-type": "text/event-stream" } })
+  })
+  const handlers = sessionIpcContribution.register({
+    paths: {}, windowManager: { getMain: () => ({ webContents: owner }) },
+  } as never)
+  const event = { sender: owner, senderFrame: mainFrame } as never
+  const openSession = handlers.find(item => item.channel === IpcChannels.sessionBindHost)!
+  await expect(openSession.handler({ sender: owner, senderFrame: { ...mainFrame } } as never, "chat")).rejects.toThrow(/可信主窗口/)
+  await expect(openSession.handler({ sender: owner, senderFrame: { url: "vykor-preview://local/file" } } as never, "chat")).rejects.toThrow(/可信主窗口/)
+  await expect(openSession.handler(event, { sessionId: "chat", runId: "forged", connected: true })).rejects.toThrow(/会话 ID/)
+  const unbind = handlers.find(item => item.channel === IpcChannels.sessionUnbindHost)!
+  expect(() => unbind.handler({ sender: owner, senderFrame: { ...mainFrame } } as never)).toThrow(/可信主窗口/)
+  const opening = openSession.handler(event, "chat")
+  await snapshotRequested.promise
+  try {
+    expect(bindings.getOwnerSessionId(owner.id)).toBeUndefined()
+    expect(bindings.getOwnerSessionToken(owner.id, session.id)).toBeUndefined()
+  } finally {
+    pendingSnapshot.resolve(Response.json({
+      cursor: 555, session, messages: bucket.messages, parts,
+      inputs: [], runs: [], attempts: [], permissions: [permission], tasks: [],
+    }))
+    await expect(opening).resolves.toBeUndefined()
+  }
+  expect(bindings.getOwnerSessionToken(owner.id, session.id)).toBeDefined()
+  expect(bindings.getOwnerPermission(owner.id, permission.id)).toEqual(permission)
+  const binding = await h.open("record")
+  await expect(h.request(binding, "session.readTool", { messageId: "m2", partId: "tool" }))
+    .resolves.toMatchObject({ output: { result: "scoped detail" } })
+  expect(detail).toHaveBeenCalledOnce()
+  await vi.advanceTimersByTimeAsync(100)
+  expect(snapshots).toHaveBeenCalledWith(owner.id, expect.objectContaining({
+    session: { id: session.id, status: session.status },
+  }))
+  expect(owner.send.mock.calls.filter(([channel]) => channel === "session:updated")).toEqual([])
+
+  const page = await h.request(binding, "session.readMessages", { limit: 1 }) as { nextCursor: string }
+  expect(page.nextCursor).toBeTruthy()
+  const draft = await h.request(binding, "composer.insert", { text: "断线前的草稿" }) as { actionId: string }
+  const started = Promise.withResolvers<AbortSignal>()
+  detail.mockImplementationOnce(signal => {
+    started.resolve(signal)
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }))
+  })
+  const pending = expect(h.request(binding, "session.readTool", { messageId: "m2", partId: "tool" })).rejects.toThrow()
+  const signal = await started.promise
+  closeStream!()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(bindings.getOwnerSessionToken(owner.id, session.id)).toBeUndefined()
+  expect(signal.aborted).toBe(true)
+  await pending
+  await expect(h.request(binding, "session.readMessages", { cursor: page.nextCursor })).rejects.toThrow()
+  const confirmOldDraft = { bindingId: binding, actionId: draft.actionId }
+  recovered.resolve(Response.json({
+    cursor: 556, session, messages: bucket.messages, parts,
+    inputs: [], runs: [], attempts: [], permissions: [permission], tasks: [],
+  }))
+  await vi.advanceTimersByTimeAsync(300)
+  expect(bindings.getOwnerSessionToken(owner.id, session.id)).toBeDefined()
+  await expect(h.service.confirmSessionAction(owner.id, confirmOldDraft)).rejects.toThrow()
+  await expect(h.request(binding, "session.readMessages", { cursor: page.nextCursor })).rejects.toThrow()
+  await expect(h.request(binding, "session.readSummary")).resolves.toMatchObject({ title: "标题" })
+
+  const connect = handlers.find(item => item.channel === IpcChannels.sessionConnect)!
+  const connected = await connect.handler(event)
+  const previousId = connectionId!
+  expect(connected).toEqual({ baseUrl: "http://127.0.0.1:4310", connectionId: previousId })
+  closeRegistration!()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(await connect.handler(event)).not.toEqual(connected)
+  expect(bindings.getOwnerSessionToken(owner.id, session.id)).toBeUndefined()
+  await expect(h.request(binding, "session.readSummary")).rejects.toThrow()
+  await expect(openSession.handler(event, "outside")).rejects.toMatchObject({ status: 403 })
+  expect(bindings.getOwnerSessionToken(owner.id, "outside")).toBeUndefined()
+
+  race = true
+  const openingAgain = (id: string) => Promise.resolve(openSession.handler(event, id))
+    .then(() => "bound", () => "superseded")
+  const openings: Array<Promise<string>> = []
+  let originalWait: Promise<unknown> | undefined
+  for (const id of ["chat", "other", "chat", "chat"]) {
+    openings.push(openingAgain(id))
+    await vi.waitFor(() => expect(lateReads).toHaveLength(openings.length))
+    if (openings.length === 1)
+      originalWait = expect(subscriptions.waitForPendingHostBinding(owner.id, "chat")).rejects.toThrow()
+  }
+  expect(bindings.primarySession(owner.id)).toBeUndefined()
+  expect(lateReads.map(read => read.signal.aborted)).toEqual([true, true, true, false])
+  await originalWait
+  const respond = (index: number, id: string, title: string) => lateReads[index]!.resolve(Response.json({
+    cursor: 600 + index, session: { ...session, id, title }, messages: [], parts: [],
+    inputs: [], runs: [], attempts: [], permissions: [], tasks: [],
+  }))
+  const waiting = subscriptions.waitForPendingHostBinding(owner.id, "chat")
+  respond(3, "chat", "Latest selection")
+  await expect(waiting).resolves.toBeUndefined()
+  expect(await openings[3]).toBe("bound")
+  const selected = bindings.primarySession(owner.id)
+  respond(0, "chat", "First selection")
+  respond(1, "other", "Different selection")
+  respond(2, "chat", "Previous selection")
+  expect(await Promise.all(openings.slice(0, 3))).toEqual(["superseded", "superseded", "superseded"])
+  expect(bindings.primarySession(owner.id)).toBe(selected)
+  expect(bindings.getOwnerSessionRecord(owner.id)?.title).toBe("Latest selection")
+  await unbind.handler(event)
+  expect(selected?.signal.aborted).toBe(true)
+})
+
+it("rejects same-page component execution even when the package has native approval", async () => {
   const h = host()
   const bytes = Buffer.from('import React from "react"; export default React.Fragment')
   const component = { resourceId: "templates:component", mimeType: "text/javascript" as const, sha256: hashAsset(bytes) }
@@ -295,37 +500,7 @@ it("mounts approved code only in its owner toolbar and checks insertion again on
   h.bytes.mockResolvedValue({ ...component, bytes })
   const { connectionGeneration } = await h.service.snapshot(5)
   const input = { key: h.key(entry.id), expectedPackageDigest: entry.packageDigest, sessionId: "chat", expectedConnectionGeneration: connectionGeneration }
-  await expect(h.service.mount(5, input)).rejects.toThrow()
-  h.bytes.mockImplementationOnce(async () => {
-    h.service.setSessionRoute(5, { sessionId: null })
-    h.service.setSessionRoute(5, { sessionId: "chat" })
-    return { ...component, bytes }
-  })
-  await expect(h.service.mountComponent(5, input)).rejects.toThrow()
-  const mounted = await h.service.mountComponent(5, input)
-  const request = { url: mounted.url, ownerId: 5, frameTreeNodeId: 1, mainFrameTreeNodeId: 1, method: "GET", resourceType: "script" }
-  expect(h.service.components.authorizeRequest(request)).toBe(true)
-  expect(h.service.components.authorizeRequest({ ...request, frameTreeNodeId: 2 })).toBe(false)
-  expect(h.service.components.authorizeRequest({ ...request, ownerId: 4 })).toBe(false)
-  expect(await h.service.components.respond(new Request(mounted.url)).text()).toBe(bytes.toString())
-  const action = (text = "template") => h.service.componentInsert(5, { bindingId: mounted.bindingId, text })
-  const first = await action()
-  await expect(action("second")).rejects.toThrow()
-  await expect(h.service.confirmSessionAction(5, first)).resolves.toEqual({ text: "template", sessionId: "chat" })
-  const cancelled = await action("cancel this")
-  h.service.discardSessionAction(5, cancelled)
-  const pending = await action()
-  entry.approvedCapabilities = caps.filter(cap => cap !== "desktop:composer.insert")
-  h.state.revision++
-  await expect(h.service.confirmSessionAction(5, pending)).rejects.toThrow()
-  await expect(action()).rejects.toThrow()
-  h.service.setSessionRoute(5, {sessionId: null})
-  h.service.setSessionRoute(5, {sessionId: "chat"})
-  await expect(action()).rejects.toThrow()
-  expect(h.service.components.authorizeRequest(request)).toBe(false)
-  expect(h.componentRevoked).toHaveBeenCalledWith(5, mounted.bindingId)
-  entry.approvedCapabilities = ["desktop:render"]
-  await expect(h.service.mountComponent(5, input)).rejects.toThrow()
+  await expect(h.service.mount(5, input)).rejects.toThrow("desktop_extension_native_component_unsupported")
 })
 it("pins primary-session views and isolates per-session state and page cursors", async () => {
   const h = host(),
@@ -382,8 +557,8 @@ it("reads the catalog once for a message page and again after fetching tool deta
   expect(h.detail).toHaveBeenCalledTimes(1)
 })
 it("fences pending tool responses across a same-name connection replacement and a partial grant revocation", async () => {
-  const h = host(),
-    view = await h.open("record")
+  const h = host()
+  let view = await h.open("record")
   await expect(
     h.request(view, "session.readTool", { messageId: "m1", partId: "tool" })
   ).rejects.toThrow()
@@ -415,6 +590,10 @@ it("fences pending tool responses across a same-name connection replacement and 
     release(sessionToolPart(h.state.primary, "m2", "tool"))
     await expect(waiting).rejects.toThrow()
     await h.service.snapshot(5)
+    if (change === "reconnect") {
+      await expect(h.request(view, "session.readSummary")).rejects.toThrow()
+      view = await h.open("record")
+    }
   }
   await expect(h.request(view, "session.readSummary")).resolves.toMatchObject({ title: "标题" })
   await expect(h.request(view, "session.readMessages")).rejects.toThrow()
@@ -446,6 +625,20 @@ it("coalesces both subscribed views over one primary listener and removes it on 
   await vi.advanceTimersByTimeAsync(200)
   expect(h.changed).toHaveBeenCalledTimes(2)
   expect(h.listening()).toBe(false)
+})
+
+it("delivers the latest session update after the catalog can be verified again", async () => {
+  const h = host()
+  const view = await h.open("record")
+  await h.request(view, "session.subscribe")
+  h.catalog.mockRejectedValueOnce(new Error("offline"))
+  await expect(h.service.snapshot(5)).resolves.toMatchObject({ online: false })
+  h.state.primary.state.lastSeq++
+  h.emit()
+  await new Promise(resolve => setTimeout(resolve, 250))
+  expect(h.changed).not.toHaveBeenCalled()
+  await expect(h.service.snapshot(5)).resolves.toMatchObject({ online: true })
+  await vi.waitFor(() => expect(h.changed).toHaveBeenCalledExactlyOnceWith(5, view))
 })
 it("consumes action tickets once, rejects changed session or grants, and validates plugin-wide settings", async () => {
   const h = host(),

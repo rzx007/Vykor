@@ -2,10 +2,14 @@ import type { AttachmentAssetRecord } from "@vykor/protocol";
 import { DEFAULT_ATTACHMENT_LIMITS } from "@vykor/services";
 import { AttachmentError } from "@vykor/services";
 import { describe, expect, it, vi } from "vitest";
+import { Hono } from "hono";
+import { SessionAccess } from "../../control/session-access.js";
 
 import {
   contentDisposition,
   createAttachmentRoutes,
+  createSessionAttachmentRoutes,
+  ordinaryAttachmentDrafts,
   type AttachmentRouteService,
 } from "../attachment.js";
 
@@ -57,6 +61,45 @@ function createService(
 }
 
 describe("attachment routes", () => {
+  it.each(["history", "draft"])("stops an in-flight %s download when its credential is revoked", async (source) => {
+    const access = new SessionAccess(() => [], id => id === "session" ? {
+      id, cwd: "E:/workspace", storage: "sqlite", status: "idle", model: "test", metadata: {},
+      createdAt: 1, updatedAt: 1,
+    } : undefined);
+    const grant = access.issue({ projectIds: [], includeUnassigned: true, operations: ["prompt"] });
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const cancel = vi.fn();
+    const service = createService({ openContent: vi.fn(async () => ({
+      asset, sha256: asset.sha256!, sizeBytes: asset.sizeBytes!, mediaType: asset.mediaType!,
+      content: new ReadableStream<Uint8Array>({ start(value) { controller = value; }, cancel }),
+    })) });
+    const app = new Hono();
+    app.use("*", async (c, next) => {
+      const denied = access.verify(c.req.raw, grant.token, c.req.path);
+      if (denied) return denied;
+      await next();
+    });
+    app.route("/attachments", createAttachmentRoutes(service, ordinaryAttachmentDrafts(access)));
+    app.route("/sessions", createSessionAttachmentRoutes(service, access, () => true));
+    if (source === "draft") {
+      const uploaded = await app.request("/attachments/drafts/draft-1", {
+        method: "POST", headers: { "x-vykor-filename": "test.png" }, body: "test",
+      });
+      expect(uploaded.status).toBe(201);
+    }
+    const response = await app.request(source === "history"
+      ? "/sessions/session/attachments/att_test/content" : "/attachments/drafts/assets/att_test/content");
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    controller.enqueue(bytes.subarray(0, 2));
+    expect((await reader.read()).value).toEqual(bytes.subarray(0, 2));
+    const pending = reader.read();
+    access.revoke(grant.id);
+    // Even a slow source must be cancelled without waiting for its next chunk.
+    await expect(pending).rejects.toThrow();
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+  });
+
   it("validates upload headers before consuming the body", async () => {
     const service = createService();
     const app = createAttachmentRoutes(service);

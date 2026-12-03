@@ -15,7 +15,7 @@ Client 不运行 Agent、不读 SQLite、不决定 prompt 是 steer 还是 queue
 
 ## 公开入口
 
-公开 `VykorClient` 只组装八个资源：`protocol`、`runtime`、`sessions`、`permissions`、`attachments`、`jobs`、`events`、`files`。`runtime` 只读取已有模型、Agent persona、技能和会话 MCP 能力；`files` 按会话提供有界的只读工作区访问，正文在打开文件后重新授权，不参与快照或事件同步。文件支持范围见 [Client SDK 使用指南](./client-sdk.md#会话工作区文件只读)。
+公开 `VykorClient` 组装 `protocol`、`runtime`、`sessions`、`permissions`、`attachments`、`jobs`、`events` 和 `files`，另提供普通会话的 `session` 和 `file` 读取入口。文件支持范围见 [Client SDK 使用指南](./client-sdk.md#会话工作区文件只读)。
 
 ```ts
 const client = new VykorClient({ baseUrl, token });
@@ -36,7 +36,7 @@ const jobs = await client.jobs.list();
 
 上例的 `daemonCwd` 和 `model` 由调用方提供，若 Run 需要权限回复，现有审批界面应在等待期间通过 `client.permissions.reply(requestId, { status: "approved", decision: "once" })` 处理。完整可运行示例见 [Client SDK 使用指南](./client-sdk.md)。`waitForRun` 返回指定 Run 的真实终态和消息；传入的 `AbortSignal` 只结束等待。底层 transport 类仍可作为 SDK 构件导入，但 `VykorClient` 实例不暴露 transport 属性；产品代码不应绕过资源接口直接拼 endpoint。
 
-CLI、TUI 和 Desktop 的普通 Agent 流程直接使用公开客户端。全局设置、渠道、MCP 与插件管理使用 `@vykor/daemon-admin` 的分组入口；桌面市场、终端与插件应用由 Desktop 各自功能调用同一个 daemon。Desktop 便签由主进程从本地 Markdown 和 SQLite 读取，经窗口与主进程之间的 IPC 返回。TUI 斜杠命令的分发与显示由 TUI 本地处理。 [管理入口](../packages/daemon-admin/README.md) · [Desktop 便签](../apps/desktop/src/main/features/notes/README.md) · [TUI 命令](../apps/frontend/src/hooks/commands/README.md)
+CLI、TUI 和 Desktop 的普通 Agent 流程直接使用公开客户端。全局设置、渠道、MCP、插件、市场和终端使用同一个 SDK 的具名资源，daemon 按连接原有凭据核对访问。可信桌面页面直读普通会话和获准扩展目录，仍持有管理连接的 Main 接收具名 IPC。Desktop 便签由主进程从本地 Markdown 和 SQLite 读取，经窗口与主进程之间的 IPC 返回。TUI 斜杠命令的分发与显示由 TUI 本地处理。 [SDK 资源](../packages/client/src/resources/README.md) · [Desktop 便签](../apps/desktop/src/main/features/notes/README.md) · [TUI 命令](../apps/frontend/src/hooks/commands/README.md)
 
 ## 首个请求前的协议握手
 
@@ -48,12 +48,14 @@ Resource method
   -> GET /capabilities
   -> checkProtocolCompatibility({ version: CURRENT_PROTOCOL_VERSION })
   -> 成功后缓存握手结果
-  -> 业务请求携带 x-vykor-protocol-version: 7
+  -> 业务请求携带 x-vykor-protocol-version: 8
 ```
 
-当前协议版本为 7，版本必须完全相等。缺少版本、版本不一致或响应格式错误都会在业务请求前失败；Client 不尝试 min/max 范围协商，也不降级到旧协议。
+当前协议版本为 8，版本必须完全相等。缺少版本、版本不一致或响应格式错误都会在业务请求前失败；Client 不尝试 min/max 范围协商，也不降级到旧协议。
 
 ## 单个 Session 的 snapshot-first attach
+
+Web 和 Desktop 的普通会话调用 `client.session.subscribe({ sessionID, signal })`。该入口在初次订阅和断流恢复时，通过已鉴权的 HTTP 请求核对会话库 ID。库相同则进入共用的快照读取，库变化则抛出 409，由页面替换客户端并重新授权。页面只接收该会话的合并视图，取消观察会关闭读取连接。
 
 `SessionSyncController` 是无 UI 框架依赖的同步控制器。给定 `sessionId` 时，它先建立完整基线，再接 live stream：
 
@@ -104,6 +106,8 @@ Reducer 以 durable `seq` 去重。text delta 是 transient event：它会立即
 TUI transcript 只从 Message + Part 派生，不扫描 `runtime.*` 日志猜文本。Frontend 或 Desktop 可以在这份状态外保存选中项、草稿、面板和连接提示，但不能把本地 UI 状态写成服务端 Run 真相。
 
 ## Prompt ID 与可靠重试
+
+普通会话写入在同一 SQLite 事务保存输入和受理回执。普通聊天的恢复入口用会话 ID、输入 ID、原始内容和库身份核对，记录可以在历史编辑后继续证明受理。普通创建先持久化身份和目录计划，再准备实际目录或 Git 工作树，最后在写入会话时标记创建完成。恢复查询只读，仍在准备的请求可以凭原参数继续。连接失效只结束页面的观察，不停止后台已受理的工作。[HTTP 路由与状态归属](../packages/server/src/http/routes/README.md)
 
 `client.sessions.admitPrompt()` 在调用方未提供 `id` 时生成一个 request ID，随后把它放入请求 body。服务端 HTTP body 中 `id` 仍是可选字段，可以为简单调用生成 ID。
 

@@ -1,4 +1,4 @@
-import type { StorageRetentionPolicy } from "@vykor/domain-contracts/maintenance";
+import type { DiagnosticRunError, StorageRetentionPolicy } from "@vykor/domain-contracts/maintenance";
 import {
   constants,
   cpSync,
@@ -35,6 +35,7 @@ import {
   type UsageSettings,
 } from "./usage-settings.js";
 import { MaintenanceCleanupService } from "./cleanup-settings.js";
+import type { CleanupResult } from "./query-models.js";
 import type { SessionCommandService } from "../session/session-command-service.js";
 import type { SettingsService } from "../settings-api.js";
 import {
@@ -46,7 +47,12 @@ import type { DaemonTerminalService } from "../../terminal/daemon-terminal-servi
 import { parsePortableSettings } from "../settings/settings-transfer.js";
 
 import { ApplicationError } from "../../shared/application-error.js";
-import { createMaintenancePolicyRepository } from "./maintenance-policy-repository.js";
+import { createMaintenancePolicyRepository, isUnambiguousStoragePolicyDatabase } from "./maintenance-policy-repository.js";
+import { readDiagnosticLogs } from "./diagnostic-logs.js";
+
+export type StoragePolicyRun = {
+  current?: Promise<{ skipped: boolean; result?: CleanupResult | null }>;
+};
 
 export type MaintenanceApplicationContext = {
   store: SessionStore;
@@ -57,6 +63,7 @@ export type MaintenanceApplicationContext = {
   readiness?: () => { phase: string; accepting: boolean } | undefined;
   logs?: () => unknown[];
   closeApplication?: () => Promise<void>;
+  storagePolicyRun?: StoragePolicyRun;
 };
 export function createMaintenanceApplicationService(
   context: MaintenanceApplicationContext,
@@ -70,6 +77,7 @@ export function createMaintenanceApplicationService(
       )
     : null;
   let detailedUntil = 0;
+  const policyRun = context.storagePolicyRun ?? {};
   const { readPolicy, savePolicy, readSettings, saveSettings } =
     createMaintenancePolicyRepository(context.store.path ?? "");
   function assertReady() {
@@ -84,6 +92,36 @@ export function createMaintenanceApplicationService(
     if (typeof context.store.path !== "string")
       throw new ApplicationError(501, "当前后台未提供持久存储维护。");
     if (write) assertReady();
+  }
+  function runPolicy(automatic: boolean) {
+    assertAvailable(true);
+    policyRun.current ??= runPolicyOnce(automatic).finally(() => { delete policyRun.current; });
+    return policyRun.current;
+  }
+  async function runPolicyOnce(automatic: boolean) {
+    try {
+      const policy = readPolicy();
+      if (!policy.enabled || !cleanup ||
+          (policy.lastRunAt !== null && Date.now() - policy.lastRunAt < 3_600_000))
+        return { skipped: true };
+      if (automatic && !isUnambiguousStoragePolicyDatabase(context.store.path)) return { skipped: true };
+      const currentPolicy = () => {
+        const readiness = context.readiness?.();
+        if (readiness && (readiness.phase !== "ready" || !readiness.accepting)) return;
+        const latest = readPolicy();
+        if (latest.enabled && latest.days === policy.days) return latest;
+      };
+      const preview = cleanup.preview({ kind: "session", olderThan: Date.now() - policy.days * 86_400_000 });
+      const result = preview.candidates.length ? await cleanup.execute({
+        previewId: preview.id,
+        ids: preview.candidates.map(candidate => candidate.id),
+      }, () => currentPolicy() !== undefined) : null;
+      const latest = currentPolicy();
+      if (latest) savePolicy({ ...latest, lastRunAt: Date.now() });
+      return { skipped: false, result };
+    } catch (error) {
+      throw maintenanceError(error);
+    }
   }
   async function restartPreview() {
     const sessions = context.store.sessions.list({ includeArchived: true });
@@ -126,7 +164,6 @@ export function createMaintenanceApplicationService(
       if (preview.runs.length || preview.tasks.length || preview.terminals.length)
         throw new ApplicationError(409, "任务、后台任务或终端尚未结束，请收尾后重试");
       return {
-        release: () => lease.release(),
         async close() {
           // Seal admission before releasing the barrier that shutdown drains.
           try {
@@ -173,7 +210,6 @@ export function createMaintenanceApplicationService(
       assertAvailable();
       return await restartPreview();
     },
-    holdRestart,
     async prepareDataRootMigration() {
       try { await (await holdRestart(true)).close(); return { prepared: true }; }
       catch (error) { throw maintenanceError(error); }
@@ -228,42 +264,15 @@ export function createMaintenanceApplicationService(
         throw maintenanceError(error);
       }
     },
-    async runPolicyCleanup(request: unknown = {}, signal?: AbortSignal) {
-      assertAvailable(true);
-      try {
-        const policy = readPolicy();
-        if (
-          !policy.enabled ||
-          !cleanup ||
-          (policy.lastRunAt !== null && Date.now() - policy.lastRunAt < 3600000)
-        )
-          return { skipped: true };
-        const preview = cleanup.preview({
-          kind: "session",
-          olderThan: Date.now() - policy.days * 86400000,
-        });
-        const result = preview.candidates.length
-          ? await cleanup.execute({
-              previewId: preview.id,
-              ids: preview.candidates.map((candidate) => candidate.id),
-            })
-          : null;
-        savePolicy({ ...readPolicy(), lastRunAt: Date.now() });
-        return { skipped: false, result };
-      } catch (error) {
-        throw maintenanceError(error);
-      }
+    async runPolicyCleanup(_request: unknown = {}, _signal?: AbortSignal) {
+      return runPolicy(false);
+    },
+    async runAutomaticPolicyCleanup() {
+      return runPolicy(true);
     },
     async readErrors(request: unknown = {}, signal?: AbortSignal) {
       assertAvailable();
-      const errors: Array<{
-        timestamp: number;
-        category: string;
-        sessionId: string;
-        runId: string;
-        level: "error" | "warn";
-        event: string;
-      }> = [];
+      const errors: DiagnosticRunError[] = [];
       for (const session of context.store.sessions.list({
         includeArchived: true,
       }))
@@ -363,22 +372,13 @@ export function createMaintenanceApplicationService(
     },
     async readLogs(request: unknown = {}, signal?: AbortSignal) {
       assertAvailable();
+      const logs = await readDiagnosticLogs(getLogsDir(), context.logs?.() ?? [], signal);
       return {
-        logs: (context.logs?.() ?? []).map((value) => {
-          if (detailedUntil > Date.now()) return value;
-          const row = value as Record<string, unknown>;
-          const {
-            toolName: _toolName,
-            requestId: _requestId,
-            method: _method,
-            ...basic
-          } = row;
-          return basic;
-        }),
-        scope: "当前服务启动以来最多1000条",
+        logs: detailedUntil > Date.now() ? logs : logs.map(({ toolName: _tool, method: _method, requestId: _request, ...basic }) => basic),
+        scope: "最多1000条脱敏运行日志",
       };
     },
-    async readUsage(request: unknown = {}, signal?: AbortSignal) {
+    async readUsage(request: unknown = {}, signal?: AbortSignal, allowsSession?: (sessionId: string) => boolean) {
       assertAvailable();
       try {
         const filter = request as UsageFilter;
@@ -391,7 +391,8 @@ export function createMaintenanceApplicationService(
           filter.from >= filter.to
         )
           throw new Error("开始时间必须早于结束时间");
-        return readUsageReport(context.store, filter, readSettings());
+        signal?.throwIfAborted();
+        return readUsageReport(context.store, filter, readSettings(), allowsSession);
       } catch (error) {
         throw maintenanceError(error);
       }

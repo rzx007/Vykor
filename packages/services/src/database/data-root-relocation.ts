@@ -82,7 +82,17 @@ function hostMetadata(text: string, path: (value: string) => string): string {
   };
   if (value.desktop !== undefined) {
     if (!record(value.desktop)) throw new Error("Invalid desktop metadata");
+    const beforePath = record(value.desktop.worktree) ? value.desktop.worktree.path : undefined;
     field(value.desktop, "settingsRoot"); tree(value.desktop);
+    if (record(value.desktop.worktree) && value.desktop.worktree.path !== beforePath && value.desktop.worktree.managedByDaemon === true) {
+      // The receiving filesystem may assign a different identity to the verified copy.
+      delete value.desktop.worktree.directoryIdentity;
+      value.desktop.worktree.relocated = true;
+    }
+    if (value.desktop.worktreeCleanup !== undefined) {
+      if (!record(value.desktop.worktreeCleanup)) throw new Error("Invalid worktree cleanup record");
+      field(value.desktop.worktreeCleanup, "path");
+    }
   }
   tree(value);
   if (value.scheduledTask !== undefined) {
@@ -194,6 +204,14 @@ export function relocateDatabasePaths(databasePath: string, moves: readonly Mana
         if (cwd !== row.cwd || metadataJson !== row.metadataJson || cwdRelative !== row.cwdRelative) { tx.update(schema.sessions).set({ cwd, cwdRelative, metadataJson }).where(eq(schema.sessions.id, row.id!)).run(); result.changed++; }
       }
       for (const row of locations) { const next = path(row.path); if (next !== row.path) { tx.update(schema.projectLocations).set({ path: next, normalizedPath: normalizeProjectPath(next) }).where(eq(schema.projectLocations.id, row.id)).run(); result.changed++; } }
+      for (const row of tx.select().from(schema.ordinarySessionCreations).all().filter(item => item.completed)) {
+        const cwd = path(row.cwd);
+        const projectPath = row.projectPath === null ? null : path(row.projectPath);
+        if (cwd !== row.cwd || projectPath !== row.projectPath) {
+          tx.update(schema.ordinarySessionCreations).set({ cwd, projectPath }).where(eq(schema.ordinarySessionCreations.id, row.id)).run();
+          result.changed++;
+        }
+      }
       for (const { row, cwd, metadataJson } of tasks) if (cwd !== row.cwd || metadataJson !== row.metadataJson) { tx.update(schema.sessionTasks).set({ cwd, metadataJson }).where(eq(schema.sessionTasks.id, row.id!)).run(); result.changed++; }
       for (const { row, projectPathsJson } of schedules) if (projectPathsJson !== row.projectPathsJson) { tx.update(schema.scheduledTasks).set({ projectPathsJson }).where(eq(schema.scheduledTasks.id, row.id)).run(); result.changed++; }
       for (const { row, snapshotJson } of flows) if (snapshotJson !== row.snapshotJson) { tx.update(schema.workflowRuns).set({ snapshotJson }).where(eq(schema.workflowRuns.runId, row.runId)).run(); result.changed++; }

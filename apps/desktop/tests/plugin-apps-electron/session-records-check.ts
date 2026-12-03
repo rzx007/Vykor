@@ -1,16 +1,19 @@
 import assert from "node:assert/strict"
-import { join } from "node:path"
 import type { BrowserWindow, WebFrameMain } from "electron"
+import type { VykorClient } from "@rzx/client"
 
 export function observeSessionTraffic() {
   const original = globalThis.fetch
   let paused = false, waiting = false
   let release: (() => void) | undefined
   const streams = new Map<string, number>()
+  const componentResources: string[] = []
   globalThis.fetch = async (input, init) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url)
     const session = url.searchParams.get("sessionId")
     if (url.pathname === "/events/stream" && session) streams.set(session, (streams.get(session) ?? 0) + 1)
+    if (url.pathname.startsWith("/plugins/example.session-records/desktop/resources/") &&
+      decodeURIComponent(url.pathname).endsWith(":component")) componentResources.push(url.pathname)
     const response = await original(input, init)
     if (paused && url.pathname === "/sessions/record-a/messages/record-a-2/parts/record-a-tool") {
       waiting = true
@@ -20,6 +23,7 @@ export function observeSessionTraffic() {
   }
   return {
     streams,
+    componentResources,
     delayDetail() { paused = true; waiting = false },
     hasDelayedResponse: () => waiting,
     releaseDetail() { paused = false; release?.() },
@@ -32,22 +36,30 @@ interface DesktopCheck {
   wait<T>(label: string, read: () => Promise<T | null | undefined | false>): Promise<T>
   click(label: string, selector?: string): Promise<void>
   frame(title: string): Promise<WebFrameMain>
-  daemonRequest(path: string, body: object, method?: string): Promise<{ archiveDigest?: string }>
+  daemonRequest(path: string, body: object, method?: string): Promise<unknown>
+  plugins: VykorClient["plugins"]
+  chooseArchive(name: string): Promise<void>
+  readArchive(name: string): Promise<File>
   profile: string
   traffic: ReturnType<typeof observeSessionTraffic>
 }
 
-export async function checkSessionRecords({ win, evaluate, wait, click, frame, daemonRequest, profile, traffic }: DesktopCheck) {
+export async function checkSessionRecords({ win, evaluate, wait, click, frame, daemonRequest, profile, plugins, chooseArchive, readArchive, traffic }: DesktopCheck) {
   const visibleText = (view: WebFrameMain) => view.executeJavaScript("document.body?.innerText ?? ''")
   const inView = async (title: string, expected: string) => {
-    return wait(title + "显示" + expected, async () => {
-      const view = await frame(title)
-      if (view.isDestroyed()) return false
-      let text: string
-      try { text = await visibleText(view) }
-      catch (error) { if (view.isDestroyed()) return false; throw error }
-      return text.includes(expected) ? view : false
-    })
+    let text: string | undefined
+    try {
+      return await wait(title + "显示" + expected, async () => {
+        const view = await frame(title)
+        if (view.isDestroyed()) return false
+        try { text = await visibleText(view) }
+        catch (error) { if (view.isDestroyed()) return false; throw error }
+        return text?.includes(expected) ? view : false
+      })
+    } catch (cause) {
+      if (text === undefined) throw cause
+      throw new Error(`${title} 未显示「${expected}」。子页面正文为 ${JSON.stringify(text.slice(0, 500))}`, { cause })
+    }
   }
   const inRow = async (view: WebFrameMain, id: string, label: string) => {
     await wait("记录按钮 " + label, () => view.executeJavaScript(`(() => {
@@ -62,11 +74,9 @@ export async function checkSessionRecords({ win, evaluate, wait, click, frame, d
     await click(title)
     await wait("进入 " + title, () => evaluate(`location.hash.includes('/conversation/${id}')`))
   }
-  await click("插件", "nav button")
-  await click("添加扩展")
-  await click("导入插件包")
-  await wait("真实原生组件运行权限提示", () => evaluate(
-    "document.querySelector('[role=alertdialog]')?.textContent.includes('在桌面界面中运行插件代码')"
+  await chooseArchive("records.zip")
+  await wait("原生组件当前不支持执行的权限提示", () => evaluate(
+    "document.querySelector('[role=alertdialog]')?.textContent.includes('声明原生界面组件（当前宿主暂不支持执行）')"
   ))
   for (const capability of ["session.readSummary", "session.readContent", "navigation.revealMessage", "composer.insert"]) {
     await wait("安装授权 " + capability, () => evaluate(`(() => {
@@ -83,37 +93,11 @@ export async function checkSessionRecords({ win, evaluate, wait, click, frame, d
   await wait("可编辑会话草稿", () => evaluate(`(() => { const e = Array.from(document.querySelectorAll('${draft}')).find(el => el.checkVisibility()); if(e){e.focus(); return true} })()`))
   await win.webContents.insertText("原有草稿。")
   await waitDraft("原有草稿。")
-  const chooseTemplate = () => wait("选择记录模板", () => evaluate(`(() => {
-    const select = document.querySelector('select[aria-label="选择记录模板"]')
-    if (!select?.checkVisibility() || select.disabled) return false
-    select.value = '整理讨论'
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-    return true
-  })()`))
-  await chooseTemplate()
-  await click("追加到草稿", "[role=alertdialog] button")
-  await waitDraft("请整理这次讨论的结论和待办事项。")
-  await wait("追加后继续编辑", () => evaluate("document.activeElement?.isContentEditable"))
-  await click("开始专注计时")
-  await wait("计时器实际走时", () => evaluate(
-    "document.querySelector('button[aria-label=暂停专注计时]')?.textContent.includes('24:')"
-  ))
-  const bounds = win.getBounds()
-  const [minWidth, minHeight] = win.getMinimumSize()
-  try {
-    win.setMinimumSize(400, minHeight)
-    win.setSize(570, bounds.height)
-    await click("更多右侧扩展")
-    await click("暂停专注计时")
-  } finally {
-    win.setMinimumSize(minWidth, minHeight)
-    win.setBounds(bounds)
+  const assertComponentsUnavailable = async () => {
+    assert.equal(await evaluate(`!!document.querySelector('select[aria-label="选择记录模板"],button[aria-label="开始专注计时"],button[aria-label="暂停专注计时"]')`), false)
+    assert.deepEqual(traffic.componentResources, [], "同页面组件资源不应被读取")
   }
-  const pausedTime = () => evaluate<string | null>("document.querySelector('button[aria-label=开始专注计时]')?.textContent ?? null")
-  const paused = await wait("拉宽后保留已暂停时间", async () => {
-    const value = await pausedTime()
-    return value?.includes("24:") && value
-  })
+  await assertComponentsUnavailable()
   await click("打开会话记录")
   const view = await inView("会话记录", "春天的记录第1条")
   assert.match(await visibleText(view), /105 条消息/)
@@ -152,7 +136,7 @@ export async function checkSessionRecords({ win, evaluate, wait, click, frame, d
   await wait("工具详情已从后台返回并被延迟", async () => traffic.hasDelayedResponse())
   try {
     await openChat("冬天的记录", "record-b")
-    await wait("另一会话独立计时", async () => (await pausedTime())?.includes("25:00"))
+    await assertComponentsUnavailable()
     await click("打开会话记录")
     const winter = await inView("会话记录", "冬天的记录第1条")
     traffic.releaseDetail()
@@ -160,7 +144,7 @@ export async function checkSessionRecords({ win, evaluate, wait, click, frame, d
     assert.doesNotMatch(await visibleText(winter), /春天|春季工具详情/)
     assert.equal(await winter.executeJavaScript("document.querySelector('#filter').value"), "")
     await openChat("春天的记录", "record-a")
-    await wait("返回原会话仍已暂停", async () => await pausedTime() === paused)
+    await assertComponentsUnavailable()
     const back = await inView("会话记录", "春天的记录第2条")
     assert.equal(back.frameTreeNodeId, original.frameTreeNodeId)
     assert.equal(await back.executeJavaScript("document.querySelector('#filter').value"), "第2条")
@@ -186,20 +170,17 @@ export async function checkSessionRecords({ win, evaluate, wait, click, frame, d
   await inView("当前会话摘要", "冬天的记录")
 
   // Re-approve the identical package with summary only, using the same install endpoint as the UI.
-  const archivePath = join(profile, "records.zip")
-  const preview = await daemonRequest("/plugins/archive/preview", { cwd: profile, archivePath })
+  const archive = await readArchive("records.zip")
+  const preview = await plugins.previewArchive({ cwd: profile, archive })
   assert.ok(preview.archiveDigest)
-  await daemonRequest("/plugins/archive/install", { cwd: profile, archivePath, expectedArchiveDigest: preview.archiveDigest,
+  await plugins.installArchive({ cwd: profile, archive, expectedArchiveDigest: preview.archiveDigest,
     approvedPermissions: ["desktop:render", "desktop:nativeComponent", "desktop:session.readSummary"], allowSourceChange: true })
   await click("打开会话记录")
   const limited = await inView("会话记录", "未批准读取会话正文")
   await wait("撤正文后冬天的摘要仍可读", async () => (await visibleText(limited)).includes("冬天的记录 · 2 条消息"))
   assert.doesNotMatch(await visibleText(limited), /冬天的记录第1条/)
   await click("对话", "[role=tab]")
-  if (await evaluate("document.querySelector('button[aria-label=更多左侧扩展]')?.checkVisibility()"))
-    await click("更多左侧扩展")
-  await chooseTemplate()
-  await wait("未授权时提示原因", () => evaluate("document.body.innerText.includes('此插件未获准插入草稿')"))
+  await assertComponentsUnavailable()
   assert.equal(await evaluate(`document.querySelector('[role=alertdialog]') !== null ||
     Array.from(document.querySelectorAll('${draft}')).some(e => e.textContent.includes('请整理这次讨论'))`), false)
   await openChat("春天的记录", "record-a")
@@ -212,7 +193,7 @@ export async function checkSessionRecords({ win, evaluate, wait, click, frame, d
     !win.webContents.mainFrame.framesInSubtree.some(f => !f.isDestroyed() && f.frameTreeNodeId === closedFrameId) &&
     await evaluate("!document.querySelector('[data-composer-extension]')"))
   // Read both conversations in the original version before upgrading with a reduced grant.
-  await daemonRequest("/plugins/archive/install", { cwd: profile, archivePath, expectedArchiveDigest: preview.archiveDigest,
+  await plugins.installArchive({ cwd: profile, archive, expectedArchiveDigest: preview.archiveDigest,
     approvedPermissions: ["desktop:render", "desktop:nativeComponent", "desktop:session.readSummary", "desktop:session.readContent"], allowSourceChange: true })
   await daemonRequest("/plugins/example.session-records/enable", { cwd: profile })
   await click("打开会话记录")
@@ -220,10 +201,10 @@ export async function checkSessionRecords({ win, evaluate, wait, click, frame, d
   await openChat("冬天的记录", "record-b")
   await click("打开会话记录")
   const winterNode = (await inView("会话记录", "冬天的记录第1条")).frameTreeNodeId
-  const updatePath = join(profile, "records-update.zip")
-  const update = await daemonRequest("/plugins/archive/preview", { cwd: profile, archivePath: updatePath })
+  const updateArchive = await readArchive("records-update.zip")
+  const update = await plugins.previewArchive({ cwd: profile, archive: updateArchive })
   assert.ok(update.archiveDigest)
-  await daemonRequest("/plugins/archive/install", { cwd: profile, archivePath: updatePath, expectedArchiveDigest: update.archiveDigest,
+  await plugins.installArchive({ cwd: profile, archive: updateArchive, expectedArchiveDigest: update.archiveDigest,
     approvedPermissions: ["desktop:render", "desktop:nativeComponent", "desktop:session.readSummary"], allowSourceChange: true })
   await wait("升级撤权同时释放已显示和已隐藏的旧记录页", async () =>
     !win.webContents.mainFrame.framesInSubtree.some(f => !f.isDestroyed() && [springNode, winterNode].includes(f.frameTreeNodeId)))
@@ -239,4 +220,5 @@ export async function checkSessionRecords({ win, evaluate, wait, click, frame, d
   assert.doesNotMatch(await visibleText(spring), /春天的记录第2条/)
   await daemonRequest("/plugins/example.session-records/disable", { cwd: profile })
   await wait("停用后释放会话视图和浮窗", () => evaluate("!document.querySelector('iframe[title=会话记录],iframe[title=记录面板],iframe[title=当前会话摘要]')"))
+  await assertComponentsUnavailable()
 }

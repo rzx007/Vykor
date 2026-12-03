@@ -569,6 +569,7 @@ export class DaemonAgentEventProjector {
     const parent = this.context.store.runs.getRun(event.context.parentRunId);
     if (!parent || parent.sessionId !== event.context.parentSessionId) throw new Error("Child parent Run not found or mismatched");
     const metadata: Record<string, unknown> = { parentRunId: parent.id };
+    if (parent.metadata.ordinarySessionPrompt === true) metadata.ordinarySessionPrompt = true;
     if (parent.metadata.goalId !== undefined) {
       const goal = typeof parent.metadata.goalId === "string" ? this.context.store.goals.getGoal(parent.metadata.goalId) : undefined;
       if (!goal || goal.status !== "active" || parent.metadata.goalObjectiveVersion !== goal.objectiveVersion)

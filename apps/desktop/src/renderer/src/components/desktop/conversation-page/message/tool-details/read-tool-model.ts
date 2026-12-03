@@ -1,9 +1,10 @@
 import type { DesktopSessionPart } from "@shared/session-types"
+import { safeImageMediaTypeFromName } from "@vykor/protocol"
+import { storedReadImageDisplay } from "@renderer/components/desktop/image-viewer/image-source"
 import { toolOutputText } from "../models/message-content"
-import { readImagePath } from "../attachments/read-image-preview"
+import { toolCallStatus } from "../models/message-render-model"
 
-export function readFileReference(call: DesktopSessionPart, result?: DesktopSessionPart) {
-  if (call.toolName !== "Read" || readImagePath(call)) return null
+function readInput(call: DesktopSessionPart) {
   let input = call.input
   for (let depth = 0; input && depth < 8; depth++) {
     const keys = Object.keys(input)
@@ -13,6 +14,28 @@ export function readFileReference(call: DesktopSessionPart, result?: DesktopSess
     if (!nested || typeof nested !== "object" || Array.isArray(nested)) break
     input = nested as Record<string, unknown>
   }
+  return input
+}
+
+export function readImageDetails(call: DesktopSessionPart, result?: DesktopSessionPart) {
+  if (call.toolName !== "Read" || call.bodyView?.input === "preview") return null
+  const input = readInput(call)
+  if (input?.info_only === true) return null
+  const status = toolCallStatus(call, result)
+  if (status === "pending" || status === "running") {
+    const path = input?.file_path
+    return typeof path === "string" && safeImageMediaTypeFromName(path)
+      ? { name: path.split(/[\\/]/).pop() || path, calling: true, part: call } : null
+  }
+  if (status !== "completed") return null
+  const part = result?.output != null ? result : call
+  const display = storedReadImageDisplay(part, input?.file_path)
+  return display ? { ...display, calling: false, part } : null
+}
+
+export function readFileReference(call: DesktopSessionPart, result?: DesktopSessionPart) {
+  if (call.toolName !== "Read" || readImageDetails(call, result)) return null
+  const input = readInput(call)
   const path = input?.file_path
   if (
     typeof path !== "string" ||

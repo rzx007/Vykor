@@ -34,7 +34,6 @@ export function useSessionEntryActions(
     entries: snapshot.entries.filter((entry) => entry.placement === placement),
     sessionId,
     connectionGeneration: snapshot.connectionGeneration,
-    extensionSessionGeneration: session.extensionSessionGeneration,
     open,
     error: failedSession === sessionId && (
       <span role="alert" className="text-xs text-destructive">

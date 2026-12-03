@@ -34,6 +34,9 @@ describe("SkillManagementService", () => {
   it("quietly skips removed project directories without hiding available skills", async () => {
     const root = await temp();
     const project = join(root, "valid");
+    const configDir = join(root, "config");
+    const managed = join(configDir, "workspaces", "2026-09-09", "managed");
+    await skill(join(managed, ".vykor", "skills", "internal.md"), "internal");
     const file = join(root, "not-a-directory");
     await writeFile(file, "file");
     await skill(join(project, ".vykor", "skills", "valid.md"), "valid");
@@ -42,14 +45,15 @@ describe("SkillManagementService", () => {
       { name: "Invalid parent", path: join(file, "child") },
       { name: "File", path: file },
       { name: "Valid", path: project },
+      { name: "Managed", path: managed },
     ];
     const service = createSkillManagementService({ projects: { list: () => registered },
-      configDir: join(root, "config"), standardSkillsDirs: [], bundledSkills: [bundled("builtin")] });
+      configDir, standardSkillsDirs: [], bundledSkills: [bundled("builtin")] });
     const snapshot = await service.list();
     expect(snapshot.warnings).toEqual([]);
     expect(snapshot.projects).toEqual([{ name: "Valid", path: project }]);
     expect(snapshot.skills.map(item => item.name)).toEqual(["builtin", "valid"]);
-    expect(registered).toHaveLength(4);
+    expect(registered).toHaveLength(5);
   });
   it("discovers registered project, agent, standard, personal, and bundled skills", async () => {
     const root = await temp();

@@ -29,6 +29,7 @@ import {
   SessionViewAnchor,
   useSessionViews,
 } from "../../shell/desktop-extensions/session-views"
+import { createConversationScrollState } from "../transcript/conversation-scroll-state"
 
 const record: DesktopExtensionEntry = {
   id: "records",
@@ -54,13 +55,12 @@ let root: Root,
   snapshot: DesktopExtensionSnapshot,
   host: ReturnType<typeof useSessionViews>
 const mount = vi.fn(),
-  mountComponent = vi.fn(),
-  componentInsert = vi.fn(),
   release = vi.fn(),
   save = vi.fn(),
   target = vi.fn(),
   confirm = vi.fn(),
-  discard = vi.fn()
+  discard = vi.fn(),
+  request = vi.fn()
 const revoked = new Set<(event: { bindingId: string }) => void>()
 function Page() {
   host = useSessionViews()
@@ -75,13 +75,20 @@ function Page() {
     </>
   )
 }
-const render = async (id: string, extensionGeneration: number | null = 1) => {
+const render = async (id: string) => {
   location.hash = "/conversation/" + id
   const session = emptySessionView(id)
-  session.extensionSessionGeneration = extensionGeneration ?? undefined
-  if (extensionGeneration === null) session.syncStatus = "reconnecting"
   await act(async () => {
-    useDesktopSessionStore.setState({ activeSessionId: id, sessionView: session })
+    const current = useDesktopSessionStore.getState().sessionReadAccess
+    useDesktopSessionStore.setState({
+      activeSessionId: id,
+      sessionView: session,
+      sessionReadAccess: current?.sessionID === id && !current.signal.aborted ? current : {
+        sessionID: id,
+        signal: new AbortController().signal,
+        connection: {} as NonNullable<typeof current>["connection"],
+      },
+    })
     root.render(
       <ExtensionContext.Provider
         value={{
@@ -140,11 +147,10 @@ beforeEach(() => {
   confirm.mockResolvedValue({ sessionId: "A", text: "追加" })
   discard.mockResolvedValue(undefined)
   release.mockResolvedValue(undefined)
+  request.mockResolvedValue({ key: { sourceKey: "source", pluginId: "demo", id: "settings" } })
   vi.stubGlobal("desktop", {
     desktopExtensions: {
       mount,
-      mountComponent,
-      componentInsert,
       release,
       actionTarget: target,
       confirmSessionAction: confirm,
@@ -154,7 +160,7 @@ beforeEach(() => {
         return () => revoked.delete(callback)
       },
       handshake: async () => "ready",
-      request: async () => ({ key: { sourceKey: "source", pluginId: "demo", id: "settings" } }),
+      request,
       setSessionRoute: async ({ sessionId }: { sessionId: string | null }) => {
         currentRoute = sessionId
       },
@@ -169,100 +175,32 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-it("keeps a native control mounted across catalog refreshes and ignores an insert returning after a session switch", async () => {
+it("pauses session views while the ordinary SDK renews access to the same chat", async () => {
+  await render("A")
+  expect(host?.sessionId).toBe("A")
+  await act(async () => useDesktopSessionStore.setState({ sessionReadAccess: undefined }))
+  expect(host?.sessionId).toBeNull()
+  expect(useDesktopSessionStore.getState().sessionView?.session.id).toBe("A")
+  await render("A")
+  expect(host?.sessionId).toBe("A")
+})
+
+it("keeps same-page plugin components disabled while preserving isolated composer actions", async () => {
   const component: DesktopExtensionEntry = {
-    ...record, placement: "composer.toolbar.right", id: "timer",
-    approvedCapabilities: ["desktop:render", "desktop:nativeComponent", "desktop:composer.insert"],
-    component: { resourceId: "timer", mimeType: "text/javascript", sha256: "digest" },
-  }
-  snapshot = { ...snapshot, entries: [component] }
-  const source = `
-    const React = globalThis[Symbol.for("vykor.component.react")];
-    export default function Timer({sessionId, insertDraft}) {
-      const [count, setCount] = React.useState(0);
-      return React.createElement("button", {
-        type: "button", "aria-label": sessionId + "-timer",
-        onClick() { setCount(count + 1); void insertDraft("template"); }
-      }, count);
-    }`
-  const url = "data:text/javascript," + encodeURIComponent(source)
-  mountComponent.mockImplementation(async ({ sessionId }) => ({ bindingId: sessionId, url }))
-  const approval = Promise.withResolvers<{ sessionId: string; bindingId: string; actionId: string }>()
-  componentInsert.mockReturnValue(approval.promise)
-  await render("A")
-  await act(async () => vi.dynamicImportSettled())
-  const timer = container.querySelector<HTMLButtonElement>('[aria-label="A-timer"]')!
-  expect(timer).toBeTruthy()
-  await act(async () => timer.click())
-  expect(componentInsert).toHaveBeenCalledWith({ bindingId: "A", text: "template" })
-  snapshot = { ...snapshot, revision: snapshot.revision + 1, entries: [{ ...component }] }
-  await render("A")
-  expect(container.querySelector('[aria-label="A-timer"]')).toBe(timer)
-  expect(timer.textContent).toBe("1")
-  await render("B")
-  await act(async () => vi.dynamicImportSettled())
-  expect(release).toHaveBeenCalledWith({ bindingId: "A" })
-  await act(async () => approval.resolve({ sessionId: "A", bindingId: "A", actionId: "old" }))
-  expect(discard).toHaveBeenCalledWith({ sessionId: "A", bindingId: "A", actionId: "old" })
-  expect(document.querySelector("[role=alertdialog]")).toBeNull()
-  expect(container.querySelector('[aria-label="B-timer"]')?.textContent).toBe("0")
-})
-
-it("leaves the composer available when a widget fails to load and retries an updated package", async () => {
-  const control: DesktopExtensionEntry = {
-    ...record, id: "templates", title: "选择模板", placement: "composer.toolbar.right",
-    component: { resourceId: "templates", mimeType: "text/javascript", sha256: "script" },
-  }
-  snapshot = { ...snapshot, entries: [control] }
-  mountComponent.mockRejectedValueOnce(new Error("unavailable"))
-  await render("A")
-  expect(container.querySelector("[role=status]")?.textContent).toBe("选择模板加载失败")
-  expect(container.querySelector("textarea")?.disabled).toBe(false)
-
-  const url = "data:text/javascript,export default function Template(){return '可用模板'}"
-  mountComponent.mockResolvedValueOnce({ bindingId: "v2", url })
-  snapshot = { ...snapshot, entries: [{ ...control, version: "2", packageDigest: "v2" }] }
-  await render("A")
-  await act(async () => vi.dynamicImportSettled())
-  expect(container.querySelector("[data-slot-control]")?.textContent).toBe("可用模板")
-})
-
-it("binds a fresh control after the same chat reconnects, even when snapshots coalesce", async () => {
-  snapshot.entries = [{
-    ...record, id: "templates", placement: "composer.toolbar.right",
+    ...record, placement: "composer.toolbar.right", id: "templates", title: "插件模板",
     approvedCapabilities: ["desktop:render", "desktop:nativeComponent", "desktop:composer.insert"],
     component: { resourceId: "templates", mimeType: "text/javascript", sha256: "digest" },
-  }]
-  const source = `export default function Template({insertDraft}) {
-    return globalThis[Symbol.for("vykor.component.react")].createElement("button",
-      {type: "button", onClick: () => void insertDraft("追加")}, "模板");
-  }`
-  const url = "data:text/javascript," + encodeURIComponent(source)
-  mountComponent.mockImplementation(async () => ({ bindingId: String(mountComponent.mock.calls.length), url }))
-  componentInsert.mockImplementation(async ({ bindingId }) => ({ bindingId, actionId: "insert", sessionId: "A" }))
-  const control = () => container.querySelector<HTMLButtonElement>("[data-slot-control] button")
+  }
+  const button = { ...action, id: "toolbar", placement: "composer.toolbar.right" } as const
+  snapshot.entries = [record, component, button]
   await render("A")
-  await act(async () => vi.dynamicImportSettled())
-  await act(async () => control()!.click())
-  expect(document.querySelector("[role=alertdialog]")).not.toBeNull()
-  await render("A", null)
-  expect(control()).toBeNull()
-  expect(release).toHaveBeenCalledWith({ bindingId: "1" })
-  expect(discard).toHaveBeenCalledWith(expect.objectContaining({ bindingId: "1" }))
-  expect(document.querySelector("[role=alertdialog]")).toBeNull()
-  await render("A", 2)
-  await act(async () => vi.dynamicImportSettled())
-  expect(control()).not.toBeNull()
-  await render("A", 3) // The stream recovered before the previous snapshot was acknowledged.
-  await act(async () => vi.dynamicImportSettled())
-  expect(release).toHaveBeenCalledWith({ bindingId: "2" })
-  await act(async () => control()!.click())
-  expect(componentInsert).toHaveBeenLastCalledWith({ bindingId: "3", text: "追加" })
-  const append = Array.from(document.querySelectorAll<HTMLButtonElement>("[role=alertdialog] button"))
-    .find((button) => button.textContent === "追加到草稿")!
-  await act(async () => append.click())
-  expect(selectDraftDocument(useDesktopSessionStore.getState(), sessionComposerScope("A")).items)
-    .toContainEqual({ type: "text", text: "追加" })
+  expect(container.textContent).not.toContain(component.title)
+  expect(container.querySelector("textarea")?.disabled).toBe(false)
+  const control = container.querySelector<HTMLButtonElement>('[data-composer-extension] button[aria-label="打开会话记录"]')!
+  expect(control).toBeTruthy()
+  await act(async () => control.click())
+  expect(container.querySelector("iframe")).toBeTruthy()
+  expect(mount).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "A" }))
 })
 
 it("opens a composer action in its own session and ignores a target returned after switching chats", async () => {
@@ -288,7 +226,6 @@ it("opens a composer action in its own session and ignores a target returned aft
     sessionId: "B",
   })
   expect(host?.views.map((view) => view.sessionId)).toEqual(["B"])
-  expect(mountComponent).not.toHaveBeenCalled()
 })
 
 it("opens a validated native target, retains each session's frame and replaces private DOM on a reduced grant", async () => {
@@ -533,8 +470,8 @@ it("shows no preference section for a plugin when only another plugin has settin
   expect(container.querySelector("section[aria-label='插件偏好']")).toBeNull()
 })
 
-it("closes the custom settings view through its own verified port", async () => {
-  let port!: { onmessage?: (event: MessageEvent) => void }
+function stubFramePort() {
+  let port!: { onmessage?: (event: MessageEvent) => void; postMessage: ReturnType<typeof vi.fn> }
   vi.stubGlobal(
     "MessageChannel",
     class {
@@ -545,16 +482,10 @@ it("closes the custom settings view through its own verified port", async () => 
       }
     }
   )
-  snapshot = {
-    ...snapshot,
-    entries: [{ ...record, id: "settings", title: "阅读偏好", placement: "settings.extension" }],
-  }
-  await render("A")
-  const open = Array.from(container.querySelectorAll("button")).find(
-    (button) => button.getAttribute("aria-label") === "打开 阅读偏好"
-  )!
-  await act(async () => open.click())
-  const frame = container.querySelector("iframe")!
+  return () => port
+}
+
+async function connectFrame(frame: HTMLIFrameElement) {
   frame.getBoundingClientRect = () => new DOMRect(0, 0, 220, 100)
   frame.contentWindow!.postMessage = vi.fn()
   await act(async () => {
@@ -566,8 +497,69 @@ it("closes the custom settings view through its own verified port", async () => 
       })
     )
   })
+}
+
+it("reveals a confirmed original message after switching away from the requesting tab", async () => {
+  const getPort = stubFramePort()
+  request.mockResolvedValueOnce({ actionId: "reveal", sessionId: "A" })
+  confirm.mockResolvedValueOnce({ sessionId: "A", messageId: "m1" })
+  await render("A")
   await act(async () =>
-    port.onmessage!({ data: { version: 1, id: "close", method: "view.close" } } as MessageEvent)
+    container.querySelector<HTMLButtonElement>('[aria-label="打开会话记录"]')!.click()
+  )
+  const frame = container.querySelector("iframe")!
+  await connectFrame(frame)
+  expect(frame.closest("[hidden]")).toBeNull()
+
+  const scroller = createConversationScrollState()
+  const viewport = container.appendChild(document.createElement("div"))
+  viewport.getBoundingClientRect = () => new DOMRect(0, 0, 200, 100)
+  const message = viewport.appendChild(document.createElement("div"))
+  message.dataset.messageId = "m1"
+  message.getBoundingClientRect = () => new DOMRect(0, 400 - viewport.scrollTop, 100, 20)
+  scroller.setViewport(viewport)
+  scroller.registerNavigation({
+    hasMessage: (id) => id === "m1",
+    scrollToMessage: () => {
+      viewport.scrollTop = 400
+    },
+    scrollToEnd: () => {},
+  })
+  host!.registerTranscript("A", scroller)
+
+  await act(async () =>
+    getPort().onmessage!(
+      new MessageEvent("message", {
+        data: {
+          version: 1,
+          id: "reveal",
+          method: "navigation.revealMessage",
+          params: { messageId: "m1" },
+        },
+      })
+    )
+  )
+  expect(confirm).toHaveBeenCalledExactlyOnceWith({ bindingId: "1", actionId: "reveal" })
+  expect(frame.closest("[hidden]")).not.toBeNull()
+  expect(message.getBoundingClientRect().top).toBeLessThan(viewport.getBoundingClientRect().bottom)
+  expect(getPort().postMessage).toHaveBeenCalledWith({ version: 1, id: "reveal", result: true })
+})
+
+it("closes the custom settings view through its own verified port", async () => {
+  const getPort = stubFramePort()
+  snapshot = {
+    ...snapshot,
+    entries: [{ ...record, id: "settings", title: "阅读偏好", placement: "settings.extension" }],
+  }
+  await render("A")
+  const open = Array.from(container.querySelectorAll("button")).find(
+    (button) => button.getAttribute("aria-label") === "打开 阅读偏好"
+  )!
+  await act(async () => open.click())
+  const frame = container.querySelector("iframe")!
+  await connectFrame(frame)
+  await act(async () =>
+    getPort().onmessage!({ data: { version: 1, id: "close", method: "view.close" } } as MessageEvent)
   )
   expect(frame.isConnected).toBe(false)
   expect(open.getAttribute("aria-expanded")).toBe("false")

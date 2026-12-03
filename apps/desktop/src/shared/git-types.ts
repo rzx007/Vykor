@@ -1,7 +1,20 @@
-export type DesktopGitFileStatus =
-  "added" | "modified" | "deleted" | "renamed" | "copied" | "untracked"
+import type {
+  GitReviewChangedFile,
+  GitReviewChangesOptions,
+  GitReviewChangesResult,
+  GitReviewDiffScope,
+  GitReviewFileDiffOptions,
+  GitReviewFileDiffResult,
+  GitReviewFileStatus,
+  GitReviewRepositoryResult,
+} from "@vykor/protocol"
 
-export type DesktopGitDiffScope = "uncommitted" | "unstaged" | "staged"
+export type DesktopGitFileStatus = GitReviewFileStatus
+export type DesktopGitDiffScope = GitReviewDiffScope
+export type DesktopGitChangedFile = GitReviewChangedFile
+export type DesktopGitChangesResult = GitReviewChangesResult
+export type DesktopGitFileDiffResult = GitReviewFileDiffResult
+export type DesktopGitIsRepositoryResult = GitReviewRepositoryResult
 
 export interface DesktopGitReviewRequest {
   id: number
@@ -11,47 +24,17 @@ export interface DesktopGitReviewRequest {
   rootPath?: string
 }
 
-export interface DesktopGitChangesInput {
+export interface DesktopGitChangesInput extends GitReviewChangesOptions {
   rootPath: string
-  scope?: DesktopGitDiffScope
-  ignoreWhitespace?: boolean
+  sessionId?: string
 }
 
-export interface DesktopGitChangedFile {
-  path: string
-  oldPath?: string
-  status: DesktopGitFileStatus
-  additions: number | null
-  deletions: number | null
-  binary: boolean
-}
-
-export interface DesktopGitChangesResult {
+export interface DesktopGitFileDiffInput extends GitReviewFileDiffOptions {
   rootPath: string
-  files: DesktopGitChangedFile[]
-  totalAdditions: number
-  totalDeletions: number
-}
-
-export interface DesktopGitFileDiffInput {
-  rootPath: string
-  path: string
-  status?: DesktopGitFileStatus
-  scope?: DesktopGitDiffScope
-  ignoreWhitespace?: boolean
-}
-
-export interface DesktopGitFileDiffResult {
-  path: string
-  patch: string
-  binary: boolean
+  sessionId?: string
 }
 
 export interface DesktopGitIsRepositoryInput {
   path: string
-}
-
-export interface DesktopGitIsRepositoryResult {
-  isRepository: boolean
-  rootPath: string | null
+  sessionId?: string
 }

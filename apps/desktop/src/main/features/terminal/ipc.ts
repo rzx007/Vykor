@@ -1,46 +1,26 @@
+import { listDetectedTerminalShells, toPublicTerminalShells } from "@vykor/server"
 import { IpcChannels } from "../../../shared/ipc-channels"
-import type {
-  DesktopTerminalCreateInput,
-  DesktopTerminalReadInput,
-  DesktopTerminalResizeInput,
-  DesktopTerminalWriteInput,
-} from "../../../shared/terminal-types"
+import type { DesktopTerminalCreateInput } from "../../../shared/terminal-types"
+import { mainDocumentOrigin } from "../../core/ipc/trusted-sender"
+import { desktopRendererSessionAccess } from "../session/renderer-session-access"
 import type { IpcContribution } from "../../core/ipc/types"
-import { listDetectedTerminalShells, toPublicTerminalShells } from "./detect-shells"
-import { desktopTerminalService } from "./terminal-service"
+import { createDesktopTerminal } from "./terminal-service"
 
 export const terminalIpcContribution: IpcContribution = {
   id: "terminal",
-  register() {
+  register(ctx) {
+    const claimSessionAccess = desktopRendererSessionAccess(ctx)
     return [
       {
         channel: IpcChannels.terminalCreate,
-        handler: (event, input) =>
-          desktopTerminalService.create(event.sender, input as DesktopTerminalCreateInput),
-      },
-      {
-        channel: IpcChannels.terminalWrite,
-        handler: (event, input) =>
-          desktopTerminalService.write(event.sender, input as DesktopTerminalWriteInput),
-      },
-      {
-        channel: IpcChannels.terminalResize,
-        handler: (event, input) =>
-          desktopTerminalService.resize(event.sender, input as DesktopTerminalResizeInput),
-      },
-      {
-        channel: IpcChannels.terminalRead,
-        handler: (event, input) =>
-          desktopTerminalService.read(event.sender, input as DesktopTerminalReadInput),
-      },
-      {
-        channel: IpcChannels.terminalKill,
-        handler: (event, terminalId) =>
-          desktopTerminalService.kill(event.sender, String(terminalId)),
-      },
-      {
-        channel: IpcChannels.terminalList,
-        handler: (event) => desktopTerminalService.list(event.sender),
+        handler: async (event, input, libraryID, connectionId) => {
+          if (!mainDocumentOrigin(ctx, event) || typeof libraryID !== "string" || !libraryID)
+            throw new Error("只有可信主窗口可以启动终端。")
+          const grant = await claimSessionAccess(event)
+          if (grant.connection.connectionId !== connectionId)
+            throw new Error("终端连接已变化，请重新确认启动目标。")
+          return createDesktopTerminal(grant.scopedClient, input as DesktopTerminalCreateInput, libraryID, grant.signal)
+        },
       },
       {
         channel: IpcChannels.terminalListShells,

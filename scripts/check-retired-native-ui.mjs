@@ -8,6 +8,7 @@ const retiredPaths = [
   "apps/desktop/scripts/build-plugin-ui-backend.mjs",
   "apps/desktop/scripts/test-plugin-ui-electron.mjs",
   "apps/desktop/src/main/features/plugin-ui",
+  "apps/desktop/src/main/features/session/read-tool-image-preview.ts",
   "apps/desktop/src/renderer/src/components/desktop/conversation-page/plugin-ui",
   "apps/desktop/src/shared/plugin-ui-types.ts",
   "apps/desktop/tests/plugin-ui-electron",

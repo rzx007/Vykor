@@ -8,7 +8,7 @@ import { pipeline } from "node:stream/promises";
 import { extract as extractTarArchive, list as listTarArchive, type ReadEntry } from "tar";
 import yauzl from "yauzl";
 
-const MAX_SOURCE_BYTES = 100 * 1024 * 1024;
+export const MAX_PLUGIN_ARCHIVE_BYTES = 100 * 1024 * 1024;
 const MAX_EXTRACTED_BYTES = 250 * 1024 * 1024;
 const MAX_ENTRIES = 5_000;
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
@@ -25,8 +25,6 @@ export interface ResolvedLocalPluginZip {
 }
 
 export type ResolvedLocalPluginArchive = ResolvedLocalPluginZip;
-
-type LocalArchiveKind = "zip" | "tar" | "tar.gz";
 
 interface PlannedEntry {
   entry: yauzl.Entry;
@@ -198,7 +196,7 @@ async function copyAndHash(source: string, privateRoot: string): Promise<{ path:
   const counter = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       copied += chunk.length;
-      if (copied > MAX_SOURCE_BYTES) callback(archiveError("source archive exceeds 100 MiB"));
+      if (copied > MAX_PLUGIN_ARCHIVE_BYTES) callback(archiveError("source archive exceeds 100 MiB"));
       else { hash.update(chunk); callback(null, chunk); }
     },
   });
@@ -264,12 +262,11 @@ export async function extractMarketplaceZip(path: string, destination: string): 
   await extractEntries(path, destination, entries, true);
 }
 
-function localArchiveKind(source: string): LocalArchiveKind {
+export function pluginArchiveExtension(source: string): ".zip" | ".tar" | ".tar.gz" | undefined {
   const lower = source.toLowerCase();
-  if (lower.endsWith(".zip")) return "zip";
-  if (lower.endsWith(".tar")) return "tar";
-  if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) return "tar.gz";
-  throw archiveError("supported formats are ZIP, TAR, TAR.GZ, and TGZ");
+  if (lower.endsWith(".zip")) return ".zip";
+  if (lower.endsWith(".tar")) return ".tar";
+  if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) return ".tar.gz";
 }
 
 function tarEntryInfo(entry: ReadEntry): TarEntry {
@@ -396,20 +393,21 @@ export async function resolveLocalPluginZip(source: string): Promise<ResolvedLoc
 export async function resolveLocalPluginArchive(source: string): Promise<ResolvedLocalPluginArchive> {
   const sourceInfo = await lstat(source);
   if (!sourceInfo.isFile() || sourceInfo.isSymbolicLink()) throw archiveError("source must be a regular file, not a link");
-  if (sourceInfo.size > MAX_SOURCE_BYTES) throw archiveError("source archive exceeds 100 MiB");
-  const kind = localArchiveKind(source);
+  if (sourceInfo.size > MAX_PLUGIN_ARCHIVE_BYTES) throw archiveError("source archive exceeds 100 MiB");
+  const extension = pluginArchiveExtension(source);
+  if (!extension) throw archiveError("supported formats are ZIP, TAR, TAR.GZ, and TGZ");
   const privateRoot = await mkdtemp(join(tmpdir(), PRIVATE_PREFIX));
   try {
     const copied = await copyAndHash(source, privateRoot);
     const extracted = join(privateRoot, "contents");
     await mkdir(extracted);
     let wrapper: string | undefined;
-    if (kind === "zip") {
+    if (extension === ".zip") {
       const planned = validateEntries(await readCentralDirectory(copied.path));
       wrapper = candidateWrapper(planned);
       await extractEntries(copied.path, extracted, planned);
     } else {
-      const gzip = kind === "tar.gz";
+      const gzip = extension === ".tar.gz";
       const planned = await readTarEntries(copied.path, gzip);
       wrapper = candidateWrapper(planned);
       await extractTarEntries(copied.path, extracted, gzip, planned);

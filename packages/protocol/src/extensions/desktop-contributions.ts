@@ -1,3 +1,8 @@
+import type { DesktopContributionCatalog, DesktopResourceRequest } from "@vykor/plugin-contracts/desktop";
+
+export type ApprovedDesktopCatalog = Omit<DesktopContributionCatalog, "diagnostics">;
+export type ApprovedDesktopResourceRequest = DesktopResourceRequest & { revision: number };
+export const DESKTOP_EXTENSION_READ_FEATURE = "scopedDesktopExtensions";
 /** Wire format of the desktop contribution catalog, separate from its installation revision. */
 export const DESKTOP_CATALOG_VERSION = 2;
 

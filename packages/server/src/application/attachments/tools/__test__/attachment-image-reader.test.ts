@@ -176,14 +176,19 @@ describe("Read image attachment resources", () => {
   }
 
   it("returns a native image for an authorized historical URI in a WSL session", async () => {
-    const { root, tool } = await imageTool(true);
+    const { root, tool, asset } = await imageTool(true);
     const result = await tool.execute(
       { file_path: "attachment://att_image/misleading.txt" },
       { cwd: "/work", sessionId: "owner", environment: { info: { kind: "wsl" } } } as never,
     );
-    expect(result).toMatchObject({ executionState: "completed", content: [{ type: "image", source: { type: "file", mediaType: "image/png" } }] });
+    expect(result).toMatchObject({
+      executionState: "completed",
+      content: [{ type: "image", source: { type: "file", path: join(root, "attachments", "blobs", asset.sha256!.slice(0, 2), asset.sha256!), mediaType: "image/png" } }],
+      metadata: { attachmentReadImage: { assetId: asset.id, displayName: "screen.png" } },
+    });
     expect(result.isError).not.toBe(true);
-    expect(result.compactSummary).toContain("attachment://att_image/");
+    expect(result.compactSummary).toContain("attachment://att_image/screen.png");
+    expect(result.compactSummary).not.toContain("misleading.txt");
     expect(result.compactSummary).not.toContain(root);
     expect(result.content.filter((block) => block.type === "text").map((block) => block.text).join("\n")).not.toContain(root);
   });

@@ -1,8 +1,9 @@
 import { mkdir, open, rm, stat } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
+import { dirname } from "node:path";
 
 import type { Settings } from "./settings-types.js";
-import { getConfigDir, getConfigFilePath } from "../storage/paths.js";
+import { getConfigFilePath } from "../storage/paths.js";
 import { loadSettings, saveSettings } from "./settings.js";
 
 /** Raised by a change function when the edit target no longer matches what the editor opened. */
@@ -67,7 +68,7 @@ export async function withSettingsFileLock<T>(
   const sleep = options.sleep ?? defaultSleep;
   const now = options.now ?? Date.now;
 
-  await mkdir(getConfigDir(), { recursive: true });
+  await mkdir(dirname(lockPath), { recursive: true });
   const deadline = now() + timeoutMs;
 
   let handle: FileHandle | undefined;

@@ -38,14 +38,19 @@ export interface AppMountBinding {
   owner: Owner
   epoch: number
   client: PluginAppClient
-  response: PluginAppResponse
+  response: Awaited<ReturnType<PluginAppClient["pluginApps"]["prepare"]>>
   menuOpeningRevision?: number
-  modelReady?: boolean
   mountId: string
   url: string
   admitted: boolean
   online: boolean
   closing?: boolean
+}
+type SessionScope = {
+  owner: Owner
+  ownerId: number
+  epoch: number
+  client: PluginAppClient
   sessionToken: object
 }
 interface Operation {
@@ -69,7 +74,6 @@ export class PluginAppBusyError extends Error {
   }
 }
 interface Dependencies {
-  messageReady?(client: PluginAppClient, sessionId: string): Promise<boolean>
   documents: PluginAppDocumentStore
   getClient(): Promise<PluginAppClient>
   getOwnerSessionToken(ownerId: number, sessionId: string): object | undefined
@@ -79,6 +83,7 @@ const object = (value: unknown): Record<string, unknown> => {
     throw new Error("plugin_app_invalid_request")
   return value as Record<string, unknown>
 }
+const requestIdentity = ({ source, requestId }: Pick<PluginAppToolRequest, "source" | "requestId">) => ({ source, requestId })
 const text = (value: unknown): string => {
   if (typeof value !== "string" || !value || value.length > 4096)
     throw new Error("plugin_app_invalid_request")
@@ -89,8 +94,8 @@ const trustedLocation = (value: string): string => {
   url.hash = ""
   return url.href
 }
-export function publicAppState(response: PluginAppResponse, online: boolean): PluginAppHostState {
-  const { lease: _lease, ...state } = response
+function publicAppState(response: AppMountBinding["response"], online: boolean): PluginAppHostState {
+  const { lease: _lease, modelReady: _modelReady, ...state } = response
   return structuredClone({ ...state, online })
 }
 /** The retained mount owns its original session. Active UI selection is never execution authority. */
@@ -102,7 +107,13 @@ export class DesktopPluginAppService {
   private readonly messages = new Map<string, MessageOperation>()
   private readonly contexts = new Map<
     string,
-    { mount: AppMountBinding; entry: PluginAppModelContext; request: PluginAppConversationRequest }
+    {
+      mount: AppMountBinding
+      entry: PluginAppModelContext
+      request: PluginAppConversationRequest
+      lifetime: AbortController
+      confirmRevocations: Set<() => Promise<void>>
+    }
   >()
   private readonly opening = new Map<string, Promise<PluginAppMount>>()
   // One service owns every window. Serialize viewer acquisition with rejected-menu cleanup.
@@ -157,7 +168,7 @@ export class DesktopPluginAppService {
       return false
     }
   }
-  private async capture(ownerId: number, sessionId: string) {
+  private async capture(ownerId: number, sessionId: string): Promise<SessionScope> {
     const owner = this.owners.get(ownerId),
       sessionToken = this.dependencies.getOwnerSessionToken(ownerId, sessionId)
     if (!owner || !sessionToken || !this.isOwner(ownerId))
@@ -166,13 +177,18 @@ export class DesktopPluginAppService {
       client = await this.dependencies.getClient()
     if ((await client.protocol.capabilities()).features.pluginApps !== 1)
       throw new Error("plugin_app_protocol_unavailable")
+    const scope = { owner, ownerId, epoch, client, sessionToken }
+    this.assertSessionScope(scope, sessionId)
+    return scope
+  }
+  private assertSessionScope(scope: SessionScope, sessionId: string) {
     if (
-      !this.isOwner(ownerId) ||
-      owner.epoch !== epoch ||
-      this.dependencies.getOwnerSessionToken(ownerId, sessionId) !== sessionToken
+      !this.isOwner(scope.ownerId) ||
+      this.owners.get(scope.ownerId) !== scope.owner ||
+      scope.owner.epoch !== scope.epoch ||
+      this.dependencies.getOwnerSessionToken(scope.ownerId, sessionId) !== scope.sessionToken
     )
       throw new Error("plugin_app_owner_changed")
-    return { owner, ownerId, epoch, client, sessionToken }
   }
   assertBinding(mount: AppMountBinding, served = true): void {
     if (
@@ -191,60 +207,57 @@ export class DesktopPluginAppService {
     this.assertBinding(mount, served)
     return mount
   }
-  async catalog(ownerId: number, value: unknown) {
-    const sessionId = text(object(value).sessionId),
-      scope = await this.capture(ownerId, sessionId)
-    const result = await scope.client.pluginApps.catalog(sessionId)
-    if (!this.isOwner(ownerId) || scope.owner.epoch !== scope.epoch)
-      throw new Error("plugin_app_owner_changed")
-    return result
-  }
   async open(ownerId: number, value: unknown): Promise<PluginAppMount> {
-    return this.withLifecycle(text(object(value).sessionId), () => this.openWithin(ownerId, value))
-  }
-  private async openWithin(ownerId: number, value: unknown): Promise<PluginAppMount> {
     const input = object(value),
       sessionId = text(input.sessionId),
       scope = await this.capture(ownerId, sessionId)
-    const definition = parseOpenPluginAppInput({
-      pluginId: input.pluginId,
-      surfaceId: input.surfaceId,
+    return this.withLifecycle(sessionId, async () => {
+      this.assertSessionScope(scope, sessionId)
+      const definition = parseOpenPluginAppInput({
+        pluginId: input.pluginId,
+        surfaceId: input.surfaceId,
+      })
+      this.checkCapacity(ownerId, sessionId)
+      const response = await scope.client.pluginApps.open({ sessionId, ...definition })
+      const mounted = await this.mountWithin(scope, response.source)
+      const binding = this.getBinding(ownerId, mounted.mountId, false)
+      if (
+        response.openedByRequest === true &&
+        !response.app.activeActionRunId &&
+        !response.app.lastActionRunId
+      )
+        binding.menuOpeningRevision = response.app.controlRevision
+      return mounted
     })
-    this.checkCapacity(ownerId, sessionId)
-    const response = await scope.client.pluginApps.open(sessionId, definition)
-    const mounted = await this.mountWithin(ownerId, response.source)
-    const binding = this.getBinding(ownerId, mounted.mountId, false)
-    if (
-      response.openedByRequest === true &&
-      !response.app.activeActionRunId &&
-      !response.app.lastActionRunId
-    )
-      binding.menuOpeningRevision = response.app.controlRevision
-    return mounted
   }
   async openToolResult(ownerId: number, value: unknown) {
-    return this.withLifecycle(text(object(value).sessionId), () =>
-      this.openToolResultWithin(ownerId, value)
-    )
-  }
-  private async openToolResultWithin(ownerId: number, value: unknown) {
     const input = object(value),
       sessionId = text(input.sessionId),
       sourcePartId = text(input.sourcePartId),
       scope = await this.capture(ownerId, sessionId)
     if (Object.keys(input).some((key) => !["sessionId", "sourcePartId"].includes(key)))
       throw new Error("plugin_app_invalid_request")
-    const response = await scope.client.pluginApps.openToolResult(sessionId, sourcePartId)
-    const mounted = await this.mountWithin(ownerId, response.source)
-    const binding = this.getBinding(ownerId, mounted.mountId, false)
-    if (!binding.response.lease) throw new Error("plugin_app_lease_invalid")
-    const initial = await binding.client.pluginApps.initialResult(
-      binding.response.source,
-      binding.response.lease,
-      sourcePartId
-    )
-    this.assertBinding(binding, false)
-    return { mounted, initial: { ...initial, sourcePartId } }
+    return this.withLifecycle(sessionId, async () => {
+      this.assertSessionScope(scope, sessionId)
+      const response = await scope.client.pluginApps.openToolResult({ sessionId, sourcePartId })
+      const existing = this.findMount(ownerId, response.source)
+      const mounted = await this.mountWithin(scope, response.source)
+      const binding = this.getBinding(ownerId, mounted.mountId, false)
+      try {
+        if (!binding.response.lease) throw new Error("plugin_app_lease_invalid")
+        const initial = await binding.client.pluginApps.initialResult({
+          source: binding.response.source,
+          lease: binding.response.lease,
+          sourcePartId,
+        })
+        this.assertSessionScope(scope, sessionId)
+        this.assertBinding(binding, false)
+        return { mounted, initial: { ...initial, sourcePartId } }
+      } catch (error) {
+        if (!existing) this.retire(binding)
+        throw error
+      }
+    })
   }
   private checkCapacity(ownerId: number, sessionId: string): void {
     const owned = [...this.mounts.values()].filter((mount) => mount.ownerId === ownerId)
@@ -255,19 +268,26 @@ export class DesktopPluginAppService {
       throw new Error("plugin_app_capacity_reached")
   }
   async mount(ownerId: number, value: unknown): Promise<PluginAppMount> {
-    return this.withLifecycle(parsePluginAppSource(value).sessionId, () =>
-      this.mountWithin(ownerId, value)
-    )
+    const source = parsePluginAppSource(value)
+    const scope = await this.capture(ownerId, source.sessionId)
+    return this.withLifecycle(source.sessionId, () => this.mountWithin(scope, source))
   }
-  private async mountWithin(ownerId: number, value: unknown): Promise<PluginAppMount> {
-    const source = parsePluginAppSource(value),
-      key = `${ownerId}:${source.sessionId}:${source.appId}`
-    const prior = [...this.mounts.values()].find(
+  private findMount(ownerId: number, source: PluginAppResponse["source"]) {
+    return [...this.mounts.values()].find(
       (mount) =>
         mount.ownerId === ownerId &&
         mount.response.source.appId === source.appId &&
         mount.response.source.sessionId === source.sessionId
     )
+  }
+  private async mountWithin(
+    scope: SessionScope,
+    source: PluginAppResponse["source"]
+  ): Promise<PluginAppMount> {
+    const { ownerId } = scope
+    this.assertSessionScope(scope, source.sessionId)
+    const key = `${ownerId}:${source.sessionId}:${source.appId}`
+    const prior = this.findMount(ownerId, source)
     if (prior) {
       this.assertBinding(prior, false)
       delete prior.menuOpeningRevision
@@ -276,7 +296,6 @@ export class DesktopPluginAppService {
     const pending = this.opening.get(key)
     if (pending) return pending
     const promise = (async () => {
-      const scope = await this.capture(ownerId, source.sessionId)
       this.checkCapacity(ownerId, source.sessionId)
       const response = await scope.client.pluginApps.prepare(source)
       if (
@@ -287,11 +306,7 @@ export class DesktopPluginAppService {
       )
         throw new Error("plugin_app_unavailable")
       const html = appHtml(
-        await scope.client.pluginApps.readResource(
-          source,
-          response.lease,
-          response.app.resourceUri
-        ),
+        await scope.client.pluginApps.readResource({ source, lease: response.lease, uri: response.app.resourceUri }),
         response.app.resourceUri
       )
       const latest = await scope.client.pluginApps.prepare(source)
@@ -300,11 +315,10 @@ export class DesktopPluginAppService {
         latest.app.definitionDigest !== response.app.definitionDigest ||
         latest.app.resourceUri !== response.app.resourceUri ||
         latest.app.status !== "open" ||
-        !latest.availability.canReadResource ||
-        !this.isOwner(ownerId) ||
-        scope.owner.epoch !== scope.epoch
+        !latest.availability.canReadResource
       )
         throw new Error("plugin_app_snapshot_changed")
+      this.assertSessionScope(scope, source.sessionId)
       const document = this.dependencies.documents.register({
         ownerId,
         connection: scope.client,
@@ -313,18 +327,23 @@ export class DesktopPluginAppService {
         ...html,
       })
       const mount: AppMountBinding = {
-        ...scope,
+        ownerId,
+        owner: scope.owner,
+        epoch: scope.epoch,
+        client: scope.client,
         ...document,
         response: latest,
         admitted: true,
         online: true,
       }
       this.mounts.set(document.mountId, mount)
-      mount.modelReady =
-        (await this.dependencies
-          .messageReady?.(mount.client, source.sessionId)
-          .catch(() => false)) ?? false
-      this.assertBinding(mount, false)
+      try {
+        this.assertSessionScope(scope, source.sessionId)
+        this.assertBinding(mount, false)
+      } catch (error) {
+        this.retire(mount)
+        throw error
+      }
       return { ...document, state: this.publicState(mount) }
     })()
     this.opening.set(key, promise)
@@ -344,10 +363,7 @@ export class DesktopPluginAppService {
           try {
             this.recordResult(
               operation,
-              await client.pluginApps.getAction(
-                operation.request.source,
-                operation.request.requestId
-              )
+              await client.pluginApps.getAction(requestIdentity(operation.request))
             )
           } catch {
             /* Never repeat invoke after a lost acknowledgement. */
@@ -356,10 +372,7 @@ export class DesktopPluginAppService {
       for (const operation of this.messages.values())
         if (operation.mount === mount && operation.phase === "sent") {
           try {
-            await client.pluginApps.getConversationSubmission(
-              operation.request.source,
-              operation.request.requestId
-            )
+            await client.pluginApps.getConversationSubmission(requestIdentity(operation.request))
             operation.phase = "settled"
           } catch {
             /* Missing/unknown delivery is not evidence of rejection. Never resubmit. */
@@ -388,10 +401,6 @@ export class DesktopPluginAppService {
         this.dependencies.documents.rebind(mount.mountId, mount.client, client)
         mount.client = client
       }
-      mount.modelReady =
-        (await this.dependencies
-          .messageReady?.(mount.client, mount.response.source.sessionId)
-          .catch(() => false)) ?? false
       this.assertBinding(mount, false)
       this.feeds.get(ownerId)?.sync()
       return this.publicState(mount)
@@ -405,7 +414,7 @@ export class DesktopPluginAppService {
   private publicState(mount: AppMountBinding): PluginAppHostState {
     const state = publicAppState(mount.response, mount.online)
     state.availability.canMessage =
-      state.availability.canMessage && !!mount.modelReady && mount.online && !mount.closing
+      state.availability.canMessage && mount.response.modelReady && mount.online && !mount.closing
     return state
   }
   private assertMessage(mount: AppMountBinding, needsModel = true): void {
@@ -416,7 +425,7 @@ export class DesktopPluginAppService {
       !mount.response.lease ||
       mount.response.app.status !== "open" ||
       !mount.response.availability.canMessage ||
-      (needsModel && !mount.modelReady)
+      (needsModel && !mount.response.modelReady)
     )
       throw new Error("plugin_app_message_unavailable")
   }
@@ -506,10 +515,7 @@ export class DesktopPluginAppService {
   async getMessageSubmission(ownerId: number, value: unknown): Promise<PluginAppSubmissionReceipt> {
     const operation = this.message(ownerId, value)
     if (operation.phase === "prepared") throw new Error("plugin_app_not_sent")
-    const result = await operation.client.pluginApps.getConversationSubmission(
-      operation.request.source,
-      operation.request.requestId
-    )
+    const result = await operation.client.pluginApps.getConversationSubmission(requestIdentity(operation.request))
     operation.phase = "settled"
     this.assertBinding(operation.mount)
     return result
@@ -526,30 +532,34 @@ export class DesktopPluginAppService {
     const content = pluginAppText(input.content, false),
       data = pluginAppContextData(input.structuredContent)
     if (!content.trim() && data === null) throw new Error("plugin_app_invalid_context")
-    await this.refresh(ownerId, { mountId: mount.mountId })
-    this.assertMessage(mount, false)
-    const entry: PluginAppModelContext = {
-      id: randomUUID(),
-      source: { ...mount.response.source },
-      pluginId: mount.response.app.pluginId,
-      text: content,
-      data,
-    }
-    for (const [id, previous] of this.contexts)
-      if (previous.mount === mount) this.contexts.delete(id)
-    this.contexts.set(entry.id, {
-      mount,
-      entry,
-      request: parsePluginAppConversationRequest({
-        source: entry.source,
-        lease: mount.response.lease,
-        requestId: entry.id,
-        expectedRevision: mount.response.app.controlRevision,
-        text: content.trim() ? content : "插件提供的结构化上下文",
+    return this.withLifecycle(mount.response.source.sessionId, async () => {
+      await this.refresh(ownerId, { mountId: mount.mountId })
+      this.assertMessage(mount, false)
+      await this.confirmComposerRevocations(mount)
+      this.assertMessage(mount, false)
+      const entry: PluginAppModelContext = {
+        id: randomUUID(),
+        source: { ...mount.response.source },
+        pluginId: mount.response.app.pluginId,
+        text: content,
         data,
-      }),
+      }
+      this.contexts.set(entry.id, {
+        mount,
+        entry,
+        lifetime: new AbortController(),
+        confirmRevocations: new Set(),
+        request: parsePluginAppConversationRequest({
+          source: entry.source,
+          lease: mount.response.lease,
+          requestId: entry.id,
+          expectedRevision: mount.response.app.controlRevision,
+          text: content.trim() ? content : "插件提供的结构化上下文",
+          data,
+        }),
+      })
+      return structuredClone(entry)
     })
-    return structuredClone(entry)
   }
   /** Main only: references are opaque IDs, never caller supplied text/provenance/leases. */
   async composerContext(
@@ -557,12 +567,17 @@ export class DesktopPluginAppService {
     sessionId: string,
     ids: unknown
   ): Promise<PluginAppConversationRequest[]> {
+    return this.captureComposerContext(ownerId, sessionId, ids).contexts
+  }
+
+  captureComposerContext(ownerId: number, sessionId: string, ids: unknown) {
     if (!Array.isArray(ids) || ids.length > 8 || new Set(ids).size !== ids.length)
       throw new Error("plugin_app_invalid_context")
     const selected = ids.map((id) => {
       const stored = this.contexts.get(text(id))
       if (
         !stored ||
+        stored.lifetime.signal.aborted ||
         stored.mount.ownerId !== ownerId ||
         stored.entry.source.sessionId !== sessionId
       )
@@ -570,7 +585,7 @@ export class DesktopPluginAppService {
       return stored
     })
     // Network/source freshness is checked by daemon admission, where user work is tracked.
-    return selected.map((stored) => {
+    const contexts = selected.map((stored) => {
       this.assertMessage(stored.mount, false)
       const { request, mount, entry } = stored,
         lease = mount.response.lease
@@ -587,6 +602,38 @@ export class DesktopPluginAppService {
         expectedRevision: mount.response.app.controlRevision,
       })
     })
+    const signal = AbortSignal.any(selected.map((stored) => stored.lifetime.signal))
+    return {
+      contexts,
+      signal,
+      registerRevocation(confirm: () => Promise<void>) {
+        signal.throwIfAborted()
+        for (const stored of selected) stored.confirmRevocations.add(confirm)
+        return () => {
+          for (const stored of selected) stored.confirmRevocations.delete(confirm)
+        }
+      },
+    }
+  }
+
+  private async confirmComposerRevocations(mount: AppMountBinding): Promise<void> {
+    const contexts = [...this.contexts.values()].filter((context) => context.mount === mount)
+    const confirmations = new Set(contexts.flatMap((context) => [...context.confirmRevocations]))
+    for (const context of contexts) context.lifetime.abort()
+    try {
+      await Promise.all([...confirmations].map((confirm) => confirm()))
+    } catch (cause) {
+      throw new Error("插件上下文撤销结果待核对。", { cause })
+    }
+    this.revokeComposerContexts(mount)
+  }
+
+  private revokeComposerContexts(mount: AppMountBinding): void {
+    for (const [id, context] of this.contexts) {
+      if (context.mount !== mount) continue
+      context.lifetime.abort()
+      this.contexts.delete(id)
+    }
   }
   async prepareTool(ownerId: number, value: unknown): Promise<PluginAppPreparedTool> {
     const input = object(value),
@@ -656,7 +703,7 @@ export class DesktopPluginAppService {
     try {
       const result = await mount.client.pluginApps.invoke(request)
       if (operation.cancelled || !mount.admitted)
-        void mount.client.pluginApps.cancelAction(request.source, request.requestId).catch(() => {})
+        void mount.client.pluginApps.cancelAction(requestIdentity(request)).catch(() => {})
       this.recordResult(operation, result)
       this.assertBinding(mount)
       return await this.deliverResult(operation, result)
@@ -737,10 +784,7 @@ export class DesktopPluginAppService {
   async getAction(ownerId: number, value: unknown): Promise<PluginAppActionResponse> {
     const operation = this.operation(ownerId, value)
     if (operation.phase === "prepared") throw new Error("plugin_app_not_sent")
-    const result = await operation.mount.client.pluginApps.getAction(
-      operation.request.source,
-      operation.request.requestId
-    )
+    const result = await operation.mount.client.pluginApps.getAction(requestIdentity(operation.request))
     this.recordResult(operation, result)
     this.assertBinding(operation.mount)
     return this.deliverResult(operation, result)
@@ -752,10 +796,7 @@ export class DesktopPluginAppService {
       this.operations.delete(operation.request.requestId)
       return
     }
-    await operation.mount.client.pluginApps.cancelAction(
-      operation.request.source,
-      operation.request.requestId
-    )
+    await operation.mount.client.pluginApps.cancelAction(requestIdentity(operation.request))
   }
   async readResource(ownerId: number, value: unknown) {
     const input = object(value),
@@ -763,11 +804,7 @@ export class DesktopPluginAppService {
     if (!mount.online || !mount.response.availability.canReadResource)
       throw new Error("plugin_app_resource_unavailable")
     const uri = text(input.uri),
-      raw = await mount.client.pluginApps.readResource(
-        mount.response.source,
-        mount.response.lease,
-        uri
-      )
+      raw = await mount.client.pluginApps.readResource({ source: mount.response.source, lease: mount.response.lease, uri })
     this.assertBinding(mount)
     const result = validateAppResource(raw, uri)
     this.feeds.get(ownerId)?.read(mount, uri)
@@ -778,11 +815,9 @@ export class DesktopPluginAppService {
       mount = this.getBinding(ownerId, input.mountId)
     if (!mount.online || !mount.response.availability.canReadResource)
       throw new Error("plugin_app_resource_unavailable")
-    const result = await mount.client.pluginApps.listResources(
-      mount.response.source,
-      mount.response.lease,
-      input.cursor === undefined ? undefined : text(input.cursor)
-    )
+    const result = await mount.client.pluginApps.listResources({
+      source: mount.response.source, lease: mount.response.lease, cursor: input.cursor === undefined ? undefined : text(input.cursor),
+    })
     this.assertBinding(mount)
     return result
   }
@@ -791,11 +826,9 @@ export class DesktopPluginAppService {
       mount = this.getBinding(ownerId, input.mountId)
     if (!mount.online || !mount.response.availability.canReadResource)
       throw new Error("plugin_app_resource_unavailable")
-    const result = await mount.client.pluginApps.listResourceTemplates(
-      mount.response.source,
-      mount.response.lease,
-      input.cursor === undefined ? undefined : text(input.cursor)
-    )
+    const result = await mount.client.pluginApps.listResourceTemplates({
+      source: mount.response.source, lease: mount.response.lease, cursor: input.cursor === undefined ? undefined : text(input.cursor),
+    })
     this.assertBinding(mount)
     return result
   }
@@ -821,7 +854,7 @@ export class DesktopPluginAppService {
         this.operations.delete(id)
       }
     try {
-      const result = await mount.client.pluginApps.close(source, { expectedRevision })
+      const result = await mount.client.pluginApps.close({ source, expectedRevision })
       this.retire(mount)
       return result
     } catch (error) {
@@ -868,7 +901,12 @@ export class DesktopPluginAppService {
     const mount = this.mounts.get(text(object(value).mountId))
     if (!mount) return
     if (mount.ownerId !== ownerId) throw new Error("plugin_app_mount_closed")
-    this.retire(mount)
+    await this.withLifecycle(mount.response.source.sessionId, async () => {
+      if (this.mounts.get(mount.mountId) !== mount) return
+      mount.admitted = false
+      await this.confirmComposerRevocations(mount)
+      this.retire(mount)
+    })
   }
   private retire(mount: AppMountBinding): void {
     mount.admitted = false
@@ -879,8 +917,8 @@ export class DesktopPluginAppService {
         operation.cancelled = true
         if (operation.phase === "sent")
           void mount.client.pluginApps
-            .cancelAction(operation.request.source, id)
-            .then(() => mount.client.pluginApps.getAction(operation.request.source, id))
+            .cancelAction({ source: operation.request.source, requestId: id })
+            .then(() => mount.client.pluginApps.getAction({ source: operation.request.source, requestId: id }))
             .catch(() => {})
         this.operations.delete(id)
       }
@@ -889,7 +927,7 @@ export class DesktopPluginAppService {
         message.cancelled = true
         this.messages.delete(id)
       }
-    for (const [id, context] of this.contexts) if (context.mount === mount) this.contexts.delete(id)
+    this.revokeComposerContexts(mount)
     this.dependencies.documents.revoke(mount.mountId)
   }
   releaseOwner(ownerId: number): void {
@@ -911,11 +949,17 @@ export class DesktopPluginAppService {
       if (operation.phase === "prepared") this.operations.delete(id)
       else if (operation.phase === "sent")
         void operation.mount.client.pluginApps
-          .cancelAction(operation.request.source, id)
+          .cancelAction({ source: operation.request.source, requestId: id })
           .catch(() => {})
     }
   }
-  observeSession(ownerId: number, view: DesktopSessionView): void {
+  observeSession(
+    ownerId: number,
+    view: {
+      session: Pick<DesktopSessionView["session"], "id" | "status">
+      syncStatus: DesktopSessionView["syncStatus"]
+    }
+  ): void {
     for (const mount of this.mounts.values())
       if (mount.ownerId === ownerId && mount.response.source.sessionId === view.session.id) {
         if (view.syncStatus !== "connected") mount.online = false

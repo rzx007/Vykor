@@ -17,7 +17,7 @@ interface PermissionStackProps {
   onReply: (
     id: string,
     status: "approved" | "denied",
-    decision?: "once" | "session",
+    decision?: "once",
     answer?: string
   ) => void
   className?: string

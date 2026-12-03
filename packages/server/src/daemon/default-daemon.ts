@@ -31,7 +31,6 @@ export type VykorDaemonOptions = Pick<
   | "enableDesktopBrowser"
   | "enableBrowserDeveloper"
   | "desktopComputerToken"
-  | "registeredDaemonControl"
   | "deferBackgroundActivation"
 >;
 

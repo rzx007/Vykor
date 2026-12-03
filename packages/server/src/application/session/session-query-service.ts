@@ -16,6 +16,7 @@ export type ListMessagePartsQuery = ListMessagePartsOptions;
 export interface SessionQueryStore {
   getSession(sessionId: string): SessionRecord | undefined;
   listSessions(options?: {
+    filter?: (session: SessionRecord) => boolean;
     cwd?: string;
     includeArchived?: boolean;
     limit?: number;
@@ -33,7 +34,7 @@ export interface SessionQueryStore {
 export class SessionQueryService {
   constructor(private readonly store: SessionQueryStore) {}
 
-  searchSessions(input: SearchSessionsOptions): SessionSearchResult[] {
+  searchSessions(input: SearchSessionsOptions, filter?: (session: SessionRecord) => boolean): SessionSearchResult[] {
     const query = input.query.trim();
     if (!query || query.length > 256) return [];
     const tokens = query.toLowerCase().split(/\s+/);
@@ -41,7 +42,7 @@ export class SessionQueryService {
     const results: SessionSearchResult[] = [];
     // ponytail: 按需扫描历史正文；历史量导致延迟时再换成全文索引。
     const sessions = this.store
-      .listSessions({ includeArchived: true })
+      .listSessions(filter ? { includeArchived: true, filter } : { includeArchived: true })
       .filter((session) => !session.parentId && session.storage !== "memory")
       .sort((a, b) => b.updatedAt - a.updatedAt);
     for (const session of sessions) {
@@ -66,10 +67,7 @@ export class SessionQueryService {
         const start = Math.max(0, match - 60);
         const end = Math.min(text.length, start + 200);
         results.push({
-          session: {
-            ...session,
-            title: this.store.resolveSessionListTitle(session.id),
-          },
+          session: this.withListTitle(session),
           messageId: message.id,
           snippet:
             (start > 0 ? "…" : "") +
@@ -83,23 +81,30 @@ export class SessionQueryService {
     return results;
   }
 
-  listSessions(input: ListSessionsQuery): SessionRecord[] {
+  listSessions(input: ListSessionsQuery, filter?: (session: SessionRecord) => boolean): SessionRecord[] {
     let sessions = this.store.listSessions({
       cwd: input.cwd,
       includeArchived: input.includeArchived,
       limit: input.limit,
+      ...(filter ? { filter } : {}),
     });
     if (!input.includeChildren) {
       sessions = sessions.filter((session) => !session.parentId);
     }
-    return sessions.map((session) => ({
-      ...session,
-      title: this.store.resolveSessionListTitle(session.id),
-    }));
+    return sessions.map(session => this.withListTitle(session));
   }
 
   getSession(sessionId: string): SessionRecord | undefined {
     return this.store.getSession(sessionId);
+  }
+
+  getSessionListRecord(sessionId: string): SessionRecord | undefined {
+    const session = this.getSession(sessionId);
+    return session && this.withListTitle(session);
+  }
+
+  private withListTitle(session: SessionRecord): SessionRecord {
+    return { ...session, title: this.store.resolveSessionListTitle(session.id) };
   }
 
   getSessionState(sessionId: string): SessionStateSnapshot {

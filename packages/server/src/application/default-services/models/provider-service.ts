@@ -19,8 +19,10 @@ import type {
   ProviderService,
 } from "../../settings-api.js";
 import { validateProviderCredential } from "./credential-validation.js";
+import { createProviderConnectionChecks } from "./provider-connection-test.js";
 import { readCatalogProvider } from "./catalog-provider-mapping.js";
 import { prepareSecretProviderHeaders } from "./provider-secret-headers.js";
+import { removeProviderConnection } from "./provider-removal.js";
 import {
   readCurrentSettings,
   saveSettingsAndRefreshRef,
@@ -32,6 +34,7 @@ export function createDefaultProviderService(
 ): ProviderService {
   const storage = new CredentialStorage();
   const catalogService = createModelCatalogService();
+  const connectionChecks = createProviderConnectionChecks(ref);
   const rowForCustomProvider = async (
     provider: CustomProviderSettings,
     currentName: string,
@@ -65,9 +68,14 @@ export function createDefaultProviderService(
       }
       throw error;
     }
+    connectionChecks.invalidateConnectionChecks(provider);
   };
 
   return {
+    ...connectionChecks,
+    removeConnection: (id, input, context) => removeProviderConnection({
+      ref, storage, invalidateConnection: connectionChecks.invalidateConnectionChecks, id, input, ...context,
+    }),
     async list() {
       const current = await readCurrentSettings(ref);
       const catalog = await catalogService.load();
@@ -197,36 +205,6 @@ export function createDefaultProviderService(
       );
       return await rowForCustomProvider(provider, current.provider ?? "auto");
     },
-    async remove(id) {
-      const current = await readCurrentSettings(ref);
-      const normalizedId = id.trim().toLowerCase();
-      if (current.provider === normalizedId && current.modelDisabled !== true) {
-        throw new ProviderMutationError(
-          409,
-          "该供应商正在使用中。请先切换到其他供应商，再删除。",
-        );
-      }
-      const providers = current.customProviders ?? [];
-      if (!providers.some((item) => item.id === normalizedId)) {
-        throw new ProviderMutationError(
-          404,
-          `自定义供应商 “${normalizedId}” 不存在。`,
-        );
-      }
-      if (
-        providers.find((item) => item.id === normalizedId)?.source ===
-        "models.dev"
-      ) {
-        throw new ProviderMutationError(
-          400,
-          "请使用断开操作移除 models.dev 目录供应商。",
-        );
-      }
-      await saveCustomProviders(
-        providers.filter((item) => item.id !== normalizedId),
-      );
-      await storage.clearProviderCredentials(normalizedId);
-    },
     async connectCatalog(id, input) {
       const normalizedId = id.trim().toLowerCase();
       const credential = input.apiKey.trim();
@@ -312,28 +290,6 @@ export function createDefaultProviderService(
         nextProvider,
         current.provider ?? "auto",
       );
-    },
-    async disconnectCatalog(id) {
-      const normalizedId = id.trim().toLowerCase();
-      const current = await readCurrentSettings(ref);
-      if (current.provider === normalizedId && current.modelDisabled !== true) {
-        throw new ProviderMutationError(
-          409,
-          "该供应商正在使用中。请先切换到其他供应商，再断开连接。",
-        );
-      }
-      const providers = current.customProviders ?? [];
-      const existing = providers.find((item) => item.id === normalizedId);
-      if (existing?.source !== "models.dev") {
-        throw new ProviderMutationError(
-          404,
-          `models.dev 目录供应商 “${normalizedId}” 不存在。`,
-        );
-      }
-      await saveCustomProviders(
-        providers.filter((item) => item.id !== normalizedId),
-      );
-      await storage.clearProviderCredentials(normalizedId);
     },
   };
 }

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { BrowserDeveloperExecuteInput, BrowserHost } from "../browser-host.js";
-import { BROWSER_DEVELOPER_MAX_RESULT_BYTES, createBrowserDeveloperTool } from "../browser-developer-tool.js";
+import { BROWSER_DEVELOPER_MAX_RESULT_BYTES } from "../browser-bridge-protocol.js";
+import { createBrowserDeveloperTool } from "../browser-developer-tool.js";
 
 type Approval = { toolName: string; reason: string; input: Record<string, unknown> };
 

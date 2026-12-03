@@ -5,6 +5,10 @@
  * client secrets, PKCE verifiers and callback query parameters never appear in
  * a response or event.
  */
+import type { McpOAuthAuthStatus, McpRuntimeSyncResult, McpServerSummary } from "@vykor/domain-contracts/settings";
+export type {
+  McpConfigOperationResult, McpOAuthAuthStatus, McpRuntimeStatus, McpRuntimeSyncResult, McpServerSummary,
+} from "@vykor/domain-contracts/settings";
 
 export const MCP_OAUTH_FEATURE = "mcpOAuth";
 export const MCP_OAUTH_LOGIN_UPDATED_EVENT = "mcp.oauth.login.updated";
@@ -25,18 +29,10 @@ export const MCP_OAUTH_AUTH_STATUSES = [
   "reauthentication-required",
   "static",
   "unsupported",
-] as const;
-export type McpOAuthAuthStatus = (typeof MCP_OAUTH_AUTH_STATUSES)[number];
+] as const satisfies readonly McpOAuthAuthStatus[];
 
-export interface McpOAuthServerSnapshot {
-  name: string;
-  enabled: boolean;
-  transport: "stdio" | "http" | "sse";
+export interface McpOAuthServerSnapshot extends Omit<McpServerSummary, "summary"> {
   endpoint?: string;
-  authMode: "none" | "oauth" | "bearer" | "custom";
-  authStatus: McpOAuthAuthStatus;
-  scopes: string[];
-  runtimeStatus: "connected" | "disconnected" | "error" | "unavailable";
 }
 
 export interface McpOAuthStatusSnapshot {
@@ -78,11 +74,7 @@ export interface OAuthOperationEventData {
   credentialCommitted: boolean;
   authorizationReady: boolean;
   errorCode?: string;
-  runtimeSync?: {
-    status: McpOAuthServerSnapshot["runtimeStatus"];
-    affectedRuntimes: number;
-    failures: Array<{ runtimeId: string; message: string }>;
-  };
+  runtimeSync?: McpRuntimeSyncResult;
 }
 
 export interface OAuthOperationEvent {

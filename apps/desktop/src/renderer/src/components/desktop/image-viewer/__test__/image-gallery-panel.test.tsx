@@ -2,12 +2,23 @@
 import { act, useState, type ComponentProps } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { CURRENT_PROTOCOL_VERSION } from "@vykor/protocol"
 import type { ImageViewer } from "../image-viewer"
-import type { ImageGallery, ImageSource } from "../image-source"
-import { makeGeneratedImageSource } from "../image-source"
-import type { DesktopGeneratedImageSessionPart } from "@shared/session-types"
+import {
+  makeChatAttachmentImageSource,
+  makeGeneratedImageSource,
+  type ImageGallery,
+  type ImageSource,
+} from "../image-source"
+import { useConversationImageScope } from "../image-viewer-provider"
+import type {
+  DesktopAttachmentSessionPart,
+  DesktopGeneratedImageSessionPart,
+} from "@shared/session-types"
 import { resetDesktopSessionStore } from "@renderer/stores/desktop-session/store-test-fixtures"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
+import type { SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
+import { sidebarQuery, SidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 
 const editor = vi.hoisted(() => ({
   props: null as ComponentProps<typeof ImageViewer> | null,
@@ -32,7 +43,33 @@ vi.mock("../image-viewer", async () => {
 import { ImageViewerPanel } from "../image-viewer-panel"
 
 let root: Root, host: HTMLDivElement
-const readPreview = vi.fn()
+const { readPreview } = vi.hoisted(() => ({ readPreview: vi.fn() }))
+vi.mock("../image-source", async importOriginal => {
+  const actual = await importOriginal<typeof import("../image-source")>()
+  return { ...actual, readImageSource: (source: ImageSource, signal?: AbortSignal) => source.kind === "attachment" ? readPreview(actual.attachmentHostInput(source)) : actual.readImageSource(source, signal) }
+})
+const openAttachment = vi.fn(async () => {})
+const baseUrl = "http://127.0.0.1:4310"
+const token = "vks1_" + "a".repeat(64)
+const agent = { parentSessionID: "one", taskID: "task" }
+const png =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+const generatedPart: DesktopGeneratedImageSessionPart = {
+  id: "picture",
+  sessionId: "one",
+  messageId: "message",
+  seq: 1,
+  type: "text",
+  status: "completed",
+  metadata: {
+    generatedImage: true,
+    modelGeneration: { generationId: "generation", attempt: 1, committed: true },
+  },
+  mediaType: "image/png",
+  sizeBytes: atob(png).length,
+  createdAt: 1,
+  updatedAt: 1,
+}
 const sources: ImageSource[] = ["one", "two", "three"].map((assetId) => ({
   kind: "attachment",
   assetId,
@@ -42,19 +79,25 @@ const gallery: ImageGallery = { id: "conversation:one", composerScope: "session:
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   resetDesktopSessionStore()
+  const uploadDraft = vi.fn(async ({ displayName, mediaType }: { displayName: string; mediaType: string }) => ({
+    id: `asset-${displayName}`, displayName, mediaType, sizeBytes: 1, status: "ready",
+  }))
+  vi.spyOn(sidebarQuery, "connection", "get").mockReturnValue({ signal: new AbortController().signal,
+    attachments: { uploadDraft },
+  } as never)
   useDesktopSessionStore.setState({
     activeSessionId: "one",
     attachmentSupport: { interactionEnabled: true } as never,
+    daemonStatus: { phase: "ready", url: baseUrl, message: "ready", updatedAt: 1 },
   })
-  readPreview
-    .mockReset()
-    .mockImplementation(async ({ assetId }) => ({
-      bytes: new TextEncoder().encode(assetId).buffer,
-      mediaType: "image/png",
-    }))
-  Object.defineProperty(window, "desktop", {
-    configurable: true,
-    value: { attachments: { readPreview, uploadClipboardImage: vi.fn(async () => {}) } },
+  readPreview.mockReset().mockImplementation(async ({ assetId }) => ({
+    bytes: new TextEncoder().encode(assetId).buffer,
+    mediaType: "image/png",
+  }))
+  openAttachment.mockClear()
+  vi.stubGlobal("desktop", {
+    attachments: { readPreview, uploadClipboardImage: vi.fn(async () => {}) },
+    workspace: { openAttachment },
   })
   editor.guard.mockReset().mockReturnValue(true)
   editor.props = null
@@ -64,6 +107,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 async function mount() {
@@ -86,6 +130,76 @@ function next() {
 function previous() {
   return host.querySelector<HTMLButtonElement>('[aria-label="上一张图片"]')!
 }
+
+function scopedImageSession(
+  sessionID: string,
+  reply: () => Promise<DesktopGeneratedImageSessionPart>,
+  target?: SessionReadAccess["agent"]
+) {
+  const readPart =
+    vi.fn<(url: URL, signal?: AbortSignal | null) => Promise<DesktopGeneratedImageSessionPart>>(
+      reply
+    )
+  const query = new SidebarQuery(async (input, init) => {
+    const url = new URL(String(input))
+    if (url.pathname === "/capabilities") {
+      return Response.json({
+        serverVersion: "fixture",
+        protocol: { version: CURRENT_PROTOCOL_VERSION },
+        features: { auxiliarySessions: 1 },
+      })
+    }
+    expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${token}`)
+    return Response.json({ part: await readPart(url, init?.signal) })
+  })
+  const connection = query.connect({ baseUrl, token })
+  const view = new AbortController()
+  const access: SessionReadAccess = {
+    sessionID,
+    connection,
+    signal: AbortSignal.any([connection.signal, view.signal]),
+    agent: target,
+  }
+  return { access, readPart, revoke: () => view.abort() }
+}
+
+async function openScopedImage(
+  part: DesktopAttachmentSessionPart | DesktopGeneratedImageSessionPart,
+  read: SessionReadAccess
+) {
+  const parts = [part]
+  function ScopedImage() {
+    const scope = useConversationImageScope(part.sessionId, parts, undefined, read)
+    const [source, setSource] = useState<ImageSource>()
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => {
+            if (!scope) return
+            setSource(
+              part.type === "attachment"
+                ? makeChatAttachmentImageSource(
+                    part.sessionId,
+                    part.assetId,
+                    part.displayName,
+                    true,
+                    scope.attachment
+                  )
+                : makeGeneratedImageSource(part, scope.generated)
+            )
+          }}
+        >
+          打开图片
+        </button>
+        {source && <ImageViewerPanel source={source} scopeId="session:one" />}
+      </>
+    )
+  }
+  await act(async () => root.render(<ScopedImage />))
+  await act(async () => host.querySelector("button")!.click())
+}
+
 it("keeps navigation available during failed reads and skips stale results after rapid switching", async () => {
   let finish!: (value: { bytes: ArrayBuffer; mediaType: string }) => void
   readPreview.mockImplementationOnce(
@@ -163,58 +277,98 @@ it("uses the gallery's composer scope and rejects a retired caller before adding
   valid = false
   finish(new ArrayBuffer(2))
   await expect(pending).rejects.toThrow("聊天已变化")
-  expect(window.desktop.attachments.uploadClipboardImage).toHaveBeenCalledTimes(2)
+  expect(sidebarQuery.connection?.attachments.uploadDraft).toHaveBeenCalledTimes(2)
 })
 
-it("cannot display a late native image after its grant was revoked", async () => {
-  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
-  const part: DesktopGeneratedImageSessionPart = {
-    id: "picture", sessionId: "child", messageId: "message", seq: 1, type: "text",
-    status: "completed", metadata: { generatedImage: true, modelGeneration: { generationId: "generation", attempt: 1, committed: true } }, mediaType: "image/png",
-    sizeBytes: atob(png).length, createdAt: 1, updatedAt: 1,
-  }
-  const listeners = new Set<() => void>()
-  let current = true
-  const source = makeGeneratedImageSource(part, {
-    id: "old-connection", sessionId: "child", isCurrent: () => current,
-    subscribe(listener) {
-      listeners.add(listener)
-      return () => { listeners.delete(listener) }
-    },
-  })!
+it("cannot display a late generated child image after its view was revoked", async () => {
+  const part = { ...generatedPart, sessionId: "child" }
   let finish!: (value: DesktopGeneratedImageSessionPart) => void
-  const getMessagePart = vi.fn(() => new Promise<DesktopGeneratedImageSessionPart>((resolve) => { finish = resolve }))
-  Object.assign(window.desktop, { sessions: { getMessagePart } })
-  await act(async () => root.render(<ImageViewerPanel source={source} scopeId="session:one" />))
-  expect(getMessagePart).toHaveBeenCalledOnce()
+  const pending = new Promise<DesktopGeneratedImageSessionPart>((resolve) => {
+    finish = resolve
+  })
+  const { access, readPart, revoke } = scopedImageSession("child", () => pending, agent)
+  await openScopedImage(part, access)
+  expect(readPart).toHaveBeenCalledOnce()
+  const [url, signal] = readPart.mock.calls[0]!
+  expect(url.pathname).toBe("/sessions/child/messages/message/parts/picture")
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    agentParentId: "one",
+    agentTaskId: "task",
+  })
+  expect(signal?.aborted).toBe(false)
   await act(async () => {
-    current = false
-    for (const listener of listeners) listener()
+    revoke()
     finish({ ...part, output: png })
   })
+  expect(signal?.aborted).toBe(true)
   expect(host.querySelector("textarea")).toBeNull()
   expect(host.textContent).toContain("图片来源已失效")
   expect(readPreview).not.toHaveBeenCalled()
 })
 
-it("retries a native image read and rejects a detail from a different message", async () => {
-  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
-  const part: DesktopGeneratedImageSessionPart = {
-    id: "picture", sessionId: "one", messageId: "message", seq: 1, type: "text",
-    status: "completed", metadata: { generatedImage: true, modelGeneration: { generationId: "generation", attempt: 1, committed: true } }, mediaType: "image/png",
-    sizeBytes: atob(png).length, createdAt: 1, updatedAt: 1,
-  }
-  const getMessagePart = vi.fn()
-    .mockResolvedValueOnce({ ...part, messageId: "other", output: png })
-    .mockResolvedValue({ ...part, output: png })
-  Object.assign(window.desktop, { sessions: { getMessagePart } })
-  const source = makeGeneratedImageSource(part)!
-  await act(async () => root.render(<ImageViewerPanel source={source} scopeId="session:one" />))
+it("retries a generated image read and rejects a detail from a different message", async () => {
+  const reply = vi
+    .fn<() => Promise<DesktopGeneratedImageSessionPart>>()
+    .mockResolvedValueOnce({ ...generatedPart, messageId: "other", output: png })
+    .mockResolvedValue({ ...generatedPart, output: png })
+  const { access, readPart } = scopedImageSession("one", reply)
+  await openScopedImage(generatedPart, access)
+  expect(readPart).toHaveBeenCalledOnce()
   expect(host.querySelector("textarea")).toBeNull()
-  const retry = host.querySelector<HTMLButtonElement>('[aria-label="重新读取图片"]')!
-  await act(async () => retry.click())
-  expect(getMessagePart).toHaveBeenCalledTimes(2)
-  expect(editor.props?.bytes.byteLength).toBe(part.sizeBytes)
+  const retry = host.querySelector<HTMLButtonElement>('[aria-label="重新读取图片"]')
+  expect(retry).not.toBeNull()
+  await act(async () => retry!.click())
+  const partPath = "/sessions/one/messages/message/parts/picture"
+  expect(readPart.mock.calls.map(([url]) => url.pathname)).toEqual([partPath, partPath])
+  expect(editor.props?.bytes.byteLength).toBe(generatedPart.sizeBytes)
   expect(editor.props?.onOpenOriginal).toBeUndefined()
   expect(editor.props?.onFeedback).toBeUndefined()
+})
+
+it("rejects a child attachment when its SDK grant expires", async () => {
+  const part: DesktopAttachmentSessionPart = {
+    id: "attachment",
+    sessionId: "child",
+    messageId: "message",
+    seq: 1,
+    type: "attachment",
+    assetId: "child-asset",
+    displayName: "child.png",
+    intent: "vision",
+    status: "completed",
+    mediaType: "image/png",
+    sizeBytes: 10,
+    metadata: {},
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  const { access, readPart, revoke } = scopedImageSession("child", async () => generatedPart, agent)
+  let onImageAccessRevoked: (sessionId: string) => void = () => {}
+  Object.assign(window.desktop, {
+    sessions: {
+      onImageAccessRevoked(listener: (sessionId: string) => void) {
+        onImageAccessRevoked = listener
+        return () => {}
+      },
+    },
+  })
+  await openScopedImage(part, access)
+  const grant = { assetId: "child-asset", sessionId: "child", agent }
+  expect(readPreview).toHaveBeenCalledExactlyOnceWith(grant)
+  expect(readPart).not.toHaveBeenCalled()
+  const open = editor.props?.onOpenOriginal
+  expect(open).toBeDefined()
+  await open!()
+  expect(openAttachment).toHaveBeenCalledExactlyOnceWith(grant)
+  await act(async () => {
+    onImageAccessRevoked("other")
+  })
+  expect(host.querySelector("textarea")).not.toBeNull()
+  await act(async () => {
+    revoke()
+  })
+  expect(host.querySelector("textarea")).toBeNull()
+  expect(host.textContent).toContain("图片来源已失效")
+  await open!()
+  expect(openAttachment).toHaveBeenCalledTimes(1)
 })

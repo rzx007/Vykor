@@ -1,4 +1,7 @@
-import type { AttachmentAssetRecord } from "@vykor/domain-contracts/attachments";
+import type {
+  AttachmentAssetRecord, AttachmentGcResult, AttachmentIntegrityIssue, AttachmentIntegrityReport,
+  AttachmentStorageRepairResult,
+} from "@vykor/domain-contracts/attachments";
 
 import type {
   AttachmentLeaseRecord,
@@ -9,60 +12,6 @@ import type {
   StoredAttachmentBlob,
 } from "./attachment-blob-store.js";
 import { AttachmentStorageOperationGate } from "./attachment-storage-operation-gate.js";
-
-export type AttachmentIntegrityIssueCode =
-  | "missing_blob"
-  | "size_mismatch"
-  | "orphan_blob"
-  | "stale_lease"
-  | "deleted_asset_retained";
-
-export interface AttachmentIntegrityIssue {
-  code: AttachmentIntegrityIssueCode;
-  severity: "warning" | "error";
-  assetId?: string;
-  sha256?: string;
-  expectedSizeBytes?: number;
-  actualSizeBytes?: number;
-  collectible?: boolean;
-}
-
-export interface AttachmentIntegrityReport {
-  summary: {
-    assets: Record<AttachmentAssetRecord["status"], number>;
-    uniqueBlobs: number;
-    physicalBytes: number;
-    logicalBytes: number;
-    deduplicatedBytes: number;
-    activeLeases: number;
-    expiredLeases: number;
-    reclaimableBytes: number;
-  };
-  issues: AttachmentIntegrityIssue[];
-  latestGcAudit?: {
-    id: string;
-    policy: string;
-    result: unknown;
-    createdAt: number;
-  };
-}
-
-export interface AttachmentGcResult {
-  scannedAssets: number;
-  expiredLeases: number;
-  deletedAssets: number;
-  deletedBlobs: number;
-  releasedBytes: number;
-  skipped: {
-    notDeleted: number;
-    gracePeriod: number;
-    missingHash: number;
-    referenced: number;
-    activeLease: number;
-    sharedBlob: number;
-  };
-  errors: Array<{ assetId: string; code: "blob_delete_failed" }>;
-}
 
 export class AttachmentIntegrityService {
   private runningGc = false;
@@ -178,19 +127,11 @@ export class AttachmentIntegrityService {
     };
   }
 
-  async repairSafe(input: { gracePeriodMs: number }): Promise<{
-    expiredLeases: number;
-    deletedOrphanBlobs: number;
-    releasedBytes: number;
-  }> {
+  async repairSafe(input: { gracePeriodMs: number }): Promise<AttachmentStorageRepairResult> {
     return await this.operationGate.runExclusive(() => this.repairSafeUnlocked(input));
   }
 
-  private async repairSafeUnlocked(input: { gracePeriodMs: number }): Promise<{
-    expiredLeases: number;
-    deletedOrphanBlobs: number;
-    releasedBytes: number;
-  }> {
+  private async repairSafeUnlocked(input: { gracePeriodMs: number }): Promise<AttachmentStorageRepairResult> {
     const now = this.now();
     const report = await this.scan(input);
     const expiredLeases = this.options.attachments.deleteExpiredAttachmentLeases(now);

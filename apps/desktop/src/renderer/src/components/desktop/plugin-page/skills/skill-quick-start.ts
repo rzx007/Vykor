@@ -21,7 +21,7 @@ type SkillTrialState = Pick<
 export async function prepareSkillConversation(
   skill: DesktopSkillInfo,
   getState: () => SkillTrialState,
-  listCommands: (cwd: string) => Promise<DesktopCommandCatalogEntry[]>
+  listCommands: (projectId?: string) => Promise<DesktopCommandCatalogEntry[]>
 ): Promise<void> {
   const state = getState()
   const targetPath = skill.projectPath
@@ -30,7 +30,7 @@ export async function prepareSkillConversation(
     : state.selectedProject
   if (targetPath && !project?.available) throw new Error("这个技能所属的项目暂不可用。")
 
-  const catalog = await listCommands(project?.path ?? ".")
+  const catalog = await listCommands(project?.id)
   const command = catalog.find(
     (item) =>
       item.kind === "template" &&

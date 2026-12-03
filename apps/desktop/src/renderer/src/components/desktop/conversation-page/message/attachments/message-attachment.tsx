@@ -47,7 +47,7 @@ export function MessageAttachment({
   fill?: boolean
 }): React.JSX.Element {
   const viewer = useImageViewer()
-  const access = useConversationImageAccess()
+  const access = useConversationImageAccess("attachment")
   const layout = useContext(MainLayoutContext)
   const source = makeChatAttachmentImageSource(
     part.sessionId,
@@ -60,10 +60,7 @@ export function MessageAttachment({
   const openFile = layout?.openFile
   const openDocument =
     openFile && documentFormat(part.displayName)
-      ? () =>
-          openFile(
-            `attachment://${encodeURIComponent(part.assetId)}/${encodeURIComponent(part.displayName)}`
-          )
+      ? () => openFile(source)
       : undefined
   const { url: previewUrl } = useImagePreview(
     safePreviewMediaTypes.has(part.mediaType) ? source : undefined,

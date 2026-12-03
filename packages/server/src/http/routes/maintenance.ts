@@ -1,13 +1,15 @@
 import { Hono, type Context } from "hono";
 import { cleanupPreviewDto, cleanupResultDto, storageReportDto, usageReportDto } from "../mappers/maintenance.js";
 import type { MaintenanceApplicationService } from "../../application/maintenance/maintenance-application-service.js";
-import type { RegisteredDaemonControl } from "../../daemon-host/registered-daemon.js";
 import { ApplicationError } from "../../shared/application-error.js";
 import { errorResponse, jsonResponse, readJson } from "../support.js";
 
 export function createMaintenanceRoutes(context: {
   maintenance?: MaintenanceApplicationService;
-  registeredDaemon?: RegisteredDaemonControl;
+  usageScope?: (request: Request) => ((sessionId: string) => boolean) | undefined;
+  desktopScoped?: (request: Request) => boolean;
+  checkLifetime?: (request: Request) => Response | undefined;
+  requestSignal?: (request: Request) => AbortSignal;
 }) {
   const service = context.maintenance;
   if (!service)
@@ -18,11 +20,13 @@ export function createMaintenanceRoutes(context: {
     (action: (c: Context) => unknown | Promise<unknown>) =>
     async (c: Context) => {
       try {
-        return jsonResponse(await action(c));
+        const result = await action(c);
+        return context.checkLifetime?.(c.req.raw) ?? jsonResponse(result);
       } catch (error) {
-        return failure(error);
+        return context.checkLifetime?.(c.req.raw) ?? failure(error);
       }
     };
+  const readSignal = (c: Context) => context.requestSignal?.(c.req.raw) ?? c.req.raw.signal;
   return new Hono()
     .use("/maintenance/*", async (c, next) => {
       try {
@@ -35,41 +39,26 @@ export function createMaintenanceRoutes(context: {
     })
     .get(
       "/maintenance/readiness",
-      reply((c) => service.getReadiness(undefined, c.req.raw.signal)),
+      reply((c) => service.getReadiness(undefined, readSignal(c))),
     )
     .get(
       "/maintenance/storage/health",
-      reply((c) => service.getStorageHealth(undefined, c.req.raw.signal)),
+      reply(async (c) => {
+        const health = await service.getStorageHealth(undefined, readSignal(c));
+        if (!context.desktopScoped?.(c.req.raw)) return health;
+        const { writable, availableBytes } = health;
+        return { writable, availableBytes };
+      }),
     )
     .get(
       "/maintenance/restart-preview",
-      reply((c) => service.getRestartPreview(undefined, c.req.raw.signal)),
+      reply((c) => service.getRestartPreview(undefined, readSignal(c))),
     )
     .post(
       "/maintenance/prepare-restart",
       reply((c) => service.prepareRestart(undefined, c.req.raw.signal)),
     )
     .post("/maintenance/prepare-root-migration", reply(() => service.prepareDataRootMigration()))
-    .post("/maintenance/data-switch", async (c) => {
-      if (!context.registeredDaemon || c.req.header("origin"))
-        return errorResponse(404, "当前后台未提供本机数据切换。");
-      try {
-        const { id, directory, storePath } = await readJson(c);
-        if ((id !== undefined && typeof id !== "string") || typeof directory !== "string" || typeof storePath !== "string")
-          return errorResponse(400, "数据切换需要完整的目录和数据库路径。");
-        return jsonResponse(await context.registeredDaemon.requestSwitch(
-          { id, directory, storePath }, service.holdRestart,
-        ), 202);
-      } catch (error) {
-        return failure(error);
-      }
-    })
-    .get("/maintenance/data-switch/:id", (c) => {
-      if (!context.registeredDaemon || c.req.header("origin"))
-        return errorResponse(404, "当前后台未提供本机数据切换。");
-      const result = context.registeredDaemon.getSwitchResult(c.req.param("id"));
-      return result ? jsonResponse(result) : errorResponse(404, "未找到这次数据切换。");
-    })
     .get(
       "/maintenance/cleanup/policy",
       reply((c) => service.readPolicy(undefined, c.req.raw.signal)),
@@ -86,11 +75,11 @@ export function createMaintenanceRoutes(context: {
     )
     .get(
       "/maintenance/errors",
-      reply((c) => service.readErrors(undefined, c.req.raw.signal)),
+      reply((c) => service.readErrors(undefined, readSignal(c))),
     )
     .get(
       "/maintenance/environment",
-      reply((c) => service.inspectEnvironment(undefined, c.req.raw.signal)),
+      reply((c) => service.inspectEnvironment(undefined, readSignal(c))),
     )
     .post(
       "/maintenance/cleanup/preview",
@@ -120,13 +109,13 @@ export function createMaintenanceRoutes(context: {
     )
     .get(
       "/maintenance/logs",
-      reply((c) => service.readLogs(undefined, c.req.raw.signal)),
+      reply((c) => service.readLogs(undefined, readSignal(c))),
     )
     .post(
       "/maintenance/usage",
-      reply(async (c) =>
-        usageReportDto(await service.readUsage(await readJson(c), c.req.raw.signal)),
-      ),
+      reply(async c => usageReportDto(await service.readUsage(
+        await readJson(c), c.req.raw.signal, context.usageScope?.(c.req.raw),
+      ))),
     )
     .get(
       "/maintenance/usage/settings",

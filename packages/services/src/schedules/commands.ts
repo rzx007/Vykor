@@ -33,14 +33,30 @@ export type UpdateScheduledTaskInput = Partial<
   runCount?: number;
 };
 
+export interface ScheduledTaskCreationReceipt {
+  fingerprint: string;
+  task?: ScheduledTaskRecord;
+}
+
+export interface ScheduledTaskCreationIdentity {
+  requestId: string;
+  fingerprint: string;
+}
+
 export interface CreateScheduledRunInput {
   id?: string;
   taskId: string;
   cause: ScheduledRunCause;
   scheduledFor: number;
+  originalTarget?: ScheduledRunTarget;
+}
+
+export interface ScheduledRunTarget {
+  projectIds: string[];
 }
 
 export interface UpdateScheduledRunInput {
+  originalTarget?: ScheduledRunTarget;
   status?: ScheduledRunStatus;
   sessionId?: string;
   runId?: string;

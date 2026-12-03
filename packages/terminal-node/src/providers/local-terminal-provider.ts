@@ -64,9 +64,9 @@ export class LocalTerminalProvider implements TerminalProvider {
 
   constructor(private readonly options: LocalTerminalProviderOptions) {}
 
-  async create(input: TerminalCreateRequest): Promise<TerminalSessionInfo> {
+  async create(input: TerminalCreateRequest, beforeSpawn?: () => void): Promise<TerminalSessionInfo> {
     this.assertOpen();
-    const pending = this.createTerminal(input);
+    const pending = this.createTerminal(input, beforeSpawn);
     this.creating.add(pending);
     try {
       return await pending;
@@ -75,7 +75,7 @@ export class LocalTerminalProvider implements TerminalProvider {
     }
   }
 
-  private async createTerminal(input: TerminalCreateRequest): Promise<TerminalSessionInfo> {
+  private async createTerminal(input: TerminalCreateRequest, beforeSpawn?: () => void): Promise<TerminalSessionInfo> {
     if (input.command !== undefined && (!input.command.trim() || input.shellArgs !== undefined)) {
       throw new Error("Terminal command must be non-empty and cannot be combined with shellArgs.");
     }
@@ -101,7 +101,7 @@ export class LocalTerminalProvider implements TerminalProvider {
         });
     try {
       await requireDirectory(target.hostCwd);
-      return await this.createPtyTerminal(id, input, target, scopeInfo);
+      return await this.createPtyTerminal(id, input, target, scopeInfo, beforeSpawn);
     } catch (error) {
       // The environment target owns the runtime lease. A failed create is not
       // registered in sessions, so this is the only place that can release it.
@@ -115,9 +115,11 @@ export class LocalTerminalProvider implements TerminalProvider {
     input: TerminalCreateRequest,
     target: EnvironmentPtyTarget,
     scopeInfo: Pick<TerminalSessionInfo, "projectId" | "sessionId">,
+    beforeSpawn?: () => void,
   ): Promise<TerminalSessionInfo> {
     const spawnPty = this.options.spawnPty ?? (await import("node-pty")).spawn;
     this.assertOpen();
+    beforeSpawn?.();
     const pty = spawnPty(target.command, target.args, {
       cwd: target.hostCwd,
       cols: clampDimension(input.cols),

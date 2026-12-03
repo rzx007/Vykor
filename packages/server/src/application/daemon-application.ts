@@ -2,7 +2,7 @@ import { SessionFileError } from "@vykor/domain-contracts/files";
 import { SessionFileService } from "./files/session-file-service.js";
 import { bindToolDispatchCheck } from "./session/execution/tool-dispatch-check.js";
 import { createProjectFactsService, type ProjectFactsService } from "./personalization/project-facts-service.js";
-import { createMaintenanceApplicationService, type MaintenanceApplicationContext } from "./maintenance/maintenance-application-service.js";
+import { createMaintenanceApplicationService, type MaintenanceApplicationContext, type StoragePolicyRun } from "./maintenance/maintenance-application-service.js";
 import { ToolResultService } from "./session/execution/tool-result-service.js";
 import { createSessionObservationTool } from "./session/execution/session-observation-tool.js";
 import { createSessionDiscoveryTool } from "./session/execution/session-discovery-tool.js";
@@ -27,6 +27,12 @@ import type { ShellAdmissionPorts } from "@vykor/execution-node";
 import type { AgentJobHost } from "@vykor/jobs";
 import { createTaskArchive } from "../jobs/job-snapshots.js";
 import type { Settings } from "@vykor/host-config";
+import { getInstalledPluginStorePath } from "@vykor/host-config";
+import { getDataRoot, getGitSettingsFilePath } from "@vykor/host-config/paths";
+import { realpathSync } from "node:fs";
+import { isAbsolute, relative, sep } from "node:path";
+import { getDefaultSessionStorePath } from "../daemon/paths.js";
+import { subscribeInstalledPluginChanges } from "@vykor/plugins";
 import type { ChannelConfigStore } from "@vykor/auth";
 import { createModelCatalogService } from "@vykor/api";
 import type { TerminalProvider } from "@vykor/terminal";
@@ -57,7 +63,8 @@ import { McpRuntimeConnectionCoordinator } from "./mcp/mcp-runtime-connection-co
 import { McpOAuthApplicationService } from "./mcp/mcp-oauth-application-service.js";
 import { McpOAuthOperationService } from "./mcp/mcp-oauth-operation-service.js";
 import { ScheduledTaskService } from "../daemon/scheduled-task-service.js";
-import { ScheduledTaskExecutor } from "./schedule/scheduled-task-executor.js";
+import { scheduledRunProjectIds, ScheduledTaskExecutor } from "./schedule/scheduled-task-executor.js";
+import { inspectPersonalizationSettings } from "./personalization/personalization-settings.js";
 import { DaemonJobService, readPersistedChildActivity } from "../jobs/daemon-job-service.js";
 import type { ObservabilityEvent } from "../shared/observability.js";
 import { createAgentTerminalBundle } from "@vykor/terminal-node";
@@ -112,6 +119,7 @@ import { recoverInterruptedWorkflows } from "./session/maintenance/workflow-reco
 import { StartupRecoveryService } from "./recovery/startup-recovery-service.js";
 import { ApplicationEventService } from "./events/application-event-service.js";
 import { ProjectApplicationService } from "./projects/project-application-service.js";
+import { TaskWorktreeService } from "./projects/task-worktrees.js";
 import { ChannelApplicationService } from "./channel/channel-application-service.js";
 import type { ChannelOnboardingService } from "./channel/channel-onboarding-service.js";
 import type { ChannelRuntimeService } from "../daemon/channel-runtime-service.js";
@@ -191,8 +199,10 @@ export interface DaemonApplicationOptions {
  * daemon 对外暴露的能力面。HTTP 路由只调这些，不自己造 Agent、不自己写会话记录。
  */
 export interface DurableAgentApplication {
+  readonly desktopChangeRevision?: number;
   readonly files?: SessionFileService;
   createMaintenanceService?(host?: Pick<MaintenanceApplicationContext, "logs" | "settings"> & { beforeClose?(): void }): ReturnType<typeof createMaintenanceApplicationService>;
+  inspectPersonalization?(cwd?: string): ReturnType<typeof inspectPersonalizationSettings>;
   readonly diagnosticState?: { phase: "starting" | "ready" | "failed" | "closing" | "closed"; accepting: boolean };
   readonly pluginUiHistory?: PluginUiHistoryService;
   readonly pluginLifecycle?: PluginLifecycle;
@@ -215,6 +225,7 @@ export interface DurableAgentApplication {
   readonly jobs: DaemonJobService;
   readonly terminals: DaemonTerminalService;
   readonly projects: ProjectApplicationService;
+  readonly taskWorktrees?: TaskWorktreeService;
   readonly events: ApplicationEventService;
   readonly channels: ChannelApplicationService;
   readonly channelRuntime?: ChannelRuntimeService;
@@ -234,6 +245,15 @@ export interface DurableAgentApplication {
 
 function failMissingSettings(): never {
   throw new Error("Agent settings are not configured");
+}
+
+function inWorkspace(workspace: string, cwd: string): boolean {
+  const includes = (candidate: string) => {
+    const path = relative(workspace, candidate);
+    return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+  };
+  if (includes(cwd)) return true;
+  try { return includes(realpathSync(cwd)); } catch { return false; }
 }
 
 /**
@@ -266,6 +286,7 @@ export class DaemonApplication implements DurableAgentApplication {
   readonly jobs: DaemonJobService;
   readonly terminals: DaemonTerminalService;
   readonly projects: ProjectApplicationService;
+  readonly taskWorktrees: TaskWorktreeService;
   readonly events: ApplicationEventService;
   readonly channels: ChannelApplicationService;
   readonly channelRuntime?: ChannelRuntimeService;
@@ -294,11 +315,22 @@ export class DaemonApplication implements DurableAgentApplication {
   private startupRecovery: Promise<void>;
   private deferredRecovery?: () => Promise<void>;
   private backgroundActivation?: Promise<void>;
+  private readonly storagePolicyRun: StoragePolicyRun = {};
+  private storagePolicyTimer?: ReturnType<typeof setInterval>;
   createMaintenanceService(host: Pick<MaintenanceApplicationContext, "logs" | "settings"> & { beforeClose?(): void } = {}) {
-    return createMaintenanceApplicationService({ store: this.store, control: this.control, commands: this.commands, terminals: this.terminals, ...host, readiness: () => this.diagnosticState, closeApplication: () => { host.beforeClose?.(); return this.close(); } });
+    return createMaintenanceApplicationService({ store: this.store, control: this.control, commands: this.commands, terminals: this.terminals, ...host, storagePolicyRun: this.storagePolicyRun, readiness: () => this.diagnosticState, closeApplication: () => { host.beforeClose?.(); return this.close(); } });
+  }
+  inspectPersonalization(cwd?: string) {
+    return inspectPersonalizationSettings({ cwd, executionOwner: this.executionOwner });
   }
   private closePromise?: Promise<void>;
   private releaseContextUsageLiveAssembler?: () => void;
+  private releasePluginChanges?: () => void;
+  private desktopRevision = 0;
+
+  get desktopChangeRevision(): number {
+    return this.desktopRevision;
+  }
   private readyState: "starting" | "ready" | "failed" | "closing" | "closed" = "starting";
   get diagnosticState() { return { phase: this.readyState, accepting: this.readyState === "ready" && this.operationGate.accepting }; }
   private ownerLease: ApplicationOwnerLease;
@@ -352,6 +384,9 @@ export class DaemonApplication implements DurableAgentApplication {
       // events：窗口订的 SSE。eventPublisher：各处写完 store 后，把增量广播出去。
       this.events = new ApplicationEventService(store.conversations);
       this.eventPublisher = new SessionEventPublisher(store.conversations, this.events);
+      this.releasePluginChanges = subscribeInstalledPluginChanges(getInstalledPluginStorePath(), revision => {
+        this.desktopRevision = revision;
+      });
       this.workflows = new SessionWorkflowRunRepository({
         workflows: store.workflows,
         sessionExists: (sessionId) => !!store.sessions.get(sessionId),
@@ -923,7 +958,7 @@ export class DaemonApplication implements DurableAgentApplication {
           const session = store.sessions.get(sessionId);
           if (!session) return false;
           const settings = await resolveSessionSettings(session.cwd);
-          if (!settings) return false;
+          if (!settings || settings.modelDisabled === true) return false;
           const runtime = readSessionRuntimeConfig(session, { provider: settings.provider });
           validateRequestSelection({ catalog: await this.modelCatalog.load(), provider: runtime.provider,
             model: runtime.model, effort: runtime.effort, explicitEffort: false, customProviders: settings.customProviders });
@@ -1018,7 +1053,6 @@ export class DaemonApplication implements DurableAgentApplication {
           createSession: (input) => store.sessions.create(input),
           getSession: (id) => store.sessions.get(id),
           updateSession: (id, input) => store.sessions.update(id, input),
-          clearWorktreeBinding: (id, input) => store.sessions.clearWorktreeBinding(id, input),
           archiveSession: (id) => store.sessions.archive(id),
           beginArchive: (id) => store.sessions.beginArchive(id),
           listChildSessions: (id, input) => store.sessions.listChildren(id, input),
@@ -1056,6 +1090,33 @@ export class DaemonApplication implements DurableAgentApplication {
         events: this.eventPublisher,
         contextUsageCache,
         assertReady: () => this.assertReady(),
+      });
+      this.taskWorktrees = new TaskWorktreeService({
+        dataRoot: getDataRoot(),
+        legacySettingsPath: getGitSettingsFilePath(),
+        assertReady: () => { this.assertReady(); assertApplicationOwner(); },
+        listSessions: () => store.sessions.list({ includeArchived: true }),
+        getSession: id => store.sessions.get(id),
+        project: id => store.projects.get(id),
+        creation: id => store.sessions.getOrdinaryCreation(id),
+        busy: session => store.projects.list({ includeArchived: true }).some(project =>
+          project.id !== session.projectId && inWorkspace(session.cwd, project.path)) ||
+          store.sessions.list({ includeArchived: true, filter: other => inWorkspace(session.cwd, other.cwd) }).some(other =>
+            other.status !== "archived" || this.terminals.hasActive({ sessionId: other.id }) ||
+            this.agentPool.hasActiveWorkForSession(other.id) || this.liveChildren.has(other.id) ||
+            this.runControl.hasWork(other.id) ||
+            store.runs.listRuns(other.id).some(run => run.status === "pending" || run.status === "running") ||
+            store.runs.listSessionTasks(other.id).some(task => task.status === "pending" || task.status === "running")),
+        enter: (session, isIdle) => this.operationGate.tryEnterBarrier({ kind: "cwd-tree", cwd: session.cwd }, isIdle, {
+          operationId: randomUUID(), operationName: "清理独立工作目录", startedAt: Date.now(),
+        }),
+        readState: id => store.sessions.getWorktreeCleanupState(id),
+        recordState: (id, state) => store.sessions.recordWorktreeCleanupState(id, state),
+        finish: (id, state) => {
+          const checkpoint = this.eventPublisher.checkpoint();
+          store.sessions.clearWorktreeBinding(id, state, state);
+          this.eventPublisher.publishSince(checkpoint);
+        },
       });
       this.interactions = new SessionInteractionService({
         sessions: store.sessions,
@@ -1149,6 +1210,10 @@ export class DaemonApplication implements DurableAgentApplication {
         deferStart: options.deferBackgroundActivation ?? false,
         latestEventSeq: () => store.conversations.latestEventSeq(),
         onDurableEvent: (previousEventSeq) => this.eventPublisher.publishSince(previousEventSeq),
+        resolveRunTarget: task => ({
+          projectIds: scheduledRunProjectIds(task, this.projects.list({ includeArchived: true }),
+            task.sessionId ? this.queries.getSession(task.sessionId) : undefined),
+        }),
         execute: (task, run, onSessionReady) => scheduledExecutor.execute(task, run, onSessionReady),
       });
       /**
@@ -1193,6 +1258,7 @@ export class DaemonApplication implements DurableAgentApplication {
       void this.startupRecovery.catch(() => {});
     } catch (error) {
       createdAgentPool?.stopIdleEviction();
+      this.releasePluginChanges?.();
       this.releaseContextUsageLiveAssembler?.();
       void (async () => {
         try { await createdWorkflowHost?.close(); }
@@ -1221,6 +1287,17 @@ export class DaemonApplication implements DurableAgentApplication {
       if (this.readyState !== "ready") return;
       this.schedules.start();
       void this.channelRuntime?.startEnabled();
+      if (relative(getDefaultSessionStorePath(), this.store.path) === "") {
+        const maintenance = this.createMaintenanceService();
+        this.storagePolicyTimer = setInterval(() => {
+          if (this.storagePolicyRun.current || !this.diagnosticState.accepting) return;
+          void maintenance.runAutomaticPolicyCleanup().catch(error => {
+            this.options.log({ level: "warn", event: "maintenance.storage_policy_failed",
+              error: error instanceof Error ? error.message : String(error) });
+          });
+        }, 60_000);
+        this.storagePolicyTimer.unref?.();
+      }
     })();
     return this.backgroundActivation;
   }
@@ -1228,6 +1305,7 @@ export class DaemonApplication implements DurableAgentApplication {
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.readyState = "closing";
+    clearInterval(this.storagePolicyTimer);
     this.agentPool.stopIdleEviction();
     this.closePromise = this.closeWork();
     return this.closePromise;
@@ -1238,6 +1316,7 @@ export class DaemonApplication implements DurableAgentApplication {
    * 最后放掉主人锁、关 store。中途失败都攒着，尽量拆干净再一起报。
    */
   private async closeWork(): Promise<void> {
+    this.releasePluginChanges?.();
     this.releaseContextUsageLiveAssembler?.();
     const failures: unknown[] = [];
     // Stop accepting OAuth logins, abort uncommitted ones and let commit
@@ -1257,6 +1336,8 @@ export class DaemonApplication implements DurableAgentApplication {
     } catch (error) {
       failures.push(error);
     }
+    // An already dispatched delete must finish before control and the store close.
+    await this.storagePolicyRun.current?.catch(() => {});
     // 先有界排空渠道（断入站 + 等 drain），再中断/排空 Run。
     try {
       await this.channelRuntime?.shutdown();

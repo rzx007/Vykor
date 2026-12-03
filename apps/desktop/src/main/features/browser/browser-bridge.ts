@@ -48,17 +48,30 @@ export function startBrowserBridge(options: BrowserBridgeOptions): () => void {
       encodeURIComponent(connectionId) +
       "/" +
       encodeURIComponent(command.requestId)
+    let boundSignal = signal
+    let dispatched = false
+    const invalidated = () => ({
+      error: "The window session changed while the Browser tool was waiting.",
+      executionState: dispatched ? "unknown" : "not_started",
+    })
     const approve = async (kind: "origin" | "developer", reason: string): Promise<boolean> => {
       const response = await http.request<{ approved: boolean }>(path + "/approval", {
         method: "POST",
         body: { kind, reason },
-        signal,
+        signal: boundSignal,
       })
       return response.approved === true
     }
     const { sessionId, cwd } = command
     const scope = {
-      getOwnerSessionToken: options.getOwnerSessionToken, signal,
+      getOwnerSessionToken: options.getOwnerSessionToken,
+      signal,
+      onBinding: (binding: AbortSignal) => {
+        boundSignal = AbortSignal.any([signal, binding])
+      },
+      onDispatch: () => {
+        dispatched = true
+      },
       releaseComputerInput: () => options.releaseComputerInput?.(sessionId),
     }
     let body: object
@@ -97,22 +110,37 @@ export function startBrowserBridge(options: BrowserBridgeOptions): () => void {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      body = { error: message.slice(0, 4_096) || "Browser operation failed." }
+      body = {
+        error: message.slice(0, 4_096) || "Browser operation failed.",
+        executionState: dispatched ? "unknown" : "not_started",
+      }
     }
     signal.throwIfAborted()
-    let payload = JSON.stringify(body)
-    // The server can close the upload before an oversized POST receives its 413.
-    if (Buffer.byteLength(payload) > BROWSER_BRIDGE_MAX_RESULT_BODY_BYTES) {
-      payload = JSON.stringify({ error: BROWSER_BRIDGE_RESULT_TOO_LARGE })
-    }
-    try {
+    const postResult = async (result: object, resultSignal: AbortSignal) => {
+      let payload = JSON.stringify(result)
+      // The server can close the upload before an oversized POST receives its 413.
+      if (Buffer.byteLength(payload) > BROWSER_BRIDGE_MAX_RESULT_BODY_BYTES) {
+        payload = JSON.stringify({
+          error: BROWSER_BRIDGE_RESULT_TOO_LARGE,
+          executionState: "unknown",
+        })
+      }
       const response = await http.requestResponse(path + "/result", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: payload,
-        signal,
+        signal: resultSignal,
       })
       await response.json()
+    }
+    try {
+      if (boundSignal.aborted) await postResult(invalidated(), signal)
+      else
+        await postResult(body, "result" in body ? boundSignal : signal).catch((error) => {
+          if (!signal.aborted && boundSignal.aborted && "result" in body)
+            return postResult(invalidated(), signal)
+          throw error
+        })
     } catch (error) {
       // A retired request (404) or an oversized result (413) is already settled by the daemon.
       if (!(error instanceof VykorApiError && (error.status === 404 || error.status === 413)))

@@ -1,5 +1,5 @@
 import type { AgentRunScope, ToolDispatchCheckFactory } from "@vykor/agent-contracts";
-import { readSessionRuntimeRevision } from "@vykor/domain-contracts/sessions";
+import { isOrdinarySessionTool, readSessionRuntimeRevision } from "@vykor/domain-contracts/sessions";
 import type { ApplicationOwnerLease, SessionStore } from "@vykor/services";
 export function bindToolDispatchCheck(options: {
   store: Pick<SessionStore, "assertApplicationOwner" | "sessions" | "runs">;
@@ -19,6 +19,8 @@ export function bindToolDispatchCheck(options: {
     const bindings = new Map([...tools].map(([name, binding]) => [name, { ...binding, source: binding.source && { ...binding.source }, execute: binding.definition.execute }]));
     return ({ scope: actual, toolUse, binding, cwd }) => {
       if (current(captured) !== revision) throw new Error("Tool policy changed since Run capture");
+      if (!isOrdinarySessionTool(toolUse.name) && options.store.runs.getRun(captured.runId)?.metadata.ordinarySessionPrompt === true)
+        throw new Error("This tool requires a managed host or an administrative session");
       if (actual.agentId !== captured.agentId || actual.sessionId !== captured.sessionId || actual.runId !== captured.runId || actual.inputId !== captured.inputId || actual.cwd !== captured.cwd || cwd !== captured.cwd || actual.signal.aborted) throw new Error("Tool scope changed before dispatch");
       const expected = bindings.get(toolUse.name);
       if (!expected || !binding || expected.definition !== binding.definition || expected.definitionIdentity !== binding.definitionIdentity || expected.invoke !== binding.invoke

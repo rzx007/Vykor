@@ -1,4 +1,4 @@
-export { extractMarketplaceZip, resolveLocalPluginArchive, resolveLocalPluginZip } from "./sources/local-zip.js";
+export { extractMarketplaceZip, MAX_PLUGIN_ARCHIVE_BYTES, pluginArchiveExtension, resolveLocalPluginArchive, resolveLocalPluginZip } from "./sources/local-zip.js";
 export {
   downloadMarketplaceZip,
   MarketplaceRepository,

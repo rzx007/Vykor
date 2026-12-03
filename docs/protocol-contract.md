@@ -29,7 +29,7 @@ Client 的源码导出名有一项迁移：旧 `PLUGIN_APP_LIMITS` 聚合对象�
 
 ## 当前版本
 
-当前精确协议版本是 `7`。客户端先读取：
+当前精确协议版本是 `8`。飞书扫码登记的发起和取消必须携带原后台实例与尝试编号，发起时还需要请求编号。客户端先读取能力。
 
 ```http
 GET /capabilities
@@ -40,7 +40,7 @@ GET /capabilities
 ```json
 {
   "serverVersion": "0.1.0",
-  "protocol": { "version": 7 },
+  "protocol": { "version": 8 },
   "features": {
     "steer": 2,
     "runAttempts": 1,
@@ -73,9 +73,9 @@ Feature 用于同一基本协议下的能力选择。例如客户端使用 Workf
 
 ## 请求解码
 
-桌面通过 `GET /plugins/desktop?catalogVersion=2` 请求扩展目录。daemon 在读取目录前核对格式版本，请求缺少版本或版本不匹配时返回 426。成功响应包含 `catalogVersion`、安装记录版本 `revision`、可用贡献和诊断。桌面只接收格式版本完全匹配的目录。桌面和 daemon 需一起更新以使用独立的目录通知流。
+桌面通过 `GET /plugins/desktop?catalogVersion=2` 请求扩展目录。daemon 在读取目录前核对格式版本，请求缺少版本或版本不匹配时返回 426。成功响应包含 `catalogVersion`、安装记录版本 `revision`、可用贡献和诊断。桌面只接收格式版本完全匹配的目录。升级涉及位置更名时，桌面与 daemon 需一起更新。
 
-客户端拿目录里的安装范围、包摘要和资源 ID 请求 `GET /plugins/:id/desktop/resources/:resourceId?scope=…&expectedPackageDigest=…`。成功响应包含 `resourceId`、`mimeType`、`sha256` 和原始字节的 Base64 字符串 `bytesBase64`。客户端按目录核对资源摘要。通过 `GET /plugins/desktop/changes?catalogVersion=2` 订阅安装记录变化。连接建立和重连时会发送当前 `revision`，之后发送已提交的更新版本。若暂时读不到安装记录，首条通知不带版本号，客户端据此尝试重新读取目录。
+客户端持有获准读取扩展的凭据后，可将目录里的安装范围、包摘要、版本号和资源 ID 传给 `GET /plugins/:id/desktop/resources/:resourceId?scope=…&expectedPackageDigest=…&revision=…`。成功响应包含 `resourceId`、`mimeType`、`sha256` 和原始字节的 Base64 字符串 `bytesBase64`。客户端按目录核对资源摘要。使用同一凭据通过 `GET /plugins/desktop/revisions` 订阅安装记录变化。连接建立和重连时报告当前 `revision`，之后报告已提交的更新版本。读不到安装记录时流会关闭，客户端可重新订阅。
 
 运行中补充使用 `features.steer >= 2`。向 `POST /sessions/:id/prompts` 发送 `delivery: "steer"`、稳定的 Input ID 和 `expectedActiveRunId`，只能把输入交给该会话的指定 Run。目标过期返回 409。带附件、插件能力、插件应用上下文、观察授权或结构化输出要求的输入走排队。旧客户端省略目标时仍走原有补充合同。Client SDK 在发送带目标的请求前检查能力版本。
 
@@ -87,7 +87,7 @@ Client 提交 `outputSchema` 前检查该附加能力，不支持时不发送 Pr
 
 `AskUser` 与普通审批共用请求列表、`permission.asked` 与 `permission.replied` 事件和 `POST /permissions/:id/reply`。客户端用 `toolName: "AskUser"` 与 `payload.input.kind: "question"` 识别提问，按请求 ID 用 `status: "approved"`、`decision: "once"` 和字符串 `answer` 提交用户回复。会话级工具批准无法代答后续提问。Goal 等待用户的回答走 Goal action，提交当前 `questionId`、目标版本和 `response`。
 
-已清理工作目录的绑定维护使用附加能力 `features.gitWorktreeBindings = 1`。`POST /sessions/:sessionId/worktree-cleared` 仅接收原绑定 `{id, path, branch}`，要求会话已归档、绑定匹配且目录确实不存在（`ENOENT`）。它只移除 `metadata.desktop.worktree`，保留 `settingsRoot` 和其余元数据，持久保存并发布会话更新；已无绑定时幂等。普通归档会话编辑仍被禁止。客户端检查返回的会话身份、归档状态和绑定已移除；目录已删但更新失败时保留待刷新记录，重试只更新绑定。
+工作目录管理使用 `client.projects.listWorktrees`、`setWorktreeDisposable` 和 `cleanupWorktree`。客户端提供 daemon 返回的工作目录 ID。daemon 核对当前项目范围、原会话与目录归属、归档状态、活跃任务和终端，再运行 Git 清理。确认原目录消失后持久保存结果，移除原工作目录绑定并发布会话更新。原分支、`settingsRoot` 和其余会话元数据继续保留。若 Git 已完成而绑定更新失败，按原 ID 显式重试只核对目录并更新绑定。
 
 项目记忆管理使用附加能力 `features.memoryManagement = 1`。记忆记录增加可选 `revision`（持久内容与元数据的 SHA-256 指纹）；`PATCH /memory/:entryId` 必须携带 `cwd`、`content` 和 `expectedRevision`，`DELETE /memory/:entryId` 可携带查询参数 `expectedRevision`，`POST /memory/clear` 必须携带该项目所有当前条目的 `expectedEntries: [{id, revision}]`。修改前检查项目任务和版本，冲突保持原内容；后台未提供此能力时，客户端不发起编辑或清空请求。
 

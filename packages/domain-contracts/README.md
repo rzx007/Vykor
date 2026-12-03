@@ -14,6 +14,7 @@
 | [files](src/files/README.md) | 会话工作区只读文件数据、错误和请求校验 |
 | [attachments](src/attachments/README.md) | 附件资源、转换结果和格式校验 |
 | [schedules](src/schedules/README.md) | 计划任务与执行记录 |
+| [settings](src/settings/README.md) | Agent 环境、权限、隔离和记忆配置 |
 | [channels](src/channels/README.md) | 外部聊天绑定与消息投递记录 |
 | [notes](src/notes/README.md) | 笔记记录与写入校验 |
 | [memory](src/memory/README.md) | 记忆条目和版本约束 |

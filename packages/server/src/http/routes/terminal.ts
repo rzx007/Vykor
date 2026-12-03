@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 
-import type { TerminalEvent, TerminalRuntime, TerminalSignal } from "@vykor/protocol";
+import type { TerminalEvent, TerminalRuntime, TerminalSessionInfo, TerminalShellPreferences, TerminalSignal } from "@vykor/protocol";
 
 import {
   DaemonTerminalError,
@@ -12,12 +12,16 @@ import {
   readJson,
   SSE_HEADERS,
 } from "../support.js";
+import { SessionAccessDenied } from "../control/session-access.js";
 
 interface TerminalSseClient {
   controller: ReadableStreamDefaultController<Uint8Array>;
   unsubscribe: () => void;
   heartbeat: ReturnType<typeof setInterval>;
+  release: () => void;
 }
+
+type TerminalFilter = (terminal: TerminalSessionInfo) => boolean;
 
 export class TerminalHttpEventHub {
   private readonly encoder = new TextEncoder();
@@ -29,21 +33,42 @@ export class TerminalHttpEventHub {
     return this.clients.size;
   }
 
-  createStream(): Response {
+  createStream(signal?: AbortSignal, allowsTerminal?: TerminalFilter): Response {
     let client: TerminalSseClient | undefined;
+    let pending = Promise.resolve();
     const stream = new ReadableStream<Uint8Array>({
       start: (controller) => {
-        const unsubscribe = this.terminals.subscribe((event) =>
-          this.write(client!, event),
-        );
+        const unsubscribe = this.terminals.subscribe((event) => {
+          if (!allowsTerminal) {
+            this.write(client!, event);
+            return;
+          }
+          // Recheck the actual owner for every event. A terminal or session may disappear
+          // between events. Keep the original order when checking data and exit frames.
+          pending = pending.then(async () => {
+            const current = client!;
+            if (signal?.aborted || !this.clients.has(current)) return;
+            const terminal = await this.terminals.get(event.terminalId);
+            if (!signal?.aborted && this.clients.has(current) && allowsTerminal(terminal))
+              this.write(current, event);
+          }).catch(() => undefined);
+        });
         const heartbeat = setInterval(
           () => this.writeComment(client!, "keepalive"),
           15_000,
         );
         heartbeat.unref?.();
-        client = { controller, unsubscribe, heartbeat };
+        const abort = () => {
+          if (!client || !this.clients.has(client)) return;
+          controller.close();
+          this.remove(client);
+        };
+        const release = () => signal?.removeEventListener("abort", abort);
+        client = { controller, unsubscribe, heartbeat, release };
         this.clients.add(client);
         controller.enqueue(this.encoder.encode(": connected\n\n"));
+        signal?.addEventListener("abort", abort, { once: true });
+        if (signal?.aborted) abort();
       },
       cancel: () => {
         if (client) this.remove(client);
@@ -85,6 +110,7 @@ export class TerminalHttpEventHub {
 
   private remove(client: TerminalSseClient): void {
     clearInterval(client.heartbeat);
+    client.release();
     client.unsubscribe();
     this.clients.delete(client);
   }
@@ -93,18 +119,30 @@ export class TerminalHttpEventHub {
 export function createTerminalRoutes(
   terminals: DaemonTerminalService,
   events: TerminalHttpEventHub,
+  streamSignal?: (request: Request) => AbortSignal,
+  terminalFilter?: (request: Request) => TerminalFilter | undefined,
+  createGuard?: (request: Request) => Parameters<DaemonTerminalService["create"]>[1],
 ): Hono {
+  const visibleTerminal = async (id: string, allowsTerminal?: TerminalFilter): Promise<TerminalSessionInfo> => {
+    const terminal = await terminals.get(id);
+    if (allowsTerminal && !allowsTerminal(terminal)) throw new DaemonTerminalError(404, `Terminal ${id} does not exist.`);
+    return terminal;
+  };
+  const checkTarget = async (request: Request, id: string): Promise<void> => {
+    const allowsTerminal = terminalFilter?.(request);
+    if (allowsTerminal) await visibleTerminal(id, allowsTerminal);
+  };
   return new Hono()
-    .get("/stream", () => events.createStream())
-    .get("/", async (c) =>
-      jsonResponse({
-        terminals: await terminals.list({
-          projectId: c.req.query("projectId") ?? undefined,
-          sessionId: c.req.query("sessionId") ?? undefined,
-          source: readSource(c.req.query("source")),
-        }),
-      }),
-    )
+    .get("/stream", c => events.createStream(streamSignal?.(c.req.raw), terminalFilter?.(c.req.raw)))
+    .get("/", async (c) => {
+      const allowsTerminal = terminalFilter?.(c.req.raw);
+      const records = await terminals.list({
+        projectId: c.req.query("projectId") ?? undefined,
+        sessionId: c.req.query("sessionId") ?? undefined,
+        source: readSource(c.req.query("source")),
+      });
+      return jsonResponse({ terminals: allowsTerminal ? records.filter(allowsTerminal) : records });
+    })
     .post("/", async (c) => {
       const body = await readJson(c);
       try {
@@ -116,11 +154,12 @@ export function createTerminalRoutes(
           name: optionalText(body.name),
           shell: optionalText(body.shell),
           shellArgs: readShellArgs(body.shellArgs),
+          ...(body.shellPreferences === undefined ? {} : { shellPreferences: readShellPreferences(body.shellPreferences) }),
           command: optionalText(body.command),
           env: readTerminalEnvironment(body.env),
           cwd: optionalText(body.cwd),
           source: readSource(body.source) ?? "user",
-        });
+        }, createGuard?.(c.req.raw));
         return jsonResponse({ terminal }, 201);
       } catch (error) {
         return terminalError(error, 400);
@@ -129,7 +168,7 @@ export function createTerminalRoutes(
     .get("/:terminalId", async (c) => {
       try {
         return jsonResponse({
-          terminal: await terminals.get(c.req.param("terminalId")),
+          terminal: await visibleTerminal(c.req.param("terminalId"), terminalFilter?.(c.req.raw)),
         });
       } catch (error) {
         return terminalError(error, 404);
@@ -137,8 +176,13 @@ export function createTerminalRoutes(
     })
     .get("/:terminalId/output", async (c) => {
       try {
+        await checkTarget(c.req.raw, c.req.param("terminalId"));
         return jsonResponse({
-          snapshot: await terminals.read(c.req.param("terminalId")),
+          snapshot: await terminals.read({
+            terminalId: c.req.param("terminalId"),
+            after: readOutputInteger(c.req.query("after"), "after", 0),
+            maxChars: readOutputInteger(c.req.query("maxChars"), "maxChars", 1),
+          }),
         });
       } catch (error) {
         return terminalError(error, 404);
@@ -147,6 +191,7 @@ export function createTerminalRoutes(
     .post("/:terminalId/input", async (c) => {
       const body = await readJson(c);
       try {
+        await checkTarget(c.req.raw, c.req.param("terminalId"));
         await terminals.write({
           terminalId: c.req.param("terminalId"),
           data: text(body.data),
@@ -159,6 +204,7 @@ export function createTerminalRoutes(
     .post("/:terminalId/resize", async (c) => {
       const body = await readJson(c);
       try {
+        await checkTarget(c.req.raw, c.req.param("terminalId"));
         await terminals.resize({
           terminalId: c.req.param("terminalId"),
           cols: numberValue(body.cols, 80),
@@ -172,6 +218,7 @@ export function createTerminalRoutes(
     .post("/:terminalId/signal", async (c) => {
       const body = await readJson(c);
       try {
+        await checkTarget(c.req.raw, c.req.param("terminalId"));
         await terminals.signal({
           terminalId: c.req.param("terminalId"),
           signal: readSignal(body.signal),
@@ -183,6 +230,7 @@ export function createTerminalRoutes(
     })
     .delete("/:terminalId", async (c) => {
       try {
+        await checkTarget(c.req.raw, c.req.param("terminalId"));
         await terminals.close(c.req.param("terminalId"));
         return jsonResponse({ removed: true });
       } catch (error) {
@@ -195,6 +243,33 @@ function readShellArgs(value: unknown): string[] | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.length > 100 || !value.every((arg) => typeof arg === "string" && arg.length <= 4096 && !arg.includes("\0"))) throw new DaemonTerminalError(400, "shellArgs must be a list of separate string arguments.");
   return value;
+}
+
+function readShellPreferences(value: unknown): TerminalShellPreferences {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new DaemonTerminalError(400, "shellPreferences must be an object.");
+  const { nativeId, native, wsl } = value as Record<string, unknown>;
+  if (nativeId !== undefined && !optionalText(nativeId))
+    throw new DaemonTerminalError(400, "nativeId must identify an installed Shell.");
+  return { nativeId: optionalText(nativeId), native: readPreferredShell(native), wsl: readPreferredShell(wsl) };
+}
+
+function readPreferredShell(value: unknown): TerminalShellPreferences["native"] {
+  if (value === undefined) return undefined;
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const shell = value as Record<string, unknown>;
+    const executable = optionalText(shell.executable);
+    if (executable && !executable.includes("\0")) return { executable, args: readShellArgs(shell.args) };
+  }
+  throw new DaemonTerminalError(400, "A preferred Shell executable is required.");
+}
+
+function readOutputInteger(value: string | undefined, field: string, minimum: number): number | undefined {
+  if (value === undefined) return undefined;
+  const integer = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(integer) || integer < minimum)
+    throw new DaemonTerminalError(400, `${field} must be an integer of at least ${minimum}.`);
+  return integer;
 }
 
 function readTerminalEnvironment(value: unknown): Record<string, string> | undefined {
@@ -226,7 +301,7 @@ function readTerminalScope(value: unknown): {
 }
 
 function terminalError(error: unknown, fallbackStatus: number): Response {
-  return applicationErrorResponse(error, fallbackStatus);
+  return error instanceof SessionAccessDenied ? error.response : applicationErrorResponse(error, fallbackStatus);
 }
 
 function text(value: unknown): string {

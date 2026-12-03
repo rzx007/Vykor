@@ -1,8 +1,7 @@
 import { join, resolve } from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { HttpTransport } from "@rzx/client";
-import { PluginResource, type PluginInfo } from "@vykor/daemon-admin/plugins";
+import { VykorClient, type PluginInfo, type PluginResource } from "@rzx/client";
 import {
   isOptionalDesktopPermission,
   requestedPluginPermissions,
@@ -17,9 +16,7 @@ import { ensureLocalDaemon } from "../ensure-daemon.js";
 
 async function client(): Promise<PluginResource> {
   const daemon = await ensureLocalDaemon();
-  return new PluginResource(
-    new HttpTransport({ baseUrl: daemon.url, token: daemon.token }),
-  );
+  return new VykorClient({ baseUrl: daemon.url, token: daemon.token }).plugins;
 }
 const collect = (value: string, previous: string[]) => [...previous, value];
 

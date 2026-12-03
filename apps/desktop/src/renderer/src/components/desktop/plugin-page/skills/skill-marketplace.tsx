@@ -18,20 +18,25 @@ import {
   EmptyTitle,
 } from "@renderer/components/ui/empty"
 import { Skeleton } from "@renderer/components/ui/skeleton"
+import type { SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { SkillIcon } from "./skill-controls"
 
 export function SkillMarketplace({
+  platform,
+  signal,
   project,
   snapshot,
   query,
   refreshRequest,
   onInstalled,
 }: {
+  platform: NonNullable<SidebarConnection["platform"]>
+  signal: AbortSignal
   project: DesktopSkillProject | undefined
   snapshot: DesktopSkillSnapshot | null
   query: string
   refreshRequest: number
-  onInstalled: (snapshot: DesktopSkillSnapshot, message: string) => void
+  onInstalled: (snapshot: DesktopSkillSnapshot, message?: string) => void
 }): React.JSX.Element {
   const [catalog, setCatalog] = useState<{
     entries: DesktopSkillMarketplaceCatalog
@@ -43,47 +48,29 @@ export function SkillMarketplace({
   const [pending, setPending] = useState<string | null>(null)
   const [actionError, setActionError] = useState("")
   const [attempt, setAttempt] = useState(0)
-  const [restarting, setRestarting] = useState(false)
-  const [restarted, setRestarted] = useState(false)
   const targetProject = scope === "project" ? project : undefined
-  const api = window.desktop.skills
   const current =
     catalog?.refreshRequest === refreshRequest && catalog.attempt === attempt ? catalog : undefined
-  const unsupported = current?.entries === null
   const entries = current?.entries ?? []
 
   useEffect(() => {
     let active = true
-    void api.marketplace().then(
+    void platform.skills.listSkillMarketplace({ signal }).then(
       (result) => {
-        if (active) setCatalog({ entries: result, refreshRequest, attempt })
+        if (active && !signal.aborted) setCatalog({ entries: result, refreshRequest, attempt })
       },
       (cause: unknown) => {
-        if (active) setCatalog({ entries: [], error: failure(cause), refreshRequest, attempt })
+        if (active && !signal.aborted) setCatalog({ entries: [], error: failure(cause), refreshRequest, attempt })
       }
     )
     return () => {
       active = false
     }
-  }, [api, attempt, refreshRequest])
+  }, [platform, signal, attempt, refreshRequest])
 
   function retry(): void {
     setActionError("")
     setAttempt((value) => value + 1)
-  }
-
-  async function restart(): Promise<void> {
-    setRestarting(true)
-    setActionError("")
-    try {
-      await window.desktop.maintenance.restart()
-      setRestarted(true)
-      retry()
-    } catch (cause) {
-      setActionError(failure(cause))
-    } finally {
-      setRestarting(false)
-    }
   }
 
   async function install(entry: DesktopSkillMarketplaceEntry): Promise<void> {
@@ -91,17 +78,20 @@ export function SkillMarketplace({
     setPending(entry.id)
     setActionError("")
     try {
-      const result = await api.installMarketplace({
+      const result = await platform.skills.installMarketplaceSkill({
         id: entry.id,
         version: entry.version,
         sha256: entry.artifact.sha256,
         ...(targetProject
           ? { scope: "project", projectPath: targetProject.path }
           : { scope: "personal" }),
-      })
-      onInstalled(result, `${entry.displayName} 已安装到${targetProject?.name ?? "个人"}。`)
+      }, { signal })
+      if (!signal.aborted) onInstalled(result, `${entry.displayName} 已安装到${targetProject?.name ?? "个人"}。`)
     } catch (cause) {
+      if (signal.aborted) return
       setActionError(failure(cause))
+      const snapshot = await platform.runtime.listSkills({ signal }).catch(() => undefined)
+      if (snapshot && !signal.aborted) onInstalled(snapshot)
     } finally {
       setPending(null)
     }
@@ -116,13 +106,11 @@ export function SkillMarketplace({
       ? skill.source === "project" && skill.projectPath === targetProject.path
       : skill.source === "personal"
   )
-  const canRestart = unsupported && !restarted
-  const unavailable = unsupported || Boolean(current?.error)
 
   return (
     <section
       aria-label="技能市场"
-      aria-busy={!current || restarting}
+      aria-busy={!current}
       className="flex min-w-0 flex-col gap-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -194,22 +182,14 @@ export function SkillMarketplace({
             </div>
           ))}
         </div>
-      ) : unavailable ? (
+      ) : current.error ? (
         <Empty className="py-8">
           <EmptyHeader>
             <EmptyMedia variant="icon">
               <CircleAlert />
             </EmptyMedia>
-            <EmptyTitle>
-              {unsupported ? "当前后台暂不支持技能市场" : "暂时无法读取技能市场"}
-            </EmptyTitle>
-            <EmptyDescription>
-              {unsupported
-                ? canRestart
-                  ? "安全重启后台后，桌面会重新读取官方目录。"
-                  : "请更新 Vykor 后台后再试。"
-                : current.error}
-            </EmptyDescription>
+            <EmptyTitle>暂时无法读取技能市场</EmptyTitle>
+            <EmptyDescription>{current.error}</EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
             <Button
@@ -217,14 +197,10 @@ export function SkillMarketplace({
               size="default"
               variant="outline"
               shape="pill"
-              disabled={restarting}
-              onClick={() => {
-                if (canRestart) void restart()
-                else retry()
-              }}
+              onClick={retry}
             >
               <RefreshCw data-icon="inline-start" aria-hidden="true" />
-              {restarting ? "正在重启后台…" : canRestart ? "安全重启并重试" : "重试"}
+              重试
             </Button>
           </EmptyContent>
         </Empty>

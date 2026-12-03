@@ -8,7 +8,7 @@ it("uses canonical product paths while keeping old location records import-only"
   vi.stubEnv("HOME", home); vi.stubEnv("USERPROFILE", home); vi.stubEnv("VYKOR_CONFIG_DIR", root); vi.stubEnv("VYKOR_DATA_DIR", undefined);
   mkdirSync(root); writeFileSync(legacy, JSON.stringify({ version: 1, location: { directory: join(home, "old"), storePath: join(home, "old/custom.db") } }));
   try {
-    expect(await readRegisteredDataLocation(undefined, legacy)).toEqual({ directory: join(root, "data"), storePath: join(root, "data/session-runtime/sessions.db") });
+    expect(await readRegisteredDataLocation()).toEqual({ directory: join(root, "data"), storePath: join(root, "data/session-runtime/sessions.db") });
     expect(existsSync(join(root, "data/session-runtime/sessions.db"))).toBe(false);
   } finally { vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); }
 });

@@ -288,3 +288,5 @@ export function parsePromptAttachments(
     };
   });
 }
+/** IDs reserved for inputs with a durable ordinary-session admission receipt. */
+export const ORDINARY_PROMPT_ID_PATTERN = /^ordinary-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;

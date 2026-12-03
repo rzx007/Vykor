@@ -23,7 +23,6 @@ export async function flushRendererBusinessData(): Promise<void> {
   while (pendingTasks.size) await Promise.all([...pendingTasks])
   if (taskFailures.size) throw taskFailures.values().next().value
   await window.desktop.businessData.flush()
-  await recordLegacyBusinessScan()
 }
 export function recoveryRecord(key: BusinessDataKey): RecoveryRecord {
   const api = window.desktop.businessData
@@ -77,8 +76,8 @@ class RecoveryRecord {
     private readonly api: DesktopBusinessDataApi,
     readonly key: BusinessDataKey
   ) {}
-  async read(): Promise<BusinessDataRecord | null> {
-    this.loaded ??= this.api
+  private load(): Promise<BusinessDataRecord | null> {
+    return this.loaded ??= this.api
       .read(this.key)
       .then((record) => {
         this.record = record
@@ -88,21 +87,24 @@ class RecoveryRecord {
         this.loaded = undefined
         throw error
       })
-    await this.loaded
+  }
+  async read(): Promise<BusinessDataRecord | null> {
+    await this.load()
     await this.tail
     return this.record
   }
   importLegacy(raw: string, value: unknown, unresolvedSessionIds: string[] = []): Promise<void> {
     if (this.importedRaw === raw) return Promise.resolve()
     if (this.importing?.raw === raw) return this.importing.promise
-    const promise = this.performImport(raw, value, unresolvedSessionIds)
+    const promise = this.tail.then(() => this.performImport(raw, value, unresolvedSessionIds))
       .then(() => {
         this.importedRaw = raw
       })
       .finally(() => {
-        this.importing = undefined
+        if (this.importing?.promise === promise) this.importing = undefined
       })
     this.importing = { raw, promise }
+    this.tail = promise.catch(() => undefined)
     return promise
   }
   private async performImport(
@@ -110,7 +112,7 @@ class RecoveryRecord {
     value: unknown,
     unresolvedSessionIds: string[]
   ): Promise<void> {
-    await this.read()
+    await this.load()
     const parsed = businessSchemas[this.key.kind].safeParse(value)
     if (!parsed.success) throw new Error(`business-data ${this.key.kind} import INVALID_VALUE`)
     this.record = await this.api.importLegacy(
@@ -126,16 +128,7 @@ class RecoveryRecord {
   }
   update(update: (value: unknown) => unknown): Promise<void> {
     // Read before enqueueing to avoid awaiting our own write tail.
-    const ready = (this.loaded ??= this.api
-      .read(this.key)
-      .then((record) => {
-        this.record = record
-        return record
-      })
-      .catch((error) => {
-        this.loaded = undefined
-        throw error
-      }))
+    const ready = this.load()
     const next = this.tail.then(async () => {
       await ready
       this.record = await this.api.write(

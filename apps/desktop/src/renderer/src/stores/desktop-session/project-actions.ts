@@ -1,4 +1,5 @@
-import type { DesktopProject } from "@shared/session-types"
+import { VykorApiError } from "@rzx/client"
+import type { DesktopProject, DesktopProjectDetails } from "@shared/session-types"
 
 import {
   beginScopedOperation,
@@ -6,7 +7,7 @@ import {
   failScopedOperation,
   removeScopedOperation,
 } from "./error-state"
-import { samePath, upsertProject } from "./helpers"
+import { samePath, upsertProject, withProjectClient } from "./helpers"
 import type {
   DesktopOperation,
   DesktopSessionState,
@@ -141,7 +142,9 @@ export function createProjectActions(context: DesktopStoreContext): ProjectActio
       })
       const operationId = beginProjectOperation(project.id, "select-project")
       try {
-        const details = await window.desktop.sessions.readLocalProjectDirectory(project.path)
+        const details = project.localOnly
+          ? await window.desktop.sessions.readLocalProjectDirectory(project.path)
+          : await readDaemonProjectGit(project.path)
         if (
           !isCurrentProjectOperation(project.id, operationId) ||
           !projectDetailsCoordinator.ownsSelection(selectionGeneration) ||
@@ -208,7 +211,7 @@ export function createProjectActions(context: DesktopStoreContext): ProjectActio
       const gitGeneration = projectDetailsCoordinator.beginDetails(selectedProject.id)
       const operationId = beginProjectOperation(selectedProject.id, "refresh-project-git")
       try {
-        const details = await window.desktop.sessions.inspectProject(selectedProject.path)
+        const details = await readDaemonProjectGit(selectedProject.path)
         if (
           !isCurrentProjectOperation(selectedProject.id, operationId) ||
           !ownsProjectDetails(selectedProject.id, gitGeneration)
@@ -218,8 +221,6 @@ export function createProjectActions(context: DesktopStoreContext): ProjectActio
         }
         const git = details.git ?? Boolean(details.branch || details.branches?.length)
         set((state) => ({
-          projects: upsertProject(state.projects, details.project),
-          selectedProject: details.project,
           selectedProjectGit: git,
           selectedProjectGitCheckedAt: Date.now(),
           branch: details.branch,
@@ -258,10 +259,8 @@ export function createProjectActions(context: DesktopStoreContext): ProjectActio
         finishProjectOperation,
         failProjectOperation,
         async (operationId) => {
-          const details = await window.desktop.sessions.checkoutBranch({
-            path: selectedProject.path,
-            branch,
-          })
+          const details = await submitBranchChange(() => withProjectClient((projects, signal) =>
+            projects.checkoutBranch({ path: selectedProject.path, branch: branch.trim() }, { signal })))
           if (
             isCurrentProjectOperation(selectedProject.id, operationId) &&
             ownsProjectDetails(selectedProject.id, gitGeneration)
@@ -284,10 +283,15 @@ export function createProjectActions(context: DesktopStoreContext): ProjectActio
         finishProjectOperation,
         failProjectOperation,
         async (operationId) => {
-          const details = await window.desktop.sessions.createBranch({
-            path: selectedProject.path,
-            branch,
-          })
+          const details = await submitBranchChange(() => withProjectClient(async (projects, signal) => {
+            const { branchPrefix } = await window.desktop.gitSettings.readPreferences()
+            signal.throwIfAborted()
+            if (!ownsProjectDetails(selectedProject.id, gitGeneration))
+              throw new DOMException("项目选择已变化。", "AbortError")
+            const name = branch.trim()
+            const branchName = name.startsWith(branchPrefix) ? name : branchPrefix + name
+            return projects.createBranch({ path: selectedProject.path, branch: branchName }, { signal })
+          }))
           if (
             isCurrentProjectOperation(selectedProject.id, operationId) &&
             ownsProjectDetails(selectedProject.id, gitGeneration)
@@ -311,10 +315,10 @@ export function createProjectActions(context: DesktopStoreContext): ProjectActio
         finishProjectOperation,
         failProjectOperation,
         async () => {
-          const project = await window.desktop.sessions.renameProject({
+          const project = await withProjectClient((projects, signal) => projects.rename({
             projectId: existing.id,
             name: normalizedName,
-          })
+          }, { signal }))
           set((state) => ({
             projects: upsertProject(state.projects, project),
             selectedProject: samePath(state.selectedProject?.path ?? "", path)
@@ -335,10 +339,10 @@ export function createProjectActions(context: DesktopStoreContext): ProjectActio
         finishProjectOperation,
         failProjectOperation,
         async () => {
-          const project = await window.desktop.sessions.setProjectPinned({
+          const project = await withProjectClient((projects, signal) => projects.setPinned({
             projectId: existing.id,
             pinned: !existing.pinnedAt,
-          })
+          }, { signal }))
           set((state) => ({
             projects: upsertProject(state.projects, project),
             selectedProject: samePath(state.selectedProject?.path ?? "", path)
@@ -360,10 +364,10 @@ export function createProjectActions(context: DesktopStoreContext): ProjectActio
         finishProjectOperation,
         failProjectOperation,
         async () => {
-          const project = await window.desktop.sessions.setProjectDefaultShell({
+          const project = await withProjectClient((projects, signal) => projects.setDefaultShell({
             projectId: existing.id,
-            shell: normalizedShell,
-          })
+            defaultShell: normalizedShell,
+          }, { signal }))
           set((state) => ({
             projects: upsertProject(state.projects, project),
             selectedProject: samePath(state.selectedProject?.path ?? "", path)
@@ -384,7 +388,7 @@ export function createProjectActions(context: DesktopStoreContext): ProjectActio
         finishProjectOperation,
         failProjectOperation,
         async () => {
-          await window.desktop.sessions.removeProject(existing.id)
+          await withProjectClient((projects, signal) => projects.archive({ projectId: existing.id }, { signal }))
           set((state) => {
             const projects = state.projects.filter((project) => !samePath(project.path, path))
             const removedSelected = samePath(state.selectedProject?.path ?? "", path)
@@ -421,7 +425,11 @@ export function createProjectActions(context: DesktopStoreContext): ProjectActio
         finishProjectOperation,
         failProjectOperation,
         async () => {
-          const project = await window.desktop.sessions.rebindProject(projectId)
+          const project = await withProjectClient(async (projects, signal) => {
+            const path = await window.desktop.maintenance.chooseDirectory()
+            signal.throwIfAborted()
+            return path ? await projects.rebind({ projectId, path }, { signal }) : null
+          })
           if (!project) return
           set((state) => ({
             projects: upsertProject(state.projects, project),
@@ -432,6 +440,19 @@ export function createProjectActions(context: DesktopStoreContext): ProjectActio
         }
       )
     },
+  }
+}
+
+async function readDaemonProjectGit(path: string) {
+  return { path, ...await withProjectClient((projects, signal) => projects.gitState({ path }, { signal })) }
+}
+
+async function submitBranchChange<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation()
+  } catch (error) {
+    if (error instanceof VykorApiError && error.status < 500) throw error
+    throw new Error("暂未确认分支操作结果，请刷新原项目的分支后再操作。", { cause: error })
   }
 }
 
@@ -491,7 +512,7 @@ function removeProjectOperationBucket(
 
 function projectDetailsState(
   state: { projects: DesktopProject[] },
-  details: Awaited<ReturnType<typeof window.desktop.sessions.inspectProject>>
+  details: DesktopProjectDetails
 ): Pick<
   DesktopSessionState,
   | "projects"

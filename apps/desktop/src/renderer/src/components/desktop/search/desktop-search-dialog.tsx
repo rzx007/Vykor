@@ -9,7 +9,8 @@ import {
   selectSessions,
 } from "@renderer/stores/desktop-session/selectors"
 import { channelConnectorLabel } from "@shared/channel-types"
-import type { DesktopSessionSearchResult } from "@shared/session-types"
+import type { DesktopSessionRecord, DesktopSessionSearchResult } from "@shared/session-types"
+import { sidebarQuery } from "@renderer/stores/desktop-session/sidebar-query"
 import { useOnOpen } from "@renderer/lib/hooks/use-on-open"
 import { settingsNavigation } from "../settings-page/navigation/settings-navigation"
 import {
@@ -29,21 +30,25 @@ export function DesktopSearchDialog({
   onChooseProject,
   onSearchFiles,
   onOpenSettings,
+  readOnly = false,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  onOpenConversation: (sessionId: string, match?: { messageId: string; query: string }) => void
-  onNewConversation: () => void
-  onChooseProject: () => void
-  onSearchFiles: () => void
-  onOpenSettings: (section: string) => void
+  onOpenConversation: (session: DesktopSessionRecord, match?: { messageId: string; query: string }) => void
+  onNewConversation?: () => void
+  onChooseProject?: () => void
+  onSearchFiles?: () => void
+  onOpenSettings?: (section: string) => void
+  readOnly?: boolean
 }): React.JSX.Element {
   const sessions = useDesktopSessionStore(selectSessions)
   const archivedSessions = useDesktopSessionStore(selectArchivedSessions)
   const projects = useDesktopSessionStore(selectProjects)
+  const revision = useSyncExternalStore(sidebarQuery.subscribe, sidebarQuery.revision)
   const [query, setQuery] = useState("")
   const [contentSearch, setContentSearch] = useState<{
     query: string
+    revision?: number
     results: DesktopSessionSearchResult[]
     error?: string
   }>({ query: "", results: [] })
@@ -53,48 +58,50 @@ export function DesktopSearchDialog({
   })
   useEffect(() => {
     if (!open || !query.trim() || query.length > 256) return
-    let cancelled = false
+    const controller = new AbortController()
+    const connection = sidebarQuery.connection
+    if (!connection) return
     const timer = setTimeout(() => {
-      window.desktop.sessions.search({ query, limit: 30 }).then(
-        (results) => {
-          if (!cancelled) setContentSearch({ query, results })
+      void connection.search(query, controller.signal).then(
+        results => {
+          if (!controller.signal.aborted && !connection.signal.aborted)
+            setContentSearch({ query, revision, results })
         },
-        () => {
-          if (!cancelled)
-            setContentSearch({ query, results: [], error: "聊天内容搜索失败，请修改关键词重试。" })
+        error => {
+          if (!controller.signal.aborted && !connection.signal.aborted)
+            setContentSearch({ query, revision, results: [], error: error instanceof Error ? error.message : "聊天内容搜索失败。" })
         }
       )
     }, 250)
-    return () => {
-      cancelled = true
-      clearTimeout(timer)
-    }
-  }, [open, query])
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [open, query, revision])
   const searchResults = useMemo(
     () => ({
       query: contentSearch.query,
-      items: contentSearch.results.map((result) => ({
+      items: (contentSearch.revision === revision ? contentSearch.results : []).map((result) => ({
         id: "session:content:" + result.session.id,
         label: result.session.title || "未命名对话",
         description: result.snippet,
         group: "聊天内容",
         badge: result.session.status === "archived" ? "已归档" : undefined,
         onSelect: () =>
-          onOpenConversation(result.session.id, {
+          onOpenConversation(result.session, {
             messageId: result.messageId,
             query: contentSearch.query,
           }),
       })),
     }),
-    [contentSearch, onOpenConversation]
+    [contentSearch, onOpenConversation, revision]
   )
   const searchStatus = !query.trim()
     ? undefined
     : query.length > 256
       ? "搜索关键词不能超过 256 个字符。"
-      : contentSearch.query !== query
-        ? "正在搜索聊天内容…"
-        : contentSearch.error
+      : !sidebarQuery.connection
+        ? sidebarQuery.reason
+        : contentSearch.query !== query || contentSearch.revision !== revision
+          ? "正在搜索聊天内容…"
+          : contentSearch.error
   useSyncExternalStore(subscribeShortcutChanges, getShortcutRevision)
   const isMac = navigator.platform.toLowerCase().includes("mac")
   const newConversationHint = shortcutLabel("newConversation", isMac)
@@ -131,7 +138,7 @@ export function DesktopSearchDialog({
           session.title.toLowerCase(),
           session.cwd,
         ],
-        onSelect: () => onOpenConversation(session.id),
+        onSelect: () => onOpenConversation(session),
       }
     })
     const actions: CommandItem[] = [
@@ -142,7 +149,7 @@ export function DesktopSearchDialog({
         icon: SquarePen,
         hint: newConversationHint,
         keywords: ["新聊天", "new chat"],
-        onSelect: onNewConversation,
+        onSelect: () => onNewConversation?.(),
       },
       {
         id: "folder",
@@ -151,7 +158,7 @@ export function DesktopSearchDialog({
         icon: FolderOpen,
         hint: chooseProjectHint,
         keywords: ["打开项目", "open folder"],
-        onSelect: onChooseProject,
+        onSelect: () => onChooseProject?.(),
       },
       {
         id: "files",
@@ -160,7 +167,7 @@ export function DesktopSearchDialog({
         icon: Search,
         hint: openFilesHint,
         keywords: ["文件树", "file search"],
-        onSelect: onSearchFiles,
+        onSelect: () => onSearchFiles?.(),
       },
     ]
     const settings: CommandItem[] = settingsNavigation.map((item) => ({
@@ -169,9 +176,9 @@ export function DesktopSearchDialog({
       group: "设置",
       icon: item.icon,
       keywords: [item.slug],
-      onSelect: () => onOpenSettings(item.slug),
+      onSelect: () => onOpenSettings?.(item.slug),
     }))
-    return [...chats, ...actions, ...settings]
+    return readOnly ? chats : [...chats, ...actions, ...settings]
   }, [
     sessions,
     archivedSessions,
@@ -184,6 +191,7 @@ export function DesktopSearchDialog({
     newConversationHint,
     chooseProjectHint,
     openFilesHint,
+    readOnly,
   ])
   return (
     <CommandPalette

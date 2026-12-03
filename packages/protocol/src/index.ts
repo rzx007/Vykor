@@ -1,12 +1,25 @@
 export * from "./session/session.js";
+export * from "./session/session-access.js";
+export * from "./session/session-activity.js";
+export * from "./session/activity-projection.js";
 export * from "./runtime/maintenance.js";
 export * from "./runtime/runtime-config.js";
-export type { CommandCatalogEntry, CommandKind, CommandSelection, CommandSource, RuntimeDefaults } from "@vykor/domain-contracts/sessions";
+export type * from "@vykor/domain-contracts/settings";
+export type { ManagedGitWorktree, ManagedProjectInspection, ManagedProjectRecord, ProjectGitState } from "@vykor/domain-contracts/sessions";
+export type { GitDetection, GitIdentity, GitIdentityEdit, ProjectGitSettings, ProjectGitSettingsInput, UpdateProjectGitIdentityInput } from "@vykor/domain-contracts/sessions";
+export type { CommandCatalogEntry, CommandKind, CommandSelection, CommandSource, ProviderConnectionTestResult, RuntimeDefaults } from "@vykor/domain-contracts/sessions";
 export type { ApprovalMode, WorkMode } from "./permissions/approval-mode.js";
 export type { ApprovalReviewEvidence, ApprovalReviewInput, ApprovalReviewOutcome, ApprovalReviewRecord, ApprovalReviewResult } from "./permissions/approval-review.js";
 export * from "./requests/requests.js";
 export type { JobCapabilities, JobTarget, JobInputReceipt, JobListResult, JobKind, JobReadResult, JobSnapshot, JobStatus, JobWaitResult } from "./runtime/job.js";
-export type { TerminalCreateRequest, TerminalEvent, TerminalReadRequest, TerminalReadResult, TerminalResizeRequest, TerminalRuntime, TerminalSessionInfo, TerminalSessionStatus, TerminalSignal, TerminalSignalRequest, TerminalScope, TerminalSource, TerminalWaitResult, TerminalWriteRequest } from "./runtime/terminal.js";
+export type { TerminalCreateRequest, TerminalEvent, TerminalReadRequest, TerminalReadResult, TerminalResizeRequest, TerminalRuntime, TerminalSessionInfo, TerminalSessionStatus, TerminalShellPreferences, TerminalSignal, TerminalSignalRequest, TerminalScope, TerminalSource, TerminalWaitResult, TerminalWriteRequest } from "./runtime/terminal.js";
+export type { ScheduledActivityUpdate, ScheduledRunRequestAccepted, ScheduledRunRequestResult, UpdateScheduledTaskRequest } from "./runtime/scheduled.js";
+export type { OutputStyleInfo, PortableSettings, PortableSettingsPreview, PortableSettingsApplyInput } from "@vykor/domain-contracts/sessions";
+export type { AttachmentGcResult, AttachmentIntegrityIssue, AttachmentIntegrityReport, AttachmentStorageRepairResult } from "@vykor/domain-contracts/attachments";
+export type {
+  GitReviewChangedFile, GitReviewChangesOptions, GitReviewChangesResult, GitReviewDiffScope,
+  GitReviewFileDiffOptions, GitReviewFileDiffResult, GitReviewFileStatus, GitReviewRepositoryResult,
+} from "@vykor/domain-contracts/workspace-changes";
 export * from "./serialization/serialization.js";
 export * from "./channels/channel.js";
 export * from "./channels/channel-runtime.js";
@@ -19,8 +32,9 @@ export * from "./runtime/execution-observability.js";
 export * from "./permissions/auto-review.js";
 export * from "./workspace-changes.js";
 export * from "./files/session-files.js";
+export type { HookInfo } from "@vykor/domain-contracts/sessions";
 export * from "./extensions/plugin-presentation.js";
-export type { PluginInfo, PluginRuntimeStatus, ReloadPluginsResponse } from "@vykor/domain-contracts/plugin-apps";
+export type { PluginArchivePreview, PluginGitPreview, PluginInfo, PluginRuntimeStatus, ReloadPluginsResponse } from "@vykor/domain-contracts/plugin-apps";
 export type { MarketplaceCatalog, MarketplaceSource, MarketplaceSourceView, MarketplaceEntry, MarketplaceSelection, MarketplacePreview, MarketplaceInstallInput, MarketplaceOperation, MarketplaceProvenance } from "@vykor/plugin-contracts/marketplace";
 export * from "./knowledge/notes.js";
 export * from "./knowledge/memory.js";

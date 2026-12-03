@@ -30,7 +30,7 @@ function fixture() {
   const localMount = { ...mount, url: "about:blank" }
   const api = { catalog: async () => ({ backends: [{ pluginId: "example", backendId: "editor", surfaces: [{ id: "editor", title: "笔记", resourceUri: "ui://editor" }] }] }), open: vi.fn(async () => localMount), mount: async () => localMount, release: vi.fn(async () => {}), rejectMenuOpen: vi.fn(async () => ({ closed: true })),
     openToolResult: async ({ sourcePartId }: { sourcePartId: string }) => ({ mounted: localMount, initial: { sourcePartId, arguments: {}, result: { content: [] } } }) }
-  const manager = new PluginAppPageManager(api as never, async () => true)
+  const manager = new PluginAppPageManager(api as never, async () => true, () => api.catalog() as never)
   state.manager = manager
   return { api, manager }
 }

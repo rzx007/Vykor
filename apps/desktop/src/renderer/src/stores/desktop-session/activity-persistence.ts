@@ -7,9 +7,9 @@ type PersistedActivity = Pick<
   "lastObservedCursor" | "lastNotifiedCursor" | "readSeqBySessionId"
 >
 
-export function readActivityPersistence(): Partial<PersistedActivity> {
+export function readActivityPersistence(libraryID?: string): Partial<PersistedActivity> {
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(key) ?? "null")
+    const value: unknown = JSON.parse(localStorage.getItem(storageKey(libraryID)) ?? "null")
 
     if (!value || typeof value !== "object" || (value as { version?: unknown }).version !== 1)
       return {}
@@ -41,7 +41,7 @@ export function readActivityPersistence(): Partial<PersistedActivity> {
 export function saveActivityPersistence(state: ActivityState): void {
   try {
     localStorage.setItem(
-      key,
+      storageKey(state.libraryID),
       JSON.stringify({
         version: 1,
         lastObservedCursor: state.lastObservedCursor,
@@ -50,13 +50,18 @@ export function saveActivityPersistence(state: ActivityState): void {
 
         readSeqBySessionId: Object.fromEntries(
           Object.entries(state.readSeqBySessionId)
-            .filter(([sessionId]) => state.sessions[sessionId]?.session.storage !== "memory")
+            .filter(([sessionId]) => (!state.libraryID || !!state.sessions[sessionId]) &&
+              state.sessions[sessionId]?.session.storage !== "memory")
         ),
       })
     )
   } catch {
     // UI read state must not interrupt the conversation when storage is unavailable.
   }
+}
+
+function storageKey(libraryID?: string): string {
+  return libraryID ? `vykor.desktop.activity.v2:${libraryID}` : key
 }
 
 function validSeq(value: unknown): number {

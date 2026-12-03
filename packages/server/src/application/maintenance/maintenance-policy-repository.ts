@@ -1,7 +1,34 @@
-import { existsSync, readFileSync, writeFileSync, renameSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import type { StorageRetentionPolicy } from "@vykor/domain-contracts/maintenance";
 import { defaultUsageSettings, type UsageSettings } from "./usage-settings.js";
+
+const sqliteSignature = Buffer.from("SQLite format 3\0");
+
+export function isUnambiguousStoragePolicyDatabase(storePath: string): boolean {
+  const directory = dirname(storePath);
+  const header = Buffer.alloc(sqliteSignature.length);
+  let foundStore = false;
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) return false;
+    const sibling = join(directory, entry.name);
+    if (!entry.isFile()) continue;
+    if (relative(storePath, sibling) === "") {
+      foundStore = true;
+      continue;
+    }
+
+    // --store-path accepts SQLite databases with arbitrary names.
+    const file = openSync(sibling, "r");
+    try {
+      if (readSync(file, header, 0, header.length, 0) === header.length && header.equals(sqliteSignature))
+        return false;
+    } finally {
+      closeSync(file);
+    }
+  }
+  return foundStore;
+}
 
 export function createMaintenancePolicyRepository(storePath: string) {
   const policyPath = join(dirname(storePath), "storage-policy.json");

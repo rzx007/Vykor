@@ -4,13 +4,15 @@
 
 ## 入口与流程
 
-模型服务合并目录与自定义配置；供应商服务处理增删与认证配置；连接测试读取已有凭据并调用校验器，返回测试结果。
+模型服务合并目录与自定义配置；供应商服务处理增删与认证配置。连接测试经具备管理权限的 HTTP 请求进入 daemon，从已保存的配置和目标供应商的凭据查询上游模型列表，只返回验证结果。`OPENAI_API_KEY` 只用于检测 OpenAI。登记了相同环境变量的网关用各自保存的密钥检测。
+
+移除连接时先核对确认时的配置和凭据版本，以及替代模型。关闭旧运行时后，一次保存供应商列表和默认模型，再清理凭据。凭据清理失败会尝试恢复设置，并报告实际结果供界面重新读取。
 
 Codex 模型选择列表由 `codex-model-list.ts` 使用当前登录查询。成功结果（包括空列表）保存在服务实例内，只在网络请求失败且凭据相同时复用。登录失效时清除缓存。
 
 ## 状态归属
 
-供应商配置与凭据分别通过配置、认证服务保存；目录和验证期间的数据由服务实例或调用方持有。
+供应商配置与凭据分别通过配置、认证服务保存。成功验证记录由 daemon 的供应商服务实例持有，读取时复核配置和凭据是否变化。重启后需要重新验证。
 
 ## 主要文件
 
@@ -20,7 +22,8 @@ Codex 模型选择列表由 `codex-model-list.ts` 使用当前登录查询。成
 | [credential-validation.ts](./credential-validation.ts) | `CredentialValidationInput`、`validateProviderCredential` |
 | [model-limit-resolution.ts](./model-limit-resolution.ts) | `ModelLimitKind`、`ModelLimitResolutionInput`、`createModelMetadataResolvers`、`resolveModelLimit` |
 | [model-service.ts](./model-service.ts) | `createDefaultModelService` |
-| [provider-connection-test.ts](./provider-connection-test.ts) | `storedProviderConnectionFingerprint`、`testStoredProviderConnection` |
+| [provider-connection-test.ts](./provider-connection-test.ts) | `createProviderConnectionChecks`，读取保存的连接、执行验证并核实验证记录 |
+| [provider-removal.ts](./provider-removal.ts) | `removeProviderConnection`，核对目标、切换默认模型和清理凭据 |
 | [provider-secret-headers.ts](./provider-secret-headers.ts) | `prepareSecretProviderHeaders` |
 | [provider-service.ts](./provider-service.ts) | `createDefaultProviderService`、`ProviderMutationError` |
 

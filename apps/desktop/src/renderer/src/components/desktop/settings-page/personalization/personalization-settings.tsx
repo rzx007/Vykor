@@ -4,13 +4,16 @@ import { useEffect, useState } from "react"
 import { Button } from "@renderer/components/ui/button"
 import { Card, CardContent } from "@renderer/components/ui/card"
 import { Textarea } from "@renderer/components/ui/textarea"
-import type { DesktopSettingsSnapshot } from "@shared/settings-types"
+import { useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 
 import { errorMessage } from "../shared/settings-error-message"
 import { PersonalizationMemoryManagement } from "./personalization-memory-management"
 
 export function PersonalizationSettings(): React.JSX.Element {
-  const [snapshot, setSnapshot] = useState<DesktopSettingsSnapshot | null>(null)
+  const connection = useSidebarConnection()
+  const system = connection?.platform?.system
+  const signal = connection?.signal
+  const [instructions, setInstructions] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [editing, setEditing] = useState(false)
@@ -18,14 +21,22 @@ export function PersonalizationSettings(): React.JSX.Element {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
+    setInstructions(null)
+    setEditing(false)
+    setError(null)
+    if (!system || !signal) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
     let cancelled = false
-    void window.desktop.settings
-      .snapshot()
+    void system
+      .preferences({ signal })
       .then((result) => {
-        if (!cancelled) setSnapshot(result)
+        if (!cancelled && !signal.aborted) setInstructions(result.systemPrompt)
       })
       .catch((loadError: unknown) => {
-        if (!cancelled) setError(errorMessage(loadError))
+        if (!cancelled && !signal.aborted) setError(errorMessage(loadError))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -33,25 +44,26 @@ export function PersonalizationSettings(): React.JSX.Element {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [system, signal])
 
   const closeEditor = (): void => {
-    setDraft(snapshot?.customInstructions ?? "")
+    setDraft(instructions ?? "")
     setError(null)
     setEditing(false)
   }
 
   const saveInstructions = (): void => {
-    if (!snapshot || saving || draft === snapshot.customInstructions) return
+    if (instructions === null || saving || draft === instructions || !system || !signal || signal.aborted) return
     setSaving(true)
     setError(null)
-    void window.desktop.settings
-      .updateCustomInstructions({ content: draft })
+    void system
+      .updatePreferences({ systemPrompt: draft }, { signal })
       .then((result) => {
-        setSnapshot(result)
+        if (signal.aborted) return
+        setInstructions(result.systemPrompt)
         setEditing(false)
       })
-      .catch((saveError: unknown) => setError(errorMessage(saveError)))
+      .catch((saveError: unknown) => { if (!signal.aborted) setError(errorMessage(saveError)) })
       .finally(() => setSaving(false))
   }
 
@@ -70,7 +82,7 @@ export function PersonalizationSettings(): React.JSX.Element {
             <Button
               size="sm"
               onClick={saveInstructions}
-              disabled={saving || draft === snapshot?.customInstructions}
+              disabled={saving || draft === instructions}
             >
               保存
             </Button>
@@ -121,9 +133,9 @@ export function PersonalizationSettings(): React.JSX.Element {
             <button
               type="button"
               aria-label="编辑自定义指令"
-              disabled={loading || !snapshot}
+              disabled={loading || instructions === null}
               onClick={() => {
-                setDraft(snapshot?.customInstructions ?? "")
+                setDraft(instructions ?? "")
                 setError(null)
                 setEditing(true)
               }}

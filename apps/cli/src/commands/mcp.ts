@@ -3,8 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import { Command } from "commander";
-import { HttpTransport, IncompatibleProtocolError, ProtocolClient, VykorApiError } from "@rzx/client";
-import { McpResource, type OAuthOperationEvent, type OAuthOperationView } from "@vykor/daemon-admin/mcp";
+import { IncompatibleProtocolError, VykorApiError, VykorClient, type OAuthOperationEvent, type OAuthOperationView } from "@rzx/client";
 import {
   loadSettings,
   updateSettings,
@@ -22,7 +21,7 @@ import {
 import { summarizeMcpEndpoint } from "@vykor/mcp";
 import { createCliMcpRuntimeCoordinator } from "../mcp-runtime-coordinator.js";
 
-type McpDaemonClient = { mcp: McpResource; protocol: ProtocolClient };
+type McpDaemonClient = Pick<VykorClient, "mcp" | "protocol">;
 
 export interface McpCommandDeps {
   loadSettings(): Promise<Settings>;
@@ -225,8 +224,7 @@ export function createDefaultMcpCommandDeps(): McpCommandDeps {
       try { registry = readDaemonRegistry(); }
       catch { throw new Error("MCP daemon registry could not be read; login was not started."); }
       if (!registry) return undefined;
-      const transport = new HttpTransport({ baseUrl: registry.url, token: registry.token });
-      const client = { mcp: new McpResource(transport), protocol: new ProtocolClient(transport) };
+      const client = new VykorClient({ baseUrl: registry.url, token: registry.token });
       let capabilities: Awaited<ReturnType<typeof client.protocol.capabilities>>;
       try { capabilities = await client.protocol.capabilities(); }
       catch (error) {

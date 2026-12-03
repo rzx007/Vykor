@@ -1,22 +1,34 @@
 import assert from "node:assert/strict"
-import { join } from "node:path"
 import type { BrowserWindow, WebFrameMain } from "electron"
+import type { VykorClient } from "@rzx/client"
+import { DESKTOP_DOCUMENT_HEADER } from "@vykor/protocol"
 
 const title = "创作工作台"
 const sidebar = 'nav button[aria-label="创作工作台"]'
 const selector = JSON.stringify(sidebar)
 const pluginId = "example.sidebar-workbench"
 
-/** Use real HTTP bytes on success. One read can be held or failed to exercise routing and retry. */
-export function observeWorkbenchResource() {
+/** Use real HTTP bytes on success. One Main read can be held or failed to exercise retry. */
+export function observeWorkbenchResource(daemon: () => Promise<{ token: string }>) {
   const original = globalThis.fetch
   let count = 0, failNext = false, pauseNext = false
   let catalogOffline = false
   let release: (() => void) | undefined
+  const mainDocuments = new Map<string, string>()
   globalThis.fetch = async (input, init) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url)
+    const path = decodeURIComponent(url.pathname)
+    if (path === "/plugins/desktop" || path === "/plugins/desktop/revisions" || path === "/plugins/" + pluginId + "/desktop/resources/workbench:html") {
+      const headers = new Headers(init?.headers)
+      const { token } = await daemon()
+      assert.ok(headers.get("authorization") === "Bearer " + token, "Main must use the daemon instance credential")
+      assert.equal(headers.get("origin"), "vykor-desktop://app")
+      const document = headers.get(DESKTOP_DOCUMENT_HEADER)
+      assert.ok(document && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(document), "Main must identify the live Desktop document")
+      mainDocuments.set(path, document)
+    }
     if (catalogOffline && url.pathname === "/plugins/desktop") return new Response(null, { status: 503 })
-    if (decodeURIComponent(url.pathname) !== "/plugins/" + pluginId + "/desktop/resources/workbench:html") return original(input, init)
+    if (path !== "/plugins/" + pluginId + "/desktop/resources/workbench:html") return original(input, init)
     count++
     if (failNext) { failNext = false; return new Response(null, { status: 503 }) }
     const response = await original(input, init)
@@ -28,9 +40,33 @@ export function observeWorkbenchResource() {
   }
   return {
     count: () => count, held: () => !!release,
+    mainDocuments,
     setCatalogOffline(offline: boolean) { catalogOffline = offline },
     fail() { failNext = true }, pause() { pauseNext = true },
     resume() { release?.(); release = undefined },
+  }
+}
+
+async function verifyRendererCatalog(win: BrowserWindow, wait: DesktopCheck["wait"]) {
+  const expected = new Set(["/plugins/desktop", "/plugins/desktop/revisions"])
+  const seen = new Set<string>()
+  const { debugger: devtools } = win.webContents
+  const observe = (_event: Electron.Event, method: string, event: { response?: { status: number; url: string } }) => {
+    if (method !== "Network.responseReceived" || event.response?.status !== 200) return
+    const path = new URL(event.response.url).pathname
+    if (expected.has(path)) seen.add(path)
+  }
+  devtools.attach("1.3")
+  devtools.on("message", observe)
+  try {
+    await devtools.sendCommand("Network.enable")
+    const reloaded = new Promise<void>(resolve => win.webContents.once("did-finish-load", () => resolve()))
+    win.webContents.reload()
+    await reloaded
+    await wait("页面直连读取扩展目录与版本流", async () => seen.size === expected.size)
+  } finally {
+    devtools.removeListener("message", observe)
+    if (devtools.isAttached()) devtools.detach()
   }
 }
 
@@ -41,11 +77,14 @@ interface DesktopCheck {
   click(label: string, selector?: string): Promise<void>
   frame(title: string): Promise<WebFrameMain>
   profile: string
-  daemonRequest(path: string, body: object, method?: string): Promise<{ archiveDigest?: string }>
+  daemonRequest(path: string, body: object, method?: string): Promise<unknown>
+  plugins: VykorClient["plugins"]
+  chooseArchive(name: string): Promise<void>
+  readArchive(name: string): Promise<File>
   resource: ReturnType<typeof observeWorkbenchResource>
 }
 
-export async function checkWorkbench({ win, evaluate, wait, click, frame, profile, daemonRequest, resource }: DesktopCheck) {
+export async function checkWorkbench({ win, evaluate, wait, click, frame, profile, daemonRequest, plugins, chooseArchive, readArchive, resource }: DesktopCheck) {
   async function loaded() {
     const view = await frame(title)
     await wait("工作台 SDK 已连接", () => view.executeJavaScript("document.querySelector('#save')?.disabled === false"))
@@ -65,17 +104,19 @@ export async function checkWorkbench({ win, evaluate, wait, click, frame, profil
     await wait("实际子页面已释放", async () => !win.webContents.mainFrame.framesInSubtree.some(f => !f.isDestroyed() && f.frameTreeNodeId === node))
     await assert.rejects(() => hostRequest(id, "state.read"))
   }
+  await verifyRendererCatalog(win, wait)
   await click("春天的记录")
   await home()
-  await click("插件", "nav button")
-  await click("添加扩展")
-  await click("导入插件包")
+  await chooseArchive("workbench.zip")
   await wait("安装预览展示桌面扩展权限", () => evaluate("document.querySelector('[role=alertdialog]')?.innerText.includes('桌面扩展')"))
   await click("安装", "[role=alertdialog] button")
   await wait("安装后出现侧栏工作台", () => evaluate(`!!document.querySelector(${selector})`))
   assert.equal(resource.count(), 0, "安装完成后等待用户打开工作台")
   await click("打开 " + title, "button, a")
   const first = await loaded()
+  const { connectionId } = await evaluate<{ connectionId: string }>("window.desktop.sessions.connect()")
+  assert.ok(resource.mainDocuments.get("/plugins/" + pluginId + "/desktop/resources/workbench:html") === connectionId,
+    "Main must read the resource under the renderer's live Desktop document")
   const firstId = bindingId(first), firstNode = first.frameTreeNodeId
   const route = await evaluate<string>("location.hash")
   assert.ok(route.startsWith("#/workbench/"))
@@ -146,11 +187,11 @@ export async function checkWorkbench({ win, evaluate, wait, click, frame, profil
   await wait("目录恢复", () => evaluate("!document.body.innerText.includes('无法读取工作台目录')"))
   assert.equal((await loaded()).frameTreeNodeId, pinnedNode)
   assert.equal(await pinned.executeJavaScript("document.querySelector('#note').value"), "尚未保存的线索")
-  async function install(archive: string) {
-    const archivePath = join(profile, archive)
-    const preview = await daemonRequest("/plugins/archive/preview", { archivePath, cwd: profile })
+  async function install(name: string) {
+    const archive = await readArchive(name)
+    const preview = await plugins.previewArchive({ archive, cwd: profile })
     assert.ok(preview.archiveDigest)
-    await daemonRequest("/plugins/archive/install", { archivePath, cwd: profile, expectedArchiveDigest: preview.archiveDigest,
+    await plugins.installArchive({ archive, cwd: profile, expectedArchiveDigest: preview.archiveDigest,
       approvedPermissions: ["desktop:render"], allowSourceChange: true })
   }
   await install("workbench-update.zip")

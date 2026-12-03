@@ -13,6 +13,7 @@ import {
 } from "../scheduled-task-service.js";
 import { DaemonApplication } from "../../application/daemon-application.js";
 import { ScheduledTaskExecutor } from "../../application/schedule/scheduled-task-executor.js";
+import { createScheduleRoutes } from "../../http/routes/schedules.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -34,6 +35,7 @@ function createHarness(
       summary: "Agent completed the scheduled work.",
     };
   }),
+  resolveRunTarget?: ScheduledTaskServiceOptions["resolveRunTarget"],
 ) {
   const dir = mkdtempSync(join(tmpdir(), "vk-scheduled-service-"));
   const store = new SessionStore({ path: join(dir, "store.db") });
@@ -45,6 +47,7 @@ function createHarness(
   const service = new ScheduledTaskService({
     schedules: store.schedules,
     execute,
+    resolveRunTarget,
   });
   cleanups.push(async () => {
     await service.shutdown();
@@ -55,6 +58,77 @@ function createHarness(
 }
 
 describe("ScheduledTaskService", () => {
+  it("persists one queued manual request while the scheduled occurrence is executing", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-18T09:00:00Z"));
+    let finishScheduled!: () => void;
+    const scheduled = new Promise<void>(resolve => { finishScheduled = resolve; });
+    const execute = vi.fn(async (_task: ScheduledTaskRecord, run: ScheduledRunRecord) => {
+      if (run.cause === "scheduled") await scheduled;
+      return { runId: `work-${run.id}`, summary: "done" };
+    });
+    const { service, store } = createHarness(execute);
+    const app = createScheduleRoutes({ schedules: service, libraryId: store.libraryId });
+    const task = service.createTask({
+      name: "Queued report", prompt: "Generate a report", recurrence: "FREQ=MINUTELY",
+      recurrenceFormat: "rrule", timezone: "UTC", destination: "standalone", overlapPolicy: "queue",
+    });
+    const path = `/tasks/${task.id}`;
+    const requestId = "queued-from-second-window";
+    const lookup = `${path}/run-requests/${requestId}?libraryID=${store.libraryId}`;
+    const dispatch = () => app.request(`${path}/run`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ requestId, libraryID: store.libraryId }),
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(task.nextRunAt! - Date.now());
+      expect(execute).toHaveBeenCalledTimes(1);
+      const discarded = await dispatch();
+      expect(discarded.status).toBe(202);
+      await discarded.body?.cancel();
+      const receipt = await (await app.request(lookup)).json() as { runId: string };
+      expect(receipt).toMatchObject({ status: "accepted", run: { status: "queued", cause: "manual" } });
+      expect(await (await dispatch()).json()).toEqual(receipt);
+      expect(execute).toHaveBeenCalledTimes(1);
+
+      finishScheduled();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(execute.mock.calls.map(([, run]) => run.cause)).toEqual(["scheduled", "manual"]);
+      expect(await (await app.request(lookup)).json()).toMatchObject({
+        status: "accepted", runId: receipt.runId, run: { id: receipt.runId, status: "succeeded" },
+      });
+    } finally { finishScheduled(); }
+  });
+
+  it.each(["retargeted", "revoked"])("keeps the original project and skips a %s fixed-window queued request", async change => {
+    let finishFirst!: () => void;
+    const first = new Promise<void>(resolve => { finishFirst = resolve; });
+    const execute = vi.fn(async () => {
+      await first;
+      return { runId: "agent-run", summary: "done" };
+    });
+    const { service, store } = createHarness(execute, task => ({ projectIds: task.projectPaths }));
+    const task = service.createTask({
+      name: "Queued report", prompt: "Generate a report", recurrence: "FREQ=DAILY", recurrenceFormat: "rrule",
+      timezone: "UTC", destination: "standalone", overlapPolicy: "queue", projectPaths: ["/original"],
+    });
+    const running = service.trigger(task.id);
+    try {
+      let allowed = true;
+      const receipt = service.requestRun(task.id, "queued-fixed", async () => allowed);
+      expect(store.schedules.getRun(receipt.runId)?.status).toBe("queued");
+      expect(store.schedules.getRunTarget(receipt.runId)).toEqual({ projectIds: ["/original"] });
+      if (change === "retargeted") service.updateTask(task.id, { projectPaths: ["/new-target"] });
+      else allowed = false;
+      finishFirst();
+      await running;
+      await vi.waitFor(() => expect(store.schedules.getRun(receipt.runId)?.status).toBe("skipped"));
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(store.schedules.getRunTarget(receipt.runId)).toEqual({ projectIds: ["/original"] });
+    } finally { finishFirst(); }
+  });
+
   it("waits for activation before starting a missed occurrence", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-18T09:00:00Z"));
@@ -295,15 +369,23 @@ describe("ScheduledTaskService", () => {
         return [];
       },
       listRuns: () => [],
+      getRun: () => undefined,
+      listActivityRuns: () => [],
       getTask: () => undefined,
       createTask: () => {
         throw new Error("unused");
       },
+      getTaskCreationRequest: () => undefined,
+      createTaskForRequest: () => { throw new Error("unused"); },
       updateTask: () => {
         throw new Error("unused");
       },
       deleteTask: () => false,
       createRun: () => {
+        throw new Error("unused");
+      },
+      getManualRunRequest: () => undefined,
+      createManualRunRequest: () => {
         throw new Error("unused");
       },
       updateRun: () => {
@@ -364,12 +446,18 @@ describe("ScheduledTaskService", () => {
       listTasks: vi.fn(() => []),
       getTask: vi.fn(() => task),
       createTask: vi.fn(() => task),
+      getTaskCreationRequest: vi.fn(),
+      createTaskForRequest: vi.fn((_input, request) => ({ created: true as const, receipt: { fingerprint: request.fingerprint, task } })),
       updateTask: vi.fn(
         (_id, patch) => ({ ...task, ...patch }) as ScheduledTaskRecord,
       ),
       deleteTask: vi.fn(() => true),
       createRun: vi.fn(() => run),
+      getManualRunRequest: vi.fn(),
+      createManualRunRequest: vi.fn(() => ({ created: true as const, run })),
       listRuns: vi.fn(() => []),
+      getRun: vi.fn(() => run),
+      listActivityRuns: vi.fn(() => []),
       updateRun: vi.fn(
         (_id, patch) => ({ ...run, ...patch }) as ScheduledRunRecord,
       ),
@@ -390,11 +478,16 @@ describe("ScheduledTaskService", () => {
     service.listTasks();
     service.getTask(task.id);
     service.listRuns();
+    service.getRun(run.id);
+    service.listActivityRuns();
     service.createTask(task);
+    service.createTaskForRequest(task, { requestId: "create-fixture", fingerprint: "digest" });
     service.updateTask(task.id, { name: "updated" });
     service.removeTask(task.id);
     service.markRunRead(run.id);
     await service.trigger(task.id);
+    service.requestRun(task.id, "manual-fixture");
+    await service.shutdown();
 
     for (const operation of Object.values(schedules)) {
       expect(operation).toHaveBeenCalled();
@@ -829,6 +922,41 @@ describe("ScheduledTaskService", () => {
     expect(execute).toHaveBeenCalledOnce();
     expect(queuedRun.status).toBe("skipped");
     expect(service.status().executing).toBe(0);
+  });
+
+  it("settles an accepted run waiting for authorization before shutdown returns", async () => {
+    const first = Promise.withResolvers<void>();
+    const checking = Promise.withResolvers<void>();
+    const authorization = Promise.withResolvers<boolean>();
+    const execute = vi.fn(async () => {
+      await first.promise;
+      return { runId: "scheduled-agent-run", summary: "done" };
+    });
+    const { service, store } = createHarness(execute);
+    const task = service.createTask({
+      name: "Shutdown during authorization", prompt: "Generate a report", recurrence: "FREQ=DAILY",
+      recurrenceFormat: "rrule", timezone: "UTC", destination: "standalone", overlapPolicy: "queue",
+    });
+    const running = service.trigger(task.id);
+    const queued = service.requestRun(task.id, "shutdown-while-authorizing", () => {
+      checking.resolve();
+      return authorization.promise;
+    });
+
+    first.resolve();
+    await running;
+    await checking.promise;
+    let closed = false;
+    const closing = service.shutdown().then(() => { closed = true; });
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(closed).toBe(false);
+    } finally {
+      authorization.resolve(true);
+      await closing;
+    }
+    expect(execute).toHaveBeenCalledOnce();
+    expect(store.schedules.getRun(queued.runId)).toMatchObject({ status: "skipped", finishedAt: expect.any(Number) });
   });
 
   it("reinstalls an edited recurrence after a manual run finishes", async () => {

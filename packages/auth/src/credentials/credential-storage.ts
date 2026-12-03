@@ -1,13 +1,21 @@
-import { readFile, writeFile, mkdir, access, rename, rm } from "node:fs/promises";
+import { readFile, writeFile, mkdir, access, rename, rm, stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { getCredentialsFilePath } from "@vykor/host-config/paths";
+import { withSettingsFileLock } from "@vykor/host-config";
 import { StoreLifecycle } from "./store-lifecycle.js";
 
 export interface CredentialData {
   [provider: string]: {
     [key: string]: string;
   };
+}
+
+export class CredentialConflictError extends Error {
+  constructor() {
+    super("Stored credentials changed before they could be cleared");
+    this.name = "CredentialConflictError";
+  }
 }
 
 export class CredentialStorage {
@@ -30,8 +38,10 @@ export class CredentialStorage {
     });
   }
 
-  async clearProviderCredentials(provider: string): Promise<void> {
-    return this.lifecycle.run(async () => {
+  async clearProviderCredentials(provider: string, expectedRevision?: string): Promise<void> {
+    return this.withWriteLock(async () => {
+      if (expectedRevision !== undefined && await this.revision() !== expectedRevision)
+        throw new CredentialConflictError();
       const data = await this.load(true);
       if (Object.hasOwn(data, provider)) {
         delete data[provider];
@@ -41,7 +51,7 @@ export class CredentialStorage {
   }
 
   async updateCredentials(provider: string, values: Record<string, string | null>): Promise<void> {
-    return this.lifecycle.run(async () => {
+    return this.withWriteLock(async () => {
       const data = await this.load(true);
       const entries: Record<string, string> = Object.assign(Object.create(null), Object.hasOwn(data, provider) ? data[provider] : {});
       for (const [key, value] of Object.entries(values)) {
@@ -71,9 +81,24 @@ export class CredentialStorage {
     return this.filePath;
   }
 
+  /** Metadata changes on atomic replacement; credential contents never enter the revision. */
+  async revision(): Promise<string> {
+    try {
+      const info = await stat(this.filePath, { bigint: true });
+      return [info.dev, info.ino, info.mtimeNs, info.ctimeNs, info.size].join(":");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
+      throw error;
+    }
+  }
+
   async close(): Promise<void> {
     await this.lifecycle.close();
     this.cache = null;
+  }
+
+  private withWriteLock<T>(write: () => Promise<T>): Promise<T> {
+    return this.lifecycle.run(() => withSettingsFileLock(write, { lockPath: `${this.filePath}.write.lock` }));
   }
 
   private async load(refresh = false): Promise<CredentialData> {

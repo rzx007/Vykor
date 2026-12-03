@@ -1,4 +1,4 @@
-import { connectDesktopHost } from "@vykor/plugins/desktop-sdk";
+import { connectDesktopHost } from "@rzx/plugin-view";
 
 async function openRecords() {
   const host = await connectDesktopHost();

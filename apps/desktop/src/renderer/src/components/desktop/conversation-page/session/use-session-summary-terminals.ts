@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import type { DesktopSessionPart, DesktopSessionView } from "@shared/session-types"
 import type { DesktopTerminalEvent, DesktopTerminalRecord } from "@shared/terminal-types"
 import { terminalErrorMessage } from "@renderer/components/desktop/tools/terminal/terminal-display"
+import { useTerminalAccess } from "@renderer/components/desktop/tools/terminal/terminal-access"
 import { toolOutputText } from "../message/models/message-content"
 
 type SummaryTerminals = {
@@ -9,7 +10,7 @@ type SummaryTerminals = {
   loading: boolean
   error: string | null
 }
-type State = SummaryTerminals & { sessionId: string | null }
+type State = SummaryTerminals & { sessionId: string | null; access?: ReturnType<typeof useTerminalAccess> }
 type StateEvent = Extract<DesktopTerminalEvent, { type: "status" | "exit" }>
 const empty: SummaryTerminals = { records: [], loading: false, error: null }
 const terminalCreators = new Set(["TerminalOpen", "Shell", "BackgroundShellCreate"])
@@ -96,6 +97,7 @@ function applyEvent(record: DesktopTerminalRecord, event: StateEvent): DesktopTe
 
 /** Mount at session level so collapsed summaries and virtual message rows share one live feed. */
 export function useSessionSummaryTerminals(view: DesktopSessionView | null): SummaryTerminals {
+  const api = useTerminalAccess()
   const sessionId = view?.session.id ?? null
   const syncStatus = view?.syncStatus
   const parts = view?.parts
@@ -110,19 +112,21 @@ export function useSessionSummaryTerminals(view: DesktopSessionView | null): Sum
 
   // Keep this subscription independent of transcript updates and session switches.
   useEffect(() => {
-    const api = window.desktop?.terminal
     if (!api) return
-    const unsubscribe = api.onEvent((event) => eventHandlerRef.current(event))
+    const unsubscribe = api.onEvents({
+      event: event => eventHandlerRef.current(event),
+      connected: () => refreshRef.current(),
+      failed: () => {},
+    })
     const focus = () => refreshRef.current()
     window.addEventListener("focus", focus)
     return () => {
       unsubscribe()
       window.removeEventListener("focus", focus)
     }
-  }, [])
+  }, [api])
 
   useEffect(() => {
-    const api = window.desktop?.terminal
     let disposed = false
     let requestId = 0
     let revision = 0
@@ -130,11 +134,11 @@ export function useSessionSummaryTerminals(view: DesktopSessionView | null): Sum
     const events: { revision: number; event: StateEvent }[] = []
     const discovery = JSON.parse(identityKey) as { ids: string[]; creating: string[] }
     const toolIds = new Set(discovery.ids)
-    let current = stateRef.current.sessionId === sessionId ? stateRef.current.records : []
+    let current = stateRef.current.sessionId === sessionId && stateRef.current.access === api ? stateRef.current.records : []
     let error: string | null = null
     const publish = (loading: boolean) => {
       if (disposed) return
-      const next = { sessionId, records: current, loading, error }
+      const next = { sessionId, access: api, records: current, loading, error }
       stateRef.current = next
       setState(next)
     }
@@ -148,11 +152,11 @@ export function useSessionSummaryTerminals(view: DesktopSessionView | null): Sum
       const startRevision = revision
       pending = true
       publish(true)
-      // The existing API only supports list(); ownership is checked before exposing any record.
+      // Check ownership before showing a record in this conversation.
       void api
         .list()
         .then((records) => {
-          if (disposed || request !== requestId) return
+          if (disposed || api.signal.aborted || request !== requestId) return
           const updates = events.filter((update) => update.revision > startRevision)
           const nextRecords = records
             .filter((record) => belongsToSession(record, sessionId, toolIds))
@@ -194,7 +198,7 @@ export function useSessionSummaryTerminals(view: DesktopSessionView | null): Sum
           publish(false)
         })
         .catch((caught: unknown) => {
-          if (disposed || request !== requestId) return
+          if (disposed || api.signal.aborted || request !== requestId) return
           events.length = 0
           pending = false
           error = terminalErrorMessage(caught)
@@ -239,9 +243,9 @@ export function useSessionSummaryTerminals(view: DesktopSessionView | null): Sum
       eventHandlerRef.current = () => {}
       refreshRef.current = () => {}
     }
-  }, [sessionId, identityKey, syncStatus])
+  }, [api, sessionId, identityKey, syncStatus])
 
-  if (state.sessionId !== sessionId) return { ...empty, loading: Boolean(sessionId) }
+  if (state.sessionId !== sessionId || state.access !== api) return { ...empty, loading: Boolean(sessionId && api) }
   const { records, loading, error } = state
   return { records, loading, error }
 }

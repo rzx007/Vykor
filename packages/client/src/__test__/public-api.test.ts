@@ -10,7 +10,7 @@ const repoRoot = resolve(__dirname, "../../../../");
 const contractPath = resolve(repoRoot, "scripts/client-public-api-contract.json");
 const contract = JSON.parse(readFileSync(contractPath, "utf8"));
 const entries = contract.entries;
-const resourceNames = ["attachments", "events", "files", "jobs", "permissions", "protocol", "runtime", "sessions"].sort();
+const resourceNames = ["attachments", "auth", "channels", "desktopExtensions", "development", "events", "file", "files", "jobs", "knowledge", "maintenance", "mcp", "permissions", "pluginApps", "plugins", "projects", "protocol", "providers", "runtime", "schedule", "session", "sessionAccess", "sessions", "skills", "system", "terminal"].sort();
 
 describe("Public API Contract Verification", () => {
   it("contains only current export and Resource entries", () => {

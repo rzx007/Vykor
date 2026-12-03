@@ -27,6 +27,21 @@ function checksumFiles(backup: string, files: string[]) {
   return Object.fromEntries(files.map(name => [name, createHash("sha256").update(readFileSync(join(backup, name))).digest("hex")]));
 }
 
+function rewindFixtureDatabase(store: SessionStore, firstPendingMigration: 6 | 8): void {
+  const connection = Reflect.get(store, "storage").database.connection;
+  // Roll back the schema and its journal together so restore can replay the real migrations.
+  connection.exec(`DROP TABLE scheduled_task_create_request;
+    ALTER TABLE scheduled_run DROP COLUMN original_target_json;
+    DROP TABLE scheduled_run_request;
+    DROP TABLE ordinary_session_creations;
+    DROP TABLE ordinary_prompt_receipts;
+    DROP TABLE tool_result;
+    DROP TABLE session_plugin_app;`);
+  if (firstPendingMigration === 6) connection.exec("DROP TABLE note_file_index;");
+  connection.prepare("DELETE FROM __drizzle_migrations WHERE created_at >= ?")
+    .run(firstPendingMigration === 6 ? 1791186378776 : 1792515110875);
+}
+
 async function createVersionThreeFixture(store: SessionStore, backup: string) {
   const notes = join(backup, "notes");
   store.openLegacyNotes().backupTo(notes);
@@ -114,21 +129,8 @@ describe("application backup notes", () => {
         const attachment = Buffer.from("preserve original legacy attachment");
         legacyConnection.prepare("INSERT INTO note_attachment(id,note_id,name,media_type,size_bytes,created_at,data) VALUES(?,?,?,?,?,?,?)")
           .run("legacy-attachment", "legacy", "legacy.bin", "application/octet-stream", attachment.length, 20, attachment);
-        // Reproduce the real pre-file-storage schema, not a current-schema DB
-        // with an old manifest label. Delete every migration row from
-        // 0006_note_file_index onward (when=1791186378776, per meta/_journal.json)
-        // so restore re-runs 0006 and recreates the table. Deleting only the
-        // newest row would leave 0006 recorded after later migrations were
-        // added, so the table would never be recreated.
-        // Remove the later tables still present in the current schema. 0010
-        // already removed the 0009 tables; restore recreates and removes them
-        // again while replaying those migrations.
-        Reflect.get(source, "storage").database.connection.exec(
-          `DROP TABLE tool_result;
-           DROP TABLE session_plugin_app;
-           DROP TABLE note_file_index;
-           DELETE FROM __drizzle_migrations WHERE created_at >= 1791186378776;`,
-        );
+        // Restore must replay 0006_note_file_index and reconstruct the notes.
+        rewindFixtureDatabase(source, 6);
         await source.backupDatabase(join(backup, "database.sqlite"));
         writeFileSync(
           join(backup, "manifest.json"),
@@ -225,11 +227,7 @@ describe("application backup notes", () => {
       source.openLegacyNotes().create({ content: "preserve bytes" }, { id: "readonly" });
       // Version 3 archives predate migration 0008. Verification must migrate
       // a writable copy before checking the Markdown index.
-      Reflect.get(source, "storage").database.connection.exec(
-        `DROP TABLE tool_result;
-         DROP TABLE session_plugin_app;
-         DELETE FROM __drizzle_migrations WHERE created_at >= 1792515110875;`,
-      );
+      rewindFixtureDatabase(source, 8);
       await createVersionThreeFixture(source, backup);
       const originals = [readFileSync(db), readFileSync(note)];
       for (const path of [db, note]) chmodSync(path, 0o444);

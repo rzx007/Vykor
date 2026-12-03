@@ -1,4 +1,4 @@
-import type { CreateDesktopSessionInput } from "@shared/session-types"
+import type { OrdinarySessionCreateInput } from "@rzx/client"
 import { formatBrowserAnnotationContext } from "@renderer/components/desktop/tools/browser/browser-annotation-context"
 import { errorMessage } from "./error-state"
 import { formatSessionTitle, resolveProjectForSession, upsertSession } from "./helpers"
@@ -10,12 +10,20 @@ import {
   failOperation,
 } from "./operation-state"
 import { settlePromptSubmission } from "./prompt-submission"
+import { saveComposerRecovery } from "./composer-recovery"
+import { createOrdinarySession } from "./ordinary-creation"
+import { sidebarQuery } from "./sidebar-query"
+import { desktopSessionRecord } from "@shared/session-view"
 import {
   migrateComposerScope,
   NEW_CONVERSATION_SCOPE,
   sessionComposerScope,
 } from "./composer-draft-state"
-import { composerDocument, selectComposerDocumentText } from "./composer-document"
+import {
+  composerDocument,
+  sameComposerDocument,
+  selectComposerDocumentText,
+} from "./composer-document"
 import type { DesktopStoreContext, PendingPromptSubmission, SessionActions } from "./types"
 
 interface StartSessionContext extends DesktopStoreContext {
@@ -26,6 +34,8 @@ export function createStartSessionAction(
   context: StartSessionContext,
   controls: {
     navigationGeneration: () => number
+    projectSelection: () => number
+    ownsProjectSelection: (generation: number) => boolean
     advancePrimaryNavigation: () => number
     openPrimarySession: (sessionId: string) => Promise<"applied" | "cancelled" | "failed">
   }
@@ -34,6 +44,12 @@ export function createStartSessionAction(
 
   return async (content, options) => {
     if (get().pendingModeChanges.new) return null
+    const saved = options?.resumeCreationSessionId
+      ? Object.values(
+          get().sessionRuntimes[options.resumeCreationSessionId]?.pendingPromptSubmissions ?? {}
+        ).find((value) => value.creation && value.phase !== "accepted")
+      : undefined
+    if (options?.resumeCreationSessionId && !saved) return null
     const document = options?.document ?? composerDocument([{ type: "text", text: content }])
     const items = [...(options?.contextItems ?? []), ...document.items]
     const prompt = selectComposerDocumentText({ ...document, items })
@@ -66,24 +82,64 @@ export function createStartSessionAction(
       newSessionModes,
       selectedEffort,
     } = get()
-    const model = selectedModel ?? defaultModel
-    const provider = selectedProvider ?? defaultProvider
+    const model = saved?.creation?.model ?? selectedModel ?? defaultModel
+    const provider = saved ? saved.creation?.provider : (selectedProvider ?? defaultProvider)
     if (
-      (!hasMeaningfulItems(items) && attachments.length === 0 && !browserAnnotationContext) ||
+      (!saved &&
+        !hasMeaningfulItems(items) &&
+        attachments.length === 0 &&
+        !browserAnnotationContext) ||
       Object.values(get().newConversationRuntime.operations).some(
         (operation) => operation.kind === "create-session" && operation.phase === "pending"
       )
     )
       return null
-    if (workspaceMode === "project" && !selectedProject) {
+    if (!saved && workspaceMode === "project" && !selectedProject) {
       return null
     }
     if (!model) {
       return null
     }
 
-    const promptSubmissionId = globalThis.crypto.randomUUID()
     const navigationOwnerGeneration = controls.navigationGeneration()
+    const projectSelection = controls.projectSelection()
+    const connection = sidebarQuery.connection
+    if (!connection) throw new Error("请连接普通会话库，原草稿已保留。")
+    const originalLibrary = connection.library().catch(() => undefined)
+    const computerEnabled =
+      !saved && (await window.desktop?.computer?.getSettings?.())?.enabled === true
+    const interactiveUiEnabled =
+      !saved &&
+      (await window.desktop?.settings?.getInteractiveUiEnabled?.().catch(() => false)) === true
+    let recovered = saved
+    await get().restoreComposerRecovery()
+    if (!get().composerRecoveryReady) throw new Error("草稿恢复尚未完成，本次未提交。")
+    recovered ??= Object.values(get().sessionRuntimes)
+      .flatMap((value) => Object.values(value.pendingPromptSubmissions))
+      .find(
+        (value) =>
+          value.phase !== "accepted" &&
+          value.creation &&
+          value.creation.projectId ===
+            (workspaceMode === "project" ? selectedProject?.id : undefined) &&
+          value.creation.model === model &&
+          value.creation.provider === (provider ?? undefined) &&
+          value.creation.effort === (selectedEffort ?? undefined) &&
+          value.creation.permissionMode === newSessionModes.permissionMode &&
+          value.creation.workMode === newSessionModes.workMode &&
+          (!options?.taskLocation || value.creation.location === options.taskLocation) &&
+          (value.browserAnnotationContext ?? null) === browserAnnotationContext &&
+          JSON.stringify(value.items) === JSON.stringify(items) &&
+          JSON.stringify(value.attachments) === JSON.stringify(attachments) &&
+          sameComposerDocument(document, value.draftDocument ?? composerDocument(value.items))
+      )
+    if (
+      Object.values(get().newConversationRuntime.operations).some(
+        (operation) => operation.kind === "create-session" && operation.phase === "pending"
+      )
+    )
+      return null
+    const promptSubmissionId = recovered?.id ?? "ordinary-" + globalThis.crypto.randomUUID()
     const createOperation = {
       id: promptSubmissionId,
       kind: "create-session" as const,
@@ -91,58 +147,111 @@ export function createStartSessionAction(
       startedAt: Date.now(),
     }
     let startedSessionId: string | null = null
+    let pendingCreation: PendingPromptSubmission | undefined
     let pendingSubmission: PendingPromptSubmission | null = null
-    set((state) => {
-      const newConversationRuntime = beginOperation(state.newConversationRuntime, createOperation)
-      return {
-        newConversationRuntime,
-      }
-    })
+    const ownsSelection = () =>
+      controls.navigationGeneration() === navigationOwnerGeneration &&
+      controls.ownsProjectSelection(projectSelection) &&
+      sidebarQuery.connection === connection
+    if (ownsSelection())
+      set((state) => {
+        const newConversationRuntime = beginOperation(state.newConversationRuntime, createOperation)
+        return {
+          newConversationRuntime,
+        }
+      })
     try {
-      const project = workspaceMode === "project" && selectedProject
-        ? await resolveProjectForSession(selectedProject, set)
-        : null
+      const assertCurrent = () => {
+        if (!ownsSelection()) throw new Error("原会话选择已切换，本次请求已保留。请核对后重试。")
+      }
+      if (selectedProject?.localOnly) assertCurrent()
+      const project =
+        !recovered && workspaceMode === "project" && selectedProject
+          ? await resolveProjectForSession(selectedProject, set)
+          : null
       const runtime = {
         model,
         ...(provider ? { provider } : {}),
         ...newSessionModes,
         ...(selectedEffort ? { effort: selectedEffort } : {}),
       }
-      const sessionInput: CreateDesktopSessionInput = project
-        ? {
-            ...runtime,
-            projectId: project.id,
-            ...(options?.taskLocation ? { taskLocation: options.taskLocation } : {}),
-            cwd: selectedProject?.path ?? project.path,
-          }
-        : runtime
-      // 创建会话
-      const session = await window.desktop.sessions.create(sessionInput)
-      startedSessionId = session.id
-      // 创建第一个提交
-      const firstSubmission: PendingPromptSubmission = {
-        browserAnnotationContext,
+      const libraryID = recovered?.libraryID ?? (await originalLibrary)
+      if (!libraryID) throw new Error("请连接普通会话库，原草稿已保留。")
+      const creation: OrdinarySessionCreateInput =
+        recovered?.creation ??
+        (await connection.prepare({
+          sessionID: "ordinary-" + globalThis.crypto.randomUUID(),
+          projectId: project?.id,
+          location: project
+            ? (options?.taskLocation ??
+              (await window.desktop?.gitSettings?.readPreferences?.())?.defaultTaskLocation ??
+              "current")
+            : "current",
+          ...runtime,
+        }))
+      const requireComputer =
+        !recovered &&
+        computerEnabled &&
+        (creation.workMode ??
+          (await connection.models({ projectId: creation.projectId })).workMode) !== "plan"
+      const record: PendingPromptSubmission = recovered ?? {
+        creation,
+        recovery: creation.recovery,
+        libraryID,
+        sessionId: creation.sessionID,
         id: promptSubmissionId,
-        sessionId: session.id,
+        ...(requireComputer ? { requireComputer: true } : {}),
+        ...(interactiveUiEnabled ? { interactiveUiEnabled: true } : {}),
+        browserAnnotationContext,
         content: prompt,
         items,
         draftDocument: document,
-        draftAttachmentIds: attachmentDrafts.map((attachment) => attachment.draftId),
         attachments,
+        draftAttachmentIds: attachmentDrafts.map((attachment) => attachment.draftId),
         createdAt: Date.now(),
         phase: "submitting",
         placement: "transcript",
       }
+      pendingCreation = record
+      const created = await createOrdinarySession(connection, creation, {
+        retry: recovered !== undefined,
+        requiredOperations: ["prompt", "prompt.reconcile"],
+        assertCurrent,
+        save: async () => {
+          set((state) => {
+            const runtime = state.sessionRuntimes[record.sessionId] ?? createEmptySessionRuntime()
+            return {
+              sessionRuntimes: {
+                ...state.sessionRuntimes,
+                [record.sessionId]: {
+                  ...runtime,
+                  pendingPromptSubmissions: {
+                    ...runtime.pendingPromptSubmissions,
+                    [record.id]: record,
+                  },
+                },
+              },
+            }
+          })
+          return await saveComposerRecovery(get())
+        },
+      })
+      const session = desktopSessionRecord(created.session)
+      startedSessionId = session.id
+      const firstSubmission: PendingPromptSubmission = {
+        ...record,
+        sessionId: session.id,
+        creation: undefined,
+      }
       pendingSubmission = firstSubmission
       // 判断是否拥有当前页面
       let ownsCurrentPage = false
+      let openedNavigation: number | undefined
       set((state) => {
         const ownsNewConversationRuntime =
           state.newConversationRuntime.operations[promptSubmissionId]?.phase === "pending"
-        ownsCurrentPage =
-          navigationOwnerGeneration === controls.navigationGeneration() &&
-          ownsNewConversationRuntime
-        if (ownsCurrentPage) controls.advancePrimaryNavigation()
+        ownsCurrentPage = ownsSelection() && ownsNewConversationRuntime
+        if (ownsCurrentPage) openedNavigation = controls.advancePrimaryNavigation()
         const bound = ownsNewConversationRuntime
           ? bindOperationToSession(
               state.newConversationRuntime,
@@ -167,13 +276,21 @@ export function createStartSessionAction(
           },
         }
         const acknowledgedRuntime = acknowledgeOperation(runtime, promptSubmissionId, Date.now())
-        const composerState = ownsNewConversationRuntime
-          ? migrateComposerScope(
-              { composerDraftsByScope: state.composerDraftsByScope },
-              NEW_CONVERSATION_SCOPE,
-              sessionComposerScope(session.id)
-            )
-          : { composerDraftsByScope: state.composerDraftsByScope }
+        const draft = state.composerDraftsByScope[NEW_CONVERSATION_SCOPE]?.document
+        const composerState =
+          ownsCurrentPage &&
+          (!recovered ||
+            (draft &&
+              sameComposerDocument(
+                draft,
+                recovered.draftDocument ?? composerDocument(recovered.items)
+              )))
+            ? migrateComposerScope(
+                { composerDraftsByScope: state.composerDraftsByScope },
+                NEW_CONVERSATION_SCOPE,
+                sessionComposerScope(session.id)
+              )
+            : { composerDraftsByScope: state.composerDraftsByScope }
         return {
           sessions: upsertSession(state.sessions, session),
           newConversationRuntime: bound.source,
@@ -201,11 +318,19 @@ export function createStartSessionAction(
       }
       // Switching pages keeps the runtime; confirmed deletion removes it.
       if (!get().sessionRuntimes[session.id]) return null
-      await get().submitPromptSubmission(firstSubmission)
+      const computerAccess =
+        openResult === "applied" && openedNavigation === controls.navigationGeneration()
+          ? get().sessionReadAccess
+          : null
+      await get().submitPromptSubmission(
+        firstSubmission,
+        recovered ? "retry" : undefined,
+        computerAccess ?? null
+      )
       // 设置会话标题
-      const title = prompt
-        ? formatSessionTitle(prompt)
-        : [...(attachments[0]?.displayName || "新对话")].slice(0, 20).join("")
+      const title = firstSubmission.content
+        ? formatSessionTitle(firstSubmission.content)
+        : [...(firstSubmission.attachments[0]?.displayName || "新对话")].slice(0, 20).join("")
       set((state) => {
         if (!state.sessions.some((candidate) => candidate.id === session.id)) return state
         const titledSession = { ...session, title, updatedAt: Date.now() }
@@ -226,14 +351,32 @@ export function createStartSessionAction(
         ? settlePromptSubmission(context, pendingSubmission, message)
         : false
       if (!startedSessionId) {
-        set((state) => ({
-          newConversationRuntime: failOperation(
-            state.newConversationRuntime,
-            promptSubmissionId,
-            message,
-            Date.now()
-          ),
-        }))
+        set((state) => {
+          const creation = pendingCreation
+          const runtime = creation && state.sessionRuntimes[creation.sessionId]
+          return {
+            newConversationRuntime: failOperation(
+              state.newConversationRuntime,
+              promptSubmissionId,
+              message,
+              Date.now()
+            ),
+            ...(creation && runtime?.pendingPromptSubmissions[creation.id]
+              ? {
+                  sessionRuntimes: {
+                    ...state.sessionRuntimes,
+                    [creation.sessionId]: {
+                      ...runtime,
+                      pendingPromptSubmissions: {
+                        ...runtime.pendingPromptSubmissions,
+                        [creation.id]: { ...creation, phase: "failed", error: message },
+                      },
+                    },
+                  },
+                }
+              : {}),
+          }
+        })
       }
       if (confirmed) return startedSessionId
       throw error
