@@ -44,11 +44,13 @@ export async function checkResidentPluginApps(
   )
   let stderr = ""
   let modelCalls: number | undefined
+  let notesLaneIdle = false
   child.stdout?.resume()
   child.stderr?.on("data", (data) => {
     stderr += data
   })
   child.on("message", (value) => {
+    if (value === "notes-lane-idle") notesLaneIdle = true
     if (value && typeof value === "object" && "modelCalls" in value)
       modelCalls = Number(value.modelCalls)
   })
@@ -367,6 +369,10 @@ export async function checkResidentPluginApps(
         async () => await evaluate(owner, "!document.querySelector('[role=alertdialog]')"),
         "notes old confirmation removed"
       )
+      await wait(async () => {
+        if (!notesLaneIdle) child.send("check-notes-lane")
+        return notesLaneIdle
+      }, "notes model Run released its execution lane")
       await edit("final draft")
       await confirmSave()
       await wait(
@@ -377,6 +383,7 @@ export async function checkResidentPluginApps(
           ),
         "notes lost acknowledgement preserves draft"
       )
+      assert.ok(lostRequestId, "the save was accepted before the test dropped its acknowledgement")
       const recovered = await client.pluginApps.getAction({ source: noteSource, requestId: lostRequestId })
       assert.equal(recovered.receipt.executionState, "completed")
       await service.refresh(owner.webContents.id, { mountId })

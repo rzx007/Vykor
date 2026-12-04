@@ -85,6 +85,8 @@ const listening = await server.listen({ port: 0 })
 process.send?.({ baseUrl: listening.url, token, root, sessionId: session.id, pluginId: fixture.pluginId, toolName: fixture.toolName,
   effectFile: fixture.effectFile, surfaceId: realExcalidraw ? "excalidraw" : realNotes ? "notes" : realInspector ? "text-inspector" : "editor" })
 process.on("message", async message => {
+  if (realNotes && message === "check-notes-lane" && !server.application.runControl.hasWork(session.id))
+    process.send?.("notes-lane-idle")
   if (realExcalidraw && message && typeof message === "object" && "testIPC" in message) {
     if (message.testIPC === "hold-work") store.runs.createRun({ id: "electron-held-work", sessionId: session.id })
     else if (message.testIPC === "release-work") store.runs.updateRun("electron-held-work", { status: "completed" })
