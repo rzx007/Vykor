@@ -185,8 +185,7 @@ export async function saveSettings(settings: Settings): Promise<void> {
   // 确保配置目录存在，若不存在则递归创建
   await mkdir(configDir, { recursive: true });
 
-  const { apiKey: _apiKey, ...persisted } = settings;
-  await writeJsonFileAtomically(configPath, persisted);
+  await writeSettingsFile(configPath, settings);
 }
 
 /**
@@ -225,7 +224,12 @@ export async function saveProjectSettings(
   const configDir = getProjectConfigDir(projectRoot);
   const configPath = getProjectSettingsFilePath(projectRoot);
   await mkdir(configDir, { recursive: true });
+  await writeSettingsFile(configPath, settings);
+}
+
+async function writeSettingsFile(configPath: string, settings: Partial<Settings>): Promise<void> {
   const { apiKey: _apiKey, ...persisted } = settings;
+  if (persisted.permission?.mode === "plan") persisted.permission = parsePermissionSettings(persisted.permission);
   await writeJsonFileAtomically(configPath, persisted);
 }
 
@@ -469,7 +473,7 @@ function validateSettingsFields(
     "deniedCommands",
     "autoApproveTools",
   ], configPath);
-  if (settings.permission !== undefined) parsePermissionSettings(settings.permission);
+  if (settings.permission !== undefined) settings.permission = parsePermissionSettings(settings.permission);
   assertNestedFields(settings, "memory", [
     "enabled",
     "maxFiles",

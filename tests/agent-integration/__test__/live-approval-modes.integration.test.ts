@@ -2,9 +2,12 @@ import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
+import { VykorClient } from "@rzx/client";
+import type { ApprovalMode } from "@vykor/agent-contracts/permissions";
 import { createDefaultNodeAgent } from "@vykor/agent-runtime";
-import { SessionStore } from "@vykor/services";
-import { DaemonApplication } from "../../../packages/server/src/application/daemon-application.js";
+import { DESKTOP_SESSION_ORIGIN } from "@vykor/protocol";
+import { openDesktopDocument } from "../../../packages/server/src/http/__test__/desktop-document-fixture.js";
+import { VykorHttpServer } from "../../../packages/server/src/http/server.js";
 
 const reviewer = vi.hoisted(() => ({ entered: undefined as (() => void) | undefined, held: undefined as Promise<void> | undefined, calls: 0 }));
 vi.mock("@vykor/agent-runtime", async importOriginal => ({
@@ -23,17 +26,17 @@ function deferred() {
   return { promise, resolve };
 }
 
-it("hot-switches one active daemon Run while preserving pending human and automatic approvals", async () => {
+it("switches Desktop approval modes during and after one Run while preserving pending approvals", async () => {
   const directory = mkdtempSync(join(tmpdir(), "vk-live-approval-"));
   const output = join(directory, "operations.txt");
-  const store = new SessionStore({ path: join(directory, "state.db") });
   const modelEntered = [deferred(), deferred(), deferred(), deferred()];
   const modelReleased = [deferred(), deferred(), deferred(), deferred()];
   const reviewEntered = deferred(), reviewReleased = deferred();
   reviewer.entered = reviewEntered.resolve; reviewer.held = reviewReleased.promise; reviewer.calls = 0;
   let calls = 0, agents = 0;
-  const app = new DaemonApplication({
-    store, log: () => {},
+  const token = "instance";
+  const server = new VykorHttpServer({
+    storePath: join(directory, "state.db"), token, logger: () => {},
     settings: { model: "offline", apiFormat: "openai", maxTurns: 6, permission: { mode: "ask" },
       sandbox: { enabled: false }, memory: { enabled: false }, plugins: { enabled: false } },
     createAgent: async ({ options }) => {
@@ -57,15 +60,29 @@ it("hot-switches one active daemon Run while preserving pending human and automa
       return { agent, host: agent.host };
     },
   });
+  const { application: app, store } = server;
+  let document: Awaited<ReturnType<typeof openDesktopDocument>> | undefined;
   try {
-    await app.ready();
+    const { url } = await server.listen();
+    document = await openDesktopDocument(url, token, DESKTOP_SESSION_ORIGIN);
+    const desktopHeaders = document.headers;
+    const client = new VykorClient({ baseUrl: url, token, fetch: (url, init) => {
+      const headers = new Headers(init?.headers);
+      for (const [header, value] of Object.entries(desktopHeaders)) headers.set(header, value);
+      return fetch(url, { ...init, headers });
+    } });
     const session = app.commands.createSession({ cwd: directory, model: "offline" });
+    const switchMode = async (permissionMode: ApprovalMode) => {
+      const updated = await client.session.configure({ sessionID: session.id, permissionMode });
+      expect(updated.metadata.runtime).toMatchObject({ approvalMode: permissionMode });
+    };
     const admitted = await app.interactions.admitPrompt(session.id, { items: [{ type: "text", text: "Complete the four fixture operations." }] });
     const pending = () => store.permissions.list({ sessionId: session.id, status: "pending" });
     await vi.waitFor(() => expect(pending(), JSON.stringify({ calls, agents, run: store.runs.getRun(admitted.run!.id) })).toHaveLength(1), { timeout: 10_000 });
     const original = pending()[0]!;
     const revision = store.sessions.get(session.id)!.metadata.runtimeRevision ?? 0;
-    await app.commands.updateSession(session.id, { metadata: { runtime: { approvalMode: "full_access" } } });
+    await expect(client.session.configure({ sessionID: session.id, workMode: "plan" })).rejects.toMatchObject({ status: 409 });
+    await switchMode("full_access");
     expect(store.sessions.get(session.id)!.metadata.runtimeRevision).toBe(revision);
     expect(store.permissions.get(original.id)?.status).toBe("pending");
     app.permissions.reply({ requestId: original.id, status: "approved", decision: "once" });
@@ -76,12 +93,12 @@ it("hot-switches one active daemon Run while preserving pending human and automa
     expect(readFileSync(output, "utf8")).toBe("1\n2\n");
     expect(store.permissions.list({ sessionId: session.id })).toHaveLength(1);
 
-    await app.commands.updateSession(session.id, { metadata: { runtime: { approvalMode: "auto_review" } } });
+    await switchMode("auto_review");
     modelReleased[2]!.resolve();
     await reviewEntered.promise;
     const automatic = pending()[0]!;
     expect(automatic.payload.approvalMode).toBe("auto_review");
-    await app.commands.updateSession(session.id, { metadata: { runtime: { approvalMode: "ask" } } });
+    await switchMode("ask");
     reviewReleased.resolve();
     await modelEntered[3]!.promise;
     expect(store.permissions.get(automatic.id)?.status).toBe("approved");
@@ -95,10 +112,14 @@ it("hot-switches one active daemon Run while preserving pending human and automa
     expect(readFileSync(output, "utf8")).toBe("1\n2\n3\n4\n");
     expect(reviewer.calls).toBe(1);
     expect(agents).toBe(1);
+    await switchMode("auto_review");
   } finally {
     for (const gate of modelReleased) gate.resolve();
     reviewReleased.resolve();
-    await app.close(); store.close();
-    rmSync(directory, { recursive: true, force: true });
+    try {
+      try { await document?.close(); } finally { await server.close(); }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   }
 });

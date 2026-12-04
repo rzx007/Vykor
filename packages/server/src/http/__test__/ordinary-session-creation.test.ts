@@ -79,7 +79,7 @@ it("persists an offered reasoning effort and independent session modes without e
   }
 });
 
-it("retains the project's plan mode through interrupted creation and loads it into the Agent", async () => {
+it("ignores a retired workspace plan default and retains a session's explicit plan mode on retry", async () => {
   const root = mkdtempSync(join(tmpdir(), "vykor-ordinary-plan-"));
   let permissionMode = "plan";
   const settings = async () => ({ model: "test", permission: { mode: permissionMode } }) as never;
@@ -91,12 +91,17 @@ it("retains the project's plan mode through interrupted creation and loads it in
     const project = await server.application.projects.inspect(root);
     const token = await grant([project.id]);
     const input = { id: "ordinary-" + randomUUID(), libraryID: server.store.libraryId, projectId: project.id };
+    const executing = await call("/sessions", token, { ...input, workMode: "execute" });
+    expect(executing.status).toBe(201);
+    expect(server.store.sessions.get(input.id)?.metadata.runtime).toMatchObject({ approvalMode: "ask", workMode: "execute" });
+
+    const planned = { ...input, id: "ordinary-" + randomUUID(), workMode: "plan" };
     vi.spyOn(server.application.commands, "createSession").mockImplementationOnce(() => { throw new Error("Fixture interrupted commit"); });
-    expect((await call("/sessions", token, input)).status).toBe(409);
+    expect((await call("/sessions", token, planned)).status).toBe(409);
     permissionMode = "full_access";
-    const response = await call("/sessions", token, input);
+    const response = await call("/sessions", token, planned);
     expect(response.status).toBe(201);
-    const session = server.store.sessions.get(input.id)!;
+    const session = server.store.sessions.get(planned.id)!;
     const createAgent = vi.fn(async (_context: { options: Record<string, unknown> }) => ({ loadHistory: vi.fn(), close: vi.fn() }));
     const loader = createDaemonAgentLoader({ getSettingsForCwd: settings, createAgent: hostedAgentFactory(createAgent) })!;
     await loader({ session, history: [], parts: [] });

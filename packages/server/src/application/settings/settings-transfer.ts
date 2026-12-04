@@ -28,7 +28,7 @@ export function parsePortableSettings(value: unknown): PortableSettings {
     if (!Object.hasOwn(SETTINGS_TRANSFER_GROUPS, category)) throw new Error("设置文件包含未知分类。");
     const fields = SETTINGS_TRANSFER_GROUPS[category as keyof typeof SETTINGS_TRANSFER_GROUPS] as readonly string[] | undefined;
     if (!fields || !raw || typeof raw !== "object" || Array.isArray(raw) || Object.keys(raw).some(key => !fields.includes(key))) throw new Error("设置文件包含未知分类或字段。");
-    if (raw.permission !== undefined) parsePermissionSettings(raw.permission);
+    if (raw.permission !== undefined) raw.permission = parsePermissionSettings(raw.permission);
     if (raw.agentEnvironment !== undefined) {
       const environment = parseAgentEnvironmentSettings(raw.agentEnvironment);
       if (environment.env !== undefined || environment.secretEnv !== undefined) throw new Error("普通配置导入不接受环境变量或机密引用。");
