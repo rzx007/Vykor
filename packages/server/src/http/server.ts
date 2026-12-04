@@ -838,8 +838,7 @@ export class VykorHttpServer {
           const mode = task.permissionProfile?.mode ?? "workspace_write";
           const settings = await resolveRuntimeSettings(task.projectPaths?.[0]);
           const permission = settings.permission as { mode?: unknown } | undefined;
-          if ((mode === "full_access" && normalizeApprovalMode(permission?.mode) !== "full_access") ||
-              (mode !== "read_only" && permission?.mode === "plan"))
+          if (mode === "full_access" && normalizeApprovalMode(permission?.mode) !== "full_access")
             return errorResponse(403, "定时任务的执行权限超出当前项目允许的范围。");
           return access.checkLifetime(request);
         },

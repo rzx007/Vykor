@@ -51,7 +51,7 @@ export function ordinarySessionCreation(options: {
     }));
     const mode = (settings.permission as { mode?: unknown } | undefined)?.mode;
     return { settings, providers, defaults: { model, provider, models, approvalMode: normalizeApprovalMode(mode) ?? "ask",
-      workMode: mode === "plan" ? "plan" : "execute" } };
+      workMode: "execute" as const } };
   }
 
   async function prepare(input: PrepareCreation, source?: SessionRecord): Promise<CreateSessionCommand> {
@@ -80,8 +80,7 @@ export function ordinarySessionCreation(options: {
       const requestedApproval = runtime?.approvalMode ?? input.permissionMode;
       const requestedWorkMode = runtime?.workMode ?? input.workMode;
       const approvalTooBroad = requestedApproval && approvalModes.indexOf(requestedApproval) > approvalModes.indexOf(defaults.approvalMode);
-      const workTooBroad = requestedWorkMode === "execute" && defaults.workMode === "plan";
-      if (!source && (approvalTooBroad || workTooBroad))
+      if (!source && approvalTooBroad)
         throw new SessionAccessDenied(errorResponse(403, "The requested session mode exceeds the workspace policy"));
       const agent = settings.agentEnvironment as { kind?: unknown; distribution?: unknown } | undefined;
       const environment = agent?.kind === "wsl"
@@ -96,7 +95,7 @@ export function ordinarySessionCreation(options: {
       options.reserve({ id, fingerprint, cwd, projectPath: project?.path,
         settingsJson: JSON.stringify({ model, provider: selectedProvider, effort,
           approvalMode: approvalTooBroad ? defaults.approvalMode : requestedApproval ?? defaults.approvalMode,
-          workMode: workTooBroad ? "plan" : requestedWorkMode ?? defaults.workMode,
+          workMode: requestedWorkMode ?? defaults.workMode,
           environment, baseCommit }) });
       plan = options.plan(id)!;
     }
@@ -120,7 +119,7 @@ export function ordinarySessionCreation(options: {
         runtime: { ...(settings.provider ? { provider: settings.provider } : {}),
           ...(settings.effort !== undefined ? { effort: settings.effort } : {}),
           ...(approvalMode ? { approvalMode } : {}),
-          ...(settings.workMode ? { workMode: runtime?.workMode === "plan" || current?.defaults.workMode === "plan" ? "plan" : settings.workMode } : {}),
+          ...(settings.workMode ? { workMode: runtime?.workMode === "plan" ? "plan" : settings.workMode } : {}),
           ...(runtime?.allowedTools ? { allowedTools: runtime.allowedTools } : {}),
           ...(runtime?.disallowedTools ? { disallowedTools: runtime.disallowedTools } : {}),
           ...(runtime?.pluginsEnabled !== undefined ? { pluginsEnabled: runtime.pluginsEnabled } : {}),

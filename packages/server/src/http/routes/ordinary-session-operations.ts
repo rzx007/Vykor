@@ -10,6 +10,8 @@ import { sessionSettingsRoot } from "../../runtime/session-settings-root.js";
 import { sessionSidebarRecord, SessionAccessDenied, type SessionAccess } from "../control/session-access.js";
 import { applicationErrorResponse, errorResponse, jsonResponse, readJson } from "../support.js";
 
+const approvalLevels = ["ask", "auto_review", "full_access"];
+
 export function createOrdinarySessionOperationsRoutes(context: {
   access: SessionAccess;
   libraryId: string;
@@ -172,14 +174,14 @@ export function createOrdinarySessionOperationsRoutes(context: {
           [pluginAutoSelectionEnabled, clearActivePlugin].some(value => value !== undefined && typeof value !== "boolean") ||
           clearActivePlugin === false && Object.keys(body).length === 2)
           return errorResponse(400, "Invalid ordinary session configuration");
-        const session = context.getSession(id)!;
-        const settings = permissionMode !== undefined || workMode !== undefined
-          ? await context.resolveSettings(sessionSettingsRoot(session)) : undefined;
+        const desktopCanChooseApproval = access.isDesktopPlatformRequest(c.req.raw) &&
+          !access.restrictsDesktopProjects(c.req.raw);
+        const settings = permissionMode !== undefined && !desktopCanChooseApproval
+          ? await context.resolveSettings(sessionSettingsRoot(context.getSession(id)!)) : undefined;
         const mode = (settings?.permission as { mode?: unknown } | undefined)?.mode;
-        const ceiling = normalizeApprovalMode(mode) ?? "ask";
-        const levels = ["ask", "auto_review", "full_access"];
-        if (permissionMode !== undefined && levels.indexOf(permissionMode as string) > levels.indexOf(ceiling) ||
-          workMode === "execute" && mode === "plan")
+        const approvalCeiling = desktopCanChooseApproval ? "full_access" : normalizeApprovalMode(mode) ?? "ask";
+        if (permissionMode !== undefined &&
+          approvalLevels.indexOf(permissionMode as string) > approvalLevels.indexOf(approvalCeiling))
           return errorResponse(403, "That configuration exceeds the current workspace policy");
         const runtime: Record<string, unknown> = {};
         if (typeof model === "string") {

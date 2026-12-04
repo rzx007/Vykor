@@ -250,7 +250,7 @@ it("scopes scheduled targets and history before limiting a fixed-project Desktop
     expect((await scoped("/schedules/tasks/own-full-access/run", "POST", runRequest)).status).toBe(403);
     expect(await (await scoped(`/schedules/tasks/own-full-access/run-requests/${runRequest.requestId}?libraryID=${libraryID}`)).json())
       .toEqual({ status: "not_received" });
-    expect((await scoped("/schedules/tasks", "POST", { ...task, id: "own-execute", projectPaths: [cwd] })).status).toBe(403);
+    expect((await scoped("/schedules/tasks", "POST", { ...task, id: "own-execute", projectPaths: [cwd] })).status).toBe(201);
     expect((await scoped("/schedules/tasks", "POST", {
       ...task, id: "own-read-only", projectPaths: [cwd], permissionProfile: { mode: "read_only" },
     })).status).toBe(201);

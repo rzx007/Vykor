@@ -306,7 +306,7 @@ export function createSystemRoutes(context: SystemRoutesContext): Hono {
         ...(typeof provider === "string" && provider.trim() ? { provider } : {}),
         modelDisabled: settings.modelDisabled === true,
         approvalMode: normalizeApprovalMode(permission?.mode) ?? "ask",
-        workMode: permission?.mode === "plan" ? "plan" : "execute",
+        workMode: "execute",
         ...(typeof maxTurns === "number" && Number.isSafeInteger(maxTurns) && maxTurns >= 0 ? { maxTurns } : {}),
         showReasoning: settings.showReasoning === true,
         pluginsEnabled: plugins?.enabled !== false,

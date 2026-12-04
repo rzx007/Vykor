@@ -316,7 +316,7 @@ describe("system routes", () => {
     expect(resolveRuntimeSettings).toHaveBeenCalledWith("/project");
     expect(await response.json()).toEqual({
       model: "project-model", provider: "provider", modelDisabled: false,
-      approvalMode: "ask", workMode: "plan", maxTurns: 8, showReasoning: true, pluginsEnabled: false,
+      approvalMode: "ask", workMode: "execute", maxTurns: 8, showReasoning: true, pluginsEnabled: false,
     });
   });
 

@@ -10,6 +10,6 @@ export function resolveRuntimeModes(
     approvalMode: options.dangerouslySkipPermissions ? "full_access" : normalizeApprovalMode(legacyMode) ?? "ask",
     workMode: isWorkMode(options.workMode)
       ? options.workMode
-      : options.plan || legacyMode === "plan" ? "plan" : "execute",
+      : options.plan || options.permissionMode === "plan" ? "plan" : "execute",
   };
 }
