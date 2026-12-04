@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url"
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
 const output = fileURLToPath(new URL("../out/plugin-apps-electron", import.meta.url))
 const require = createRequire(import.meta.url)
-const executable = process.env.VYKOR_UI_TEST_ELECTRON ?? require("electron")
+const cachedElectron = resolve(root, ".superpowers/sdd/2026-10-03-native-plugin-ui-a3/electron-runtime/electron.exe")
+const executable = process.env.VYKOR_UI_TEST_ELECTRON ??
+  (existsSync(cachedElectron) ? cachedElectron : require("electron"))
 if (!existsSync(executable))
   throw new Error("Electron runtime is unavailable")
 const profile = mkdtempSync(join(tmpdir(), "vykor-plugin-apps-"))

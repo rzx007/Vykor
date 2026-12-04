@@ -18,19 +18,21 @@ dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [join(profile
 let win: BrowserWindow
 function evaluate<T>(script: string): Promise<T> { return win.webContents.executeJavaScript(script, true) }
 async function expectEventually<T>(label: string, read: () => Promise<T | undefined | null | false>): Promise<T> {
-  const end = Date.now() + 22_000
-  do {
-    const value = await read()
-    if (value) return value
-    await delay(80)
-  } while (Date.now() < end)
-  const page = win && await evaluate(`(() => {
-    if (document.body.innerText.includes("Something went wrong!")) {
-      Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Show Error")?.click()
+  let expired = false
+  const deadline = Promise.withResolvers<undefined>()
+  const timer = setTimeout(() => { expired = true; deadline.resolve(undefined) }, 22_000)
+  try {
+    while (!expired) {
+      const value = await Promise.race([read(), deadline.promise])
+      if (value) return value
+      if (!expired) await delay(80)
     }
-    return new Promise(resolve => requestAnimationFrame(() => resolve(location.hash + " " + document.body.innerText.slice(0,1600))))
-  })()`)
-  throw new Error(label + " — " + page)
+    const page = win && await Promise.race([
+      evaluate(`location.hash + " " + document.body.innerText.slice(0,1600)`).catch(() => undefined),
+      delay(1_000),
+    ])
+    throw new Error(label + (page ? " — " + page : ""))
+  } finally { clearTimeout(timer) }
 }
 async function click(label: string, selector = "button, [role=menuitem]") {
   await expectEventually("点击 " + label, () => evaluate(`(() => {
