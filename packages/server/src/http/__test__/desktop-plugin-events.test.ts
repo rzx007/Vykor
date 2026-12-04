@@ -7,6 +7,25 @@ import { createDefaultPluginService } from "../../application/default-services/e
 import { createDefaultSettingsService } from "../../application/default-services/configuration/settings-service.js";
 import { VykorHttpServer } from "../server.js";
 
+async function readThroughRevision(stream: Response, revision: number): Promise<string> {
+  const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
+  const timer = setTimeout(() => { void reader.cancel().catch(() => {}); }, 5_000);
+  const expected = `"revision":${revision}`;
+  let text = "";
+  try {
+    while (!text.includes(expected)) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      text += chunk.value;
+    }
+    expect(text).toContain(expected);
+    return text;
+  } finally {
+    clearTimeout(timer);
+    await reader.cancel();
+  }
+}
+
 it("limits desktop reads and sends the current revision even if the change preceded subscription", async () => {
   const root = await mkdtemp(join(tmpdir(), "vykor-scoped-desktop-"));
   const origin = "http://127.0.0.1:44100";
@@ -232,11 +251,10 @@ it("refreshes the desktop catalog on plugin changes and reconnect without record
     const extensionHeaders = { ...headers, authorization: `Bearer ${token}` };
     const cursor = server.store.conversations.latestEventSeq();
     const streamPath = "/plugins/desktop/revisions";
-    const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(5000)]);
     const checkpoint = vi.spyOn(server.store.conversations, "latestEventSeq").mockImplementation(() => {
       throw new Error("session event cursor unavailable");
     });
-    const stream = await server.app.request(streamPath, { headers: extensionHeaders, signal });
+    const stream = await server.app.request(streamPath, { headers: extensionHeaders, signal: stop.signal });
     expect(checkpoint).not.toHaveBeenCalled();
     checkpoint.mockRestore();
     expect(stream.status).toBe(200);
@@ -261,25 +279,12 @@ it("refreshes the desktop catalog on plugin changes and reconnect without record
         expect(current).toMatchObject({ revision: ++revision, contributions: value ? [{ id: "inter" }] : [] });
       }
     }
-    const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
-    let text = "";
-    try {
-      while (!text.includes('"revision":5')) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        text += chunk.value;
-      }
-      expect(text).toContain('"revision":1');
-      expect(text).toContain('"revision":5');
-    } finally { await reader.cancel(); }
+    expect(await readThroughRevision(stream, 5)).toContain('"revision":1');
     const changedWhileOffline = await server.app.request("/settings", { method: "PATCH", headers,
       body: JSON.stringify({ path: "plugins.enabled", value: false }) });
     expect(changedWhileOffline.status).toBe(200);
-    const reconnected = await server.app.request(streamPath, { headers: extensionHeaders, signal });
-    const reconnectReader = reconnected.body!.pipeThrough(new TextDecoderStream()).getReader();
-    try {
-      expect((await reconnectReader.read()).value).toContain('"revision":6');
-    } finally { await reconnectReader.cancel(); }
+    const reconnected = await server.app.request(streamPath, { headers: extensionHeaders, signal: stop.signal });
+    await readThroughRevision(reconnected, 6);
     const events = server.store.conversations.listEvents({ afterSeq: cursor }).filter(e => e.type === "plugin.desktop.changed");
     expect(events).toEqual([]);
   } finally {

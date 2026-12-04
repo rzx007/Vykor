@@ -9,6 +9,7 @@ import type { ToolResult } from "@vykor/agent-contracts";
 import { parsePluginAppToolRequest } from "./plugin-app-inputs.js";
 import { readPluginAppAction } from "@vykor/domain-contracts/plugin-apps";
 import { stringifyCanonicalJson } from "@vykor/json-data/json";
+import { isPluginAppBindingError } from "@vykor/plugin-contracts/runtime-data";
 import type { PluginAppActionMetadata, PluginAppRecord, PluginAppSource } from "@vykor/domain-contracts/plugin-apps";
 import type { PluginAppActionResponse } from "./plugin-app-query-models.js";
 import type { PluginAppToolRequest } from "./plugin-app-inputs.js";
@@ -204,7 +205,7 @@ export class PluginAppOperationService {
       } catch (error) {
         // Still inside the same session admission lock. Never label an existing Run unaccepted.
         if (
-          error instanceof ApplicationError &&
+          (error instanceof ApplicationError || isPluginAppBindingError(error)) &&
           !this.options.store.runs.getRun(runId)
         )
           throw new PluginAppAdmissionError({

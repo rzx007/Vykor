@@ -119,9 +119,7 @@ export async function installRuntimeIntegrations(
         !plugin ||
         current?.version !== candidate.version ||
         !candidate.behaviorDigest ||
-        current.behaviorDigest !== candidate.behaviorDigest ||
-        (await computePluginBehaviorDigest(plugin.root)) !==
-          candidate.behaviorDigest
+        current.behaviorDigest !== candidate.behaviorDigest
       ) {
         throw new Error(
           `Plugin changed during selection: ${candidate.pluginId}`,
@@ -143,6 +141,11 @@ export async function installRuntimeIntegrations(
         throw new Error(
           `Plugin permissions or installation changed: ${candidate.pluginId}`,
         );
+      const packageDigest =
+        verified.packageDigest ?? (await computePluginBehaviorDigest(plugin.root));
+      if (packageDigest !== candidate.behaviorDigest) {
+        throw new Error(`Plugin changed during selection: ${candidate.pluginId}`);
+      }
     },
   };
   assertPluginMcpServerNamesAvailable(options);

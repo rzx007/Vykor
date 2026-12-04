@@ -74,10 +74,7 @@ export async function checkResidentPluginApps(
   const client = new VykorClient(options)
   const readApps = () =>
     transport.request<PluginAppListResponse>(`/sessions/${encodeURIComponent(ready.sessionId)}/plugin-apps`)
-  const page = join(
-    root,
-    ".superpowers/sdd/2026-10-20-mcp-apps-resident-panels/electron-build/renderer/tests/plugin-apps-electron/plugin-app-host.html"
-  )
+  const page = join(__dirname, "../renderer/tests/plugin-apps-electron/plugin-app-host.html")
   const windows = [0, 1].map(
     () =>
       new BrowserWindow({

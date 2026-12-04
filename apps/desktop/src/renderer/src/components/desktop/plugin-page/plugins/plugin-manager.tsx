@@ -69,6 +69,8 @@ const pluginKey = (plugin: DesktopPluginInfo) => `${plugin.scope}::${plugin.iden
 
 export function PluginManager(props: PluginManagerProps): React.JSX.Element {
   const connection = useSidebarConnection()
+  const scope = JSON.stringify([sidebarQuery.revision(), props.projectPath])
+  const [previousScope, setPreviousScope] = useState(scope)
   const [snapshot, setSnapshot] = useState<DesktopPluginSnapshot | null>(null)
   const [detailKey, setDetailKey] = useState<string | null>(null)
   const [mode, setMode] = useState("installed")
@@ -84,11 +86,13 @@ export function PluginManager(props: PluginManagerProps): React.JSX.Element {
   useEffect(() => {
     if (props.addRequest || props.gitAddRequest) setMode("installed")
   }, [props.addRequest, props.gitAddRequest])
-  useEffect(() => {
+  // Reset before the new installed list captures its initial snapshot.
+  if (previousScope !== scope) {
+    setPreviousScope(scope)
     setSnapshot(null)
     setDetailKey(null)
     setInstalledDetail(false)
-  }, [connection, props.projectPath])
+  }
   function updateInstalled(next: DesktopPluginSnapshot, openId?: string) {
     setSnapshot(next)
     const target =
@@ -123,7 +127,7 @@ export function PluginManager(props: PluginManagerProps): React.JSX.Element {
       </div>
       <div hidden={mode !== "installed"}>
         <InstalledPluginManager
-          key={JSON.stringify([sidebarQuery.revision(), props.projectPath])}
+          key={scope}
           connection={connection}
           {...props}
           snapshot={snapshot}

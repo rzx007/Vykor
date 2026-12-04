@@ -16,6 +16,17 @@ export function isPluginAppValidationError(error: unknown): error is { code: Plu
   return !!error && typeof error === "object" && "code" in error && VALIDATION_CODES.includes(error.code as PluginAppValidationErrorCode);
 }
 
+const BINDING_CODES = ["plugin_app_lease_invalid", "plugin_app_tool_unavailable"] as const;
+export type PluginAppBindingErrorCode = typeof BINDING_CODES[number];
+
+export class PluginAppBindingError extends Error {
+  constructor(readonly code: PluginAppBindingErrorCode) { super(code); this.name = "PluginAppBindingError"; }
+}
+
+export function isPluginAppBindingError(error: unknown): error is { code: PluginAppBindingErrorCode } {
+  return !!error && typeof error === "object" && "code" in error && BINDING_CODES.includes(error.code as PluginAppBindingErrorCode);
+}
+
 export class PluginAppDataError extends PluginAppValidationError {
   constructor(readonly code: "plugin_app_json_too_large" | "plugin_app_invalid_json_limit" | "plugin_app_invalid_json") { super(code); }
 }

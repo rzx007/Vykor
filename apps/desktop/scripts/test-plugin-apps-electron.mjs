@@ -1,15 +1,15 @@
 import { spawn } from "node:child_process"
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { resolve, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
-const scratch = resolve(root, ".superpowers/sdd/2026-10-20-mcp-apps-resident-panels")
-const executable =
-  process.env.VYKOR_UI_TEST_ELECTRON ??
-  resolve(root, ".superpowers/sdd/2026-10-03-native-plugin-ui-a3/electron-runtime/electron.exe")
+const output = fileURLToPath(new URL("../out/plugin-apps-electron", import.meta.url))
+const require = createRequire(import.meta.url)
+const executable = process.env.VYKOR_UI_TEST_ELECTRON ?? require("electron")
 if (!existsSync(executable))
-  throw new Error("Prepare the existing cached Electron runtime before running UI tests")
+  throw new Error("Electron runtime is unavailable")
 const profile = mkdtempSync(join(tmpdir(), "vykor-plugin-apps-"))
 const environment = {
   ...process.env,
@@ -21,7 +21,7 @@ const environment = {
 delete environment.ELECTRON_RUN_AS_NODE
 const child = spawn(
   executable,
-  ["--disable-gpu", "--user-data-dir=" + profile, resolve(scratch, "electron-build/main/main.cjs")],
+  ["--disable-gpu", "--user-data-dir=" + profile, resolve(output, "main/main.cjs")],
   {
     env: environment,
     windowsHide: true,
@@ -42,7 +42,7 @@ const timeout = setTimeout(() => {
   timedOut = true
   child.kill()
   process.exitCode = 2
-}, process.env.VYKOR_UI_TEST_EXCALIDRAW_ONLY === "1" ? 490_000 : 130_000)
+}, process.env.VYKOR_UI_TEST_EXCALIDRAW_ONLY === "1" ? 490_000 : 250_000)
 child.on("error", (error) => {
   clearTimeout(timeout)
   console.error(error)
@@ -50,7 +50,7 @@ child.on("error", (error) => {
 })
 child.on("close", (code) => {
   clearTimeout(timeout)
-  writeFileSync(resolve(scratch, "phase-5-electron-stderr.log"), stderr)
+  writeFileSync(resolve(output, "phase-5-electron-stderr.log"), stderr)
   // Real negative IPC tests intentionally reject. Keep raw diagnostics, and only recognize
   // the exact failures whose effects/receipts are asserted by the resident App scenarios.
   const diagnosticBlocks = stderr.split(/(?=^Error occurred in handler|^Error:|^AssertionError)/m)

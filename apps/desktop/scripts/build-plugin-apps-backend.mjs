@@ -6,10 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 
 const require = createRequire(import.meta.url)
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
-const output = join(
-  root,
-  ".superpowers/sdd/2026-10-20-mcp-apps-resident-panels/electron-build/backend"
-)
+const output = fileURLToPath(new URL("../out/plugin-apps-electron/backend", import.meta.url))
 
 // 与 CLI bundle 使用相同的旁置资源约定：迁移文件和原生工具的独立进程入口。
 await mkdir(output, { recursive: true })

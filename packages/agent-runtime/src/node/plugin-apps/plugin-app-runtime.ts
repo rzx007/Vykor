@@ -3,7 +3,7 @@ import type { NodeRunToolBinding as RunToolBinding } from "../runtime/node-runti
 import { randomUUID } from "node:crypto";
 
 import type { PluginAppToolOrigin, PluginAppToolPolicy, PluginAppHostBinding, PluginAppRuntimeLease, PluginAppRuntimeSource, PluginAppHostInvocation, PluginAppToolDescriptor } from "@vykor/plugin-contracts/runtime";
-import { copyPluginAppJson } from "@vykor/plugin-contracts/runtime-data";
+import { copyPluginAppJson, PluginAppBindingError } from "@vykor/plugin-contracts/runtime-data";
 import { capturedAppToolPolicy } from "./policy.js";
 import type { CapturedPluginAppBackend, PluginAppBackendCatalogue, PluginAppBackendPort } from "./plugin-app-backends.js";
 import { readonlyMap, readonlySet } from "../plugins/run-capability-view.js";
@@ -148,12 +148,12 @@ export class PluginAppRuntime {
     this.#captures.delete(source.instanceId); this.#leases.delete(source.instanceId);
   }
   private require(app: PluginAppHostBinding, lease: PluginAppRuntimeLease): CapturedPluginAppBackend {
-    if (!this.validate(app, lease, lease.backendGeneration)) throw new Error("plugin_app_lease_invalid");
+    if (!this.validate(app, lease, lease.backendGeneration)) throw new PluginAppBindingError("plugin_app_lease_invalid");
     return this.#leases.get(app.instanceId)!.capture;
   }
   private tool(invocation: PluginAppHostInvocation) {
     const capture = this.require(invocation.binding, invocation.lease), tool = capture.tools.get(invocation.toolName);
-    if (!tool || !capture.isCurrentTool(invocation.toolName)) throw new Error("plugin_app_tool_unavailable");
+    if (!tool || !capture.isCurrentTool(invocation.toolName)) throw new PluginAppBindingError("plugin_app_tool_unavailable");
     return tool;
   }
   async prepare(invocation: PluginAppHostInvocation, view: RunCapabilityView) {

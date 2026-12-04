@@ -4,9 +4,8 @@ import { readFileSync } from "node:fs"
 import react from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
 import { browserAnnotationSelectorPlugin } from "../../scripts/browser-annotation-selector-plugin"
-const output = resolve(
-  "../../.superpowers/sdd/2026-10-20-mcp-apps-resident-panels/electron-build"
-)
+// The Electron bundle keeps native dependencies external. Resolve them from Desktop's node_modules.
+const output = resolve("out/plugin-apps-electron")
 export default defineConfig({
   main: {
     plugins: [browserAnnotationSelectorPlugin()],

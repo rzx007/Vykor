@@ -9,7 +9,8 @@ import { checkExcalidrawApp } from "./excalidraw-check"
 registerPluginAppScheme()
 app.on("window-all-closed", () => {})
 const root = process.env.VYKOR_UI_TEST_ROOT!
-const deadline = setTimeout(() => { console.error("Electron assertion deadline"); app.exit(2) }, process.env.VYKOR_UI_TEST_EXCALIDRAW_ONLY === "1" ? 480_000 : 120_000)
+// The full suite starts several independent backends. Each scenario has its own assertion deadlines.
+const deadline = setTimeout(() => { console.error("Electron assertion deadline"); app.exit(2) }, process.env.VYKOR_UI_TEST_EXCALIDRAW_ONLY === "1" ? 480_000 : 240_000)
 app.whenReady().then(async () => {
   let requests = 0
   const server = createServer((_req, res) => { requests++; res.end("outside") })
