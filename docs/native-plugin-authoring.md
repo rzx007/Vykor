@@ -4,7 +4,7 @@
 
 本文面向独立开发插件、维护官方插件或修改宿主示例的作者。带页面的新插件优先从 [天气与出行模板](../skills/create-plugin/templates/weather-travel/README.md) 开始；它可生成 Native Tool 或 MCP 服务两种后台，使用同一官方 MCP Apps 页面。作者准备构建依赖，用户安装已构建的插件包。
 
-完整的协议、调用流程图和结果返回规则见 [MCP Apps 开发说明](./mcp-apps.md)（[交互版](./mcp-apps.html)）。Native Tool 是 Vykor 的工具接口，不是旧原生界面；两种后台的页面都统一显示在右侧面板。
+完整的协议、调用流程图和结果返回规则见 [MCP Apps 开发说明](./mcp-apps.md)（[交互版](./mcp-apps.html)）。Native Tool 是 Vykor 的工具接口。两种后台都能按插槽在会话标签或右侧面板显示。
 
 ## 源码与贡献位置
 
@@ -117,7 +117,7 @@ Desktop 插件页右上角“添加”菜单目前支持两个入口：
     "agents": ["./agents/reviewer.md"],
     "skills": ["./skills/check-text/SKILL.md"],
     "tools": [{ "entry": "./tools/index.mjs", "runtime": "node" }],
-    "apps": ["./ui/apps.json"]
+    "desktop": "./ui/desktop.json"
   },
   "runtime": { "engine": "node", "isolation": "process" }
 }
@@ -129,14 +129,14 @@ manifest 描述插件包，不保存启用状态、批准记录、用户配置�
 
 ## 插件应用（MCP Apps）
 
-根清单保持 schemaVersion 1，页面入口是 `components.apps: ["./ui/apps.json"]`。Apps 清单也使用 schemaVersion 1，`surfaces` 提供会话内的具名打开入口。
+根清单保持 `schemaVersion: 1`，通过 `components.desktop: "./ui/desktop.json"` 提供桌面插槽。需要与工具交互时，在 `conversation.view` 或 `tools.panel` 的页面条目内填写 `mcpApp`。旧包升级时保持原插件 ID、提高包版本并重新导入，插件数据随原 ID 保留。
 
 | 作者步骤 | Native Tool＋MCP Apps | MCP 服务＋MCP Apps |
 | --- | --- | --- |
 | 注册后台 | 根清单 components.tools；入口导出 registerTools | 根清单 components.mcpServers；配置实际 MCP 服务 |
-| 关联 Apps | kind: native-tools；tools 引用真实注册名，ui.resourceUri 关联页面 | kind: mcp-server；server 引用同插件服务名 |
-| 提供页面 | resources 将 ui:// URI 映射到包内离线 HTML | MCP 服务响应 resources/read，返回 text/html;profile=mcp-app |
-| 关联模型工具 | Apps tools 项声明 ui.resourceUri 和 visibility | MCP 工具元数据声明 _meta.ui.resourceUri 和 visibility |
+| 关联 Apps | mcpApp.tools 引用真实注册名 | mcpApp.server 引用同插件服务名 |
+| 提供页面 | 页面项的 html 指向包内离线 HTML | MCP 服务按 mcpApp.resourceUri 从 resources/read 返回 text/html;profile=mcp-app |
+| 关联模型工具 | 工具项声明 visibility 和 showResult | MCP 工具的 _meta.ui.resourceUri 与页面匹配，并声明 visibility |
 | 返回页面数据 | metadata.appData；宿主转换为 structuredContent | MCP 工具结果直接带 structuredContent |
 | 页面调用的执行路径 | 宿主校验 → Native 适配 → Tool Host／Guard → invoke | 宿主校验 → MCP Client → 服务工具处理函数 |
 
@@ -172,7 +172,9 @@ show(result);
 
 Agent 调用已关联页面的工具后，宿主把结果返回 Agent，同时投递给对应会话页面的 `ontoolresult`。页面按钮的调用结果则返回 `callServerTool` 的 Promise，不再触发这份通知。两个入口可以共用渲染函数，渲染时不再次执行工具或保存。
 
-先登记通知再 connect，避免丢失握手时的首个结果。从具名入口直接打开时，不能假设已有 Agent 结果：Text Inspector 显示空表单；天气模板主动读取真实备忘与收藏，未查询前不伪造天气。实时结果优先在工作摘要提示，点击具名入口后定位右侧，不反复抢占焦点。
+先登记通知再 connect，避免丢失握手时的首个结果。打开页面优先使用已有结果。Text Inspector 没有结果时显示空表单。天气模板的 MCP 版通过已授权的只读资源补齐备忘与收藏，Native 版需要工具时只对明确的 `error.data.code === "plugin_app_busy"` 且 `error.data.notAccepted === true` 短暂限次重试。页面隐藏或关闭时停止，耗尽后点击「读取新版」。connect 成功只表示连接就绪，会话忙时也可能拒绝只读工具。原始 `-32600` 用于诊断。
+
+菜单和历史消息入口都定位到同一声明。已挂载页面会保留草稿，历史读取失败时当前页面仍可继续使用。
 
 完整天气接线见 [页面入口](../skills/create-plugin/templates/weather-travel/ui/panel.mjs)与[页面交互](../skills/create-plugin/templates/weather-travel/ui/view.mjs)；Text Inspector 的错误、选区和 48,000 字节交互边界见 [页面源码](../examples/plugins/text-inspector/ui/panel.mjs)。主题通过官方 hostContext 更新，不清空输入；使用宿主语义颜色，支持键盘及减少动态效果。
 
@@ -218,11 +220,11 @@ export const search = definePluginAppTool("search_notes");
 
 ### 自身数据自动保存
 
-Excalidraw 的完整例子见[官方插件说明](https://github.com/rzx007/vykor-plugins/blob/main/plugins/excalidraw/README.md)。根清单声明 permissions.pluginData 为 ["write"]，安装时明确批准 pluginData:write；后台在 toolPolicies 中将具体的应用专用保存工具声明为 authorization: "plugin-data-write"。两者缺一不可，model/app 双可见工具不会得到该授权。
+根清单声明 permissions.pluginData 为 ["write"]，安装时明确批准 pluginData:write。Native 在 mcpApp.tools 的对应项声明 authorization: "plugin-data-write"，MCP 在 mcpApp.toolPolicies 声明。权限只适用于仅对页面可见且只写本插件数据的工具。[Excalidraw 官方示例](https://github.com/rzx007/vykor-plugins/blob/main/plugins/excalidraw/README.md)
 
 宿主仍验证原插件快照、工具绑定、会话、参数和 Run；执行前先检查 deny、角色和运行环境，并继续执行 hook。授权只消除自身保存的重复确认，不能授权模型任务或工作区导出。插件进程仍是受信任的 Node 代码，这项声明本身不构成操作系统文件沙箱；作者必须固定数据目录，保存工具不接受任意文件路径。
 
-自动保存只合并尚未提交的编辑，保持单次在途调用。收到业务保存确认后才显示已保存；冲突和未知结果暂停且保留草稿。只有标准 MCP 错误 data 明确包含 notAccepted: true 和 plugin_app_busy 或 plugin_app_hidden 时，才可等待后重新准备。其他错误不重放；已接纳的调用只查原回执。隐藏页面可以读已授权资源，不能开始新工具调用。
+自动保存只合并尚未提交的编辑，保持单次在途调用。收到业务保存确认后才显示已保存。冲突和未知结果暂停并保留草稿，按原 operationId 查询回执。隐藏页面可以读已授权资源，新工具调用要等待页面可见。
 
 ## 构建、安装和更新
 
@@ -427,6 +429,6 @@ pnpm --filter @vykor/server exec vitest run src/application/default-services/plu
 
 测试使用临时用户安装记录和真实 Tool Host，不写入开发者日常插件安装状态。样例目录参与相关测试和类型检查的 Turbo 缓存输入，修改样例后会重新验证。
 
-Output Styles、Themes、Monitors、Workflows、Channels、Providers、LSP、Wasm 和受管理二进制仍以当前 Loader 诊断为准；不要把 schema 中预留的字段当作已经开放的能力。工具交互页使用 `components.apps` 和官方 MCP Apps SDK。主窗口和会话视图使用 `components.desktop` 和桌面 SDK。声明旧 `components.ui` 的插件在导入和已安装包校验时都会整包拒绝，同包的 Skill 和 Native Tool 也不会加载。可在插件管理中手动卸载旧包。Native Tool 的 SDK、Host、权限和数据目录保持独立。页面范围见 [MCP Apps 设计](./superpowers/specs/2026-10-20-mcp-apps-resident-panels-design.md)；其他 Native 能力见 [开发设计](./superpowers/specs/2026-09-09-native-plugin-authoring-v1-design.md)与[实施计划](./superpowers/plans/2026-09-09-native-plugin-authoring-v1.md)。
+Output Styles、Themes、Monitors、Workflows、Channels、Providers、LSP、Wasm 和受管理二进制仍以当前 Loader 诊断为准。工具交互页在 `components.desktop` 指向的桌面插槽中声明 `mcpApp`，并使用官方 MCP Apps SDK。普通桌面页面使用桌面 SDK。使用旧页面声明的插件需要按同一插件 ID 升级。其他 Native 能力见 [开发设计](./superpowers/specs/2026-09-09-native-plugin-authoring-v1-design.md)与[实施计划](./superpowers/plans/2026-09-09-native-plugin-authoring-v1.md)。
 
 页面通过官方 `App` 构造函数的 `availableDisplayModes` 声明支持的显示模式。宿主读取 SDK 1.1.2 的 `AppBridge.getAppCapabilities()` 握手结果；省略声明按 inline-only 处理，只有确认支持 fullscreen 的页面进入侧栏。工具结果的 inline-only 页面保留内联显示位置；菜单没有内联位置，因此会拒绝内联页面。对于本次新打开、没有其他查看器且控制版本未变的空闲应用，宿主会关闭其持久占位并释放查看器；已有、共享或出现操作变化时不自动关闭，在应用目录保留明确的关闭入口。位置切换同步 hostContext，保留同一 iframe 和草稿。

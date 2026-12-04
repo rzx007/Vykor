@@ -27,7 +27,7 @@ async function createFixture(kind: "native-tools" | "mcp-server", autosave = fal
     client: { async *streamMessage() { model(); throw new Error("Unexpected model"); } } });
   cleanup.push(() => agent.close());
   const descriptor = agent.host.plugins.pluginApps.list()[0]!;
-  const app: PluginAppHostBinding = { instanceId: "app", agentId: agent.id, sessionId: agent.id, ...descriptor, resourceUri: "ui://fixture/panel.html" };
+  const app: PluginAppHostBinding = { instanceId: "app", agentId: agent.id, sessionId: agent.id, ...descriptor, resourceUri: installed.appUri };
   const scope = { agentId: agent.id, sessionId: agent.id, runId: "run", inputId: "run", traceId: "run", cwd: root, signal: new AbortController().signal };
   return { agent, app, scope, model, requestPermission, ...installed, effects: () => existsSync(installed.effectFile) ? Number(readFileSync(installed.effectFile, "utf8")) : 0 };
 }

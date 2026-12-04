@@ -33,6 +33,7 @@ export default defineConfig({
   },
   renderer: {
     root: ".",
+    worker: { format: "es" },
     resolve: {
       alias: { "@renderer": resolve("src/renderer/src"), "@shared": resolve("src/shared") },
     },

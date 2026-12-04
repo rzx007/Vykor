@@ -117,7 +117,7 @@ function DesktopRoot(): React.JSX.Element {
   }, [routeReady])
 
   const contents = (
-    <PluginAppsProvider>
+    <>
       <ComputerInteractionProvider>
         <Outlet />
       </ComputerInteractionProvider>
@@ -127,9 +127,11 @@ function DesktopRoot(): React.JSX.Element {
           <ScopedOperationError error={appOperationError} />
         </div>
       ) : null}
-    </PluginAppsProvider>
+    </>
   )
-  return sessionEventsEnabled
-    ? <DesktopExtensionsProvider pathname={pathname} onOpenWorkbench={(key, generation) => openWorkbench(router, key, generation)}>{contents}</DesktopExtensionsProvider>
-    : contents
+  return <PluginAppsProvider>
+    {sessionEventsEnabled
+      ? <DesktopExtensionsProvider pathname={pathname} onOpenWorkbench={(key, generation) => openWorkbench(router, key, generation)}>{contents}</DesktopExtensionsProvider>
+      : contents}
+  </PluginAppsProvider>
 }

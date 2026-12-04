@@ -11,12 +11,14 @@ it("binds credentials to full immutable identity and original capture, and inval
     const captured = generation;
     return { pluginId: "p", pluginVersion: "1", pluginDigest: "p", definitionDigest: "d",
       definition: { id: "b", kind: "native-tools", tools: [], resources: [{ uri: "ui://page", entry: "./page.html" }] },
-      surfaces: [], tools: new Map(), isCurrentTool: () => false,
+      surfaces: [{ id: "b", backend: "b", title: "Page", resourceUri: "ui://page", availability: "session", placement: "conversation.view" }],
+      tools: new Map(), isCurrentTool: () => false,
       port: { kind: "native-tools", generation: captured, isCurrent: () => generation === captured, supportsSubscriptions: false,
         readResource: async () => ({ contents: [] }), listResources: async () => ({ resources: [] }), listResourceTemplates: async () => ({ resourceTemplates: [] }) } };
   };
   const runtime = new PluginAppRuntime("s", { list: () => [], capture: async () => capture() });
-  await runtime.host.refresh(app);
+  expect((await runtime.host.refresh(app)).surface).toMatchObject({ id: "b", resourceUri: "ui://page", placement: "conversation.view" });
+  expect((await runtime.host.refresh({ ...app, instanceId: "other", resourceUri: "ui://other" })).snapshot).toBe("missing");
   const lease = runtime.host.issue(app, "g");
   await runtime.host.refresh(app);
   expect(runtime.host.issue(app, "g")).toEqual(lease);

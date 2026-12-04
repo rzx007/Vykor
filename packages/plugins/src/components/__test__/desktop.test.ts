@@ -6,7 +6,7 @@ import { validateNativePlugin } from "../../manifest/validate.js";
 import { loadNativePlugin } from "../../loading/load-native-plugin.js";
 import { DESKTOP_COMPOSER_PLACEMENTS, type DesktopPermission } from "@vykor/plugin-contracts/desktop";
 import { requestedPluginPermissions } from "../../installation/installer.js";
-import { writeNativeAppFixture } from "../../__test__/helpers/native-app.js";
+import { nativeAppDefinition, writeNativeAppFixture } from "../../__test__/helpers/native-app.js";
 import { readDesktopContributionBytes } from "../desktop.js";
 
 let root: string;
@@ -41,15 +41,44 @@ it("loads pure desktop resources and hashes exact binary and UTF-8 bytes", async
   await writeFile(join(root, "ui/pixel.png"), Buffer.concat([png, Buffer.from([1])]));
   await expect(readDesktopContributionBytes(root, image)).rejects.toThrow("desktop_resource_changed");
 });
+it("loads ordinary slots alongside native and MCP application surfaces", async () => {
+  const source = await writeNativeAppFixture(root);
+  source.manifest.components = { desktop: "./ui/desktop.json", tools: ["./tools/index.mjs"], mcpServers: ["./mcp.json"] };
+  await writeFile(source.manifestPath, JSON.stringify(source.manifest));
+  await writeFile(join(root, "mcp.json"), JSON.stringify({ servers: { notes: { type: "stdio", command: "node" } } }));
+  await writeFile(join(root, "ui/desktop.json"), JSON.stringify({ schemaVersion: 1, slots: {
+    "conversation.view": [
+      { id: "plain", title: "Plain", html: "./ui/panel.html" },
+      { id: "native", title: "Native", html: "./ui/panel.html", mcpApp: { tools: [{ tool: "SaveDocument", visibility: ["model"], showResult: true }] } },
+    ],
+    "tools.panel": [{ id: "remote", title: "Remote", mcpApp: { server: "notes", resourceUri: "ui://notes/editor.html" } }],
+  } }));
+  const validated = await validateNativePlugin(root);
+  expect(validated.status).toBe("valid");
+  const loaded = await loadNativePlugin(validated.plugin!);
+  expect(loaded.components.desktop?.value?.contributions).toEqual([
+    expect.objectContaining({ id: "plain", html: expect.anything() }),
+    expect.objectContaining({ id: "native", mcpApp: true }),
+    expect.objectContaining({ id: "remote", mcpApp: true }),
+  ]);
+  expect([...loaded.components.desktop!.value!.resources.keys()]).toEqual(["plain:html"]);
+  expect(loaded.components.apps?.value?.flatMap(app => app.definition.surfaces)).toEqual([
+    expect.objectContaining({ id: "native", backend: "native", placement: "conversation.view" }),
+    expect.objectContaining({ id: "remote", backend: "remote", placement: "tools.panel", resourceUri: "ui://notes/editor.html" }),
+  ]);
+  expect(requestedPluginPermissions(validated.plugin!.manifest, validated.plugin!.desktop)).toEqual([
+    "desktop:render", "ui:invoke-own-tools", "ui:render",
+  ]);
+});
 it.each([
   { id: "bad", title: "Bad", image: "./ui/pixel.png", html: "./ui/panel.html" },
   { id: "bad", title: "Bad" }, { id: "bad", title: "Bad", image: "./ui/missing.png" },
   { id: "bad", title: "Bad", html: "./../outside.html" },
 ])("keeps working Apps when desktop declaration fails", async invalid => {
-  const { plugin } = await fixture({ schemaVersion: 1, slots: { "start.visual": [invalid], "unknown.slot": [{ id: "later" }] } }, true);
+  const { plugin } = await fixture({ schemaVersion: 1, slots: { ...nativeAppDefinition().slots, "start.visual": [invalid], "unknown.slot": [{ id: "later" }] } }, true);
   const loaded = await loadNativePlugin(plugin!);
   expect(loaded.components.apps?.status).toBe("loaded");
-  expect(loaded.components.desktop?.value?.contributions).toEqual([]);
+  expect(loaded.components.desktop?.value?.contributions).toEqual([expect.objectContaining({ id: "editor", mcpApp: true })]);
   expect(loaded.diagnostics.map(issue => issue.code)).toContain("desktop_slot_unknown");
 });
 

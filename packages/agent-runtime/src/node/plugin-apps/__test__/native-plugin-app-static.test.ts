@@ -28,11 +28,9 @@ describe("Native static apps without a Tool Host", () => {
     root = await mkdtemp(join(tmpdir(), "vykor-static-app-"));
     vi.stubEnv("VYKOR_CONFIG_DIR", join(root, "config"));
     const definition = nativeAppDefinition();
-    const backend = definition.backends[0]!;
-    if (backend.kind !== "native-tools") throw new Error("fixture");
-    backend.tools = [];
+    definition.slots["tools.panel"][0]!.mcpApp.tools = [];
     const fixture = await writeNativeAppFixture(join(root, "source"), definition);
-    fixture.manifest.components = { apps: ["./ui/apps.json"] };
+    fixture.manifest.components = { desktop: "./ui/desktop.json" };
     await writeFile(fixture.manifestPath, JSON.stringify(fixture.manifest));
 
     const startHost = vi.spyOn(NativeToolHost.prototype, "start");
@@ -65,10 +63,10 @@ describe("Native static apps without a Tool Host", () => {
     expect(captured!.port.supportsSubscriptions).toBe(false);
     expect(captured!.port.isCurrent()).toBe(true);
     expect((await captured!.port.listResources()).resources).toEqual([
-      expect.objectContaining({ uri: "ui://fixture/panel.html" }),
+      expect.objectContaining({ uri: "ui://example.app-fixture/editor.html" }),
     ]);
-    expect((await captured!.port.readResource("ui://fixture/panel.html")).contents).toEqual([
-      expect.objectContaining({ uri: "ui://fixture/panel.html", text: "<!doctype html><p>App</p>" }),
+    expect((await captured!.port.readResource("ui://example.app-fixture/editor.html")).contents).toEqual([
+      expect.objectContaining({ uri: "ui://example.app-fixture/editor.html", text: "<!doctype html><p>App</p>" }),
     ]);
     expect(await captured!.port.listResourceTemplates()).toEqual({ resourceTemplates: [] });
     await expect(captured!.port.readResource("ui://fixture/undeclared.html")).rejects.toThrow("not_declared");
@@ -79,7 +77,7 @@ describe("Native static apps without a Tool Host", () => {
     });
     await expect(pluginApps.capture(plugin.manifest.id, "editor")).rejects.toThrow();
     expect(captured!.port.isCurrent()).toBe(false);
-    await expect(captured!.port.readResource("ui://fixture/panel.html")).rejects.toThrow("backend_changed");
+    await expect(captured!.port.readResource("ui://example.app-fixture/editor.html")).rejects.toThrow("backend_changed");
     await expect(captured!.port.listResources()).rejects.toThrow("backend_changed");
 
     await updateInstalledPluginStore(getInstalledPluginStorePath(), store => {

@@ -164,6 +164,7 @@ export function assemblePluginApps(
             snapshot: "valid",
             resourceAvailable: true,
             toolsAvailable: false,
+            surface: staticResources.surface,
             isCurrent: () => false,
           };
       }
@@ -362,9 +363,15 @@ export function assemblePluginApps(
       !part ||
       !origin ||
       origin.descriptor.pluginId !== app.pluginId ||
+      origin.descriptor.pluginVersion !== app.pluginVersion ||
+      origin.descriptor.pluginDigest !== app.pluginDigest ||
+      origin.descriptor.definitionDigest !== app.definitionDigest ||
       origin.descriptor.backendId !== app.backendId ||
+      origin.descriptor.backendKind !== app.backendKind ||
       origin.resourceUri !== app.resourceUri ||
-      (app.origin.kind === "tool-result" && app.origin.sourcePartId !== part.id)
+      app.origin.kind !== "surface" ||
+      !facts.surface ||
+      facts.surface.id !== app.origin.surfaceId
     )
       throw new ApplicationError(409, "工具结果来源不符");
     const result =

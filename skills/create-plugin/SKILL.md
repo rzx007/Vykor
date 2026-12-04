@@ -11,7 +11,7 @@ description: Use when creating, extending, validating, packaging, or preparing m
 
 - 只有可复用的提示词或操作说明：一个普通 Skill 就够了；用户明确要求插件包时，再加 Native manifest。
 - 需要调用可执行代码：添加 Native Tool 或接入真实 MCP 服务。
-- 需要从工具结果打开页面，让用户选择、确认或编辑结果：用 `components.apps` 接入 [MCP Apps](references/plugin-apps.md)，由同插件的 Native Tool 或 MCP 服务提供数据和操作。
+- 需要从工具结果打开页面，让用户选择、确认或编辑结果：在会话标签或右侧面板的页面条目中声明 `mcpApp`。由同插件的 Native Tool 或 MCP 服务提供数据和操作。[MCP Apps 接入](references/plugin-apps.md)
 - 需要桌面侧栏工作台、会话标签、输入框按钮，或全局造型、浮窗、主题和品牌：用 `components.desktop` 声明[桌面扩展](references/desktop-extensions.md)。狐狸桌面、会话记录和侧栏工作台的市场条目要求 Vykor `>=1.2.35`。
 - 需要自动监听事件：按用户要求添加 Hook，不把普通交互做成自动执行。
 
@@ -70,7 +70,7 @@ npm run pack
 
 1. 写 `.vykor-plugin/plugin.json`，声明实际存在的组件及实际需要的权限。所有组件路径留在插件目录内。准备市场分发时，在根清单补齐作者图标、用途、详细介绍和可操作的使用示例；这些展示字段不授予权限，格式见 Native Plugin 接口。
 2. 实现组件。Node 工具导出 `registerTools`，返回 `content` 内容块；参数、结果和错误都要有明确上限。UI 入口是提前构建的单文件 HTML。网络、插件数据与工作区导出分别声明；持久数据用宿主提供的 `plugin.dataDir`，不写安装快照。
-3. MCP Apps 页面先注册通知和 `hostContext` 回调，再 `connect`。按钮等待 `callServerTool` 返回并显示结果。通知共用显示函数，工具只由发起方执行。`updateModelContext` 加入可见条目，`sendMessage` 经确认交给助手，成功后保留应用。桌面扩展的隔离页面用 `connectDesktopHost()` 查询当前窗口和已批准能力。
+3. MCP Apps 页面先注册 `ontoolresult` 和 `hostContext` 回调，再 `connect`。初始化优先用已有结果或已授权资源。会话可能暂时拒绝调用，包括只读工具。仅初始化读取可以按已确认未接单的忙碌错误限次重试，页面隐藏或关闭即停止。写入或导出结果未知时保留输入并查原操作回执。按钮等待 `callServerTool` 返回并显示结果。普通桌面视图用 `connectDesktopHost()` 查询获准能力。
 4. 运行与组件对应的检查。生成工程的 `npm run validate` 在仓库外也能检查文件、清单和页面声明；有 `vk` 时另做真实宿主校验。明确说明真实激活和桌面交互是否验证，不把构建成功当完整验收。按项目约定由用户查看样式，不主动搭建预览或截图。
 5. 给出输出目录、功能、请求的权限、实际跑过的检查和安装后的入口。安装、link、替换、发布都不是“创建插件”的默认动作。
 

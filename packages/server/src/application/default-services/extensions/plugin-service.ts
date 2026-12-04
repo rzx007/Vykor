@@ -94,6 +94,21 @@ function permissionsCovered(requested: string[], approved: string[]): boolean {
   return requested.every((permission) => approvedSet.has(permission));
 }
 
+function pluginInventory(
+  manifest: import("@vykor/plugins").VykorPluginManifestV1,
+  loaded?: Awaited<ReturnType<typeof loadNativePlugin>>,
+): Record<string, number> {
+  const inventory: Record<string, number> = {};
+  for (const [kind, values] of Object.entries(manifest.components)) {
+    inventory[kind] = kind === "desktop"
+      ? (loaded?.components.desktop?.value?.contributions.filter(entry => !entry.mcpApp).length ?? 0)
+      : values.length;
+  }
+  const appCount = loaded?.components.apps?.value?.length;
+  if (appCount) inventory.apps = appCount;
+  return inventory;
+}
+
 async function inspectArchive(
   resolved: ResolvedLocalPluginArchive,
 ): Promise<PluginArchivePreview> {
@@ -137,17 +152,10 @@ async function inspectCandidate(
       diagnostics,
     );
   }
-  const inventory: Record<string, number> = {};
-  for (const [kind, values] of Object.entries(
-    validation.plugin.manifest.components,
-  )) {
-    inventory[kind] =
-      kind === "desktop"
-        ? (loaded.components.desktop?.value?.contributions.length ?? 0)
-        : values.length;
-  }
+  const inventory = pluginInventory(validation.plugin.manifest, loaded);
   const requestedPermissions = requestedPluginPermissions(
     validation.plugin.manifest,
+    validation.plugin.desktop,
   );
   const store = await readInstalledPluginStore(getInstalledPluginStorePath());
   const previous = findUserPluginRecord(store, validation.plugin.manifest.id);
@@ -492,17 +500,10 @@ export function createDefaultPluginService(
                 : {}),
             } satisfies RuntimeToolStatus)
           : undefined;
-        const inventory: Record<string, number> = {};
-        if (manifest)
-          for (const [kind, values] of Object.entries(manifest.components)) {
-            inventory[kind] =
-              kind === "desktop"
-                ? (loaded?.components.desktop?.value?.contributions.length ?? 0)
-                : values.length;
-          }
-        const requested = manifest
-          ? requestedPluginPermissions(manifest)
-          : record.requestedPermissions;
+        const inventory = manifest ? pluginInventory(manifest, loaded) : {};
+        const requested = verification.status === "valid"
+          ? requestedPluginPermissions(verification.plugin.manifest, verification.plugin.desktop)
+          : (verification.requestedPermissions ?? record.requestedPermissions);
         const desktopOnly =
           loaded?.components.desktop?.status === "loaded" &&
           (inventory.desktop ?? 0) > 0 &&

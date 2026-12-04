@@ -21,8 +21,9 @@ export function installedWinners(store: InstalledPluginStoreV1) {
 }
 
 async function loadWinner(record: InstalledPluginRecord) {
-  if (!record.requestedPermissions.includes("desktop:render")) return {};
-  if (!record.approvedPermissions.includes("desktop:render"))
+  const renderPermissions = ["desktop:render", "ui:render"].filter(permission => record.requestedPermissions.includes(permission));
+  if (!renderPermissions.length) return {};
+  if (!renderPermissions.some(permission => record.approvedPermissions.includes(permission)))
     return { failure: "plugin_permissions_not_approved" };
   const verification = await verifyInstalledPluginSnapshot(record);
   if (verification.status === "invalid") {
@@ -35,13 +36,14 @@ async function loadWinner(record: InstalledPluginRecord) {
   if (!plugin.desktop) return {};
   const contributions: DesktopContributionEntry[] = [];
   for (const entry of plugin.desktop.contributions) {
+    const renderPermission = entry.mcpApp ? "ui:render" : "desktop:render";
     const approvedCapabilities = entry.requiredCapabilities.filter(
       (cap) =>
         record.requestedPermissions.includes(cap) &&
         record.approvedPermissions.includes(cap),
     );
     if (
-      approvedCapabilities.includes("desktop:render") &&
+      approvedCapabilities.includes(renderPermission) &&
       (!entry.component || approvedCapabilities.includes("desktop:nativeComponent"))
     )
       contributions.push({
@@ -97,7 +99,8 @@ export async function desktopCatalog(
       });
     } else if ("contributions" in verified && verified.contributions) {
       catalog.contributions.push(...verified.contributions);
-      if (verified.contributions.length && verified.plugin.desktop?.settings?.length)
+      if (verified.contributions.length && verified.plugin.desktop?.settings?.length
+        && record.requestedPermissions.includes("desktop:render") && record.approvedPermissions.includes("desktop:render"))
         catalog.settingsByPlugin[record.id] = verified.plugin.desktop.settings;
       catalog.diagnostics.push(...verified.diagnostics);
     }
@@ -126,7 +129,7 @@ export async function desktopResource(
     verified.packageDigest !== input.expectedPackageDigest ||
     !verified.plugin?.desktop ||
     !verified.contributions?.some((entry) =>
-      [entry.image, entry.cover, entry.html, entry.component].some(
+      !entry.mcpApp && [entry.image, entry.cover, entry.html, entry.component].some(
         (resource) => resource?.resourceId === input.resourceId,
       ),
     )

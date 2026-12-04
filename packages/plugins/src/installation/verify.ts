@@ -25,6 +25,7 @@ export type InstalledNativePluginVerification =
 interface InvalidInstallation {
   status: "invalid";
   rootManifest?: VykorPluginManifestV1;
+  requestedPermissions?: string[];
   diagnostics: PluginDiagnostic[];
 }
 
@@ -108,14 +109,14 @@ async function verifyInstalledPackage(
       `actual plugin identity ${manifest.id}@${manifest.version} differs from installed identity ${record.id}@${record.currentVersion}; reinstall the plugin`,
     );
   }
-  const actualPermissions = requestedPluginPermissions(manifest);
+  const actualPermissions = requestedPluginPermissions(manifest, plugin.desktop);
   if (!samePermissions(actualPermissions, record.requestedPermissions)) {
-    return invalid(
+    return { ...invalid(
       record,
       manifest,
       "plugin_installation_permissions_mismatch",
       `actual plugin permissions [${actualPermissions.join(", ")}] differ from the installed permission request [${record.requestedPermissions.join(", ")}]; reinstall the plugin`,
-    );
+    ), requestedPermissions: actualPermissions };
   }
   let packageDigest: string | undefined;
   if (copiedUserInstallation) {

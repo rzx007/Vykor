@@ -150,6 +150,27 @@ it("keeps approved offline rendering independent from a revoked tool permission"
   await expect(read(entry)).rejects.toThrow();
 });
 
+it("keeps app rendering independent from desktop settings approval", async () => {
+  const sourcePath = join(root, id);
+  await mkdir(join(sourcePath, ".vykor-plugin"), { recursive: true });
+  await writeFile(join(sourcePath, ".vykor-plugin/plugin.json"), JSON.stringify({
+    schemaVersion: 1, id, name: "desktop", version: "1", components: { desktop: "./desktop.json" },
+  }));
+  await writeFile(join(sourcePath, "desktop.json"), JSON.stringify({ schemaVersion: 1, settings: fields, slots: {
+    "conversation.view": [{ id: "app", title: "App", html: "./app.html", mcpApp: { tools: [] } }],
+  } }));
+  await writeFile(join(sourcePath, "app.html"), html);
+  await service.installLocal!({ cwd: root, sourcePath, scope: "user",
+    approvedPermissions: ["desktop:render", "ui:render", "ui:invoke-own-tools"] });
+  expect((await service.desktopCatalog!()).settingsByPlugin).toEqual({ [id]: fields });
+  await updateInstalledPluginStore(getInstalledPluginStorePath(), store => {
+    store.plugins[`user::${id}`]!.approvedPermissions = ["ui:render", "ui:invoke-own-tools"];
+  });
+  const catalog = await service.desktopCatalog!();
+  expect(catalog.contributions).toMatchObject([{ id: "app", mcpApp: true, approvedCapabilities: ["ui:render"] }]);
+  expect(catalog.settingsByPlugin).toEqual({});
+});
+
 it.each(["change", "remove"])("rejects resource files that %s after discovery", async mutation => {
   const entry = await install();
   const { plugins } = await readInstalledPluginStore(getInstalledPluginStorePath());

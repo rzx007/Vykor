@@ -6,7 +6,7 @@ import type { PluginPresentation } from "@vykor/plugin-contracts/presentation";
 
 export const NATIVE_PLUGIN_COMPONENT_KINDS = [
   "skills", "agents", "hooks", "mcpServers", "lspServers", "tools", "workflows",
-  "channels", "providers", "apps", "desktop", "outputStyles", "themes", "monitors", "binaries",
+  "channels", "providers", "desktop", "outputStyles", "themes", "monitors", "binaries",
 ] as const;
 
 export type NativePluginComponentKind = (typeof NATIVE_PLUGIN_COMPONENT_KINDS)[number];
@@ -37,7 +37,6 @@ export interface VykorPluginComponents {
   workflows?: string[];
   channels?: string[];
   providers?: string[];
-  apps?: string[];
   desktop?: string;
   outputStyles?: string[];
   themes?: string[];

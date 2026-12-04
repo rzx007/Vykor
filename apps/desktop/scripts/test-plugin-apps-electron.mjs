@@ -67,6 +67,7 @@ child.on("close", (code) => {
       || /^Error occurred in handler for 'plugin-apps:invokeTool': VykorApiError: Vykor API request failed with 409\r?\n/.test(block)
         && block.includes("code: 'plugin_app_not_accepted'")
       || /^Error occurred in handler for 'plugin-apps:invokeTool': Error: test: accepted tool acknowledgement lost\r?\n/.test(block)
+      || /^Error occurred in handler for 'plugin-apps:openToolResult': Error: test: history result unavailable\r?\n/.test(block)
       || /^Error occurred in handler for 'plugin-apps:submitMessage': Error: test: accepted message acknowledgement lost\r?\n/.test(block)
       || /^Error occurred in handler for 'plugin-apps:close': VykorApiError: /.test(block) && block.includes("status: 409")
       // Stage 4 asserts an in-flight resource read denied after the app closes; no stale body escapes.

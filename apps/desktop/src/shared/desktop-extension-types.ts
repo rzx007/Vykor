@@ -11,6 +11,7 @@ export function sameExtensionDocument(entry: DesktopExtensionEntry, current: Des
     current.version === entry.version &&
     current.scope === entry.scope &&
     current.placement === entry.placement &&
+    current.mcpApp === entry.mcpApp &&
     current.component?.sha256 === entry.component?.sha256 &&
     current.html?.sha256 === entry.html?.sha256 &&
     current.image?.sha256 === entry.image?.sha256 &&
@@ -52,9 +53,10 @@ export function desktopExtensionHostSnapshot(snapshot: DesktopExtensionSnapshot)
 
 export function desktopExtensionEntries(catalog: Pick<DesktopContributionCatalog, "contributions" | "settingsByPlugin">, sourceKey: string) {
   const entries = catalog.contributions
-    .filter((entry) => (entry.component ? ["desktop:render", "desktop:nativeComponent"] : ["desktop:render"]).every(
-      (cap) => entry.requiredCapabilities.includes(cap) && entry.approvedCapabilities.includes(cap)
-    ))
+    .filter((entry) => {
+      const capabilities = entry.mcpApp ? ["ui:render"] : entry.component ? ["desktop:render", "desktop:nativeComponent"] : ["desktop:render"]
+      return capabilities.every(cap => entry.requiredCapabilities.includes(cap) && entry.approvedCapabilities.includes(cap))
+    })
     .map((entry) => ({ ...entry, sourceKey }))
   const visiblePlugins = new Set(entries.map((entry) => entry.pluginId))
   return { entries, settingsByPlugin: Object.fromEntries(

@@ -245,7 +245,7 @@ export class PluginMarketplaceService {
           previous.provenance?.sourceId !== source.id ||
           previous.provenance.catalogUrl !== source.url),
       );
-      const requested = requestedPluginPermissions(manifest);
+      const requested = requestedPluginPermissions(manifest, validation.plugin.desktop);
       const id = randomUUID();
       const captured = resolved;
       const candidate: Candidate = {

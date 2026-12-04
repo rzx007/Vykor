@@ -18,8 +18,14 @@ export function captureMcpPluginAppBackend(input: PluginAppBackendCaptureInput &
   // Official page names remain the server's names; checked execution uses the captured registered name.
   const pageBindings = readonlyMap([...bindings].filter(([name]) => name.startsWith(prefix))
     .map(([name, binding]) => [name.slice(prefix.length), binding] as const));
+  const resourceUris = new Set(input.metadata.definition.surfaces
+    .filter(surface => surface.backend === input.definition.id).map(surface => surface.resourceUri));
+  const originTools = names.filter(name => {
+    const uri = input.toolRegistry.get(name)?.ui?.resourceUri;
+    return uri !== undefined && resourceUris.has(uri);
+  });
   return capturedBackend(input, Object.freeze({ kind: "mcp-server", ...input.resources }), pageBindings,
-    captureAppToolBindings(input, names, input.serverId, true));
+    captureAppToolBindings(input, originTools, input.serverId, true));
 }
 
 /** The durable original response is authoritative; no second MCP call or private metadata synthesis. */

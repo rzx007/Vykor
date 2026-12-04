@@ -18,16 +18,17 @@ it.each(["native", "mcp"])("packages the %s backend with author edits from an in
       const root = join(temporary, `${backend}-journey`);
       await createPlugin({ dir: root, id: `test.${backend}-journey`, name: `${backend}-journey`, displayName: "我的天气行程", backend });
       const manifestPath = ".vykor-plugin/plugin.json";
-      const appsPath = "ui/apps.json";
+      const desktopPath = "ui/desktop.json";
       const authoredManifest = JSON.parse(await readFile(join(root, manifestPath), "utf8"));
       authoredManifest.introduction = "由作者维护的行程说明。";
-      const authoredApps = JSON.parse(await readFile(join(root, appsPath), "utf8"));
-      authoredApps.surfaces[0].title = "我的行程工作台";
-      const authorEdits = new Map([[manifestPath, authoredManifest], [appsPath, authoredApps]]);
+      const authoredDesktop = JSON.parse(await readFile(join(root, desktopPath), "utf8"));
+      const page = authoredDesktop.slots["tools.panel"][0];
+      page.title = "我的行程工作台";
+      const authorEdits = new Map([[manifestPath, authoredManifest], [desktopPath, authoredDesktop]]);
       if (backend === "mcp") {
         const mcpPath = "mcp.json";
         const authoredMcp = JSON.parse(await readFile(join(root, mcpPath), "utf8"));
-        authoredMcp.servers[authoredApps.backends[0].server].command = process.execPath;
+        authoredMcp.servers[page.mcpApp.server].command = process.execPath;
         authorEdits.set(mcpPath, authoredMcp);
       }
       for (const [path, content] of authorEdits) {

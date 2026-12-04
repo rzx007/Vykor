@@ -8,7 +8,7 @@ import { noteTools } from '../src/app-tools.mjs';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 async function panel({ context = true } = {}) {
-  const elements = new Map(), reads = [], writes = [], references = [];
+  const elements = new Map(), reads = [], readUris = [], writes = [], references = [];
   let notify, app, save, rejectSave;
   const element = id => {
     if (!elements.has(id)) elements.set(id, { value: "", textContent: "", hidden: true, selectionStart: 0, selectionEnd: 0,
@@ -21,7 +21,7 @@ async function panel({ context = true } = {}) {
     getHostContext() { return {}; }
     getHostCapabilities() { return context ? { updateModelContext: {} } : {}; }
     setNotificationHandler(_schema, callback) { notify = callback; }
-    request() { return new Promise(resolve => reads.push(resolve)); }
+    request({ params }) { readUris.push(params.uri); return new Promise(resolve => reads.push(resolve)); }
     callServerTool(request) { writes.push(request); return new Promise((resolve, reject) => { save = resolve; rejectSave = reject; }); }
     updateModelContext(value) { references.push(value); return Promise.resolve(); }
   }
@@ -29,9 +29,9 @@ async function panel({ context = true } = {}) {
     App, createPluginAppClient, noteTools, document: { getElementById: element, documentElement: { dataset: {} } },
     ResourceListChangedNotificationSchema: {}, ReadResourceResultSchema: {}, crypto: { randomUUID },
   });
-  const resource = (revision, text) => ({ contents: [{ text: JSON.stringify({ id: "welcome", revision, text }) }] });
+  const resource = (revision, text) => ({ contents: [{ uri: "notes://welcome", mimeType: "application/json", text: JSON.stringify({ id: "welcome", revision, text }) }] });
   await tick(); reads.shift()(resource(0, "original")); await tick();
-  return { element, app, reads, writes, references, notify, resource,
+  return { element, app, reads, readUris, writes, references, notify, resource,
     input(text) { element("draft").value = text; element("draft").input(); },
     async remote(revision, text) { notify(); await tick(); reads.shift()(resource(revision, text)); await tick(); },
     receipt(value) { save(value); }, failSave() { rejectSave(new Error("Connection closed")); } };
@@ -98,18 +98,24 @@ test("uncertain save receipts preserve the draft without retrying or reporting s
   assert.equal(p.writes.length, 1);
 });
 
-test("a failed save request stays unconfirmed until an explicit matching save receipt", async () => {
+test("a lost save response checks the original operation and preserves later edits", async () => {
   const p = await panel(); p.input("keep this");
   const first = p.element("save").onclick(); p.failSave(); await first;
   assert.equal(p.element("save-state").textContent, "保存结果待核实");
   assert.match(p.element("status").textContent, /待核实/);
   assert.equal(p.element("draft").value, "keep this");
   assert.equal(p.writes.length, 1);
-  const second = p.element("save").onclick();
-  assert.notEqual(p.writes[1].arguments.operationId, p.writes[0].arguments.operationId);
-  p.receipt({ structuredContent: { ...p.writes[1].arguments, revision: 1, saved: true } }); await second;
-  assert.equal(p.element("save-state").textContent, "已保存");
-  assert.equal(p.writes.length, 2);
+  assert.equal(p.element("save").disabled, true);
+  await p.element("save").onclick();
+  p.input("later edit");
+  const checking = p.element("check-save").onclick();
+  const uri = `notes://operation/${p.writes[0].arguments.operationId}`;
+  assert.equal(p.readUris.at(-1), uri);
+  p.reads.shift()({ contents: [{ uri, mimeType: "application/json", text: JSON.stringify({ ...p.writes[0].arguments, revision: 1, saved: true }) }] });
+  await checking;
+  assert.equal(p.element("draft").value, "later edit");
+  assert.equal(p.element("save-state").textContent, "未保存");
+  assert.equal(p.writes.length, 1);
 });
 
 test("only a saved, conflict-free selection is referenced with its exact document revision", async () => {

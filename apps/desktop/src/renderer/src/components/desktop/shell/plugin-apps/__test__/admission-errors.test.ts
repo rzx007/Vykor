@@ -7,14 +7,14 @@ import { PluginAppController } from "../controller"
 import { installAppHandlers } from "../handlers"
 import { mount } from "./fixtures.test-support"
 
-it.each(["busy", "hidden", "hidden-during-prepare"] as const)("delivers a structured %s non-admission proof through the official AppBridge", async reason => {
+it.each(["busy", "hidden", "hidden-during-prepare", "cancelled"] as const)("delivers a structured %s non-admission proof through the official AppBridge", async reason => {
   const invokeTool = vi.fn(async () => ({ code: "plugin_app_busy", notAccepted: true, requestId: "fixed" }))
   let controller: PluginAppController
   const prepareTool = vi.fn(async () => {
     if (reason === "hidden-during-prepare") controller.setVisible(false)
-    return { requestId: "fixed", toolName: "save", expectedRevision: 2, args: {}, policy: { confirmation: "granted", maxArgumentsBytes: 1024 } }
+    return { requestId: "fixed", toolName: "save", expectedRevision: 2, args: {}, policy: { confirmation: reason === "cancelled" ? "required" : "granted", maxArgumentsBytes: 1024 } }
   })
-  controller = new PluginAppController(mount, { prepareTool, invokeTool, cancelTool: vi.fn(async () => {}), refresh: async () => mount.state } as never, async () => true)
+  controller = new PluginAppController(mount, { prepareTool, invokeTool, cancelTool: vi.fn(async () => {}), refresh: async () => mount.state } as never, async () => reason !== "cancelled")
   if (reason === "hidden") controller.setVisible(false)
   const bridge = new AppBridge(null, { name: "host", version: "1" }, { serverTools: {} })
   const app = new App({ name: "page", version: "1" }, {}, { autoResize: false })
@@ -23,7 +23,7 @@ it.each(["busy", "hidden", "hidden-during-prepare"] as const)("delivers a struct
   try {
     await bridge.connect(host); await app.connect(page)
     await expect(app.callServerTool({ name: "save", arguments: {} })).rejects.toMatchObject({ code: ErrorCode.InvalidRequest,
-      data: { code: reason === "busy" ? "plugin_app_busy" : "plugin_app_hidden", notAccepted: true } })
+      data: { code: `plugin_app_${reason === "hidden-during-prepare" ? "hidden" : reason}`, notAccepted: true } })
     expect(invokeTool).toHaveBeenCalledTimes(reason === "busy" ? 1 : 0)
   } finally { await app.close(); await bridge.close() }
 })

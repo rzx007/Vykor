@@ -8,12 +8,14 @@
 | --- | --- |
 | [desktop.ts](./desktop.ts) | 提供桌面贡献清单、已开放位置和侧栏图标名。`indexDesktopSlots` 检查位置、插件内的 ID 冲突及简单设置字段。声明默认值和保存值均使用 `isDesktopSettingValue` 校验。 |
 | [limits.ts](./limits.ts) | `PLUGIN_APP_MANIFEST_LIMITS`、`PLUGIN_APP_RESOURCE_LIMITS`、`PLUGIN_APP_DATA_LIMITS` |
-| [manifest.ts](./manifest.ts) | `PluginAppResourceDefinition`、`PluginAppNativeToolDefinition`、`PluginAppToolPolicyDefinition` |
-| [validation.ts](./validation.ts) | `ValidationResult`、`isPluginAppResourceUri`、`validatePluginAppManifest` |
+| [manifest.ts](./manifest.ts) | 页内 `mcpApp` 声明类型和宿主使用的后台、工具及资源定义。 |
+| [validation.ts](./validation.ts) | 检查 MCP App 资源 URI 和资源字节长度 |
 
 ## 入口与处理步骤
 
 插件作者通过 `DesktopSlotDeclarations` 查看每个位置接受的字段。设置页只接受 `render`。浮窗声明 `followSession: true` 后可以申请会话能力。插件加载器验证实际 JSON，类型检查会核对它接受的字段与这里的声明是否一致。
+
+会话标签和工具面板的条目可选填 `mcpApp`。Native Tool 页面声明包内 HTML 与已注册工具。MCP 服务页面声明服务名和标准 `ui://` 资源 URI。
 
 输入框组件的声明和类型继续保留；当前桌面不支持在主页面执行插件组件。已有按钮可打开隔离视图。 [桌面扩展说明](../../../../apps/desktop/src/renderer/src/components/desktop/shell/desktop-extensions/README.md)
 

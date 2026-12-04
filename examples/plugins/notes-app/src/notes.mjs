@@ -8,6 +8,10 @@ export class Notes {
     this.state = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { revision: 0, text: "欢迎一起编辑这篇笔记。", operations: {} };
   }
   read() { return { id: "welcome", uri: "notes://welcome", revision: this.state.revision, text: this.state.text }; }
+  receipt(operationId) {
+    return Object.hasOwn(this.state.operations, operationId)
+      ? this.state.operations[operationId].result : { operationId, status: "missing" };
+  }
   write(input, kind) {
     const { operationId, expectedRevision } = input;
     if (typeof operationId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(operationId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new Error("invalid_operation");

@@ -1,25 +1,24 @@
 # 插件应用（MCP Apps）
 
-MCP Apps 是页面与宿主之间的标准交互协议：页面使用官方 App SDK 请求工具、接收结果和引用选区，宿主负责展示、授权与执行转交。当前 Vykor 只在右侧面板展示插件应用，聊天保留具名入口。
+MCP Apps 是页面与宿主之间的标准交互协议。页面使用官方 App SDK 请求工具、接收结果和引用选区，宿主按插槽展示页面、核对授权并转交请求。
 
-根清单保持 `schemaVersion: 1`，页面入口是 `components.apps: ["./ui/apps.json"]`，`apps.json` 也使用版本 1。默认工程通过 `scripts/create-plugin.mjs` 生成；`--backend native|mcp` 选择一种后台，两版共用业务代码与页面，不要求同时运行。
+根清单保持 `schemaVersion: 1`，通过 `components.desktop: "./ui/desktop.json"` 指向桌面声明。桌面声明也用版本 1。把页面放在 `slots["conversation.view"]` 或 `slots["tools.panel"]`，并在需要调用工具或接收结果的条目中添加 `mcpApp`。默认工程通过 `scripts/create-plugin.mjs --backend native|mcp` 选择后台，两版共用业务代码与页面。
 
 ## 两种后台的制作与运行流程
 
 | 项目 | Native Tool＋MCP Apps | MCP 服务＋MCP Apps |
 | --- | --- | --- |
 | 后台接口 | Vykor 的 registerTools / invoke | 标准 MCP 的工具和资源接口 |
-| 根清单组件 | components.tools 和 components.apps | components.mcpServers 和 components.apps |
-| Apps 后台 | kind: native-tools | kind: mcp-server，server 指向真实服务名 |
-| 页面来源 | resources：精确 ui:// 地址映射包内 HTML | MCP resources/read 返回 HTML |
-| 工具关联 | Apps tools[].ui.resourceUri | MCP 工具 _meta.ui.resourceUri |
+| 根清单组件 | components.tools 和 components.desktop | components.mcpServers 和 components.desktop |
+| 页面来源 | 页面条目的 html 指向包内离线 HTML | mcpApp.server 的 resources/read 返回 HTML |
+| 工具关联 | mcpApp.tools 中的 tool、visibility 和 showResult | MCP 工具的 _meta.ui.resourceUri 与页面声明匹配 |
 | 页面数据 | metadata.appData，由宿主转换 | MCP 结果 structuredContent |
 | 执行进程 | 原 Tool Host 子进程 | MCP 服务进程；模板通过 stdio 启动 |
 
 ### Native Tool＋MCP Apps
 
-1. 实现 `registerTools`，返回真实工具名、inputSchema 和 invoke；根清单声明工具入口。
-2. 在 `apps.json` 声明后台、资源、工具和 `surfaces` 具名入口。工具参数来自真实注册，不重复定义或增加别名。
+1. 实现 `registerTools`，返回真实工具名、inputSchema 和 invoke。根清单声明工具入口。
+2. 在插槽条目中声明 `id`、`title`、包内 `html` 和 `mcpApp.tools`。工具项用注册名 `tool` 和来源 `visibility`。给模型可见工具添加 `showResult: true`，让页面收到 Agent 的成功结果。参数来自真实注册。
 3. 构建离线页面和 Native 工具，安装时批准页面及实际工具所需权限。
 4. 宿主读取包内 HTML，在右侧沙箱运行；页面使用官方 App SDK。
 5. 页面调用路径为页面 → 宿主校验 → Native 适配 → Tool Host／Guard → invoke → 业务代码。
@@ -31,14 +30,14 @@ Native 的适配只发生在宿主内部，页面协议仍是标准 MCP Apps，�
 
 1. 实现标准 MCP 工具、资源列表与读取接口；根清单指向 MCP 服务配置。
 2. 工具通过 `_meta.ui.resourceUri` 关联页面，并声明 `visibility`。页面资源类型为 `text/html;profile=mcp-app`。
-3. `apps.json` 的 `mcp-server` 后台引用同插件真实服务名，`surfaces` 提供具名入口。
+3. 在同一页面条目写 `"mcpApp": { "server": "notes", "resourceUri": "ui://notes/editor" }`，其中 `server` 引用本插件已声明的 MCP 服务。页面 URI 必须与工具的 `_meta.ui.resourceUri` 一致。
 4. 构建服务入口和离线页面，安装批准后由宿主启动服务。天气模板使用 stdio，即进程标准输入输出。
 5. 宿主用 `resources/read` 取得 HTML，在宿主沙箱运行；HTML 不在服务进程内运行。
 6. 页面调用路径为页面 → 宿主校验 → MCP Client → `tools/call` → 服务业务代码，结果直接带 `structuredContent`。
 
 页面与宿主通过 postMessage 上的 JSON-RPC 通信；宿主与 MCP 服务通过另一段 MCP 连接通信。页面不直接连 stdio，也不直接请求天气网站。MCP 后台接口可由其他兼容客户端使用；展示页面还需要目标宿主支持 MCP Apps，安装与授权仍按目标宿主规则。
 
-两版天气工程都从 `plugin.config.json` 生成工具名与 `ui://<name>/panel`。Native 通过宿主 context 取得数据目录、会话和工作区；MCP 通过宿主注入的环境绑定取得对应值，不接受页面参数替换。`surfaces` 提供会话内入口，模板页面声明 `fullscreen`，仍在右侧面板展示。`assets/text-inspector/` 只作为更小的 Native 接线参考。
+两版天气工程都从 `plugin.config.json` 生成工具名。MCP 版以 `ui://<name>/panel` 提供页面，Native 版使用条目中的离线 HTML。Native 通过宿主 context 取得数据目录、会话和工作区，MCP 通过宿主注入的环境绑定取得对应值。模板页面使用 `tools.panel`，可在右侧面板打开。`assets/text-inspector/` 是更小的 Native 接线参考。
 
 Native 工具保留普通 `content` 文字，页面数据写入 `metadata.appData`，宿主将它转成 MCP `structuredContent`。普通业务工具不生成可信 appId、requestId、控制版本或宿主执行状态。业务文档 revision 与 operationId 可以由业务维护，不能冒充宿主回执。app-only 可见性只限制调用入口，不能单独授予执行权限。
 
@@ -50,9 +49,9 @@ Native 工具保留普通 `content` 文字，页面数据写入 `metadata.appDat
 | --- | --- | --- |
 | Agent 调用工具 | connect 前注册 app.ontoolresult，校验并渲染数据 | 原结果返回 Agent；可信成功结果按原会话、插件、后台关联推给页面 |
 | 用户点击按钮 | 绑定事件，await app.callServerTool，处理返回值和错误 | 结算原 Promise；不重复触发 ontoolresult |
-| 用户直接打开页面 | 连接后按业务需要读取初始数据 | 不保证已有 Agent 结果，不能伪造默认业务结果 |
+| 用户直接打开页面 | 优先使用已有结果或读取已授权的只读资源 | 初始化工具调用仍需等待会话接单 |
 
-实时结果可以准备或更新常驻页面，工作摘要优先提示新事项；点击具名入口才定位右侧。历史消息不会自动打开页面，查看已打开应用的旧结果不会覆盖新正文。页面渲染来自宿主的结果，Agent 不直接操作 DOM。
+菜单与历史工具结果都打开同一声明的页面。同一会话中的同一插件页面共用应用 ID 和挂载，切到另一个会话使用该会话自己的状态。已打开页面保留当前内容和草稿。历史结果读取失败时仍可使用当前页面。查看历史结果不会重新执行工具。
 
 Agent 使用原会话工具调用链，不先向页面发请求。页面操作则由宿主创建工具 Run（一次执行记录）；两条路径复用实际工具，继续接受各自的权限与来源检查。
 
@@ -81,20 +80,20 @@ document.querySelector("#read-plan").addEventListener("click", async () => {
 });
 ```
 
-必须先登记通知再 connect。直接打开页面时主动读取真实文档与收藏，未取到天气前显示搜索入口，不伪造天气结果。天气模板的页面源码在 `templates/weather-travel/ui/`。主题通过官方 hostContext 更新，不清空输入；沿用宿主颜色与字体，以黑白灰、清晰日期与带单位的数值组织信息，支持键盘及减少动态效果。遵循所在项目的样式查看约定，不因接入页面自动搭建预览或截图。
+先登记 `ontoolresult` 再 `connect()`。连接成功后，Agent 仍可能占用同一会话，连只读 `callServerTool()` 也可能暂时不接单。初始化优先展示已有结果。天气模板的 MCP 版通过 `resources/read` 补齐备忘和收藏，Native 版必须调用工具读取时，只有 `error.data.code === "plugin_app_busy"` 和 `error.data.notAccepted === true` 同时成立才短暂限次重试。页面隐藏或关闭时停止，耗尽后保留「读取新版」按钮。原始 `-32600` 保留用于诊断。
 
 天气 MCP 服务还可订阅备忘与收藏资源。资源变更通知只说明数据已变化，页面仍要读取最新资源、检查版本并保留本地草稿。MCP Apps 不会自动实现保存、冲突合并或表单持久化，这些由插件业务负责。
 
 ## 插件数据的有限自动保存
 
-根清单声明 `permissions.pluginData: ["write"]`，安装时批准 `pluginData:write`。页面后端的 `toolPolicies` 只为精确 app-only 保存工具声明 `authorization: "plugin-data-write"`，并限制参数大小。例如工具名由当前配置生成后可得到：
+根清单声明 `permissions.pluginData: ["write"]`，安装时批准 `pluginData:write`。Native 在 `mcpApp.tools` 的对应工具项添加授权，MCP 在 `mcpApp.toolPolicies` 添加授权。Native 页面内的示例工具项如下：
 
 ```json
 {
-  "toolPolicies": [
-    { "tool": "MyWeatherSavePlanDraft", "authorization": "plugin-data-write", "maxArgumentsBytes": 65536 },
-    { "tool": "MyWeatherSetFavorite", "authorization": "plugin-data-write", "maxArgumentsBytes": 65536 }
-  ]
+  "tool": "MyWeatherSavePlanDraft",
+  "visibility": ["app"],
+  "authorization": "plugin-data-write",
+  "maxArgumentsBytes": 65536
 }
 ```
 
@@ -112,13 +111,13 @@ document.querySelector("#read-plan").addEventListener("click", async () => {
 
 `app.sendMessage({ role:"user", content:[{type:"text",text}] })` 经宿主确认后发送普通用户消息，成功保持应用打开。只支持文本角色 user，不发送主输入框已有草稿。先检查 `app.getHostCapabilities()` 的 message/updateModelContext 能力。消息总共最多 4096 个 Unicode 字符；上下文结构化 JSON 最多 32 KiB。只携带必要选区，超限提示用户减少选择，不静默裁剪。
 
-工具参数默认最多 64 KiB；精确工具的 `toolPolicies.maxArgumentsBytes` 可以声明符合宿主硬上限的有限值，仍应按实际业务设限。Native appData 最多 256 KiB、MCP 结果最多 1 MiB、HTML 最多 16 MiB、资源解码总量最多 8 MiB。Text Inspector 进阶参考在原文 JSON UTF-8 超过 48,000 字节时仍返回文字检查结果并省略交互数据；这个阈值不是所有插件的通用要求。
+工具参数默认最多 64 KiB。Native 的工具项或 MCP 的工具策略可用 `maxArgumentsBytes` 为对应工具设置上限。Native appData 最多 256 KiB、MCP 结果最多 1 MiB、HTML 最多 16 MiB、资源解码总量最多 8 MiB。Text Inspector 在原文 JSON UTF-8 超过 48,000 字节时仍返回文字检查结果，省略交互数据。
 
 ## 构建、安装和更新
 
 作者生成独立工程后使用 Node.js 24 执行 `npm ci` 和 `npm run build`。package.json/package-lock.json 锁定官方 `@modelcontextprotocol/ext-apps` 1.1.2，以 esbuild 打包页面；MCP 另将官方 SDK 1.29.0 打包进服务入口。依赖准备需要 npm 或本地缓存，默认工程最终安装的 `dist/ui/panel.html` 是单文件，后台入口也已构建，安装时不构建、不下载依赖。不得分发 node_modules、使用 CDN、外部脚本/字体或私有页面 SDK。完整检查和打包见 [验证与交付](verification.md)。
 
-修改源码后重建 HTML，增加插件版本，按原 install-local/重新导入流程升级。不修改用户安装快照和 dataDir；新权限仍按原规则批准。安装需要 ui:render/ui:invoke-own-tools，仍需实际工具权限、角色 allowedTools、deny 与环境检查。
+保留原插件 ID，重建 HTML、提高版本并重新导入。插件数据随原 ID 保留。旧声明移入页面条目后，移除独立的 `apps.json` 与后台映射。市场包的最低宿主版本为 Vykor 1.2.35。安装需要 ui:render/ui:invoke-own-tools，调用继续检查实际工具权限和会话限制。
 
 ## 常驻页面边界
 
@@ -126,4 +125,4 @@ document.querySelector("#read-plan").addEventListener("click", async () => {
 
 官方 1.1.2 的实验能力 schema 会剥离自定义 namespace，当前不装配 widgetState。窗口关闭或重启不保证表单恢复；跨重启业务数据由插件自行使用原 dataDir 保存。页面没有 Node、preload、父 DOM、文件、网络、子 frame、任意 IPC 或剪贴板权限。不要手写通信协议或用 innerHTML 渲染用户数据。
 
-页面通过官方 `App` 构造函数的 `availableDisplayModes` 声明显示模式。宿主根据握手结果选择支持的模式；省略按 inline 处理，inline-only 页面也统一进入右侧面板，不恢复聊天内嵌 UI。fullscreen 受右侧面板边界约束，更大空间使用宿主面板最大化。切换位置同步 hostContext，保留同一 iframe 和草稿。
+页面通过官方 `App` 的 `availableDisplayModes` 声明显示模式。宿主按页面槽位决定位置，并按握手结果选择显示模式。页签隐藏时，Vykor 通过 `hostContext.containerDimensions` 的零宽高通知页面。同步大小或切换可见性保留当前 iframe 和草稿。

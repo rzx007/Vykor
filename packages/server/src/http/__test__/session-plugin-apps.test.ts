@@ -108,6 +108,7 @@ it("projects an actual successful Native model result and retrieves appData only
   expect(part.metadata.pluginAppSource).toMatchObject({ pluginId: h.pluginId, backendKind: "native-tools", toolName: "SaveDocument" });
   const opened = await h.pluginApps.openToolResult(h.session.id, part.id);
   expect(opened.app.id).toBe(h.opened.app.id);
+  expect(opened.surface).toEqual(h.opened.surface);
   const initial = await h.pluginApps.initialResult(opened.source, opened.lease!, part.id);
   expect(initial.result.structuredContent).toEqual({ value: "model" });
   expect(initial.result).not.toHaveProperty("metadata");
@@ -127,6 +128,7 @@ it("opens an MCP App from a successful model call through the checked MCP proxy"
     toolName: "mcp__notes__save", sourceToolName: "McpToolCall" });
   const opened = await h.pluginApps.openToolResult(h.session.id, part.id);
   expect(opened.app.id).toBe(h.opened.app.id);
+  expect(opened.surface).toEqual(h.opened.surface);
   await expect(h.pluginApps.initialResult(opened.source, opened.lease!, part.id)).resolves.toMatchObject({
     arguments: { value: "model" },
     result: { structuredContent: { value: "model" }, _meta: { private: "page only" } },
@@ -161,11 +163,14 @@ afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await 
 it.each(["native-tools", "mcp-server"] as const)("mounts %s catalog/resources, capabilities and safe snapshot/SSE app revisions", async kind => {
   const h = await pluginAppHarness(kind); cleanups.push(h.close);
   expect((await h.client().protocol.capabilities()).features.pluginApps).toBe(1);
-  expect((await h.pluginApps.catalog(h.session.id)).backends[0]?.backendKind).toBe(kind);
+  expect((await h.pluginApps.catalog(h.session.id)).backends[0]).toMatchObject({
+    backendKind: kind, surfaces: [{ id: "editor", placement: expect.stringMatching(/^(conversation\.view|tools\.panel)$/) }],
+  });
+  expect((await h.pluginApps.prepare(h.opened.source)).surface).toEqual(h.opened.surface);
   const listed = await h.raw(`/sessions/${encodeURIComponent(h.session.id)}/plugin-apps`);
   expect(listed.status).toBe(200);
   expect(await listed.json()).toMatchObject({ apps: [{ app: h.opened.app }] });
-  expect((await h.pluginApps.readResource(h.opened.source, h.opened.lease!, "ui://fixture/panel.html")).contents).toHaveLength(1);
+  expect((await h.pluginApps.readResource(h.opened.source, h.opened.lease!, h.opened.app.resourceUri)).contents).toHaveLength(1);
   const list = await h.pluginApps.listResources(h.opened.source, h.opened.lease!); expect(list.resources).toHaveLength(1);
   expect((await h.pluginApps.listResourceTemplates(h.opened.source, h.opened.lease!)).resourceTemplates).toEqual([]);
   if (kind === "native-tools") {
@@ -205,7 +210,8 @@ it("allows only verified static Native resources after invoke approval is withdr
   const view = await h.pluginApps.prepare(h.opened.source);
   expect(view.availability).toMatchObject({ canReadResource: true, canInvokeTools: false, canMessage: false });
   expect(view.lease).toBeUndefined();
-  expect((await h.pluginApps.readResource(view.source, undefined, "ui://fixture/panel.html")).contents).toHaveLength(1);
+  expect(view.surface).toEqual(h.opened.surface);
+  expect((await h.pluginApps.readResource(view.source, undefined, h.opened.app.resourceUri)).contents).toHaveLength(1);
   await expect(h.pluginApps.listResources(view.source, undefined, "unsupported")).rejects.toMatchObject({ status: 400, body: { error: "应用请求无效或已失效" } });
   await expect(h.pluginApps.listResourceTemplates(view.source, undefined, "unsupported")).rejects.toMatchObject({ status: 400, body: { error: "应用请求无效或已失效" } });
   await expect(h.pluginApps.invoke(h.request)).rejects.toMatchObject({ status: 409 });
@@ -213,6 +219,6 @@ it("allows only verified static Native resources after invoke approval is withdr
     Object.values(store.plugins).forEach(plugin => { plugin.enabled = false; });
   });
   expect((await h.pluginApps.prepare(view.source)).availability.canReadResource).toBe(false);
-  await expect(h.pluginApps.readResource(view.source, undefined, "ui://fixture/panel.html")).rejects.toMatchObject({ status: 409 });
+  await expect(h.pluginApps.readResource(view.source, undefined, h.opened.app.resourceUri)).rejects.toMatchObject({ status: 409 });
   expect(h.effects()).toBe(0); expect(h.modelCalls()).toBe(0);
 }, 30_000);

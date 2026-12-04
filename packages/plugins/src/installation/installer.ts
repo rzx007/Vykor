@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 import { validateNativePlugin } from "../manifest/validate.js";
 import type { PluginDiagnostic } from "../shared/diagnostics.js";
 import type { VykorPluginManifestV1 } from "../shared/types.js";
+import type { LoadedDesktopContributions } from "../components/desktop.js";
 import {
   computePluginBehaviorDigest,
   materializePluginCache,
@@ -24,9 +25,13 @@ import {
 
 export function requestedPluginPermissions(
   manifest: VykorPluginManifestV1,
+  desktop?: LoadedDesktopContributions,
 ): string[] {
   const result = new Set<string>();
-  if (manifest.components.desktop) result.add("desktop:render");
+  const hasApps = desktop?.contributions.some(entry => entry.mcpApp) ?? false;
+  if (manifest.components.desktop && (!hasApps || desktop?.settings?.length || desktop?.contributions.some(entry => !entry.mcpApp))) {
+    result.add("desktop:render");
+  }
   for (const [category, permissions] of Object.entries(
     manifest.permissions ?? {},
   )) {
@@ -38,7 +43,7 @@ export function requestedPluginPermissions(
       for (const permission of tool.permissions ?? [])
         result.add(`tool:${permission}`);
   }
-  if (manifest.components.apps?.length) {
+  if (hasApps) {
     result.add("ui:render");
     result.add("ui:invoke-own-tools");
   }
@@ -120,7 +125,7 @@ async function installNativePlugin(
   const validation = await validateNativePlugin(sourcePath);
   if (validation.status === "invalid" || !validation.plugin)
     return { status: "invalid", diagnostics: validation.diagnostics };
-  const requested = requestedPluginPermissions(validation.plugin.manifest);
+  const requested = requestedPluginPermissions(validation.plugin.manifest, validation.plugin.desktop);
   const approved = [...new Set(input.approvedPermissions)].sort();
   const unknown = approved.filter(
     (permission) => !requested.includes(permission),

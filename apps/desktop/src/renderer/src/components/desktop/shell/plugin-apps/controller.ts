@@ -64,7 +64,10 @@ export class PluginAppController {
     if (signal.aborted || this.closed || !this.visible) cancel()
     try {
       if (!this.visible && !signal.aborted && !this.closed) throw hiddenToolError()
-      if (abort.signal.aborted || (needsConfirmation && !await this.confirm(request, abort.signal))) { cancel(); throw new Error("操作已取消") }
+      if (abort.signal.aborted || (needsConfirmation && !await this.confirm(request, abort.signal))) {
+        cancel()
+        throw new McpError(ErrorCode.InvalidRequest, "操作已取消", { code: "plugin_app_cancelled", notAccepted: true })
+      }
       this.assertInteraction(true)
       if (abort.signal.aborted) throw new Error("操作已取消")
       this.confirming.delete(request.requestId)

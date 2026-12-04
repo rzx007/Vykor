@@ -1,6 +1,7 @@
 import { RESERVED_SHELL_TOOL_NAMES } from "@vykor/agent-contracts";
 import type { MutableToolRegistry as IToolRegistry } from "@vykor/agent-contracts";
 import type { LoadedNativePlugin, PluginDiagnostic } from "@vykor/plugins";
+import type { PluginAppNativeToolDefinition } from "@vykor/plugin-contracts/manifest";
 import { formatNativeToolAuditEvent, NativeToolCallGuard, type NativeToolAuditEvent } from "./guard.js";
 import { NativeToolHost, NativeToolHostError, type NativeToolHostState } from "./tool-host.js";
 import { beginNativeToolRuntimeStatus } from "./status.js";
@@ -94,8 +95,15 @@ export async function activateNativePluginTools(
     if (plugin.components.apps && plugin.components.apps.status !== "loaded") {
       throw new NativeToolHostError("plugin_app_invalid_definition", "Plugin app declarations are invalid.");
     }
-    const appTools = new Map((plugin.components.apps?.value ?? []).flatMap(app =>
-      app.definition.backends.flatMap(backend => backend.kind === "native-tools" ? backend.tools.map(tool => [tool.tool, tool] as const) : [])));
+    const appTools = new Map<string, PluginAppNativeToolDefinition>();
+    for (const app of plugin.components.apps?.value ?? []) {
+      for (const backend of app.definition.backends) {
+        if (backend.kind !== "native-tools") continue;
+        for (const tool of backend.tools) {
+          if (!appTools.get(tool.tool)?.ui) appTools.set(tool.tool, tool);
+        }
+      }
+    }
     // Check all mappings before registering anything. Never resolve a name from another plugin or builtin.
     for (const name of appTools.keys()) {
       if (!definitions.some(definition => definition.name === name)) {

@@ -43,6 +43,7 @@ export class PluginAppPageManager {
   private pendingReveal?: { page: ResidentAppPage; epoch: number }
   private activeSessionId?: string | null
   panelRequest?: AppPanelRequest
+  conversationRequest?: AppPanelRequest
   constructor(
     readonly api: DesktopPluginAppsAPI,
     private readonly confirm: AppConfirmation,
@@ -92,7 +93,9 @@ export class PluginAppPageManager {
     this.autoRevealed.add(page.id)
     this.navigationEpoch++
     this.pendingReveal = undefined
-    this.panelRequest = { sequence: ++this.sequence, pageId: page.id, sessionId: page.controller.state.source.sessionId }
+    const request = { sequence: ++this.sequence, pageId: page.id, sessionId: page.controller.state.source.sessionId }
+    if (page.controller.state.surface?.placement === "conversation.view") this.conversationRequest = request
+    else this.panelRequest = request
     this.emit()
   }
   async resultTitle(sessionId: string, origin: unknown): Promise<string> {
@@ -111,7 +114,7 @@ export class PluginAppPageManager {
   private add(mount: PluginAppMount, title: string): ResidentAppPage {
     const prior = this.pages.find(page => page.id === mount.mountId)
     if (prior) return prior
-    const page: ResidentAppPage = { id: mount.mountId, title, controller: new PluginAppController(mount, this.api, (request, signal) => this.confirm(request, signal, {
+    const page: ResidentAppPage = { id: mount.mountId, title: mount.state.surface?.title ?? title, controller: new PluginAppController(mount, this.api, (request, signal) => this.confirm(request, signal, {
       title: page.title, pluginId: mount.state.app.pluginId, sessionId: mount.state.source.sessionId,
       description: "toolName" in request ? page.controller.state.tools?.find(tool => tool.name === request.toolName)?.description : undefined,
     })),
@@ -154,6 +157,13 @@ export class PluginAppPageManager {
       throw error
     }
   }
+  async openFromMenu(sessionId: string, pluginId: string, surfaceId: string, title: string): Promise<ResidentAppPage | undefined> {
+    const epoch = this.navigationEpoch
+    const page = await this.open(sessionId, pluginId, surfaceId, title)
+    if (epoch !== this.navigationEpoch) return
+    this.focus(page)
+    return page
+  }
   async mount(source: { sessionId: string; appId: string }, title: string): Promise<ResidentAppPage> { return this.add(await this.api.mount(source), title) }
   async openToolResult(sessionId: string, sourcePartId: string, focusOnlyIfMounted = false): Promise<ResidentAppPage> {
     const key = `${sessionId}:${sourcePartId}:${focusOnlyIfMounted}`
@@ -168,8 +178,8 @@ export class PluginAppPageManager {
     const { mounted, initial } = await this.api.openToolResult({ sessionId, sourcePartId })
     const existing = this.pages.find(page => page.id === mounted.mountId)
     const page = existing ?? this.add(mounted, "插件应用")
-    // 名称查询不能阻塞结果投递，否则目录响应反序会把新结果倒退为旧结果。
-    void this.resultTitle(sessionId, mounted.state.app).then(title => {
+    // Older results may have only a resource origin. Resolve their name without blocking delivery.
+    if (!mounted.state.surface) void this.resultTitle(sessionId, mounted.state.app).then(title => {
       if (title !== "插件应用" && this.pages.includes(page) && page.title !== title) { page.title = title; this.emit() }
     })
     page.sourceParts ??= new Set()
@@ -192,7 +202,7 @@ export class PluginAppPageManager {
       this.autoRevealed.add(page.id)
       this.revealAutomatically(page, epoch)
     }
-    if (!live) this.focus(page)
+    if (!live && epoch === this.navigationEpoch) this.focus(page)
     return page
   }
   place(id: string, rect: DOMRect | null, anchor?: symbol, mode: AppDisplayMode = "inline"): void {
@@ -217,7 +227,7 @@ export class PluginAppPageManager {
     const changed = page.visible !== !!rect
     page.visible = !!rect
     page.controller.setVisible(!!rect)
-    if (rect) page.transport?.setDisplayMode(mode)
+    page.transport?.setPlacement(mode, rect)
     const element = page.element
     if (element) {
       element.dataset.displayMode = mode

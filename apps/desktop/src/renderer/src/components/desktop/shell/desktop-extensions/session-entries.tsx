@@ -33,13 +33,16 @@ export function ConversationExtensionTabs() {
   const selected = session.views.find(
     (view) => view.id === session.selected && view.sessionId === session.sessionId
   )
+  const app = session.selectedApp?.controller.state
+  const selectedAppEntry = app && entries.find((entry) => entry.mcpApp && entry.pluginId === app.app.pluginId && entry.id === app.surface?.id)
+  const selectedEntry = selectedAppEntry ?? selected?.entry
   const indicatorStyle = "inset-x-2.5 bottom-0 h-0.5 rounded-full bg-primary"
   const tabStyle = "mb-0 h-8 min-h-8 gap-1.5 px-2.5 py-0 text-xs"
   return (
     <Tabs
       variant="underline"
       className="conversation-tabs min-w-0 shrink-0 px-2 shadow-[inset_0_-1px_var(--border)]"
-      value={selected ? desktopExtensionKey(selected.entry) : "chat"}
+      value={selectedEntry ? desktopExtensionKey(selectedEntry) : "chat"}
       onValueChange={(value) => {
         if (value === "chat") return session.selectChat()
         const entry = entries.find((item) => desktopExtensionKey(item) === value)
@@ -71,6 +74,7 @@ export function ConversationExtensionTabs() {
           )
         })}
       </TabsList>
+      {session.openError?.placement === "conversation.view" && <p role="alert" className="text-xs text-destructive">{session.openError.message}</p>}
     </Tabs>
   )
 }

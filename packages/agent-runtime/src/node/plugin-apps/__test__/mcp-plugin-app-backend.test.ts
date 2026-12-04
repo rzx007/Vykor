@@ -13,12 +13,12 @@ const roots: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
 const definition = { id: "notes", kind: "mcp-server" as const, server: "notes" };
-const metadata: NativeAppMetadata = { declaredManifest: "./ui/apps.json", definitionDigest: "definition-digest", resources: [],
+const metadata: NativeAppMetadata = { declaredManifest: "./ui/desktop.json", definitionDigest: "definition-digest", resources: [],
   definition: { schemaVersion: 1, backends: [definition], surfaces: [
     { id: "notes", title: "Notes", backend: "notes", resourceUri: "ui://notes/panel.html", availability: "session" },
   ] } };
 
-async function connect() {
+async function connect(resourceUri?: string, modelVisible = false) {
   const root = await mkdtemp(join(tmpdir(), "vykor-mcp-app-")); roots.push(root);
   const entry = join(root, "server.mjs");
   await writeFile(entry, `
@@ -29,7 +29,7 @@ async function connect() {
       const request = JSON.parse(line); if (request.id === undefined) return;
       switch (request.method) {
         case "initialize": return send(request.id, { protocolVersion: "2024-11-05", capabilities: { tools: {}, resources: {} }, serverInfo: { name: "notes", version: "1" } });
-        case "tools/list": return send(request.id, { tools: [{ name: "save", description: "save", inputSchema: { type: "object" }, _meta: { ui: { visibility: ["app"] } } }] });
+        case "tools/list": return send(request.id, { tools: [{ name: "save", description: "save", inputSchema: { type: "object" }, _meta: { ui: ${JSON.stringify({ visibility: modelVisible ? ["model", "app"] : ["app"], ...(resourceUri ? { resourceUri } : {}) })} } }] });
         case "resources/list": return send(request.id, { resources: [{ uri: "ui://notes/panel.html", name: "panel", mimeType: "text/html;profile=mcp-app" }] });
         case "resources/templates/list": return send(request.id, { resourceTemplates: [] });
         case "resources/read": return send(request.id, { contents: [{ uri: request.params.uri, mimeType: "text/html;profile=mcp-app", text: "<!doctype html><p>Notes</p>" }] });
@@ -55,6 +55,20 @@ async function connect() {
 }
 
 describe("MCP app captured generation", () => {
+  it.each([
+    ["ui://notes/panel.html", true, ["mcp__notes__save"]],
+    ["ui://notes/unmapped.html", true, []],
+    ["ui://notes/panel.html", false, []],
+  ] as const)(
+    "checks the app resource (%s) and model visibility (%s) before associating results", async (uri, modelVisible, origins) => {
+      const { manager, capture } = await connect(uri, modelVisible);
+      try {
+        const backend = capture();
+        expect([...backend.tools.keys()]).toEqual(["save"]);
+        expect([...backend.originTools!.keys()]).toEqual(origins);
+      } finally { await manager.disconnectAll(); }
+    });
+
   it("uses the exact installed binding once and preserves raw page data, with resource-only access to the original client", async () => {
     const { manager, registry, installedTools, capture } = await connect();
     try {

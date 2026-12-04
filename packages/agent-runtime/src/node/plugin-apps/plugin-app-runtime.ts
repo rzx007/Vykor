@@ -3,6 +3,7 @@ import type { NodeRunToolBinding as RunToolBinding } from "../runtime/node-runti
 import { randomUUID } from "node:crypto";
 
 import type { PluginAppToolOrigin, PluginAppToolPolicy, PluginAppHostBinding, PluginAppRuntimeLease, PluginAppRuntimeSource, PluginAppHostInvocation, PluginAppToolDescriptor } from "@vykor/plugin-contracts/runtime";
+import type { PluginAppSurfaceDefinition } from "@vykor/plugin-contracts/manifest";
 import { copyPluginAppJson, PluginAppBindingError } from "@vykor/plugin-contracts/runtime-data";
 import { capturedAppToolPolicy } from "./policy.js";
 import type { CapturedPluginAppBackend, PluginAppBackendCatalogue, PluginAppBackendPort } from "./plugin-app-backends.js";
@@ -12,6 +13,7 @@ export interface PluginAppRuntimeFacts {
   enabled: boolean; renderApproved: boolean; invokeApproved: boolean;
   snapshot: "valid" | "missing" | "changed";
   resourceAvailable: boolean; toolsAvailable: boolean; backendGeneration?: string;
+  surface?: PluginAppSurfaceDefinition;
   isCurrent(): boolean;
 }
 /** The host can inspect resources and opaque credentials, never executable captures. */
@@ -38,9 +40,7 @@ function matches(app: PluginAppHostBinding, capture: CapturedPluginAppBackend): 
   return app.pluginId === capture.pluginId && app.pluginVersion === capture.pluginVersion
     && app.pluginDigest === capture.pluginDigest && app.definitionDigest === capture.definitionDigest
     && app.backendId === capture.definition.id && app.backendKind === capture.definition.kind
-    && (capture.surfaces.some(s => s.resourceUri === app.resourceUri)
-      || (capture.definition.kind === "native-tools" && capture.definition.resources.some(r => r.uri === app.resourceUri))
-      || [...(capture.originTools ?? capture.tools).values()].some(t => t.definition.ui?.resourceUri === app.resourceUri));
+    && capture.surfaces.some(s => s.resourceUri === app.resourceUri);
 }
 function sameCapture(a: CapturedPluginAppBackend, b: CapturedPluginAppBackend): boolean {
   return a.port.isCurrent() && a.port.generation === b.port.generation && a.pluginDataWriteApproved === b.pluginDataWriteApproved && a.tools.size === b.tools.size
@@ -66,6 +66,7 @@ export class PluginAppRuntime {
         const capture = await this.catalogue?.capture(origin.pluginId, origin.backendId);
         if (!capture || !capture.port.isCurrent() || capture.pluginVersion !== origin.pluginVersion || capture.pluginDigest !== origin.pluginDigest
           || capture.definitionDigest !== origin.definitionDigest || capture.definition.kind !== origin.backendKind
+          || !capture.surfaces.some(surface => surface.resourceUri === origin.resourceUri)
           || ![...(capture.originTools ?? capture.tools).values()].some(binding => binding.definition.name === origin.toolName && binding.definition.ui?.resourceUri === origin.resourceUri)) return undefined;
         return this.host.list().find(item => item.pluginId === origin.pluginId && item.backendId === origin.backendId);
       },
@@ -103,7 +104,7 @@ export class PluginAppRuntime {
       const exact = capture && [...(capture.originTools ?? capture.tools).values()].find(tool => tool.definition.name === binding.definition.name
         && tool.definitionIdentity === binding.definitionIdentity && tool.definition.execute === binding.definition.execute
         && tool.source?.kind === binding.source?.kind && tool.source?.id === binding.source?.id);
-      if (capture?.port.isCurrent() && exact?.definition.ui?.resourceUri) matches.push({ pluginId: capture.pluginId, pluginVersion: capture.pluginVersion,
+      if (capture?.port.isCurrent() && exact?.definition.ui?.resourceUri && capture.surfaces.some(surface => surface.resourceUri === exact.definition.ui?.resourceUri)) matches.push({ pluginId: capture.pluginId, pluginVersion: capture.pluginVersion,
         pluginDigest: capture.pluginDigest, definitionDigest: capture.definitionDigest, backendId: capture.definition.id, backendKind: capture.definition.kind,
         resourceUri: exact.definition.ui.resourceUri, toolName: exact.definition.name });
     }
@@ -124,6 +125,7 @@ export class PluginAppRuntime {
     this.#captures.set(app.instanceId, { identity: identity(app), capture });
     return { enabled: true, renderApproved: true, invokeApproved: true, snapshot: "valid",
       resourceAvailable: true, toolsAvailable: [...capture.tools.keys()].some(name => capture.isCurrentTool(name)),
+      surface: capture.surfaces.find(surface => surface.resourceUri === app.resourceUri),
       backendGeneration: capture.port.generation, isCurrent: () => capture.port.isCurrent() && this.#captures.get(app.instanceId)?.capture === capture };
   }
   private issue(app: PluginAppHostBinding, generation: string): PluginAppRuntimeLease {

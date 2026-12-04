@@ -5,6 +5,7 @@ import {
 import {
   PluginAppPanel,
   PluginAppCatalog,
+  PluginAppCloseDialog,
 } from "@renderer/components/desktop/shell/plugin-apps/panel"
 import type * as React from "react"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
@@ -297,7 +298,7 @@ export function UtilityPanel({
       (activeWorkspaceIsGit === true || tab.tool !== "review")
   )
   const appTabs: UtilityTab[] = appPages
-    .filter((page) => page.controller.state.source.sessionId === activeSessionId)
+    .filter((page) => page.controller.state.source.sessionId === activeSessionId && page.controller.state.surface?.placement !== "conversation.view")
     .map((page) => ({ id: "plugin-app:" + page.id, tool: "plugin-app", title: page.title }))
   const extensionTabs: UtilityTab[] = (extensions?.views ?? [])
     .filter(view => view.sessionId === activeSessionId && view.entry.placement === "tools.panel")
@@ -887,36 +888,13 @@ export function UtilityPanel({
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-        <AlertDialog
+        <PluginAppCloseDialog
           open={close.request?.phase === "apps"}
-          onOpenChange={(next) => {
-            if (!next) close.cancel()
-          }}
-        >
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>关闭插件应用？</AlertDialogTitle>
-              <AlertDialogDescription>
-                页面中的未保存草稿将丢失，其他窗口也会停止使用此应用。
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            {close.request?.phase === "apps" && close.request.error ? (
-              <Alert variant="destructive">
-                <AlertDescription>{close.request.error}</AlertDescription>
-              </Alert>
-            ) : null}
-            <AlertDialogFooter>
-              <AlertDialogCancel disabled={close.request?.busy}>返回</AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                disabled={close.request?.busy}
-                onClick={() => void close.confirmApp()}
-              >
-                关闭应用
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+          busy={!!close.request?.busy}
+          error={close.request?.phase === "apps" ? close.request.error : undefined}
+          onCancel={close.cancel}
+          onConfirm={() => void close.confirmApp()}
+        />
         <UtilityPanelTabStrip
           extensions={panelOptions}
           scopeId={scopeId}
@@ -933,6 +911,7 @@ export function UtilityPanel({
           onToggleMaximized={onToggleMaximized}
           onClosePanel={() => (beforeCollapseRef ? onClose() : leaveImage(onClose))}
         />
+        {extensions?.openError?.placement === "tools.panel" && <p role="alert" className="px-3 py-2 text-xs text-destructive">{extensions.openError.message}</p>}
 
         <div className="relative min-h-0 flex-1 bg-conversation">
           {open && activeTab?.tool === "desktop-extension" && <SessionViewAnchor id={activeTab.id.slice("desktop-extension:".length)} />}

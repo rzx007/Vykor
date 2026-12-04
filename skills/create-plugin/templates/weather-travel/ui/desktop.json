@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 1,
+  "slots": {
+    "tools.panel": [
+      {
+        "id": "weather-travel",
+        "title": "天气与出行助手",
+        "html": "./dist/ui/panel.html",
+        "mcpApp": {
+          "tools": [
+            {
+              "tool": "WeatherTravelSearchPlaces",
+              "visibility": [
+                "model",
+                "app"
+              ],
+              "showResult": true
+            },
+            {
+              "tool": "WeatherTravelGetForecast",
+              "visibility": [
+                "model",
+                "app"
+              ],
+              "showResult": true
+            },
+            {
+              "tool": "WeatherTravelReadPlan",
+              "visibility": [
+                "model",
+                "app"
+              ],
+              "showResult": true
+            },
+            {
+              "tool": "WeatherTravelApplyPlanOperations",
+              "visibility": [
+                "model",
+                "app"
+              ],
+              "showResult": true
+            },
+            {
+              "tool": "WeatherTravelSavePlanDraft",
+              "visibility": [
+                "app"
+              ],
+              "authorization": "plugin-data-write"
+            },
+            {
+              "tool": "WeatherTravelReadFavorites",
+              "visibility": [
+                "model",
+                "app"
+              ],
+              "showResult": true
+            },
+            {
+              "tool": "WeatherTravelSetFavorite",
+              "visibility": [
+                "app"
+              ],
+              "authorization": "plugin-data-write"
+            },
+            {
+              "tool": "WeatherTravelExportPlan",
+              "visibility": [
+                "model",
+                "app"
+              ],
+              "showResult": true
+            },
+            {
+              "tool": "WeatherTravelGetOperation",
+              "visibility": [
+                "model",
+                "app"
+              ],
+              "showResult": true
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

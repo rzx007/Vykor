@@ -24,7 +24,14 @@ export interface PluginAppAvailability {
   canMessage: boolean;
   reason?: "closed" | "revoked" | "session-unavailable" | "snapshot-changed" | "permission-missing" | "runtime-unavailable" | "action-unconfirmed";
 }
-export interface PluginAppResponse { source: PluginAppSource; app: PluginAppRecord; availability: PluginAppAvailability; lease?: PluginAppRuntimeLease; tools?: PluginAppToolDescriptor[] }
+export interface PluginAppResponse {
+  source: PluginAppSource;
+  app: PluginAppRecord;
+  availability: PluginAppAvailability;
+  lease?: PluginAppRuntimeLease;
+  tools?: PluginAppToolDescriptor[];
+  surface?: PluginAppSurfaceDefinition;
+}
 export interface PluginAppListResponse { apps: PluginAppResponse[] }
 export interface PluginAppCatalogResponse {
   backends: Array<{

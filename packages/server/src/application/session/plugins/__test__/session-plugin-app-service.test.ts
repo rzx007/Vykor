@@ -17,7 +17,7 @@ function setup() {
   store.sessions.create({ id: "s", cwd: dir, model: "m" });
   const descriptor: PluginAppBackendDescriptor = {
     pluginId: "notes", pluginVersion: "1", pluginDigest: "p", definitionDigest: "d", backendId: "notes", backendKind: "native-tools",
-    surfaces: [{ id: "notes", title: "Notes", backend: "notes", resourceUri: "ui://notes", availability: "session" }],
+    surfaces: [{ id: "notes", title: "Notes", backend: "notes", resourceUri: "ui://notes", availability: "session", placement: "conversation.view" }],
   };
   const facts: PluginAppCurrentFacts = { enabled: true, renderApproved: true, invokeApproved: true, snapshot: "valid", resourceAvailable: true, toolsAvailable: true,
     backendGeneration: "g1", isCurrent: () => true };
@@ -63,7 +63,7 @@ describe("session plugin app lifecycle", () => {
     await expect(service.materializeComposerContexts("s", [context])).rejects.toThrow();
   });
   it("opens a surface without any tool Run or fake Part and reuses the durable identity", async () => {
-    const { store, service } = setup();
+    const { store, service, descriptor } = setup();
     const first = await service.open("s", { pluginId: "notes", surfaceId: "notes" });
     const second = await service.open("s", { pluginId: "notes", surfaceId: "notes" });
     expect(second.source).toEqual(first.source);
@@ -73,6 +73,8 @@ describe("session plugin app lifecycle", () => {
     expect(store.runs.listRuns("s")).toEqual([]);
     expect(store.conversations.listMessages("s")).toEqual([]);
     expect(first.app.origin).toEqual({ kind: "surface", surfaceId: "notes" });
+    expect(first.surface).toEqual(expect.objectContaining({ id: "notes", placement: "conversation.view" }));
+    expect((await service.listSurfaces("s"))[0]?.surfaces).toEqual(descriptor.surfaces);
   });
 
   it("keeps unknown and unverifiable last operations blocked across close/reopen", async () => {
@@ -128,7 +130,7 @@ describe("session plugin app lifecycle", () => {
 it("keeps distinct manifests of one plugin open and revokes both after plugin upgrade", async () => {
   const h = setup();
   h.descriptors.push({ ...h.descriptor, backendId: "second", definitionDigest: "separate-manifest",
-    surfaces: [{ id: "second", title: "Second", backend: "second", resourceUri: "ui://second", availability: "session" }] });
+    surfaces: [{ id: "second", title: "Second", backend: "second", resourceUri: "ui://second", availability: "session", placement: "tools.panel" }] });
   const first = await h.service.open("s", { pluginId: "notes", surfaceId: "notes" });
   const second = await h.service.open("s", { pluginId: "notes", surfaceId: "second" });
   expect(h.store.pluginApps.get(first.app.id)?.status).toBe("open");

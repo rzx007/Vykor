@@ -66,7 +66,7 @@ export function captureAppToolBindings(input: PluginAppBackendCaptureInput, name
     const owned = input.definition.kind === "native-tools"
       ? source?.kind === "plugin" && source.id === input.pluginId
       : source?.kind === "mcp" && source.id === input.definition.server;
-    if (!definition || !owned || (!originOnly && !isToolVisibleTo(definition, "app"))) continue;
+    if (!definition || !owned || !isToolVisibleTo(definition, originOnly ? "model" : "app")) continue;
     bindings.push([name, Object.freeze({ ownerPluginId: input.pluginId, definition: immutableCopy(definition),
       source, ...(serverId ? { serverId } : {}), definitionIdentity: toolDefinitionIdentity(definition),
       invoke: definition.execute.bind(definition) })]);

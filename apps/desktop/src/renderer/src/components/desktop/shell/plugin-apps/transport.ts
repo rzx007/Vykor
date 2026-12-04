@@ -18,13 +18,14 @@ export class PluginAppTransport {
   private resourcesDirty = false
   private displayMode: "inline" | "fullscreen" = "inline"
   private modes: AppDisplayMode[] = ["inline"]
+  private dimensions = { width: 0, height: 0 }
   constructor(readonly frame: HTMLIFrameElement, readonly controller: PluginAppController, private readonly placement?: Pick<ResidentAppPage, "onModes" | "requestDisplayMode">) {
     this.bridge = new AppBridge(null, { name: "Vykor Desktop", version: "1.0.0" }, {
       ...(typeof controller.api.prepareMessage === "function" && typeof controller.api.submitMessage === "function" && controller.state.availability.canMessage ? { message: { text: {} } } : {}),
       ...(typeof controller.api.updateModelContext === "function" ? { updateModelContext: { text: {}, structuredContent: {} } } : {}),
       ...(controller.state.availability.canInvokeTools ? { serverTools: {} } : {}),
       ...(controller.state.availability.canReadResource ? { serverResources: {} } : {}),
-    }, { hostContext: { ...readHostContext(), availableDisplayModes: ["inline"] } })
+    }, { hostContext: { ...readHostContext(), availableDisplayModes: ["inline"], containerDimensions: this.dimensions } })
     installAppHandlers(this.bridge, controller)
     this.bridge.onrequestdisplaymode = async ({ mode }) => {
       controller.assertInteraction()
@@ -81,12 +82,15 @@ export class PluginAppTransport {
       }
     } finally { this.flushing = false }
   }
-  setDisplayMode(mode: AppDisplayMode): void {
-    if (!this.initialized || !this.modes.includes(mode)) throw new Error("plugin_app_display_mode_unavailable")
-    if (mode === this.displayMode) return
-    this.displayMode = mode; this.updateContext()
+  setPlacement(mode: AppDisplayMode, rect: DOMRect | null): void {
+    const width = rect?.width ?? 0, height = rect?.height ?? 0
+    const displayMode = rect ? mode : this.displayMode
+    if (displayMode === this.displayMode && width === this.dimensions.width && height === this.dimensions.height) return
+    this.displayMode = displayMode
+    this.dimensions = { width, height }
+    this.updateContext()
   }
-  updateContext(context: McpUiHostContext = readHostContext()): void { if (!this.closed) this.bridge.setHostContext({ ...context, displayMode: this.displayMode, availableDisplayModes: this.modes }) }
+  updateContext(context: McpUiHostContext = readHostContext()): void { if (!this.closed) this.bridge.setHostContext({ ...context, displayMode: this.displayMode, availableDisplayModes: this.modes, containerDimensions: this.dimensions }) }
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true

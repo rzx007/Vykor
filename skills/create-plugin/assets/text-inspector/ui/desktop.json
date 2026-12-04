@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "slots": {
+    "tools.panel": [
+      {
+        "id": "text-inspector",
+        "title": "文本格式检查",
+        "html": "./ui/panel.html",
+        "mcpApp": {
+          "tools": [
+            {
+              "tool": "TextInspectorCheck",
+              "visibility": [
+                "model",
+                "app"
+              ],
+              "showResult": true
+            },
+            {
+              "tool": "TextInspectorPreview",
+              "visibility": [
+                "model",
+                "app"
+              ],
+              "showResult": true
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

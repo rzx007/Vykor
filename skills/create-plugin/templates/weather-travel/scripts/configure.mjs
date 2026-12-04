@@ -22,7 +22,7 @@ export async function configure(root = defaultRoot) {
   const { config, serverName } = await readBuildConfig(root);
   const name = key => `${config.toolPrefix}${key}`;
   const resourceUri = `ui://${config.name}/panel`;
-  const policies = ["SavePlanDraft", "SetFavorite"].map(key => ({ tool: name(key), authorization: "plugin-data-write" }));
+  const writeTools = ["SavePlanDraft", "SetFavorite"];
   const manifest = {
     schemaVersion: 1, id: config.id, name: config.name, version: config.version,
     displayName: config.displayName, license: "MIT", icon,
@@ -33,9 +33,9 @@ export async function configure(root = defaultRoot) {
       { title: "整理出行备忘", prompt: `请先读取${config.displayName}当前出行备忘的最新版本，再根据我引用的条目整理安排，保留其他条目和原有 ID；不要直接导出文件。` },
     ],
     permissions: { pluginData: ["write"], network, filesystem: ["workspace:write"] },
-    components: { apps: ["./ui/apps.json"], skills: ["./skills/weather/SKILL.md"] },
+    components: { desktop: "./ui/desktop.json", skills: ["./skills/weather/SKILL.md"] },
   };
-  let backend;
+  const page = { id: config.name, title: config.displayName };
   if (config.backend === "native") {
     manifest.runtime = { engine: "node", isolation: "process" };
     manifest.components.tools = [
@@ -43,14 +43,20 @@ export async function configure(root = defaultRoot) {
       { entry: "./dist/native/data.mjs", runtime: "node", permissions: [] },
       { entry: "./dist/native/export.mjs", runtime: "node", permissions: ["filesystem:workspace:write"] },
     ];
-    backend = {
-      id: "weather", kind: "native-tools", resources: [{ uri: resourceUri, entry: "./dist/ui/panel.html" }],
-      tools: definitions.map(tool => ({ tool: name(tool.key), visibility: tool.visibility, ui: { resourceUri } })),
-      toolPolicies: policies,
+    page.html = "./dist/ui/panel.html";
+    page.mcpApp = {
+      tools: definitions.map(({ key, visibility }) => ({
+        tool: name(key), visibility,
+        ...(visibility.includes("model") ? { showResult: true } : {}),
+        ...(writeTools.includes(key) ? { authorization: "plugin-data-write" } : {}),
+      })),
     };
   } else {
     manifest.components.mcpServers = ["./mcp.json"];
-    backend = { id: "weather", kind: "mcp-server", server: serverName, toolPolicies: policies };
+    page.mcpApp = {
+      server: serverName, resourceUri,
+      toolPolicies: writeTools.map(key => ({ tool: name(key), authorization: "plugin-data-write" })),
+    };
     await writeFile(resolve(root, "mcp.json"), json({ servers: { [serverName]: {
       type: "stdio", command: "node", args: ["dist/server.mjs"], cwd: "${VYKOR_PLUGIN_ROOT}",
       env: { VYKOR_WEATHER_DATA_DIR: "${VYKOR_PLUGIN_DATA_DIR}", VYKOR_WEATHER_SESSION: "${VYKOR_SESSION_ID}", VYKOR_WEATHER_WORKSPACE: "${VYKOR_WORKSPACE_ROOT}" },
@@ -59,8 +65,6 @@ export async function configure(root = defaultRoot) {
   await mkdir(resolve(root, ".vykor-plugin"), { recursive: true });
   await mkdir(resolve(root, "ui"), { recursive: true });
   await writeFile(resolve(root, ".vykor-plugin/plugin.json"), json(manifest));
-  await writeFile(resolve(root, "ui/apps.json"), json({ schemaVersion: 1, backends: [backend], surfaces: [
-    { id: config.name, title: config.displayName, backend: "weather", resourceUri, availability: "session" },
-  ] }));
+  await writeFile(resolve(root, manifest.components.desktop), json({ schemaVersion: 1, slots: { "tools.panel": [page] } }));
   return manifest;
 }

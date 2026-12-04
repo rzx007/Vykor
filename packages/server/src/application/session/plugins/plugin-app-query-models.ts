@@ -1,6 +1,7 @@
 /** Product application query results; adapted to transport at HTTP. */
 import type { PluginAppSource, PluginAppRecord, PluginAppActionReceipt } from "@vykor/domain-contracts/plugin-apps";
 import type { PluginAppRuntimeLease, PluginAppToolDescriptor } from "@vykor/plugin-contracts/runtime";
+import type { PluginAppSurfaceDefinition } from "@vykor/plugin-contracts/manifest";
 export interface PluginAppAvailability {
   canReadResource: boolean;
   canInvokeTools: boolean;
@@ -8,7 +9,14 @@ export interface PluginAppAvailability {
   reason?: "closed" | "revoked" | "session-unavailable" | "snapshot-changed" | "permission-missing" | "runtime-unavailable" | "action-unconfirmed";
 }
 
-export interface PluginAppResponse { source: PluginAppSource; app: PluginAppRecord; availability: PluginAppAvailability; lease?: PluginAppRuntimeLease; tools?: PluginAppToolDescriptor[] }
+export interface PluginAppResponse {
+  source: PluginAppSource;
+  app: PluginAppRecord;
+  availability: PluginAppAvailability;
+  lease?: PluginAppRuntimeLease;
+  tools?: PluginAppToolDescriptor[];
+  surface?: PluginAppSurfaceDefinition;
+}
 
 export interface PluginAppListResponse { apps: PluginAppResponse[] }
 

@@ -57,10 +57,11 @@ export async function loadNativePlugin(
   if (plugin.manifest.components.tools) {
     components.tools = await loadNativeToolMetadata(plugin);
   }
-  if (plugin.manifest.components.apps)
-    components.apps = await loadNativeAppMetadata(plugin);
   if (plugin.manifest.components.desktop) {
     const value = plugin.desktop ?? (await loadDesktopContributions(plugin));
+    if (value.appPages.length || value.diagnostics.some(issue => issue.code === "plugin_app_invalid_definition")) {
+      components.apps = await loadNativeAppMetadata({ ...plugin, desktop: value });
+    }
     components.desktop = {
       status: "loaded",
       value,

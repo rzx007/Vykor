@@ -25,7 +25,7 @@ it("reads the saved Native App after tool revocation only while its content iden
     const saved: PluginAppRecord = {
       id: "app", sessionId: session.id, pluginId: record.id, pluginVersion: record.currentVersion,
       pluginDigest: record.behaviorDigest!, definitionDigest: metadata.definitionDigest, backendId: "editor",
-      backendKind: "native-tools", resourceUri: "ui://fixture/panel.html", origin: { kind: "surface", surfaceId: "editor" },
+      backendKind: "native-tools", resourceUri: "ui://example.app-fixture/editor.html", origin: { kind: "surface", surfaceId: "editor" },
       logicalKey: "editor", status: "open", controlRevision: 0, createdAt: 0, updatedAt: 0,
     };
 

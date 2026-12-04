@@ -58,7 +58,7 @@ export function captureNativePluginAppBackend(input: PluginAppBackendCaptureInpu
     },
   });
   return capturedBackend(input, port, captureAppToolBindings(input, definition.tools.filter(tool => tool.visibility.includes("app")).map(tool => tool.tool)),
-    captureAppToolBindings(input, definition.tools.map(tool => tool.tool), undefined, true));
+    captureAppToolBindings(input, definition.tools.filter(tool => tool.ui).map(tool => tool.tool), undefined, true));
 }
 
 /** Pure post-settlement conversion. No tool execution, metadata mutation, or execution-state inference. */

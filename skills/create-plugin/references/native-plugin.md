@@ -24,18 +24,17 @@ ID 使用稳定的点分名称，name 使用小写连字符名称。组件路径
 | Hook | `"hooks": ["./hooks/hooks.json"]` | Native 事件名与执行配置 |
 | MCP | `"mcpServers": ["./mcp/servers.json"]` | `servers` 对象 |
 | Node 工具 | `"tools": [{"entry":"./tools/index.mjs","runtime":"node","permissions":[]}]` | 导出 `registerTools` |
-| MCP Apps | `"apps": ["./ui/apps.json"]` | 工具结果面板，见 [MCP Apps](plugin-apps.md) |
 | 桌面扩展 | `"desktop": "./ui/desktop.json"` | 桌面显示位置，见[桌面扩展](desktop-extensions.md) |
 
 有 Node 工具时，可同时声明 `"runtime":{"engine":"node","isolation":"process"}`。不要把 schema 中的预留组件或其他产品的插件格式当作已开放能力。
 
-Native 根 manifest 保持 schemaVersion 1；apps.json 使用 schemaVersion 1，Native Tool 通过 metadata.appData 提供页面数据。页面使用官方 MCP Apps API，具体接口见 [插件 UI](plugin-apps.md)。
+Native 根清单和桌面插槽都使用 `schemaVersion: 1`。在支持工具交互的页面条目内声明 `mcpApp`。Native Tool 通过 `metadata.appData` 提供页面数据，由宿主转换给使用官方 SDK 的页面。[MCP Apps 接入](plugin-apps.md)
 
 默认完整工程由 `../scripts/create-plugin.mjs` 生成，源码在 `../templates/weather-travel/`。`src/identity.mjs` 读取 `plugin.config.json`，导出工具名称、`ui://<name>/panel` 和 `<name>://trip`。生成器用同一配置初始化清单，之后构建保留作者维护的声明。发布新版本时，同步 `plugin.config.json`、根清单、`package.json` 和锁文件里的版本。
 
 ## 市场图标与使用示例
 
-在根 manifest 补充以下可选字段，市场与已安装详情共用这些信息；不是在 apps.json 或市场清单另维护一份：
+在根清单补充市场与已安装详情共用的可选字段：
 
 ```json
 {

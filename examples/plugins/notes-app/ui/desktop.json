@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "slots": {
+    "tools.panel": [
+      {
+        "id": "notes",
+        "title": "协作笔记",
+        "mcpApp": {
+          "server": "notes",
+          "resourceUri": "ui://notes/editor"
+        }
+      }
+    ]
+  }
+}

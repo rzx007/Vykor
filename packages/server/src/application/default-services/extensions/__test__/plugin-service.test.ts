@@ -425,10 +425,11 @@ describe("default plugin service archive imports", () => {
     const archivePath = await writeNativeArchive("apps.zip", {
       ".vykor-plugin/plugin.json": JSON.stringify({ schemaVersion: 1,
         id: "dev.vykor.archive", name: "archive", version: "1.0.0",
-        components: { tools: ["./tools/not-executed.js"], apps: ["./ui/apps.json"] } }),
-      "ui/apps.json": JSON.stringify({ schemaVersion: 1,
-        backends: [{ id: "main", kind: "native-tools", resources: [{ uri: "ui://archive/panel", entry: "./ui/app.html" }], tools: [{ tool: "ArchiveTool", visibility: ["app"] }] }],
-        surfaces: [{ id: "panel", title: "Archive", backend: "main", resourceUri: "ui://archive/panel", availability: "session" }] }),
+        components: { tools: ["./tools/not-executed.js"], desktop: "./ui/desktop.json" } }),
+      "ui/desktop.json": JSON.stringify({ schemaVersion: 1, slots: {
+        "conversation.view": [{ id: "panel", title: "Archive", html: "./ui/app.html",
+          mcpApp: { tools: [{ tool: "ArchiveTool", visibility: ["app"] }] } }],
+      } }),
       "ui/app.html": "<!doctype html><script>throw new Error('not executed')</script>",
     });
     const plugins = service();
@@ -441,6 +442,10 @@ describe("default plugin service archive imports", () => {
       approvedPermissions: ["ui:invoke-own-tools", "ui:render"] });
     const listed = await plugins.list({ cwd: root });
     expect(listed.plugins[0]?.inventory.apps).toBe(1);
+    expect(await plugins.desktopCatalog!()).toMatchObject({ contributions: [
+      { id: "panel", placement: "conversation.view", mcpApp: true },
+    ] });
+    expect((await plugins.desktopCatalog!()).contributions[0]?.html).toBeUndefined();
     const storePath = getInstalledPluginStorePath();
     await updateInstalledPluginStore(storePath, store => {
       store.plugins["user::dev.vykor.archive"]!.requestedPermissions = [];

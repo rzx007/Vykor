@@ -8,4 +8,4 @@
 
 `assets/text-inspector/` 是仅处理传入文本的进阶参考，不是默认脚手架。默认工程锁定官方 MCP Apps 1.1.2；MCP 后台使用官方 SDK 1.29.0。构建会把页面及所需依赖打包到产物，最终用户安装时不构建、不下载依赖。
 
-根清单使用 `schemaVersion: 1`。工具结果面板由 `components.apps` 指向 `apps.json`，Native Tool 通过 `metadata.appData` 提供页面数据，MCP 使用 `structuredContent`。桌面显示位置由 `components.desktop` 指向 `desktop.json`。持久数据保存在宿主绑定的数据目录，升级通过重新导入完成。
+根清单使用 `schemaVersion: 1`，通过 `components.desktop` 指向 `ui/desktop.json`。会话视图和右侧面板可在页面条目中声明 `mcpApp`。Native Tool 通过 `metadata.appData` 提供页面数据，MCP 工具返回 `structuredContent`。升级时用原插件 ID 导入新版包，持久数据从原目录读取。

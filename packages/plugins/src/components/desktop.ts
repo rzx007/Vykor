@@ -12,6 +12,8 @@ import {
   PLUGIN_APP_RESOURCE_LIMITS,
 } from "@vykor/plugin-contracts/limits";
 import type { ValidatedNativePlugin } from "../shared/types.js";
+import type { PluginAppMcpDeclaration, PluginAppNativeDeclaration, PluginAppPlacement } from "@vykor/plugin-contracts/manifest";
+import { loadPluginAppResource, type PluginAppResourceMetadata } from "./app-resources.js";
 import { DESKTOP_SLOT_SCHEMAS } from "./desktop-slot-schemas.js";
 import { readPluginFileBytes } from "./safe-files.js";
 
@@ -22,10 +24,16 @@ export interface DesktopFileMetadata {
 }
 export interface LoadedDesktopContributions {
   contributions: DesktopContributionDescription[];
+  appPages: DesktopAppPage[];
   settings?: DesktopSettingField[];
   resources: Map<string, DesktopFileMetadata>;
   diagnostics: DesktopContributionDiagnostic[];
 }
+
+type DesktopAppPage = { id: string; title: string; placement: PluginAppPlacement } & (
+  | { mcpApp: PluginAppNativeDeclaration; resource: PluginAppResourceMetadata }
+  | { mcpApp: PluginAppMcpDeclaration; resource?: never }
+);
 
 /** Walk GIF data blocks without decoding pixels, so a cover can prove it has one frame. */
 function gifFrameCount(bytes: Buffer): number {
@@ -140,6 +148,7 @@ export async function loadDesktopContributions(
   const { root, manifest } = plugin;
   const result: LoadedDesktopContributions = {
     contributions: [],
+    appPages: [],
     resources: new Map(),
     diagnostics: [],
   };
@@ -170,19 +179,20 @@ export async function loadDesktopContributions(
     if (!checked.success) {
       result.diagnostics.push({
         ...location,
-        code: "desktop_entry_invalid",
+        code: Object.hasOwn(declaration, "mcpApp") ? "plugin_app_invalid_definition" : "desktop_entry_invalid",
         message: "Invalid fields for this desktop contribution.",
       });
       continue;
     }
     const entry = checked.data;
+    const mcpApp = "mcpApp" in entry ? entry.mcpApp : undefined;
     const capabilities = "component" in entry
       ? ["nativeComponent" as const, ...(manifest.permissions?.desktop ?? []).filter(cap => cap === "composer.insert")]
       : entry.capabilities ?? [];
     if (capabilities.some((cap) => !manifest.permissions?.desktop?.includes(cap))) {
       result.diagnostics.push({
         ...location,
-        code: "desktop_capability_undeclared",
+        code: mcpApp ? "plugin_app_invalid_definition" : "desktop_capability_undeclared",
         message:
           "Declare explicit contribution capabilities in permissions.desktop.",
       });
@@ -200,6 +210,27 @@ export async function loadDesktopContributions(
       title: entry.title,
       requiredCapabilities,
     };
+    if (mcpApp && (placement === "conversation.view" || placement === "tools.panel")) {
+      try {
+        const page = { id, title: entry.title, placement };
+        if ("tools" in mcpApp && "html" in entry && entry.html) {
+          const resource = await loadPluginAppResource(root, {
+            uri: `ui://${manifest.id}/${id}.html`, entry: entry.html,
+          });
+          result.appPages.push({ ...page, mcpApp, resource });
+        } else if ("server" in mcpApp) {
+          result.appPages.push({ ...page, mcpApp });
+        }
+        result.contributions.push({ ...contribution, mcpApp: true, requiredCapabilities: ["ui:render"] });
+      } catch {
+        result.diagnostics.push({
+          ...location,
+          code: "plugin_app_invalid_definition",
+          message: "MCP App HTML is unavailable or invalid.",
+        });
+      }
+      continue;
+    }
     const files: DesktopFileMetadata[] = [];
     try {
       for (const role of ["html", "image", "cover", "component"] as const) {

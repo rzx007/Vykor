@@ -12,7 +12,9 @@ export interface PluginAppResourceMetadata {
 }
 
 export async function loadPluginAppResource(root: string, definition: PluginAppResourceDefinition): Promise<PluginAppResourceMetadata> {
+  if (!/\.html?$/i.test(definition.entry)) throw new Error("plugin_app_resource_invalid");
   const file = await readPluginFileBytes(root, definition.entry, PLUGIN_APP_RESOURCE_LIMITS.htmlBytes);
+  if (!file.bytes.length) throw new Error("plugin_app_resource_invalid");
   return Object.freeze({ definition: Object.freeze({ ...definition }), entryPath: file.path,
     sha256: createHash("sha256").update(file.bytes).digest("hex") });
 }

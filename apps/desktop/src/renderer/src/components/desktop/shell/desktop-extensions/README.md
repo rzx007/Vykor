@@ -10,7 +10,7 @@
 - [port.ts](port.ts) 检查实际子窗口、沙箱来源和一次性握手，通过独立消息端口处理请求。它收到目录变化或断线即取消待确认草稿，并丢弃 Main 的旧回包。宿主收起浮窗时暂停推送。
 - [floating-layer.tsx](floating-layer.tsx) 保存当前打开的浮窗。插件页面决定背景。鼠标进入浮窗或键盘聚焦时，宿主显示顶部拖动把手和右上角的更多操作菜单；边缘和四角可调整大小。聚焦把手后，方向键移动，Alt + 方向键调整大小。操作结束后由 Main 保存矩形，重启时只恢复已允许恢复且仍打开的浮窗。
 - [image.tsx](image.tsx) 显示 Main 核验过的图片与静态首帧，读取失败时显示调用方提供的备用内容。
-- [session-views.tsx](session-views.tsx) 把当前会话页上报给 Main，按会话保留已打开的标签和面板。页面留在主窗口根部，标签和右栏为它提供显示区域。切走会话会隐藏页面并关闭旧会话的数据访问。跟随会话的浮窗等 Main 确认当前路由后接通。路由没有会话时，只接受空摘要和空订阅游标，已订阅的浮窗据此清空旧摘要。
+- [session-views.tsx](session-views.tsx) 把当前会话页上报给 Main，按会话保留已打开的标签和面板。带 `mcpApp` 的条目交给 [MCP Apps](../plugin-apps/README.md) 打开，聊天结果也能定位到对应的会话标签。普通扩展页面留在主窗口根部，标签和右栏为它提供显示区域。切走会话会隐藏页面并关闭旧会话的数据访问。跟随会话的浮窗等 Main 确认当前路由后接通。路由没有会话时，只接受空摘要和空订阅游标，已订阅的浮窗据此清空旧摘要。
 - [session-entries.tsx](session-entries.tsx) 显示会话标签和页头操作。页头直接显示前两个操作，其余收入菜单。
 - [session-entry-action.tsx](session-entry-action.tsx) 提供当前会话指定位置的条目和打开视图的按钮。页头和输入框共用这条路径，主进程核对目标后，界面确认仍在同一会话再打开。
 - [composer-extensions.tsx](composer-extensions.tsx) 根据输入框位置的声明显示按钮，点击后打开原有隔离页面。当前隐藏 `component` 条目，不向 Main 请求同页面 React 组件。
