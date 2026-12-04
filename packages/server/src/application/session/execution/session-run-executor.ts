@@ -195,7 +195,7 @@ export class SessionRunExecutor {
       const storedRun = this.context.data.runs.getRun(runId);
       if (!storedRun) throw new Error(`Run not found: ${runId}`);
       // Consume the Desktop grant before preparation can fail. A replay has no matching grant.
-      const handoffTool = storedRun.metadata.sessionHandoffAllowed === true
+      const handoffTool = storedRun.metadata?.sessionHandoffAllowed === true
         ? this.context.createSessionHandoffTool?.(input) : undefined;
       const outputSchema = readStoredOutputSchema(admitted.metadata, storedRun.metadata);
       workContext.signal.throwIfAborted();
