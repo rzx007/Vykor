@@ -25,6 +25,8 @@ Daemon 为根会话启用 30 分钟空闲回收，每 30 秒检查一次；独�
 
 `daemon-agent-event-projector.ts` 只把 Kernel `run.completed` 事件携带的真实交付回执保存到 Run 的 `metadata.delivery`。若终态事件没有回执，会清空调用方元数据中同名的交付声明，避免普通文本或自填元数据影响 Goal 结算。交付进展与 Run 是否正常结束分别保存。
 
+`ToolAppOriginProjector` 从运行时捕获的工具绑定核实应用来源。`McpToolCall` 成功返回经过检查的 MCP 工具结果时，引擎随完成事件提供实际目标名。消息仍保留原调用，应用来源同时保存目标和原调用名，供桌面端打开页面时核对。
+
 ## 主要文件
 
 | 文件 | 主要接口或用途 |

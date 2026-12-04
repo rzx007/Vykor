@@ -94,6 +94,7 @@ import {
 import { LiveChildAgentDirectory } from "./agent/live-child-agent-directory.js";
 import { SessionInteractionService } from "./session/interactions/session-interaction-service.js";
 import { SessionOperationRunner } from "./session/session-operation-runner.js";
+import { SessionHandoffService } from "./session/session-handoff.js";
 import { SessionCommandService } from "./session/session-command-service.js";
 import { SessionGoalService } from "./session/goals/session-goal-service.js";
 import { GoalWaitVerifier } from "./session/goals/goal-wait-verifier.js";
@@ -215,6 +216,7 @@ export interface DurableAgentApplication {
   readonly goals: SessionGoalService;
   readonly queries: SessionQueryService;
   readonly commands: SessionCommandService;
+  readonly sessionHandoff?: SessionHandoffService;
   readonly runControl: RunControlService;
   readonly permissions: StorePermissionBroker;
   /** Optional for custom embedders; the production Daemon always provides manual review. */
@@ -281,6 +283,7 @@ export class DaemonApplication implements DurableAgentApplication {
   readonly maintenance: SessionMaintenanceService;
   readonly queries: SessionQueryService;
   readonly commands: SessionCommandService;
+  readonly sessionHandoff: SessionHandoffService;
   readonly control: DaemonControlService;
   readonly schedules: ScheduledTaskService;
   readonly jobs: DaemonJobService;
@@ -920,6 +923,7 @@ export class DaemonApplication implements DurableAgentApplication {
           accepting: () => this.readyState === "ready" && this.operationGate.accepting,
           activeRunId: (sessionId) => runServices.engine.runtimeBridge.activeRunId(sessionId),
         }, input),
+        createSessionHandoffTool: (input) => this.sessionHandoff.tool(input),
         checkGoalExecution: (goalId, version) => this.goals.checkExecution(goalId, version),
         checkGoalRunExecution: (goalId, version, runId, boundary, tool) => this.goals.checkRunExecution(goalId, version, runId, boundary, tool),
         readGoalSnapshot: (goalId, version, runId) => this.goals.readSnapshot(goalId, version, runId),
@@ -945,6 +949,7 @@ export class DaemonApplication implements DurableAgentApplication {
         checkGoalExecution: (goalId, version) => this.goals.checkExecution(goalId, version),
       });
       this.runAdmission = runServices.admission;
+      this.sessionHandoff = new SessionHandoffService({ store, operations: this.operationRunner, admission: this.runAdmission });
       this.runControl = runServices.control;
       this.runEngine = runServices.engine;
       this.pluginApps = assemblePluginApps({ store, operations: this.operationRunner, engine: this.runEngine,

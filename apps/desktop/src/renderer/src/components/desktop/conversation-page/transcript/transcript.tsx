@@ -1,5 +1,6 @@
 import type { OrbState } from "thinking-orbs"
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { Button } from "@renderer/components/ui/button"
 import { findWorkflowSourcePart } from "../../tools/workflows/workflow-model"
 import {
   readSessionModelRetryState,
@@ -13,6 +14,7 @@ import type { DesktopSessionInput } from "@shared/session-types"
 
 import { messageTextContent } from "../message/models/message-content"
 import { AssistantMessage } from "../message/blocks/assistant-message"
+import { readSessionHandoff, SessionHandoffCard } from "../message/blocks/session-handoff-card"
 import { buildConversationEntries } from "../message/models/conversation-turn-model"
 import { ContextCompactionDivider } from "../message/notices/context-compaction-divider"
 import { ModelRetryNotice } from "../message/notices/model-retry-notice"
@@ -75,6 +77,8 @@ interface ConversationTranscriptProps {
   tasks?: DesktopSessionTask[]
   onRunErrorAction?: (action: RunErrorAction) => void | Promise<void>
   onOpenAgents?: (taskId?: string) => void
+  onOpenHandoffSession?: (id: string) => void | Promise<void>
+  handoffSource?: { sessionId: string; inputId: string; title: string }
 }
 
 export const ConversationTranscript = memo(function ConversationTranscript({
@@ -100,6 +104,8 @@ export const ConversationTranscript = memo(function ConversationTranscript({
   tasks = emptyTasks,
   onOpenAgents,
   onRunErrorAction,
+  onOpenHandoffSession,
+  handoffSource,
 }: ConversationTranscriptProps): React.JSX.Element {
   usePluginAppResults(parts)
   const showInteractiveUi = useInteractiveUiPreference().enabled === true
@@ -325,6 +331,8 @@ export const ConversationTranscript = memo(function ConversationTranscript({
               canOpenReview={canOpenReview}
               onOpenReview={onOpenReview}
               onOpenTerminal={onOpenTerminal}
+              onOpenHandoffSession={onOpenHandoffSession}
+              handoffSource={handoffSource}
             />
           )
         }}
@@ -439,6 +447,8 @@ type TranscriptTurnProps = Pick<
   | "onOpenTerminal"
   | "onOpenAgents"
   | "onRunErrorAction"
+  | "onOpenHandoffSession"
+  | "handoffSource"
 > & {
   data: TranscriptTurnData
   showInteractiveUi: boolean
@@ -476,9 +486,12 @@ const TranscriptTurn = memo(function TranscriptTurn({
   canOpenReview,
   onOpenReview,
   onOpenTerminal,
+  onOpenHandoffSession,
+  handoffSource,
 }: TranscriptTurnProps): React.JSX.Element {
   const { turn, turnRuns, timing, finished, turnFailures, turnUsageRuns } = data
   const scroller = useConversationScroller()
+  const handoffAccess = useContext(TranscriptAccess)
   const [editingUserMessage, setEditingUserMessage] = useState(false)
   const handleRunErrorAction = (action: RunErrorAction): void | Promise<void> => {
     if (action !== "input") return onRunErrorAction?.(action)
@@ -532,6 +545,13 @@ const TranscriptTurn = memo(function TranscriptTurn({
               <p role="status" className="mt-1 text-right text-xs text-muted-foreground">
                 {pendingFollowUp === "submitting" ? "正在发送" : "等候进入当前回复"}
               </p>
+            ) : null}
+            {handoffAccess && handoffSource && handoffSource.inputId === userMessage.inputId && onOpenHandoffSession ? (
+              <div className="mt-1 flex justify-end">
+                <Button type="button" variant="ghost" size="sm" aria-label="来源会话" onClick={() => void onOpenHandoffSession(handoffSource.sessionId)}>
+                  来自 {handoffSource.title}
+                </Button>
+              </div>
             ) : null}
           </ContentEntrance>
         </MessageScrollerItem>
@@ -620,6 +640,14 @@ const TranscriptTurn = memo(function TranscriptTurn({
           )
         }
       </TurnProcess>
+      {handoffAccess && onOpenHandoffSession ? turn.assistantParts.map((part) =>
+        part.type === "tool" && part.toolName === "SessionHandoff" && part.toolUseId === part.id &&
+        readSessionHandoff(part.metadata.sessionHandoff) ? (
+          <MessageScrollerItem key={part.id} messageId={`handoff-${part.id}`}>
+            <SessionHandoffCard part={part} access={handoffAccess} onOpenSession={onOpenHandoffSession} />
+          </MessageScrollerItem>
+        ) : null
+      ) : null}
       {lastAssistantKey === undefined ? (
         <>
           {timing && (finished || showRunning) ? (

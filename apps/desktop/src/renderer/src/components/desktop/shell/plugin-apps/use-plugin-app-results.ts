@@ -42,8 +42,9 @@ export function usePluginAppResults(parts: DesktopSessionPart[]): void {
   useEffect(() => {
     for (const part of observer.current!.observe(parts)) {
       // 只识别已知的画板创建结果；读取、编辑和历史结果不推断为打开请求。
-      const source = part.metadata.pluginAppSource as { pluginId?: string }
-      const reveal = source.pluginId === "dev.vykor.excalidraw" && part.toolName === "mcp__excalidraw__create_diagram"
+      const source = part.metadata.pluginAppSource as { pluginId?: string; toolName?: string }
+      const reveal = source.pluginId === "dev.vykor.excalidraw"
+        && (source.toolName ?? part.toolName) === "mcp__excalidraw__create_diagram"
         && (observer.current!.wasStarted(part.id) || part.updatedAt >= enteredAt.current)
       // 失败保留聊天中的显式重试入口；不会重试工具或重放消息。
       void manager?.presentToolResult(part.sessionId, part.id, true, reveal).catch(() => {})

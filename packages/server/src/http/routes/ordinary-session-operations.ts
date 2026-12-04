@@ -4,6 +4,7 @@ import { isOrdinarySessionReadTarget, type JobReadResult, type SessionRecord } f
 import type { ContextService, ModelService } from "../../application/settings-api.js";
 import type { DaemonControlService } from "../../application/control/index.js";
 import type { SessionCommandService, UpdateSessionCommand } from "../../application/session/session-command-service.js";
+import { SessionHandoffDeleted, type SessionHandoffService } from "../../application/session/session-handoff.js";
 import type { DaemonJobService } from "../../jobs/index.js";
 import { sessionSettingsRoot } from "../../runtime/session-settings-root.js";
 import { sessionSidebarRecord, SessionAccessDenied, type SessionAccess } from "../control/session-access.js";
@@ -13,6 +14,7 @@ export function createOrdinarySessionOperationsRoutes(context: {
   access: SessionAccess;
   libraryId: string;
   commands: SessionCommandService;
+  sessionHandoff?: SessionHandoffService;
   getSession(id: string): SessionRecord | undefined;
   forkReceipt(id: string): string | undefined;
   recordForkReceipt(session: SessionRecord, fingerprint: string): void;
@@ -138,6 +140,20 @@ export function createOrdinarySessionOperationsRoutes(context: {
         return errorResponse(400, "A valid session title is required");
       const session = await commands.updateSession(id, { title: title.trim() }, guard);
       return access.checkTarget(c.req.raw, id) ?? jsonResponse({ session: sessionSidebarRecord(session) });
+    }))
+    .post("/sessions/:sessionId/handoff-retry", c => mutation(c, ["partId"], async ({ partId }, id, guard) => {
+      if (typeof partId !== "string" || !partId || partId.length > 256)
+        return errorResponse(400, "A valid handoff tool part ID is required");
+      const project = () => access.handoffProject(c.req.raw, id);
+      if (!project()) return errorResponse(403, "Session credential does not allow this handoff");
+      if (!context.sessionHandoff) return errorResponse(503, "Session handoff is unavailable");
+      try {
+        const handoff = await context.sessionHandoff.retry(id, partId, project, guard);
+        return access.checkTarget(c.req.raw, id) ?? access.checkTarget(c.req.raw, handoff.sessionId) ?? jsonResponse({ handoff });
+      } catch (error) {
+        if (error instanceof SessionHandoffDeleted) return jsonResponse({ code: "session_handoff_deleted", error: error.message }, 410);
+        throw error;
+      }
     }))
     .post("/sessions/:sessionId/pin", c => mutation(c, ["pinned"], async ({ pinned }, id, guard) => {
       if (typeof pinned !== "boolean") return errorResponse(400, "pinned must be a boolean");

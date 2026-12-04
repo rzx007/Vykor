@@ -91,8 +91,11 @@ try {
     child.stderr.on("data", bytes => { diagnostics += bytes; process.stderr.write(bytes) })
     const timer = setTimeout(() => child.kill(), 160_000)
     try {
-      const status = await new Promise((ok, fail) => { child.once("error", fail); child.once("exit", ok) })
-      assert.equal(status, 0)
+      const { code, signal } = await new Promise((ok, fail) => {
+        child.once("error", fail)
+        child.once("exit", (code, signal) => ok({ code, signal }))
+      })
+      assert.equal(code, 0, `desktop-extensions ${phase} exited with ${signal ?? code}`)
       assert.ok(output.split(/\r?\n/).includes("desktop-extensions: passed " + phase))
       assert.doesNotMatch(diagnostics, /No handler registered for 'desktop-extensions:/)
     } finally { clearTimeout(timer) }

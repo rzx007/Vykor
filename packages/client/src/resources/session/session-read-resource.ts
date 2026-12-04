@@ -305,6 +305,12 @@ export class SessionReadResource {
     return this.transport.request<JobListResult>(`/sessions/${encodeURIComponent(sessionID)}/workflows`, options);
   }
 
+  retrySessionHandoff(input: SessionWriteTarget & { partId: string }, options: RequestOptions = {}) {
+    return this.writeOperation<{ handoff: { sessionId: string; inputId: string; runId: string } }>(
+      "handoff-retry", input, options,
+    );
+  }
+
   async readWorkflow({ sessionID, jobID }: SessionTarget & { jobID: string }, options: RequestOptions = {}) {
     await this.requireOrdinaryFeature(ORDINARY_SESSION_OPERATIONS_FEATURE, options.signal);
     return this.transport.request<JobReadResult>(

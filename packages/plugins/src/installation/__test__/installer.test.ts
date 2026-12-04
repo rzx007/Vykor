@@ -20,6 +20,51 @@ describe("installLocalNativePlugin", () => {
     await updateInstalledPluginStore(input.storePath, store => { store.plugins[`user::${first.record.id}`]!.approvedPermissions = []; });
     expect((await installLocalNativePlugin({ ...input, reuseApprovedPermissions: true })).status).toBe("blocked");
   });
+
+  it("rejects inherited approvals when the plugin is removed before publication", async () => {
+    const sourcePath = join(root, "concurrent-removal");
+    const plugin = await writeNativeAppFixture(sourcePath);
+    const input = {
+      sourcePath,
+      scope: "user" as const,
+      cwd: root,
+      approvedPermissions: ["ui:invoke-own-tools", "ui:render"],
+      cacheDir: join(root, "cache"),
+      storePath: join(root, "installed.json"),
+    };
+    expect((await installLocalNativePlugin(input)).status).toBe("installed");
+    plugin.manifest.version = "1.0.1";
+    await writeFile(plugin.manifestPath, JSON.stringify(plugin.manifest));
+
+    const ready = Promise.withResolvers<void>();
+    const remove = Promise.withResolvers<void>();
+    const removal = updateInstalledPluginStore(input.storePath, async (store) => {
+      ready.resolve();
+      await remove.promise;
+      delete store.plugins[`user::${plugin.manifest.id}`];
+    });
+    await ready.promise;
+    const update = installLocalNativePlugin({ ...input, reuseApprovedPermissions: true });
+    try {
+      // The new cache only appears after the update has read the previous approvals.
+      await expect.poll(async () =>
+        (await readdir(join(input.cacheDir, plugin.manifest.id)))
+          .some((entry) => entry.startsWith("1.0.1-")),
+        { timeout: 10_000 },
+      ).toBe(true);
+    } finally {
+      remove.resolve();
+      await Promise.allSettled([removal, update]);
+    }
+    await removal;
+    expect(await update).toMatchObject({
+      status: "blocked",
+      diagnostics: [{ code: "plugin_permissions_not_approved" }],
+    });
+    expect((await readInstalledPluginStore(input.storePath)).plugins).toEqual({});
+    expect((await installLocalNativePlugin(input)).status).toBe("installed");
+  }, 30_000);
+
   it("commits provenance and receipt atomically, and requires explicit confirmation to detach the source", async () => {
     const input = { sourcePath: fixture, scope: "user" as const, cwd: root, approvedPermissions: [], cacheDir: join(root, "cache"), storePath: join(root, "installed.json") };
     const provenance = { sourceId: "official", catalogUrl: "https://example.com/marketplace.json", version: "1.0.0", archiveDigest: "a".repeat(64), repository: "https://github.com/example/plugins", commit: "b".repeat(40), path: "plugin" };

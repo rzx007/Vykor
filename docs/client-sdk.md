@@ -213,6 +213,8 @@ HTTP 错误仍由 `VykorApiError` 携带 `status` 与原始 `body`，文件错�
 
 持久分支使用 `client.session.fork({ sessionID, forkID, afterMessageId }, { signal })`。要核对丢失的回包，调用方先保存 `fork-` 加 UUID 的 `forkID`，然后用相同切点和 ID 重试。daemon 把分支和受理记录一起提交。原分支已删除时返回 410，原请求到此结束。
 
+Desktop 从原会话恢复交接时，用 `client.session.retrySessionHandoff({ sessionID, partId }, { signal })` 提交来源会话和原工具消息的片段编号。后台沿用原交接身份。客户端可重新订阅来源会话核对回执，再订阅目标会话查看首轮执行状态。目标已删除时返回 410。
+
 ```ts
 const client = new VykorClient({ baseUrl, token });
 const controller = new AbortController();

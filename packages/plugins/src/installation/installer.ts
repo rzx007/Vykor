@@ -70,13 +70,35 @@ export type InstallLocalNativePluginResult =
     }
   | { status: "blocked" | "invalid"; diagnostics: PluginDiagnostic[] };
 
+class ReusedPluginApprovalRevoked extends Error {
+  constructor(readonly pluginId: string) {
+    super("Previously approved permissions were revoked; preview and approve again");
+  }
+}
+
 export async function installLocalNativePlugin(
   input: InstallLocalNativePluginInput,
 ): Promise<InstallLocalNativePluginResult> {
-  return withPluginInstallationLock(
-    input.storePath ?? getInstalledPluginStorePath(),
-    () => installNativePlugin(input),
-  );
+  try {
+    return await withPluginInstallationLock(
+      input.storePath ?? getInstalledPluginStorePath(),
+      () => installNativePlugin(input),
+    );
+  } catch (error) {
+    if (!(error instanceof ReusedPluginApprovalRevoked)) throw error;
+    return {
+      status: "blocked",
+      diagnostics: [
+        {
+          severity: "error",
+          phase: "install",
+          code: "plugin_permissions_not_approved",
+          message: error.message,
+          pluginId: error.pluginId,
+        },
+      ],
+    };
+  }
 }
 async function installNativePlugin(
   input: InstallLocalNativePluginInput,
@@ -145,26 +167,17 @@ async function installNativePlugin(
         },
       ],
     };
-  const previous = current.plugins[`user::${id}`];
-  if (
-    input.reuseApprovedPermissions &&
-    approved.some(
-      (permission) => !previous?.approvedPermissions.includes(permission),
-    )
-  )
-    return {
-      status: "blocked",
-      diagnostics: [
-        {
-          severity: "error",
-          phase: "install",
-          code: "plugin_permissions_not_approved",
-          message:
-            "Previously approved permissions were revoked; preview and approve again",
-          pluginId: id,
-        },
-      ],
-    };
+  const key = installedPluginKey({ id, scope: input.scope });
+  const checkReusedApproval = (previous: InstalledPluginRecord | undefined) => {
+    if (
+      input.reuseApprovedPermissions &&
+      approved.some((permission) => !previous?.approvedPermissions.includes(permission))
+    ) {
+      throw new ReusedPluginApprovalRevoked(id);
+    }
+  };
+  const previous = current.plugins[key];
+  checkReusedApproval(previous);
   const sameSource =
     previous?.provenance?.sourceId === input.provenance?.sourceId &&
     previous?.provenance?.catalogUrl === input.provenance?.catalogUrl;
@@ -239,12 +252,13 @@ async function installNativePlugin(
     installedAt: now,
     updatedAt: now,
   };
-  const key = installedPluginKey(record);
   const updatedStore = await updateInstalledPluginStore(
     input.storePath ?? getInstalledPluginStorePath(),
     async (store) => {
       await input.validateBeforeCommit?.();
       const previous = store.plugins[key];
+      // Uninstall can complete while the replacement package is being cached.
+      checkReusedApproval(previous);
       store.plugins[key] = previous
         ? {
             ...record,

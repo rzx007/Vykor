@@ -25,6 +25,35 @@ it("reports busy only before admission and permits a fresh retry without duplica
   expect(stale.body).not.toHaveProperty("reason", "busy");
 }, 30_000);
 
+it("proves an MCP lease lost before admission was rejected and permits a fresh request", async () => {
+  const h = await fixture("mcp-server");
+  const apps = h.server().application.pluginApps!.apps;
+  const assertCanInvoke = apps.assertCanInvoke.bind(apps);
+  vi.spyOn(apps, "assertCanInvoke").mockImplementationOnce(async (source, lease) => {
+    const current = await assertCanInvoke(source, lease);
+    apps.invalidateLease(source);
+    return current;
+  });
+  const { source, requestId, expectedRevision } = h.request;
+  await expect(h.pluginApps.invoke(h.request)).rejects.toMatchObject({ status: 409, body: {
+    code: "plugin_app_not_accepted", kind: "tool", source, requestId, expectedRevision,
+  } });
+  await expect(h.pluginApps.getAction(source, requestId)).rejects.toMatchObject({ status: 404 });
+  expect(h.store().runs.listRuns(h.session.id)).toHaveLength(0);
+  expect(h.effects()).toBe(0);
+
+  const current = await h.pluginApps.prepare(source);
+  expect(current.lease).not.toEqual(h.request.lease);
+  const fresh = { ...h.request, lease: current.lease!, expectedRevision: current.app.controlRevision, requestId: "fresh" };
+  vi.spyOn(h.store().runs, "createRun").mockImplementationOnce(() => { throw new Error("unexpected store failure"); });
+  await expect(h.pluginApps.invoke({ ...fresh, requestId: "storage-failure" })).rejects.toMatchObject({
+    status: 409, body: { error: "应用请求无效或已失效" },
+  });
+  const accepted = await h.pluginApps.invoke(fresh);
+  await h.wait(accepted.receipt.runId);
+  expect(h.effects()).toBe(1);
+}, 30_000);
+
 it("admits a declared payload over 1 MiB with one original receipt and no repeated permission review", async () => {
   const h = await pluginAppHarness("native-tools", false, true); cleanups.push(h.close);
   // The saved result exceeds the page-result budget, while the original Run must remain completed.

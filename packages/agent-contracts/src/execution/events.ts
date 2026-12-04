@@ -52,6 +52,8 @@ export interface ToolGenerationProgressEvent {
 export interface ToolUseEndEvent {
   type: "tool_use_end";
   toolUseId: string;
+  /** Qualified name of the checked MCP call whose result the host proxy returned. */
+  mcpProxyTarget?: string;
   result: {
     content: ContentBlock[];
     isError?: boolean;
@@ -196,19 +198,7 @@ export type AgentEventInput =
     }
   | {
       type: "tool.completed";
-      data: {
-        toolUseId: string;
-        result: {
-          content: ContentBlock[];
-          isError?: boolean;
-          failureKind?: import("../index.js").ToolFailureKind;
-          executionState?: import("../index.js").ToolExecutionState;
-          recoveryHint?: string;
-          compactSummary?: string;
-          metadata?: Record<string, unknown>;
-          toolAttemptId?: string;
-        };
-      };
+      data: Omit<ToolUseEndEvent, "type">;
     }
   | { type: "usage.updated"; data: { usage: import("../index.js").UsageSnapshot } }
   | { type: "output.generation.started"; data: GenerationIdentity }

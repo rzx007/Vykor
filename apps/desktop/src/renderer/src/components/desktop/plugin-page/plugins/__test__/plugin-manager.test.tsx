@@ -41,7 +41,8 @@ const plugins = {
   disable: vi.fn(),
   uninstall: vi.fn(),
 }
-const connection = { signal, library: async () => "test-library", platform: { plugins } }
+const initialConnection = { signal, library: async () => "test-library", platform: { plugins } }
+let connection = initialConnection
 const archive = new File(["archive contents"], "plugin.zip")
 function archivePreview(
   displayName = "Archive Plugin",
@@ -104,6 +105,7 @@ describe("PluginManager archive import", () => {
 
   beforeEach(() => {
     revision = 0
+    connection = initialConnection
     ;(
       globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
     ).IS_REACT_ACT_ENVIRONMENT = true
@@ -557,6 +559,28 @@ describe("PluginManager archive import", () => {
     } finally {
       clickPicker.mockRestore()
     }
+  })
+
+  it.each(["project switch", "reconnect"] as const)("shows the new installed list after a %s", async (change) => {
+    plugins.list.mockResolvedValueOnce(populatedSnapshot)
+    await render()
+    expect(host.textContent).toContain("Alpha")
+
+    const cwd = change === "project switch" ? "D:/other-project" : props.projectPath
+    if (change === "reconnect") {
+      connection = { ...initialConnection, signal: new AbortController().signal }
+      revision += 1
+    }
+    plugins.list.mockResolvedValueOnce({
+      cwd,
+      warnings: [],
+      plugins: [plugin({ identity: { id: "gamma", name: "gamma", version: "1.0.0", displayName: "Gamma" } })],
+    })
+    await render({ projectPath: cwd })
+
+    expect(plugins.list).toHaveBeenLastCalledWith({ cwd, signal: connection.signal })
+    expect(host.textContent).toContain("Gamma")
+    expect(host.textContent).not.toContain("Alpha")
   })
 
   it("reports a failed import and allows another import", async () => {

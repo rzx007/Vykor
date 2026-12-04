@@ -44,11 +44,13 @@ export async function checkResidentPluginApps(
   )
   let stderr = ""
   let modelCalls: number | undefined
+  let notesLaneIdle = false
   child.stdout?.resume()
   child.stderr?.on("data", (data) => {
     stderr += data
   })
   child.on("message", (value) => {
+    if (value === "notes-lane-idle") notesLaneIdle = true
     if (value && typeof value === "object" && "modelCalls" in value)
       modelCalls = Number(value.modelCalls)
   })
@@ -74,10 +76,7 @@ export async function checkResidentPluginApps(
   const client = new VykorClient(options)
   const readApps = () =>
     transport.request<PluginAppListResponse>(`/sessions/${encodeURIComponent(ready.sessionId)}/plugin-apps`)
-  const page = join(
-    root,
-    ".superpowers/sdd/2026-10-20-mcp-apps-resident-panels/electron-build/renderer/tests/plugin-apps-electron/plugin-app-host.html"
-  )
+  const page = join(__dirname, "../renderer/tests/plugin-apps-electron/plugin-app-host.html")
   const windows = [0, 1].map(
     () =>
       new BrowserWindow({
@@ -370,6 +369,10 @@ export async function checkResidentPluginApps(
         async () => await evaluate(owner, "!document.querySelector('[role=alertdialog]')"),
         "notes old confirmation removed"
       )
+      await wait(async () => {
+        if (!notesLaneIdle) child.send("check-notes-lane")
+        return notesLaneIdle
+      }, "notes model Run released its execution lane")
       await edit("final draft")
       await confirmSave()
       await wait(
@@ -380,6 +383,7 @@ export async function checkResidentPluginApps(
           ),
         "notes lost acknowledgement preserves draft"
       )
+      assert.ok(lostRequestId, "the save was accepted before the test dropped its acknowledgement")
       const recovered = await client.pluginApps.getAction({ source: noteSource, requestId: lostRequestId })
       assert.equal(recovered.receipt.executionState, "completed")
       await service.refresh(owner.webContents.id, { mountId })

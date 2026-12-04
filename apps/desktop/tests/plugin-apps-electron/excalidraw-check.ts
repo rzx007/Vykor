@@ -58,7 +58,7 @@ export async function checkExcalidrawApp(root: string, documents: PluginAppDocum
       const calls = timings.filter(timing => timing.method === method), durations = calls.flatMap(timing => timing.durationMs === undefined ? [] : [timing.durationMs])
       return [method, { calls: calls.length, maxMs: durations.length ? Math.max(...durations) : 0 }]
     })) })
-  const page = join(root, ".superpowers/sdd/2026-10-20-mcp-apps-resident-panels/electron-build/renderer/tests/plugin-apps-electron/plugin-app-host.html")
+  const page = join(__dirname, "../renderer/tests/plugin-apps-electron/plugin-app-host.html")
   const owner = new BrowserWindow({ show: false, width: 1200, height: 850, webPreferences: {
     preload: join(__dirname, "../preload/index.cjs"), nodeIntegration: false, nodeIntegrationInSubFrames: false,
     contextIsolation: true, sandbox: false, backgroundThrottling: false,

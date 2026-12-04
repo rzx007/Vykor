@@ -39,7 +39,7 @@ function pluginAppHttp(transport: HttpTransport) {
     prepare: (source: PluginAppSource) => post<PluginAppResponse>(`${app(source)}/prepare`),
     openToolResult: (sessionId: string, sourcePartId: string) => post<PluginAppResponse>(`${path(sessionId)}/open-tool-result`, { sourcePartId }),
     initialResult: (source: PluginAppSource, lease: PluginAppRuntimeLease, sourcePartId: string) =>
-      post<{ result: McpCallResultData }>(`${app(source)}/initial-result`, { lease, sourcePartId }),
+      post<{ arguments: Record<string, unknown>; result: McpCallResultData }>(`${app(source)}/initial-result`, { lease, sourcePartId }),
     close: (source: PluginAppSource, input: ClosePluginAppInput) => post<{ app: PluginAppRecord }>(`${app(source)}/close`, input),
     invoke: (input: PluginAppToolRequest) => post<PluginAppActionResponse>(`${app(input.source)}/actions`, input),
     getAction: (source: PluginAppSource, requestId: string) => transport.request<PluginAppActionResponse>(action(source, requestId)),
@@ -70,7 +70,13 @@ export async function pluginAppHarness(kind: "native-tools" | "mcp-server", mode
     },
   });
   let store = new SessionStore({ path: join(root, "session.db") }), modelCalls = 0;
-  const settingsRef = { current: { ...structuredClone(appFixtureSettings), provider: "fixture", customProviders: [{
+  const modelTools = kind === "native-tools"
+    ? [{ id: "native-model-result", name: "SaveDocument", input: { value: "model" } }]
+    : [
+        { id: "mcp-tool-search", name: "ToolSearch", input: { query: "mcp__notes__save" } },
+        { id: "mcp-model-result", name: "McpToolCall", input: { serverName: "notes", toolName: "save", args: { value: "model" } } },
+      ];
+  const settingsRef = { current: { ...structuredClone(appFixtureSettings), ...(modelTool && kind === "mcp-server" ? { maxTurns: 3 } : {}), provider: "fixture", customProviders: [{
     id: "fixture", displayName: "Fixture", apiFormat: "openai" as const, baseUrl: "http://127.0.0.1:1/v1",
     models: [{ id: "never", displayName: "Injected test model" }],
   }] } };
@@ -82,8 +88,9 @@ export async function pluginAppHarness(kind: "native-tools" | "mcp-server", mode
     createAgent: hostedAgentFactory(async ({ options }) => runtime.createDefaultNodeAgent({ ...options, ...(modelTool ? { approvalMode: "full_access" as const } : {}),
       ...(extension ? { extensions: [...(options.extensions ?? []), extension] } : {}),
       capabilityOverrides: { ...options.capabilityOverrides, terminal: false, memory: false },
-      client: { async *streamMessage() { modelCalls++;
-        if (modelTool && modelCalls === 1) { yield { type: "tool_use_start", toolUse: { type: "tool_use", id: "native-model-result", name: "SaveDocument", input: { value: "model" } } }; yield { type: "complete", stopReason: "tool_use" }; }
+      client: { async *streamMessage() {
+        const toolUse = modelTools[modelCalls++];
+        if (modelTool && toolUse) { yield { type: "tool_use_start", toolUse: { type: "tool_use", ...toolUse } }; yield { type: "complete", stopReason: "tool_use" }; }
         else { yield { type: "text_delta", delta: "Done" }; yield { type: "complete", stopReason: "end_turn" }; }
       } },
     })),

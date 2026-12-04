@@ -14,7 +14,7 @@ const exec = promisify(execFile)
 const repo = process.cwd()
 const desktop = resolve("apps/desktop")
 const mode = process.argv[2] ?? "web"
-assert.ok(["web", "web-write", "web-auxiliary", "web-attachments", "web-read-images", "web-extensions", "dev", "dev-projects", "packaged", "offline"].includes(mode), "Unknown smoke mode")
+assert.ok(["web", "web-write", "web-auxiliary", "web-attachments", "web-read-images", "web-extensions", "dev", "dev-projects", "dev-handoff", "packaged", "offline"].includes(mode), "Unknown smoke mode")
 const writingWeb = mode === "web-write"
 const auxiliaryWeb = mode === "web-auxiliary"
 const attachmentWeb = mode === "web-attachments"
@@ -22,7 +22,8 @@ const readImageWeb = mode === "web-read-images"
 const extensionWeb = mode === "web-extensions"
 const web = mode === "web" || writingWeb || auxiliaryWeb || attachmentWeb || readImageWeb || extensionWeb
 const newProjectTest = mode === "dev-projects"
-const development = mode === "dev" || newProjectTest
+const handoffTest = mode === "dev-handoff"
+const development = mode === "dev" || newProjectTest || handoffTest
 const profile = await mkdtemp(join(tmpdir(), "vykor-sidebar-smoke-"))
 const root = join(profile, "root")
 const args = ["--import", pathToFileURL(resolve("apps/cli/node_modules/tsx/dist/loader.mjs")).href]
@@ -114,6 +115,12 @@ const desktopReply = "sidebar-fixture-desktop-composer"
 const model = "sidebar-fixture-model"
 const provider = "sidebar-fixture-provider"
 const history = "sidebar commonkeyword Alpha visible"
+const handoffCases = [
+  { request: "另开一个会话，继续处理项目交接任务。", title: "继续项目任务", instruction: "交接验收：在项目目录继续。" },
+  { request: "另开一个会话，在独立工作副本中继续。", title: "隔离的交接任务", instruction: "交接验收：在独立目录继续。", location: "worktree" },
+  { request: "另开一个会话，继续执行待批准的写入。", title: "重试后等待批准", instruction: "交接验收：申请批准后写入。" },
+]
+const handoffModelReply = "交接验收：目标任务已完成。"
 const imageFixture = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAADklEQVR4nGP4DwYMEAoAU7oL9ZisIGcAAAAASUVORK5CYII="
 
 async function checkGeneratedImage(page, daemonUrl) {
@@ -341,13 +348,36 @@ async function startFixtureModel(projectPath) {
   let replyCount = 0
   modelServer = createServer(async (request, response) => {
     let body = ""
-    for await (const chunk of request) if (writingWeb || auxiliaryWeb || attachmentWeb) body += chunk
+    for await (const chunk of request) if (writingWeb || auxiliaryWeb || attachmentWeb || handoffTest) body += chunk
     if (request.url !== "/v1/chat/completions") { response.writeHead(404).end(); return }
     response.writeHead(200, { "content-type": "text/event-stream" })
     const frame = (delta, finish = null) => "data: " + JSON.stringify({
       id: "chatcmpl-sidebar-fixture", object: "chat.completion.chunk", created: 0, model,
       choices: [{ index: 0, delta, finish_reason: finish }],
     }) + "\n\n"
+    if (handoffTest) {
+      const messages = JSON.parse(body).messages
+      const lastUser = JSON.stringify(messages.findLast(message => message.role === "user")?.content) ?? ""
+      const tool = (id, name, input) => response.end(frame({ role: "assistant", tool_calls: [{ index: 0, id,
+        type: "function", function: { name, arguments: JSON.stringify(input) } }] }) + frame({}, "tool_calls") + "data: [DONE]\n\n")
+      const fixture = handoffCases.find(item => lastUser.includes(item.request))
+      if (fixture && messages.at(-1)?.role !== "tool") {
+        const { title, instruction, location } = fixture
+        tool("handoff-fixture-" + handoffCases.indexOf(fixture), "SessionHandoff", { title, instruction, location })
+        return
+      }
+      if (lastUser.includes(handoffCases[2].instruction) && messages.at(-1)?.role !== "tool") {
+        tool("handoff-fixture-write", "Write", { file_path: join(projectPath, "handoff-approved.txt"), content: "approved once" })
+        return
+      }
+      if (lastUser.includes(handoffCases[0].instruction) && !fixture) {
+        response.write(frame({ role: "assistant", content: "交接验收：目标正在运行。" }))
+        await new Promise(resolve => { finishReply = resolve; response.once("close", resolve) })
+        finishReply = undefined
+      }
+      if (!response.destroyed) response.end(frame({ role: "assistant", content: fixture ? "交接已记录。" : handoffModelReply }) + frame({}, "stop") + "data: [DONE]\n\n")
+      return
+    }
     if (writingWeb || auxiliaryWeb || attachmentWeb) {
       const messages = JSON.parse(body).messages
       const last = messages.at(-1)
@@ -381,7 +411,7 @@ async function startFixtureModel(projectPath) {
     customProviders: [{ id: provider, displayName: "Sidebar fixture", apiFormat: "openai",
       baseUrl: "http://127.0.0.1:" + modelServer.address().port + "/v1",
       models: [{ id: model, displayName: model }] }],
-    permission: { mode: writingWeb ? "ask" : "default" }, plugins: { enabled: false },
+    permission: { mode: writingWeb || handoffTest ? "ask" : "default" }, plugins: { enabled: false },
     memory: { enabled: false, sessionMemoryEnabled: false, autoExtractEnabled: false, autoDreamEnabled: false },
   }))
   await writeFile(join(root, "credentials.json"), JSON.stringify({ [provider]: { api_key: "isolated-fixture" } }))
@@ -443,6 +473,146 @@ async function checkLiveReply(pages, daemonUrl, registryPath, cwd) {
     finishReply()
     await seeCompleted(pages[0], remainingReply)
   }
+}
+
+async function checkDesktopHandoff(page, { project, daemonUrl, registryPath, cwd }) {
+  const { CURRENT_PROTOCOL_VERSION } = await import("@rzx/client")
+  const Database = createRequire(resolve("packages/services/package.json"))("better-sqlite3")
+  const { token } = JSON.parse(await readFile(registryPath, "utf8"))
+  const headers = { authorization: "Bearer " + token, "x-vykor-protocol-version": String(CURRENT_PROTOCOL_VERSION) }
+  const sourceId = "alpha-active"
+  const approvedFile = join(cwd, "handoff-approved.txt")
+  const read = async path => {
+    const response = await fetch(daemonUrl + path, { headers })
+    const body = await response.json()
+    assert.equal(response.status, 200, JSON.stringify(body))
+    return body
+  }
+  const targets = async title => (await read("/sessions")).sessions.filter(session => session.title === title)
+  const state = id => read(`/sessions/${id}/state`)
+  const see = text => until(() => page.evaluate(`document.body.innerText.includes(${JSON.stringify(text)})`),
+    "Desktop did not show " + text, 25000)
+  const atSession = id => page.evaluate(`location.hash.split('?')[0] === ${JSON.stringify("#/conversation/" + id)}`)
+  const cardFor = title => `[...document.querySelectorAll('[data-message-id] [role=status]')]
+    .find(status=>status.previousElementSibling?.textContent===${JSON.stringify(title)})?.closest('section[aria-label="会话交接"]')`
+  const cardShows = (title, status) => page.evaluate(`Boolean((${cardFor(title)})?.innerText.includes(${JSON.stringify(status)}))`)
+  const seeCard = (title, status) => until(() => cardShows(title, status),
+    `Handoff card ${title} did not show ${status}`, 25000)
+  const hasButton = (label, scope = "document") => `[...(${scope})?.querySelectorAll('button') ?? []].find(b=>!b.disabled&&b.getClientRects().length&&(b.textContent.trim()===${JSON.stringify(label)}||b.getAttribute('aria-label')===${JSON.stringify(label)}))`
+  const click = async (label, scope) => {
+    const button = hasButton(label, scope)
+    await until(() => page.evaluate(`Boolean(${button})`), "Desktop handoff button unavailable: " + label, 25000)
+    await page.evaluate(`(${button}).click()`)
+  }
+  const send = async fixture => {
+    const editor = "document.querySelector('#message-composer[contenteditable=true]')"
+    await until(() => page.evaluate(`Boolean(${editor}) && !document.querySelector('[role=combobox]') &&
+      document.body.innerText.includes(${JSON.stringify(history)})`), "Desktop composer unavailable", 15000)
+    assert.equal(await atSession(sourceId), true)
+    await page.call("Page.bringToFront")
+    await until(() => page.evaluate(`(() => {
+      const editor = ${editor}; editor?.focus();
+      return document.hasFocus() && document.activeElement === editor;
+    })()`), "Desktop composer did not take focus", 10000)
+    await page.call("Input.insertText", { text: fixture.request })
+    await until(() => page.evaluate(`(${editor})?.textContent.includes(${JSON.stringify(fixture.request)})`),
+      "The Desktop editor did not receive the handoff prompt", 10000)
+    await click("发送", `${editor}?.closest('form')`)
+  }
+  const openOrigin = async () => {
+    await click("来源会话")
+    await until(() => atSession(sourceId), "Source link did not reopen the source")
+  }
+  const database = new Database(join(root, "data/session-runtime/sessions.db"), { fileMustExist: true })
+  try {
+    for (const [index, fixture] of handoffCases.entries()) {
+      const retry = index === 2
+      let initialReceipt
+      if (retry) {
+        database.exec(`CREATE TRIGGER fixture_fail_handoff BEFORE INSERT ON session_input
+          WHEN NEW.content = '${fixture.instruction}' BEGIN SELECT RAISE(ABORT, 'handoff smoke rejected first input'); END`)
+      }
+      await send(fixture)
+      if (retry) {
+        await seeCard(fixture.title, "提交失败")
+        assert.deepEqual(await targets(fixture.title), [])
+        initialReceipt = (await state(sourceId)).parts.find(part => part.toolUseId === `handoff-fixture-${index}`)?.metadata.sessionHandoff
+        assert.ok(initialReceipt?.sessionId && initialReceipt.inputId)
+        assert.equal(initialReceipt.runId, undefined)
+        database.exec("DROP TRIGGER fixture_fail_handoff")
+        await page.evaluate(`(() => {
+          const fetch = window.fetch;
+          window.fetch = async (url, options) => {
+            const response = await fetch(url, options);
+            if (response.ok && options?.method === 'POST' && new URL(String(url)).pathname === '/sessions/alpha-active/handoff-retry') {
+              window.fixtureLostHandoffRetry = true;
+              window.fetch = fetch;
+              throw new TypeError('Fixture lost the handoff retry response');
+            }
+            return response;
+          };
+        })()`)
+        await click("核对并重试", cardFor(fixture.title))
+        await until(() => page.evaluate("window.fixtureLostHandoffRetry === true"), "Fixture did not drop the retry response", 25000)
+        assert.deepEqual((await targets(fixture.title)).map(target => target.id), [initialReceipt.sessionId])
+        const recovered = await until(async () => {
+          if (await cardShows(fixture.title, "等待批准")) return "observed"
+          return await cardShows(fixture.title, "核对或重试失败") && "retry"
+        }, "The lost retry response did not reach the card", 25000)
+        if (recovered === "retry")
+          await page.evaluate(`(${hasButton("核对并重试", cardFor(fixture.title))})?.click()`)
+        await seeCard(fixture.title, "等待批准")
+        await assert.rejects(readFile(approvedFile), { code: "ENOENT" })
+      } else if (index === 0) {
+        await seeCard(fixture.title, "处理中")
+        finishReply?.()
+      }
+      if (!retry) await seeCard(fixture.title, "已完成")
+      assert.equal(await atSession(sourceId), true)
+      const [target] = await until(async () => {
+        const matches = await targets(fixture.title)
+        return matches.length ? matches : false
+      }, "Handoff target missing from normal session listing", 25000)
+      const openScope = cardFor(fixture.title)
+      await click("打开会话", openScope)
+      await until(() => atSession(target.id), "Handoff card did not open the target")
+      await see(fixture.instruction)
+      if (retry) {
+        await click("允许本次")
+        assert.equal(await until(() => readFile(approvedFile, "utf8"), "Approved write did not run"), "approved once")
+      }
+      await see(handoffModelReply)
+      const saved = await until(async () => {
+        const result = await state(target.id)
+        return result.runs[0]?.status === "completed" && result
+      }, "Handoff did not finish its first Run", 25000)
+      assert.equal(saved.session.projectId, project)
+      assert.ok(!saved.session.parentId)
+      assert.equal(saved.inputs.length, 1)
+      assert.equal(saved.inputs[0].content, fixture.instruction)
+      assert.equal(saved.runs.length, 1)
+      assert.equal(saved.messages.filter(message => message.role === "user").length, 1)
+      assert.equal((await targets(fixture.title)).length, 1)
+      if (fixture.location === "worktree") {
+        assert.notEqual(await realpath(saved.session.cwd), await realpath(cwd))
+        assert.equal(await readFile(join(saved.session.cwd, "local-preview.txt"), "utf8"), "offline-local-fixture")
+      } else {
+        assert.equal(await realpath(saved.session.cwd), await realpath(cwd))
+      }
+      if (retry) {
+        assert.equal(target.id, initialReceipt.sessionId)
+        assert.equal(saved.inputs[0].id, initialReceipt.inputId)
+        const writes = saved.parts.filter(part => part.type === "tool" && part.toolName === "Write")
+        assert.equal(writes.length, 1)
+        assert.equal(writes[0].output.executionState, "completed")
+      }
+      await openOrigin()
+      await seeCard(fixture.title, "已完成")
+    }
+  } finally {
+    database.close()
+  }
+  console.log("dev-handoff: Desktop dispatch, isolated worktree, rollback, lost response recovery, target approval and both navigation links passed")
 }
 
 async function checkOrdinaryWeb(page, { project, webUrl, daemonUrl, registryPath, cwd, startDaemon }) {
@@ -887,14 +1057,19 @@ try {
     store.sessions.archive('alpha-archive');
     make('alpha-memory','Alpha memory fixture',a,'memory');
     const betaCount=process.env.SIDEBAR_SMOKE_MODE==='web-extensions' ? 0 :
-      process.env.SIDEBAR_SMOKE_MODE==='dev-projects' ? 1 : 401;
+      ['dev-projects','dev-handoff'].includes(process.env.SIDEBAR_SMOKE_MODE) ? 1 : 401;
     for(let i=0;i<betaCount;i++) make('beta-'+i,'Beta hidden fixture',b);
     store.close();
     process.stdout.write(JSON.stringify({project:alpha.projectId,a}));
   `], { cwd: repo, env: { ...env, SIDEBAR_SMOKE_ROOT: root, SIDEBAR_SMOKE_MODE: mode } })
   const { project, a } = JSON.parse(seed.stdout)
-  if ((web && !extensionWeb && !readImageWeb) || mode === "dev") await startFixtureModel(a)
-  const daemonPort = web ? "4310" : newProjectTest ? "4315" : mode === "dev" ? "4312" : mode === "offline" ? "4314" : "4313"
+  if (handoffTest) {
+    await exec("git", ["init"], { env, cwd: a })
+    await exec("git", ["add", "local-preview.txt"], { env, cwd: a })
+    await exec("git", ["-c", "user.name=Vykor Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Fixture"], { env, cwd: a })
+  }
+  if ((web && !extensionWeb && !readImageWeb) || mode === "dev" || handoffTest) await startFixtureModel(a)
+  const daemonPort = web ? "4310" : newProjectTest ? "4315" : handoffTest ? "4316" : mode === "dev" ? "4312" : mode === "offline" ? "4314" : "4313"
   const daemonUrl = "http://127.0.0.1:" + daemonPort
   const webUrl = "http://127.0.0.1:4311"
   const registryPath = join(root, "data/daemon/registry.json")
@@ -1048,7 +1223,7 @@ try {
     }
   } else {
     const extra = { VYKOR_CONFIG_DIR: root, ...(!newProjectTest ? { VYKOR_DESKTOP_SESSION_PROJECTS: project } : {}) }
-    const port = newProjectTest ? 9435 : mode === "dev" ? 9432 : mode === "offline" ? 9434 : 9433
+    const port = newProjectTest ? 9435 : handoffTest ? 9436 : mode === "dev" ? 9432 : mode === "offline" ? 9434 : 9433
     const chromium = `--user-data-dir=${join(profile, "electron")}`
     if (development) {
       run(process.execPath, [join(desktop, "node_modules/electron-vite/bin/electron-vite.js"), "dev",
@@ -1085,7 +1260,8 @@ try {
     }
     browser = await connect(port, url => /#\/$/.test(url) && !url.startsWith("file:"))
     try {
-      await until(() => browser.evaluate("Boolean(window.desktop?.sessions?.connect) && document.querySelector('#root')?.childElementCount"), "Desktop app did not render", 60000)
+      await until(() => browser.evaluate("Boolean(window.desktop?.sessions?.connect) && document.querySelector('#root')?.childElementCount"),
+        "Desktop app did not render", handoffTest ? 150000 : 60000)
       if (development) assert.equal(await browser.evaluate("typeof window.desktop.sessions.bindHostSession"), "function")
       const desktopConnection = async () => {
         const connection = await browser.evaluate("window.desktop.sessions.connect()")
@@ -1108,7 +1284,17 @@ try {
         assert.equal(await browser.evaluate("JSON.parse(localStorage.getItem('vykor.desktop.activity.v1')).lastNotifiedCursor"), 1)
         assert.deepEqual(await browser.evaluate("JSON.parse(localStorage.getItem('vykor.desktop.sidebar-section-expansion'))"), { projects: true, im: false, recent: false })
       }
-      if (newProjectTest) {
+      if (handoffTest) {
+        await desktopConnection()
+        await until(() => browser.evaluate("document.body.innerText.includes('Alpha visible')"), "Desktop scoped session missing", 35000)
+        await browser.evaluate("document.querySelector('button[aria-label=搜索]').click()")
+        await until(() => browser.evaluate("Boolean(document.querySelector('[role=combobox]'))"), "Desktop search dialog unavailable", 10000)
+        await browser.evaluate(setInput("[role=combobox]", "commonkeyword"))
+        const sourceOption = "[...document.querySelectorAll('[role=option]')].find(option=>option.textContent.includes('Alpha visible'))"
+        await until(() => browser.evaluate(`Boolean(${sourceOption})`), "Desktop search did not return the source", 10000)
+        await browser.evaluate(`(${sourceOption}).click()`)
+        await checkDesktopHandoff(browser, { project, cwd: a, daemonUrl, registryPath })
+      } else if (newProjectTest) {
         await until(() => browser.evaluate("document.body.innerText.includes('Project Alpha')"), "Default Desktop list unavailable", 35000)
         const { stdout } = await exec(process.execPath,
           [...cli, "daemon", "session-access", "issue", "--project", project], { env, cwd: repo })
@@ -1228,6 +1414,7 @@ try {
       const result = mode === "offline"
         ? " offline local files and legacy recovery after reconnect passed"
         : newProjectTest ? " new project appeared with the original Desktop connection"
+          : handoffTest ? " Desktop session handoff passed"
           : mode === "dev" ? " scoped list, generated image, files, CLI reply, automatic reconnect, reload and ordinary Desktop send passed"
             : " scoped list and search passed, including legacy recovery"
       console.log(mode + ": " + origin + result)

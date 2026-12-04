@@ -64,6 +64,7 @@ const sessionWritePaths: readonly [RegExp, SessionWriteOperation][] = [
   [/^\/sessions\/[^/]+\/pin$/, "session.pin"],
   [/^\/sessions\/[^/]+\/configuration$/, "session.configure"],
   [/^\/sessions\/[^/]+\/fork-persistent$/, "session.fork"],
+  [/^\/sessions\/[^/]+\/handoff-retry$/, "create"],
   [/^\/sessions\/[^/]+\/archive$/, "session.archive"],
   [/^\/sessions\/[^/]+\/remove$/, "session.delete"],
   [/^\/sessions\/[^/]+\/compact$/, "session.compact"],
@@ -422,6 +423,14 @@ export class SessionAccess {
   creationProject(request: Request, projectId: string): ProjectRecord | undefined {
     const scope = this.authorized.get(request);
     return scope && this.projectForCreation(scope, projectId);
+  }
+
+  handoffProject(request: Request, sessionId: string): ProjectRecord | undefined {
+    const scope = this.authorized.get(request);
+    if (scope?.client.kind !== "desktop" || scope.client.closed ||
+      !this.mayWrite(scope, "create") || !this.mayWrite(scope, "prompt") || this.checkScopeTarget(scope, sessionId)) return;
+    const projectId = this.getSession(sessionId)?.projectId;
+    return projectId ? this.projectForCreation(scope, projectId) : undefined;
   }
 
   private projectForCreation(scope: Scope, projectId: string): ProjectRecord | undefined {

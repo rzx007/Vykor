@@ -171,6 +171,7 @@ export async function admitPromptWork(
   }
   if (delivery === "queue" && options.runtimeQueue.hasRuntime) {
     if (input.delivery !== "steer" && input.allowSessionLookup === true) runMetadata.sessionLookupAllowed = true;
+    if (input.delivery !== "steer" && ordinary?.bindHandoff) runMetadata.sessionHandoffAllowed = true;
     const admission = {
       prompt: {
         id: input.id,
@@ -191,6 +192,7 @@ export async function admitPromptWork(
         })
       : options.conversationTransactions.admitPromptWithRun(admission);
     computer?.bind({ sessionId, runId: admitted.run.id, inputId: admitted.input.id });
+    if (runMetadata.sessionHandoffAllowed === true) ordinary?.bindHandoff?.(admitted.run.id);
     options.events.publishSince(before);
     return {
       input: admitted.input,

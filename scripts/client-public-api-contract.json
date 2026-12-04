@@ -47,7 +47,7 @@
       "createTemporary", "delete", "destroyTemporary", "editLatestPrompt", "fork", "forkSideChat",
       "goal", "goalRequest", "interrupt", "library", "list", "listWorkflows", "messagePart", "messagePartImage",
       "models", "observeAgentStatus", "pin", "prepare", "projects", "promoteQueuedPrompt", "prompt", "readWorkflow",
-      "reconcileCreation", "reconcilePrompt", "rename", "replyPermission", "search", "subscribe",
+      "reconcileCreation", "reconcilePrompt", "rename", "replyPermission", "retrySessionHandoff", "search", "subscribe",
       "temporaryStatus", "updateGoal", "usage", "waitForRun", "writeAccess"
     ],
     "sessions": [

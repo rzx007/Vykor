@@ -113,6 +113,26 @@ it("projects an actual successful Native model result and retrieves appData only
   expect(initial.result).not.toHaveProperty("metadata");
   expect(h.effects()).toBe(1);
 }, 30_000);
+it("opens an MCP App from a successful model call through the checked MCP proxy", async () => {
+  const h = await pluginAppHarness("mcp-server", true); cleanups.push(h.close);
+  const submitted = await h.client().sessions.admitPrompt(h.session.id, { items: [{ type: "text", text: "save" },
+    { type: "capability", kind: "plugin", pluginId: h.pluginId, displayName: "App" }] });
+  await h.wait(submitted.run!.id);
+  const parts = h.store().conversations.listMessageParts(h.session.id).filter(item => item.type === "tool");
+  expect(parts.map(part => part.toolName)).toEqual(["ToolSearch", "McpToolCall"]);
+  const part = parts[1]!;
+  expect(part).toMatchObject({ toolUseId: "mcp-model-result", status: "completed", isError: false });
+  expect(h.effects()).toBe(1);
+  expect(part.metadata.pluginAppSource).toMatchObject({ pluginId: h.pluginId, backendKind: "mcp-server",
+    toolName: "mcp__notes__save", sourceToolName: "McpToolCall" });
+  const opened = await h.pluginApps.openToolResult(h.session.id, part.id);
+  expect(opened.app.id).toBe(h.opened.app.id);
+  await expect(h.pluginApps.initialResult(opened.source, opened.lease!, part.id)).resolves.toMatchObject({
+    arguments: { value: "model" },
+    result: { structuredContent: { value: "model" }, _meta: { private: "page only" } },
+  });
+  expect(h.effects()).toBe(1);
+}, 30_000);
 it("proves stale requests unaccepted only before their original Run/Input exists", async () => {
   const h = await pluginAppHarness("native-tools"); cleanups.push(h.close);
   const first = await h.pluginApps.invoke(h.request); await h.wait(first.receipt.runId);
