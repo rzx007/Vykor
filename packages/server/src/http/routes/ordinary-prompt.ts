@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { INTERACTIVE_UI_REPLY_FORMAT, isUuid, ORDINARY_PROMPT_ID_PATTERN, parseAdmitPromptRequest, stringifyCanonicalJson } from "@vykor/protocol";
 import type { SessionInteractionService } from "../../application/session/interactions/session-interaction-service.js";
 import type { SessionAccess } from "../control/session-access.js";
+import type { SessionHandoffService } from "../../application/session/session-handoff.js";
 import { validDraftId } from "./attachment.js";
 import type { ordinaryAppContexts } from "./ordinary-app-context.js";
 import { applicationErrorResponse, errorResponse, jsonResponse, protocolValidationErrorResponse, sessionMutationErrorStatus } from "../support.js";
@@ -21,6 +22,7 @@ export function ordinaryPromptRoute(
     hasInput(id: string): boolean;
     ownsAttachmentDraft(request: Request, draftId: string, assetId: string): boolean;
     appContexts: ReturnType<typeof ordinaryAppContexts>["resolve"];
+    bindHandoff?: SessionHandoffService["bindSource"];
   },
   interactions: Pick<SessionInteractionService, "admitPrompt">,
 ) {
@@ -102,6 +104,10 @@ export function ordinaryPromptRoute(
         ...(body.interactiveUiEnabled === true ? { metadata: { replyPresentation: INTERACTIVE_UI_REPLY_FORMAT } } : {}),
         ordinaryAdmission: {
           fingerprint,
+          ...(input.delivery !== "steer" && facts.bindHandoff && access.handoffProject(request, sessionId) ? {
+            bindHandoff: (runId: string) => facts.bindHandoff?.({ sessionId, inputId: id, runId },
+              () => access.handoffProject(request, sessionId), access.scopeSignal(request)),
+          } : {}),
           assertCurrent() {
             const rejected = verifyTargets() ?? findReceipt();
             if (rejected) throw new PromptAdmissionStopped(rejected);

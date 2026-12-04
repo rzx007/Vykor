@@ -26,7 +26,7 @@ function hasPluginCapability(items: readonly SessionUserInputItem[]): boolean {
 
 export interface AdmitPromptInput {
   /** Trusted route supplies the request fingerprint and rechecks the grant before committing. */
-  ordinaryAdmission?: { fingerprint: string; assertCurrent(): void };
+  ordinaryAdmission?: { fingerprint: string; assertCurrent(): void; bindHandoff?(runId: string): void };
   pluginAppContexts?: import("../plugins/plugin-app-inputs.js").PluginAppConversationRequest[];
   id?: string;
   delivery?: "queue" | "steer";

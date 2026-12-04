@@ -1,5 +1,7 @@
 # 需求 Session 交接设计
 
+第一版以 [跨会话交接需求](2026-12-02-cross-session-handoff-requirements.md) 和 [实施计划](../plans/2026-12-04-cross-session-handoff.md) 为准。下文用于追溯早期设计，其中的交接单格式、工具接口和持久化方案以新版计划的取舍为准。
+
 > 状态：已确认设计。本文定义如何把来源 Session 中发散出的独立需求整理成 Markdown 交接单，创建同一项目中的另一个普通 Session，并立即在后台执行。
 
 ## 1. 背景与目标
@@ -241,12 +243,14 @@ interface SessionHandoffInput {
   title: string;
   focus: string;
   handoff: string;
+  location?: "current" | "worktree";
 }
 ```
 
 - `title`：Session B 的稳定标题。
 - `focus`：用户希望新 Session 专门处理的目标，用于约束交接抽取和审计。
 - `handoff`：固定格式的 Markdown 交接单。
+- `location`：默认 `current`，使用项目当前检出目录。用户要求隔离时选择 `worktree`，由宿主创建新工作副本。
 
 模型不得提供 `sourceSessionId`、`targetSessionId`、`projectId`、`cwd`、`parentId` 或运行配置。这些字段由宿主从当前调用上下文取得。
 
@@ -277,7 +281,7 @@ Session B 的配置来源于 Session A：
 ```ts
 createSession({
   projectId: source.projectId,
-  cwd: source.cwd,
+  cwd: preparedWorkspace.cwd,
   model: source.model,
   agent: source.agent,
   metadata: {
@@ -300,7 +304,6 @@ createSession({
 继承：
 
 - `projectId`；
-- `cwd`；
 - model 和 Provider/API 格式；
 - Agent 配置；
 - reasoning effort；
@@ -505,7 +508,7 @@ Store 不理解 Agent 的自然语言意图，也不生成 Markdown。
 成功时断言：
 
 - Session B 没有 `parentId`；
-- project、cwd、model、Agent 和允许的 runtime metadata 正确继承；
+- project、model、Agent 和允许的 runtime metadata 正确继承，目标 cwd 来自项目当前检出目录或本次新建的工作副本；
 - handoff metadata 指向 Session A；
 - Session A 的历史未复制；
 - Session B 只有交接单产生的首条 Input 和用户消息；
@@ -567,7 +570,7 @@ Store 不理解 Agent 的自然语言意图，也不生成 Markdown。
 1. 在 Session A 中讨论主需求并引出需求 B。
 2. Agent 可以建议拆分，但在用户同意前不创建 Session。
 3. 用户同意后，Agent 生成符合固定格式的交接单。
-4. `SessionHandoff` 创建同项目、同 cwd 的独立 Session B。
+4. `SessionHandoff` 在同项目创建独立 Session B，默认用项目当前检出目录，明确要求隔离时用新建工作副本。
 5. Session B 没有 `parentId`，也不包含 Session A 的原始消息。
 6. Session B 的首条用户消息是 Markdown 交接单。
 7. Session B 的初始 Run 已持久化并立即进入后台执行。

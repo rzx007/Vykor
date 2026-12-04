@@ -91,6 +91,7 @@ import { ScopedOperationError } from "./session/scoped-operation-errors"
 import { ConversationTranscriptSkeletonOverlay } from "./transcript/conversation-transcript-skeleton"
 import { ConversationPreviewRail } from "./transcript/conversation-preview-rail"
 import { ConversationTranscript } from "./transcript/transcript"
+import { readSessionHandoff } from "./message/blocks/session-handoff-card"
 import { useShowReasoning } from "./shared/use-show-reasoning"
 import { useTaskLocation } from "./session/use-task-location"
 import { openConversationTextMenu } from "./shared/conversation-text-actions"
@@ -128,6 +129,17 @@ function ConversationPane({
   const activeSessionId = useDesktopSessionStore((state) => state.activeSessionId)
   const sessionView = useDesktopSessionStore((state) => state.sessionView)
   const sessionReadAccess = useDesktopSessionStore((state) => state.sessionReadAccess)
+  const openHandoffSession = useCallback(
+    (sessionId: string) => navigate({ to: "/conversation/$sessionId", params: { sessionId } }),
+    [navigate]
+  )
+  const handoffSource = readSessionHandoff(sessionView?.session.metadata.sessionHandoffSource)
+  const handoffSourceTitle = useDesktopSessionStore((state) => {
+    if (!handoffSource) return
+    const source = state.sessions.find((session) => session.id === handoffSource.sessionId) ??
+      state.archivedSessions.find((session) => session.id === handoffSource.sessionId)
+    return source ? source.title.trim() || "原对话" : undefined
+  })
   const sessionReadError = useDesktopSessionStore((state) => state.sessionReadError)
   const activeSession = useDesktopSessionStore(selectActiveSessionRecord)
   const conversationActivities = useDesktopSessionStore((state) => state.activity.sessions)
@@ -719,6 +731,9 @@ function ConversationPane({
                           onOpenTerminal={onOpenTerminal}
                           showReasoning={showReasoning}
                           pendingPermissionCount={pendingPermissionCount}
+                          onOpenHandoffSession={openHandoffSession}
+                          handoffSource={handoffSource && handoffSourceTitle !== undefined
+                            ? { ...handoffSource, title: handoffSourceTitle } : undefined}
                         />
                       )}
                     </MessageScrollerContent>

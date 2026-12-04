@@ -3,10 +3,13 @@ import { join } from "node:path";
 import { ORDINARY_PROMPT_ID_PATTERN, stringifyCanonicalJson, type SessionRecord } from "@vykor/protocol";
 import { isWorkMode, normalizeApprovalMode } from "@vykor/host-config";
 import type { ModelService } from "../../application/settings-api.js";
-import type { SessionCommandService } from "../../application/session/session-command-service.js";
+import type { CreateSessionCommand, SessionCommandService } from "../../application/session/session-command-service.js";
+import type { ProjectRecord } from "@vykor/domain-contracts/sessions";
+import { readSessionRuntimeConfig } from "../../application/session/configuration/runtime-configuration.js";
 import { inspectOrdinaryWorktreeBase, ordinaryWorktreePath, prepareOrdinaryWorkspace, verifyOrdinaryDirectory } from "../../application/projects/ordinary-workspace.js";
 import { sessionSettingsRoot } from "../../runtime/session-settings-root.js";
-import { sessionSidebarRecord, type SessionAccess } from "../control/session-access.js";
+import { SessionAccessDenied, sessionSidebarRecord, type SessionAccess } from "../control/session-access.js";
+import { ApplicationError } from "../../shared/application-error.js";
 import { applicationErrorResponse, errorResponse, jsonResponse } from "../support.js";
 
 const allowedFields = new Set(["id", "libraryID", "projectId", "location", "model", "provider", "effort", "permissionMode", "workMode"]);
@@ -18,9 +21,12 @@ type CreationSettings = {
   model: string; provider?: string; approvalMode?: string; workMode?: string; effort?: string; baseCommit?: string;
   environment: Parameters<typeof prepareOrdinaryWorkspace>[0]["environment"];
 };
-class CreationStopped extends Error {
-  constructor(readonly response: Response) { super(); }
-}
+
+type PrepareCreation = {
+  id: string; fingerprint: string; project?: ProjectRecord; location: "current" | "worktree";
+  model?: string; provider?: string; effort?: string; permissionMode?: typeof approvalModes[number];
+  workMode?: "plan" | "execute"; assertCurrent(): void;
+};
 
 export function ordinarySessionCreation(options: {
   access: SessionAccess; libraryId: string; commands: Pick<SessionCommandService, "createSession">;
@@ -48,7 +54,85 @@ export function ordinarySessionCreation(options: {
       workMode: mode === "plan" ? "plan" : "execute" } };
   }
 
+  async function prepare(input: PrepareCreation, source?: SessionRecord): Promise<CreateSessionCommand> {
+    const { id, fingerprint, project, location, assertCurrent } = input;
+    let plan = options.plan(id);
+    if (!plan && project) await verifyOrdinaryDirectory(project.path);
+    assertCurrent();
+    const current = !plan || source ? await catalog(project?.path ?? options.outsideRoot) : undefined;
+    const runtime = source ? readSessionRuntimeConfig(source) : undefined;
+    if (!plan) {
+      const { settings, providers, defaults } = current!;
+      const explicitModel = runtime?.model ?? input.model;
+      const provider = runtime?.provider ?? input.provider;
+      const effort = runtime?.effort ?? input.effort;
+      const model = explicitModel ?? defaults.model;
+      if (!model || settings.modelDisabled === true) throw new ApplicationError(409, "No enabled model is configured");
+      const requestedProvider = provider ?? (model === defaults.model ? defaults.provider : undefined);
+      const selected = defaults.models.find(candidate => candidate.id === model &&
+        (!requestedProvider || candidate.provider === requestedProvider));
+      if (!selected && (model !== defaults.model || provider !== undefined && provider !== defaults.provider))
+        throw new ApplicationError(400, "Model is unavailable");
+      const selectedProvider = selected?.provider ?? defaults.provider;
+      if (effort && !(providers ?? []).some(group => group.models.some(candidate =>
+        candidate.id === model && candidate.providerName === selectedProvider && candidate.reasoningEfforts?.includes(effort))))
+        throw new ApplicationError(400, "Effort is unsupported for the selected model");
+      const requestedApproval = runtime?.approvalMode ?? input.permissionMode;
+      const requestedWorkMode = runtime?.workMode ?? input.workMode;
+      const approvalTooBroad = requestedApproval && approvalModes.indexOf(requestedApproval) > approvalModes.indexOf(defaults.approvalMode);
+      const workTooBroad = requestedWorkMode === "execute" && defaults.workMode === "plan";
+      if (!source && (approvalTooBroad || workTooBroad))
+        throw new SessionAccessDenied(errorResponse(403, "The requested session mode exceeds the workspace policy"));
+      const agent = settings.agentEnvironment as { kind?: unknown; distribution?: unknown } | undefined;
+      const environment = agent?.kind === "wsl"
+        ? { kind: "wsl" as const, distribution: typeof agent.distribution === "string" ? agent.distribution : undefined }
+        : { kind: "native" as const };
+      const cwd = project ? location === "worktree" ? ordinaryWorktreePath(project.path, options.dataRoot, id) : project.path
+        : join(options.outsideRoot, id);
+      const baseCommit = await inspectOrdinaryWorktreeBase({
+        id, cwd, settingsRoot: project?.path, dataRoot: options.dataRoot, location, environment, assertCurrent,
+      });
+      assertCurrent();
+      options.reserve({ id, fingerprint, cwd, projectPath: project?.path,
+        settingsJson: JSON.stringify({ model, provider: selectedProvider, effort,
+          approvalMode: approvalTooBroad ? defaults.approvalMode : requestedApproval ?? defaults.approvalMode,
+          workMode: workTooBroad ? "plan" : requestedWorkMode ?? defaults.workMode,
+          environment, baseCommit }) });
+      plan = options.plan(id)!;
+    }
+    if (plan.fingerprint !== fingerprint || plan.completed || plan.projectPath !== (project?.path ?? null))
+      throw new ApplicationError(409, "The original creation plan is no longer available");
+    const settings = JSON.parse(plan.settingsJson) as CreationSettings;
+    if (source && current?.settings.modelDisabled === true)
+      throw new ApplicationError(409, "No enabled model is configured");
+    const approvalMode = source ? approvalModes[Math.min(...[settings.approvalMode, current?.defaults.approvalMode,
+      runtime?.approvalMode].filter(mode => mode !== undefined).map(mode => approvalModes.indexOf(normalizeApprovalMode(mode) ?? "ask")))] : settings.approvalMode;
+    const worktree = await prepareOrdinaryWorkspace({
+      id, cwd: plan.cwd, settingsRoot: project?.path, dataRoot: options.dataRoot, location,
+      environment: settings.environment, baseCommit: settings.baseCommit, assertCurrent,
+    });
+    assertCurrent();
+    return {
+      id, ordinaryCreation: true, projectId: project?.id, cwd: plan.cwd, model: settings.model,
+      metadata: {
+        ...(!project ? { desktop: { workspaceMode: "outside_project" } } : {}),
+        ...(worktree ? { desktop: { settingsRoot: project!.path, worktree } } : {}),
+        runtime: { ...(settings.provider ? { provider: settings.provider } : {}),
+          ...(settings.effort !== undefined ? { effort: settings.effort } : {}),
+          ...(approvalMode ? { approvalMode } : {}),
+          ...(settings.workMode ? { workMode: runtime?.workMode === "plan" || current?.defaults.workMode === "plan" ? "plan" : settings.workMode } : {}),
+          ...(runtime?.allowedTools ? { allowedTools: runtime.allowedTools } : {}),
+          ...(runtime?.disallowedTools ? { disallowedTools: runtime.disallowedTools } : {}),
+          ...(runtime?.pluginsEnabled !== undefined ? { pluginsEnabled: runtime.pluginsEnabled } : {}),
+          ...(runtime?.pluginAutoSelectionEnabled !== undefined ? { pluginAutoSelectionEnabled: runtime.pluginAutoSelectionEnabled } : {}) },
+      },
+    };
+  }
+
   return {
+    prepareHandoff(input: Pick<PrepareCreation, "id" | "fingerprint" | "location" | "assertCurrent"> & { project: ProjectRecord }, source: SessionRecord) {
+      return prepare(input, source);
+    },
     async models(request: Request, projectId?: string, sessionId?: string): Promise<Response> {
       if (!access.isScoped(request)) return errorResponse(403, "An ordinary session credential is required");
       const project = projectId ? access.creationProject(request, projectId) : undefined;
@@ -85,10 +169,10 @@ export function ordinarySessionCreation(options: {
       const project = typeof projectId === "string" ? access.creationProject(request, projectId) : undefined;
       const assertCurrent = () => {
         const expired = access.checkLifetime(request);
-        if (expired) throw new CreationStopped(expired);
+        if (expired) throw new SessionAccessDenied(expired);
         if (projectId ? !project || access.creationProject(request, project.id)?.path !== project.path
           : !access.canCreateOutsideProject(request))
-          throw new CreationStopped(errorResponse(403, "Workspace is outside the credential scope"));
+          throw new SessionAccessDenied(errorResponse(403, "Workspace is outside the credential scope"));
       };
       const fingerprint = createHash("sha256").update(stringifyCanonicalJson({
         id, projectId: projectId ?? null, location, model: model ?? null, provider: provider ?? null,
@@ -99,7 +183,7 @@ export function ordinarySessionCreation(options: {
       const reconcile = reconcileId !== undefined;
       const perform = async () => {
         assertCurrent();
-        let plan = options.plan(id);
+        const plan = options.plan(id);
         const existing = options.session(id);
         if (plan && plan.fingerprint !== fingerprint)
           return errorResponse(409, "This session ID is already in use with different creation parameters");
@@ -115,60 +199,9 @@ export function ordinarySessionCreation(options: {
           return errorResponse(409, "The original creation plan has no verified Git base; creation remains pending for review");
         if (reconcile) return jsonResponse({ status: existing || plan?.completed ? "unknown" : plan ? "preparing" : "not_created" });
         if (existing || plan?.completed) return errorResponse(409, "The original session is no longer available");
-        if (!plan) {
-          if (project) await verifyOrdinaryDirectory(project.path);
-          assertCurrent();
-          const { settings, providers, defaults } = await catalog(project?.path ?? options.outsideRoot);
-          const desired = model ?? defaults.model;
-          if (!desired || settings.modelDisabled === true) return errorResponse(409, "No enabled model is configured");
-          const requestedProvider = provider ?? (desired === defaults.model ? defaults.provider : undefined);
-          const selected = defaults.models.find(candidate => candidate.id === desired &&
-            (!requestedProvider || candidate.provider === requestedProvider));
-          if (!selected && (desired !== defaults.model || provider !== undefined && provider !== defaults.provider))
-            return errorResponse(400, "Model is unavailable");
-          const selectedProvider = selected?.provider ?? defaults.provider;
-          if (effort && !(providers ?? []).some(group => group.models.some(candidate =>
-            candidate.id === desired && candidate.providerName === selectedProvider && candidate.reasoningEfforts?.includes(effort))))
-            return errorResponse(400, "Effort is unsupported for the selected model");
-          const permission = settings.permission as { mode?: unknown } | undefined;
-          const defaultApprovalMode = normalizeApprovalMode(permission?.mode) ?? "ask";
-          const defaultWorkMode = permission?.mode === "plan" ? "plan" : "execute";
-          if ((permissionMode && approvalModes.indexOf(permissionMode) > approvalModes.indexOf(defaultApprovalMode)) ||
-              (workMode === "execute" && defaultWorkMode === "plan"))
-            return errorResponse(403, "The requested session mode exceeds the workspace policy");
-          const agent = settings.agentEnvironment as { kind?: unknown; distribution?: unknown } | undefined;
-          const environment = agent?.kind === "wsl"
-            ? { kind: "wsl" as const, distribution: typeof agent.distribution === "string" ? agent.distribution : undefined }
-            : { kind: "native" as const };
-          const cwd = project ? location === "worktree" ? ordinaryWorktreePath(project.path, options.dataRoot, id) : project.path
-            : join(options.outsideRoot, id);
-          const baseCommit = await inspectOrdinaryWorktreeBase({
-            id, cwd, settingsRoot: project?.path, dataRoot: options.dataRoot, location, environment, assertCurrent,
-          });
-          assertCurrent();
-          options.reserve({ id, fingerprint, cwd, projectPath: project?.path,
-            settingsJson: JSON.stringify({ model: desired, provider: selectedProvider, effort,
-              approvalMode: permissionMode ?? defaultApprovalMode, workMode: workMode ?? defaultWorkMode,
-              environment, baseCommit }) });
-          plan = options.plan(id)!;
-        }
-        const settings = storedSettings ?? JSON.parse(plan.settingsJson) as CreationSettings;
-        const worktree = await prepareOrdinaryWorkspace({
-          id, cwd: plan.cwd, settingsRoot: project?.path, dataRoot: options.dataRoot, location,
-          environment: settings.environment, baseCommit: settings.baseCommit, assertCurrent,
-        });
-        assertCurrent();
-        const session = options.commands.createSession({
-          id, ordinaryCreation: true, projectId: project?.id, cwd: plan.cwd, model: settings.model,
-          metadata: {
-            ...(!project ? { desktop: { workspaceMode: "outside_project" } } : {}),
-            ...(worktree ? { desktop: { settingsRoot: project!.path, worktree } } : {}),
-            runtime: { ...(settings.provider ? { provider: settings.provider } : {}),
-              ...(settings.effort !== undefined ? { effort: settings.effort } : {}),
-              ...(settings.approvalMode ? { approvalMode: settings.approvalMode } : {}),
-              ...(settings.workMode ? { workMode: settings.workMode } : {}) },
-          },
-        });
+        const session = options.commands.createSession(await prepare({ id, fingerprint, project, location, assertCurrent,
+          model: model as string | undefined, provider: provider as string | undefined, effort: effort as string | undefined,
+          permissionMode: permissionMode as PrepareCreation["permissionMode"], workMode }));
         return jsonResponse({ status: "created", session: sessionSidebarRecord(session) }, 201);
       };
 
@@ -182,7 +215,7 @@ export function ordinarySessionCreation(options: {
         }
         return await perform();
       } catch (error) {
-        if (error instanceof CreationStopped) return error.response;
+        if (error instanceof SessionAccessDenied) return error.response;
         return applicationErrorResponse(error, 409);
       } finally {
         if (lane && preparing.get(id) === lane) preparing.delete(id);

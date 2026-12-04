@@ -203,6 +203,7 @@ function forkSessionMetadata(
       createdAt: Date.now(),
     },
   };
+  delete next.sessionHandoffSource;
   if (isRecord(next.desktop)) {
     const desktop = { ...next.desktop };
     delete desktop.pinnedAt;
@@ -227,7 +228,7 @@ export class SessionCommandService {
       throw new SessionApplicationError(400, "Unknown runtime config field: replyStyle");
     }
     const before = this.options.events.checkpoint();
-    const { fork: _fork, ...metadata } = input.metadata ?? {};
+    const { fork: _fork, sessionHandoffSource: _handoff, ...metadata } = input.metadata ?? {};
     const runtime = readRuntimeMetadata(metadata);
     const model = typeof runtime.model === "string" ? runtime.model : input.model;
     const session = this.options.sessions.createSession({
@@ -345,6 +346,9 @@ export class SessionCommandService {
       ? { ...stored, metadata: patchSessionRuntimeMetadata(stored.metadata, { model: stored.model }) } : stored;
     if (Object.hasOwn(readRuntimeMetadata(input.metadata ?? {}), "replyStyle")) {
       throw new SessionApplicationError(400, "Unknown runtime config field: replyStyle");
+    }
+    if (Object.hasOwn(input.metadata ?? {}, "sessionHandoffSource")) {
+      throw new SessionApplicationError(400, "Session handoff source is set by the host");
     }
     if (existing.status === "closing" || existing.status === "archived") {
       throw new SessionApplicationError(409, "Session is not accepting updates");

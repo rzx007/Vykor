@@ -84,6 +84,7 @@ export interface SessionRunExecutorContext {
   goals: Pick<GoalOperations, "getGoal">;
   createSessionObservationTool?(input: ExecuteSessionRunInput, grant: SessionObservationGrant): ToolDefinition;
   createSessionDiscoveryTool?(input: ExecuteSessionRunInput & { cwd: string }): SessionDiscoveryTool | undefined;
+  createSessionHandoffTool?(input: ExecuteSessionRunInput): ToolDefinition | undefined;
   createComputerTool?(input: ExecuteSessionRunInput): AgentRunToolContribution | undefined;
   isChannelSession?(sessionId: string): boolean;
   checkGoalExecution?(goalId: string, objectiveVersion: number): void;
@@ -193,6 +194,9 @@ export class SessionRunExecutor {
       if (!admitted) throw new Error(`Session input not found: ${inputId}`);
       const storedRun = this.context.data.runs.getRun(runId);
       if (!storedRun) throw new Error(`Run not found: ${runId}`);
+      // Consume the Desktop grant before preparation can fail. A replay has no matching grant.
+      const handoffTool = storedRun.metadata.sessionHandoffAllowed === true
+        ? this.context.createSessionHandoffTool?.(input) : undefined;
       const outputSchema = readStoredOutputSchema(admitted.metadata, storedRun.metadata);
       workContext.signal.throwIfAborted();
       const hasStructuredContext = admitted.items.some(
@@ -501,6 +505,8 @@ export class SessionRunExecutor {
         ? this.context.createSessionDiscoveryTool?.({ ...input, cwd: session.cwd })
         : undefined;
       const scopedTools: Array<AgentRunToolContribution & { sourceAvailable?(): boolean }> = [];
+      if (handoffTool && !goalBinding && !storedRun.metadata.recovery && !storedRun.metadata.recoveredAdmission)
+        scopedTools.push({ definition: handoffTool, permission: "host-internal", reportsNotStarted: true });
       if (observationTool) {
         scopedTools.push({ definition: observationTool, permission: "host-internal" });
       }

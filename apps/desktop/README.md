@@ -89,6 +89,8 @@ pnpm --filter @vykor/desktop typecheck
 pnpm --filter @vykor/desktop lint
 ```
 
+从仓库根目录运行 `pnpm --filter @rzx/client build`，再运行 `node apps/desktop/scripts/session-sidebar-smoke.mjs dev-handoff`，可在真实 Electron 应用和后台服务中验收跨会话交接。脚本使用临时 Git 项目、测试模型和独立用户数据，检查提交、独立工作副本、保存失败或丢失回执后的重试、目标审批以及双向导航。
+
 ## 独立 Web 会话列表
 
 从仓库构建并启动 `web:build`、`web:start` 可在 `http://127.0.0.1:4311` 打开同一套会话列表组件。可信 CLI 为 Web 签发项目限权凭据。Desktop 使用自身窗口来源并向同一个 daemon 申领普通凭据。[启动与验证](../../docs/superpowers/plans/2026-12-01-desktop-daemon-direct-phase-1.md)
