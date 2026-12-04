@@ -376,6 +376,7 @@ export class VykorHttpServer {
       reserve: plan => this.store.sessions.reserveOrdinaryCreation(plan),
       modelService: this.services.model, resolveSettings: resolveRuntimeSettings,
     });
+    this.application.sessionHandoff?.configurePreparation(ordinaryCreation.prepareHandoff);
     const attachmentDrafts = ordinaryAttachmentDrafts(access);
     const appContexts = ordinaryAppContexts(access, this.store.libraryId);
     this.app.onError((error) =>
@@ -863,6 +864,7 @@ export class VykorHttpServer {
     this.app.route("/jobs", createJobRoutes(this.jobs));
     this.app.route("/", createOrdinarySessionOperationsRoutes({
       access, libraryId: this.store.libraryId, commands: this.application.commands,
+      sessionHandoff: this.application.sessionHandoff,
       getSession: id => this.store.sessions.get(id),
       forkReceipt: id => this.store.sessions.getOrdinaryCreation(id)?.fingerprint,
       recordForkReceipt: (session, fingerprint) => this.store.sessions.reserveOrdinaryCreation({
@@ -984,6 +986,7 @@ export class VykorHttpServer {
           hasInput: id => this.store.conversations.getInput(id) !== undefined,
           ownsAttachmentDraft: attachmentDrafts.owns,
           appContexts: appContexts.resolve,
+          bindHandoff: this.application.sessionHandoff?.bindSource.bind(this.application.sessionHandoff),
         }, this.application.interactions),
       }),
     );

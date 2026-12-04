@@ -101,12 +101,15 @@ export async function prepareOrdinaryWorkspace(input: WorkspaceInput & { baseCom
   const top = await runGit(["rev-parse", "--show-toplevel"], tree.path);
   const currentBranch = await runGit(["symbolic-ref", "--short", "HEAD"], tree.path);
   const commonDir = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-  const [projectGit, worktreeGit] = await Promise.all([runGit(commonDir, input.settingsRoot), runGit(commonDir, tree.path)]);
+  const [projectGit, worktreeGit, worktreeHead] = await Promise.all([
+    runGit(commonDir, input.settingsRoot), runGit(commonDir, tree.path), runGit(["rev-parse", "HEAD"], tree.path),
+  ]);
   const pathForGit = input.environment.kind === "wsl" ? hostPathToWslPath : (path: string) => path;
-  if ([top, currentBranch, projectGit, worktreeGit].some(result => result.code !== 0) ||
+  if ([top, currentBranch, projectGit, worktreeGit, worktreeHead].some(result => result.code !== 0) ||
       top.stdout.trim().replace(/\\/g, "/").toLowerCase() !== pathForGit(tree.path).replace(/\\/g, "/").toLowerCase() ||
-      currentBranch.stdout.trim() !== branch || projectGit.stdout.trim() !== worktreeGit.stdout.trim())
-    throw new Error("Git 工作目录、当前分支或主仓库登记无法核对。");
+      currentBranch.stdout.trim() !== branch || projectGit.stdout.trim() !== worktreeGit.stdout.trim() ||
+      worktreeHead.stdout.trim() !== baseCommit)
+    throw new Error("无法核对 Git 工作目录、分支、原始提交或主仓库登记。");
   const directoryIdentity = await readWorktreeDirectoryIdentity(tree.path).catch(() => undefined);
   return { id: input.id, path: tree.path, branch, baseCommit, managedByDaemon: true, environment: input.environment,
     ...(directoryIdentity && { directoryIdentity }) };

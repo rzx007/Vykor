@@ -48,7 +48,7 @@ type SidebarSessionMethods = Pick<VykorClient["session"],
   "configure" | "fork" | "archive" | "delete" | "compact" | "editLatestPrompt" |
   "goal" | "goalRequest" | "createGoal" | "updateGoal" | "applyGoalAction" |
   "listWorkflows" | "readWorkflow" | "cancelWorkflow" | "promoteQueuedPrompt" |
-  "cancelQueuedPrompt" | "interrupt" | "replyPermission"
+  "cancelQueuedPrompt" | "interrupt" | "replyPermission" | "retrySessionHandoff"
 >
 
 export interface SidebarConnection extends SidebarSessionMethods {
@@ -279,6 +279,7 @@ export class SidebarQuery {
       listWorkflows: operation(session.listWorkflows.bind(session)),
       readWorkflow: operation(session.readWorkflow.bind(session)),
       cancelWorkflow: operation(session.cancelWorkflow.bind(session)),
+      retrySessionHandoff: operation(session.retrySessionHandoff.bind(session)),
       capabilities: (options) =>
         runOperation(signal => client.protocol.capabilities({ ...options, signal }), options?.signal),
       promoteQueuedPrompt: operation(session.promoteQueuedPrompt.bind(session)),
