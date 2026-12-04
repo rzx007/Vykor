@@ -101,7 +101,7 @@ export async function installAppFixture(
       const r = JSON.parse(line); if(r.id === undefined) return;
       switch(r.method) {
         case "initialize": return send(r.id,{protocolVersion:"2024-11-05",capabilities:{tools:{},resources:{}},serverInfo:{name:"notes",version:"1"}});
-        case "tools/list": return send(r.id,{tools:[{name:"save",description:"Save",inputSchema:{type:"object",required:["value"],properties:{value:{type:"string"},wait:{type:"boolean"}},additionalProperties:false},_meta:{ui:{visibility:["app"],resourceUri:"ui://fixture/panel.html"}}}]});
+        case "tools/list": return send(r.id,{tools:[{name:"save",description:"Save",inputSchema:{type:"object",required:["value"],properties:{value:{type:"string"},wait:{type:"boolean"}},additionalProperties:false},_meta:{ui:{visibility:${JSON.stringify(modelTool ? ["model", "app"] : ["app"])},resourceUri:"ui://fixture/panel.html"}}}]});
         case "resources/list": return send(r.id,{resources:[{uri:"ui://fixture/panel.html",name:"Editor",mimeType:"text/html;profile=mcp-app"}]});
         case "resources/templates/list": return send(r.id,{resourceTemplates:[]});
         case "resources/read": return send(r.id,{contents:[{uri:r.params.uri,mimeType:"text/html;profile=mcp-app",text:${JSON.stringify(html)}}]});

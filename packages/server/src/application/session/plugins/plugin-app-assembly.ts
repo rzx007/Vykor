@@ -15,9 +15,10 @@ import { PluginAppOperationExecutor } from "./plugin-app-operation-executor.js";
 import type { DaemonOperationGate } from "../../control/daemon-operation-gate.js";
 import type { SessionEventPublisher } from "../transcript/session-event-publisher.js";
 import { ApplicationError } from "../../../shared/application-error.js";
+import { isRecord } from "../../support.js";
 import { verifiedStaticAppResources } from "./plugin-app-static-resources.js";
 import { PluginAppNotifications } from "./plugin-app-notifications.js";
-import type { PluginAppToolOrigin } from "@vykor/plugin-contracts/runtime";
+import type { ProjectedToolAppOrigin } from "../../agent/tool-app-origin-projector.js";
 import type { SessionMessagePartRecord, SessionRecord } from "@vykor/domain-contracts/sessions";
 import {
   mcpToolResultToAppResult,
@@ -71,14 +72,13 @@ export function assemblePluginApps(
     part: SessionMessagePartRecord,
   ) => {
     if (!isCommittedModelPart(part)) return;
-    const value = part.metadata.pluginAppSource;
-    if (!value || typeof value !== "object" || Array.isArray(value)) return;
-    const origin = value as PluginAppToolOrigin & {
+    const origin = part.metadata.pluginAppSource as ProjectedToolAppOrigin & {
       sessionId: string;
       runId: string;
       sourcePartId: string;
       toolUseId: string;
     };
+    if (!isRecord(origin)) return;
     const message = options.store.conversations
       .listMessages(session.id)
       .find((item) => item.id === part.messageId);
@@ -90,7 +90,7 @@ export function assemblePluginApps(
       origin.runId !== run.id ||
       origin.sourcePartId !== part.id ||
       origin.toolUseId !== part.toolUseId ||
-      origin.toolName !== part.toolName ||
+      (origin.sourceToolName ?? origin.toolName) !== part.toolName ||
       part.status !== "completed" ||
       part.isError ||
       !part.output ||
@@ -102,9 +102,10 @@ export function assemblePluginApps(
     const descriptor = await (
       await acquire(session.id)
     ).host!.plugins.pluginApps.resolveOrigin(origin);
-    return descriptor
-      ? { descriptor, resourceUri: origin.resourceUri }
-      : undefined;
+    if (!descriptor) return;
+    const args = (origin.sourceToolName === "McpToolCall" ? part.input?.args : part.input) ?? {};
+    if (!isRecord(args)) return;
+    return { descriptor, resourceUri: origin.resourceUri, arguments: args };
   };
   const apps = new SessionPluginAppService({
     store: options.store,
@@ -376,7 +377,7 @@ export function assemblePluginApps(
         ?.validate(pluginAppHostBinding(app), lease, facts.backendGeneration)
     )
       throw new ApplicationError(409, "应用凭证失效");
-    return { arguments: part.input ?? {}, ...result };
+    return { arguments: origin.arguments, ...result };
   };
   return {
     apps,

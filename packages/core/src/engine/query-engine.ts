@@ -19,7 +19,7 @@ import type { StreamEvent } from "@vykor/agent-contracts";
 import type { QueryEngine as IQueryEngine, QueryEngineOptions, MemoryRetriever, QueryRequestConfiguration } from "../types/runtime";
 import type { AgentExecutionContext, StreamingMessageClient, PermissionChecker as IPermissionChecker, HookExecutor as IHookExecutor } from "@vykor/agent-contracts";
 import type { MutableToolRegistry as IToolRegistry } from "@vykor/agent-contracts";
-import type { ToolContext, ToolDiscovery, ToolDefinition, ToolExecutionResult } from "@vykor/agent-contracts";
+import type { ToolContext, ToolDiscovery, ToolDefinition, ToolExecutionResult, ToolResult, ToolUseEndEvent } from "@vykor/agent-contracts";
 import {
   CompactService,
   isPromptTooLongError,
@@ -830,7 +830,7 @@ export class QueryEngine implements IQueryEngine {
         // 执行所有请求的工具调用，并将结果作为工具结果消息加入历史记录
         const recoveringAtTurnStart = recoveryToolTurnsRemaining !== null;
         const modelImages = new Map<string, ModelToolImage>();
-        const { results, fatalFailure, discoveryBlockedCalls } =
+        const { results, fatalFailure, discoveryBlockedCalls, mcpProxyTargets } =
           await this.executeTools(
             toolUses,
             options.signal,
@@ -851,7 +851,7 @@ export class QueryEngine implements IQueryEngine {
             generationId,
             modelImages,
           );
-        const deliveredResults: ToolExecutionResult[] = [];
+        const deliveredResults: ToolUseEndEvent[] = [];
         const preparedResults = results.map((original, i) => {
           const toolUse = toolUses[i]!;
           const tool = requestToolRegistry.get(toolUse.name);
@@ -916,15 +916,17 @@ export class QueryEngine implements IQueryEngine {
           // Keep the model-only result formatting out of host-facing events for
           // retained plugin results. Ordinary results keep their existing
           // feedback blocks for consumers that rely on execution details.
-          deliveredResults.push(
-            rawResult.metadata?.toolResultReadable === true || rawResult.resultRef
+          const mcpProxyTarget = mcpProxyTargets.get(toolUse);
+          deliveredResults.push({
+            type: "tool_use_end", toolUseId: result.toolUseId,
+            ...(mcpProxyTarget ? { mcpProxyTarget } : {}),
+            result: rawResult.metadata?.toolResultReadable === true || rawResult.resultRef
               ? rawResult
               : result,
-          );
+          });
         }
         // Save the complete batch before a consumer can close this generator on delivery failure.
-        for (const result of deliveredResults)
-          yield { type: "tool_use_end", toolUseId: result.toolUseId, result };
+        yield* deliveredResults;
         if (fatalFailure) throw fatalFailure.error;
         // Cancellation still owes every committed call its full result, in model order.
         options.signal?.throwIfAborted();
@@ -1414,8 +1416,11 @@ export class QueryEngine implements IQueryEngine {
     results: ToolExecutionResult[];
     fatalFailure?: { error: unknown };
     discoveryBlockedCalls: ReadonlySet<string>;
+    mcpProxyTargets: ReadonlyMap<ToolUseBlock, string>;
   }> {
     const discoveryBlockedCalls = new Set<string>();
+    const mcpProxyTargets = new Map<ToolUseBlock, string>();
+    const checkedMcpResults = new WeakMap<ToolResult, { call: ToolUseBlock; name: string }>();
     const catalogNames = toolDiscovery?.getEligibleNames() ?? new Set<string>();
     const projectInstructions = projectInstructionState(this.messages, async path =>
       (await this.permissionChecker.checkTool("Read", { file_path: path })).action === "allow");
@@ -1432,6 +1437,11 @@ export class QueryEngine implements IQueryEngine {
       timeoutMs: this.options.toolTimeoutMs,
       internalTools,
       failedToolCalls,
+      observeToolReturn: (toolUse, result) => {
+        const target = checkedMcpResults.get(result);
+        // A proxy must return the actual checked result of its own call.
+        if (target?.call === toolUse) mcpProxyTargets.set(toolUse, target.name);
+      },
       createToolContext: (toolUse, toolAttemptId, control) => {
         const context = this.createToolContext(
           toolUse,
@@ -1446,6 +1456,7 @@ export class QueryEngine implements IQueryEngine {
             onUnexposedTool: name => {
               if (catalogNames.has(name)) discoveryBlockedCalls.add(toolUse.id);
             },
+            onMcpProxyResult: (result, name) => checkedMcpResults.set(result, { call: toolUse, name }),
             ...control,
           },
         );
@@ -1472,7 +1483,7 @@ export class QueryEngine implements IQueryEngine {
           : result;
       });
     outcome.results = await this.retainToolResults(outcome.results, execution, error => { outcome.fatalFailure ??= { error }; });
-    return { ...outcome, discoveryBlockedCalls };
+    return { ...outcome, discoveryBlockedCalls, mcpProxyTargets };
   }
 
   /** Executes one captured tool without requesting a model or changing conversation history. */
@@ -1612,12 +1623,13 @@ export class QueryEngine implements IQueryEngine {
       requestConfiguration?: ToolContext["requestConfiguration"];
       toolDiscovery?: ToolDiscovery;
       onUnexposedTool?: (name: string) => void;
+      onMcpProxyResult?: (result: ToolResult, name: string) => void;
       reportFatalFailure?: (error: unknown) => void;
       dispatchSignal?: AbortSignal;
       projectInstructions?: ToolContext["projectInstructions"];
     },
   ): ToolContext {
-    const { signal, execution, requestConfiguration, toolDiscovery, onUnexposedTool, reportFatalFailure, dispatchSignal, projectInstructions } = options;
+    const { signal, execution, requestConfiguration, toolDiscovery, onUnexposedTool, onMcpProxyResult, reportFatalFailure, dispatchSignal, projectInstructions } = options;
     const context = createToolExecutionContext({
       canUseNetwork: this.options.canUseNetwork?.(),
       cwd: this.cwd, sessionId: this.sessionId, environment: this.options.executionEnvironment,
@@ -1651,6 +1663,9 @@ export class QueryEngine implements IQueryEngine {
           return {content: [{type: "text", text: "Unknown or disallowed tool: " + name}],
             isError: true, failureKind: "policy", executionState: "not_started"};
         }
+        const isMcpProxyCall = toolUse.name === "McpToolCall"
+          && toolRegistry.inspect(toolUse.name)?.source.kind === "builtin"
+          && toolRegistry.inspect(name)?.source.kind === "mcp";
         const innerSignal = AbortSignal.any([
           ...(signal ? [signal] : []),
           ...(options?.signal ? [options.signal] : []),
@@ -1698,7 +1713,11 @@ export class QueryEngine implements IQueryEngine {
         if (fatalFailure && results[0]?.executionState !== "completed") throw fatalFailure.error;
         // A host failure still stops the parent, but cannot erase a returned fact.
         if (fatalFailure) reportFatalFailure?.(fatalFailure.error);
-        return (await this.retainToolResults(results, innerExecution, error => reportFatalFailure?.(error)))[0]!;
+        const [result] = await this.retainToolResults(results, innerExecution, error => reportFatalFailure?.(error));
+        if (isMcpProxyCall && result?.mcpResult && !result.isError && result.executionState === "completed") {
+          onMcpProxyResult?.(result, name);
+        }
+        return result!;
       },
     });
     return context;

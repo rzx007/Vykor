@@ -1,4 +1,4 @@
-import type { PluginAppToolOrigin } from "@vykor/plugin-contracts/runtime";
+import type { ProjectedToolAppOrigin } from "../../agent/tool-app-origin-projector.js";
 import { createHash } from "node:crypto";
 import { isValidGeneratedPng } from "@vykor/api";
 import type { ReasoningSource, StreamEvent } from "@vykor/agent-contracts";
@@ -213,7 +213,7 @@ export class SessionTranscriptProjection {
   projectStreamEvent(
     state: ActiveTranscriptProjectionState,
     event: StreamEvent,
-    trusted?: { toolAppOrigin?: PluginAppToolOrigin; hostImageGeneration?: boolean },
+    trusted?: { toolAppOrigin?: ProjectedToolAppOrigin; hostImageGeneration?: boolean },
   ): AppliedTranscriptStreamEvent {
     switch (event.type) {
       case "image_generation_started":
@@ -352,7 +352,7 @@ export class SessionTranscriptProjection {
             ...externalToolMetadata(event.result.metadata),
             ...(active?.toolName === "ImageGeneration" || previous?.toolName === "ImageGeneration"
               ? { hostImageGeneration: trusted?.hostImageGeneration === true } : {}),
-            ...(active && trusted?.toolAppOrigin && trusted?.toolAppOrigin.toolName === active.toolName
+            ...(active && trusted?.toolAppOrigin && (trusted.toolAppOrigin.sourceToolName ?? trusted.toolAppOrigin.toolName) === active.toolName
               && !event.result.isError && event.result.executionState === "completed" ? {
                 pluginAppSource: { ...trusted?.toolAppOrigin, sessionId: state.sessionId, runId: state.runId, sourcePartId: active.partId, toolUseId: event.toolUseId },
               } : {}),

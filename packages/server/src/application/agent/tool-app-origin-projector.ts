@@ -4,10 +4,12 @@ import type { PluginAppToolOrigin } from "@vykor/plugin-contracts/runtime";
 import type { ToolDefinition } from "@vykor/agent-contracts";
 import { toolDefinitionIdentity } from "@vykor/core";
 
+export type ProjectedToolAppOrigin = PluginAppToolOrigin & { sourceToolName?: string };
+
 interface CapturedRun {
   snapshot: AgentRunCapabilitySnapshot;
   calls: Map<string, string>;
-  origins: Map<string, PluginAppToolOrigin | undefined>;
+  origins: Map<string, ProjectedToolAppOrigin | undefined>;
 }
 
 /** Product metadata comes from the actual authorized Run, never a free event field. */
@@ -54,7 +56,7 @@ export class ToolAppOriginProjector {
 
   async completed(
     event: Extract<AgentEvent, { type: "tool.completed" }>,
-  ): Promise<PluginAppToolOrigin | undefined> {
+  ): Promise<ProjectedToolAppOrigin | undefined> {
     if (
       event.data.result.isError ||
       event.data.result.executionState !== "completed"
@@ -72,15 +74,19 @@ export class ToolAppOriginProjector {
     const name = captured.calls.get(id);
     if (!name) return;
     if (captured.origins.has(id)) return captured.origins.get(id);
-    const binding = captured.snapshot.capabilityView.tools.get(name);
-    if (!binding) return;
-    let origin: PluginAppToolOrigin | undefined;
+    const tools = captured.snapshot.capabilityView.tools;
+    const proxyTarget = event.data.mcpProxyTarget;
+    const binding = tools.get(proxyTarget ?? name);
+    if (!binding || (proxyTarget && (name !== "McpToolCall"
+      || tools.get(name)?.source?.kind !== "builtin" || binding.source?.kind !== "mcp"))) return;
+    let origin: ProjectedToolAppOrigin | undefined;
     try {
       origin = await captured.snapshot.resolveToolAppOrigin?.(binding);
     } catch {
       // A changed/unavailable source still produces an ordinary tool result.
     }
-    if (origin?.toolName !== name) origin = undefined;
+    if (origin?.toolName !== (proxyTarget ?? name)) origin = undefined;
+    if (origin && proxyTarget) origin = { ...origin, sourceToolName: name };
     captured.origins.set(id, origin);
     return origin;
   }

@@ -8,6 +8,7 @@ import type {
   ToolContext,
   ToolDefinition,
   ToolExecutionResult,
+  ToolResult,
 } from "@vykor/agent-contracts";
 import {
   isAgentExecutionLimitError,
@@ -47,6 +48,7 @@ export interface CheckedToolExecutionOptions {
   failedToolCalls?: ToolFailureMemory;
   /** Nested checked calls report host failures directly, even if a proxy catches their error. */
   onFatalFailure?(error: unknown): void;
+  observeToolReturn?(toolUse: ToolUseBlock, result: ToolResult): void;
   createToolContext(toolUse: ToolUseBlock, toolAttemptId: string, control: {
     reportFatalFailure(error: unknown): void;
     dispatchSignal: AbortSignal;
@@ -357,7 +359,11 @@ export async function executeCheckedTools(
               toolUseId: toolUse.id, toolName: toolUse.name, content: returned.content,
               isError: true, failureKind: "policy", executionState: "not_started",
             };
-            return returnedResult(returned, tool);
+            const normalized = returnedResult(returned, tool);
+            if (!normalized.isError && normalized.executionState === "completed") {
+              options.observeToolReturn?.(toolUse, returned);
+            }
+            return normalized;
           });
         }
       } catch (error) {

@@ -64,14 +64,15 @@ it("requests automatic reveal only for a fresh successful Excalidraw creation, n
   await act(async () => root.unmount())
 })
 
-it("reveals a creation observed running even when server timestamps are behind the local clock", async () => {
+it.each(["mcp__excalidraw__create_diagram", "McpToolCall"])("reveals a %s creation observed running even with old server timestamps", async toolName => {
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true)
   function Observer({ parts }: { parts: DesktopSessionPart[] }) { usePluginAppResults(parts); return null }
   const root = createRoot(document.createElement("div"))
-  const running = { ...part("active", "running"), createdAt: 1, updatedAt: 1, toolName: "mcp__excalidraw__create_diagram",
-    metadata: { pluginAppSource: { pluginId: "dev.vykor.excalidraw" } } }
+  const running = { ...part("active", "running"), createdAt: 1, updatedAt: 1, toolName, metadata: {} }
   await act(async () => root.render(<Observer parts={[running]} />))
-  await act(async () => root.render(<Observer parts={[{ ...running, status: "completed" }]} />))
+  await act(async () => root.render(<Observer parts={[{ ...running, status: "completed", metadata: {
+    pluginAppSource: { pluginId: "dev.vykor.excalidraw", toolName: "mcp__excalidraw__create_diagram" },
+  } }]} />))
   expect(present).toHaveBeenCalledExactlyOnceWith("session", "active", true, true)
   await act(async () => root.unmount())
 })

@@ -621,7 +621,11 @@ export class FrameworkAgentRun implements AgentRunHandle {
       });
       await this.emit({
         type: "tool.completed",
-        data: { toolUseId: event.toolUseId, result: event.result },
+        data: {
+          toolUseId: event.toolUseId,
+          ...(event.mcpProxyTarget ? { mcpProxyTarget: event.mcpProxyTarget } : {}),
+          result: event.result,
+        },
       });
     } else if (event.type === "error") {
       throw event.error;
