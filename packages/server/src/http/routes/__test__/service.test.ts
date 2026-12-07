@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { DaemonControlService } from "../../../application/control/daemon-control-service.js";
 import { DaemonOperationGate } from "../../../application/control/daemon-operation-gate.js";
+import { createExclusivePluginLifecycle } from "../../../application/session/plugins/plugin-lifecycle.js";
 import { createServiceRoutes } from "../service.js";
 
 function archiveUpload(metadata: Record<string, unknown>, filename = "plugin.zip"): RequestInit {
@@ -32,9 +33,9 @@ function createPluginRoutes() {
   };
   const routes = createServiceRoutes({
     pluginService,
+    pluginLifecycle: createExclusivePluginLifecycle({ acquireGlobalMutation, acquireCwdMutation }),
     control: {
       acquireGlobalMutation,
-      acquireCwdMutation,
       closeAllRuntimes,
       closeRuntimesForCwd,
       invalidateRuntimes: vi.fn(async () => {}),
@@ -70,7 +71,6 @@ function createUsageRoutes(usage: ReturnType<typeof vi.fn>) {
     },
     control: {
       acquireGlobalMutation: vi.fn(() => ({ release: vi.fn() })),
-      acquireCwdMutation: vi.fn(() => ({ release: vi.fn() })),
       closeAllRuntimes: vi.fn(async () => {}),
       closeRuntimesForCwd: vi.fn(async () => {}),
       invalidateRuntimes: vi.fn(async () => {}),
@@ -86,6 +86,23 @@ function createUsageRoutes(usage: ReturnType<typeof vi.fn>) {
 }
 
 describe("user-scoped plugin mutation routes", () => {
+  it("requires a maintenance lifecycle before changing plugin state", async () => {
+    const setEnabled = vi.fn(async () => ({ message: "disabled" }));
+    const routes = createServiceRoutes({
+      pluginService: { list: vi.fn(), setEnabled },
+      control: createPluginControl(),
+    });
+
+    const response = await routes.request("/plugins/dev.example.plugin/disable", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ cwd: "C:/workspace" }),
+    });
+
+    expect(response.status).toBe(501);
+    expect(setEnabled).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["/plugins/dev.example.plugin/disable", "POST"],
     ["/plugins/dev.example.plugin", "DELETE"],
@@ -174,7 +191,6 @@ describe("user-scoped plugin mutation routes", () => {
 function createPluginControl() {
   return {
     acquireGlobalMutation: vi.fn(() => ({ release: vi.fn() })),
-    acquireCwdMutation: vi.fn(() => undefined),
     closeAllRuntimes: vi.fn(async () => {}),
     closeRuntimesForCwd: vi.fn(async () => {}),
     invalidateRuntimes: vi.fn(async () => {}),
@@ -208,6 +224,7 @@ it("keeps plugin revocation out of a paired catalog load while allowing catalog-
   const routes = createServiceRoutes({
     contextService: { composerCatalog, usage: vi.fn(), preview: vi.fn(), status: vi.fn() },
     pluginService: { list: vi.fn(), setEnabled },
+    pluginLifecycle: createExclusivePluginLifecycle(control),
     control,
   });
   const disable = () => routes.request("/plugins/fixture/disable", {
@@ -309,7 +326,7 @@ describe("plugin archive routes", () => {
     const routes = createServiceRoutes({
       pluginService: { list: async () => ({ plugins: [], warnings: [] }), setEnabled: async () => ({ message: "" }), previewArchive, installArchive } as any,
       control: {
-        acquireGlobalMutation, acquireCwdMutation: vi.fn(() => undefined), closeAllRuntimes, invalidateRuntimes,
+        acquireGlobalMutation, closeAllRuntimes, invalidateRuntimes,
         closeRuntimesForCwd: vi.fn(async () => {}), runtimeInspectionAvailable: false,
         inspectRuntimeHooks: vi.fn(async () => []), sessionExists: vi.fn(() => false),
       },
@@ -337,7 +354,7 @@ describe("plugin archive routes", () => {
       pluginService: { list: async () => ({ plugins: [], warnings: [] }), setEnabled: vi.fn(), previewArchive },
       control: {
         ...createPluginControl(),
-        acquireGlobalMutation: vi.fn(() => ({ release: vi.fn() })), acquireCwdMutation: vi.fn(() => undefined),
+        acquireGlobalMutation: vi.fn(() => ({ release: vi.fn() })),
         closeAllRuntimes: vi.fn(async () => {}), closeRuntimesForCwd: vi.fn(async () => {}), runtimeInspectionAvailable: false,
         inspectRuntimeHooks: vi.fn(async () => []), sessionExists: vi.fn(() => false),
       },
@@ -378,7 +395,7 @@ describe("plugin archive routes", () => {
         },
       } as any,
       control: {
-        acquireGlobalMutation: vi.fn(() => ({ release })), acquireCwdMutation: vi.fn(() => undefined), closeAllRuntimes, invalidateRuntimes,
+        acquireGlobalMutation: vi.fn(() => ({ release })), closeAllRuntimes, invalidateRuntimes,
         closeRuntimesForCwd: vi.fn(async () => {}), runtimeInspectionAvailable: false,
         inspectRuntimeHooks: vi.fn(async () => []), sessionExists: vi.fn(() => false),
       },
@@ -416,7 +433,6 @@ describe("skill management routes", () => {
       skillService: { list, remove },
       control: {
         acquireGlobalMutation: vi.fn(() => ({ release })),
-        acquireCwdMutation: vi.fn(() => undefined),
         closeAllRuntimes,
         closeRuntimesForCwd: vi.fn(async () => {}),
         invalidateRuntimes: vi.fn(async () => {}),
@@ -452,7 +468,6 @@ describe("skill management routes", () => {
       },
       control: {
         acquireGlobalMutation: vi.fn(() => undefined),
-        acquireCwdMutation: vi.fn(() => undefined),
         closeAllRuntimes: vi.fn(async () => {}),
         closeRuntimesForCwd: vi.fn(async () => {}),
         invalidateRuntimes: vi.fn(async () => {}),

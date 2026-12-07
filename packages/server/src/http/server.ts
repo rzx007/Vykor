@@ -17,6 +17,7 @@ import { createOrdinarySessionOperationsRoutes } from "./routes/ordinary-session
 
 import type { CommandCatalogProvider } from "../commands/commands.js";
 import type { DurableAgentApplication } from "../application/daemon-application.js";
+import { createExclusivePluginLifecycle } from "../application/session/plugins/plugin-lifecycle.js";
 import type { AttachmentService } from "../application/attachments/attachment-service.js";
 import type { BrowserHost } from "../application/browser-tools/browser-host.js";
 import { DesktopBrowserBridge } from "../application/browser-tools/browser-bridge.js";
@@ -759,7 +760,7 @@ export class VykorHttpServer {
         outputStyleService: this.services.outputStyle,
         projectInitService: this.services.projectInit,
         pluginService: this.services.plugin,
-        pluginLifecycle: this.application.pluginLifecycle,
+        pluginLifecycle: this.application.pluginLifecycle ?? createExclusivePluginLifecycle(this.application.control),
         skillService:
           this.services.skill ??
           createSkillManagementService({ projects: this.application.projects }),

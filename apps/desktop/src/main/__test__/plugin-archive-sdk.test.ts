@@ -102,7 +102,6 @@ function createPluginClient(): VykorClient["plugins"] {
     pluginService,
     control: {
       acquireGlobalMutation: () => ({ release: () => {} }),
-      acquireCwdMutation: () => ({ release: () => {} }),
       closeAllRuntimes: async () => {},
       closeRuntimesForCwd: async () => {},
       invalidateRuntimes: async () => {},

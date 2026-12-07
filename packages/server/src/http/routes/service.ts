@@ -46,7 +46,6 @@ export interface ServiceRoutesContext {
     | "invalidateRuntimes"
     | "closeRuntimesForCwd"
     | "acquireGlobalMutation"
-    | "acquireCwdMutation"
     | "inspectRuntimeHooks"
     | "runtimeInspectionAvailable"
     | "sessionExists"
@@ -738,20 +737,9 @@ async function runPluginMutation(
   failureStatus: 400 | 500,
   work: () => Promise<Response>,
 ): Promise<Response> {
-  const busy = () => errorResponse(409, busyMessage);
+  if (!context.pluginLifecycle) return errorResponse(501, "Plugin maintenance is not configured");
   try {
-    if (context.pluginLifecycle) {
-      return await context.pluginLifecycle.tryWithMaintenance(scope, work) ?? busy();
-    }
-    const lease = scope.kind === "cwd"
-      ? context.control.acquireCwdMutation(scope.cwd)
-      : context.control.acquireGlobalMutation();
-    if (!lease) return busy();
-    try {
-      return await work();
-    } finally {
-      lease.release();
-    }
+    return await context.pluginLifecycle.tryWithMaintenance(scope, work) ?? errorResponse(409, busyMessage);
   } catch (error) {
     return errorResponse(failureStatus, error instanceof Error ? error.message : String(error));
   }

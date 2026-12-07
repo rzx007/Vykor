@@ -14,6 +14,7 @@ import {
 } from "../../packages/agent-runtime/test-helpers/native-plugin-authoring.js";
 import { createDefaultPluginService } from "../../packages/server/src/application/default-services/extensions/plugin-service.js";
 import { DaemonOperationGate } from "../../packages/server/src/application/control/daemon-operation-gate.js";
+import { createExclusivePluginLifecycle } from "../../packages/server/src/application/session/plugins/plugin-lifecycle.js";
 import { createServiceRoutes, type ServiceRoutesContext } from "../../packages/server/src/http/routes/service.js";
 import { createSystemRoutes } from "../../packages/server/src/http/routes/system.js";
 
@@ -23,7 +24,6 @@ function lifecycleRoutes(fixture: NativePluginFixture) {
   let globalCloseCount = 0;
   // This adapter holds the real activation cleanup callbacks. Model runs/AgentPool are out of scope.
   const control: ServiceRoutesContext["control"] = {
-    acquireCwdMutation: cwd => gate.tryEnterBarrier({ kind: "cwd", cwd }, () => true),
     acquireGlobalMutation: () => gate.tryEnterBarrier({ kind: "global" }, () => true),
     async closeRuntimesForCwd(cwd) {
       closedCwds.push(cwd);
@@ -38,7 +38,13 @@ function lifecycleRoutes(fixture: NativePluginFixture) {
     sessionExists: () => false,
     async inspectRuntimeHooks() { throw new Error("Hook inspection is outside this lifecycle test"); },
   };
-  const app = createServiceRoutes({ pluginService: createDefaultPluginService({ current: settings }), control });
+  const app = createServiceRoutes({
+    pluginService: createDefaultPluginService({ current: settings }), control,
+    pluginLifecycle: createExclusivePluginLifecycle({
+      acquireCwdMutation: cwd => gate.tryEnterBarrier({ kind: "cwd", cwd }, () => true),
+      acquireGlobalMutation: control.acquireGlobalMutation,
+    }),
+  });
   app.route("/", createSystemRoutes({
     control: {
       acquireGlobalMutation: () => undefined,

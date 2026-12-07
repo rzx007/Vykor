@@ -524,12 +524,14 @@ describe("service routes", () => {
   });
 
   it("blocks plugin reload while runs are active for the cwd", async () => {
+    const tryWithMaintenance = vi.fn(async () => undefined);
     const app = createServiceRoutes({
       pluginService: {
         list: async () => ({ plugins: [], warnings: [] }),
         setEnabled: async () => ({ message: "ok" }),
       },
-      control: daemonControl({ acquireCwdMutation: () => undefined }),
+      pluginLifecycle: { tryWithMaintenance },
+      control: daemonControl(),
     });
 
     const response = await app.request("/plugins/reload", {
@@ -539,6 +541,7 @@ describe("service routes", () => {
     });
 
     expect(response.status).toBe(409);
+    expect(tryWithMaintenance).toHaveBeenCalledWith({ kind: "cwd", cwd: "/repo" }, expect.any(Function));
   });
 });
 
