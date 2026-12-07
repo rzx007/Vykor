@@ -51,7 +51,7 @@ it("allocates separate managed directories for concurrent projectless sessions a
   }
 });
 
-it("persists an offered reasoning effort and independent session modes without expanding workspace policy", async () => {
+it("persists an offered reasoning effort and approval mode while rejecting new plan sessions", async () => {
   const root = mkdtempSync(join(tmpdir(), "vykor-ordinary-modes-"));
   const server = new VykorHttpServer({ storePath: join(root, "sessions.db"), token: "instance", logger: () => {},
     getSettingsForCwd: async () => ({ model: "test", provider: "provider", permission: { mode: "auto_review" } }) as never,
@@ -65,21 +65,27 @@ it("persists an offered reasoning effort and independent session modes without e
     const project = await server.application.projects.inspect(root);
     const token = await grant([project.id]);
     const input = { id: "ordinary-" + randomUUID(), libraryID: server.store.libraryId, projectId: project.id,
-      model: "test", provider: "provider", effort: "high", permissionMode: "ask", workMode: "plan" };
+      model: "test", provider: "provider", effort: "high", permissionMode: "ask", workMode: "execute" };
     expect((await call("/sessions", token, { ...input, permissionMode: "full_access" })).status).toBe(403);
     expect((await call("/sessions", token, { ...input, effort: "unsupported" })).status).toBe(400);
+    expect(await (await call("/sessions", token, { ...input, workMode: "plan" })).json())
+      .toMatchObject({ error: "Plan mode has been retired" });
+    expect(server.store.sessions.get(input.id)).toBeUndefined();
     expect((await call("/sessions", token, input)).status).toBe(201);
     expect(server.store.sessions.get(input.id)?.metadata.runtime).toMatchObject({
-      provider: "provider", effort: "high", approvalMode: "ask", workMode: "plan",
+      provider: "provider", effort: "high", approvalMode: "ask", workMode: "execute",
     });
-    expect((await call("/sessions", token, { ...input, workMode: "execute" })).status).toBe(409);
+    expect((await call("/sessions", token, { ...input, permissionMode: "auto_review" })).status).toBe(409);
+    for (const runtime of [{ workMode: "plan" }, { permissionMode: "plan" }]) {
+      expect((await call("/sessions", "instance", { cwd: root, model: "test", metadata: { runtime } })).status).toBe(400);
+    }
   } finally {
     await server.close();
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-it("ignores a retired workspace plan default and retains a session's explicit plan mode on retry", async () => {
+it("ignores a retired workspace plan default and retains a previously reserved plan session on retry", async () => {
   const root = mkdtempSync(join(tmpdir(), "vykor-ordinary-plan-"));
   let permissionMode = "plan";
   const settings = async () => ({ model: "test", permission: { mode: permissionMode } }) as never;
@@ -96,8 +102,11 @@ it("ignores a retired workspace plan default and retains a session's explicit pl
     expect(server.store.sessions.get(input.id)?.metadata.runtime).toMatchObject({ approvalMode: "ask", workMode: "execute" });
 
     const planned = { ...input, id: "ordinary-" + randomUUID(), workMode: "plan" };
-    vi.spyOn(server.application.commands, "createSession").mockImplementationOnce(() => { throw new Error("Fixture interrupted commit"); });
-    expect((await call("/sessions", token, planned)).status).toBe(409);
+    const fingerprint = createHash("sha256").update(stringifyCanonicalJson({
+      id: planned.id, projectId: planned.projectId, location: "current", model: null, provider: null, workMode: "plan",
+    })).digest("hex");
+    server.store.sessions.reserveOrdinaryCreation({ id: planned.id, fingerprint, cwd: root, projectPath: root,
+      settingsJson: JSON.stringify({ model: "test", approvalMode: "ask", workMode: "plan", environment: { kind: "native" } }) });
     permissionMode = "full_access";
     const response = await call("/sessions", token, planned);
     expect(response.status).toBe(201);

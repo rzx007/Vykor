@@ -5,9 +5,9 @@ import {
   VykorApiError,
   createPromptRequestId,
   createInitialClientState,
+  readRuntimeMetadata,
   readSessionRuntimeConfig,
   normalizeApprovalMode,
-  isWorkMode,
   readSessionModelUsage,
   selectSessionModelRetry,
   type ModelProviderInfo,
@@ -57,16 +57,25 @@ type PresentationCacheEntry = {
 const LIVE_TEXT_DELTA_FLUSH_MS = 33;
 const PRESENTATION_LOADING_TEXT = "Loading...";
 
+function readPlanStatus(session: SessionRecord, restoredAt?: number) {
+  const runtime = readRuntimeMetadata(session.metadata);
+  const planned = runtime.workMode === "plan" || (runtime.workMode === undefined && runtime.permissionMode === "plan");
+  return {
+    work_mode: planned && (restoredAt === undefined || session.updatedAt > restoredAt) ? "plan" : "execute",
+    read_only_locked: session.metadata.scheduledTask !== undefined ||
+      session.metadata.childId !== undefined || session.metadata.origin === "child_session",
+  };
+}
+
 export function useServerSync(config: FrontendConfig, onError?: (message: string) => void): TuiSessionController {
   const daemon = config.daemon;
   const initialApprovalMode = normalizeApprovalMode(daemon?.approvalMode ?? daemon?.permissionMode) ?? "ask";
-  const initialWorkMode = isWorkMode(daemon?.workMode) ? daemon.workMode : daemon?.permissionMode === "plan" ? "plan" : "execute";
   const [clientState, setClientState] = useState<VykorClientState>(() => createInitialClientState());
   const [activeSessionId, setActiveSessionId] = useState<string | undefined>();
   const [status, setStatus] = useState<Record<string, unknown>>({
     approval_mode: initialApprovalMode,
     permission_mode: initialApprovalMode,
-    work_mode: initialWorkMode,
+    work_mode: "execute",
     model: daemon?.model ?? "default",
     session_mode: statusSessionMode(daemon?.sessionMode),
     ...(typeof daemon?.maxTurns === "number" ? { max_turns: daemon.maxTurns } : {}),
@@ -92,11 +101,11 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
   const adminRef = useRef<(() => TuiDaemonAdmin) | null>(null);
   const observedStateRef = useRef(clientState);
   const activeSessionIdRef = useRef<string | undefined>(undefined);
+  const restoredPlanSessionsRef = useRef(new Map<string, number>());
   const commandCatalogRef = useRef<CommandCatalogEntry[]>([]);
   const defaultRuntimeRef = useRef<DefaultRuntimeSettings>({
     model: daemon?.model ?? "default",
     approvalMode: initialApprovalMode,
-    workMode: initialWorkMode,
   });
   const nextSessionModeRef = useRef<"coordinator" | "direct">(statusSessionMode(daemon?.sessionMode));
   const statusRef = useRef(status);
@@ -203,6 +212,18 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
       }
       return next;
     });
+  }, []);
+
+  const confirmPlanRestore = useCallback((session: SessionRecord) => {
+    const client = clientRef.current;
+    if (!client) return;
+    const observed = observedStateRef.current.sessions[session.id];
+    if (observed && observed.updatedAt > session.updatedAt) return;
+    if (!observed || readPlanStatus(observed).work_mode === "plan") {
+      restoredPlanSessionsRef.current.set(session.id, session.updatedAt);
+    }
+    setStatus((current) => clientRef.current === client && current.session_id === session.id
+      ? { ...current, work_mode: "execute" } : current);
   }, []);
 
   const pushSystem = useCallback((text: string) => {
@@ -457,7 +478,7 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
         cwd: session.cwd,
         approval_mode: normalizeApprovalMode(runtime.approvalMode) ?? "ask",
         permission_mode: normalizeApprovalMode(runtime.approvalMode) ?? "ask",
-        work_mode: runtime.workMode ?? "execute",
+        ...readPlanStatus(session, restoredPlanSessionsRef.current.get(session.id)),
         ...(typeof runtime.maxTurns === "number" ? { max_turns: runtime.maxTurns } : {}),
         session_mode: statusSessionMode(runtime.sessionMode),
       }));
@@ -479,6 +500,8 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
       setStatus((current) => {
         const next = { ...current };
         delete next.session_id;
+        delete next.read_only_locked;
+        next.work_mode = "execute";
         next.model = defaultRuntimeRef.current.model;
         if (defaultRuntimeRef.current.provider) next.provider = defaultRuntimeRef.current.provider;
         else delete next.provider;
@@ -499,6 +522,7 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
     const connection = createDaemonConnection(daemon);
     if (!connection) return;
     const { client, getAdmin } = connection;
+    restoredPlanSessionsRef.current.clear();
     clientRef.current = client;
     adminRef.current = getAdmin;
 
@@ -519,12 +543,9 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
         const pluginsEnabled = daemon.pluginsEnabled ?? defaults.pluginsEnabled;
         const approvalMode = normalizeApprovalMode(daemon.approvalMode ?? daemon.permissionMode)
           ?? defaults.approvalMode;
-        const workMode = isWorkMode(daemon.workMode) ? daemon.workMode
-          : daemon.permissionMode === "plan" ? "plan" : defaults.workMode;
         defaultRuntimeRef.current = {
           model,
           approvalMode,
-          workMode,
           pluginsEnabled,
           ...(provider ? { provider } : {}),
         };
@@ -537,7 +558,7 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
           cwd,
           approval_mode: approvalMode,
           permission_mode: approvalMode,
-          work_mode: workMode,
+          work_mode: "execute",
           max_turns: maxTurns,
           session_mode: statusSessionMode(daemon?.sessionMode),
         }));
@@ -561,7 +582,7 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
       clientRef.current = null;
       adminRef.current = null;
     };
-  }, [activateSession, daemon?.cwd, daemon?.maxTurns, daemon?.model, daemon?.approvalMode, daemon?.workMode, daemon?.permissionMode, daemon?.pluginsEnabled, daemon?.sessionMode, daemon?.token, daemon?.url, reportError]);
+  }, [activateSession, daemon?.cwd, daemon?.maxTurns, daemon?.model, daemon?.approvalMode, daemon?.permissionMode, daemon?.pluginsEnabled, daemon?.sessionMode, daemon?.token, daemon?.url, reportError]);
 
   useEffect(() => {
     const client = clientRef.current;
@@ -574,7 +595,7 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
       sessionId: activeSessionId,
       generation,
       onUpdate: (update, gen) => {
-        if (gen !== syncGenerationRef.current) return;
+        if (gen !== syncGenerationRef.current || clientRef.current !== client || activeSessionIdRef.current !== activeSessionId) return;
         if (update.source === "reconnecting") {
           if (!reconnectNotice) {
             reconnectNotice = true;
@@ -583,6 +604,19 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
           return;
         }
         if (reconnectNotice) reconnectNotice = false;
+        const observed = update.state.sessions[activeSessionId];
+        if (observed && observed !== observedStateRef.current.sessions[activeSessionId]) {
+          const restoredAt = restoredPlanSessionsRef.current.get(activeSessionId);
+          const plan = readPlanStatus(observed, restoredAt);
+          if (restoredAt !== undefined && observed.updatedAt >= restoredAt && readPlanStatus(observed).work_mode === plan.work_mode) {
+            restoredPlanSessionsRef.current.delete(activeSessionId);
+          }
+          setStatus((current) => {
+            if (clientRef.current !== client || current.session_id !== activeSessionId) return current;
+            return current.work_mode === plan.work_mode && current.read_only_locked === plan.read_only_locked
+              ? current : { ...current, ...plan };
+          });
+        }
         commitClientState(update.state, shouldCoalesceClientState(update));
       },
       onError: (error, gen) => {
@@ -688,7 +722,6 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
         baseUrl: defaultRuntimeRef.current.baseUrl,
         apiFormat: defaultRuntimeRef.current.apiFormat,
         approvalMode: statusRef.current.approval_mode ?? statusRef.current.permission_mode ?? initialApprovalMode,
-        workMode: statusRef.current.work_mode ?? initialWorkMode,
         maxTurns: statusRef.current.max_turns ?? daemon?.maxTurns,
         sessionMode: nextSessionModeRef.current,
         pluginsEnabled: defaultRuntimeRef.current.pluginsEnabled,
@@ -706,7 +739,7 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
       pendingNewSessionTitleRef.current = undefined;
       return session;
     },
-    [activateSession, daemon?.cwd, daemon?.maxTurns, daemon?.model, daemon?.approvalMode, daemon?.workMode, daemon?.permissionMode, daemon?.pluginsEnabled, daemon?.sessionMode],
+    [activateSession, daemon?.cwd, daemon?.maxTurns, daemon?.model, daemon?.approvalMode, daemon?.permissionMode, daemon?.pluginsEnabled, daemon?.sessionMode],
   );
 
   useEffect(() => {
@@ -746,6 +779,7 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
         statusRef,
         setStatus,
         setStatusAndDefault,
+        confirmPlanRestore,
         listedSessionsRef,
         commandCatalogRef,
         pendingNewSessionTitleRef,
@@ -782,7 +816,7 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
         reportError(error instanceof Error ? error.message : String(error));
       });
     },
-    [activateSession, cacheFirstRead, clearDisplayRequest, clientState, createAndSwitchSession, daemon, getPendingInteraction, loadJobDetail, localBusy, pushSystem, refreshJobs, refreshSettings, reportAuxiliaryError, reportError, returnToHome, setStatusAndDefault, showDisplayRequest],
+    [activateSession, cacheFirstRead, clearDisplayRequest, clientState, confirmPlanRestore, createAndSwitchSession, daemon, getPendingInteraction, loadJobDetail, localBusy, pushSystem, refreshJobs, refreshSettings, reportAuxiliaryError, reportError, returnToHome, setStatusAndDefault, showDisplayRequest],
   );
 
   const bucket = activeSessionId ? clientState.buckets[activeSessionId] : undefined;

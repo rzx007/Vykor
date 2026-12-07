@@ -633,7 +633,7 @@ function record(value: unknown): Record<string, unknown> {
 
 /** Only metadata consumed by the ordinary sidebar crosses this boundary. */
 export function sessionSidebarRecord(session: SessionRecord): SessionRecord {
-  const { desktop, runtime, externalConversation, fork, source, defaultShell, activePluginId } = session.metadata;
+  const { desktop, runtime, externalConversation, fork, source, defaultShell, activePluginId, scheduledTask } = session.metadata;
   const { pinnedAt, workspaceMode } = record(desktop);
   const { model, provider, effort, approvalMode, permissionMode, workMode, pluginAutoSelectionEnabled } = record(runtime);
   const { connector } = record(externalConversation);
@@ -652,6 +652,8 @@ export function sessionSidebarRecord(session: SessionRecord): SessionRecord {
       ? { externalConversation: typeof connector === "string" ? { connector } : {} } : {}),
     ...(fork ? { fork: session.parentId && isOrdinarySessionReadTarget(session)
       ? { sourceSessionId: session.parentId } : true } : {}),
+    ...(scheduledTask !== undefined && (workMode === "plan" || workMode === undefined && permissionMode === "plan")
+      ? { scheduledTask: true } : {}),
     ...(source === "channel" ? { source } : {}),
     ...(typeof defaultShell === "string" ? { defaultShell } : {}),
   } };

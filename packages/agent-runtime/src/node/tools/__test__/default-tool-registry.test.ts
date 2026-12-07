@@ -52,8 +52,8 @@ describe("createDefaultToolRegistry", () => {
     expect(names).toContain("Brief");
     expect(names).toContain("BackgroundShellCreate");
     expect(names).not.toContain("TaskCreate");
-    expect(names).toContain("EnterPlanMode");
-    expect(names).toContain("ExitPlanMode");
+    expect(names).not.toContain("EnterPlanMode");
+    expect(names).not.toContain("ExitPlanMode");
     expect(names).toContain("EnterWorktree");
     expect(names).toContain("ExitWorktree");
     expect(names).toContain("NotebookEdit");
@@ -69,7 +69,7 @@ describe("createDefaultToolRegistry", () => {
     expect(names).not.toContain("ImageToText");
     expect(names).not.toContain("ImageGeneration");
     expect(names).toContain("FeishuPush");
-    expect(tools).toHaveLength(33);
+    expect(tools).toHaveLength(31);
     expect(names).not.toEqual(
       expect.arrayContaining([
         "TaskGet",

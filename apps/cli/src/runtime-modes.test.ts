@@ -6,27 +6,24 @@ describe("CLI runtime modes", () => {
     expect(resolveRuntimeModes({}, "plan")).toEqual({ approvalMode: "ask", workMode: "execute" });
   });
 
-  it.each(["ask", "auto_review", "full_access"])("keeps %s authorization when planning is enabled", (permissionMode) => {
-    expect(resolveRuntimeModes({ permissionMode, plan: true }, "ask")).toEqual({
-      approvalMode: permissionMode, workMode: "plan",
+  it.each(["ask", "auto_review", "full_access"])("keeps %s authorization for execution", (permissionMode) => {
+    expect(resolveRuntimeModes({ permissionMode }, "ask")).toEqual({
+      approvalMode: permissionMode, workMode: "execute",
     });
   });
 
   it("migrates legacy plan and full_auto inputs", () => {
     expect(resolveRuntimeModes({ permissionMode: "plan" }, "full_auto")).toEqual({
-      approvalMode: "ask", workMode: "plan",
+      approvalMode: "ask", workMode: "execute",
     });
     expect(resolveRuntimeModes({}, "full_auto")).toEqual({
       approvalMode: "auto_review", workMode: "execute",
     });
   });
 
-  it("gives explicit work mode priority and maps skip-permissions to full access", () => {
-    expect(resolveRuntimeModes({ permissionMode: "plan", workMode: "execute" }, "ask")).toEqual({
-      approvalMode: "ask", workMode: "execute",
-    });
-    expect(resolveRuntimeModes({ permissionMode: "auto_review", plan: true, dangerouslySkipPermissions: true }, "ask")).toEqual({
-      approvalMode: "full_access", workMode: "plan",
+  it("maps skip-permissions to full access", () => {
+    expect(resolveRuntimeModes({ permissionMode: "auto_review", dangerouslySkipPermissions: true }, "ask")).toEqual({
+      approvalMode: "full_access", workMode: "execute",
     });
   });
 });

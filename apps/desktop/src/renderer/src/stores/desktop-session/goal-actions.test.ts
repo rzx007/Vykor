@@ -517,13 +517,12 @@ describe("goal actions", () => {
     expect(requests.createGoal).not.toHaveBeenCalled()
   })
 
-  it("carries approval, plan mode and effort into a goal-created session", async () => {
+  it("carries approval and effort into a goal-created session", async () => {
     const scope = NEW_CONVERSATION_SCOPE
     useDesktopSessionStore.setState({ activeSessionId: null, sessionReadAccess: undefined })
     draft(scope, "目标正文")
     useDesktopSessionStore.getState().setGoalMode(scope, true)
     useDesktopSessionStore.getState().selectEffort("high")
-    useDesktopSessionStore.getState().selectWorkMode("plan")
     await useDesktopSessionStore.getState().selectPermissionMode("full_access")
 
     await useDesktopSessionStore.getState().submitGoal(scope)
@@ -531,7 +530,6 @@ describe("goal actions", () => {
     expect(requests.create).toHaveBeenCalledWith({
       model: "test",
       permissionMode: "full_access",
-      workMode: "plan",
       effort: "high",
     })
   })

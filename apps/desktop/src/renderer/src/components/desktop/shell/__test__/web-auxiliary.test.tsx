@@ -346,7 +346,7 @@ it("opens a real side chat and Agent child and cancels their views when selectin
   expect(window.desktop).toBeUndefined()
 })
 
-it("renames, pins, configures, forks, archives and deletes through the same ordinary Web view", async () => {
+it("renames, pins, forks, archives and deletes through the same ordinary Web view", async () => {
   await click("Parent conversation")
   await until(() => expect(container.querySelector('input[aria-label="会话名称"]')).not.toBeNull())
   await edit('input[aria-label="会话名称"]', "Renamed parent")
@@ -354,12 +354,6 @@ it("renames, pins, configures, forks, archives and deletes through the same ordi
   await until(async () => expect((await savedSession("parent"))?.title).toBe("Renamed parent"))
   await click("置顶会话")
   await until(async () => expect((await savedSession("parent"))?.metadata.desktop).toMatchObject({ pinnedAt: expect.any(Number) }))
-  await act(() => {
-    const select = container.querySelector<HTMLSelectElement>('select[aria-label="工作模式"]')!
-    select.value = "plan"
-    select.dispatchEvent(new Event("change", { bubbles: true }))
-  })
-  await until(async () => expect((await savedSession("parent"))?.metadata.runtime).toMatchObject({ workMode: "plan" }))
   await click("分支会话")
   await until(() => expect(requests.some(request => request.path === "/sessions/parent/fork-persistent")).toBe(true))
   const fork = requests.find(request => request.path === "/sessions/parent/fork-persistent")!
@@ -371,6 +365,40 @@ it("renames, pins, configures, forks, archives and deletes through the same ordi
   await click("删除会话")
   await until(async () => expect(await savedSession(id)).toBeUndefined())
   expect((await savedSession("parent"))?.title).toBe("Renamed parent")
+})
+
+it("restores execution only for an old ordinary plan session and preserves its approval mode", async () => {
+  const resumeButtons = () => [...container.querySelectorAll("button")]
+    .filter(button => button.textContent?.trim() === "恢复执行")
+  const open = async (id: string, title: string) => {
+    await click(title)
+    await act(async () => { await import("../web-conversation") })
+    const selector = `section[data-session-id="${id}"] select[aria-label="审批模式"]`
+    await until(() => expect(container.querySelector(selector)).not.toBeNull())
+    expect(container.querySelector('select[aria-label="工作模式"]')).toBeNull()
+    const settings = container.querySelector(selector)!.closest("details")!
+    await act(() => {
+      settings.parentElement!.closest("details")!.open = true
+      settings.open = true
+    })
+    await until(() => expect(container.querySelector<HTMLSelectElement>(selector)?.disabled).toBe(false))
+  }
+
+  await open("parent", "Parent conversation")
+  expect(resumeButtons()).toHaveLength(0)
+  await open("scheduled-plan", "Scheduled read-only")
+  expect(resumeButtons()).toHaveLength(0)
+
+  await open("legacy-plan", "Legacy plan")
+  await until(() => expect(resumeButtons().map(button => button.disabled)).toEqual([false]))
+  expect((await savedSession("legacy-plan"))?.metadata.runtime).toMatchObject({ approvalMode: "auto_review", workMode: "plan" })
+  await click("恢复执行")
+  await until(async () => expect((await savedSession("legacy-plan"))?.metadata.runtime).toMatchObject({ approvalMode: "auto_review", workMode: "execute" }))
+  await until(() => expect(requests.filter(request => request.path.endsWith("/configuration"))).toEqual([
+    expect.objectContaining({ path: "/sessions/legacy-plan/configuration", status: 200,
+      body: { libraryID: expect.any(String), workMode: "execute" } }),
+  ]))
+  await until(() => expect(resumeButtons()).toHaveLength(0))
 })
 
 it("offers the original pending edit even when its source message is no longer visible", async () => {

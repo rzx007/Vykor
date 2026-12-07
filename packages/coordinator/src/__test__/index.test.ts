@@ -209,7 +209,6 @@ describe("AgentDefinitions", () => {
     for (const name of ["Explore", "Plan"]) {
       expect(getAgentDefinition(name)?.disallowedTools).toEqual([
         "Agent",
-        "ExitPlanMode",
         "Shell",
         "Edit",
         "Write",
@@ -218,7 +217,6 @@ describe("AgentDefinitions", () => {
     }
     expect(getAgentDefinition("verification")?.disallowedTools).toEqual([
       "Agent",
-      "ExitPlanMode",
       "Edit",
       "Write",
       "NotebookEdit",

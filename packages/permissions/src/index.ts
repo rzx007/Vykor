@@ -186,13 +186,12 @@ export class PermissionChecker {
     }
 
     // Plan is a read-only ceiling, including against ordinary explicit allow rules.
-    const modeControl = toolName === "EnterPlanMode" || toolName === "ExitPlanMode";
     if (mode === "plan" && (
-      (!READ_ONLY_TOOLS.has(toolName) && !modeControl) ||
+      !READ_ONLY_TOOLS.has(toolName) ||
       this.untrustedToolNames.has(toolName) ||
       (this.trustedLocalReadOnlyToolNames && !this.trustedLocalReadOnlyToolNames.has(toolName))
     )) {
-      return { action: "deny", reason: "Plan mode permits only trusted read-only tools and runtime mode control" };
+      return { action: "deny", reason: "Read-only sessions permit only trusted read-only tools" };
     }
 
     // 全部否决类检查先行（deniedTools/deniedCommands/pathRules 的 deny），
@@ -274,8 +273,7 @@ export class PermissionChecker {
     }
 
     if (mode === "plan") {
-      if (modeControl) return { action: "allow", reason: "Runtime-scoped mode control" };
-      return { action: "ask", reason: "Plan mode requires confirmation" };
+      return { action: "ask", reason: "Read-only session requires confirmation" };
     }
 
     return { action: "ask", reason: "No matching rule found" };

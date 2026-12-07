@@ -109,7 +109,13 @@ it("allows the trusted Desktop to change a session's approval mode independently
     const { url } = await server.listen();
     const project = await server.application.projects.inspect(root);
     server.store.sessions.create({ id: "chat", cwd: root, projectId: project.id, model: "test",
-      metadata: { runtime: { permissionMode: "plan" } },
+      metadata: { runtime: { model: "test", permissionMode: "plan" } },
+    });
+    server.store.sessions.create({ id: "scheduled", cwd: root, projectId: project.id, model: "test",
+      metadata: { scheduledTask: { taskId: "task" }, runtime: { model: "test", workMode: "plan", approvalMode: "ask" } },
+    });
+    server.store.sessions.create({ id: "delegated", cwd: root, projectId: project.id, model: "test", parentId: "scheduled",
+      metadata: { childId: "job", origin: "child_session", runtime: { model: "test", workMode: "plan", approvalMode: "ask" } },
     });
     const desktop = await openDesktopDocument(url, "instance", DESKTOP_SESSION_ORIGIN);
     const restricted = await openDesktopDocument(url, "instance", DESKTOP_SESSION_ORIGIN, [project.id]);
@@ -132,10 +138,28 @@ it("allows the trusted Desktop to change a session's approval mode independently
     settingsUnavailable = false;
     expect(await configure(restricted, { permissionMode: "full_access" })).toMatchObject({ status: 403 });
 
+    const patchRuntime = (id: string, runtime: object, metadata: object = {}) => server.app.request(`/sessions/${id}`, {
+      method: "PATCH", headers, body: JSON.stringify({ metadata: { ...metadata, runtime } }),
+    });
+    expect((await patchRuntime("chat", { permissionMode: "default" })).status).toBe(400);
+    expect((await patchRuntime("scheduled", {}, { scheduledTask: null })).status).toBe(200);
+    expect(server.store.sessions.get("scheduled")?.metadata.scheduledTask).toEqual({ taskId: "task" });
+    expect((await patchRuntime("scheduled", { workMode: "execute" })).status).toBe(409);
+    expect(readSessionRuntimeConfig(server.store.sessions.get("scheduled")!).workMode).toBe("plan");
+    expect((await patchRuntime("delegated", {}, { childId: null, origin: null })).status).toBe(200);
+    expect(server.store.sessions.get("delegated")?.metadata).toMatchObject({ childId: "job", origin: "child_session" });
+    expect((await patchRuntime("delegated", { workMode: "execute" })).status).toBe(409);
+
+    expect(await configure(desktop, { permissionMode: "auto_review" })).toMatchObject({ status: 200 });
     workspaceMode = "plan";
     expect(await configure(desktop, { workMode: "execute" })).toMatchObject({
-      status: 200, body: { session: { metadata: { runtime: { workMode: "execute" } } } },
+      status: 200, body: { session: { metadata: { runtime: { workMode: "execute", approvalMode: "auto_review" } } } },
     });
+    expect(server.store.sessions.get("chat")?.metadata.runtime).not.toHaveProperty("permissionMode");
+    expect(await configure(desktop, { workMode: "plan" })).toMatchObject({
+      status: 400, body: { error: "Plan mode has been retired" },
+    });
+    expect((await patchRuntime("chat", { permissionMode: "plan" })).status).toBe(400);
     expect(await configure(restricted, { permissionMode: "full_access" })).toMatchObject({ status: 403 });
     workspaceMode = "ask";
 
@@ -146,7 +170,7 @@ it("allows the trusted Desktop to change a session's approval mode independently
       return response.status;
     }).toBe(401);
     expect(await configure(desktop, { permissionMode: "full_access" })).toMatchObject({ status: 401 });
-    expect(server.store.sessions.get("chat")?.metadata.runtime).toMatchObject({ approvalMode: "ask" });
+    expect(server.store.sessions.get("chat")?.metadata.runtime).toMatchObject({ approvalMode: "auto_review" });
     await restricted.close();
   } finally {
     await server.close();

@@ -126,7 +126,7 @@ export function createStartSessionAction(
           value.creation.provider === (provider ?? undefined) &&
           value.creation.effort === (selectedEffort ?? undefined) &&
           value.creation.permissionMode === newSessionModes.permissionMode &&
-          value.creation.workMode === newSessionModes.workMode &&
+          value.creation.workMode !== "plan" &&
           (!options?.taskLocation || value.creation.location === options.taskLocation) &&
           (value.browserAnnotationContext ?? null) === browserAnnotationContext &&
           JSON.stringify(value.items) === JSON.stringify(items) &&

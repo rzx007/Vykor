@@ -1,4 +1,4 @@
-import type { VykorClientState } from "@rzx/client";
+import type { SessionRecord, VykorClientState } from "@rzx/client";
 import type { CommandCatalogEntry } from "@rzx/client";
 import {
   dispatchSessionCommand,
@@ -7,7 +7,7 @@ import {
   type SessionCommandHost,
   type SlashLine,
 } from "./session-commands";
-import type { Dispatch, MutableRefObject, SetStateAction } from "react";
+import type { MutableRefObject } from "react";
 
 import type { FrontendConfig } from "../../types";
 
@@ -22,7 +22,8 @@ export type SessionSlashCtx = {
   localBusy: boolean;
   cacheFirstRead?: (request: PresentationReadRequest) => void;
   daemon?: FrontendConfig["daemon"];
-  setStatus: Dispatch<SetStateAction<Record<string, unknown>>>;
+  patchStatus: (patch: Record<string, unknown>) => void;
+  confirmPlanRestore: (session: SessionRecord) => void;
   onSettingsChanged?: () => void | Promise<void>;
 };
 
@@ -41,7 +42,8 @@ export async function dispatchSessionSlashCommand(
     localBusy,
     cacheFirstRead,
     daemon,
-    setStatus,
+    patchStatus,
+    confirmPlanRestore,
     onSettingsChanged,
   } = ctx;
 
@@ -57,6 +59,7 @@ export async function dispatchSessionSlashCommand(
       : daemon?.model ?? undefined,
     approvalMode: typeof statusRef.current.approval_mode === "string" ? statusRef.current.approval_mode : undefined,
     workMode: typeof statusRef.current.work_mode === "string" ? statusRef.current.work_mode : undefined,
+    readOnlyLocked: statusRef.current.read_only_locked === true,
     permissionMode: typeof statusRef.current.permission_mode === "string"
       ? statusRef.current.permission_mode
       : undefined,
@@ -74,7 +77,8 @@ export async function dispatchSessionSlashCommand(
       platform: process.platform,
       architecture: process.arch,
     }),
-    patchStatus: (patch) => setStatus((current) => ({ ...current, ...patch })),
+    patchStatus,
+    confirmPlanRestore,
   });
 
   if (outcome === "local_ui") return "local_ui_ignored";

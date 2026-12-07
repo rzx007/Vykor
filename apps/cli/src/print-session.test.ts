@@ -527,7 +527,7 @@ describe("runPrintSession", () => {
       {
         model: "m",
         cwd: "/tmp",
-        permissionMode: "plan",
+        permissionMode: "auto_review",
         coordinator: true,
         maxTurns: 7,
         systemPrompt: "be brief",
@@ -544,8 +544,8 @@ describe("runPrintSession", () => {
       metadata: {
         runtime: {
           model: "m",
-          approvalMode: "ask",
-          workMode: "plan",
+          approvalMode: "auto_review",
+          workMode: "execute",
           maxTurns: 7,
           systemPrompt: "be brief",
           allowedTools: ["Read", "Glob"],

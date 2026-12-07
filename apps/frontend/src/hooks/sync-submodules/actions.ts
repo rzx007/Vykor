@@ -29,7 +29,6 @@ import {
   archiveClientSession,
   listTopLevelSessions,
   recoverableInterruptedRuns,
-  sessionRuntimeMetadata,
   sessionSelectOptions,
 } from "./view-model";
 import { normalizeSessionMode, statusSessionMode, type TuiDaemonAdmin } from "./connection";
@@ -61,6 +60,7 @@ export interface ActionDispatcherContext {
   statusRef: { current: Record<string, unknown> };
   setStatus: React.Dispatch<React.SetStateAction<Record<string, unknown>>>;
   setStatusAndDefault: (value: React.SetStateAction<Record<string, unknown>>) => void;
+  confirmPlanRestore: (session: SessionRecord) => void;
   listedSessionsRef: { current: Record<string, SessionRecord> };
   commandCatalogRef: { current: CommandCatalogEntry[] };
   pendingNewSessionTitleRef: { current: string | undefined };
@@ -199,12 +199,15 @@ export async function executeTuiAction(
       }
 
       let slashResult: Awaited<ReturnType<typeof dispatchSessionSlashCommand>> = "unhandled";
+      const isCurrent = () => ctx.clientRef.current === client && ctx.activeSessionIdRef.current === sessionId;
       try {
         const admin = slash && ctx.getAdmin();
         if (admin) slashResult = await dispatchSessionSlashCommand(slash, {
           client: { protocol: client.protocol, runtime: client.runtime, sessions: client.sessions, jobs: client.jobs, ...admin },
           sessionId,
-          pushSystem: ctx.pushSystem,
+          pushSystem: (text) => {
+            if (slash?.name !== "/plan" || isCurrent()) ctx.pushSystem(text);
+          },
           presentSystem: (title, content) => ctx.showDisplayRequest({ title, content }),
           statusRef: ctx.statusRef,
           commandCatalogRef: ctx.commandCatalogRef,
@@ -212,10 +215,14 @@ export async function executeTuiAction(
           localBusy: ctx.localBusy,
           cacheFirstRead: ctx.cacheFirstRead,
           daemon: ctx.daemon,
-          setStatus: ctx.setStatusAndDefault,
+          patchStatus: (patch) => ctx.setStatusAndDefault((current) => ({ ...current, ...patch })),
+          confirmPlanRestore: (session) => {
+            if (session.id === sessionId && ctx.clientRef.current === client) ctx.confirmPlanRestore(session);
+          },
           onSettingsChanged: ctx.refreshSettings,
         });
       } catch (error) {
+        if (slash?.name === "/plan" && !isCurrent()) return;
         if (slash && JOBS_AUXILIARY_SLASH_COMMANDS.has(slash.name)) {
           ctx.reportAuxiliaryError("Jobs", error);
           return;

@@ -273,12 +273,13 @@ async function checkAuxiliaryWeb(page, { project, webUrl, daemonUrl, registryPat
   await until(async () => (await readState(persistentFork)).session.title === "Auxiliary fork renamed", "Web rename was not persisted")
   await clickText(page, "置顶会话")
   await until(async () => (await readState(persistentFork)).session.metadata.desktop?.pinnedAt > 0, "Web pin was not persisted")
-  await page.evaluate(`document.querySelector('section[data-session-id="${persistentFork}"] select[aria-label="工作模式"]').closest('details').querySelector('summary').click()`)
+  await page.evaluate(`document.querySelector('section[data-session-id="${persistentFork}"] select[aria-label="审批模式"]').closest('details').querySelector('summary').click()`)
   await page.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
-  await until(() => page.evaluate(`Boolean(document.querySelector('section[data-session-id="${persistentFork}"] select[aria-label="工作模式"]:enabled'))`),
+  await until(() => page.evaluate(`Boolean(document.querySelector('section[data-session-id="${persistentFork}"] select[aria-label="审批模式"]:enabled'))`),
     "Execution settings were not ready", 20000)
-  await page.evaluate(`{const select=document.querySelector('section[data-session-id="${persistentFork}"] select[aria-label="工作模式"]');select.value='plan';select.dispatchEvent(new Event('change',{bubbles:true}));}`)
-  await until(async () => (await readState(persistentFork)).session.metadata.runtime?.workMode === "plan", "Web configuration was not persisted")
+  assert.equal(await page.evaluate(`Boolean(document.querySelector('section[data-session-id="${persistentFork}"] select[aria-label="工作模式"]'))`), false)
+  await clickText(page, "关闭自动插件选择")
+  await until(async () => (await readState(persistentFork)).session.metadata.runtime?.pluginAutoSelectionEnabled === false, "Web configuration was not persisted")
   await clickText(page, "归档会话")
   await until(async () => (await readState(persistentFork)).session.status === "archived", "Web archive was not persisted")
   await clickText(page, "删除会话")

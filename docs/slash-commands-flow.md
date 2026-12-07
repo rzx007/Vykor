@@ -150,7 +150,7 @@ type SessionCommandOutcome = "handled" | "unhandled" | "local_ui";
 | Template | 带可校验文件 path 的 project/user/plugin user-invocable skills | 普通 `admitPrompt` + 结构化 Skill/text items；运行时交给原生 Skill 工具。内嵌 bundled Skill 当前不能通过这条用户路径执行 |
 | 禁止 | 通用 `runCommand`、未知 slash 当 prompt | — |
 
-`/plan`：App 无参 toggle 会改写成 `/plan on|off`；共享层只处理 on/off 并 `patchStatus`。
+`/plan off` 仅用于恢复当前旧计划会话。会话配置保存成功后，共享命令处理更新本地工作状态。
 
 `/models`：TUI 本地弹窗，不进共享 dispatch。没有 active session 时，它改 settings，作为下一条新 session 的默认模型；有 active session 时，它 PATCH `metadata.runtime.model`，daemon 关闭旧 agent，下一轮消息重建并生效。旧的 `PATCH /sessions/:id { model }` 不再支持。
 

@@ -24,21 +24,10 @@ import { applyBootstrapData } from "./bootstrap-actions"
 import type { DesktopSessionRuntime } from "./types"
 import { composerDocument, emptyComposerDocument } from "./composer-document"
 
-it("stages plan mode without changing the default approval setting", async () => {
-  resetDesktopSessionStore()
-  useDesktopSessionStore.setState({ selectedPermissionMode: "full_access", defaultPermissionMode: "full_access" })
-  useDesktopSessionStore.getState().selectWorkMode("plan")
-  expect(useDesktopSessionStore.getState()).toMatchObject({
-    selectedWorkMode: "plan", selectedPermissionMode: "full_access", defaultPermissionMode: "full_access",
-  })
-  useDesktopSessionStore.getState().selectWorkMode("execute")
-  expect(useDesktopSessionStore.getState()).toMatchObject({ selectedWorkMode: "execute", selectedPermissionMode: "full_access" })
-})
-
-it("keeps the old work mode and blocks sending until the backend confirms a mode change", async () => {
+it("keeps the chat read-only and blocks sending until the backend confirms it can resume", async () => {
   resetDesktopSessionStore()
   const view = emptySessionView("modes")
-  view.session.metadata = { runtime: { approvalMode: "full_access", workMode: "execute" } }
+  view.session.metadata = { runtime: { approvalMode: "full_access", workMode: "plan" } }
   let finish!: (session: DesktopSessionView["session"]) => void
   const sendPrompt = vi.fn()
   stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: {
@@ -46,13 +35,14 @@ it("keeps the old work mode and blocks sending until the backend confirms a mode
   } } })
   try {
     useDesktopSessionStore.setState({ activeSessionId: "modes", sessionView: view, sessions: [view.session], selectedPermissionMode: "full_access" })
-    const request = useDesktopSessionStore.getState().updateSessionWorkMode("modes", "plan")
-    expect(useDesktopSessionStore.getState().selectedWorkMode).toBe("execute")
+    const request = useDesktopSessionStore.getState().resumeLegacyPlanSession(view.session)
+    expect(useDesktopSessionStore.getState().sessionView?.session).toBe(view.session)
     await useDesktopSessionStore.getState().sendMessage("wait")
     expect(sendPrompt).not.toHaveBeenCalled()
-    finish({ ...view.session, metadata: { runtime: { approvalMode: "full_access", workMode: "plan" } } })
+    finish({ ...view.session, metadata: { runtime: { approvalMode: "full_access", workMode: "execute" } } })
     await request
-    expect(useDesktopSessionStore.getState()).toMatchObject({ selectedPermissionMode: "full_access", selectedWorkMode: "plan" })
+    expect(useDesktopSessionStore.getState()).toMatchObject({ selectedPermissionMode: "full_access" })
+    expect(sessionWorkMode(useDesktopSessionStore.getState().sessionView!.session)).toBe("execute")
   } finally { vi.unstubAllGlobals() }
 })
 
@@ -68,13 +58,14 @@ it.each([
 it("keeps the old mode after a failed save and reports it through toast", async () => {
   resetDesktopSessionStore()
   const view = emptySessionView("failed-mode")
-  view.session.metadata = { runtime: { approvalMode: "auto_review", workMode: "execute" } }
+  view.session.metadata = { runtime: { approvalMode: "auto_review", workMode: "plan" } }
   const notification = vi.spyOn(toast, "error")
   stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { updatePermissionMode: async () => { throw new Error("offline") } } } })
   try {
     useDesktopSessionStore.setState({ activeSessionId: view.session.id, sessionView: view, sessions: [view.session], selectedPermissionMode: "auto_review" })
-    await expect(useDesktopSessionStore.getState().updateSessionWorkMode(view.session.id, "plan")).rejects.toThrow("offline")
-    expect(useDesktopSessionStore.getState()).toMatchObject({ selectedWorkMode: "execute", selectedPermissionMode: "auto_review", pendingModeChanges: { "failed-mode": false } })
+    await expect(useDesktopSessionStore.getState().resumeLegacyPlanSession(view.session)).rejects.toThrow("offline")
+    expect(useDesktopSessionStore.getState()).toMatchObject({ selectedPermissionMode: "auto_review", pendingModeChanges: { "failed-mode": false } })
+    expect(sessionWorkMode(useDesktopSessionStore.getState().sessionView!.session)).toBe("plan")
     expect(notification).toHaveBeenCalledWith("模式未能保存", "offline")
   } finally { notification.mockRestore(); vi.unstubAllGlobals() }
 })
@@ -140,7 +131,6 @@ function resetNewConversationState(): void {
     defaultModel: "test-model",
     defaultProvider: null,
     selectedPermissionMode: "ask",
-    selectedWorkMode: "execute",
     pendingModeChanges: {},
     activeSessionId: null,
     sessionView: null,
@@ -715,12 +705,13 @@ describe("desktop session actions", () => {
     await vi.waitFor(() => expect(create).toHaveBeenCalledOnce())
     await useDesktopSessionStore.getState().startConversationFrom(source)
 
-    expect(useDesktopSessionStore.getState()).toMatchObject({
+    const next = useDesktopSessionStore.getState()
+    expect(next).toMatchObject({
       activeSessionId: null,
       newConversationRuntime: { operations: {} },
       selectedModel: source.model,
-      newSessionModes: { permissionMode: "auto_review", workMode: "plan" },
     })
+    expect(next.newSessionModes).toEqual({ permissionMode: "auto_review" })
     expect(selectNewConversationSending(useDesktopSessionStore.getState())).toBe(false)
 
     resolveCreate(created)

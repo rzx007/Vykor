@@ -11,11 +11,9 @@ import type {
   DesktopModel,
   DesktopPluginCatalogEntry,
   DesktopPermissionMode,
-  DesktopWorkMode,
   DesktopSessionRecord,
 } from "@shared/session-types"
 import { selectComposerDocumentText, type ComposerDocument } from "@renderer/stores/desktop-session/composer-document"
-import { NEW_CONVERSATION_SCOPE } from "@renderer/stores/desktop-session/composer-draft-state"
 import { promptQueueOnlyReason } from "@renderer/stores/desktop-session/pending-prompt-state"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session/store"
 import { pluginAppModelContexts } from "../../shell/plugin-apps/plugin-app-model-context"
@@ -58,9 +56,9 @@ export function Composer({
   selectedProvider,
   modelLabel,
   permissionMode,
-  workMode,
   modeChangePending = false,
-  onWorkModeChange,
+  onResumeExecution,
+  resumeExecutionDisabled = false,
   effort,
   skills = [],
   plugins = [],
@@ -119,9 +117,9 @@ export function Composer({
   selectedProvider: string | null
   modelLabel: string
   permissionMode?: DesktopPermissionMode
-  workMode?: DesktopWorkMode
   modeChangePending?: boolean
-  onWorkModeChange?: (mode: DesktopWorkMode) => void
+  onResumeExecution?: () => void
+  resumeExecutionDisabled?: boolean
   effort: string | null
   skills?: readonly ComposerSkill[]
   plugins?: readonly DesktopPluginCatalogEntry[]
@@ -220,13 +218,6 @@ export function Composer({
       description: "设置要持续追求的目标",
       group: "添加",
       action: { kind: "goal" },
-    },
-    {
-      id: "context:plan",
-      label: "计划模式",
-      description: "切换为只读分析模式",
-      group: "添加",
-      action: { kind: "plan" },
     },
     ...conversations
       .filter((session) => session.id !== activeSessionId && session.status !== "archived")
@@ -477,7 +468,6 @@ export function Composer({
         onContextAction={(item) => {
           if (item.action.kind === "files" && !attachDisabled) void attachmentAction(() => onPickFiles?.(), "添加附件")
           if (item.action.kind === "window-picture") void shareWindow()
-          if (item.action.kind === "plan" && !modeChangePending) onWorkModeChange?.("plan")
           if (item.action.kind === "goal") onGoalModeChange?.(true)
         }}
       />
@@ -630,25 +620,19 @@ export function Composer({
             />
           </PopoverContent>
         </Popover>
-        {workMode === undefined && composerScope === NEW_CONVERSATION_SCOPE && onWorkModeChange ? (
-          <Button type="button" variant="ghost" shape="pill"
-            className="h-8 shrink-0 px-2 text-xs font-normal text-muted-foreground"
-            disabled={sending || modeChangePending}
-            title="当前使用默认工作模式，点击切换为执行模式"
-            onClick={() => onWorkModeChange("execute")}>
-            默认工作模式
+        {onResumeExecution ? (
+          <Button
+            type="button"
+            variant="ghost"
+            shape="pill"
+            className="h-8 shrink-0 px-2 text-xs"
+            disabled={resumeExecutionDisabled || sending || running || interrupting || modeChangePending}
+            aria-label="恢复执行"
+            title="此会话仍处于只读状态，恢复执行时沿用当前审批方式"
+            onClick={() => onResumeExecution()}
+          >
+            恢复执行
           </Button>
-        ) : workMode === "plan" ? (
-          <div className="ml-1 flex h-8 shrink-0 items-center gap-1 rounded-full bg-secondary pr-3 text-xs">
-            <Button type="button" variant="ghost" size="icon-sm" className="rounded-full"
-              disabled={sending || modeChangePending} aria-label="退出计划模式" title="当前为计划模式，点击退出"
-              onClick={() => onWorkModeChange?.("execute")}>
-              <X className="size-3.5" />
-            </Button>
-            <ShieldCheck className="size-3.5" />
-            <span className="@max-[36rem]/composer:sr-only">计划模式</span>
-            <span aria-hidden="true" className="hidden @max-[36rem]/composer:inline">计划</span>
-          </div>
         ) : null}
         <EffortPicker
           open={activePicker === "effort"}

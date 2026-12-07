@@ -65,8 +65,6 @@ export interface DryRunOptions {
   model?: string;
   provider?: string;
   permissionMode?: string;
-  workMode?: string;
-  plan?: boolean;
   dangerouslySkipPermissions?: boolean;
   baseUrl?: string;
   apiFormat?: string;

@@ -6,11 +6,11 @@ import { saveActivityPersistence } from "./activity-persistence"
 import { errorMessage } from "./error-state"
 import { forgetSessionGoals } from "./goal-actions"
 import {
+  canResumeLegacyPlanSession,
   isSessionPinned,
   resolveSessionWorkspace,
   sessionEffort,
   sessionPermissionMode,
-  sessionWorkMode,
   sessionProvider,
   upsertProject,
   upsertSession,
@@ -223,7 +223,6 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
         ...(state.activeSessionId === sessionId
           ? {
               selectedPermissionMode: sessionPermissionMode(session, state.selectedPermissionMode),
-              selectedWorkMode: sessionWorkMode(session),
             }
           : {}),
         sessionView:
@@ -256,7 +255,6 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
             ? sessionProvider(previous, state.selectedProvider)
             : (state.selectedProvider ?? state.defaultProvider),
           selectedPermissionMode: state.defaultPermissionMode,
-          selectedWorkMode: "execute",
           newSessionModes: {},
           selectedEffort: previous ? sessionEffort(previous) : state.selectedEffort,
           newConversationRuntime,
@@ -279,15 +277,9 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       }))
     },
 
-    selectWorkMode(workMode) {
-      set((state) => ({
-        selectedWorkMode: workMode,
-        newSessionModes: { ...state.newSessionModes, workMode },
-      }))
-    },
-
-    async updateSessionWorkMode(sessionId, workMode, isCurrent) {
-      await updateModes({ sessionId, workMode }, isCurrent)
+    async resumeLegacyPlanSession(session, isCurrent) {
+      if (!canResumeLegacyPlanSession(session) || session.status === "running") return
+      await updateModes({ sessionId: session.id, workMode: "execute" }, isCurrent)
     },
 
     async updateSessionModel(sessionId, model, isCurrent) {
@@ -406,7 +398,6 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       const workspace = resolveSessionWorkspace(get().projects, session)
       const newConversationRuntime = createEmptySessionRuntime()
       const permissionMode = sessionPermissionMode(session, get().defaultPermissionMode)
-      const workMode = sessionWorkMode(session)
       set((state) => ({
         activeSessionId: null,
         sessionView: null,
@@ -414,8 +405,7 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
         selectedModel: session.model,
         selectedProvider: sessionProvider(session, get().defaultProvider),
         selectedPermissionMode: permissionMode,
-        selectedWorkMode: workMode,
-        newSessionModes: { permissionMode, workMode },
+        newSessionModes: { permissionMode },
         selectedEffort: sessionEffort(session),
         selectedProjectGit: false,
         selectedProjectGitCheckedAt: null,
@@ -570,7 +560,6 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
         selectedPermissionMode: isActive
           ? sessionPermissionMode(existing, state.defaultPermissionMode)
           : state.selectedPermissionMode,
-        selectedWorkMode: isActive ? "execute" : state.selectedWorkMode,
         selectedEffort: isActive ? sessionEffort(existing) : state.selectedEffort,
       }))
       if (isActive) {
@@ -628,7 +617,6 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
         selectedPermissionMode: isActive
           ? sessionPermissionMode(existing, state.defaultPermissionMode)
           : state.selectedPermissionMode,
-        selectedWorkMode: isActive ? "execute" : state.selectedWorkMode,
         selectedEffort: isActive ? sessionEffort(existing) : state.selectedEffort,
       }))
       saveActivityPersistence(get().activity)

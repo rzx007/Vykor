@@ -87,7 +87,7 @@ describe("resolved-child-mode survives event persistence and cold daemon recover
       expect(created?.data.spawn.permissionMode).toBe(parentMode);
       expect(persistedMode).toBe(parentMode);
       expect(input.permissionMode).toBe(requestedMode); // The caller's request was not rewritten.
-      expect(requests[0]!.system).toContain(parentMode === "plan" ? "Plan mode is enabled" : "Default permission mode");
+      expect(requests[0]!.system).toContain(parentMode === "plan" ? "This session is read-only" : "Default permission mode");
       expect(permissions).toEqual(parentMode === "default" ? ["Write"] : []);
       expect(existsSync(join(cwd, "unauthorized-cold-child.txt"))).toBe(false);
       expect(requests[0]?.model).toBe("offline-updated");

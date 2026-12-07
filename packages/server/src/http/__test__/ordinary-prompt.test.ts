@@ -126,7 +126,7 @@ it("creates a project session once and reconciles the original request without w
     const { token } = await grant.json();
     const { id: libraryID } = await (await call("/session-sidebar/library", token)).json();
     const id = "ordinary-" + randomUUID();
-    const input = { id, projectId: project.id, location: "current", libraryID, permissionMode: "ask", workMode: "plan" };
+    const input = { id, projectId: project.id, location: "current", libraryID, permissionMode: "ask", workMode: "execute" };
     const reconcile = "/sessions/" + id + "/creation/reconcile";
     expect(await (await call(reconcile, token, input)).json()).toEqual({ status: "not_created" });
     expect((await call("/sessions", token, { ...input, cwd: root })).status).toBe(400);
@@ -136,7 +136,7 @@ it("creates a project session once and reconciles the original request without w
       const body = await response.json();
       expect(response.status, JSON.stringify(body)).toBe(201);
       expect(body).toMatchObject({ status: "created", session: { id, cwd, model: "project-model" } });
-      expect(server.store.sessions.get(id)?.metadata.runtime).toMatchObject({ approvalMode: "ask", workMode: "plan" });
+      expect(server.store.sessions.get(id)?.metadata.runtime).toMatchObject({ approvalMode: "ask", workMode: "execute" });
     }
     expect(await (await call(reconcile, token, input)).json()).toMatchObject({ status: "created", session: { id, cwd } });
     expect((await call("/sessions", token, { ...input, location: "worktree" })).status).toBe(409);

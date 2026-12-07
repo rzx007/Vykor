@@ -1,7 +1,6 @@
 import {
   patchSessionRuntimeMetadata,
   normalizeApprovalMode,
-  isWorkMode,
   type SessionRuntimeConfigPatch,
   type VykorClientState,
   type SessionBucket,
@@ -20,7 +19,6 @@ export function sessionRuntimeMetadata(input: {
   apiFormat?: unknown;
   permissionMode?: unknown;
   approvalMode?: unknown;
-  workMode?: unknown;
   maxTurns?: unknown;
   sessionMode?: unknown;
   pluginsEnabled?: unknown;
@@ -40,11 +38,7 @@ export function sessionRuntimeMetadata(input: {
   }
   if (input.approvalMode !== undefined || input.permissionMode !== undefined) {
     runtime.approvalMode = normalizeApprovalMode(input.approvalMode ?? input.permissionMode) ?? "ask";
-  }
-  if (isWorkMode(input.workMode)) {
-    runtime.workMode = input.workMode;
-  } else if (runtime.approvalMode !== undefined) {
-    runtime.workMode = input.permissionMode === "plan" ? "plan" : "execute";
+    runtime.workMode = "execute";
   }
   if (typeof input.maxTurns === "number" && Number.isFinite(input.maxTurns)) {
     runtime.maxTurns = input.maxTurns;

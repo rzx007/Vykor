@@ -50,6 +50,7 @@ export interface OrdinarySessionCreateInput {
   provider?: string;
   effort?: string;
   permissionMode?: "ask" | "auto_review" | "full_access";
+  /** Plan is accepted only when recovering an already reserved request. New sessions execute. */
   workMode?: "execute" | "plan";
 }
 

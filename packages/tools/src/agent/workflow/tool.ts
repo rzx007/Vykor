@@ -1,6 +1,6 @@
 import type { AgentDefinition } from "@vykor/coordinator/definitions";
 import type { ToolDefinition } from "@vykor/agent-contracts";
-import { parseAction } from "@vykor/coordinator/workflow";
+import { isRecord, parseAction } from "@vykor/coordinator/workflow";
 import type { WorkflowToolPort } from "../../ports/workflow.js";
 export function createWorkflowTool(port: WorkflowToolPort, definitions?: readonly AgentDefinition[]): ToolDefinition {
   return {
@@ -146,7 +146,7 @@ export function createWorkflowTool(port: WorkflowToolPort, definitions?: readonl
               },
               permissionMode: {
                 type: "string",
-                enum: ["default", "plan", "full_auto"],
+                enum: ["default", "full_auto"],
                 description: "Worker permission mode",
               },
               dependsOn: {
@@ -248,7 +248,7 @@ export function createWorkflowTool(port: WorkflowToolPort, definitions?: readonl
                 },
                 permissionMode: {
                   type: "string",
-                  enum: ["default", "plan"],
+                  enum: ["default"],
                   description:
                     "Permission mode override for conservation workers.",
                 },
@@ -288,7 +288,7 @@ export function createWorkflowTool(port: WorkflowToolPort, definitions?: readonl
         },
         permissionMode: {
           type: "string",
-          enum: ["default", "plan", "full_auto"],
+          enum: ["default", "full_auto"],
           description:
             "Default permission mode for tasks that do not set permissionMode",
         },
@@ -321,6 +321,14 @@ export function createWorkflowTool(port: WorkflowToolPort, definitions?: readonl
           ],
           isError: true,
         };
+      const budget = isRecord(input.budgetPolicy) ? input.budgetPolicy : undefined;
+      if (requestsPlan(input) || requestsPlan(budget?.conserve) ||
+          (Array.isArray(input.tasks) && input.tasks.some(requestsPlan))) {
+        return {
+          content: [{ type: "text", text: "Workflow tool input no longer accepts plan as a permission mode." }],
+          isError: true,
+        };
+      }
       const scope = context.agent?.scope;
       if (!scope)
         return {
@@ -338,4 +346,8 @@ export function createWorkflowTool(port: WorkflowToolPort, definitions?: readonl
       });
     },
   };
+}
+
+function requestsPlan(value: unknown): boolean {
+  return isRecord(value) && value.permissionMode === "plan";
 }

@@ -26,7 +26,7 @@ export function createAgentTool(options: CreateAgentToolOptions): ToolDefinition
         team: { type: "string", description: "Optional team to attach the agent to" },
         permissionMode: {
           type: "string",
-          enum: ["default", "plan", "full_auto"],
+          enum: ["default", "full_auto"],
           description:
             "Permission mode for the spawned agent. Inherits the parent's current mode when omitted; " +
             "can only narrow that mode, never raise the parent's authority.",
@@ -62,9 +62,9 @@ export function createAgentTool(options: CreateAgentToolOptions): ToolDefinition
         };
       }
 
-      const permissionMode = input.permissionMode as string | undefined;
-      if (permissionMode !== undefined && !["default", "plan", "full_auto"].includes(permissionMode)) {
-        return { content: [{ type: "text", text: "Invalid permissionMode. Use default, plan, or full_auto." }], isError: true };
+      const permissionMode = input.permissionMode;
+      if (permissionMode !== undefined && permissionMode !== "default" && permissionMode !== "full_auto") {
+        return { content: [{ type: "text", text: "Invalid permissionMode. Use default or full_auto." }], isError: true };
       }
 
       const scope = input.scope;

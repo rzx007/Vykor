@@ -11,6 +11,7 @@ import {
 } from "lexical"
 
 import type { DesktopOperation, DesktopSessionState } from "@renderer/stores/desktop-session/types"
+import type { DesktopSessionRecord } from "@shared/session-types"
 
 const outletWorkspace = vi.hoisted(() => ({ last: null as unknown }))
 
@@ -541,10 +542,15 @@ describe("desktop slash command actions", () => {
     return { container, view }
   }
 
-  async function mountChatWithWrite(overrides: Partial<DesktopSessionState>) {
+  async function mountChatWithWrite(
+    overrides: Partial<DesktopSessionState>,
+    metadata: DesktopSessionRecord["metadata"] = {},
+  ) {
     const sessionId = "slash-chat"
-    const record = session(sessionId, "idle")
-    const sessions = sidebarFixture(undefined, id => sessionView(id, "idle"))
+    const view = sessionView(sessionId, "idle")
+    const record = { ...view.session, metadata }
+    view.session = record
+    const sessions = sidebarFixture(undefined, () => view)
     const readRequest = globalThis.fetch
     const credential = await sessions.connect()
     const writes: { path: string; body: Record<string, unknown> }[] = []
@@ -560,7 +566,7 @@ describe("desktop slash command actions", () => {
         const body = JSON.parse(String(options.body))
         writes.push({ path, body })
         if (path === `/sessions/${sessionId}/configuration`) return Response.json({
-          session: { ...record, metadata: { runtime: { approvalMode: "ask", workMode: body.workMode } } },
+          session: { ...record, metadata: { runtime: { approvalMode: "full_access", workMode: body.workMode } } },
         })
         if (path === `/sessions/${sessionId}/pin`) return Response.json({
           session: { ...record, metadata: { desktop: { pinnedAt: body.pinned ? 2 : 0 } } },
@@ -573,7 +579,7 @@ describe("desktop slash command actions", () => {
     await initialStoreState.openSession(sessionId)
     const access = useDesktopSessionStore.getState().sessionReadAccess
     expect(access?.sessionID).toBe(sessionId)
-    const { container } = await mountChat({ sessionReadAccess: access, ...overrides }, sessions)
+    const { container } = await mountChat({ sessionReadAccess: access, sessionView: view, sessions: [record], ...overrides }, sessions)
     return { container, writes }
   }
 
@@ -598,21 +604,32 @@ describe("desktop slash command actions", () => {
     })
   }
 
-  it("toggles plan mode through the real session setting action", async () => {
+  it("resumes a previous read-only conversation through the session setting action", async () => {
     const { container, writes } = await mountChatWithWrite({
-      updateSessionWorkMode: initialStoreState.updateSessionWorkMode,
-      selectedWorkMode: "execute",
-      selectedPermissionMode: "ask",
+      resumeLegacyPlanSession: initialStoreState.resumeLegacyPlanSession,
+      selectedPermissionMode: "full_access",
+    }, { runtime: { approvalMode: "full_access", workMode: "plan" } })
+    const resume = container.querySelector<HTMLButtonElement>('[aria-label="恢复执行"]')
+    expect(resume).not.toBeNull()
+    expect(writes).toEqual([])
+    await act(async () => resume!.click())
+    expect(container.querySelector('[aria-label="恢复执行"]')).toBeNull()
+    expect(useDesktopSessionStore.getState().selectedPermissionMode).toBe("full_access")
+    expect(writes).toEqual([{
+      path: "/sessions/slash-chat/configuration", body: { libraryID: "fixture-library", workMode: "execute" },
+    }])
+  })
+
+  it.each([
+    { scheduledTask: { taskId: "task", scheduledRunId: "run" } },
+    { childId: "agent", origin: "child_session" },
+  ])("keeps a managed read-only conversation without a resume action (%j)", async (metadata) => {
+    const { container, writes } = await mountChatWithWrite({}, {
+      runtime: { approvalMode: "ask", workMode: "plan" },
+      ...metadata,
     })
-    await runSlash(container, "plan")
-    expect(useDesktopSessionStore.getState().selectedWorkMode).toBe("plan")
-    expect(useDesktopSessionStore.getState().selectedPermissionMode).toBe("ask")
-    await runSlash(container, "plan")
-    expect(useDesktopSessionStore.getState().selectedWorkMode).toBe("execute")
-    expect(useDesktopSessionStore.getState().selectedPermissionMode).toBe("ask")
-    expect(writes).toEqual(["plan", "execute"].map(workMode => ({
-      path: "/sessions/slash-chat/configuration", body: { libraryID: "fixture-library", workMode },
-    })))
+    expect(container.querySelector('[aria-label="恢复执行"]')).toBeNull()
+    expect(writes).toEqual([])
   })
 
   it("pins and unpins the current chat without submitting a prompt", async () => {

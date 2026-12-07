@@ -18,7 +18,6 @@ export function createToolAuthorization(input: {
     explicitApprovalMode?: ApprovalMode;
     environment?: ExecutionEnvironmentHandle;
   }>();
-  let planning = false;
   const selected = () => {
     const { configuration, settings } = input;
     const selectedMode = configuration.permissionMode ?? settings.permission.mode;
@@ -27,7 +26,7 @@ export function createToolAuthorization(input: {
       ?? configuration.approvalMode
       ?? (selectedMode === normalizedMode ? normalizedMode : undefined);
     const approvalMode = explicitApprovalMode ?? normalizedMode ?? "ask";
-    const mode: PermissionMode = planning || configuration.workMode === "plan" || selectedMode === "plan"
+    const mode: PermissionMode = configuration.workMode === "plan" || selectedMode === "plan"
       ? "plan"
       : explicitApprovalMode
         ? effectivePermissionMode(approvalMode, "execute")
@@ -53,7 +52,6 @@ export function createToolAuthorization(input: {
     getEnvironment: () => local.getStore()?.environment
       ?? input.environment?.withFullAccess?.(selected().approvalMode === "full_access") ?? input.environment,
     hasScope: () => local.getStore() !== undefined,
-    setPlanMode: (enabled: boolean) => { planning = enabled; return selected().mode; },
     capture: () => {
       const captured = selected();
       const environment = input.environment?.withFullAccess?.(captured.approvalMode === "full_access") ?? input.environment;

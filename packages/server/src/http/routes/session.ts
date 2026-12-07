@@ -4,6 +4,7 @@ import { publicPart, summarizePart } from "../mappers/part-wire-view.js";
 import { readGeneratedImage } from "../../application/session/transcript/native-generated-image.js";
 import { readToolImage, readToolImageSource } from "../../application/session/transcript/read-tool-image.js";
 import { parseCreateSessionRequest, parseForkSessionRequest, parseUpdateSessionRequest } from "@vykor/protocol";
+import { readRuntimeMetadata } from "@vykor/domain-contracts/sessions";
 
 import {
   applicationErrorResponse,
@@ -79,6 +80,9 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
         if (context.access?.isScoped(c.req.raw) && context.ordinaryCreation)
           return context.ordinaryCreation.handle(c.req.raw, body);
         input = parseCreateSessionRequest(body);
+        const runtime = readRuntimeMetadata(input.metadata);
+        if (runtime.workMode === "plan" || runtime.permissionMode === "plan")
+          return errorResponse(400, "Plan mode has been retired");
       } catch (error) {
         return protocolValidationErrorResponse(error);
       }

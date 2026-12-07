@@ -144,6 +144,8 @@ describe("permission settings persistence", () => {
   it("rejects invalid rules without changing persisted settings", async () => {
     const service = createSettingsService();
     await expect(service.patch({ permission: { deniedTools: "Read" } })).rejects.toThrow();
+    await expect(service.patch({ permission: { mode: "plan" } })).rejects.toThrow(/retired/);
+    await expect(service.patch({ path: "permission.mode", value: "plan" })).rejects.toThrow();
     expect((await service.get()).permission).toEqual({ mode: "default" });
   });
   it("merges a mode change without discarding existing restrictions", async () => {

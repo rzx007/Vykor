@@ -91,13 +91,15 @@ permission resolver 只存在于创建它的 daemon 进程。新 daemon 启动�
 - daemon callback 必须原样传递 `approved | denied | expired`，不得用 boolean 压平状态。
 - `permission.resolved` 在 callback settle 后发布，供日志与 projection 使用。
 
-## 三档授权与独立计划模式
+## 三档授权与旧会话的只读限制
 
-当前会话在 `metadata.runtime.approvalMode` 保存 `ask | auto_review | full_access`，在 `workMode` 保存 `execute | plan`。计划限制先于普通审批，进入、退出计划都保留授权选择。
+当前会话在 `metadata.runtime.approvalMode` 保存 `ask | auto_review | full_access`。新建对话使用执行模式。旧会话的 `metadata.runtime.workMode: plan` 和旧 `permissionMode: plan` 仍按只读恢复。已保存的派生会话和待恢复的创建请求沿用来源的限制。独立定时任务的只读配置也继续使用这道底层限制。
+
+旧计划会话在空闲时，可以由用户通过桌面「恢复执行」、终端 `/plan off` 或会话配置请求显式写入 `workMode: execute`。恢复操作保留审批档位。只读定时任务会话继续按其任务配置执行。只读限制先于普通审批，选择完全访问也不会解除限制。
 
 `auto_review` 将尚需审批的具体操作交给无工具的独立模型请求，决定和理由保存在授权记录的 `payload.approvalReview`。自动批准仅限一次；格式错误、超时、未知工具、凭据资料和缺可靠隔离的命令转用户确认。人工先答、取消及旧修订结果不得再次结算。
 
-`full_access` 使用当前会话的执行设置副本，统一传给文件、网络、终端和后台任务，不修改全局沙箱。现有禁止规则和计划限制继续先行。Shell 在检查完整原文和已识别命令的禁止规则后，不因变量、脚本语法或解释器无法完整分析而再次请求普通审批；目标自动续跑也使用这条规则。
+`full_access` 使用当前会话的执行设置副本，统一传给文件、网络、终端和后台任务，不修改全局沙箱。现有禁止规则和只读限制继续先行。Shell 在检查完整原文和已识别命令的禁止规则后，不因变量、脚本语法或解释器无法完整分析而再次请求普通审批；目标自动续跑也使用这条规则。
 
 普通工具和工具内部的具体操作确认共用同一个 `PermissionChecker`。`checkTool()` 的公共出口在全部禁止检查后统一应用当前授权档位；Shell、浏览器、插件安装和 MCP 配置不各自增加完全访问特例。内部 `requestPermission` 按当前 Run 捕获的目标工具取得来源和参数定义，拒绝未知或不在本轮的目标，只有 `ask` 才交给持久审批中介。具体操作在普通模式下通过 `requireConfirmation` 保留单独确认，在完全访问下直接批准。安装和配置不再把权限确认编码成 `AskUser` 业务问题；真正的业务提问、外部 OAuth、显式子任务缩权和现有硬执行限制保持原语义。
 

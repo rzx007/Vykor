@@ -69,5 +69,5 @@ export interface DesktopComputerControl {
 export function isComputerPromptSession(session: SessionRecord): boolean {
   const runtime = readRuntimeMetadata(session.metadata)
   return session.parentId === undefined && session.status !== "archived" && session.status !== "closing" &&
-    runtime.workMode !== "plan" && runtime.permissionMode !== "plan"
+    (runtime.workMode ?? runtime.permissionMode) !== "plan"
 }

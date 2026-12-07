@@ -140,6 +140,7 @@ describe("mergeCommandDetails", () => {
     const merged = mergeCommandDetails([
       { name: "/theme", kind: "session", source: "builtin", description: "Catalog theme" },
       { name: "/help", kind: "session", source: "builtin", description: "Show help" },
+      { name: "/plan", kind: "template", source: "bundled", skillName: "plan", path: "/skills/plan.md", description: "Create a plan" },
     ]);
     const theme = merged.find((entry) => entry.name === "/theme");
     const help = merged.find((entry) => entry.name === "/help");
@@ -149,6 +150,7 @@ describe("mergeCommandDetails", () => {
       LOCAL_COMMAND_DETAILS.find((entry) => entry.name === "/theme")?.description,
     );
     expect(help?.description).toBe("Show help");
+    expect(merged.some((entry) => entry.name === "/plan")).toBe(false);
     expect(workflow?.description).toBe("Open Jobs panel with Workflow details");
     expect(workflows?.description).toBe("Open Jobs panel with Workflow details");
   });
@@ -620,7 +622,7 @@ describe("dispatchSessionCommand", () => {
     expect(outcome).toBe("local_ui");
   });
 
-  it("patches only workMode for /plan while preserving approval mode", async () => {
+  it("only lets /plan off restore execution in an existing plan session", async () => {
     const updateSession = mock(async (_id: string, input: { metadata?: Record<string, unknown> }) => ({
       id: "s1",
       cwd: "/tmp",
@@ -631,37 +633,48 @@ describe("dispatchSessionCommand", () => {
       createdAt: 1,
       updatedAt: 2,
     }));
-    const patches: Array<Record<string, unknown>> = [];
+    const confirmPlanRestore = mock();
     const client = fakeClient({ updateSession });
     const { host: h, emitted } = host({ client });
     Object.assign(h, {
       sessionId: "s1",
-      patchStatus: (patch: Record<string, unknown>) => {
-        patches.push(patch);
-      },
+      confirmPlanRestore,
     });
 
     h.approvalMode = "auto_review";
     const outcome = await dispatchSessionCommand({ name: "/plan", args: "on" }, h);
 
     expect(outcome).toBe("handled");
-    expect(updateSession).toHaveBeenCalledWith("s1", {
-      metadata: { runtime: { workMode: "plan" } },
-    });
-    expect(patches).toEqual([{ work_mode: "plan" }]);
-    expect(h.approvalMode).toBe("auto_review");
-    expect(emitted[0]).toBe("Work mode: plan");
+    expect(updateSession).not.toHaveBeenCalled();
+    expect(confirmPlanRestore).not.toHaveBeenCalled();
+    expect(emitted[0]).toContain("retired");
+    await dispatchSessionCommand({ name: "/plan", args: "off" }, h);
+    expect(updateSession).not.toHaveBeenCalled();
 
     h.workMode = "plan";
+    await dispatchSessionCommand({ name: "/plan", args: "" }, h);
+    expect(updateSession).not.toHaveBeenCalled();
     await dispatchSessionCommand({ name: "/plan", args: "off" }, h);
     expect(updateSession).toHaveBeenLastCalledWith("s1", {
       metadata: { runtime: { workMode: "execute" } },
     });
-    expect(patches[1]).toEqual({ work_mode: "execute" });
+    expect(confirmPlanRestore).toHaveBeenCalledWith(expect.objectContaining({
+      id: "s1", metadata: { runtime: { workMode: "execute" } },
+    }));
     expect(h.approvalMode).toBe("auto_review");
+  });
 
-    await dispatchSessionCommand({ name: "/plan", args: "" }, h);
-    expect(patches[2]).toEqual({ work_mode: "execute" });
+  it("keeps a scheduled plan session read-only when asked to restore execution", async () => {
+    const updateSession = mock();
+    const { host: h, emitted } = host({ client: fakeClient({ updateSession }) });
+    Object.assign(h, {
+      sessionId: "scheduled-session",
+      workMode: "plan",
+      readOnlyLocked: true,
+    });
+    expect(await dispatchSessionCommand({ name: "/plan", args: "off" }, h)).toBe("handled");
+    expect(updateSession).not.toHaveBeenCalled();
+    expect(emitted.at(-1)).toContain("read-only");
   });
 
   it("toggles showReasoning with no argument", async () => {

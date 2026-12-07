@@ -19,7 +19,7 @@
 | Project Instructions | 当前 cwd 向上查找 `CLAUDE.md`、`.claude/CLAUDE.md`、`.claude/rules/*.md` | 用户或项目维护者手动写入 | `loadClaudeMdPrompt()` 组装成 `# Project Instructions`，进入 context 层 | 当前项目的构建、测试、协作和代码规范 |
 | `settings.systemPrompt` | `$VYKOR_CONFIG_DIR/settings.json`，也可由 CLI/session runtime 传入 | `/config`、CLI 参数或前端 runtime metadata 更新 | `buildPromptLayers()` 的 `# Custom Instructions` | 当前用户配置的额外系统指令，不替换基础 identity/invariant guidance |
 | Environment facts | 运行时动态生成，不单独落盘 | 每次构建 system prompt 时计算 | `formatEnvironmentSection()` 进入 stable 层 | 告诉模型当前 OS、cwd、home、git branch、真实 shell launcher 和命令规则 |
-| Permission/Fast/Reasoning | settings 或 session runtime metadata | `/plan`、权限模式切换、settings 更新、创建 session 时写入 metadata | `buildPromptLayers()` stable 层 | 让模型知道当前权限模式、是否 fast mode、reasoning effort/passes |
+| Permission/Fast/Reasoning | settings 或 session runtime metadata | 权限模式切换、settings 更新、创建 session 时写入 metadata | `buildPromptLayers()` stable 层 | 让模型知道当前权限模式、是否 fast mode、reasoning effort/passes |
 | Available Skills | skills/plugin discovery 结果 | 启动或刷新 runtime 时发现 | `buildPromptLayers()` stable 层 | 告诉模型当前可用 skill 及其描述 |
 | Project Memory | `$VYKOR_CONFIG_DIR/data/memory/<project>-<hash>/` | `/memory add`、`/remember`、自动 memory extraction 写入 | 运行时由 `QueryEngine` 按当前用户输入检索，作为临时 `system-reminder` 注入；`/context` preview 也会展示 `# Project Memory` | 记录项目级长期语义事实，例如决策、约定、偏好、不可从代码推导的信息 |
 | Session Memory checkpoint | `$VYKOR_CONFIG_DIR/data/session-memory/<project>-<hash>/<sessionId>.md` | root Run 成功收尾后，`SessionPostRunMaintenance` 从 durable transcript 调用 `updateSessionMemoryFile()` | compact/autocompact 时通过 `sessionMemoryToCompactText()` 注入摘要 prompt | 保留显式 Goal（若有）和近期工作 |

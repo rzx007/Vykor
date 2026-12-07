@@ -53,7 +53,6 @@ export function coerceConfigValue(key: string, value: string): unknown {
           "auto_review",
           "full_access",
           "default",
-          "plan",
           "full_auto",
         ].includes(value)
       )

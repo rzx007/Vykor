@@ -506,7 +506,6 @@ export async function createVykorRuntime(
           source?: import("@vykor/agent-contracts").ToolRegistrationSource,
         ) => source?.kind === "plugin" || source?.kind === "mcp",
       },
-      setPlanMode: authorization.setPlanMode,
       trustedToolOverrides: new Map(
         [...trustedOverrides].map((name) => [
           name,

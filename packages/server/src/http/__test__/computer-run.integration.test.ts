@@ -628,8 +628,20 @@ it("exposes the real Computer tool only to a newly admitted Desktop user run", a
     });
     expect((await desktop.result(dispatched.requestId)).status).toBe(404);
 
-    expect((await f.create("plan", { metadata: { runtime: { workMode: "plan" } } })).status).toBe(201);
+    f.server.store.sessions.create({ id: "plan", model: "test-model", cwd: process.cwd(),
+      metadata: { runtime: { workMode: "plan" } },
+    });
     expect((await desktop.submit("plan", input("plan"))).status).toBe(409);
+    f.server.store.sessions.create({ id: "legacy-restored", model: "test-model", cwd: process.cwd(),
+      metadata: { runtime: { model: "test-model", approvalMode: "full_access", permissionMode: "plan", workMode: "execute" } },
+    });
+    const restored = await f.run(await desktop.submit("legacy-restored", input("legacy-restored")));
+    const restoredObservation = await desktop.next();
+    if (restoredObservation.type !== "execute") throw new Error("Expected a Computer observation after restoring execution");
+    expect(restoredObservation).toMatchObject({ run: restored, action: { type: "observe" } });
+    expect((await desktop.result(restoredObservation.requestId)).status).toBe(200);
+    expect(await f.awaitRun(restored)).toMatchObject({ status: "completed" });
+    expect(await desktop.next()).toEqual({ type: "ended", run: restored });
     expect((await f.create("channel")).status).toBe(201);
     f.server.store.channels.upsertConversation({ connector: "test", accountId: "test", chatId: "test", sessionId: "channel" });
     expect((await desktop.submit("channel", input("channel"))).status).toBe(409);

@@ -138,11 +138,13 @@ test("Session keeps tool output collapsed by default and expands on click", asyn
 
 // ─── Test 3: Footer renders plan mode, tokens, MCP count, version ────────
 
-test("Footer renders plan indicator, MCP count, tokens, version", async () => {
+test.each([false, true])("Footer renders read-only status and only offers recovery for ordinary chats (locked=%s)", async (readOnlyLocked) => {
   const status: Record<string, unknown> = {
     model: "claude-3-5-sonnet",
     approval_mode: "auto_review",
     work_mode: "plan",
+    session_id: "session-1",
+    read_only_locked: readOnlyLocked,
     session_mode: "coordinator",
     input_tokens: 12345,
     output_tokens: 678,
@@ -163,8 +165,9 @@ test("Footer renders plan indicator, MCP count, tokens, version", async () => {
   await renderOnce();
   const frame = captureCharFrame();
 
-  // Plan mode indicator
-  expect(frame).toContain("[PLAN]");
+  expect(frame).toContain("[READ ONLY]");
+  if (readOnlyLocked) expect(frame).not.toContain("/plan off");
+  else expect(frame).toContain("/plan off");
   expect(frame).toContain("[COORDINATOR]");
 
   // MCP servers count

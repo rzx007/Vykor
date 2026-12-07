@@ -83,7 +83,7 @@ skill 经 command catalog 以 template 形式出现。
 | --------------- | -------------------------------------------------------------------------------------- |
 | `/config`       | `show \| set KEY VALUE`                                                                |
 | `/permissions`  | 权限模式 `default \| plan \| full_auto`                                                |
-| `/plan`         | plan 模式 `on \| off`                                                                  |
+| `/plan off`     | 恢复旧只读计划会话的执行能力，保留审批档位 |
 | `/output-style` | 输出样式 `show \| list \| NAME`（default/minimal/codex + 用户自定义，REPL/TUI 热切换） |
 | `/theme`        | 主题 `show \| list \| set NAME`                                                        |
 
@@ -156,7 +156,6 @@ skill 经 command catalog 以 template 形式出现。
 
 | 工具                             | 说明                  |
 | -------------------------------- | --------------------- |
-| `EnterPlanMode` / `ExitPlanMode` | 进出 plan 模式        |
 | `EnterWorktree` / `ExitWorktree` | 进出隔离 git worktree |
 
 ### MCP（mcp/）

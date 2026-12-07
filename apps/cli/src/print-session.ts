@@ -28,8 +28,6 @@ export interface PrintSessionOptions {
   outputFormat?: string;
   dangerouslySkipPermissions?: boolean;
   permissionMode?: string;
-  workMode?: string;
-  plan?: boolean;
   coordinator?: boolean;
   maxTurns?: number;
   systemPrompt?: string;

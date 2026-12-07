@@ -157,6 +157,16 @@ export function sessionWorkMode(session: DesktopSessionRecord): DesktopWorkMode 
   return sessionModes(session, "ask").workMode ?? "execute"
 }
 
+export function canResumeLegacyPlanSession(session: DesktopSessionRecord): boolean {
+  return (
+    session.status !== "archived" &&
+    session.metadata.scheduledTask === undefined &&
+    session.metadata.childId === undefined &&
+    session.metadata.origin !== "child_session" &&
+    sessionWorkMode(session) === "plan"
+  )
+}
+
 function sessionModes(session: DesktopSessionRecord, approvalMode: DesktopPermissionMode) {
   const value = session.metadata["runtime"]
   const runtime = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}

@@ -1,15 +1,12 @@
-import { isWorkMode, normalizeApprovalMode, type ApprovalMode, type WorkMode } from "@rzx/client";
+import { normalizeApprovalMode, type ApprovalMode } from "@rzx/client";
 
-/** Keep legacy `--permission-mode plan` working without coupling the two switches. */
 export function resolveRuntimeModes(
-  options: { permissionMode?: string; workMode?: string; plan?: boolean; dangerouslySkipPermissions?: boolean },
+  options: { permissionMode?: string; dangerouslySkipPermissions?: boolean },
   permissionMode: unknown,
-): { approvalMode: ApprovalMode; workMode: WorkMode } {
+): { approvalMode: ApprovalMode; workMode: "execute" } {
   const legacyMode = options.permissionMode ?? permissionMode;
   return {
     approvalMode: options.dangerouslySkipPermissions ? "full_access" : normalizeApprovalMode(legacyMode) ?? "ask",
-    workMode: isWorkMode(options.workMode)
-      ? options.workMode
-      : options.plan || options.permissionMode === "plan" ? "plan" : "execute",
+    workMode: "execute",
   };
 }

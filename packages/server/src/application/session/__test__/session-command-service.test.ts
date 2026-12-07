@@ -159,9 +159,11 @@ describe("SessionCommandService", () => {
         .resolves.toMatchObject({ metadata: { runtimeRevision: 0, runtime: { model: "gpt-test", approvalMode: "full_access" } } });
     });
 
-    it("does not hot-switch work mode together with approval mode", async () => {
-      const { service } = createService({ hasWork: true });
-      await expect(service.updateSession("s1", { metadata: { runtime: { approvalMode: "full_access", workMode: "plan" } } }))
+    it("does not restore execution during an active read-only Run", async () => {
+      const { service } = createService({ hasWork: true, sessionRecord: {
+        ...session, metadata: { runtime: { model: "gpt-test", approvalMode: "full_access", workMode: "plan" } },
+      } });
+      await expect(service.updateSession("s1", { metadata: { runtime: { workMode: "execute" } } }))
         .rejects.toMatchObject({ status: 409 });
     });
 

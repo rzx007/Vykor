@@ -1,20 +1,19 @@
-# 模式与工作区工具
+# Git 工作区工具
 
-提交计划模式及 Git worktree 相关操作。
+管理 Git worktree，也就是同一仓库的独立工作目录。
 
 ## 主要文件
 
 | 文件 | 主要导出 |
 | --- | --- |
 | [index.ts](./index.ts) | 统一导出本分类的类型与函数 |
-| [plan-mode.ts](./plan-mode.ts) | `enterPlanModeTool`、`exitPlanModeTool` |
 | [worktree.ts](./worktree.ts) | `enterWorktreeTool`、`exitWorktreeTool` |
 
 ## 入口与处理步骤
 
 主要入口或定义见 [index.ts](./index.ts)。
 
-先读取操作输入与上下文，通过宿主接口修改模式或请求工作区操作，再返回执行结果。
+先读取操作输入与上下文，通过宿主接口请求工作区操作，再返回执行结果。
 
 ## 状态放在哪里
 

@@ -22,7 +22,7 @@ import {
 } from "@renderer/stores/desktop-session/web-composer-recovery"
 import type { DesktopSessionRecord, DesktopSessionView } from "@shared/session-types"
 import { desktopSessionRecord } from "@shared/session-view"
-import { isSessionPinned } from "@renderer/stores/desktop-session/helpers"
+import { canResumeLegacyPlanSession, isSessionPinned } from "@renderer/stores/desktop-session/helpers"
 
 export interface WebSessionRecovery {
   operations?: WebSessionOperation[]
@@ -52,6 +52,8 @@ export function WebSessionControls({
   recovery: WebSessionRecovery
 }): React.JSX.Element {
   const { connection, signal } = access
+  const hasActiveRun = view.session.status === "running" ||
+    view.runs.some((run) => run.status === "running" || run.status === "pending")
   const [title, setTitle] = useState(view.session.title ?? "")
   const [models, setModels] = useState<Awaited<ReturnType<SidebarConnection["models"]>>>()
   const [model, setModel] = useState("")
@@ -412,23 +414,20 @@ export function WebSessionControls({
                     <option value="full_access">完全访问</option>
                   </select>
                 </label>
-                <label>
-                  工作模式{" "}
-                  <select
-                    aria-label="工作模式"
-                    disabled={busy}
-                    defaultValue=""
-                    onChange={(event) =>
-                      void configuration({ workMode: event.target.value as "plan" | "execute" })
-                    }
-                  >
-                    <option value="" disabled>
-                      选择工作方式
-                    </option>
-                    <option value="plan">规划</option>
-                    <option value="execute">执行</option>
-                  </select>
-                </label>
+                {canResumeLegacyPlanSession(view.session) && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-muted-foreground">此会话仍按旧计划模式只读运行。</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || hasActiveRun || view.session.status === "closing"}
+                      onClick={() => void configuration({ workMode: "execute" })}
+                    >
+                      恢复执行
+                    </Button>
+                  </div>
+                )}
                 <label>
                   思考强度{" "}
                   <select

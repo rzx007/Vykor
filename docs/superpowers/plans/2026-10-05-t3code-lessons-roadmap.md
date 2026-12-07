@@ -123,7 +123,7 @@ T3 当前交接代码优先选择最新请求、最近回答和原始要求；�
 
 T3 将只讨论方案的 Plan Mode 与步骤进度区分，实现请求可以关联来源计划并检查其有效性。计划被采用不代表其中要求已经实现或通过验收。
 
-我们现有 [EnterPlanMode 和 ExitPlanMode](../../../packages/tools/src/mode/plan-mode.ts)修改权限配置，[TodoWrite](../../../packages/tools/src/meta/todo-write.ts)向 Markdown 文件追加条目。需要分别验证当前运行的模式是否一致、不同会话是否互相影响、计划是否能在恢复后继续引用；不能仅凭工具回复或文件存在判断这些保证成立。
+本文编写时，`EnterPlanMode` 和 `ExitPlanMode` 用来切换运行时模式，[TodoWrite](../../../packages/tools/src/meta/todo-write.ts)向 Markdown 文件追加条目。需要分别验证当前运行的模式是否一致、不同会话是否互相影响、计划是否能在恢复后继续引用；不能仅凭工具回复或文件存在判断这些保证成立。
 
 复杂任务需要区分当前方案、执行进度和完成证据；小任务不强制生成计划。先核对已有会话模式、目标与上下文机制，只补真实缺口，不新增通用计划平台。
 

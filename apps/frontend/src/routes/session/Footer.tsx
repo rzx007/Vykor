@@ -84,7 +84,10 @@ export function Footer({ status, mcpServers, version }: FooterProps) {
       {/* Left: cwd:branch ⊙N MCP /status（对齐 opencode 左侧信息区） */}
       <text fg={c.muted}>
         {leftLabel}
-        {isPlan ? <span fg={c.warning}>{" [PLAN]"}</span> : null}
+        {isPlan ? <span fg={c.warning}>{" [READ ONLY]"}</span> : null}
+        {isPlan && status.session_id && status.read_only_locked === false ? (
+          <span fg={c.muted}>{" /plan off"}</span>
+        ) : null}
         {isCoordinator ? <span fg={c.accent}>{" [COORDINATOR]"}</span> : null}
         {mcpCount > 0 ? <span fg={mcpColor}>{`  ⊙ ${mcpCount} MCP`}</span> : null}
         <span fg={c.muted}>{"  /status"}</span>

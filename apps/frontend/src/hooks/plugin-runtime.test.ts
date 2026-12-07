@@ -33,14 +33,14 @@ test("TUI does not reuse a session with a different plugin mode", () => {
 });
 
 
-test("TUI stores approval and plan modes independently and migrates legacy plan metadata", () => {
-  expect(sessionRuntimeMetadata({ approvalMode: "auto_review", workMode: "plan" })).toEqual({
-    runtime: { approvalMode: "auto_review", workMode: "plan" },
+test("TUI preserves approval defaults and creates new metadata in execute mode", () => {
+  expect(sessionRuntimeMetadata({ approvalMode: "auto_review" })).toEqual({
+    runtime: { approvalMode: "auto_review", workMode: "execute" },
   });
   expect(sessionRuntimeMetadata({ permissionMode: "plan" })).toEqual({
-    runtime: { approvalMode: "ask", workMode: "plan" },
+    runtime: { approvalMode: "ask", workMode: "execute" },
   });
-  expect(sessionRuntimeMetadata({ permissionMode: "full_auto", workMode: "execute" })).toEqual({
+  expect(sessionRuntimeMetadata({ permissionMode: "full_auto" })).toEqual({
     runtime: { approvalMode: "auto_review", workMode: "execute" },
   });
 });

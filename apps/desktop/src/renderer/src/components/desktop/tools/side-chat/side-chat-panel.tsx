@@ -59,7 +59,7 @@ import {
   sessionProvider,
   sessionPermissionMode,
   latestSessionRecord,
-  sessionWorkMode,
+  canResumeLegacyPlanSession,
   sessionEffort,
 } from "@renderer/stores/desktop-session/helpers"
 import {
@@ -89,7 +89,6 @@ import type {
   DesktopSessionRecord,
   DesktopModel,
   DesktopPermissionMode,
-  DesktopWorkMode,
 } from "@shared/session-types"
 
 export const sideChatTargets = new Map<string, string>()
@@ -336,7 +335,6 @@ export function SideChatPanel({
   const [preferences, setPreferences] = useState<{
     model?: DesktopModel
     mode?: DesktopPermissionMode
-    workMode?: DesktopWorkMode
     effort?: string
   }>({})
   const acceptedView = useRef<DesktopSessionView | null>(null)
@@ -408,9 +406,8 @@ export function SideChatPanel({
     (session ? sessionPermissionMode(session, defaults) : defaults)
   const effort =
     (!targetId ? preferences.effort : undefined) ?? (session ? sessionEffort(session) : null)
-  const workMode =
-    (!targetId ? preferences.workMode : undefined) ??
-    (session ? sessionWorkMode(session) : "execute")
+  const legacyPlanSession = verifiedTargetId && session?.id === verifiedTargetId && view &&
+    canResumeLegacyPlanSession(view.session) && canResumeLegacyPlanSession(session) ? session : undefined
   const running = Boolean(
     view?.runs.some((run) => run.status === "running" || run.status === "pending")
   )
@@ -630,7 +627,6 @@ export function SideChatPanel({
                   model: preferences.model?.id,
                   provider: preferences.model?.providerName,
                   permissionMode: preferences.mode,
-                  workMode: preferences.workMode,
                   effort: preferences.effort,
                 },
                 options
@@ -684,22 +680,14 @@ export function SideChatPanel({
     canOpenReview,
     pinned: false,
     permissionMode: mode,
-    workMode,
     hasModels: !!models.length,
     hasEffortTiers: !!models.find((item) => item.id === model)?.reasoningEfforts?.length,
   }).filter(
     (command) =>
       command.id === "compact" ||
       command.id === "model" ||
-      command.id === "effort" ||
-      command.id === "plan"
+      command.id === "effort"
   )
-  const changeWorkMode = (next: DesktopWorkMode): void => {
-    if (creating || unavailable || modeChangePending) return
-    if (targetId)
-      update(actions.updateSessionWorkMode(targetId, next, () => isCurrentTarget(targetId)))
-    else setPreferences((current) => ({ ...current, workMode: next }))
-  }
   return (
     <section
       ref={sectionRef}
@@ -943,9 +931,13 @@ export function SideChatPanel({
               selectedProvider={provider}
               modelLabel={resolveModelLabel(models, model, provider)}
               permissionMode={mode}
-              workMode={workMode}
               modeChangePending={modeChangePending}
-              onWorkModeChange={changeWorkMode}
+              onResumeExecution={legacyPlanSession ? () => {
+                update(actions.resumeLegacyPlanSession(legacyPlanSession,
+                  () => isCurrentTarget(legacyPlanSession.id)
+                ))
+              } : undefined}
+              resumeExecutionDisabled={running || unavailable}
               effort={effort}
               skills={toComposerSkills(catalog?.commands ?? [])}
               plugins={pluginMentionsEnabled ? (catalog?.plugins ?? []) : []}
@@ -997,17 +989,6 @@ export function SideChatPanel({
                 else setPreferences((current) => ({ ...current, effort: next }))
               }}
               onCommand={async (command) => {
-                if (command.id === "plan") {
-                  if (creating || unavailable || modeChangePending)
-                    throw new Error("模式正在保存或会话尚未就绪。")
-                  const next = workMode === "plan" ? "execute" : "plan"
-                  if (targetId)
-                    await actions.updateSessionWorkMode(targetId, next, () =>
-                      isCurrentTarget(targetId)
-                    )
-                  else setPreferences((current) => ({ ...current, workMode: next }))
-                  return
-                }
                 if (command.id === "compact") {
                   if (!verifiedTargetId || running) throw new Error("当前会话无法压缩。")
                   await ordinarySessionWrite(

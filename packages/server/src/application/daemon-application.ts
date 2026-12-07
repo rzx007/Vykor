@@ -611,7 +611,7 @@ export class DaemonApplication implements DurableAgentApplication {
         if (!session || session.parentId !== undefined || session.status === "closing" || session.status === "archived"
           || store.channels.hasConversationSession(session.id)) return false;
         const runtime = readRuntimeMetadata(session.metadata);
-        return runtime.workMode !== "plan" && runtime.permissionMode !== "plan";
+        return (runtime.workMode ?? runtime.permissionMode) !== "plan";
       };
       const computerRuns = options.computerBridge && new ComputerRunAccess(options.computerBridge, identity => {
         if (!permitsComputerSession(store.sessions.get(identity.sessionId))) return false;

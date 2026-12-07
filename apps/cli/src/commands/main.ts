@@ -30,8 +30,6 @@ interface MainOptions {
   name?: string;
   provider?: string;
   permissionMode?: string;
-  workMode?: string;
-  plan?: boolean;
   coordinator?: boolean;
   maxTurns?: number;
   systemPrompt?: string;
@@ -288,8 +286,6 @@ async function runPrintMode(
     outputFormat: options.outputFormat,
     dangerouslySkipPermissions: options.dangerouslySkipPermissions,
     permissionMode: options.permissionMode,
-    workMode: options.workMode,
-    plan: options.plan,
     coordinator: options.coordinator,
     maxTurns: options.maxTurns ?? settings.maxTurns,
     systemPrompt: options.systemPrompt,
@@ -353,7 +349,6 @@ async function runTuiMode(
       cwd: process.cwd(),
       model: options.model,
       approvalMode: options.permissionMode || options.dangerouslySkipPermissions ? modes.approvalMode : undefined,
-      workMode: options.workMode || options.plan || options.permissionMode === "plan" ? modes.workMode : undefined,
       maxTurns: options.maxTurns,
       sessionMode: isCoordinatorSessionRequested(options) ? "coordinator" : null,
       pluginsEnabled: options.plugins === false ? false : undefined,

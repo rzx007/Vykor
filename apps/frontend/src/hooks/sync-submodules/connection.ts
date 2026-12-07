@@ -3,7 +3,6 @@ import {
   readSessionRuntimeConfig,
   type SessionRecord,
   type ApprovalMode,
-  type WorkMode,
 } from "@rzx/client";
 
 import type { FrontendConfig } from "../../types";
@@ -12,7 +11,6 @@ import type { SessionCommandAdmin } from "../commands/session-commands";
 export interface DefaultRuntimeSettings {
   model: string;
   approvalMode?: ApprovalMode;
-  workMode?: WorkMode;
   pluginsEnabled?: boolean;
   provider?: string;
   baseUrl?: string;

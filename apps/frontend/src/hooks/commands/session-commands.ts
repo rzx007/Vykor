@@ -1,6 +1,6 @@
 import {
   selectSessionRuns, type CommandCatalogEntry, type DevelopmentResource, type JobResource, type KnowledgeResource,
-  type PluginResource, type ProjectResource, type ProtocolClient, type RuntimeResource, type SessionResource, type SystemResource, type VykorClientState,
+  type PluginResource, type ProjectResource, type ProtocolClient, type RuntimeResource, type SessionRecord, type SessionResource, type SystemResource, type VykorClientState,
 } from "@rzx/client";
 import type { AuthResource, ProviderResource } from "@rzx/client";
 import { handleDiagnosticCommand } from "./diagnostic-commands.js";
@@ -66,6 +66,7 @@ export type SessionCommandHost = {
   permissionMode?: string;
   approvalMode?: string;
   workMode?: string;
+  readOnlyLocked?: boolean;
   statusSessionId?: string;
   commandCatalog: CommandCatalogEntry[];
   clientState: VykorClientState;
@@ -76,8 +77,9 @@ export type SessionCommandHost = {
   present?(title: string, content: string): void;
   /** Present cached read-only output immediately and refresh it asynchronously. */
   cacheFirstRead?(request: PresentationReadRequest): void;
-  /** Optional status patch for /plan /provider */
+  /** Optional status patch for /provider */
   patchStatus?(patch: Record<string, unknown>): void;
+  confirmPlanRestore?(session: SessionRecord): void;
   /** Host-specific runtime information used by /doctor. Browsers may omit it. */
   getRuntimeDiagnostics?(): RuntimeDiagnostics | Promise<RuntimeDiagnostics>;
 };
@@ -93,7 +95,6 @@ export const LOCAL_COMMAND_DETAILS: Array<{ name: string; description?: string }
   { name: "/sessions", description: "List and switch sessions" },
   { name: "/resume", description: "Replay an interrupted prompt run" },
   { name: "/permissions", description: "Change permission mode" },
-  { name: "/plan", description: "Toggle plan mode" },
   { name: "/theme", description: "Change TUI theme" },
   { name: "/models", description: "Select model" },
   { name: "/workflow", description: "Open Jobs panel with Workflow details" },
@@ -116,7 +117,7 @@ export function mergeCommandDetails(
   const byName = new Map<string, { name: string; description?: string }>();
   for (const entry of LOCAL_COMMAND_DETAILS) byName.set(entry.name, entry);
   for (const entry of catalog) {
-    if (byName.has(entry.name)) continue;
+    if (entry.name === "/plan" || byName.has(entry.name)) continue;
     byName.set(entry.name, {
       name: entry.name,
       ...(entry.description ? { description: entry.description } : {}),

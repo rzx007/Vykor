@@ -1,4 +1,4 @@
-import { Box, Folder, GitBranch, Monitor, PanelRight, Plus, Search, X } from "lucide-react"
+import { Box, CircleAlert, Folder, GitBranch, Info, Monitor, PanelRight, Plus, Search, X } from "lucide-react"
 import { useRef, useState, type ReactNode } from "react"
 
 import { StartVisual } from "./start-visual"
@@ -8,12 +8,12 @@ import { Separator } from "@renderer/components/ui/separator"
 import { Spinner } from "@renderer/components/ui/spinner"
 import { Alert, AlertDescription } from "@renderer/components/ui/alert"
 import { Button } from "@renderer/components/ui/button"
+import { cn } from "@renderer/lib/utils"
 import type {
   DesktopDaemonStatus,
   DesktopModel,
   DesktopPluginCatalogEntry,
   DesktopPermissionMode,
-  DesktopWorkMode,
   DesktopProject,
   DesktopWorkspaceMode,
 } from "@shared/session-types"
@@ -66,9 +66,7 @@ export function NewConversationStart({
   selectedModel,
   selectedProvider,
   selectedPermissionMode,
-  workMode,
   modeChangePending,
-  onWorkModeChange,
   effort,
   operationError,
   creationRecovery,
@@ -126,9 +124,7 @@ export function NewConversationStart({
   selectedModel: string | null
   selectedProvider: string | null
   selectedPermissionMode?: DesktopPermissionMode
-  workMode?: DesktopWorkMode
   modeChangePending?: boolean
-  onWorkModeChange?: (mode: DesktopWorkMode) => void
   effort: string | null
   operationError: string | null
   creationRecovery?: ReactNode
@@ -219,7 +215,9 @@ export function NewConversationStart({
     )
   ) {
     setupStep = {
-      message: selectedModel ? "当前模型不可用，请重新选择。" : "选择模型后即可开始。",
+      message: selectedModel
+        ? `找不到与当前选择匹配的模型「${selectedModel}」。`
+        : "尚未选择模型。",
       action: "model",
     }
   } else if (workspaceMode === "project" && !selectedProject) {
@@ -227,6 +225,10 @@ export function NewConversationStart({
   } else if (workspaceMode === "project" && !selectedProject?.available) {
     setupStep = { message: "项目目录不可用，请重新选择。", action: "directory" }
   }
+  const setupFailed = setupStep?.action === "retry" || setupStep?.action === "diagnostics"
+  const setupWarning = setupFailed || setupStep?.action === "directory" ||
+    (setupStep?.action === "model" && Boolean(selectedModel))
+  const SetupIcon = setupWarning ? CircleAlert : Info
 
   return (
     <div className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden px-5 py-5">
@@ -262,61 +264,80 @@ export function NewConversationStart({
             <ScopedOperationError error={operationError} />
             {creationRecovery}
             <ScopedOperationError error={goalError} onDismiss={onDismissGoalError} />
-            {setupStep ? (
-              <Alert
-                role={
-                  setupStep.action === "retry" || setupStep.action === "diagnostics"
-                    ? "alert"
-                    : "status"
-                }
-                aria-label="开始前准备"
-              >
-                <AlertDescription className="flex flex-wrap items-center gap-2">
-                  {setupStep.action === "loading" ? <Spinner /> : null}
-                  <span className="min-w-0 flex-1">{setupStep.message}</span>
-                  {setupStep.action === "model" ? (
-                    <ModelPicker
-                      open={activePicker === "model"}
-                      onOpenChange={(open) => setActivePicker(open ? "model" : null)}
-                      models={models}
-                      selectedModel={selectedModel}
-                      selectedProvider={selectedProvider}
-                      modelLabel="选择模型"
-                      onSelectModel={onSelectModel}
-                    />
-                  ) : setupStep.action !== "loading" ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        switch (setupStep.action) {
-                          case "retry":
-                            onRetryLoad()
-                            break
-                          case "diagnostics":
-                            onOpenSettings("diagnostics")
-                            break
-                          case "providers":
-                            onOpenSettings("providers")
-                            break
-                          case "project":
-                            setActivePicker("project")
-                            break
-                          case "directory":
-                            onChooseProject()
-                            break
-                        }
-                      }}
-                    >
-                      {setupActionLabels[setupStep.action]}
-                    </Button>
-                  ) : null}
-                </AlertDescription>
-              </Alert>
-            ) : null}
           </div>
-          <div className="mx-3 flex h-10 min-w-0 items-center gap-0.5 overflow-hidden rounded-t-2xl bg-muted-foreground/5 px-2.5 pt-1">
+          {setupStep ? (
+            <Alert
+              role={setupFailed ? "alert" : "status"}
+              aria-label="开始前准备"
+              className="mx-3 w-auto rounded-none rounded-t-2xl border-0 border-b border-border/60 bg-muted-foreground/5 px-2.5 py-1"
+            >
+              <div className="flex min-h-8 flex-wrap items-center justify-end gap-x-3 gap-y-1">
+                <div className="flex min-w-0 flex-auto basis-32 items-start gap-2">
+                  {setupStep.action === "loading" ? (
+                    <Spinner aria-hidden className="mt-0.5 shrink-0 text-muted-foreground motion-reduce:animate-none" />
+                  ) : (
+                    <SetupIcon
+                      aria-hidden
+                      strokeWidth={1.75}
+                      className={cn(
+                        "mt-0.5 size-4 shrink-0",
+                        setupWarning ? "text-status-warning" : "text-muted-foreground"
+                      )}
+                    />
+                  )}
+                  <AlertDescription className="min-w-0 text-xs leading-5 wrap-anywhere text-foreground">
+                    {setupStep.message}
+                  </AlertDescription>
+                </div>
+                {setupStep.action === "model" ? (
+                  <ModelPicker
+                    open={activePicker === "model"}
+                    onOpenChange={(open) => setActivePicker(open ? "model" : null)}
+                    models={models}
+                    selectedModel={selectedModel}
+                    selectedProvider={selectedProvider}
+                    modelLabel="选择模型"
+                    onSelectModel={onSelectModel}
+                    triggerClassName="shrink-0 font-medium text-foreground"
+                  />
+                ) : setupStep.action !== "loading" ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    shape="pill"
+                    className="px-2 text-xs"
+                    onClick={() => {
+                      switch (setupStep.action) {
+                        case "retry":
+                          onRetryLoad()
+                          break
+                        case "diagnostics":
+                          onOpenSettings("diagnostics")
+                          break
+                        case "providers":
+                          onOpenSettings("providers")
+                          break
+                        case "project":
+                          setActivePicker("project")
+                          break
+                        case "directory":
+                          onChooseProject()
+                          break
+                      }
+                    }}
+                  >
+                    {setupActionLabels[setupStep.action]}
+                  </Button>
+                ) : null}
+              </div>
+            </Alert>
+          ) : null}
+          <div
+            className={cn(
+              "mx-3 flex h-10 min-w-0 items-center gap-0.5 overflow-hidden bg-muted-foreground/5 px-2.5 pt-1",
+              !setupStep && "rounded-t-2xl"
+            )}
+          >
             <div className="group/project relative min-w-0">
               {canClearProject ? (
                 <Button
@@ -569,9 +590,7 @@ export function NewConversationStart({
             selectedProvider={selectedProvider}
             modelLabel={modelLabel}
             permissionMode={selectedPermissionMode}
-            workMode={workMode}
             modeChangePending={modeChangePending}
-            onWorkModeChange={onWorkModeChange}
             effort={effort}
             skills={skills}
             plugins={plugins}

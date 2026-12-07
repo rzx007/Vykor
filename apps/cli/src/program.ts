@@ -50,18 +50,7 @@ program
       "full_access",
       "default",
       "full_auto",
-      "plan",
     ]),
-  )
-  .addOption(
-    new Option("--work-mode <mode>", "Work mode (execute | plan)").choices([
-      "execute",
-      "plan",
-    ]),
-  )
-  .option(
-    "--plan",
-    "Start in plan mode while keeping the selected approval mode",
   )
   .option("--coordinator", "Start new daemon sessions in coordinator mode")
   .option("--max-turns <n>", "Maximum agentic turns", parseInt)

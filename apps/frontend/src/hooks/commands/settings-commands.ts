@@ -1,11 +1,11 @@
-import { patchSessionRuntimeMetadata } from "@rzx/client";
+import { patchSessionRuntimeMetadata, readRuntimeMetadata } from "@rzx/client";
 import type { SessionCommandHost, SlashLine } from "./session-commands.js";
 
 type ReadPresentation = (key: string, title: string, load: () => Promise<string>) => Promise<void>;
 
 export async function handleSettingsCommand(
   slash: SlashLine,
-  host: Pick<SessionCommandHost, "client" | "cwd" | "sessionId" | "patchStatus" | "workMode" | "permissionMode">,
+  host: Pick<SessionCommandHost, "client" | "cwd" | "sessionId" | "patchStatus" | "confirmPlanRestore" | "workMode" | "permissionMode" | "readOnlyLocked">,
   emit: (text: string) => void,
   readPresentation: ReadPresentation,
 ): Promise<"handled"> {
@@ -14,21 +14,27 @@ export async function handleSettingsCommand(
 
   if (slash?.name === "/plan") {
     const current = host.workMode ?? (host.permissionMode === "plan" ? "plan" : "execute");
-    const arg = slash.args.trim();
-    const next = arg === "on" ? "plan"
-      : arg === "off" ? "execute"
-        : arg === "" ? (current === "plan" ? "execute" : "plan") : undefined;
-    if (!next) {
-      emit("Usage: /plan [on|off]");
+    if (current !== "plan" || !sessionId) {
+      emit("Plan mode has been retired.");
       return "handled";
     }
-    patchStatus({ work_mode: next });
-    if (sessionId) {
-      await client.sessions.update(sessionId, {
-        metadata: patchSessionRuntimeMetadata({}, { workMode: next }),
-      });
+    if (host.readOnlyLocked) {
+      emit("This session is managed as read-only.");
+      return "handled";
     }
-    emit(`Work mode: ${next}`);
+    if (slash.args.trim() !== "off") {
+      emit("Plan mode has been retired. Use /plan off to restore execution in this session.");
+      return "handled";
+    }
+    const session = await client.sessions.update(sessionId, {
+      metadata: patchSessionRuntimeMetadata({}, { workMode: "execute" }),
+    });
+    if (session.id !== sessionId || readRuntimeMetadata(session.metadata).workMode !== "execute") {
+      emit("Execution could not be verified. Check the current session before retrying.");
+      return "handled";
+    }
+    host.confirmPlanRestore?.(session);
+    emit("Execution restored.");
     return "handled";
   }
 

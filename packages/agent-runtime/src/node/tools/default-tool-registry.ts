@@ -17,9 +17,7 @@ import {
   createTeamTools,
   createTerminalTools,
   createWorkflowTool,
-  enterPlanModeTool,
   enterWorktreeTool,
-  exitPlanModeTool,
   exitWorktreeTool,
   createFileEditTool,
   createFileReadTool,
@@ -161,8 +159,6 @@ export function createDefaultToolRegistry(
       environment(),
     );
   }
-  registerBuiltin(enterPlanModeTool, controlPlane());
-  registerBuiltin(exitPlanModeTool, controlPlane());
   registerBuiltin(enterWorktreeTool, localEnvironment());
   registerBuiltin(exitWorktreeTool, localEnvironment());
   registerBuiltin(notebookEditTool, localEnvironment());

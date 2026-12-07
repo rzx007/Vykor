@@ -79,7 +79,7 @@ import { ordinarySessionWrite } from "@renderer/stores/desktop-session/ordinary-
 import type { ComposerSkill } from "./composer/rich-prompt-input"
 import { HeaderIconButton } from "./composer/controls"
 import { resolveEffortTiers } from "./composer/effort-picker"
-import { formatSessionTitle, isSessionPinned } from "@renderer/stores/desktop-session/helpers"
+import { canResumeLegacyPlanSession, formatSessionTitle, isSessionPinned } from "@renderer/stores/desktop-session/helpers"
 import { NewConversationStart } from "./session/new-conversation-start"
 import { PermissionStack } from "./message/blocks/permission-stack"
 import { requiresPermissionReply } from "./message/blocks/permission-presentation"
@@ -153,19 +153,11 @@ function ConversationPane({
   const selectedModel = useDesktopSessionStore((state) => state.selectedModel)
   const selectedProvider = useDesktopSessionStore((state) => state.selectedProvider)
   const selectedPermissionMode = useDesktopSessionStore((state) => state.selectedPermissionMode)
-  const selectedWorkMode = useDesktopSessionStore((state) =>
-    state.activeSessionId ? state.selectedWorkMode : state.newSessionModes.workMode
-  )
   const newSessionPermissionMode = useDesktopSessionStore((state) => state.newSessionModes.permissionMode)
   const modeChangePending = useDesktopSessionStore((state) =>
     Boolean(state.pendingModeChanges[state.activeSessionId ?? "new"])
   )
-  const selectWorkMode = useDesktopSessionStore((state) => state.selectWorkMode)
-  const updateSessionWorkMode = useDesktopSessionStore((state) => state.updateSessionWorkMode)
-  const changeWorkMode = (mode: import("@shared/session-types").DesktopWorkMode): void => {
-    if (activeSessionId) void updateSessionWorkMode(activeSessionId, mode).catch(() => {})
-    else selectWorkMode(mode)
-  }
+  const resumeLegacyPlanSession = useDesktopSessionStore((state) => state.resumeLegacyPlanSession)
   const selectedEffort = useDesktopSessionStore((state) => state.selectedEffort)
   const workspaceMode = useDesktopSessionStore((state) => state.workspaceMode)
   const selectedProject = useDesktopSessionStore((state) => state.selectedProject)
@@ -333,6 +325,9 @@ function ConversationPane({
     sessionView?.runs.some((run) => run.status === "pending" || run.status === "running") ||
     sessionView?.session.status === "running"
   )
+  const currentSession = sessionView?.session
+  const legacyPlanSession = currentSession && currentSession.id === activeSessionId &&
+    canResumeLegacyPlanSession(currentSession) ? currentSession : undefined
   const activeRun = sessionView?.runs.find((run) => run.status === "running")
   const goalUserWorkPending =
     activeSessionSending ||
@@ -382,7 +377,6 @@ function ConversationPane({
     canOpenReview,
     pinned: Boolean(activeSession && isSessionPinned(activeSession)),
     permissionMode: selectedPermissionMode,
-    workMode: selectedWorkMode,
     hasModels: models.length > 0,
     hasEffortTiers: resolveEffortTiers(models, currentModel, selectedProvider).length > 0,
   })
@@ -472,13 +466,6 @@ function ConversationPane({
         await navigate({ to: "/plugins" })
         return
       }
-      if (command.id === "plan") {
-        if (modeChangePending) throw new Error("模式正在保存，请稍后再试。")
-        const mode = selectedWorkMode === "plan" ? "execute" : "plan"
-        if (activeSessionId) await updateSessionWorkMode(activeSessionId, mode)
-        else selectWorkMode(mode)
-        return
-      }
       if (command.id === "diff") {
         if (!canOpenReview) throw new Error("当前目录无法查看 Git 变更。")
         onOpenReview(undefined, "uncommitted")
@@ -514,10 +501,6 @@ function ConversationPane({
       sessionReadAccess,
       running,
       activeSession,
-      selectedWorkMode,
-      updateSessionWorkMode,
-      selectWorkMode,
-      modeChangePending,
       canOpenReview,
       onOpenReview,
       startConversationFrom,
@@ -622,9 +605,7 @@ function ConversationPane({
             selectedModel={selectedModel}
             selectedProvider={selectedProvider}
             selectedPermissionMode={newSessionPermissionMode}
-            workMode={selectedWorkMode}
             modeChangePending={modeChangePending}
-            onWorkModeChange={changeWorkMode}
             effort={selectedEffort}
             operationError={composerValidationError ?? newConversationError ?? catalogError}
             creationRecovery={pendingCreations.map(submission => (
@@ -866,9 +847,13 @@ function ConversationPane({
                   selectedProvider={selectedProvider}
                   modelLabel={modelLabel}
                   permissionMode={selectedPermissionMode}
-                  workMode={selectedWorkMode}
                   modeChangePending={modeChangePending}
-                  onWorkModeChange={changeWorkMode}
+                  onResumeExecution={legacyPlanSession ? () => {
+                    void resumeLegacyPlanSession(legacyPlanSession,
+                      () => useDesktopSessionStore.getState().activeSessionId === legacyPlanSession.id
+                    ).catch(() => {})
+                  } : undefined}
+                  resumeExecutionDisabled={running}
                   effort={selectedEffort}
                   skills={skillCommands}
                   plugins={pluginCatalog}

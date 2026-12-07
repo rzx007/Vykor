@@ -323,6 +323,8 @@ export function createDefaultSettingsService(
         !isRecord(effectivePatch.permission)
       )
         throw new Error("权限设置必须是对象。");
+      if (isRecord(effectivePatch.permission) && effectivePatch.permission.mode === "plan")
+        throw new Error("Plan mode has been retired");
       if (effectivePatch.permission !== undefined)
         next.permission = parsePermissionSettings(next.permission);
       if (effectivePatch.sandbox !== undefined) {
@@ -590,7 +592,6 @@ function coerceConfigValue(key: string, value: string): unknown {
   if (key === "permission.mode") {
     return [
       "default",
-      "plan",
       "full_auto",
       "ask",
       "auto_review",

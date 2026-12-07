@@ -2,7 +2,6 @@ import type {
   DesktopDaemonStatus,
   DesktopModel,
   DesktopPermissionMode,
-  DesktopWorkMode,
   DesktopProject,
   DesktopSessionRecord,
   DesktopSessionView,
@@ -161,10 +160,8 @@ export interface SessionActions {
   startNewConversation: () => Promise<void>
   selectModel: (model: DesktopModel) => Promise<void>
   selectPermissionMode: (mode: DesktopPermissionMode) => Promise<void>
-  selectWorkMode: (mode: DesktopWorkMode) => void
-  updateSessionWorkMode: (
-    sessionId: string,
-    workMode: DesktopWorkMode,
+  resumeLegacyPlanSession: (
+    session: DesktopSessionRecord,
     isCurrent?: () => boolean
   ) => Promise<void>
   updateSessionModel: (
@@ -363,8 +360,7 @@ export interface DesktopSessionState
   selectedModel: string | null
   selectedProvider: string | null
   selectedPermissionMode: DesktopPermissionMode
-  selectedWorkMode: DesktopWorkMode
-  newSessionModes: { permissionMode?: DesktopPermissionMode; workMode?: DesktopWorkMode }
+  newSessionModes: { permissionMode?: DesktopPermissionMode }
   pendingModeChanges: Record<string, boolean>
   selectedEffort: string | null
   workspaceMode: DesktopWorkspaceMode

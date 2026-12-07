@@ -19,7 +19,7 @@
 | [job/](./job/README.md) | 查询或控制宿主管理的后台任务。 |
 | [mcp/](./mcp/README.md) | 把已连接 MCP 能力包装成模型可调用的工具。 |
 | [meta/](./meta/README.md) | 提供询问用户、简报、设置、Skill、等待、待办及工具检索。 |
-| [mode/](./mode/README.md) | 提交计划模式及 Git worktree 相关操作。 |
+| [mode/](./mode/README.md) | 管理同一 Git 仓库的独立工作目录。 |
 | [notebook/](./notebook/README.md) | 读取或修改 Notebook 文档中的单元格。 |
 | [ports/](./ports/README.md) | 定义工具依赖的配置、权限、文件、渠道、Skill、MCP 和工作流接口。 |
 | [results/](./results/README.md) | 通过宿主授权能力列出、分页读取和检索历史工具结果。 |

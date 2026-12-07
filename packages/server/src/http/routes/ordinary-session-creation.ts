@@ -186,6 +186,8 @@ export function ordinarySessionCreation(options: {
         const existing = options.session(id);
         if (plan && plan.fingerprint !== fingerprint)
           return errorResponse(409, "This session ID is already in use with different creation parameters");
+        if (!plan && workMode === "plan" && !reconcile)
+          return errorResponse(400, "Plan mode has been retired");
         if (existing && plan?.completed)
           return access.checkTarget(request, id) ?? jsonResponse({ status: "created", session: sessionSidebarRecord(existing) }, reconcile ? 200 : 201);
         if (plan && (plan.projectPath !== (project?.path ?? null) || !project && plan.cwd !== join(options.outsideRoot, id)))

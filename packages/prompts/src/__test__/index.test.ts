@@ -158,11 +158,10 @@ describe("getEnvironmentInfo (homeDir bug fix)", () => {
 });
 
 describe("buildPermissionModeSection", () => {
-  it("emits plan-mode guidance", () => {
+  it("emits read-only session guidance", () => {
     const s = buildPermissionModeSection("plan");
     expect(s).toContain("# Current Permission Mode");
-    expect(s).toContain("Plan mode is enabled");
-    expect(s).toContain("read-only");
+    expect(s).toContain("This session is read-only");
   });
 
   it("emits full-auto guidance", () => {
@@ -374,7 +373,7 @@ describe("buildRuntimeSystemPrompt", () => {
       cwd: emptyDir,
       permissionMode: "plan",
     });
-    expect(planResult).toContain("Plan mode is enabled");
+    expect(planResult).toContain("This session is read-only");
     const autoResult = await buildRuntimeSystemPrompt({
       cwd: emptyDir,
       permissionMode: "full_auto",

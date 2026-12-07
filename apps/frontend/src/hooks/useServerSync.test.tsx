@@ -328,7 +328,7 @@ test("useServerSync hydrates daemon state and sends prompt/permission replies", 
     title: "TUI",
     model: "m",
     status: "idle",
-    metadata: { runtime: { model: "m" } },
+    metadata: { runtime: { model: "m", permissionMode: "plan" } },
     createdAt: 1,
     updatedAt: 1,
   };
@@ -336,6 +336,7 @@ test("useServerSync hydrates daemon state and sends prompt/permission replies", 
     ...session,
     id: "s2",
     title: "Scratch",
+    metadata: { runtime: { model: "m", approvalMode: "ask", workMode: "execute" } },
     createdAt: 4,
     updatedAt: 4,
   };
@@ -1114,6 +1115,7 @@ test("useServerSync hydrates daemon state and sends prompt/permission replies", 
   }
   expect(calls.some(({ url }) => new URL(url).pathname === "/settings")).toBe(false);
   expect(captured?.transcript.map((item) => item.text)).toContain("hello from daemon");
+  expect(captured?.status.work_mode).toBe("plan");
   expect(captured?.transcript).toContainEqual(
     expect.objectContaining({
     role: "tool",
@@ -1244,6 +1246,7 @@ test("useServerSync hydrates daemon state and sends prompt/permission replies", 
   let createCall = calls.find((call) => call.url === "http://daemon.test/sessions" && call.init.method === "POST");
   expect(createCall).toBeUndefined();
   expect(captured?.status.session_id).toBeUndefined();
+  expect(captured?.status.work_mode).toBe("execute");
   expect(captured?.busy).toBe(false);
 
   await act(async () => {
@@ -1285,7 +1288,7 @@ test("useServerSync hydrates daemon state and sends prompt/permission replies", 
         model: "m",
         provider: "openrouter",
         approvalMode: "ask",
-        workMode: "plan",
+        workMode: "execute",
         maxTurns: 11,
         sessionMode: "coordinator",
       },
@@ -1310,7 +1313,7 @@ test("useServerSync hydrates daemon state and sends prompt/permission replies", 
   const permissionPatch = calls.find((call) => call.url === "http://daemon.test/sessions/s2" && call.init.method === "PATCH" && String(call.init.body ?? "").includes("approvalMode"));
   expect(permissionPatch).toBeTruthy();
   expect(captured?.status.approval_mode).toBe("auto_review");
-  expect(captured?.status.work_mode).toBe("plan");
+  expect(captured?.status.work_mode).toBe("execute");
   expect(JSON.parse(String(permissionPatch?.init.body ?? "{}"))).toMatchObject({
     metadata: { runtime: { approvalMode: "auto_review" } },
   });
@@ -1327,6 +1330,7 @@ test("useServerSync hydrates daemon state and sends prompt/permission replies", 
   });
   expect(calls.some((call) => call.url === "http://daemon.test/sessions/s2" && call.init.method === "DELETE")).toBe(true);
   expect(captured?.status.session_id).toBe("s1");
+  expect(captured?.status.work_mode).toBe("plan");
   expect(captured?.selectRequest?.options.some((option) => option.value === "s2")).toBe(false);
 
   await act(async () => {
@@ -1506,18 +1510,22 @@ test("useServerSync hydrates daemon state and sends prompt/permission replies", 
   renderer.destroy();
 }, 15_000);
 
-test("useServerSync reconnects the active session when daemon identity changes", async () => {
+test.each(["external", "local", "stale error"] as const)("useServerSync keeps restore state scoped to the current daemon (%s)", async (scenario) => {
+  const restoreLocally = scenario === "local";
   const session: SessionRecord = {
     id: "s1",
     cwd: process.cwd(),
     title: "Session",
     model: "m",
     status: "idle",
-    metadata: { runtime: { model: "m" } },
+    metadata: { runtime: { model: "m", workMode: "plan" } },
     createdAt: 1,
     updatedAt: 1,
   };
   const calls: Array<{ url: string; init: RequestInit }> = [];
+  let releaseOldRestore: ((response: Response) => void) | undefined;
+  let publishCurrent: ((item: SessionEventRecord) => void) | undefined;
+  const restored: SessionRecord = { ...session, metadata: { runtime: { model: "m", workMode: "execute" } }, updatedAt: 3 };
   let firstStreamAborted = false;
 
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -1529,7 +1537,14 @@ test("useServerSync reconnects the active session when daemon identity changes",
     if (pathname === "/runtime/defaults") return jsonResponse({ model: "m", modelDisabled: false, approvalMode: "ask", workMode: "execute", showReasoning: false });
     if (pathname === "/commands") return jsonResponse({ commands: [] });
     if (pathname === "/sessions") return jsonResponse({ sessions: [session] });
-    if (pathname === "/sessions/s1") return jsonResponse({ session });
+    if (pathname === "/sessions/s1") {
+      if (init?.method === "PATCH") {
+        return requestUrl.host === "daemon.test"
+          ? new Promise<Response>((resolve) => { releaseOldRestore = resolve; })
+          : jsonResponse({ session: restored });
+      }
+      return jsonResponse({ session });
+    }
     if (pathname === "/sessions/s1/state") {
       return jsonResponse({
         cursor: requestUrl.host === "daemon-next.test" ? 2 : 1,
@@ -1550,6 +1565,11 @@ test("useServerSync reconnects the active session when daemon identity changes",
       return new Response(
         new ReadableStream<Uint8Array>({
           start(controller) {
+            if (requestUrl.host === "daemon-next.test") {
+              publishCurrent = (item) => controller.enqueue(new TextEncoder().encode(
+                `id: ${item.seq}\nevent: ${item.type}\ndata: ${JSON.stringify(item)}\n\n`,
+              ));
+            }
             signal?.addEventListener("abort", () => {
               if (requestUrl.host === "daemon.test") firstStreamAborted = true;
               controller.close();
@@ -1563,10 +1583,11 @@ test("useServerSync reconnects the active session when daemon identity changes",
   }) as typeof fetch;
 
   let switchDaemon: (() => void) | undefined;
+  let captured: TuiSessionController | undefined;
   function Harness() {
     const [daemon, setDaemon] = useState({ url: "http://daemon.test", token: "old", model: "m" });
     switchDaemon = () => setDaemon({ url: "http://daemon-next.test", token: "next", model: "m" });
-    useServerSync({ daemon });
+    captured = useServerSync({ daemon });
     return <box />;
   }
 
@@ -1577,6 +1598,13 @@ test("useServerSync reconnects the active session when daemon identity changes",
       await new Promise((resolve) => setTimeout(resolve, 10));
     });
   }
+
+  expect(captured?.status.work_mode).toBe("plan");
+  await act(async () => {
+    captured?.sendRequest({ type: "submit_line", line: "/plan off" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+  expect(releaseOldRestore).toBeDefined();
 
   await act(async () => {
     switchDaemon?.();
@@ -1589,6 +1617,37 @@ test("useServerSync reconnects the active session when daemon identity changes",
   const nextStream = calls.find((call) => call.url.includes("daemon-next.test/events/stream"));
   expect(nextStream).toBeTruthy();
   expect(new Headers(nextStream?.init.headers).get("authorization")).toBe("Bearer next");
+  await act(async () => {
+    releaseOldRestore?.(scenario === "stale error"
+      ? Response.json({ error: "Old daemon rejected restore" }, { status: 409 })
+      : jsonResponse({ session: restored }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+  expect(captured?.status.work_mode).toBe("plan");
+  expect(captured?.transcript.some((item) => item.text === "Execution restored.")).toBe(false);
+  expect(captured?.transcript.some((item) => item.text.includes("Old daemon rejected restore"))).toBe(false);
+
+  if (restoreLocally) {
+    await act(async () => {
+      captured?.sendRequest({ type: "submit_line", line: "/plan off" });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(captured?.status.work_mode).toBe("execute");
+  }
+  expect(publishCurrent).toBeDefined();
+  await act(async () => {
+    publishCurrent?.(event(3, "session.updated", { session: restoreLocally ? session : restored }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+  expect(captured?.status.work_mode).toBe("execute");
+  if (restoreLocally) {
+    await act(async () => {
+      publishCurrent?.(event(4, "session.updated", { session: restored }));
+      publishCurrent?.(event(5, "session.updated", { session: { ...session, updatedAt: 5 } }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(captured?.status.work_mode).toBe("plan");
+  }
   renderer.destroy();
 });
 
@@ -2922,13 +2981,16 @@ test("useServerSync ignores stale Jobs responses after switching sessions", asyn
     ...sessionA,
     id: "aux-session-b",
     title: "Auxiliary B",
+    parentId: sessionA.id,
+    metadata: { childId: "worker-b", origin: "child_session", runtime: { model: "m", workMode: "plan" } },
     updatedAt: 2,
   };
   let releaseAMcp: ((response: Response) => void) | undefined;
   let releaseAJobs: ((response: Response) => void) | undefined;
   let aMcpRequested = false;
   let aJobsRequested = false;
-  globalThis.fetch = (async (url: string | URL | Request) => {
+  let attemptedRestore = false;
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     const requestUrl = new URL(String(url));
     if (requestUrl.pathname === "/health") return jsonResponse({ ok: true });
     if (requestUrl.pathname === "/capabilities") return capabilitiesResponse();
@@ -2936,6 +2998,7 @@ test("useServerSync ignores stale Jobs responses after switching sessions", asyn
     if (requestUrl.pathname === "/commands") return jsonResponse({ commands: [] });
     if (requestUrl.pathname === "/sessions") return jsonResponse({ sessions: [sessionA, sessionB] });
     if (requestUrl.pathname === `/sessions/${sessionA.id}` || requestUrl.pathname === `/sessions/${sessionB.id}`) {
+      if (requestUrl.pathname.endsWith(sessionB.id) && init?.method === "PATCH") attemptedRestore = true;
       return jsonResponse({ session: requestUrl.pathname.endsWith(sessionA.id) ? sessionA : sessionB });
     }
     if (requestUrl.pathname.endsWith("/state")) {
@@ -3021,6 +3084,14 @@ test("useServerSync ignores stale Jobs responses after switching sessions", asyn
       });
     }
     expect(captured?.status.session_id).toBe(sessionB.id);
+    expect(captured?.status.work_mode).toBe("plan");
+    expect(captured?.status.read_only_locked).toBe(true);
+    await act(async () => {
+      captured?.sendRequest({ type: "submit_line", line: "/plan off" });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(attemptedRestore).toBe(false);
+    expect(captured?.status.work_mode).toBe("plan");
     expect(captured?.mcpServers.map((server) => server.name)).toEqual(["b-mcp"]);
     expect(captured?.jobs.map((job) => job.id)).toEqual(["b-agent"]);
 

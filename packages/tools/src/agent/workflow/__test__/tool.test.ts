@@ -43,6 +43,16 @@ describe("Workflow tool port", () => {
     expect(result.isError).toBe(true);
     expect(invoke).not.toHaveBeenCalled();
   });
+  it.each([
+    { permissionMode: "plan" },
+    { tasks: [{ id: "worker", permissionMode: "plan" }] },
+    { budgetPolicy: { conserve: { permissionMode: "plan" } } },
+  ])("rejects a requested plan mode before invoking the workflow host (%j)", async input => {
+    const invoke = vi.fn(async () => ({ content: [] }));
+    const result = await createWorkflowTool({ invoke }).execute(input, context);
+    expect(result.isError).toBe(true);
+    expect(invoke).not.toHaveBeenCalled();
+  });
   it("forwards only the execution-captured role catalog", async () => {
     const definition = { name: "selected", description: "Selected role" };
     const invoke = vi.fn(async () => ({ content: [] }));

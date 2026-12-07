@@ -26,6 +26,11 @@ await server.application.ready()
 const project = await server.application.projects.inspect(directory)
 for (const [id, title] of [["parent", "Parent conversation"], ["other", "Other conversation"]])
   server.store.sessions.create({ id, title, cwd: directory, projectId: project.id, model: "test", metadata: { runtime: { model: "test", provider: "fixture" } } })
+server.store.sessions.create({ id: "legacy-plan", title: "Legacy plan", cwd: directory, projectId: project.id, model: "test",
+  metadata: { runtime: { model: "test", provider: "fixture", approvalMode: "auto_review", workMode: "plan" } } })
+server.store.sessions.create({ id: "scheduled-plan", title: "Scheduled read-only", cwd: directory, projectId: project.id, model: "test",
+  metadata: { runtime: { model: "test", approvalMode: "ask", workMode: "plan" },
+    scheduledTask: { taskId: "fixture-schedule", scheduledRunId: "fixture-schedule-run", destination: "standalone", executionMode: "local" } } })
 const child = server.store.sessions.create({ id: "agent-child", parentId: "parent", cwd: directory, projectId: project.id,
   model: "test", title: "Agent child view", metadata: { childId: "agent-task" } })
 server.store.runs.createSessionTask({ id: "agent-task", sessionId: "parent", childSessionId: child.id,

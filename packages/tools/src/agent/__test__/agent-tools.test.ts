@@ -328,11 +328,11 @@ describe("agentTool framework child controller", () => {
     expect(calls.at(-1)?.permissionMode).toBeUndefined();
   });
 
-  it("rejects an invalid permissionMode with isError instead of spawning", async () => {
+  it.each(["yolo", "plan"])("rejects permissionMode %s instead of spawning", async (permissionMode) => {
     const { agent, children } = createAgentContext();
 
     const result = await agentTool.execute(
-      { description: "d", prompt: "do work", permissionMode: "yolo" },
+      { description: "d", prompt: "do work", permissionMode },
       { cwd: "/work", agent },
     );
 

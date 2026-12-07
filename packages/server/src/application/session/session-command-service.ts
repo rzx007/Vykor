@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { CreateSessionInput, ForkSessionInput } from "./inputs.js";
 import type { SessionMessagePartRecord, SessionMessageRecord, SessionMessageRole, SessionRecord } from "@vykor/domain-contracts/sessions";
 import type { UpsertMessagePartInput } from "@vykor/services";
-import { changedSessionRuntimeKeys, readSessionRuntimeConfig } from "./configuration/runtime-configuration.js";
+import { changedSessionRuntimeKeys, patchSessionRuntimeMetadata as patchRuntimeConfiguration, readSessionRuntimeConfig } from "./configuration/runtime-configuration.js";
 import { readSessionRuntimeRevision } from "@vykor/domain-contracts/sessions";
 import { isRecord, runtimeSessionMetadataChanged } from "../support.js";
 import { SessionApplicationError } from "./session-application-error.js";
@@ -148,6 +148,8 @@ function readRuntimeMetadata(
   effort?: unknown;
   maxTurns?: unknown;
   systemPrompt?: unknown;
+  workMode?: unknown;
+  permissionMode?: unknown;
 } {
   const runtime = metadata.runtime;
   return typeof runtime === "object" && runtime !== null ? runtime : {};
@@ -176,9 +178,12 @@ function mergeSessionMetadata(
     appliedRequestModel: _appliedModel,
     runtimeDefaultFields: _defaultFields,
     fork: _fork,
+    scheduledTask: _scheduledTask,
+    childId: _childId,
     ...safePatch
   } = patch;
   const next = { ...(existing ?? {}), ...safePatch };
+  if (existing?.origin === "child_session") next.origin = existing.origin;
   if (patch.runtime !== undefined) {
     next.runtime = {
       ...readRuntimeMetadata(existing ?? {}),
@@ -360,6 +365,27 @@ export class SessionCommandService {
     }
     if (mergedMetadata) {
       const incomingRuntime = readRuntimeMetadata(input.metadata ?? {});
+      const previousRuntime = readRuntimeMetadata(existing.metadata);
+      const wasPlanning = previousRuntime.workMode === "plan" ||
+        previousRuntime.workMode === undefined && previousRuntime.permissionMode === "plan";
+      if (!wasPlanning && (incomingRuntime.workMode === "plan" || incomingRuntime.permissionMode === "plan")) {
+        throw new SessionApplicationError(400, "Plan mode has been retired");
+      }
+      const nextRuntime = readRuntimeMetadata(mergedMetadata);
+      const staysInPlan = nextRuntime.workMode === "plan" ||
+        nextRuntime.workMode === undefined && nextRuntime.permissionMode === "plan";
+      if (wasPlanning && !staysInPlan) {
+        if (existing.metadata.scheduledTask !== undefined) {
+          throw new SessionApplicationError(409, "Scheduled read-only sessions cannot be changed to execution mode");
+        }
+        if (existing.metadata.childId !== undefined || existing.metadata.origin === "child_session") {
+          throw new SessionApplicationError(409, "Delegated read-only sessions cannot be changed to execution mode");
+        }
+        if (incomingRuntime.workMode !== "execute") {
+          throw new SessionApplicationError(400, "Restoring execution requires an explicit workMode of execute");
+        }
+        mergedMetadata = patchRuntimeConfiguration(mergedMetadata, { workMode: "execute" });
+      }
       if (Object.prototype.hasOwnProperty.call(incomingRuntime, "effort")) {
         const defaults = existing.metadata.runtimeDefaultFields;
         if (Array.isArray(defaults)) {

@@ -265,7 +265,8 @@ export async function consumeOrdinarySessionOperations(client: VykorClient, sess
   await client.session.usage({ sessionID }, { signal });
   await client.session.rename({ ...target, title: "Example" }, { signal });
   await client.session.pin({ ...target, pinned: true }, { signal });
-  await client.session.configure({ ...target, effort: "high", workMode: "plan" }, { signal });
+  await client.session.configure({ ...target, effort: "high" }, { signal });
+  await client.session.configure({ ...target, workMode: "execute" }, { signal });
   const fork = await client.session.fork({ ...target, beforeMessageId: "message" }, { signal });
   await client.session.editLatestPrompt({ ...target, id: "edit-id", sourceMessageId: "message",
     items: [{ type: "text", text: "Updated" }] }, { signal });
@@ -282,6 +283,8 @@ export async function consumeOrdinarySessionOperations(client: VykorClient, sess
   await client.session.cancelWorkflow({ ...target, jobID: "workflow-id" }, { signal });
   await client.session.archive({ ...target, sessionID: fork.id }, { signal });
   await client.session.delete({ ...target, sessionID: fork.id }, { signal });
+  // @ts-expect-error ordinary configuration can only restore execution in a legacy plan session
+  await client.session.configure({ ...target, workMode: "plan" }, { signal });
   // @ts-expect-error ordinary configuration cannot override arbitrary metadata
   await client.session.configure({ ...target, metadata: { arbitrary: true } }, { signal });
   // @ts-expect-error ordinary workspace settings cannot read arbitrary paths

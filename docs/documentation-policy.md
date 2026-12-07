@@ -19,7 +19,7 @@
 | CLI 参数与子命令 | [CLI README](../apps/cli/README.md) | `apps/cli/src/program.ts` 和 `apps/cli/src/commands` |
 | 模型、默认轮数与设置 | [认证与模型](./auth-provider-model.md) | `packages/host-config/src/settings/settings.ts` |
 | 基础工具和宿主注入能力 | [Agent SDK](./agent-sdk.md) | `packages/agent-runtime/src/node/tools/default-tool-registry.ts` |
-| 授权与计划模式 | [权限流程](./permission-flow.md) | `packages/host-config/src/permissions/permission-modes.ts`、`packages/permissions/src` |
+| 授权与只读限制 | [权限流程](./permission-flow.md) | `packages/host-config/src/permissions/permission-modes.ts`、`packages/permissions/src` |
 | 插件编写、调用和市场 | [作者指南](./native-plugin-authoring.md)、[调用流程](./plugin-capability-invocation-design.md)、[市场](./plugin-marketplace.md) | `packages/plugin-contracts/src`、`packages/plugins/src`、`packages/plugin-sources/src` |
 | 提示词和记忆 | [上下文与记忆索引](./context-memory-map.md)、[记忆系统](./memory-system.md) | `packages/prompts/src`、`packages/memory/src` |
 | 故障恢复、备份和清理 | [运维与恢复](./operations-and-recovery.md) | `packages/server/src/application/recovery` 与维护服务 |

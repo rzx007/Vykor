@@ -28,7 +28,6 @@ import {
   type GoalActionInput,
   type SessionGoal,
   type ApprovalMode,
-  type WorkMode,
 } from "@vykor/protocol";
 import type { AdmitClientPromptInput, EditLatestClientPromptInput, ListSessionsOptions, PromptResponse } from "../../types/index.js";
 import { VykorApiError, type HttpTransport } from "../../transport/http-transport.js";
@@ -241,8 +240,9 @@ export class SessionReadResource {
     return this.writeOperation<{ session: SessionRecord }>("pin", input, options).then(result => result.session);
   }
 
+  /** Explicitly restore execution in an eligible legacy read-only session with `workMode: "execute"`. */
   configure(input: SessionWriteTarget & {
-    model?: string; provider?: string; effort?: string; permissionMode?: ApprovalMode; workMode?: WorkMode;
+    model?: string; provider?: string; effort?: string; permissionMode?: ApprovalMode; workMode?: "execute";
     pluginAutoSelectionEnabled?: boolean; clearActivePlugin?: boolean;
   }, options: RequestOptions = {}) {
     return this.writeOperation<{ session: SessionRecord }>("configuration", input, options).then(result => result.session);

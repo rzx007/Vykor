@@ -142,10 +142,14 @@ it("offers model configuration before project selection and blocks Enter as well
   expect(props.onSelectOutsideProject).not.toHaveBeenCalled()
 })
 
-it.each([null, "missing"])(
+it.each([
+  [null, "尚未选择模型。"],
+  ["step-5-preview", "找不到与当前选择匹配的模型「step-5-preview」。"],
+] as const)(
   "reuses the model picker for an unavailable selection (%s)",
-  async (selectedModel) => {
+  async (selectedModel, message) => {
     await render({ selectedModel })
+    expect(setup()?.textContent).toContain(message)
     expect(send().disabled).toBe(true)
     await act(async () => action("选择模型").click())
     const option = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(

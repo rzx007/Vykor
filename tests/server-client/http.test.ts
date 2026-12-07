@@ -1628,7 +1628,7 @@ describe("VykorHttpServer", () => {
           method: "PATCH",
           headers: { ...auth(token), "content-type": "application/json" },
           body: JSON.stringify({
-            metadata: { runtime: { permissionMode: "plan" } },
+            metadata: { runtime: { allowedTools: ["Read"] } },
           }),
         });
         expect(closeRuntime.status).toBe(409);
@@ -2905,7 +2905,7 @@ describe("VykorHttpServer", () => {
           method: "PATCH",
           headers: { ...auth(token), "content-type": "application/json" },
           body: JSON.stringify({
-            metadata: { runtime: { permissionMode: "plan" } },
+            metadata: { runtime: { allowedTools: ["Read"] } },
           }),
         });
         expect(patched.status).toBe(200);
@@ -2917,7 +2917,8 @@ describe("VykorHttpServer", () => {
           runtime: {
             model: "m",
             maxTurns: 9,
-            permissionMode: "plan",
+            permissionMode: "default",
+            allowedTools: ["Read"],
           },
         });
         expect(closed).toContain("s1");
@@ -4633,7 +4634,7 @@ describe("VykorHttpServer", () => {
           method: "PATCH",
           headers: { ...auth(token), "content-type": "application/json" },
           body: JSON.stringify({
-            metadata: { runtime: { permissionMode: "plan" } },
+            metadata: { runtime: { allowedTools: ["Read"] } },
           }),
         });
         expect(patched.status).toBe(409);
@@ -4641,8 +4642,8 @@ describe("VykorHttpServer", () => {
           (
             server.store.sessions.get("s1")?.metadata.runtime as
               Record<string, unknown> | undefined
-          )?.permissionMode,
-        ).toBe("default");
+          )?.allowedTools,
+        ).toBeUndefined();
         expect(closed).toEqual([]);
       },
       { runtimeFactory },

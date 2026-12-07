@@ -30,7 +30,7 @@
 - [Jobs 协议](./jobs-protocol.md)：统一读取、等待、输入和取消后台工作。
 - [跨会话进度观察](./product-surface-integration.md#在当前对话观察另一条会话)说明如何授权当前 Agent 查看另一条会话的一轮运行。
 - [Workflow CLI](./workflow-cli.md)：项目文件命令与 daemon SQLite 运行的区别。
-- [权限流程](./permission-flow.md)：审批请求、决定、取消、三档授权与独立计划模式。
+- [权限流程](./permission-flow.md)涵盖审批请求、决定、取消、三档授权和旧会话的只读限制。
 - [Native/WSL 执行流程](./sandbox-runtime-flow.md)、[运行环境与 SRT 配置](./sandbox-runtime-design.md)：文件与命令在哪里执行，以及本机可选限制。
 - [模型网络重试与参数恢复](./model-network-retry-design.md)：断流、工具执行保护和重试上限。
 - [上下文压缩](./compact-service-design.md)：摘要、检查点、工具配对和失败处理。

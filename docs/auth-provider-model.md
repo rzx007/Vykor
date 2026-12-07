@@ -175,7 +175,7 @@ CLI overrides
 
 常用环境变量包括 `VYKOR_MODEL`、`VYKOR_BASE_URL`、`VYKOR_API_FORMAT`、`VYKOR_MAX_TURNS` 和 `VYKOR_OUTPUT_TOKEN_MAX`。`VYKOR_BASE_URL` 是通用地址覆盖；`ANTHROPIC_BASE_URL` 只影响对应 SDK，不是所有供应商的代理开关。输出上限的计算以同文件 `resolveOutputTokenCap()` 为准。
 
-授权档位使用 `ask | auto_review | full_access`，计划模式单独使用 `execute | plan`。存量 `permission.mode` 仍接受明确的旧值映射，详见[权限流程](./permission-flow.md#三档授权与独立计划模式)，不要把旧 `full_auto` 理解为完全访问。
+授权档位使用 `ask | auto_review | full_access`。旧 `full_auto` 映射为 `auto_review`，已有计划会话按只读恢复。详见[权限流程](./permission-flow.md#三档授权与旧会话的只读限制)。
 
 凭证由 `packages/auth/src/credentials/credential-resolution.ts` 的 `resolveApiKey()` 解析：
 
