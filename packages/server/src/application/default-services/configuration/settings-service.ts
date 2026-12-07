@@ -8,13 +8,14 @@ import {
 } from "@vykor/api";
 import { isDeepStrictEqual } from "node:util";
 
-import type { SettingsService } from "../../settings-api.js";
+import type { DefaultModelSettingsSnapshot, SettingsPatchResult, SettingsService } from "../../settings-api.js";
 import { advanceDesktopPluginRevision } from "@vykor/plugins";
 import type { AgentEnvironmentCapabilities } from "../query-models.js";
 import {
   loadSettings,
   parsePermissionSettings,
   SettingsConflictError,
+  validateSettingsFields,
   type AgentEnvironmentSettings,
   type Settings,
 } from "@vykor/host-config";
@@ -70,6 +71,11 @@ const SOFT_RUNTIME_INVALIDATE_KEYS = new Set([
 
 export type SettingsRuntimeImpact = "restart" | "invalidate" | "none";
 
+export function isPluginSettingsPatch(patch: Record<string, unknown>): boolean {
+  return Object.hasOwn(patch, "plugins") ||
+    (typeof patch.path === "string" && patch.path.split(".")[0] === "plugins");
+}
+
 export interface AgentEnvironmentService {
   capabilities(): Promise<AgentEnvironmentCapabilities>;
   validate(kind: "native" | "wsl"): Promise<void>;
@@ -109,7 +115,7 @@ export function createDefaultSettingsService(
     if (current.baseUrl && current.provider && (!previous.baseUrl || current.provider !== previous.provider))
       options.invalidateProviderConnections?.(current.provider);
   };
-  return {
+  const service = {
     ...(options.agentEnvironment
       ? {
           agentEnvironmentCapabilities: () =>
@@ -137,7 +143,11 @@ export function createDefaultSettingsService(
           : {}),
       };
     },
-    async patch(input, expectedDefaultModel) {
+    async patch(input: Record<string, unknown>, expectedDefaultModel?: DefaultModelSettingsSnapshot): Promise<SettingsPatchResult> {
+      const save = await service.preparePatch(input, expectedDefaultModel);
+      return save();
+    },
+    async preparePatch(input: Record<string, unknown>, expectedDefaultModel?: DefaultModelSettingsSnapshot): Promise<() => Promise<SettingsPatchResult>> {
       const {
         expectedPermission,
         expectedSandbox,
@@ -176,9 +186,9 @@ export function createDefaultSettingsService(
       ))
         throw new SettingsConflictError("defaultModel");
       if (Object.keys(patch).length === 0)
-        return {
+        return async () => ({
           settings: sanitizeSettings(ref.current),
-        };
+        });
       if (input.importConfiguration !== undefined) {
         if (
           Object.keys(input).some((key) => key !== "importConfiguration") ||
@@ -263,21 +273,20 @@ export function createDefaultSettingsService(
             modelDisabled: disabled === true,
           };
         }
-        ref.current = await importPortableSettings(
-          file,
-          categories,
-          transfer.expected as unknown as PortableSettings,
-          validationDependencies,
-        );
-        try {
-          ref.current = ref.reload ? await ref.reload() : await loadSettings();
-          invalidateChangedBaseUrl(previous);
-        } catch (cause) {
-          throw Object.assign(new Error("配置已保存，但重新加载失败。", { cause }), { code: "portable_settings_saved" });
-        }
-        return {
-          settings: sanitizeSettings(ref.current),
-          restartRuntimes: true,
+        return async () => {
+          ref.current = await importPortableSettings(
+            file,
+            categories,
+            transfer.expected as unknown as PortableSettings,
+            validationDependencies,
+          );
+          try {
+            ref.current = ref.reload ? await ref.reload() : await loadSettings();
+            invalidateChangedBaseUrl(previous);
+          } catch (cause) {
+            throw Object.assign(new Error("配置已保存，但重新加载失败。", { cause }), { code: "portable_settings_saved" });
+          }
+          return { settings: sanitizeSettings(ref.current), restartRuntimes: true };
         };
       }
       for (const key of [
@@ -302,6 +311,13 @@ export function createDefaultSettingsService(
         durable ?? await loadSettings(undefined, { includeEnvironment: false }),
         effectivePatch,
       );
+      if (isPluginSettingsPatch(input)) {
+        const plugins = effectivePatch.plugins;
+        if (!isRecord(plugins) || (plugins.enabled !== undefined && typeof plugins.enabled !== "boolean")) {
+          throw new Error("插件设置必须是对象，启用状态必须是布尔值。");
+        }
+        validateSettingsFields({ ...next });
+      }
       if (
         effectivePatch.permission !== undefined &&
         !isRecord(effectivePatch.permission)
@@ -365,52 +381,35 @@ export function createDefaultSettingsService(
         expectedSandbox !== undefined ||
         expectedAutoReviewMode !== undefined ||
         expectedMaxTurns !== undefined;
-      await saveSettingsAndRefreshRef(
-        ref,
-        persistencePatch,
-        checkedEdit
-          ? {
-              ...(savedDefaultModel ? { defaultModel: savedDefaultModel } : {}),
-              ...(expectedPermission !== undefined
-                ? { permission: parsePermissionSettings(expectedPermission) }
-                : {}),
-              ...(expectedSandbox !== undefined
-                ? { sandbox: expectedSandbox }
-                : {}),
-              ...(expectedAutoReviewMode !== undefined
-                ? { autoReviewMode: expectedAutoReviewMode }
-                : {}),
-              ...(expectedMaxTurns !== undefined
-                ? { maxTurns: Number(expectedMaxTurns) }
-                : {}),
-            }
-          : undefined,
-      );
-      if (Object.hasOwn(effectivePatch, "customProviders")) options.invalidateProviderConnections?.();
-      else invalidateChangedBaseUrl(previous);
-      if (
-        isRecord(effectivePatch.plugins) &&
-        ("enabled" in effectivePatch.plugins ||
-          "uiEnabled" in effectivePatch.plugins)
-      ) {
-        // The settings have been persisted and the same reference used by the
-        // desktop catalog is fresh. Replaying this patch can retry notification.
-        try {
-          await advanceDesktopPluginRevision();
-        } catch {
-          throw new Error(
-            "插件设置已保存，但桌面目录未能刷新。请重新保存该设置。",
-          );
-        }
-      }
+      const expected: Parameters<typeof saveSettingsAndRefreshRef>[2] = checkedEdit ? {
+        ...(savedDefaultModel ? { defaultModel: savedDefaultModel } : {}),
+        ...(expectedPermission !== undefined ? { permission: parsePermissionSettings(expectedPermission) } : {}),
+        ...(expectedSandbox !== undefined ? { sandbox: expectedSandbox } : {}),
+        ...(expectedAutoReviewMode !== undefined ? { autoReviewMode: expectedAutoReviewMode } : {}),
+        ...(expectedMaxTurns !== undefined ? { maxTurns: Number(expectedMaxTurns) } : {}),
+      } : undefined;
       const impact = settingsPatchRuntimeImpact(effectivePatch);
-      return {
-        settings: sanitizeSettings(ref.current),
-        restartRuntimes: impact === "restart",
-        invalidateRuntimes: impact === "invalidate",
+      return async () => {
+        await saveSettingsAndRefreshRef(ref, persistencePatch, expected);
+        if (Object.hasOwn(effectivePatch, "customProviders")) options.invalidateProviderConnections?.();
+        else invalidateChangedBaseUrl(previous);
+        if (isRecord(effectivePatch.plugins) && ("enabled" in effectivePatch.plugins || "uiEnabled" in effectivePatch.plugins)) {
+          // The durable settings and the Desktop catalogue share this loaded reference.
+          try {
+            await advanceDesktopPluginRevision();
+          } catch {
+            throw new Error("插件设置已保存，但桌面目录未能刷新。请重新保存该设置。");
+          }
+        }
+        return {
+          settings: sanitizeSettings(ref.current),
+          restartRuntimes: impact === "restart",
+          invalidateRuntimes: impact === "invalidate",
+        };
       };
     },
-  };
+  } satisfies SettingsService;
+  return service;
 }
 
 function readAgentEnvironmentKind(

@@ -16,7 +16,7 @@ import type {
   RunToolBinding,
   AgentEventInput,
 } from "@vykor/agent-contracts";
-import { MemoryToolResultArchive, type AgentSession } from "@vykor/core";
+import { MemoryToolResultArchive } from "@vykor/core";
 import type {
   AgentRequestConfigurationReader,
   AgentRequestConfigurationPatch,
@@ -121,6 +121,12 @@ export interface NodeAgentHost {
   resolveSessionHost(sessionId: string): NodeAgentHost | undefined;
   plugins: {
     pluginApps: PluginAppRuntimeHost;
+    /** Start newly installed plugins without replacing existing backend owners. */
+    refreshInstalledPlugins?(): Promise<void>;
+    canStopInstalledPlugin?(pluginId: string): Promise<boolean>;
+    stopInstalledPlugin?(pluginId: string): Promise<void>;
+    /** Identify backend shutdown that still needs confirmation after the Agent closes. */
+    pendingBackendCleanup?(): (() => Promise<void>) | undefined;
     prepareRun(
       view: RunCapabilityView,
     ): import("@vykor/agent-contracts").AgentRunPreparation;
@@ -197,10 +203,13 @@ export interface AssembledAgentOptions {
   runtime: RuntimeBundle;
   pluginApps?: PluginAppBackendCatalogue;
   pluginSelection?: PluginSelectionCatalog;
+  refreshInstalledPlugins?: () => Promise<void>;
+  canStopInstalledPlugin?: (pluginId: string, isIdle: () => Promise<boolean>) => Promise<boolean>;
+  stopInstalledPlugin?: (pluginId: string) => Promise<void>;
   onRunCapabilities?: VykorAgentConfiguration["onRunCapabilities"];
   modelAttempts?: VykorAgentConfiguration["modelAttempts"];
   bindToolDispatch?: VykorAgentConfiguration["bindToolDispatch"];
-  session: AgentSession;
+  sessionId: string;
   mcpConnections: () => readonly McpConnection[];
   retainMcpConnectionsForRun?: () => () => void;
   memory: AgentMemoryRuntime | undefined;
@@ -226,16 +235,11 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
   private readonly toolResultArchive = new MemoryToolResultArchive();
   private readonly requestConfigurationStore: AgentRequestConfigurationReader;
   private model: string;
-  private readonly preparedRegistrations = new Map<
-    string,
-    () => Promise<void>
-  >();
-  private registrationUnsubscribe?: () => void;
   private completedRunToolActivity?: FrameworkAgentRunToolActivity;
   constructor(private readonly assembled: AssembledAgentOptions) {
     let self: NodeAgent;
     super({
-      id: assembled.session.id,
+      id: assembled.sessionId,
       cwd: assembled.childManager.cwd,
       engine: assembled.runtime.queryEngine,
       effects: assembled.effects,
@@ -247,11 +251,10 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
       identity: assembled.identity,
       preparation: { prepare: (scope) => self.prepare(scope, {}) },
       onSettled: (_result, activity) => {
-        if (activity) self.completedRunToolActivity = activity;
+        self.completedRunToolActivity = activity ?? { toolUses: [], toolResults: [] };
       },
       prepareClose: assembled.stopBackgroundWork,
       release: async () => {
-        self.registrationUnsubscribe?.();
         self.appRuntime.host.clear();
         const failures: unknown[] = [];
         for (const cleanup of [
@@ -268,10 +271,6 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
       },
     });
     self = this;
-    this.registrationUnsubscribe = assembled.eventBus.addSink(async (event) => {
-      if (event.type === "run.started" && event.context.agentId === this.id)
-        await this.preparedRegistrations.get(event.context.runId!)?.();
-    });
     this.runtime = assembled.runtime;
     this.runtime.childManager = assembled.childManager;
     this.model = assembled.model;
@@ -294,6 +293,14 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
       },
       plugins: Object.freeze({
         pluginApps: this.appRuntime.host,
+        refreshInstalledPlugins: assembled.refreshInstalledPlugins,
+        ...(assembled.canStopInstalledPlugin && { canStopInstalledPlugin: (pluginId: string) => assembled.canStopInstalledPlugin!(pluginId, async () => {
+          const jobs = await assembled.jobs?.list({ sessionId: this.id, includeFinished: false });
+          return !jobs?.jobs.length && !jobs?.errors.length && this.state === "idle" &&
+            !this.children.list().some(child => ["starting", "running", "closing"].includes(child.state));
+        }) }),
+        stopInstalledPlugin: assembled.stopInstalledPlugin,
+        pendingBackendCleanup: () => this.runtime.pendingBackendCleanup(),
         prepareRun: (view: RunCapabilityView) => ({
           prepare: (scope: AgentRunScope) =>
             this.prepare(scope, { capabilityView: view, explicitView: true }),
@@ -331,7 +338,6 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
     content: string | ContentBlock[],
     options: VykorAgentSubmitOptions = {},
   ): AgentRunHandle {
-    this.completedRunToolActivity = { toolUses: [], toolResults: [] };
     const candidates = Object.freeze(
       (options.pluginCandidates ?? this.getPluginCandidates()).map(
         (candidate) => Object.freeze({ ...candidate }),
@@ -384,7 +390,6 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
     const release = async () => {
       if (released) return;
       if (!this.assembled.toolResults) this.toolResultArchive.releaseRun(scope.runId);
-      this.preparedRegistrations.delete(scope.runId);
       try {
         await releaseHost?.();
       } finally {
@@ -439,26 +444,6 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
       ]
         .filter(Boolean)
         .join("\n\n");
-      this.preparedRegistrations.set(scope.runId, async () => {
-        const registration = await this.assembled.onRunCapabilities?.(
-          Object.freeze({
-            scope: Object.freeze({ ...scope }),
-            executionEnvironment: this.runtime.toolFactoryOptions?.environment ? { info: this.runtime.toolFactoryOptions.environment.info, workspace: this.runtime.toolFactoryOptions.environment.workspace } : undefined,
-            identity: options.childRunParent === undefined ? this.assembled.identity : {
-              ...(this.assembled.identity?.childId ? { childId: this.assembled.identity.childId } : {}),
-              ...(options.childRunParent ? { parentSessionId: options.childRunParent.sessionId, parentRunId: options.childRunParent.runId } : {}),
-            },
-            capabilityView: view,
-            pluginCandidates: Object.freeze(accepted),
-            resolveToolAppOrigin: this.appRuntime.toolOrigin.bind(
-              this.appRuntime,
-            ),
-          }),
-        );
-        if (typeof registration === "function") releaseHost = registration;
-        await this.validatePluginScope(accepted, scope.signal);
-        scope.signal.throwIfAborted();
-      });
       scope.signal.throwIfAborted();
       return {
         run: {
@@ -475,6 +460,28 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
           bindToolDispatch: this.assembled.bindToolDispatch,
           profile: { toolResultReferences: ids.size > 0 },
           ...(guidance ? { contribution: { systemGuidance: guidance } } : {}),
+        },
+        afterStart: async (finalTools: ReadonlyMap<string, RunToolBinding>) => {
+          const registeredTools = readonlyMap(
+            [...view.tools].filter(([name, binding]) => finalTools.get(name) === binding),
+          );
+          const environment = this.runtime.toolFactoryOptions?.environment;
+          const registration = await this.assembled.onRunCapabilities?.(
+            Object.freeze({
+              scope: Object.freeze({ ...scope }),
+              executionEnvironment: environment && { info: environment.info, workspace: environment.workspace },
+              identity: options.childRunParent === undefined ? this.assembled.identity : {
+                ...(this.assembled.identity?.childId ? { childId: this.assembled.identity.childId } : {}),
+                ...(options.childRunParent ? { parentSessionId: options.childRunParent.sessionId, parentRunId: options.childRunParent.runId } : {}),
+              },
+              capabilityView: Object.freeze({ ...view, tools: registeredTools }),
+              pluginCandidates: Object.freeze(accepted),
+              resolveToolAppOrigin: this.appRuntime.toolOrigin.bind(this.appRuntime),
+            }),
+          );
+          if (typeof registration === "function") releaseHost = registration;
+          await this.validatePluginScope(accepted, scope.signal);
+          scope.signal.throwIfAborted();
         },
         release,
       };
@@ -572,7 +579,8 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
   remember(options?: AgentRememberOptions): Promise<AgentRememberResult> {
     const controller = new AbortController();
     return this.runMaintenance("remember", async () => {
-      const origin = options?.execution?.scope;
+      const execution = options?.execution;
+      const origin = execution?.scope;
       if (origin && origin.sessionId !== this.id) throw new Error("Memory execution session does not match this agent");
       if (!this.assembled.memory) {
         return {
@@ -582,39 +590,41 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
           titles: [],
         };
       }
-      return await this.assembled.memory.remember(
-        this.getHistory(),
-        this.runtime.apiClient,
-        this.model,
-        this.completedRunToolActivity,
-        options?.automatic,
-        options?.execution
+      const signal = origin?.signal ? AbortSignal.any([controller.signal, origin.signal]) : controller.signal;
+      return await this.assembled.memory.remember({
+        messages: this.getHistory(),
+        apiClient: this.runtime.apiClient,
+        model: this.model,
+        completedRunToolActivity: this.completedRunToolActivity ?? options?.restoredRunToolActivity,
+        automatic: options?.automatic,
+        signal,
+        execution: execution && origin
           ? {
-              ...options.execution,
+              ...execution,
               modelAttempts: this.assembled.modelAttempts,
               scope: {
                 agentId: this.id,
                 sessionId: this.id,
                 cwd: this.assembled.childManager.cwd,
-                runId: origin!.runId,
-                inputId: origin!.inputId ?? origin!.runId,
-                traceId: origin!.traceId ?? origin!.runId,
-                signal: origin!.signal ? AbortSignal.any([controller.signal, origin!.signal]) : controller.signal,
+                runId: origin.runId,
+                inputId: origin.inputId ?? origin.runId,
+                traceId: origin.traceId ?? origin.runId,
+                signal,
               },
               emit:
-                options.execution.emit ??
+                execution.emit ??
                 (async (event) => {
                   await this.assembled.eventBus.emit(event, {
                     agentId: this.id,
                     sessionId: this.id,
-                    runId: origin!.runId,
-                    ...(origin!.inputId ? { inputId: origin!.inputId } : {}),
-                    ...(origin!.traceId ? { traceId: origin!.traceId } : {}),
+                    runId: origin.runId,
+                    ...(origin.inputId ? { inputId: origin.inputId } : {}),
+                    ...(origin.traceId ? { traceId: origin.traceId } : {}),
                   });
                 }),
             }
           : undefined,
-      );
+      });
     }, controller);
   }
   getCapabilities(): AgentCapabilitySnapshot {

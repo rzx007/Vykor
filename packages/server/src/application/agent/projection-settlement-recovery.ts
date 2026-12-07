@@ -13,6 +13,16 @@ import { jsonEqual } from "../support.js";
 
 export const DAEMON_AGENT_PROJECTOR = "daemon-agent";
 
+type RunTerminalEvent = Extract<AgentEvent, { type: "run.completed" | "run.failed" | "run.interrupted" }>;
+
+/** Only a completed Kernel event can supply a delivery receipt to Goal settlement. */
+export function terminalRunDeliveryPatch(event: RunTerminalEvent, previousDelivery: unknown) {
+  if (event.type === "run.completed" && event.data.delivery) {
+    return { delivery: structuredClone(event.data.delivery) };
+  }
+  return previousDelivery === undefined ? {} : { delivery: null };
+}
+
 export interface DaemonAgentSettlementPayload extends Record<string, unknown> {
   event: AgentEvent;
   cause: { name: string; message: string };
@@ -146,7 +156,7 @@ function recoverChildTerminalProjection(store: SettlementStore, event: AgentEven
   });
 }
 
-function recoverRunTerminalProjection(store: SettlementStore, event: Extract<AgentEvent, { type: "run.completed" | "run.failed" | "run.interrupted" }>): void {
+function recoverRunTerminalProjection(store: SettlementStore, event: RunTerminalEvent): void {
   const runId = event.context.runId;
   if (!runId || !store.runs.getRun(runId)) throw new Error(`Original run not found during terminal recovery: ${runId}`);
   const status = event.type === "run.completed" ? "completed" : event.type === "run.failed" ? "failed" : "interrupted";
@@ -163,7 +173,10 @@ function recoverRunTerminalProjection(store: SettlementStore, event: Extract<Age
       store.conversationTransactions?.settleActiveRunAttempts(runId, status === "interrupted" ? "cancelled" : status, error);
       store.runs.updateRun(runId, { status, ...(error ? { error } : {}), metadata: {
         terminalFrameworkEventId: event.id, terminalOutput: output, toolGeneration: [], modelRetry: null,
-        ...(event.type === "run.completed" ? { ...(event.data.delivery ? { delivery: event.data.delivery } : {}), ...(event.data.stopReason ? { stopReason: event.data.stopReason } : {}) } : { childFailure: childFailureFromEvent(event) }),
+        ...terminalRunDeliveryPatch(event, run.metadata.delivery),
+        ...(event.type === "run.completed"
+          ? (event.data.stopReason ? { stopReason: event.data.stopReason } : {})
+          : { childFailure: childFailureFromEvent(event) }),
       } });
     }
     const task = event.context.childId ? store.runs.getSessionTask(event.context.childId) : undefined;

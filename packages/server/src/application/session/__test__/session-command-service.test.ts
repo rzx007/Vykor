@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ContextUsageSnapshot } from "@vykor/core";
+import type { ContextUsageSnapshot } from "@vykor/core/context-budget";
 
 import { SessionApplicationError } from "../session-application-error.js";
 import { ContextUsageCache } from "../../context-usage/context-usage-cache.js";

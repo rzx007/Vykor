@@ -13,16 +13,20 @@ export interface SessionRunEngineContext {
   };
   settleGoalRun?(sessionId: string, runId: string): Promise<void>;
   releaseComputerRun?(runId: string): void;
+  hasCapturedCapabilities?(sessionId: string, runId: string): boolean;
 }
 
 /** Owns only the in-memory per-session run lanes and their execution lifecycle. */
 export class SessionRunEngine {
   private readonly runCoordinator = new SessionRunCoordinator();
+  private readonly pendingGoalSettlements = new Map<string, number>();
 
   readonly runtimeBridge = {
     activeRunId: this.runCoordinator.activeRunId.bind(this.runCoordinator),
+    activeRunStartedWithoutCapture: this.runCoordinator.activeRunStartedWithoutCapture.bind(this.runCoordinator),
     queuedRunIds: this.runCoordinator.queuedRunIds.bind(this.runCoordinator),
-    hasWork: this.runCoordinator.hasWork.bind(this.runCoordinator),
+    hasWork: (sessionId: string, exceptActiveRuns?: ReadonlySet<string>) =>
+      this.runCoordinator.hasWork(sessionId, exceptActiveRuns) || this.pendingGoalSettlements.has(sessionId),
     sessionIds: this.runCoordinator.sessionIds.bind(this.runCoordinator),
     interruptSession: this.runCoordinator.interrupt.bind(this.runCoordinator),
     interruptRun: this.runCoordinator.interruptRun.bind(this.runCoordinator),
@@ -43,9 +47,11 @@ export class SessionRunEngine {
   }
 
   private enqueueRun(run: SessionRunRecord, inputId: string): "running" | "queued" {
+    const hasCapturedCapabilities = this.context.hasCapturedCapabilities;
     const enqueued = this.runCoordinator.enqueue({
       sessionId: run.sessionId,
       runId: run.id,
+      ...(hasCapturedCapabilities && { hasCapturedCapabilities: () => hasCapturedCapabilities(run.sessionId, run.id) }),
       work: async (workContext) => {
         await Promise.resolve();
         const beforeStart = this.context.events.checkpoint();
@@ -58,9 +64,20 @@ export class SessionRunEngine {
       },
       onSteerRejected: (input) => this.context.execution.recoverRejectedSteer(run.sessionId, input),
     });
+    // The Run leaves its lane before Goal settlement, which can dispatch its next Run.
+    const pending = this.context.settleGoalRun ? this.pendingGoalSettlements : undefined;
+    if (pending) pending.set(run.sessionId, (pending.get(run.sessionId) ?? 0) + 1);
     const tracked = enqueued.promise.catch(() => {}).finally(async () => {
-      this.context.releaseComputerRun?.(run.id);
-      await this.context.settleGoalRun?.(run.sessionId, run.id);
+      try {
+        this.context.releaseComputerRun?.(run.id);
+        await this.context.settleGoalRun?.(run.sessionId, run.id);
+      } finally {
+        if (pending) {
+          const remaining = pending.get(run.sessionId)! - 1;
+          if (remaining > 0) pending.set(run.sessionId, remaining);
+          else pending.delete(run.sessionId);
+        }
+      }
     });
     void tracked.catch(() => {});
     this.runCoordinator.trackRunCompletion(run.id, tracked);

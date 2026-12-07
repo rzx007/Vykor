@@ -10,6 +10,8 @@
 
 `ipc.ts` 只接收已注册窗口的 mainFrame 调用。请求参数不能指定后台、lease、运行函数。工具参数在确认前独立有限 JSON 复制，Main 产生 requestId 并固定 controlRevision。invoke 丢失回应后只查原 receipt。`release` 只撤窗口 mount；只有 `close` 才用固定 expectedRevision 关闭 durable app。关闭时先暂停新准入/待确认，成功后再取消旧工作并销毁 frame；版本冲突保留草稿和原 frame，刷新回执但不自动换版本重放关闭。
 
+Daemon 明确确认未接收且暂时忙碌时，Main 核对回复中的应用、请求和修订，保留原确认与页面连接。IPC 把已核对的忙碌状态传给页面控制器，由它释放本次请求，等待用户主动重试。
+
 普通聊天提交前，Main 向 daemon 登记本次 App 上下文捕获。页面只收到捕获 ID。daemon 受理消息前核对原凭据、输入 ID、捕获内容和 App 租约。明确释放挂载或替换选区时，Main 先停止本机使用，再等待 daemon 确认撤销原捕获。撤销回包丢失时保留待核对状态，重试沿用原捕获 ID。主会话切换与凭据失效同样启动撤销。会话已经离开当前授权范围时，daemon 仍能按原捕获身份取消。
 
 后续消息功能可通过 `getBinding(ownerId, mountId)` 和 `assertBinding(binding)` 取得并复验同一个 Main 绑定；必须继续限制原会话和当前 canMessage/lease，并在确认前复制有限 JSON。

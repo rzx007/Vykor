@@ -50,6 +50,7 @@ export class NativeToolHost {
   private child: ChildProcess | undefined;
   private pending = new Map<string, PendingRequest>();
   private stopping = false;
+  private stopWork: Promise<void> | undefined;
   private outputBytes = { stdout: 0, stderr: 0, ipc: 0 };
   private outputLimitNotified = new Set<"stdout" | "stderr" | "ipc">();
   state: NativeToolHostState = "inactive";
@@ -60,10 +61,11 @@ export class NativeToolHost {
   ) {}
 
   async start(): Promise<NativeToolRegistration[]> {
-    if (this.child) throw new NativeToolHostError("tool_protocol_error", "Native Tool Host is already started");
+    if (this.child || this.stopWork) throw new NativeToolHostError("tool_protocol_error", "Native Tool Host is already started");
     const entries = this.plugin.components.tools?.value ?? [];
     if (entries.length === 0) return [];
     this.generation = randomUUID();
+    this.stopping = false;
     this.state = "starting";
     const hostEntry = new URL("./host-entry.mjs", import.meta.url);
     const inheritedEnv = ["PATH", "Path", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "TEMP", "TMP", "TMPDIR", "LANG"]
@@ -79,9 +81,17 @@ export class NativeToolHost {
     });
     this.child = child;
     child.on("message", (message) => this.handleMessage(message));
-    child.on("error", (error) => this.handleCrash(new NativeToolHostError("tool_host_spawn_failed", error.message, { cause: error })));
+    child.on("error", (error) => {
+      if (!this.stopping) this.handleCrash(child, new NativeToolHostError("tool_host_spawn_failed", error.message, { cause: error }));
+    });
     child.on("exit", (code, signal) => {
-      if (!this.stopping) this.handleCrash(new NativeToolHostError("tool_host_crashed", `Native Tool Host exited (code=${code ?? "none"}, signal=${signal ?? "none"})`));
+      if (this.child !== child) return;
+      if (!this.stopping) {
+        this.handleCrash(child, new NativeToolHostError("tool_host_crashed", `Native Tool Host exited (code=${code ?? "none"}, signal=${signal ?? "none"})`));
+      } else {
+        this.rejectPending(new NativeToolHostError("tool_host_stopped", "Native Tool Host stopped"));
+      }
+      this.child = undefined;
     });
     child.stderr?.on("data", (chunk) => this.emitLimitedOutput("stderr", "error", chunk));
     child.stdout?.on("data", (chunk) => this.emitLimitedOutput("stdout", "info", chunk));
@@ -99,12 +109,13 @@ export class NativeToolHost {
         entries: entries.map((entry) => ({ entryPath: entry.entryPath, permissions: entry.effectivePermissions })),
       };
       const registrations = await this.request("registerTools", payload, this.options.registrationTimeoutMs ?? 10_000);
+      if (this.stopping || this.child !== child) throw new NativeToolHostError("tool_host_stopped", "Native Tool Host stopped");
       if (!Array.isArray(registrations)) throw new NativeToolHostError("tool_protocol_error", "Tool Host returned an invalid registration result");
       this.state = "active";
       return registrations as NativeToolRegistration[];
     } catch (error) {
       this.state = "error";
-      await this.stop().catch(() => undefined);
+      await this.stop();
       throw error;
     }
   }
@@ -115,7 +126,7 @@ export class NativeToolHost {
     context: Omit<NativeToolCallContext, "deadline">,
     signal?: AbortSignal,
   ): Promise<ToolResult> {
-    if (this.state !== "active") throw new NativeToolHostError("tool_host_unavailable", `Native Tool Host is ${this.state}`);
+    if (this.stopping || this.state !== "active") throw new NativeToolHostError("tool_host_unavailable", `Native Tool Host is ${this.stopping ? "stopping" : this.state}`);
     const timeoutMs = this.options.callTimeoutMs ?? 60_000;
     const result = await this.request("callTool", {
       name,
@@ -130,27 +141,35 @@ export class NativeToolHost {
     return { ...nativeResult, executionState: "completed" };
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    if (this.stopWork) return this.stopWork;
     const child = this.child;
-    if (!child) { this.state = "inactive"; return; }
+    if (!child) { this.state = "inactive"; return Promise.resolve(); }
     this.stopping = true;
+    return this.stopWork = this.stopChild(child).finally(() => { this.stopWork = undefined; });
+  }
+
+  private async stopChild(child: ChildProcess): Promise<void> {
+    const timeoutMs = this.options.shutdownTimeoutMs ?? 2_000;
+    this.rejectPending(new NativeToolHostError("tool_host_stopped", "Native Tool Host stopped"));
     try {
-      if (child.connected) await this.request("shutdown", undefined, this.options.shutdownTimeoutMs ?? 2_000);
+      if (child.connected) await this.request("shutdown", undefined, timeoutMs);
     } catch {
-      // The forced kill below is the final lifecycle boundary.
-    } finally {
-      if (child.exitCode === null && child.signalCode === null) child.kill();
-      this.rejectPending(new NativeToolHostError("tool_host_stopped", "Native Tool Host stopped"));
-      this.child = undefined;
-      this.state = "inactive";
+      // Continue to forced termination if the shutdown request fails.
     }
+    try {
+      if (this.child === child) await terminateNativeToolHost(child, timeoutMs);
+    } catch (error) {
+      this.state = "error";
+      throw error;
+    }
+    this.child = undefined;
+    this.state = "inactive";
   }
 
   stopSync(): void {
     this.stopping = true;
-    this.child?.kill();
-    this.child = undefined;
-    this.state = "inactive";
+    this.child?.kill("SIGKILL");
   }
 
   private request(method: "healthcheck" | "registerTools" | "callTool" | "shutdown", payload: unknown, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
@@ -273,8 +292,8 @@ export class NativeToolHost {
     pending.cancellationTimer = setTimeout(() => {
       if (this.pending.get(id) !== pending || this.child !== child) return;
       this.pending.delete(id);
-      child.kill();
-      this.handleCrash(new NativeToolHostError(
+      try { child.kill("SIGKILL"); } catch { /* Keep the child owned until it exits. */ }
+      this.handleCrash(child, new NativeToolHostError(
         "tool_host_unresponsive",
         `Native Tool Host did not stop call ${id} within the cancellation grace period`,
         { cause: error },
@@ -282,11 +301,10 @@ export class NativeToolHost {
     }, this.options.cancellationGraceMs ?? 250);
   }
 
-  private handleCrash(error: NativeToolHostError): void {
-    if (this.state === "error" && !this.child) return;
+  private handleCrash(child: ChildProcess, error: NativeToolHostError): void {
+    if (this.child !== child || this.state === "error") return;
     this.state = "error";
     this.rejectPending(error);
-    this.child = undefined;
     this.options.onCrash?.(error);
   }
 
@@ -302,6 +320,24 @@ export class NativeToolHost {
       }
     }
   }
+}
+
+function terminateNativeToolHost(child: ChildProcess, timeoutMs: number): Promise<void> {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    let signalError: unknown;
+    const exited = () => { clearTimeout(timer); resolve(); };
+    const timer = setTimeout(() => {
+      child.removeListener("exit", exited);
+      reject(new NativeToolHostError("tool_host_stop_unconfirmed", "Could not confirm that the Native Tool Host exited", { cause: signalError }));
+    }, timeoutMs);
+    child.once("exit", exited);
+    try {
+      if (!child.kill("SIGKILL")) signalError = new Error("Could not signal the Native Tool Host");
+    } catch (error) {
+      signalError = error;
+    }
+  });
 }
 
 export function buildNativeToolHostEnvironment(

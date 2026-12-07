@@ -164,7 +164,12 @@ export interface PreparedAgentRun {
 }
 
 export interface AgentRunPreparation {
-  prepare(scope: AgentRunScope): Promise<{ run: PreparedAgentRun; release(): void | Promise<void> }>;
+  prepare(scope: AgentRunScope): Promise<{
+    run: PreparedAgentRun;
+    /** Confirm this model Run after reliable start delivery and before dispatch. */
+    afterStart?(tools: ReadonlyMap<string, RunToolBinding>): void | Promise<void>;
+    release(): void | Promise<void>;
+  }>;
 }
 
 export interface ModelAttemptIdentity {

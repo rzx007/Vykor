@@ -1,6 +1,6 @@
 # 共享测试夹具
 
-为包内与跨包测试提供可控 Agent 和插件应用宿主。
+为包内与跨包测试提供可控 Agent、插件应用宿主和安装包夹具。
 
 ## 入口与流程
 
@@ -15,6 +15,7 @@
 | 文件 | 主要接口或用途 |
 | --- | --- |
 | [hosted-agent.ts](./hosted-agent.ts) | `hostedAgentFixture`、`hostedAgentFactory` |
+| [plugin-archive-fixture.ts](./plugin-archive-fixture.ts) | `zipPluginFixture` 从文本文件生成用于安装测试的 ZIP |
 | [plugin-app-electron.mts](./plugin-app-electron.mts) | 内部辅助实现 |
 | [plugin-app-harness.ts](./plugin-app-harness.ts) | `pluginAppHarness` |
 

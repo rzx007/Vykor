@@ -320,6 +320,10 @@ export class ConversationRepository {
     );
   }
 
+  hasMessage(sessionId: string, messageId: string): boolean {
+    return this.storage.state.messages[messageId]?.sessionId === sessionId;
+  }
+
   listMessages(
     sessionId: string,
     options: ListMessagesOptions = {},

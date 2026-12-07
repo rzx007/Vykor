@@ -1,10 +1,11 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { SessionStore } from "@vykor/services";
 import { DaemonOperationGate } from "../../../control/daemon-operation-gate.js";
 import { SessionGoalService } from "../session-goal-service.js";
+import { GoalWaitVerifier } from "../goal-wait-verifier.js";
 import { SessionOperationRunner } from "../../session-operation-runner.js";
 import { SessionInteractionService } from "../../interactions/session-interaction-service.js";
 import { assembleSessionRunServices } from "../../execution/session-run-assembly.js";
@@ -50,9 +51,10 @@ async function harness() {
   });
   goals = new SessionGoalService({
     transaction: store, sessions: store.sessions, runs: store.runs, goals: store.goals, conversations: store.conversations,
-    permissions: store.permissions, events, operationRunner: runner,
+    permissions: store.permissions, events, operationRunner: runner, operationGate,
     admission: services.admission, control: services.control,
     pluginCapabilities: { admit: async () => ({}) },
+    waitVerifier: new GoalWaitVerifier({ store }),
   });
   const current = () => store.goals.getGoal(created.id)!;
   const resumeRuns = () => store.runs.listGoalRuns(created.id).filter(run => run.metadata.goalRunKind === "resume");
@@ -72,6 +74,46 @@ async function harness() {
   });
   return { store, services, runner, operationGate, goals, current, resumeRuns, user };
 }
+
+it("keeps a completed external wait during maintenance and dispatches one continuation afterward", async () => {
+  vi.useFakeTimers();
+  try {
+    const h = await harness();
+    const goal = h.current();
+    const metadata = { goalId: goal.id, goalObjectiveVersion: goal.objectiveVersion };
+    const owner = h.store.runs.createRun({ sessionId: "s", metadata });
+    const target = h.store.runs.createRun({ sessionId: "s", metadata: { ...metadata, parentRunId: owner.id } });
+    h.store.runs.updateRun(owner.id, { status: "completed", finishedAt: Date.now() });
+    h.store.runs.updateRun(target.id, { status: "completed", finishedAt: Date.now() });
+    const wait = {
+      kind: "external" as const, goalId: goal.id, objectiveVersion: goal.objectiveVersion,
+      ownerRunId: owner.id, targetRunId: target.id, deadlineAt: Date.now() + 30_000,
+    };
+    const waiting = h.store.goals.updateGoal(goal.id, { expectedRevision: goal.revision, status: "active", wait });
+    const continuations = () => h.store.runs.listGoalRuns(goal.id).filter(run => run.metadata.goalRunKind === "continuation");
+    const maintenance = h.operationGate.tryEnterBarrier({ kind: "global" }, () => true)!;
+    try {
+      expect(h.goals.recoverExternalWaits()).toBe(1);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(h.current()).toMatchObject({ status: "active", revision: waiting.revision, wait });
+      expect(continuations()).toEqual([]);
+    } finally {
+      maintenance.release();
+    }
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(continuations()).toHaveLength(1);
+    const [resumed] = continuations();
+    await h.services.control.waitForRuns([resumed!.id]);
+    expect(h.store.runs.getRun(resumed!.id)).toMatchObject({ status: "completed", metadata: { goalWaitSource: wait } });
+    expect(h.store.goals.findGoalContinuation(resumed!.id)).toMatchObject({ status: "dispatched" });
+    expect(h.current().wait).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(continuations()).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it.each([0, 3, 5, 8, 12])("consumes a queued resume once when its client retries during completion (delay %s)", async delay => {
   const h = await harness(); const user = await h.user("supplement");

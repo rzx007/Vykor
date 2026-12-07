@@ -11,7 +11,7 @@ const start: StreamEvent = { type: "image_generation_started", imageId: "image_1
 
 function fixture(options: {
   supportsNative?: boolean;
-  permission?: "allow" | "deny" | "ask";
+  permission?: () => "allow" | "deny" | "ask";
   network?: boolean;
   noHostOptIn?: boolean;
   legacySource?: "agent" | "plugin";
@@ -37,7 +37,7 @@ function fixture(options: {
     },
   };
   const engine = new QueryEngine(client, registry, {
-    checkTool: async name => ({ action: name === "ImageGeneration" ? options.permission ?? "allow" : "allow" }),
+    checkTool: async name => ({ action: name === "ImageGeneration" ? options.permission?.() ?? "allow" : "allow" }),
   }, { register() {}, execute: async () => ({ blocked: false }) }, {
     canUseNetwork: () => options.network !== false, modelRetry: { baseDelayMs: 1, maxDelayMs: 1 },
     trajectoryTrackerFactory: false,
@@ -60,8 +60,8 @@ function fixture(options: {
 describe("chat native image generation", () => {
   it.each([
     { name: "trusted root chat", options: {}, native: true, legacy: false },
-    { name: "Ask", options: { permission: "ask" as const }, native: false, legacy: true },
-    { name: "Deny", options: { permission: "deny" as const }, native: false, legacy: true },
+    { name: "Ask", options: { permission: () => "ask" as const }, native: false, legacy: true },
+    { name: "Deny", options: { permission: () => "deny" as const }, native: false, legacy: true },
     { name: "no network", options: { network: false }, native: false, legacy: true },
     { name: "no host opt-in", options: { noHostOptIn: true }, native: false, legacy: true },
     { name: "other provider", options: { supportsNative: false }, native: false, legacy: true },
@@ -71,6 +71,18 @@ describe("chat native image generation", () => {
     await f.run();
     expect(f.requests[0]?.allowImageGeneration === true).toBe(native);
     expect(f.requests[0]?.tools?.map(tool => tool.name)).toEqual(legacy ? ["ImageGeneration", "Read"] : ["Read"]);
+    expect(f.invoked).toEqual([]);
+  });
+
+  it("rechecks permission at dispatch and keeps the fallback out of the request", async () => {
+    let checks = 0;
+    const f = fixture({ permission: () => ++checks === 1 ? "allow" : "deny" });
+
+    await f.run();
+
+    expect(checks).toBe(2);
+    expect(f.requests[0]?.allowImageGeneration).toBeUndefined();
+    expect(f.requests[0]?.tools?.map(tool => tool.name)).toEqual(["Read"]);
     expect(f.invoked).toEqual([]);
   });
 

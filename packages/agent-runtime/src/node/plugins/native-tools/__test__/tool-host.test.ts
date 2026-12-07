@@ -1,4 +1,5 @@
 import { type ToolDefinition } from "@vykor/agent-contracts";
+import { ChildProcess, fork } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,11 @@ import { buildNativeToolHostEnvironment, NativeToolHost } from "../tool-host.js"
 import { createRunCapabilityView } from "../../run-capability-view.js";
 
 const roots: string[] = [];
+
+vi.mock("node:child_process", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, fork: vi.fn(actual.fork) };
+});
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -47,7 +53,74 @@ async function loadPlugin(root: string) {
   return await loadNativePlugin(validation.plugin!);
 }
 
+function nativeHostChild({ stallRegistration = false } = {}) {
+  const child = new ChildProcess();
+  Object.assign(child, { pid: 123, connected: true });
+  child.send = vi.fn((message: unknown) => {
+    const { id, method } = message as { id: string; method: string };
+    if (!(stallRegistration && method === "registerTools")) {
+      queueMicrotask(() => child.emit("message", { type: "response", id, result: [] }));
+    }
+    return true;
+  });
+  const kill = vi.spyOn(child, "kill").mockReturnValue(true);
+  vi.mocked(fork).mockReturnValueOnce(child);
+  return { child, kill };
+}
+
 describe("NativeToolHost", () => {
+  it("waits for process exit even after the native host accepts a kill signal", async () => {
+    const { child, kill } = nativeHostChild();
+    const plugin = await loadPlugin(writePlugin("export function registerTools() { return []; }"));
+    const host = new NativeToolHost(plugin);
+    await host.start();
+
+    const stopped = vi.fn();
+    const stopping = host.stop().then(stopped);
+    await vi.waitFor(() => expect(kill).toHaveBeenCalledOnce());
+    const completedBeforeExit = stopped.mock.calls.length;
+    child.emit("exit", null, "SIGKILL");
+
+    await stopping;
+    expect(completedBeforeExit).toBe(0);
+    expect(host.state).toBe("inactive");
+  });
+
+  it("keeps the native host available for another stop when exit is unconfirmed", async () => {
+    const { child, kill } = nativeHostChild();
+    kill.mockReturnValueOnce(false);
+    const plugin = await loadPlugin(writePlugin("export function registerTools() { return []; }"));
+    const host = new NativeToolHost(plugin, { shutdownTimeoutMs: 100 });
+    await host.start();
+
+    await expect(host.stop()).rejects.toMatchObject({ code: "tool_host_stop_unconfirmed" });
+    await expect(host.start()).rejects.toMatchObject({ code: "tool_protocol_error" });
+
+    const retry = host.stop();
+    await vi.waitFor(() => expect(kill).toHaveBeenCalledTimes(2));
+    child.emit("exit", null, "SIGKILL");
+    await retry;
+    expect(host.state).toBe("inactive");
+  });
+
+  it("cancels native tool registration when the host is stopped during startup", async () => {
+    const { child, kill } = nativeHostChild({ stallRegistration: true });
+    const plugin = await loadPlugin(writePlugin("export function registerTools() { return []; }"));
+    const host = new NativeToolHost(plugin, { registrationTimeoutMs: 200 });
+    const starting = host.start().then(() => undefined, (error: unknown) => error);
+    await vi.waitFor(() => expect(child.send).toHaveBeenCalledWith(
+      expect.objectContaining({ method: "registerTools" }), expect.any(Function),
+    ));
+
+    const stopped = host.stop();
+    await vi.waitFor(() => expect(kill).toHaveBeenCalledOnce());
+    child.emit("exit", null, "SIGKILL");
+    await stopped;
+
+    expect(await starting).toMatchObject({ code: "tool_host_stopped" });
+    expect(host.state).toBe("inactive");
+  });
+
   it.each([false, true])("uses the actual caller's captured network policy: %s", async canUseNetwork => {
     const plugin = await loadPlugin(writePlugin(`
       export function registerTools() { return [{ name: "NetworkProbe", description: "test", inputSchema: {},

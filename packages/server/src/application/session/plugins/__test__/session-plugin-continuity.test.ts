@@ -122,10 +122,15 @@ describe("session plugin continuity", () => {
     expect(f.store.conversations.getInput("rejected")).toBeUndefined();
   });
 
-  it("allows ordinary chat when the retained plugin is disabled or uninstalled", async () => {
+  it("captures the remaining automatic plugins when the retained plugin is unavailable", async () => {
     const f = fixture("P"); f.inventory.plugins.delete("P");
     const result = await f.application().admitPrompt("s1", { id: "missing", items: text() });
     expect(result.run?.metadata.pluginId).toBeUndefined();
+    expect(result.input.metadata).toMatchObject({
+      pluginSelectionPolicy: "auto",
+      pluginScope: { source: "auto", pluginIds: ["Q"] },
+    });
+    expect(f.store.sessions.get("s1")?.metadata.activePluginId).toBe("P");
     await expect(f.application().admitPrompt("s1", { id: "explicit", items: mention("P") })).rejects.toThrow("session_plugin_capability_unavailable");
   });
 

@@ -472,10 +472,25 @@ export class DaemonApplication implements DurableAgentApplication {
         resolveInventory: runtimeDiscovery.resolvePluginInventory,
       });
       this.pluginUiHistory = new PluginUiHistoryService({ store });
-      this.pluginLifecycle = { withMutation: async (scope, work) => {
-        const release = await this.pluginApps.revokeScope(scope);
-        try { return await work(); } finally { release(); }
-      } };
+      this.pluginLifecycle = {
+        tryWithMaintenance: async (scope, work) => {
+          const appRuns = this.pluginApps.activeRunsInScope(scope);
+          const barrier = scope.kind === "global" ? { kind: "global" as const } : scope;
+          const reservation = this.control.acquirePluginMaintenance(barrier, appRuns);
+          if (!reservation) return;
+          try {
+            const releaseApps = await this.pluginApps.revokeScope(scope, appRuns);
+            try {
+              await reservation.waitForShared();
+              return await work();
+            } finally {
+              releaseApps();
+            }
+          } finally {
+            reservation.release();
+          }
+        },
+      };
       this.transcriptProjection = new SessionTranscriptProjection({
         conversations: store.conversations,
         incrementalOutput: store.incrementalOutput,
@@ -762,6 +777,10 @@ export class DaemonApplication implements DurableAgentApplication {
       });
       // 一个会话一个热着的 Agent。子 Agent 自己占会话，不要被这个池子抢去。
       const assertApplicationOwner = () => store.assertApplicationOwner(this.ownerLease);
+      const readMemorySettings = async (cwd: string) =>
+        options.getSettingsForCwd
+          ? await options.getSettingsForCwd(cwd)
+          : options.getSettings?.() ?? options.settings;
       this.agentPool = new AgentPool({
         sessionQueries: {
           getSession: (id) => store.sessions.get(id),
@@ -778,13 +797,24 @@ export class DaemonApplication implements DurableAgentApplication {
           }, sessionId);
           return section ? [section] : [];
         },
-        sessionMemory: (sessionId) => {
+        sessionMemory: async (sessionId) => {
           const session = store.sessions.get(sessionId);
-          return session
-            ? sessionMemoryToCompactText(
-                getSessionMemoryContent(getSessionMemoryPath(session.cwd, sessionId)),
-              )
-            : "";
+          if (!session || session.storage === "memory") return "";
+          const cwd = sessionSettingsRoot(session);
+          const settings = await readMemorySettings(cwd).catch((error: unknown) => {
+            options.log({
+              level: "warn",
+              event: "session.memory.checkpoint_settings_failed",
+              sessionId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+          if (!settings || settings.memory?.sessionMemoryEnabled === false) return "";
+          const content = getSessionMemoryContent(
+            getSessionMemoryPath(cwd, sessionId),
+            messageId => store.conversations.hasMessage(sessionId, messageId),
+          );
+          return sessionMemoryToCompactText(content);
         },
         isSessionExternallyOwned: (sessionId) => this.liveChildren.has(sessionId),
         idleTimeoutMs: 30 * 60 * 1_000,
@@ -811,14 +841,12 @@ export class DaemonApplication implements DurableAgentApplication {
       // 一次 prompt 跑完才做：写记忆、个性化、auto-dream。失败的半截对话不写进去。
       const postRunMaintenance = new SessionPostRunMaintenance({
         data: { conversations: store.conversations, runs: store.runs, sessions: store.sessions, goals: store.goals },
-        getSettings: async (cwd) =>
-          options.getSettingsForCwd
-            ? await options.getSettingsForCwd(cwd)
-            : (options.getSettings?.() ?? options.settings),
+        getSettings: readMemorySettings,
         log: options.log,
         sessionMemoryWriter: (cwd, messages, sessionId, goal) =>
           updateSessionMemoryFile(cwd, messages, {
             sessionId,
+            sourceMessageId: messages.at(-1)?.id,
             ...(goal ? { toolMetadata: { task_focus_state: { goal } } } : {}),
           }),
         lastConsolidatedAt: readLastConsolidatedAt,
@@ -880,10 +908,14 @@ export class DaemonApplication implements DurableAgentApplication {
           getAgent: async () => {
             const warm = await this.agentPool.getHosted(sessionId);
             if (warm) return hostedContextUsageAgent(warm);
+            let lease: { release(): void } | undefined;
             try {
+              lease = this.operationGate.enter({ sessionId, cwd: sessionCwd });
               return hostedContextUsageAgent(await this.agentPool.acquireHostedSession(sessionId));
             } catch {
               return undefined;
+            } finally {
+              lease?.release();
             }
           },
         });
@@ -910,6 +942,7 @@ export class DaemonApplication implements DurableAgentApplication {
         },
       });
 
+      const readRunCapabilityView = toolAppOrigins.readRunCapabilityView.bind(toolAppOrigins);
       const runExecution = assembleSessionRunExecutor({
         store, attachmentService: this.attachments, goals: store.goals,
         isChannelSession: (sessionId) => store.channels.hasConversationSession(sessionId),
@@ -929,6 +962,9 @@ export class DaemonApplication implements DurableAgentApplication {
         readGoalSnapshot: (goalId, version, runId) => this.goals.readSnapshot(goalId, version, runId),
         submitGoalUpdate: (goalId, version, runId, input) => this.goals.submitRunUpdate(goalId, version, runId, input),
         agentPool: this.agentPool, events: this.eventPublisher, transcriptProjection: this.transcriptProjection,
+        readRunCapabilityView,
+        activeRunStartedWithoutCapture: (sessionId, runId) =>
+          runServices.engine.runtimeBridge.activeRunStartedWithoutCapture(sessionId, runId),
         traceIdForRun: (runId) => this.traceIdForRun(runId), log: options.log, postRunMaintenance,
         attachmentResources: this.attachmentResources, attachmentOcrAvailable: true, contextUsageCache, refreshContextUsage,
         resolveSessionSettings, autoReview, workspaceChanges,
@@ -942,6 +978,7 @@ export class DaemonApplication implements DurableAgentApplication {
         store, goals: store.goals, agentPool: this.agentPool, runExecutor, events: this.eventPublisher,
         preemptAutoReview: (sessionId) => autoReview.preemptForUserInput(sessionId),
         attachmentLimits: this.attachments.limits, materializeSteerInput,
+        hasCapturedCapabilities: (sessionId, runId) => readRunCapabilityView(sessionId, runId) !== undefined,
         assertReady: () => this.assertReady(),
         settleGoalRun: (sessionId, runId) => this.goals.settleRun(sessionId, runId),
         ...(computerRuns ? { releaseComputerRun: runId => computerRuns.release(runId) } : {}),
@@ -953,7 +990,11 @@ export class DaemonApplication implements DurableAgentApplication {
       this.runControl = runServices.control;
       this.runEngine = runServices.engine;
       this.pluginApps = assemblePluginApps({ store, operations: this.operationRunner, engine: this.runEngine,
-        acquireSession: id => this.agentPool.acquireHostedSession(id), operationGate: this.operationGate, events: this.eventPublisher,
+        acquireSession: id => this.agentPool.acquireHostedSession(id),
+        acquireSessionForRun: (id, runId) => this.agentPool.acquireHostedSessionForRun(id, { kind: "app", runId }),
+        getHostedSession: id => this.agentPool.getHosted(id),
+        peekHost: (id, touch) => this.agentPool.peekHost(id, touch),
+        operationGate: this.operationGate, events: this.eventPublisher,
         settings: async cwd => await resolveSessionSettings(cwd),
         interrupt: (sessionId, runId) => { this.runControl.interruptRun(sessionId, runId, "plugin_app_cancelled"); },
         waitForRuns: ids => this.runControl.waitForRuns(ids),
@@ -1021,6 +1062,7 @@ export class DaemonApplication implements DurableAgentApplication {
         liveChildren: this.liveChildren,
         operationGate: this.operationGate,
         events: this.eventPublisher,
+        log: options.log,
         contextUsageCache,
         refreshContextUsage,
       });
@@ -1150,6 +1192,7 @@ export class DaemonApplication implements DurableAgentApplication {
         conversations: store.conversations,
         permissions: store.permissions,
         goals: store.goals,
+        operationGate: this.operationGate,
         operationRunner: this.operationRunner,
         admission: this.runAdmission,
         control: this.runControl,

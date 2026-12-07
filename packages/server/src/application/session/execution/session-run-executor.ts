@@ -14,6 +14,7 @@ import {
 import type { GoalReadSnapshot } from "../../goals/goal-read-tool.js";
 import {
   isAgentExecutionLimitError,
+  ModelRequestFailure,
   type AgentExecutionLimits,
   type AgentRunToolContribution,
   type ToolDefinition,
@@ -47,6 +48,7 @@ import type { SessionAttachmentResources } from "../../attachments/resources/ses
 import {
   applyMaterializedSessionInput,
   materializeSessionInput,
+  capturedSessionSkillCatalog,
   type SessionInputSkillCatalog,
 } from "../interactions/session-input-materializer.js";
 import { conversationContextCatalog } from "../transcript/session-conversation-context.js";
@@ -108,7 +110,7 @@ export interface SessionRunExecutorContext {
   ): Promise<{ recorded: true }>;
   agentPool: Pick<
     AgentPool,
-    "configured" | "acquireHostedSession" | "close" | "closeIfStale"
+    "configured" | "acquireHostedSessionForRun" | "closeIfStale"
   >;
   events: Pick<SessionEventPublisher, "checkpoint" | "publishSince">;
   transcriptProjection: Pick<
@@ -147,7 +149,7 @@ export interface SessionRunExecutorContext {
     sessionId: string,
     agent: SessionContextUsageAgent,
   ) => Promise<void>;
-  /** Re-read the cwd catalog before executing renderer-supplied Skill paths. */
+  /** Read the cwd catalog for hosts that do not provide a captured Run view. */
   resolveSkillCatalog?(
     session: SessionRecord,
   ): Promise<SessionInputSkillCatalog>;
@@ -183,7 +185,7 @@ export class SessionRunExecutor {
     // 测试或未接线的 daemon：store 里可以有 run，但没有可执行的 agent。
     if (!this.context.agentPool.configured) return;
     const { sessionId, inputId, runId } = input;
-    let agentTouched = false;
+    let borrowedAgent: Awaited<ReturnType<AgentPool["acquireHostedSessionForRun"]>> | undefined;
     let watchdog: RunStallWatchdog | undefined;
     let cleanupAttachmentResources: (() => Promise<void>) | undefined;
     let cleanupAttachmentLease: (() => void) | undefined;
@@ -330,15 +332,18 @@ export class SessionRunExecutor {
       await limits?.check("run");
 
       // 先拿到实际 Agent，路由才能看见 allow/deny 过滤后的工具和真实宿主能力。
-      agentTouched = true;
       const preparationTraceId = this.context.traceIdForRun(runId);
       const recordPreparation = (event: string, started: number) => {
         this.context.log({ level: "info", event, sessionId, runId, traceId: preparationTraceId,
           durationMs: Math.round(performance.now() - started) });
       };
       const acquiringAgent = performance.now();
-      const hosted =
-        await this.context.agentPool.acquireHostedSession(sessionId);
+      const hosted = await this.context.agentPool.acquireHostedSessionForRun(sessionId);
+      borrowedAgent = hosted;
+      const releaseAgent = () => {
+        hosted.release();
+        borrowedAgent = undefined;
+      };
       recordPreparation("session.run.agent_acquired", acquiringAgent);
       const { agent, host } = hosted;
       const hadResolvedSelection =
@@ -353,6 +358,10 @@ export class SessionRunExecutor {
         signal: workContext.signal,
         traceId: this.context.traceIdForRun(runId),
         limits,
+      }).catch((error: unknown) => {
+        // Plugin scope validation has not submitted anything to the Agent.
+        releaseAgent();
+        throw error;
       });
       recordPreparation("session.run.plugin_scope_validated", validatingPlugins);
       this.context.data.runs.updateRun(runId, {
@@ -402,10 +411,9 @@ export class SessionRunExecutor {
         ? materializeSessionInput(
             admitted.items,
             hasExplicitSkills
-              ? await resolveSkillCatalog(
-                  session,
-                  this.context.resolveSkillCatalog,
-                )
+              ? capabilityView
+                ? capturedSessionSkillCatalog(capabilityView)
+                : await resolveSkillCatalog(session, this.context.resolveSkillCatalog)
               : { resolvePath: () => undefined },
             conversationContextCatalog(
               {
@@ -677,7 +685,27 @@ export class SessionRunExecutor {
       watchdog.start();
 
       // 模型回合、工具、JobWait 都在这次 result 里。成功时 projector 已经把 run 标成 completed。
-      await run.result;
+      try {
+        await run.result;
+      } catch (error) {
+        const settled = this.context.data.runs.getRun(runId);
+        if (
+          error instanceof ModelRequestFailure && agent.state === "idle" &&
+          settled?.status === "failed" && typeof settled.metadata.terminalFrameworkEventId === "string" &&
+          hosted.restoreHistory
+        ) {
+          try {
+            await hosted.restoreHistory();
+            releaseAgent();
+          } catch (historyError) {
+            this.context.log({
+              level: "warn", event: "session.agent.history_restore_failed", sessionId, runId,
+              error: historyError instanceof Error ? historyError.message : String(historyError),
+            });
+          }
+        }
+        throw error;
+      }
 
       // Auto review runs before memory/personalization maintenance and never overrides
       // the parent Run's completed status on review failure.
@@ -719,17 +747,16 @@ export class SessionRunExecutor {
       }
 
       // Soft settings may have marked this warm agent stale while the run was active.
+      releaseAgent();
       await this.context.agentPool.closeIfStale(sessionId);
     } catch (error) {
-      // 这次 run 把 session agent 弄脏了（或根本没创建成功）：关掉，下次 acquire 会新建。
+      // 关闭本次 Run 取得的实例，下次 acquire 从持久记录重建。
       // close 失败不能盖住原始错误；先记日志，再继续结算 run。
       let cleanupError: unknown;
-      if (agentTouched) {
-        try {
-          await this.context.agentPool.close(sessionId);
-        } catch (closeError) {
-          cleanupError = closeError;
-        }
+      try {
+        await borrowedAgent?.close();
+      } catch (closeError) {
+        cleanupError = closeError;
       }
       const current = this.context.data.runs.getRun(runId);
       if (cleanupError) {

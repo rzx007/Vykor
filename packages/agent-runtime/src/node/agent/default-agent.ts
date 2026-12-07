@@ -40,45 +40,29 @@ interface InternalAgentOptions {
   identity?: AgentIdentity;
 }
 
-interface DefaultNodeAgentInternals {
-  createLocalTerminal: typeof createDefaultNodeTerminal;
-}
-
-/** 默认 Node 组装：会读取本机配置、发现扩展，并安装 Node 能力。 */
+/**
+ * 按本机配置组装默认 Node Agent。根 Agent 拥有默认资源，子 Agent 借用共享资源。
+ * `runMessage` 等待运行结果，`submitMessage` 返回可控制本次运行的句柄。
+ * `close` 释放实例拥有的资源。
+ */
 export async function createDefaultNodeAgent(
   options: DefaultNodeAgentOptions = {},
 ): Promise<DefaultNodeAgent> {
-  return await createDefaultNodeAgentWithInternals(options, {
-    createLocalTerminal: createDefaultNodeTerminal,
+  return await createNodeAgentForSession(options, {
+    eventBus: new AgentEventBus(options.onEvent),
+    runCatalogue: new NodeRunCatalogue(),
+    workflowHosts: new WorkflowHostDirectory(options.workflowHost),
+    ownsWorkflowHosts: true,
+    teams: createTeamRegistry(),
+    executionOwner: options.executionOwner ?? new ExecutionRuntimeOwner(),
+    ownsExecutionOwner: !options.executionOwner,
+    childDirectory: new AgentChildRegistry(),
   });
 }
 
-/** @internal Test seam for verifying host-provided Terminal precedence. */
-export async function createDefaultNodeAgentWithInternals(
-  options: DefaultNodeAgentOptions,
-  internals: DefaultNodeAgentInternals,
-): Promise<DefaultNodeAgent> {
-  const eventBus = new AgentEventBus(options.onEvent);
-  return await createDefaultNodeAgentInternal(
-    options,
-    {
-      eventBus,
-      runCatalogue: new NodeRunCatalogue(),
-      workflowHosts: new WorkflowHostDirectory(options.workflowHost),
-      ownsWorkflowHosts: true,
-      teams: createTeamRegistry(),
-      executionOwner: options.executionOwner ?? new ExecutionRuntimeOwner(),
-      ownsExecutionOwner: !options.executionOwner,
-      childDirectory: new AgentChildRegistry(),
-    },
-    internals,
-  );
-}
-
-async function createDefaultNodeAgentInternal(
+async function createNodeAgentForSession(
   options: VykorAgentOptions,
   internal: InternalAgentOptions,
-  internals: DefaultNodeAgentInternals,
 ): Promise<DefaultNodeAgent> {
   let getApprovalMode = () => options.approvalMode;
   const requestPermission: AgentEffects["requestPermission"] = options.effects?.requestPermission
@@ -94,22 +78,18 @@ async function createDefaultNodeAgentInternal(
     resolveDefaultTerminal: ({ override, cwd, sessionId }) =>
       resolveDefaultNodeTerminal({
         override, cwd, sessionId,
-        createLocal: () => internals.createLocalTerminal({ cwd, sessionId }),
+        createLocal: () => createDefaultNodeTerminal({ cwd, sessionId }),
       }),
     createAgent: (childOptions, identity) =>
-      createDefaultNodeAgentInternal(
-        childOptions,
-        {
-          runCatalogue: internal.runCatalogue,
-          eventBus: internal.eventBus,
-          workflowHosts: internal.workflowHosts,
-          teams: internal.teams,
-          executionOwner: internal.executionOwner,
-          childDirectory: internal.childDirectory,
-          identity,
-        },
-        internals,
-      ),
+      createNodeAgentForSession(childOptions, {
+        runCatalogue: internal.runCatalogue,
+        eventBus: internal.eventBus,
+        workflowHosts: internal.workflowHosts,
+        teams: internal.teams,
+        executionOwner: internal.executionOwner,
+        childDirectory: internal.childDirectory,
+        identity,
+      }),
   });
   getApprovalMode = composition.runtime.getApprovalMode ?? getApprovalMode;
   try {

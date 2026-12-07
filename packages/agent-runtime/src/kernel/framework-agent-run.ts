@@ -13,6 +13,8 @@ import type {
   AgentRunSettlement,
   AgentRunScope,
   AgentSteerInput,
+  PreparedAgentRun,
+  RunToolBinding,
   StreamEvent,
 } from "@vykor/agent-contracts";
 import {
@@ -37,12 +39,12 @@ export interface FrameworkAgentRunOptions {
   outputContract?: import("@vykor/agent-contracts").AgentOutputContract;
   bindToolDispatch?: import("@vykor/agent-contracts").ToolDispatchCheckFactory;
   agentId: string;
-  session: {
-    id: string;
-    getHistory(): import("@vykor/agent-contracts").Message[];
-    submitMessage: import("@vykor/core/engine").IQueryEngine["submitMessage"];
-  };
-  engine: import("@vykor/core/engine").IQueryEngine;
+  sessionId: string;
+  getHistory: import("@vykor/core/engine").IQueryEngine["getHistory"];
+  engine: Pick<
+    import("@vykor/core/engine").IQueryEngine,
+    "submitMessage" | "getTotalUsage"
+  >;
   preparation: import("@vykor/agent-contracts").AgentRunPreparation;
   limits?: AgentExecutionContext["limits"];
   profile?: AgentExecutionContext["profile"];
@@ -184,7 +186,7 @@ export class FrameworkAgentRun implements AgentRunHandle {
     this.delivery = options.outputContract ? createStructuredDelivery(options.outputContract) : undefined;
     this.id = options.ids.runId;
     this.inputId = options.ids.inputId;
-    this.sessionId = options.session.id;
+    this.sessionId = options.sessionId;
     this.traceId = options.ids.traceId;
     this.started = this.start.promise;
     this.settled = this.settlement.promise;
@@ -257,112 +259,6 @@ export class FrameworkAgentRun implements AgentRunHandle {
       signal: this.controller.signal,
     };
     const childResults = this.options.children.createResultCollector?.(scope);
-    const createExecution = (
-      run: import("@vykor/agent-contracts").PreparedAgentRun,
-    ): AgentExecutionContext => {
-      const baseTools = this.options.tools
-        ? readonlyMap(
-            [...run.tools].filter(
-              ([name, binding]) =>
-                this.options.tools!.get(name)?.definitionIdentity ===
-                  binding.definitionIdentity &&
-                this.options.tools!.get(name)?.definition.execute ===
-                  binding.definition.execute,
-            ),
-          )
-        : readonlyMap(run.tools);
-      if (this.delivery && (baseTools.has("SubmitResult") || [run.contribution, this.options.contribution].some(item => item?.tools?.some(tool => tool.definition.name === "SubmitResult"))))
-        throw new Error("SubmitResult is reserved for this Run's structured delivery contract");
-      const contribution = mergeContribution(mergeContribution(run.contribution, this.options.contribution), this.delivery?.contribution);
-      const contributedNames = new Set<string>();
-      for (const item of contribution?.tools ?? []) {
-        if (baseTools.has(item.definition.name) || contributedNames.has(item.definition.name)) throw new Error(`Run tool conflicts with an existing tool: ${item.definition.name}`);
-        contributedNames.add(item.definition.name);
-      }
-      const tools = readonlyMap([...baseTools, ...(contribution?.tools ?? []).map(item => [item.definition.name, { definition: item.definition, invoke: item.definition.execute, source: { kind: "agent" as const } }] as const)]);
-      // The factory is host authority to bind a scope; tools receive only the bound store.
-      const { bindToolResults: _provider, toolResults: _prebound, bindToolDispatch: _dispatch, ...capabilities } = run;
-      return {
-        scope,
-        ...capabilities,
-        allowsNativeImageGeneration: this.options.identity?.childId || this.options.identity?.parentRunId || this.delivery
-          ? undefined
-          : this.options.allowsNativeImageGeneration,
-        bindToolDispatch: this.options.bindToolDispatch ?? run.bindToolDispatch,
-        limits: this.options.limits ?? run.limits,
-        profile:
-          this.options.profile || run.profile
-            ? {
-                ...run.profile,
-                ...this.options.profile,
-                toolResultReferences:
-                  run.profile?.toolResultReferences ??
-                  this.options.profile?.toolResultReferences,
-              }
-            : undefined,
-        contribution,
-        tools,
-        ...(this.options.hardMaxTurns !== undefined
-          ? { hardMaxTurns: this.options.hardMaxTurns }
-          : {}),
-        effects: {
-          ...this.options.effects,
-          requestPermission: (request, context) => this.options.effects.requestPermission(request, {
-            ...context,
-            appliedInputState: context.appliedInputState ?? this.getAppliedInputState(),
-          }),
-        },
-        children: this.options.children.createController(
-          { ...scope, limits: this.options.limits ?? run.limits, bindToolDispatch: this.options.bindToolDispatch ?? run.bindToolDispatch },
-          tools,
-        ),
-        ...(childResults ? { childResults: {
-          hasPending: () => childResults.hasPending() || this.invocations.size > 0,
-          collect: async ({ wait }: { wait: boolean }) => {
-            if (wait && this.steered.length) return [];
-            if (!wait && this.invocations.size) return [];
-            const controller = new AbortController();
-            this.childResultWait = controller;
-            const signal = AbortSignal.any([scope.signal, controller.signal]);
-            let abort!: () => void;
-            try {
-              signal.throwIfAborted();
-              if (this.invocations.size) await Promise.race([
-                // A timed-out invocation can still be admitting a child.
-                (async () => { while (this.invocations.size) await Promise.allSettled([...this.invocations]); })(),
-                new Promise<never>((_, reject) => {
-                  abort = () => reject(signal.reason);
-                  signal.addEventListener("abort", abort, { once: true });
-                }),
-              ]);
-              return await childResults.collect({ wait, signal });
-            } catch (error) {
-              if (scope.signal.aborted) throw abortError(scope.signal);
-              if (controller.signal.aborted) return [];
-              throw error;
-            } finally {
-              signal.removeEventListener("abort", abort);
-              if (this.childResultWait === controller) this.childResultWait = undefined;
-            }
-          },
-        } } : {}),
-        emit: (event) => this.emit(event),
-        observe: (event) => this.options.eventBus.observe(event, {
-          agentId: this.options.agentId, sessionId: this.sessionId, inputId: this.inputId,
-          runId: this.id, traceId: this.traceId, ...this.options.identity,
-        }),
-        getAppliedInputState: () => this.getAppliedInputState(),
-        markInputsApplied: ids => this.markInputsApplied(ids),
-        takeSteeredInputs: (options) => this.takeSteeredInputs(options),
-        closeSteering: () => {
-          this.acceptingInput = false;
-        },
-        observeInvocation: settled => {
-          this.invocations.add(settled);
-          void settled.finally(() => this.invocations.delete(settled)).catch(() => {});
-        },
-      };
-    };
 
     try {
       await this.emit({
@@ -381,14 +277,20 @@ export class FrameworkAgentRun implements AgentRunHandle {
       const prepared = await this.options.preparation.prepare(scope);
       releaseCapabilities = prepared.release;
       this.controller.signal.throwIfAborted();
-      const preparedExecution = createExecution(prepared.run);
-      await this.emit({ type: "run.started", data: { tracksAppliedInputs: true } });
+      const preparedExecution = this.createExecutionContext(scope, prepared.run, childResults);
+      const finalTools = preparedExecution.tools;
+      const afterStart = prepared.afterStart?.bind(prepared);
+      await this.emit(
+        { type: "run.started", data: { tracksAppliedInputs: true } },
+        {},
+        afterStart && (() => afterStart(finalTools)),
+      );
       this.controller.signal.throwIfAborted();
       // Reliable Run projection must create the durable record before archive authorization.
       const execution: AgentExecutionContext = {
         ...preparedExecution,
-        checkToolDispatch: preparedExecution.bindToolDispatch?.(scope, preparedExecution.tools!),
-        toolResults: await bindPreparedToolResults(prepared.run, preparedExecution.tools!),
+        checkToolDispatch: preparedExecution.bindToolDispatch?.(scope, finalTools),
+        toolResults: await bindPreparedToolResults(prepared.run, finalTools),
       };
       this.controller.signal.throwIfAborted();
       this.start.resolve({
@@ -396,7 +298,7 @@ export class FrameworkAgentRun implements AgentRunHandle {
         inputId: this.inputId,
         runId: this.id,
       });
-      for await (const event of this.options.session.submitMessage(
+      for await (const event of this.options.engine.submitMessage(
         this.options.content,
         {
           signal: this.controller.signal,
@@ -448,7 +350,7 @@ export class FrameworkAgentRun implements AgentRunHandle {
       outcome = {
         status: "completed",
         output,
-        history: this.options.session.getHistory(),
+        history: this.options.getHistory(),
         usage: this.options.engine.getTotalUsage(),
         ...(delivery ? { delivery } : {}),
       };
@@ -512,6 +414,118 @@ export class FrameworkAgentRun implements AgentRunHandle {
       await cleaned.promise;
     }
     return await finish();
+  }
+
+  private createExecutionContext(
+    scope: AgentRunScope,
+    run: PreparedAgentRun,
+    childResults: ReturnType<AgentChildManager["createResultCollector"]> | undefined,
+  ): AgentExecutionContext & { tools: ReadonlyMap<string, RunToolBinding> } {
+    const selectedTools = this.options.tools;
+    const baseTools = selectedTools
+      ? readonlyMap(
+          [...run.tools].filter(
+            ([name, binding]) =>
+              selectedTools.get(name)?.definitionIdentity ===
+                binding.definitionIdentity &&
+              selectedTools.get(name)?.definition.execute ===
+                binding.definition.execute,
+          ),
+        )
+      : readonlyMap(run.tools);
+    if (this.delivery && (baseTools.has("SubmitResult") || [run.contribution, this.options.contribution].some(item => item?.tools?.some(tool => tool.definition.name === "SubmitResult"))))
+      throw new Error("SubmitResult is reserved for this Run's structured delivery contract");
+    const contribution = mergeContribution(mergeContribution(run.contribution, this.options.contribution), this.delivery?.contribution);
+    const contributedNames = new Set<string>();
+    for (const item of contribution?.tools ?? []) {
+      if (baseTools.has(item.definition.name) || contributedNames.has(item.definition.name)) throw new Error(`Run tool conflicts with an existing tool: ${item.definition.name}`);
+      contributedNames.add(item.definition.name);
+    }
+    const tools = readonlyMap([...baseTools, ...(contribution?.tools ?? []).map(item => [item.definition.name, { definition: item.definition, invoke: item.definition.execute, source: { kind: "agent" as const } }] as const)]);
+    // The factory is host authority to bind a scope; tools receive only the bound store.
+    const { bindToolResults: _provider, toolResults: _prebound, bindToolDispatch: _dispatch, ...capabilities } = run;
+    const bindToolDispatch = this.options.bindToolDispatch ?? run.bindToolDispatch;
+    const limits = this.options.limits ?? run.limits;
+    return {
+      scope,
+      ...capabilities,
+      allowsNativeImageGeneration: this.options.identity?.childId || this.options.identity?.parentRunId || this.delivery
+        ? undefined
+        : this.options.allowsNativeImageGeneration,
+      bindToolDispatch,
+      limits,
+      profile:
+        this.options.profile || run.profile
+          ? {
+              ...run.profile,
+              ...this.options.profile,
+              toolResultReferences:
+                run.profile?.toolResultReferences ??
+                this.options.profile?.toolResultReferences,
+            }
+          : undefined,
+      contribution,
+      tools,
+      ...(this.options.hardMaxTurns !== undefined
+        ? { hardMaxTurns: this.options.hardMaxTurns }
+        : {}),
+      effects: {
+        ...this.options.effects,
+        requestPermission: (request, context) => this.options.effects.requestPermission(request, {
+          ...context,
+          appliedInputState: context.appliedInputState ?? this.getAppliedInputState(),
+        }),
+      },
+      children: this.options.children.createController(
+        { ...scope, limits, bindToolDispatch },
+        tools,
+      ),
+      ...(childResults ? { childResults: {
+        hasPending: () => childResults.hasPending() || this.invocations.size > 0,
+        collect: async ({ wait }: { wait: boolean }) => {
+          if (wait && this.steered.length) return [];
+          if (!wait && this.invocations.size) return [];
+          const controller = new AbortController();
+          this.childResultWait = controller;
+          const signal = AbortSignal.any([scope.signal, controller.signal]);
+          let abort!: () => void;
+          try {
+            signal.throwIfAborted();
+            if (this.invocations.size) await Promise.race([
+              // A timed-out invocation can still be admitting a child.
+              (async () => { while (this.invocations.size) await Promise.allSettled([...this.invocations]); })(),
+              new Promise<never>((_, reject) => {
+                abort = () => reject(signal.reason);
+                signal.addEventListener("abort", abort, { once: true });
+              }),
+            ]);
+            return await childResults.collect({ wait, signal });
+          } catch (error) {
+            if (scope.signal.aborted) throw abortError(scope.signal);
+            if (controller.signal.aborted) return [];
+            throw error;
+          } finally {
+            signal.removeEventListener("abort", abort);
+            if (this.childResultWait === controller) this.childResultWait = undefined;
+          }
+        },
+      } } : {}),
+      emit: (event) => this.emit(event),
+      observe: (event) => this.options.eventBus.observe(event, {
+        agentId: this.options.agentId, sessionId: this.sessionId, inputId: this.inputId,
+        runId: this.id, traceId: this.traceId, ...this.options.identity,
+      }),
+      getAppliedInputState: () => this.getAppliedInputState(),
+      markInputsApplied: ids => this.markInputsApplied(ids),
+      takeSteeredInputs: (options) => this.takeSteeredInputs(options),
+      closeSteering: () => {
+        this.acceptingInput = false;
+      },
+      observeInvocation: settled => {
+        this.invocations.add(settled);
+        void settled.finally(() => this.invocations.delete(settled)).catch(() => {});
+      },
+    };
   }
 
   private async takeSteeredInputs(
@@ -640,6 +654,7 @@ export class FrameworkAgentRun implements AgentRunHandle {
   private async emit(
     event: AgentEventInput,
     override: Partial<AgentEventContext> = {},
+    afterSinks?: () => void | Promise<void>,
   ): Promise<void> {
     await this.options.eventBus.emit(event, {
       agentId: this.options.agentId,
@@ -649,7 +664,7 @@ export class FrameworkAgentRun implements AgentRunHandle {
       traceId: this.traceId,
       ...this.options.identity,
       ...override,
-    });
+    }, afterSinks);
   }
 }
 

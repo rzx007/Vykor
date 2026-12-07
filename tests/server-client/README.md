@@ -9,3 +9,4 @@
 - [运行中补充](./__test__/running-follow-up.test.ts) 经过本机 HTTP、公开 SDK、第一方 Run 和脚本化模型，检查接纳与应用、队列提升、过期目标以及停止。
 - [公开 Agent 流程](./__test__/public-agent-lifecycle.test.ts) 用两个公开 SDK 客户端检查断线接手、提交幂等、工具审批、`AskUser` 回答、终态消息及按 Run ID 中断。
 - [普通会话归属](./__test__/ordinary-session-ownership.test.ts) 检查项目外分支的读取与原 ID 核对，以及桌面文档销毁、清理重试和派发前取消。
+- [旧会话插件刷新](./__test__/marketplace-session-refresh.test.ts) 在同一会话验证两次市场安装、后台工作流和任务快照、原页面恢复及待确认操作重试。覆盖同 ID 更新停机失败后刷新模型再重试、写盘失败后恢复、回执重放和卸载后恢复自动选择。

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
+import * as runtime from "@vykor/agent-runtime";
 import { CURRENT_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "@vykor/protocol";
 import { pluginAppHarness } from "../../../test-helpers/plugin-app-harness.js";
 import { getInstalledPluginStorePath } from "@vykor/host-config";
@@ -176,6 +177,82 @@ it("preserves app identity and control revision through real reload and disable/
   expect(reopened.app).toMatchObject({ id: h.opened.app.id, status: "open", controlRevision: 0 });
   expect(h.effects()).toBe(0); expect(h.modelCalls()).toBe(0);
 }, 30_000);
+
+it.each(["global", "session"] as const)("preserves the original App lease when a Run blocks %s plugin settings", async scope => {
+  const ordinarySessionId = scope === "global" ? "plugin-settings-blocker" : "app-session";
+  const modelEntered = vi.fn();
+  const release = Promise.withResolvers<void>();
+  const createAgent = runtime.createDefaultNodeAgent;
+  vi.spyOn(runtime, "createDefaultNodeAgent").mockImplementation(options => {
+    if (options?.sessionId !== ordinarySessionId) return createAgent(options);
+    return createAgent({
+      ...options,
+      client: {
+        async *streamMessage() {
+          modelEntered();
+          await release.promise;
+          yield { type: "text_delta", delta: "Done" };
+          yield { type: "complete", stopReason: "end_turn" };
+        },
+      },
+    });
+  });
+  const h = await pluginAppHarness("native-tools"); cleanups.push(h.close);
+  const client = h.client();
+  const setSessionPlugins = (pluginsEnabled: boolean) => client.sessions.update(h.session.id, {
+    metadata: { runtime: { pluginsEnabled } },
+  });
+  let opened = h.opened;
+  if (scope === "session") {
+    await setSessionPlugins(true);
+    opened = await h.pluginApps.open(h.session.id, { pluginId: h.pluginId, surfaceId: "editor" });
+  }
+  const change = () => scope === "global"
+    ? client.system.patchSettings({ path: "plugins.enabled", value: false })
+    : setSessionPlugins(false);
+  const readApp = () => h.pluginApps.readResource(opened.source, opened.lease!, "ui://fixture/panel.html");
+  const originalResource = await readApp();
+  const startAction = async () => {
+    await h.pluginApps.invoke({ ...h.request, lease: opened.lease!, args: { value: "approved", wait: true } });
+    await expect.poll(h.effects, { timeout: 15_000 }).toBe(1);
+    return (await h.pluginApps.getAction(h.opened.source, h.request.requestId)).receipt;
+  };
+  const active = scope === "global" ? await startAction() : undefined;
+  if (scope === "global") {
+    await expect(client.system.patchSettings({ path: "plugins.invalidSetting", value: true }))
+      .rejects.toMatchObject({ status: 400 });
+    expect((await h.pluginApps.getAction(opened.source, h.request.requestId)).receipt).toEqual(active);
+    await expect(readApp()).resolves.toEqual(originalResource);
+    await client.sessions.create({
+      id: ordinarySessionId, cwd: h.root, model: h.session.model, metadata: h.session.metadata,
+    });
+  }
+  const ordinary = await client.sessions.admitPrompt(ordinarySessionId, {
+    items: [{ type: "text", text: "Hold an ordinary model run" }],
+  });
+  try {
+    await vi.waitFor(() => expect(modelEntered).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    await expect(change()).rejects.toMatchObject({ status: 409 });
+    if (active) expect((await h.pluginApps.getAction(h.opened.source, h.request.requestId)).receipt).toEqual(active);
+    await expect(readApp()).resolves.toEqual(originalResource);
+  } finally {
+    release.resolve();
+    await h.wait(ordinary.run!.id);
+  }
+  expect(h.store().runs.getRun(ordinary.run!.id)?.status).toBe("completed");
+
+  const target = active ?? await startAction();
+  expect(target.status).toBe("running");
+  if (scope === "session") {
+    await expect(setSessionPlugins(true)).resolves.toBeDefined();
+    expect((await h.pluginApps.getAction(opened.source, h.request.requestId)).receipt).toEqual(target);
+    await expect(readApp()).resolves.toEqual(originalResource);
+  }
+  await expect(change()).resolves.toBeDefined();
+  expect((await h.pluginApps.getAction(h.opened.source, h.request.requestId)).receipt)
+    .toMatchObject({ runId: target.runId, status: "interrupted", executionState: "unknown" });
+  await expect(readApp()).rejects.toMatchObject({ status: 409 });
+}, 45_000);
 
 it("allows only verified static Native resources after invoke approval is withdrawn", async () => {
   const h = await pluginAppHarness("native-tools"); cleanups.push(h.close);

@@ -43,6 +43,7 @@ import type {
   SkillService,
 } from "../application/settings-api.js";
 import { createSkillManagementService } from "../application/skills/skill-management-service.js";
+import { MarketplacePluginInUseError } from "../application/default-services/extensions/marketplace-service.js";
 import {
   TRACE_ID_HEADER,
   writeStructuredLog,
@@ -742,6 +743,16 @@ export class VykorHttpServer {
       createServiceRoutes({
         sessionAccess: access,
         desktopChangeRevision: () => this.application.desktopChangeRevision ?? 0,
+        marketplaceInstallLifecycle: {
+          beforeReplace: async (pluginId) => {
+            const replacement = await this.application.control.acquireInstalledPluginReplacement(
+              pluginId, () => this.application.pluginApps?.revokePluginLeases(pluginId),
+            );
+            if (!replacement) throw new MarketplacePluginInUseError();
+            return replacement;
+          },
+          onAdded: () => this.application.control.markInstalledPluginsChanged(),
+        },
         contextService: this.services.context,
         dreamService: this.services.dream,
         profileService: this.services.profile,

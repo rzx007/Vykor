@@ -9,7 +9,9 @@ import {
   readInstalledPluginStore,
   withPluginInstallationLock,
 } from "@vykor/plugins";
-import { createMarketplaceService } from "../marketplace-service.js";
+import { zipPluginFixture } from "../../../../../test-helpers/plugin-archive-fixture.js";
+import { createServiceRoutes } from "../../../../http/routes/service.js";
+import { createMarketplaceService, MarketplacePluginInUseError } from "../marketplace-service.js";
 let root: string;
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "market-install-"));
@@ -17,50 +19,8 @@ beforeEach(async () => {
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
-function zip(files: Record<string, string>) {
-  let offset = 0;
-  const parts: Buffer[] = [],
-    central: Buffer[] = [];
-  for (const [path, value] of Object.entries(files)) {
-    const name = Buffer.from(path),
-      body = Buffer.from(value);
-    let crc = 0xffffffff;
-    for (const byte of body) {
-      crc ^= byte;
-      for (let bit = 0; bit < 8; bit++)
-        crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-    }
-    crc = (crc ^ 0xffffffff) >>> 0;
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(body.length, 18);
-    local.writeUInt32LE(body.length, 22);
-    local.writeUInt16LE(name.length, 26);
-    const entry = Buffer.alloc(46);
-    entry.writeUInt32LE(0x02014b50);
-    entry.writeUInt16LE(20, 4);
-    entry.writeUInt16LE(20, 6);
-    entry.writeUInt32LE(crc, 16);
-    entry.writeUInt32LE(body.length, 20);
-    entry.writeUInt32LE(body.length, 24);
-    entry.writeUInt16LE(name.length, 28);
-    entry.writeUInt32LE(offset, 42);
-    parts.push(local, name, body);
-    central.push(entry, name);
-    offset += local.length + name.length + body.length;
-  }
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50);
-  end.writeUInt16LE(Object.keys(files).length, 8);
-  end.writeUInt16LE(Object.keys(files).length, 10);
-  end.writeUInt32LE(Buffer.concat(central).length, 12);
-  end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...parts, ...central, end]);
-}
 async function fixture() {
-  const archive = zip({
+  const archive = zipPluginFixture({
     ".vykor-plugin/plugin.json": JSON.stringify({
       schemaVersion: 1,
       id: "example.market",
@@ -165,6 +125,93 @@ it("previews real permissions, rejects unapproved install, and commits a durable
   await expect(
     restarted.install({ ...input, cwd: join(root, "other") }),
   ).rejects.toThrow();
+});
+it("notifies after the marketplace commit once and preserves the receipt if the notification fails", async () => {
+  const f = await fixture();
+  const preview = await f.service.preview(f.selection);
+  const operationId = "refresh-operation";
+  const affectedAppPlugins: string[] = [];
+  const snapshotsAtRefresh: Awaited<ReturnType<typeof readInstalledPluginStore>>[] = [];
+  const app = createServiceRoutes({
+    marketplaceInstallLifecycle: {
+      async onAdded(pluginId) {
+        affectedAppPlugins.push(pluginId);
+        snapshotsAtRefresh.push(await readInstalledPluginStore(f.options.storePath));
+        throw new Error("could not notify runtime");
+      },
+    },
+    pluginService: {
+      marketplace: f.service,
+      list: async () => ({ plugins: [], warnings: [] }),
+      setEnabled: async () => ({ message: "unused" }),
+    },
+    control: {} as Parameters<typeof createServiceRoutes>[0]["control"],
+  });
+  const request = () => app.request("/plugins/marketplace/install", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ cwd: root, candidateId: preview.candidateId, operationId, approvedPermissions: preview.requestedPermissions }),
+  });
+
+  const response = await request();
+  expect(response.status).toBe(200);
+  const receipt = await response.json();
+  expect(receipt).toMatchObject({ operationId, status: "installed" });
+  expect(await (await app.request(`/plugins/marketplace/operations/${operationId}`)).json()).toEqual(receipt);
+  expect(await (await request()).json()).toEqual(receipt);
+  expect(affectedAppPlugins).toEqual(["example.market"]);
+  expect(snapshotsAtRefresh).toMatchObject([{
+    plugins: { "user::example.market": { currentVersion: "1.0.0" } },
+    installOperations: { [operationId]: { status: "installed" } },
+  }]);
+});
+it("checks replacement under the install lock and preserves the old record while a stop is pending or refused", async () => {
+  const f = await fixture();
+  const pluginKey = "user::example.market";
+  const input = async (operationId: string) => {
+    const preview = await f.service.preview(f.selection);
+    return { cwd: root, operationId, candidateId: preview.candidateId, approvedPermissions: preview.requestedPermissions };
+  };
+  let mayStop = false;
+  const stopping = Promise.withResolvers<void>();
+  const finishStop = Promise.withResolvers<void>();
+  const steps: string[] = [];
+  const lifecycle = {
+    async beforeReplace(id: string) {
+      expect(id).toBe(f.selection.pluginId);
+      steps.push("check");
+      if (!mayStop) throw new MarketplacePluginInUseError();
+      stopping.resolve();
+      await finishStop.promise;
+      return { release: () => { steps.push("released"); } };
+    },
+    async onAdded() { steps.push("added"); },
+  };
+  await expect(f.service.install(await input("first-install"), lifecycle)).resolves.toMatchObject({ status: "installed" });
+  const original = (await readInstalledPluginStore(f.options.storePath)).plugins[pluginKey];
+  const busy = await input("busy-replace");
+  await expect(f.service.install(busy, lifecycle)).resolves.toMatchObject({
+    status: "failed", code: "plugin_marketplace_plugin_in_use",
+  });
+  await expect(f.service.install(busy, lifecycle)).resolves.toMatchObject({ status: "failed" });
+  expect((await readInstalledPluginStore(f.options.storePath)).plugins[pluginKey]).toEqual(original);
+  expect(steps).toEqual(["added", "check"]);
+
+  mayStop = true;
+  const retry = await input("retry-replace");
+  const installing = f.service.install(retry, lifecycle);
+  try {
+    await stopping.promise;
+    const during = await readInstalledPluginStore(f.options.storePath);
+    expect(during.plugins[pluginKey]).toEqual(original);
+    expect(during.installOperations?.[retry.operationId]?.status).toBe("pending");
+  } finally {
+    finishStop.resolve();
+  }
+  const receipt = await installing;
+  expect(receipt).toMatchObject({ status: "installed" });
+  await expect(f.service.install(retry, lifecycle)).resolves.toEqual(receipt);
+  expect(steps).toEqual(["added", "check", "check", "released"]);
 });
 it("invalidates disabled-source and canceled candidates without touching plugin data", async () => {
   const f = await fixture();

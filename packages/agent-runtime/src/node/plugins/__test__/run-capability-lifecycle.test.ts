@@ -48,6 +48,9 @@ describe("host Run capability lifecycle", () => {
         yield { type: "complete" as const, stopReason: "end_turn" as const };
       } },
     });
+    agent.subscribe(event => {
+      if (event.type === "run.started") order.push("observed start");
+    });
     try {
       const run = agent.submitMessage("work", { capabilityView: agent.host.plugins.createRunCapabilityView("P"),
         ids: { inputId: "scope-input", runId: "scope-run", traceId: "scope-trace" },
@@ -63,7 +66,7 @@ describe("host Run capability lifecycle", () => {
       await run.result;
       expect(started).toBe(true);
       expect(requests).toBe(1);
-      expect(order).toEqual(["run.started", "register", "release", "run.completed"]);
+      expect(order).toEqual(["run.started", "register", "observed start", "release", "run.completed"]);
       expect(active.size).toBe(0);
     } finally { allowRegistration.resolve(); await agent.close(); }
   });
@@ -187,6 +190,45 @@ describe("host Run capability lifecycle", () => {
     });
     try { await agent.runMessage("work"); expect(released).toBe(true); }
     finally { await agent.close(); rmSync(cwd, { recursive: true, force: true }); }
+  });
+
+  it("registers only the prepared tool bindings still used by the actual Run", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "vykor-final-run-scope-"));
+    const snapshots: AgentRunCapabilitySnapshot[] = [];
+    const agent = await createDefaultNodeAgent({
+      cwd,
+      settings,
+      hostToolCeiling: ["Read"],
+      pluginsEnabled: false,
+      onRunCapabilities: snapshot => { snapshots.push(snapshot); },
+      client: { async *streamMessage(request) {
+        expect(request.tools?.map(tool => tool.name)).toEqual(["Read"]);
+        expect(request.tools?.[0]?.description).toBe("Host Run contribution");
+        yield { type: "complete", stopReason: "end_turn" };
+      } },
+    });
+    try {
+      const view = agent.host.plugins.createRunCapabilityView();
+      expect(view.tools.has("Read")).toBe(true);
+      await agent.runMessage("work", {
+        capabilityView: view,
+        tools: new Map(),
+        contribution: { tools: [{
+          definition: {
+            name: "Read",
+            description: "Host Run contribution",
+            inputSchema: { type: "object" },
+            execute: async () => ({ content: [] }),
+          },
+          permission: "host-internal",
+        }] },
+      });
+      expect(snapshots).toHaveLength(1);
+      expect(snapshots[0]!.capabilityView.tools.has("Read")).toBe(false);
+    } finally {
+      await agent.close();
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   it("inherits the host callback through child and grandchild Runs and re-registers a suspended child with its captured scope", async () => {

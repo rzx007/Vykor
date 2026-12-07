@@ -45,6 +45,7 @@ export interface RunMcpServerBinding {
   readonly serverId: string;
   readonly serverName: string;
   readonly definition: import("@vykor/host-config").McpServerConfig;
+  readonly resources?: import("@vykor/mcp").CapturedMcpRunResources;
 }
 
 export interface RunCapabilityView {
@@ -85,10 +86,11 @@ export class NodeRuntimeResources {
     typeof import("../tools/default-tool-registry.js").createDefaultToolRegistry
   >[0];
   mcpManager?: import("@vykor/mcp").McpClientManager;
-  mcpAuth?: import("@vykor/tools").McpAuthHost;
+  mcpAuth?: import("../mcp/mcp-auth.js").NodeMcpAuthHost;
   waitForPluginMcp?: (pluginIds: readonly string[], signal: AbortSignal) => Promise<void>;
   private cleanupCallbacks: Array<() => Promise<void> | void> = [];
   private syncCleanupCallbacks: Array<() => void> = [];
+  private readonly unconfirmedBackendCleanups = new Set<() => Promise<void>>();
   sandboxStatus?: RuntimeSandboxStatus;
   /** Factory installed by the runtime host; never reloads components from disk. */
   createRunCapabilityView?: (
@@ -130,6 +132,31 @@ export class NodeRuntimeResources {
   ): void {
     this.cleanupCallbacks.push(cleanup);
     if (cleanupSync) this.syncCleanupCallbacks.push(cleanupSync);
+  }
+
+  addBackendCleanup(cleanup: () => Promise<void>, cleanupSync?: () => void): void {
+    this.addCleanup(async () => {
+      try {
+        await cleanup();
+      } catch (error) {
+        this.unconfirmedBackendCleanups.add(cleanup);
+        throw error;
+      }
+    }, cleanupSync);
+  }
+
+  /** Only retry teardown that can still confirm the exit of its original backend. */
+  pendingBackendCleanup(): (() => Promise<void>) | undefined {
+    if (!this.unconfirmedBackendCleanups.size) return undefined;
+    return async () => {
+      const results = await Promise.allSettled([...this.unconfirmedBackendCleanups].map(async cleanup => {
+        await cleanup();
+        this.unconfirmedBackendCleanups.delete(cleanup);
+      }));
+      const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+      if (failures.length === 1) throw failures[0];
+      if (failures.length) throw new AggregateError(failures, "Plugin backend cleanup failed");
+    };
   }
 
   async close(): Promise<void> {

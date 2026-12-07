@@ -5,12 +5,13 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { getInstalledPluginStorePath, type McpServerConfig } from "@vykor/host-config";
 
-import { computePluginBehaviorDigest, installedPluginKey, loadNativePlugin, updateInstalledPluginStore, validateNativePlugin, type LoadedNativePlugin } from "@vykor/plugins";
+import { computePluginBehaviorDigest, installLocalNativePlugin, installedPluginKey, loadNativePlugin, updateInstalledPluginStore, validateNativePlugin, type LoadedNativePlugin } from "@vykor/plugins";
 import { SkillRegistry } from "@vykor/skills";
 import { createVykorRuntime } from "../../runtime/default-runtime.js";
 import { installRuntimeIntegrations } from "../../runtime/runtime-integrations.js";
 import { createPluginCapabilityInventory } from "../plugin-capability-inventory.js";
 import { deriveChildCapabilityView } from "../../children/child-agent-options.js";
+import { NativeToolHost } from "../native-tools/tool-host.js";
 
 const roots: string[] = [];
 const runtimes: RuntimeBundle[] = [];
@@ -102,6 +103,99 @@ const readyServer: McpServerConfig = { type: "stdio", command: process.execPath,
   });
 `] };
 const brokenServer: McpServerConfig = { type: "stdio", command: process.execPath, args: ["-e", "process.exit(23)"] };
+
+it("keeps the current backend until an explicit stop and can restore the original installation", async () => {
+  const id = "dev.refreshable";
+  const first = await plugin(id, nativeSource, { added: readyServer });
+  writeFileSync(join(first.root, ".vykor-plugin/plugin.json"), JSON.stringify({
+    ...first.manifest, components: { ...first.manifest.components, skills: ["./skill.md"], agents: ["./worker.md"] },
+  }));
+  writeFileSync(join(first.root, "skill.md"), "---\nname: refresh-skill\ndescription: Refresh fixture\n---\nA fixture skill.");
+  writeFileSync(join(first.root, "worker.md"), "---\nname: child\ndescription: Refresh fixture\n---\nA fixture child.");
+  const replacement = await plugin(id, nativeSource.replace("ReadyTool", "NewTool"), { added: readyServer });
+  const { runtime, pluginSelection, refreshInstalledPlugins, stopInstalledPlugin } = await install([]);
+  const installVersion = (source: LoadedNativePlugin) => installLocalNativePlugin({
+    sourcePath: source.root, cwd: first.root, scope: "user", approvedPermissions: [],
+  });
+
+  expect(pluginSelection.candidates).toEqual([]);
+  await expect(installVersion(first)).resolves.toMatchObject({ status: "installed" });
+  await refreshInstalledPlugins();
+  const old = runtime.createRunCapabilityView!(id);
+  expect([...old.tools.keys()]).toEqual(expect.arrayContaining(["ReadyTool", "mcp__added__ping"]));
+  expect(old.skills.has("refresh-skill")).toBe(true);
+  expect(old.agents.has(`${id}:child`)).toBe(true);
+  const connection = runtime.mcpManager!.getConnection("added");
+  expect(connection?.status).toBe("connected");
+
+  await expect(installVersion(replacement)).resolves.toMatchObject({ status: "installed" });
+  await expect(refreshInstalledPlugins()).rejects.toThrow("must stop before replacement");
+  expect(runtime.createRunCapabilityView!(id).tools.get("ReadyTool")).toMatchObject({
+    definitionIdentity: old.tools.get("ReadyTool")!.definitionIdentity,
+  });
+  expect(runtime.mcpManager!.getConnection("added")).toBe(connection);
+
+  await expect(installVersion(first)).resolves.toMatchObject({ status: "installed" });
+  await stopInstalledPlugin(id);
+  expect(pluginSelection.candidates.some(candidate => candidate.pluginId === id)).toBe(false);
+  expect(runtime.mcpManager!.getConnection("added")).toBeUndefined();
+  await refreshInstalledPlugins();
+  expect(runtime.createRunCapabilityView!(id).tools.has("ReadyTool")).toBe(true);
+  expect(runtime.mcpManager!.getConnection("added")).not.toBe(connection);
+
+  const restored = runtime.mcpManager!.getConnection("added");
+  vi.spyOn(runtime.mcpManager!, "disconnect").mockRejectedValueOnce(new Error("stop unconfirmed"));
+  await expect(stopInstalledPlugin(id)).rejects.toThrow("stop unconfirmed");
+  await refreshInstalledPlugins();
+  expect(pluginSelection.candidates.some(candidate => candidate.pluginId === id)).toBe(false);
+  expect(runtime.mcpManager!.getConnection("added")).toBe(restored);
+
+  const stopNative = vi.spyOn(NativeToolHost.prototype, "stop").mockRejectedValueOnce(new Error("native stop unconfirmed"));
+  try {
+    await expect(stopInstalledPlugin(id)).rejects.toThrow("native stop unconfirmed");
+    await refreshInstalledPlugins();
+    expect(pluginSelection.candidates.some(candidate => candidate.pluginId === id)).toBe(false);
+    await stopInstalledPlugin(id);
+    expect(stopNative).toHaveBeenCalledTimes(2);
+  } finally { stopNative.mockRestore(); }
+  await expect(installVersion(replacement)).resolves.toMatchObject({ status: "installed" });
+  await refreshInstalledPlugins();
+  const current = runtime.createRunCapabilityView!(id);
+  expect(current.tools.has("ReadyTool")).toBe(false);
+  expect(current.skills.has("refresh-skill")).toBe(false);
+  expect(current.agents.has(`${id}:child`)).toBe(false);
+  expect([...current.tools.keys()]).toEqual(expect.arrayContaining(["NewTool", "mcp__added__ping"]));
+  expect(runtime.mcpManager!.getConnection("added")).not.toBe(connection);
+});
+
+it("retries a plugin's MCP registration without restarting its native tools", async () => {
+  const id = "dev.retry-registration";
+  const installed = await plugin(id, nativeSource, { added: readyServer });
+  const { runtime, pluginSelection, refreshInstalledPlugins } = await install([]);
+  const toolName = "mcp__added__ping";
+  runtime.toolRegistry.register({
+    name: toolName,
+    description: "Temporary host tool",
+    inputSchema: { type: "object" },
+    async execute() { return { content: [] }; },
+  });
+  await expect(installLocalNativePlugin({
+    sourcePath: installed.root, cwd: installed.root, scope: "user", approvedPermissions: [],
+  })).resolves.toMatchObject({ status: "installed" });
+
+  await expect(refreshInstalledPlugins()).rejects.toThrow(/already registered/);
+  expect(pluginSelection.candidates).toEqual([]);
+  expect(runtime.mcpManager!.getConnection("added")).toBeUndefined();
+  const nativeTool = runtime.toolRegistry.get("ReadyTool");
+  expect(nativeTool).toBeDefined();
+
+  expect(runtime.toolRegistry.unregister?.(toolName)).toBe(true);
+  await refreshInstalledPlugins();
+  const view = runtime.createRunCapabilityView!(id);
+  expect(runtime.toolRegistry.get("ReadyTool")).toBe(nativeTool);
+  expect((await view.tools.get(toolName)!.invoke({}, { cwd: installed.root })).content)
+    .toEqual([{ type: "text", text: "pong" }]);
+});
 
 it.each([
   ["register exception", `export function registerTools() { throw new Error('registration exploded'); }`, /registration exploded/],

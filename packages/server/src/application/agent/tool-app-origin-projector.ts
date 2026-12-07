@@ -34,6 +34,13 @@ export class ToolAppOriginProjector {
     };
   }
 
+  readRunCapabilityView(sessionId: string, runId: string): AgentRunCapabilitySnapshot["capabilityView"] | undefined {
+    const snapshot = this.runs.get(runId)?.snapshot;
+    if (snapshot?.scope.sessionId === sessionId && !snapshot.scope.signal.aborted) {
+      return snapshot.capabilityView;
+    }
+  }
+
   started(event: Extract<AgentEvent, { type: "tool.started" }>): void {
     const captured = event.context.runId
       ? this.runs.get(event.context.runId)

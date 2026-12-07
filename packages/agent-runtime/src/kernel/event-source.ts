@@ -61,6 +61,7 @@ export class AgentEventBus implements AgentEventSource {
   async emit(
     input: AgentEventInput,
     context: AgentEventContext,
+    afterSinks?: () => void | Promise<void>,
   ): Promise<AgentEvent> {
     const event = {
       ...input,
@@ -78,7 +79,7 @@ export class AgentEventBus implements AgentEventSource {
           throw new AgentEventDeliveryError(error, event);
         }
       }
-      for (const sink of [...this.reliableSinks]) {
+      for (const sink of [...this.reliableSinks, ...(afterSinks ? [afterSinks] : [])]) {
         try { await sink(event); }
         catch (error) {
           if (isAgentExecutionLimitError(error)) throw error;

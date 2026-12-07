@@ -1,5 +1,5 @@
 import type {HostedAgent} from "@vykor/agent-runtime";
-import { assembleContextUsageSnapshot, createTip, messagesToLedgerSegments, toolSchemasToLedgerSegments, type ContextUsageSnapshot, type ToolSchemaInput } from "@vykor/core";
+import { assembleContextUsageSnapshot, createTip, messagesToLedgerSegments, toolSchemasToLedgerSegments, type ContextUsageSnapshot, type ToolSchemaInput } from "@vykor/core/context-budget";
 import { type ToolRegistrationSource } from "@vykor/agent-contracts";
 import { type ContextLedgerSegment, type Message } from "@vykor/agent-contracts";
 import { type Settings } from "@vykor/host-config";

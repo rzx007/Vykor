@@ -48,7 +48,7 @@ export interface SessionPluginAppServiceOptions {
   store: Pick<SessionStore, "sessions" | "conversations" | "runs" | "pluginApps" | "transaction">;
   catalogue: SessionPluginAppCatalogue;
   leaseAuthority: PluginAppLeaseAuthority;
-  resolveCurrent(session: SessionRecord, app: PluginAppRecord): Promise<PluginAppCurrentFacts>;
+  resolveCurrent(session: SessionRecord, app: PluginAppRecord, opening?: boolean): Promise<PluginAppCurrentFacts>;
   /** Must validate trusted Run provenance as well as executionState. Missing/unverifiable => undefined. */
   readExecutionState(run: SessionRunRecord, app: PluginAppRecord): PluginAppExecutionState | undefined;
   listTools?(app: PluginAppRecord, lease: PluginAppRuntimeLease): import("@vykor/plugin-contracts/runtime").PluginAppToolDescriptor[];
@@ -97,29 +97,42 @@ export class SessionPluginAppService {
     const logicalKey = createHash("sha256").update(JSON.stringify([identity, resourceUri, origin])).digest("hex");
     const input: CreatePluginAppInput = { ...identity, sessionId, resourceUri, origin, logicalKey };
     const existing = this.options.store.pluginApps.findByLogicalKey(sessionId, logicalKey);
-    const candidate: PluginAppRecord = existing ?? { ...input, id: randomUUID(), status: "open", controlRevision: 0, createdAt: Date.now(), updatedAt: Date.now() };
-    const facts = await this.options.resolveCurrent(session, candidate);
+    if (existing?.status === "revoked") throw new ApplicationError(409, "已撤销的应用不能重新打开");
+    const candidate: PluginAppRecord = existing ? { ...existing, status: "open" }
+      : { ...input, id: randomUUID(), status: "open", controlRevision: 0, createdAt: Date.now(), updatedAt: Date.now() };
+    const facts = await this.options.resolveCurrent(session, candidate, true);
     // Reopening checks current install approval even when an earlier lease still exists.
     if (!facts.enabled || !facts.renderApproved || facts.snapshot !== "valid" || !facts.resourceAvailable)
       throw new ApplicationError(409, "应用来源或页面权限已变化，请检查插件设置");
-    const { app, openedByRequest } = this.options.store.transaction(() => {
-      this.assertMutable(this.session(sessionId));
-      for (const prior of this.options.store.pluginApps.list(sessionId)) {
-        if (prior.pluginId === descriptor.pluginId && prior.logicalKey !== logicalKey
-          && (prior.pluginVersion !== descriptor.pluginVersion || prior.pluginDigest !== descriptor.pluginDigest || (prior.backendId === descriptor.backendId && prior.definitionDigest !== descriptor.definitionDigest) || sameOrigin(prior.origin, origin))) {
-          this.options.store.pluginApps.revoke(prior.id);
-          this.options.leaseAuthority.revoke({ sessionId: prior.sessionId, appId: prior.id });
+    try {
+      const { app, openedByRequest } = this.options.store.transaction(() => {
+        this.assertMutable(this.session(sessionId));
+        for (const prior of this.options.store.pluginApps.list(sessionId)) {
+          if (prior.pluginId === descriptor.pluginId && prior.logicalKey !== logicalKey
+            && (prior.pluginVersion !== descriptor.pluginVersion || prior.pluginDigest !== descriptor.pluginDigest || (prior.backendId === descriptor.backendId && prior.definitionDigest !== descriptor.definitionDigest) || sameOrigin(prior.origin, origin))) {
+            this.options.store.pluginApps.revoke(prior.id);
+            this.options.leaseAuthority.revoke({ sessionId: prior.sessionId, appId: prior.id });
+          }
         }
+        const current = this.options.store.pluginApps.findByLogicalKey(sessionId, logicalKey);
+        if (current?.status === "revoked") throw new ApplicationError(409, "已撤销的应用不能重新打开");
+        const openCount = this.options.store.pluginApps.list(sessionId).filter(item => item.status === "open").length;
+        if ((!current || current.status !== "open") && openCount >= MAX_SESSION_PLUGIN_APPS) throw new ApplicationError(409, "当前会话打开的应用过多");
+        // This fact belongs to this exact transaction, not a later renderer lookup.
+        const openedByRequest = !current || current.status === "closed";
+        return { app: current ? this.options.store.pluginApps.reopen(current.id) : this.options.store.pluginApps.create({ ...input, id: candidate.id }), openedByRequest };
+      });
+      if (app.id !== candidate.id) {
+        this.options.leaseAuthority.revoke({ sessionId, appId: candidate.id });
+        return { ...await this.prepare({ sessionId, appId: app.id }), openedByRequest };
       }
-      const current = this.options.store.pluginApps.findByLogicalKey(sessionId, logicalKey);
-      if (current?.status === "revoked") throw new ApplicationError(409, "已撤销的应用不能重新打开");
-      const openCount = this.options.store.pluginApps.list(sessionId).filter(item => item.status === "open").length;
-      if ((!current || current.status !== "open") && openCount >= MAX_SESSION_PLUGIN_APPS) throw new ApplicationError(409, "当前会话打开的应用过多");
-      // This fact belongs to this exact transaction, not a later renderer lookup.
-      const openedByRequest = !current || current.status === "closed";
-      return { app: current ? this.options.store.pluginApps.reopen(current.id) : this.options.store.pluginApps.create({ ...input, id: candidate.id }), openedByRequest };
-    });
-    return { ...this.response(app, facts), openedByRequest };
+      return { ...this.response(app, facts), openedByRequest };
+    } catch (error) {
+      if (this.options.store.pluginApps.get(candidate.id)?.status !== "open") {
+        this.options.leaseAuthority.revoke({ sessionId, appId: candidate.id });
+      }
+      throw error;
+    }
   }
   close(sourceValue: PluginAppSource, value: unknown): PluginAppRecord {
     const { expectedRevision } = parseClosePluginAppInput(value);
@@ -142,7 +155,10 @@ export class SessionPluginAppService {
   async prepare(source: PluginAppSource): Promise<PluginAppResponse> {
     const before = this.app(source);
     const facts = await this.options.resolveCurrent(this.session(before.sessionId), before);
-    return this.response(this.app(source), facts);
+    const app = this.app(source);
+    if (before.controlRevision !== app.controlRevision && (before.status !== app.status || !isCurrent(facts)))
+      throw new ApplicationError(409, "应用状态已变化，请重试");
+    return this.response(app, facts);
   }
   async prepareForHost(source: PluginAppSource, modelReady: (sessionId: string) => Promise<boolean>): Promise<PluginAppResponse & { modelReady: boolean }> {
     const app = this.app(source);
@@ -201,7 +217,7 @@ export class SessionPluginAppService {
     if (availability.canReadResource && app.status === "open" && facts.backendGeneration && isCurrent(facts)) {
       lease = this.options.leaseAuthority.issue(app, facts.backendGeneration);
       if (lease.backendGeneration !== facts.backendGeneration || !this.validLease(app, facts, lease)) throw new ApplicationError(409, "应用运行凭证已失效");
-    } else this.options.leaseAuthority.revoke({ sessionId: app.sessionId, appId: app.id });
+    }
     return { source: { sessionId: app.sessionId, appId: app.id }, app, availability, ...(lease ? { lease: { ...lease } } : {}),
       tools: availability.canInvokeTools && lease ? this.options.listTools?.(app, lease) ?? [] : [] };
   }

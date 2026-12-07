@@ -5,6 +5,7 @@ import type { PermissionRequestRecord, SessionRecord, SessionRunRecord } from "@
 import { goalBudgetStopCode, type GoalOperations, type SessionStore } from "@vykor/services";
 import { parseGoalActionInput } from "@vykor/domain-contracts/goals";
 import { AgentExecutionLimitError } from "@vykor/agent-contracts";
+import type { DaemonOperationGate } from "../../control/daemon-operation-gate.js";
 import type { SessionOperationRunner } from "../session-operation-runner.js";
 import type { AdmitPromptInput } from "../execution/run-admission-service.js";
 import type { SessionEventPublisher } from "../transcript/session-event-publisher.js";
@@ -39,6 +40,7 @@ export class SessionGoalService {
         list(options?: { sessionId?: string; status?: "pending" | "approved" | "denied" | "expired" }): PermissionRequestRecord[];
       };
       goals: GoalOperations;
+      operationGate: Pick<DaemonOperationGate, "accepting" | "enter">;
       operationRunner: Pick<SessionOperationRunner, "run">;
       admission: Pick<RunAdmissionService, "persistGoalRun" | "persistGoalInput" | "dispatchPersistedRun" | "isRunQueuedOrRunning"> & Partial<Pick<RunAdmissionService, "captureUserInputPreparation">>;
       control: Pick<RunControlService, "cancelGoalRuns" | "waitForRuns" | "hasUserWork" | "stopGoalChildren">;
@@ -51,6 +53,8 @@ export class SessionGoalService {
     this.control = context.control;
     this.waitObserver = new GoalExternalWaitObserver({
       goals: context.goals,
+      sessions: context.sessions,
+      operationGate: context.operationGate,
       waitVerifier: context.waitVerifier,
       onWaitResult: (goalId, wait, check) => this.settleExternalWait(goalId, wait, check),
     });

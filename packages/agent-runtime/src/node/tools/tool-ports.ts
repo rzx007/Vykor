@@ -1,6 +1,7 @@
 import { ChannelConfigStore } from "@vykor/auth";
 import { getSkillsDir, loadSettings, updateSettings } from "@vykor/host-config";
-import { McpClientManager } from "@vykor/mcp";
+import type { RunMcpServerBinding } from "../runtime/node-runtime-resources.js";
+import type { NodeMcpAuthHost } from "../mcp/mcp-auth.js";
 import {
   SkillRegistry,
   createSkillRegistrySnapshot,
@@ -48,32 +49,36 @@ export function createNodeConfigPort(): ConfigToolPort {
   };
 }
 
-export function createNodeMcpPort(
-  manager?: McpClientManager,
-  auth?: import("@vykor/tools").McpAuthHost,
-  servers?: ReadonlySet<string>,
-  authServers: ReadonlySet<string> | undefined = servers,
-): McpToolPort {
-  const permits = (name: string) => !servers || servers.has(name);
+export function createNodeMcpPort({
+  servers = [],
+  auth,
+  authServers,
+}: {
+  servers?: Iterable<RunMcpServerBinding>;
+  auth?: NodeMcpAuthHost;
+  authServers?: Iterable<RunMcpServerBinding>;
+} = {}): McpToolPort {
+  const selected = [...servers];
+  const resources = new Map(selected.flatMap(server =>
+    server.resources ? [[server.serverName, server.resources] as const] : [],
+  ));
+  const authConfigs = new Map([...(authServers ?? selected)].map(server => [server.serverName, server.definition]));
   return {
     listResources() {
-      return servers?.size === 0
-        ? undefined
-        : manager
-            ?.getConnectedResources()
-            .filter((resource) => permits(resource.serverName));
+      if (resources.size > 0) return [...resources.values()].flatMap(access => access.list());
     },
     async readResource(serverName, uri, context) {
-      if (!manager || !permits(serverName))
-        throw new Error("MCP server not available in this Run");
-      return manager.readResource(serverName, uri, context.abortSignal);
+      const access = resources.get(serverName);
+      if (!access) throw new Error("MCP server not available in this Run");
+      return access.read(uri, context.abortSignal);
     },
     async configureAuth(input) {
-      if (!auth || (authServers && !authServers.has(input.serverName)))
+      const config = authConfigs.get(input.serverName);
+      if (!auth || !config)
         throw new Error(
           "MCP auth is not available in this Run. No auth was saved and no MCP server was reconnected.",
         );
-      return auth.configure(input);
+      return auth.configure(input, config);
     },
   };
 }

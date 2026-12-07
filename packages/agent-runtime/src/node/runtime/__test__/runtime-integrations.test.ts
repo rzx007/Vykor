@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ActiveMcpRuntimeHandle, McpRuntimeRegistry } from "@vykor/mcp";
 import type { McpOAuthCredentialRecord, McpServerConfig, McpServerIdentity } from "@vykor/host-config";
+import { loadSettings, saveProjectSettings, saveSettings } from "@vykor/host-config";
 import { McpClientManager, McpOAuthRuntime } from "@vykor/mcp";
 
 import {
@@ -8,6 +12,7 @@ import {
   resolvePluginMcpEnvironment,
   filterEnabledMcpServers,
   selectMcpServersForEnvironment,
+  type CreateMcpRuntimeHandleInput,
   type McpConnectionSource,
 } from "../runtime-integrations.js";
 import { createDefaultNodeAgent } from "../../agent/default-agent.js";
@@ -24,10 +29,45 @@ it("resolves exact plugin workspace/session placeholders without interpolating a
 });
 
 describe("MCP execution domains", () => {
+  it("honors an owning project's empty MCP list when reconciling a worktree", async () => {
+    const projectRoot = await mkdtemp(join(tmpdir(), "vk-worktree-mcp-"));
+    const cwd = join(projectRoot, "worktree");
+    vi.stubEnv("VYKOR_CONFIG_DIR", join(projectRoot, "config"));
+    const prepare = vi.spyOn(McpClientManager.prototype, "prepareConnection").mockRejectedValue(new Error("fixture"));
+    let agent: Awaited<ReturnType<typeof createDefaultNodeAgent>> | undefined;
+    let handle: ActiveMcpRuntimeHandle | undefined;
+    const registry = {
+      register: (value: ActiveMcpRuntimeHandle) => { handle = value; return () => undefined; },
+      currentGeneration: () => 0,
+      currentNamedGeneration: () => 0,
+    } as McpRuntimeRegistry;
+    try {
+      await mkdir(cwd);
+      await saveProjectSettings({ mcpServers: {} }, projectRoot);
+      const settings = await loadSettings(undefined, { includeProject: true, projectRoot });
+      agent = await createDefaultNodeAgent({
+        cwd, mcpSettingsRoot: projectRoot, settings, pluginsEnabled: false,
+        mcpRuntimeRegistry: registry, capabilityOverrides: { terminal: false, memory: false },
+      });
+      await saveSettings({ ...settings, mcpServers: { remote: SERVERS.remote } });
+      await handle!.reconcileGlobal("remote", 0);
+      expect(prepare).not.toHaveBeenCalled();
+    } finally {
+      await agent?.close();
+      prepare.mockRestore();
+      vi.unstubAllEnvs();
+      await rm(projectRoot, { recursive: true, force: true });
+    }
+  });
+
   it("starts an ordinary daemon run before a slow optional MCP finishes", async () => {
     const slow = Promise.withResolvers<never>();
+    const connectionSignal = Promise.withResolvers<AbortSignal>();
     const prepare = vi.spyOn(McpClientManager.prototype, "prepareConnection")
-      .mockImplementation(() => slow.promise);
+      .mockImplementation((_name, _config, signal) => {
+        connectionSignal.resolve(signal!);
+        return slow.promise;
+      });
     const recordFailure = vi.spyOn(McpClientManager.prototype, "recordFailedConnection");
     const streamMessage = vi.fn(async function* () {
       yield { type: "text_delta" as const, delta: "ready" };
@@ -57,9 +97,12 @@ describe("MCP execution domains", () => {
       ]);
       expect((await agent.runMessage("hello")).status).toBe("completed");
       expect(streamMessage).toHaveBeenCalledOnce();
-      await agent.close();
+      const signal = await connectionSignal.promise;
+      const closing = agent.close();
+      await vi.waitFor(() => expect(signal.aborted).toBe(true));
       slow.reject(new Error("late failure"));
       await expect(slow.promise).rejects.toThrow("late failure");
+      await closing;
       expect(recordFailure).not.toHaveBeenCalled();
     } finally {
       // Release the simulated connection even if startup still blocks on MCP.
@@ -154,10 +197,14 @@ function createHandle(options: {
   source?: McpConnectionSource;
   projectOverrides?: boolean;
   globalConfig?: McpServerConfig | undefined;
+  resolveGlobalServer?: () => Promise<McpServerConfig | undefined>;
 } = {}) {
-  const stageAndActivate = vi.fn(async () => undefined);
+  const stageAndActivate = vi.fn<CreateMcpRuntimeHandleInput["stageAndActivate"]>(async () => undefined);
   const disconnectServer = vi.fn(async () => undefined);
-  const rememberServerConfig = vi.fn();
+  const mcpServers: Record<string, McpServerConfig> = {
+    linear: (options.config ?? { type: "http", url: "https://mcp.linear.app/mcp", oauth: { scopes: ["read"] } }) as McpServerConfig,
+  };
+  const rememberServerConfig = vi.fn((name: string, config: McpServerConfig) => { mcpServers[name] = config; });
   const forgetServerConfig = vi.fn();
   const registry = {
     register: vi.fn(() => () => undefined),
@@ -171,13 +218,7 @@ function createHandle(options: {
     sessionId: "session-1",
     cwd: "D:/project",
     identityFor: (name) => (name === "linear" ? linearIdentity : undefined),
-    mcpServers: {
-      linear: (options.config ?? {
-        type: "http",
-        url: "https://mcp.linear.app/mcp",
-        oauth: { scopes: ["read"] },
-      }) as never,
-    },
+    mcpServers,
     mcpManager,
     oauthRuntime: new McpOAuthRuntime({ store: {
       get: vi.fn(async () => { options.onCredentialGet?.(); return options.credential; }),
@@ -189,9 +230,9 @@ function createHandle(options: {
     rememberServerConfig,
     forgetServerConfig,
     projectOverridesMcpServers: async () => options.projectOverrides ?? false,
-    resolveGlobalServer: async () => options.globalConfig,
+    resolveGlobalServer: options.resolveGlobalServer ?? (async () => options.globalConfig),
   });
-  return { handle, stageAndActivate, disconnectServer, rememberServerConfig, forgetServerConfig, registry };
+  return { handle, mcpServers, stageAndActivate, disconnectServer, rememberServerConfig, forgetServerConfig, registry };
 }
 
 describe("createMcpRuntimeHandle", () => {
@@ -368,6 +409,19 @@ describe("createMcpRuntimeHandle.reconcileGlobal", () => {
     expect(stageAndActivate).toHaveBeenCalledWith("linear", next, expect.any(Function));
   });
 
+  it("drops a staged global connection if MCP auth publishes a new definition", async () => {
+    const config: McpServerConfig = { type: "http", url: "https://mcp.linear.app/mcp" };
+    const { handle, mcpServers, stageAndActivate } = createHandle({ globalConfig: config });
+    stageAndActivate.mockImplementationOnce(async (name, _config, isCurrent) => {
+      expect(isCurrent()).toBe(true);
+      mcpServers[name] = { ...config, headers: { Authorization: "Bearer fixture" } };
+      expect(isCurrent()).toBe(false);
+    });
+
+    await handle.reconcileGlobal("linear", 3);
+    expect(stageAndActivate).toHaveBeenCalledOnce();
+  });
+
   it("disconnects but does not reconnect a disabled server", async () => {
     const disabled: McpServerConfig = {
       type: "http",
@@ -423,6 +477,23 @@ describe("createMcpRuntimeHandle.reconcileGlobal", () => {
 
     expect(disconnectServer).not.toHaveBeenCalled();
     expect(rememberServerConfig).not.toHaveBeenCalled();
+    expect(stageAndActivate).not.toHaveBeenCalled();
+  });
+
+  it("leaves a name acquired by a plugin during a global settings read alone", async () => {
+    const started = Promise.withResolvers<void>();
+    const settings = Promise.withResolvers<McpServerConfig>();
+    const options = { source: "unknown" as McpConnectionSource, resolveGlobalServer() {
+      started.resolve();
+      return settings.promise;
+    } };
+    const { handle, disconnectServer, stageAndActivate } = createHandle(options);
+    const reconcile = handle.reconcileGlobal("linear", 3);
+    await started.promise;
+    options.source = "plugin";
+    settings.resolve(current);
+    await reconcile;
+    expect(disconnectServer).not.toHaveBeenCalled();
     expect(stageAndActivate).not.toHaveBeenCalled();
   });
 

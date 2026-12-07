@@ -13,7 +13,7 @@ function fixture(withCatalog = true) {
   const validated: string[] = [];
   const pluginSelection = { candidates: [candidate], validate: async (item: typeof candidate) => { validated.push(item.pluginId); } };
   const agent = createAssembledAgent({ runtime, ...(withCatalog ? { pluginSelection } : {}),
-    session: { id: "s1", getHistory: () => [] } as any, mcpConnections: () => [], eventBus: new AgentEventBus(), effects: {} as any,
+    sessionId: "s1", mcpConnections: () => [], eventBus: new AgentEventBus(), effects: {} as any,
     childManager: {} as any, childDirectory: {} as any, capabilities: {
       terminal: disabledCapability(), backgroundShell: disabledCapability(), jobs: disabledCapability(),
       memory: disabledCapability(), childEnvironment: disabledCapability(),

@@ -25,6 +25,7 @@ import {
   decodeDaemonAgentSettlement,
   projectionSettlementInput,
   recoverProjectionSettlements,
+  terminalRunDeliveryPatch,
 } from "./projection-settlement-recovery.js";
 
 import { childTaskResultPatch } from "./child-task-result.js";
@@ -902,13 +903,9 @@ export class DaemonAgentEventProjector {
         }
         const existingRun = this.context.store.runs.getRun(runId);
         const metadataPatch: Record<string, unknown> = { toolGeneration: [], terminalFrameworkEventId: event.id,
-          terminalOutput: event.data.output ?? "", ...((failed || interrupted) ? { childFailure: childFailureFromEvent(event) } : {}) };
-        if (event.type === "run.completed" && event.data.delivery) {
-          metadataPatch.delivery = structuredClone(event.data.delivery);
-        } else if (existingRun?.metadata.delivery !== undefined) {
-          // Caller metadata is not a Kernel delivery receipt and must not reach Goal settlement.
-          metadataPatch.delivery = null;
-        }
+          terminalOutput: event.data.output ?? "", ...((failed || interrupted) ? { childFailure: childFailureFromEvent(event) } : {}),
+          ...terminalRunDeliveryPatch(event, existingRun?.metadata.delivery),
+        };
         if (event.type === "run.completed" && event.data.stopReason) {
           metadataPatch.stopReason = event.data.stopReason;
         }

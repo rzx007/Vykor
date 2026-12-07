@@ -22,7 +22,11 @@ export class SessionOperationRunner {
 
   constructor(private readonly context: SessionOperationRunnerContext) {}
 
-  async run<T>(sessionId: string, work: () => Promise<T>): Promise<T> {
+  async run<T>(
+    sessionId: string,
+    work: () => Promise<T>,
+    options?: { onBlocked?(error: SessionApplicationError): T },
+  ): Promise<T> {
     const previous = this.lanes.get(sessionId) ?? Promise.resolve();
     let releaseLane!: () => void;
     const current = new Promise<void>((resolve) => {
@@ -45,7 +49,9 @@ export class SessionOperationRunner {
         });
       } catch (error) {
         if (error instanceof DaemonOperationUnavailableError) {
-          throw new SessionApplicationError(409, error.message);
+          const unavailable = new SessionApplicationError(409, error.message);
+          if (error.reason === "blocked" && options?.onBlocked) return options.onBlocked(unavailable);
+          throw unavailable;
         }
         throw error;
       }

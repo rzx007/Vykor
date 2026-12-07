@@ -91,6 +91,7 @@
 
 本节描述目标与验收要求，不代表代码已经实现；不能从创建日期或文件名推断完成状态。
 
+- [Agent Core 职责与入口收敛](./superpowers/plans/2026-12-05-agent-core-responsibility-convergence.md)记录从真实运行路径、公开入口到 Node 装配和循环策略的分阶段计划与验收。
 - [Daemon 平台能力统一到 `@rzx/client` 的迁移计划](./superpowers/plans/2026-12-02-daemon-platform-client-unification.md)记录各 Main 目录的实际职责、定时任务先读后写、旧管理包退役及原生边界的验收。
 - [Vykor 普通会话直连 daemon 的迁移方案](./superpowers/specs/2026-11-30-desktop-daemon-direct-connection.md)记录独立 Web 与 Desktop 的共用调用链、OpenCode 风格 SDK，以及四个阶段的验收和回退方式。
 - [Agent 浏览器操作与可重跑流程需求](./browser-agent-requirements.md)与[实施计划](./superpowers/plans/2026-11-17-browser-agent-and-replay.md)涵盖网页观察、操作与核验、从聊天保存和换参重跑，以及桌面验收标准。

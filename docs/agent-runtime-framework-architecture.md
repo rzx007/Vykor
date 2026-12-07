@@ -8,10 +8,11 @@
 >
 > 框架和 daemon 各管什么，见 [Agent Framework Capability Boundary](./agent-framework-capability-boundary.md)。
 > daemon 如何托管 agent，见 [Daemon Application Architecture](./daemon-application-architecture.md)。
+> 职责与入口的改造阶段见 [Agent Core 实施计划](./superpowers/plans/2026-12-05-agent-core-responsibility-convergence.md)。
 
 ## 一句话模型
 
-把整套东西想成：
+一次用户提交创建一个 Run。一个 Run 可以有多个模型回合，每个回合生成一次模型回复并处理随后的工具调用。一次逻辑请求可能在传输失败后重试。工具结果写入活跃历史，再交给下一次请求。
 
 ```text
 VykorAgent = 对话引擎执行接口 + 当前这一轮运行 + 子 agent 目录
@@ -46,7 +47,7 @@ await agent.close();
 | `AgentChildManager` | `packages/agent-runtime/src/kernel/children/child-agent.ts` | 管当前 agent **直接创建** 的子 agent：创建、运行、关闭 |
 | `AgentChildRegistry` | `packages/agent-runtime/src/kernel/children/child-registry.ts` | 整棵子树共用的「按 ID 查 handle」目录 |
 | child environment | `packages/agent-runtime/src/kernel/children/child-environment.ts` | 给子 agent 申请/释放工作目录（worktree） |
-| `AgentSession` | `packages/core/src/session/agent-session.ts` | 对 QueryEngine 的薄包装 |
+| `AgentSession` | `packages/core/src/session/agent-session.ts` | Core 直接调用的可选包装，为引擎指定会话 ID 并转发消息和历史操作 |
 | `QueryEngine` | `packages/core/src/engine/query-engine.ts` | 真正跑「模型 ↔ 工具」循环，并维护历史 |
 | AgentDefinition / TeamRegistry | `packages/coordinator/src/definitions/`、`src/teams/` | 唯一角色类型与纯解析；团队由 Node 根树创建实例 |
 | WorkflowHost | `packages/agent-runtime/src/node/workflow/workflow-host.ts` | 持有活动 Workflow，负责取消、worker 收尾与保存终态 |
@@ -58,22 +59,38 @@ await agent.close();
 ```mermaid
 flowchart TD
   Create["createDefaultNodeAgent(options)"]
-  Runtime["内部默认组装"]
-  MCP["MCP / 扩展 / memory"]
-  Session["createAgentSession(QueryEngine)"]
-  Bus["事件总线 + 权限回调"]
-  Children["AgentChildManager"]
-  Agent["VykorAgent"]
+  Shared["根树共享 · 事件总线、子目录、执行资源"]
+  Session["会话 · ID、目录、设置"]
+  Local["本机环境 · 工具、MCP、插件、记忆"]
+  Engine["QueryEngine · 活跃历史、模型与工具循环"]
+  Agent["NodeAgent · 执行接口和宿主操作"]
 
-  Create --> Runtime --> MCP --> Session
-  Create --> Bus
-  Session --> Children --> Agent
-  Bus --> Children
-  Bus --> Agent
+  Create --> Shared
+  Create --> Session
+  Session --> Local
+  Session --> Engine
+  Local --> Agent
+  Engine --> Agent
+  Shared --> Agent
 ```
 
 需要 Vykor 默认 Node 能力的应用调用 `createDefaultNodeAgent()`。它在内部组装：模型提供方、QueryEngine、工具、hooks、权限策略、prompt、skills、插件、MCP、memory、沙箱、事件/回调边界，以及子 agent 生命周期。只需要执行内核的宿主改用 `createAgentKernel()`，并显式提供引擎、通用 prepare/release、工具绑定和 effects。
 `createVykorRuntime()` 已不再从包的公开入口导出。
+
+## 状态与能力归属
+
+- QueryEngine 持有活跃消息和累计用量。Skill 说明、插件指引和记忆检索进入模型上下文，压缩按预算调整这份活跃历史。
+- Kernel 持有当前 Run、插话队列、工具执行结算和子 Agent 控制。需要审批时由宿主应答，工具统一走参数验证、权限和派发检查。
+- Node 持有本机工具、环境、插件及 MCP 连接。每次运行准备的是当前模型可用的工具，连接来源、目录和授权在实际执行时仍要核实。
+- Daemon 消费可靠事件，把会话和运行结果写入持久记录。Agent 重新创建时，Daemon 加载历史，必要时核对未确认的工具结果。
+
+## 从生产入口读源码
+
+1. 默认 Node 从 `createDefaultNodeAgent()` 进入。公开工厂创建根 Agent 树共享的资源，然后为当前会话装配 Agent。 [默认工厂](../packages/agent-runtime/src/node/agent/default-agent.ts)
+2. `composeVykorAgent()` 确定会话 ID 和工作目录，取得执行环境，接好查询引擎与本机能力。工厂提供的环境保持原对象。运行时接管前，组装阶段持有环境的失败回滚；接管后，由运行资源释放。 [会话组装](../packages/agent-runtime/src/node/agent/agent-composition.ts)
+3. `KernelAgent.submitMessage()` 返回本次运行的句柄。`FrameworkAgentRun` 先准备工具、确认启动并绑定派发检查，再开始读引擎事件。 [Kernel 提交](../packages/agent-runtime/src/kernel/agent.ts) · [Run 执行](../packages/agent-runtime/src/kernel/framework-agent-run.ts)
+4. `QueryEngine.submitMessage()` 准备请求、获取模型回复、处理工具调用。工具结果写回活跃历史，成为下一次模型请求的一部分。Shell 验收模块持有返工额度和成功工具证据，循环负责决定何时检查或继续。 [模型与工具循环](../packages/core/src/engine/query-engine.ts) · [Shell 验收](../packages/core/src/engine/tools/shell-completion-check.ts)
+5. 对插件应用的访问由 Node 应用目录核对定义、捕获后端并管理可撤销的静态资源。插件激活和 MCP 连接状态由运行集成层提供；目录读取实际当前来源。 [应用后端目录](../packages/agent-runtime/src/node/plugin-apps/plugin-app-backend-catalogue.ts)
 
 ## 定义、团队和 Workflow 的接线
 
@@ -83,31 +100,37 @@ Node 从用户目录和插件读取角色文件，交给 coordinator 的纯解�
 
 Workflow 工具校验参数后调用 WorkflowToolPort.invoke。Node WorkflowHost 先保存初始快照，再启动 coordinator 调度和 child worker；后续 JobRead/JobWait/JobCancel 使用同一 Host 的 owner 视图。独立 SDK 默认使用文件仓库，daemon 应用提供一个共享 SQLite Host。Agent 关闭自己的视图，根树关闭私有 Host，借用的应用 Host 由应用关闭。正式入口是 `@vykor/agent-runtime/node/workflow`。
 
-## 一轮 submitMessage
+## 一次 submitMessage
 
 ```mermaid
 sequenceDiagram
   participant Caller as 调用方
-  participant Agent as VykorAgent
-  participant Run as AgentRunHandle
-  participant Session as AgentSession
-  participant QE as QueryEngine
+  participant Agent as KernelAgent
+  participant Run as FrameworkAgentRun
+  participant Host as 宿主准备
+  participant Engine as QueryEngine
   participant Bus as AgentEventBus
 
   Caller->>Agent: submitMessage(内容, ids?)
-  Agent-->>Caller: AgentRunHandle（立刻返回）
+  Agent-->>Caller: 同步返回 AgentRunHandle
   Run->>Bus: input.accepted
+  Run->>Host: 准备本次工具范围和资源
+  Host-->>Run: 已准备的能力与释放函数
   Run->>Bus: run.started
-  Bus-->>Run: 「必须处理」的监听器处理完
+  Bus->>Host: 可靠事件保存后登记最终工具绑定
+  Host-->>Bus: 登记完成
+  Bus-->>Run: 启动事件已处理
+  Run->>Run: 绑定最终工具派发检查和结果存储
   Run-->>Caller: started 回执完成
-  Run->>Session: submitMessage(内容, execution)
-  Session->>QE: submitMessage(内容, execution)
-  loop 模型/工具回合
-    QE-->>Run: StreamEvent（仅内部）
-    Run->>Bus: 输出/工具/用量等对外事件
+  Run->>Engine: submitMessage(内容, execution)
+  loop 模型与工具回合
+    Engine-->>Run: StreamEvent
+    Run->>Bus: 输出、工具与用量事件
   end
+  Run->>Run: 等待实际调用结束并释放运行资源
+  Run-->>Caller: settled 确认执行停止
   Run->>Bus: run.completed / failed / interrupted
-  Bus-->>Run: 「必须处理」的监听器处理完
+  Bus-->>Run: 可靠监听器已处理终态
   Run-->>Caller: result 完成
 ```
 
@@ -117,7 +140,7 @@ sequenceDiagram
 - 同一个 agent **同时只能有一轮**根级运行。
 - 模型流式事件（`StreamEvent`）只在框架内部流转；外面只看 `AgentEvent`。
 - 结束类事件被「必须处理」的监听器消费完之后，`run.result` 才会完成。
-- `run.started` 同理：必须处理的监听器消费完后，`run.started` 回执才完成。这样子 agent / HTTP 调用方不会拿到「其实还没真正开跑」的 run。
+- 启动回执等待可靠 `run.started` 投递、宿主登记、最终工具派发检查和结果存储绑定。宿主登记从实际 Run 取得仍在使用的 Node 工具对象。同名替代工具拥有自己的来源。这样子 Agent / HTTP 调用方拿到的是已经准备好执行的 Run。
 - 监听器自己抛错，会让这一轮 run 失败；框架不会再通过**同一个已经失败的监听器**递归发结束事件。
 - `runMessage()` 只是 `await submitMessage(...).result` 的快捷写法。
 
@@ -240,7 +263,7 @@ daemon 在多客户端场景下还会额外加 session / cwd / 全局层面的�
 - 应用只通过 `onEvent`、`subscribe`、`requestPermission` 和各类 handle 接入。
 - 子 agent 递归继承同一套：模型客户端、必须处理的事件出口、旁观者流、权限回调。
 - 子 agent 递归共享同一棵「按 ID 查 handle」的目录，但**不共享** manager 的所有权（谁创建谁关闭）。
-- `AgentSession` 不再生成 ID、保存回调，或组装宿主环境。
+- 默认 Node 组装生成会话 ID，并交给引擎和运行层。直接调用 Core 时，`AgentSession` 仍可在调用方省略 ID 时创建自己的 ID。
 - 不存在对外的 daemon adapter、run host、或 child projection 公开 API。
 
 ## 模型尝试与资源所有权

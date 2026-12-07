@@ -18,7 +18,9 @@ export function captureMcpPluginAppBackend(input: PluginAppBackendCaptureInput &
   // Official page names remain the server's names; checked execution uses the captured registered name.
   const pageBindings = readonlyMap([...bindings].filter(([name]) => name.startsWith(prefix))
     .map(([name, binding]) => [name.slice(prefix.length), binding] as const));
-  return capturedBackend(input, Object.freeze({ kind: "mcp-server", ...input.resources }), pageBindings,
+  return capturedBackend(input, Object.freeze({ kind: "mcp-server", ...input.resources,
+    isCurrent: () => input.isInstallationCurrent?.() !== false && input.resources.isCurrent(),
+  }), pageBindings,
     captureAppToolBindings(input, names, input.serverId, true));
 }
 

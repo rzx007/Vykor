@@ -87,6 +87,22 @@ function createUsageRoutes(usage: ReturnType<typeof vi.fn>) {
 
 describe("user-scoped plugin mutation routes", () => {
   it.each([
+    ["/plugins/dev.example.plugin/disable", "POST"],
+    ["/plugins/dev.example.plugin", "DELETE"],
+  ])("reports that %s saved the change if runtime cleanup fails", async (path, method) => {
+    const context = createPluginRoutes();
+    context.closeAllRuntimes.mockRejectedValueOnce(new Error("backend close unconfirmed"));
+    const response = await context.routes.request(path, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ cwd: "C:/workspace" }),
+    });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({ code: "plugin_change_saved" });
+    expect(context.release).toHaveBeenCalledOnce();
+  });
+
+  it.each([
     ["/plugins/install-local", { sourcePath: "C:/plugin", scope: "user" }],
     ["/plugins/link-local", { sourcePath: "C:/plugin", scope: "user" }],
     ["/plugins/archive/install", { expectedArchiveDigest: "digest" }],
@@ -100,7 +116,7 @@ describe("user-scoped plugin mutation routes", () => {
     const routes = createServiceRoutes({
       pluginService: { list: async () => ({ plugins: [], warnings: [] }), setEnabled: vi.fn(),
         installLocal: install, installArchive: install, installGit: install },
-      pluginLifecycle: { withMutation },
+      pluginLifecycle: { tryWithMaintenance: withMutation },
       control: { ...createPluginControl(), acquireGlobalMutation, closeAllRuntimes, invalidateRuntimes },
     });
     const response = await routes.request(path, path === "/plugins/archive/install" ? archiveUpload({ approvedPermissions: [], ...source }) : {

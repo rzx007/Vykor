@@ -2,7 +2,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import type { ApprovalMode, ToolDefinition } from "@vykor/agent-contracts";
+import type { ExecutionEnvironmentHandle } from "@vykor/environment";
 import { ExecutionRuntimeOwner } from "@vykor/execution-node";
+import { createExecutionEnvironment, resolveExecutionEnvironmentConfig } from "@vykor/sandbox";
 import { createInProcessChildEnvironmentProvider } from "../../children/child-environment.js";
 import { createDefaultNodeAgent } from "../../agent/default-agent.js";
 import type { Settings } from "@vykor/host-config";
@@ -125,6 +128,61 @@ it("borrows an explicit environment across root and child without releasing it",
   expect(release).not.toHaveBeenCalled();
   await environment.release();
   expect(release).toHaveBeenCalledTimes(1);
+});
+
+it("uses an owned host environment's policy method after approval mode changes", async () => {
+  const cwd = process.cwd();
+  const sessionId = "host-environment-policy";
+  const base = await createExecutionEnvironment({
+    config: resolveExecutionEnvironmentConfig({ surface: "desktop_managed", settings, cwd }),
+    settings,
+    binding: { kind: "local", hostRoot: cwd, executionRoot: cwd },
+    sessionId,
+    userSkillsRoot: cwd,
+  });
+  const { withFullAccess: _localPolicy, ...ports } = base;
+  const release = vi.fn(() => base.release());
+  class HostEnvironmentPolicy {
+    #restrictedNetworkMode = "none";
+
+    withFullAccess(enabled: boolean): ExecutionEnvironmentHandle {
+      return {
+        ...ports,
+        info: { ...ports.info, networkMode: enabled ? "host" : this.#restrictedNetworkMode },
+      };
+    }
+  }
+  const environment = Object.assign(new HostEnvironmentPolicy(), ports, { release });
+  let approvalMode: ApprovalMode = "full_access";
+  const probe: ToolDefinition = {
+    name: "EnvironmentProbe",
+    description: "Reports the network policy applied to this tool call",
+    inputSchema: { type: "object" },
+    async execute(_input, context) {
+      return { content: [{ type: "text", text: context.environment!.info.networkMode }] };
+    },
+  };
+  const agent = await createDefaultNodeAgent({
+    cwd, settings, client, sessionId, capabilityOverrides, pluginsEnabled: false,
+    executionEnvironment: async () => environment,
+    ownsExecutionEnvironment: true,
+    readApprovalMode: () => approvalMode,
+    effects: { requestPermission: async () => ({ status: "approved" }) },
+    tools: [probe],
+  });
+  const tools = new Map([[probe.name, { definition: probe, invoke: probe.execute }]]);
+  const execute = (id: string) => agent.runTool({ type: "tool_use", id, name: probe.name, input: {} }, {
+    tools,
+    scope: { agentId: agent.id, sessionId, cwd, runId: id, inputId: id, traceId: id, signal: new AbortController().signal },
+  });
+  try {
+    expect((await execute("full")).content).toEqual([{ type: "text", text: "host" }]);
+    approvalMode = "ask";
+    expect((await execute("restricted")).content).toEqual([{ type: "text", text: "none" }]);
+  } finally {
+    await agent.close();
+  }
+  expect(release).toHaveBeenCalledOnce();
 });
 
 it("releases a completed system child's lease independently before closing the root lease once", async () => {

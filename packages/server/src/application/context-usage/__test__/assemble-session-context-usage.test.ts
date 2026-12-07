@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { assembleContextUsageSnapshot, estimateTokens } from "@vykor/core";
+import { assembleContextUsageSnapshot } from "@vykor/core/context-budget";
+import { estimateTokens } from "@vykor/core";
 import { type Settings } from "@vykor/host-config";
 import type { SessionRecord } from "@vykor/domain-contracts/sessions";
 

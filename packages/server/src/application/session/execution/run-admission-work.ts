@@ -202,8 +202,12 @@ export async function admitPromptWork(
   }
 
   const items = inputItems(input);
-  const steerContent = delivery === "steer" && options.runtimeQueue.hasRuntime && items.some(item => item.type === "skill")
-    ? await materializeSteerInput(options, sessionId, items)
+  const hasSkill = items.some(item => item.type === "skill");
+  const skillSteerRunId = delivery === "steer" && options.runtimeQueue.hasRuntime && hasSkill
+    ? targetRunId ?? options.runtimeQueue.activeRunId?.(sessionId)
+    : undefined;
+  const steerContent = skillSteerRunId !== undefined
+    ? await materializeSteerInput(options, sessionId, items, skillSteerRunId)
     : undefined;
   if (targetRunId !== undefined &&
       (!options.runtimeQueue.hasRuntime || options.runtimeQueue.activeRunId?.(sessionId) !== targetRunId ||
@@ -212,6 +216,8 @@ export async function admitPromptWork(
   }
   if (ordinary && targetRunId && options.runOperations.getRun(targetRunId)?.metadata.hostPrivate === true)
     throw new SessionApplicationError(409, "The active Run is controlled by its owning host");
+  if (targetRunId !== undefined && hasSkill && steerContent === undefined)
+    throw new SessionApplicationError(409, "session_input_skill_catalog_unavailable");
   const admission = {
     id: input.id,
     sessionId,
@@ -229,7 +235,9 @@ export async function admitPromptWork(
       })
     : options.conversationTransactions.admitPrompt(admission);
 
-  if (delivery === "steer" && options.runtimeQueue.hasRuntime) {
+  const canSteer = !hasSkill || (steerContent !== undefined &&
+    options.runtimeQueue.activeRunId?.(sessionId) === skillSteerRunId);
+  if (delivery === "steer" && options.runtimeQueue.hasRuntime && canSteer) {
     const steered = options.runtimeQueue.steer(sessionId, {
       id: admitted.id,
       content: steerContent ?? admitted.content,
@@ -292,12 +300,12 @@ async function materializeSteerInput(
   options: RunAdmissionServiceOptions,
   sessionId: string,
   items: readonly SessionUserInputItem[],
-): Promise<string> {
-  if (!items.some((item) => item.type === "skill")) return sessionUserInputText(items);
+  runId: string,
+): Promise<string | undefined> {
   if (!options.materializer?.materializeSteerInput) {
     throw new Error("session_input_skill_catalog_unavailable");
   }
-  return await options.materializer.materializeSteerInput(sessionId, items);
+  return await options.materializer.materializeSteerInput(sessionId, items, runId);
 }
 
 function terminalizeUndeliveredSteer(

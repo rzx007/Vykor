@@ -1,8 +1,8 @@
-import type { StreamingMessageClient, AgentExecutionContext, AgentRunScope } from "@vykor/agent-contracts";
+import type { StreamingMessageClient, AgentExecutionContext, AgentRunScope, MutableToolRegistry } from "@vykor/agent-contracts";
 import { createHash } from "node:crypto";
 
 import type { Message, ModelAttemptFinishedEvent, ModelAttemptStarted } from "@vykor/agent-contracts";
-import type { ModelRetryPolicy } from "@vykor/core";
+import type { IQueryEngine, ModelRetryPolicy } from "@vykor/core";
 import { getProjectMemoryDir } from "@vykor/host-config";
 import { streamBufferedModelWithRetry } from "@vykor/core";
 import {
@@ -14,6 +14,8 @@ import {
   selectWritableMemoryExtractionRecords,
 } from "@vykor/memory";
 
+import { appendUserProfileUpdate } from "@vykor/prompts";
+import { createRememberTool } from "./remember-tool.js";
 import type { FrameworkAgentRunToolActivity } from "../../kernel/framework-agent-run.js";
 
 export interface AgentRememberResult {
@@ -26,24 +28,46 @@ export interface AgentRememberResult {
 export type AgentMemoryExecution = Pick<AgentExecutionContext, "emit" | "limits" | "modelAttempts" | "scope">;
 export interface AgentRememberOptions {
   automatic?: boolean;
+  /** Host-verified tool activity for the latest retained Run when the Agent was reloaded. */
+  restoredRunToolActivity?: FrameworkAgentRunToolActivity;
   execution?: Pick<AgentMemoryExecution, "limits"> & {
     scope: Pick<AgentRunScope, "sessionId" | "runId"> & Partial<Pick<AgentRunScope, "inputId" | "traceId" | "signal">>;
     emit?: AgentMemoryExecution["emit"];
   };
 }
 
+interface MemoryExtractionRequest {
+  messages: Message[];
+  apiClient: StreamingMessageClient;
+  model: string;
+  completedRunToolActivity?: FrameworkAgentRunToolActivity;
+  automatic?: boolean;
+  signal?: AbortSignal;
+  execution?: AgentMemoryExecution;
+}
+
 export interface AgentMemoryRuntime {
   manager: MemoryManager;
   directory: string;
   retrieve(userInput: string): Promise<string | null>;
-  remember(
-    messages: Message[],
-    apiClient: StreamingMessageClient,
-    model: string,
-    completedRunToolActivity?: FrameworkAgentRunToolActivity,
-    automatic?: boolean,
-    execution?: AgentMemoryExecution,
-  ): Promise<AgentRememberResult>;
+  remember(request: MemoryExtractionRequest): Promise<AgentRememberResult>;
+}
+
+export function installAgentMemory(
+  memory: AgentMemoryRuntime | undefined,
+  tools: Pick<MutableToolRegistry, "register">,
+  engine: Pick<IQueryEngine, "setMemoryRetriever">,
+): void {
+  if (memory) {
+    tools.register(
+      createRememberTool({
+        appendUserProfile: appendUserProfileUpdate,
+        projectMemory: memory.manager,
+      }),
+      { kind: "runtime", id: "memory" },
+    );
+  }
+  engine.setMemoryRetriever(memory ? (input) => memory.retrieve(input) : undefined);
 }
 
 export async function createAgentMemoryRuntime(
@@ -64,38 +88,29 @@ export async function createAgentMemoryRuntime(
       if (selected.ids.length > 0) await manager.markMemoryUsed(selected.ids);
       return selected.text || null;
     },
-    async remember(messages, apiClient, model, completedRunToolActivity, automatic, execution) {
+    async remember(request) {
       return await extractMemories({
-        apiClient,
-        model,
-        messages,
+        ...request,
         manager,
         memoryDir: directory,
         cwd,
         sessionId,
-        completedRunToolActivity,
-        automatic,
-        execution,
       });
     },
   };
 }
 
-export async function extractMemories(options: {
-  apiClient: StreamingMessageClient;
-  model: string;
-  messages: Message[];
+export async function extractMemories(options: MemoryExtractionRequest & {
   manager: MemoryManager;
   memoryDir: string;
   cwd: string;
   sessionId: string;
-  automatic?: boolean;
-  completedRunToolActivity?: FrameworkAgentRunToolActivity;
-  execution?: AgentMemoryExecution;
   onAttemptStarted?: (event: ModelAttemptStarted) => void | Promise<void>;
   onAttemptFinished?: (event: ModelAttemptFinishedEvent) => void | Promise<void>;
   retryPolicy?: Partial<ModelRetryPolicy>;
 }): Promise<AgentRememberResult> {
+  const signal = options.signal ?? options.execution?.scope.signal;
+  signal?.throwIfAborted();
   if (options.messages.length < 2) {
     return { skipped: true, reason: "not enough messages", writtenIds: [], titles: [] };
   }
@@ -126,11 +141,12 @@ export async function extractMemories(options: {
 
   let finalText = "";
   await options.execution?.limits?.check("maintenance");
+  signal?.throwIfAborted();
   for await (const event of streamBufferedModelWithRetry(
     options.apiClient,
     {
       model: options.model,
-      abortSignal: options.execution?.scope.signal,
+      abortSignal: signal,
       messages: [{ type: "user", content: prompt }],
       system: [
         "You maintain Vykor durable memory.",
@@ -160,6 +176,7 @@ export async function extractMemories(options: {
     if (event.type === "text_delta") finalText += event.delta;
     if (event.type === "complete") break;
   }
+  signal?.throwIfAborted();
 
   const records = selectWritableMemoryExtractionRecords(
     parseMemoryExtractionRecords(finalText),
@@ -183,6 +200,7 @@ export async function extractMemories(options: {
     if ([record.title, record.description, record.body, ...record.tags].some(
       (value) => detectCredentialValue(value),
     )) continue;
+    signal?.throwIfAborted();
     const entry = await options.manager.add(record.body, record.tags, {
       source_type: options.automatic ? "user_message" : "manual_remember",
       source_session_id: options.sessionId,

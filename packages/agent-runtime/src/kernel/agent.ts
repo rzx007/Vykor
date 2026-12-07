@@ -186,12 +186,8 @@ export class KernelAgent implements VykorAgent {
     };
     const run = new FrameworkAgentRun({
       agentId: this.id,
-      session: {
-        id: this.id,
-        getHistory: () => this.getHistory(),
-        submitMessage: (content, input) =>
-          this.options.engine.submitMessage(content, input),
-      },
+      sessionId: this.id,
+      getHistory: () => this.getHistory(),
       engine: this.options.engine,
       preparation: options.preparation ?? this.options.preparation,
       bindToolDispatch: this.options.bindToolDispatch ?? options.childRunParent?.bindToolDispatch,

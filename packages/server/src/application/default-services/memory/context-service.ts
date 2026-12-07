@@ -5,7 +5,7 @@ import {
   createTip,
   formatContextUsageReport,
   type ContextUsageSnapshot,
-} from "@vykor/core";
+} from "@vykor/core/context-budget";
 import { getCredentialsFilePath, getConfigDir, type Settings } from "@vykor/host-config";
 import {
   buildPromptLayers,
