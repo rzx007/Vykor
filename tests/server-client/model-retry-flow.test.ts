@@ -45,8 +45,7 @@ function harness(client: StreamingMessageClient, tools: ToolDefinition[] = []) {
   const start = (content = "work") => new FrameworkAgentRun({
     agentId: "a", ids: { inputId: `i${++count}`, runId: `r${count}`, traceId: `t${count}` },
     content, delivery: "queue", eventBus: bus,
-    session: { id: session.id, getHistory: () => engine.getHistory(),
-      submitMessage: (text: string, options: any) => engine.submitMessage(text, options) } as any,
+    sessionId: session.id, getHistory: () => engine.getHistory(),
     engine, preparation: { prepare: async () => ({ run: { tools: new Map(tools.map(tool => [tool.name, { definition: tool, invoke: tool.execute.bind(tool) }])), modelAttempts: new GoalModelAttemptService({ store, events: { checkpoint: () => store.conversations.latestEventSeq(), publishSince() {} } }) }, release() {} }) }, effects: {} as any,
     children: { cwd: directory, createController: () => ({}) } as any, onSettled() {},
   });

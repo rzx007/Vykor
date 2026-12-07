@@ -23,6 +23,20 @@ it("sends two independent confirmed messages, reads a lost acknowledgement, and 
   expect(f.calls.getMessageSubmission).toHaveBeenCalledExactlyOnceWith({ mountId: "mount", requestId: "m1" })
   expect(f.calls.close).not.toHaveBeenCalled()
 })
+it("releases a known unaccepted message without polling or resubmitting it", async () => {
+  const confirm = vi.fn(async () => true)
+  const f = fixture(confirm)
+  f.calls.submitMessage.mockResolvedValueOnce({ code: "plugin_app_busy", notAccepted: true, requestId: "m1" } as never)
+  const send = () => f.controller.sendMessage("user", [{ type: "text", text: "hello" }], new AbortController().signal)
+  await expect(send()).rejects.toMatchObject({ data: { code: "plugin_app_busy", notAccepted: true } })
+  expect(f.calls.cancelMessage).toHaveBeenCalledExactlyOnceWith({ mountId: "mount", requestId: "m1" })
+  expect(confirm).toHaveBeenCalledOnce()
+  expect(f.calls.prepareMessage).toHaveBeenCalledOnce()
+  expect(f.calls.submitMessage).toHaveBeenCalledOnce()
+  expect(f.calls.getMessageSubmission).not.toHaveBeenCalled()
+  await expect(send()).resolves.toEqual({})
+  expect(f.calls.submitMessage.mock.calls).toEqual([[{ mountId: "mount", requestId: "m1" }], [{ mountId: "mount", requestId: "m2" }]])
+})
 it("refuses hidden script actions and isolates visible context from another session", async () => {
   const f = fixture(), signal = new AbortController().signal
   f.controller.setVisible(false)

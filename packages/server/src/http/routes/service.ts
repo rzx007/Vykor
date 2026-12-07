@@ -22,12 +22,14 @@ import type {
 import type { DaemonControlService } from "../../application/control/index.js";
 import type { DaemonOperationLease } from "../../application/control/daemon-operation-gate.js";
 import { withStagedPluginArchive } from "../../application/default-services/extensions/plugin-archive-upload.js";
+import type { MarketplaceInstallLifecycle } from "../../application/default-services/extensions/marketplace-service.js";
 import type { PluginLifecycle, PluginLifecycleScope } from "../../application/session/plugins/plugin-lifecycle.js";
 import type { SessionAccess } from "../control/session-access.js";
 
 export interface ServiceRoutesContext {
   sessionAccess?: SessionAccess;
   desktopChangeRevision?(): number;
+  marketplaceInstallLifecycle?: MarketplaceInstallLifecycle;
   pluginLifecycle?: PluginLifecycle;
   contextService?: ContextService;
   dreamService?: DreamService;
@@ -43,8 +45,8 @@ export interface ServiceRoutesContext {
     | "closeAllRuntimes"
     | "invalidateRuntimes"
     | "closeRuntimesForCwd"
-    | "acquireCwdMutation"
     | "acquireGlobalMutation"
+    | "acquireCwdMutation"
     | "inspectRuntimeHooks"
     | "runtimeInspectionAvailable"
     | "sessionExists"
@@ -53,27 +55,10 @@ export interface ServiceRoutesContext {
 
 export function createServiceRoutes(context: ServiceRoutesContext): Hono {
   return new Hono()
-    .route("/plugins/marketplace", createMarketplaceRoutes(context.pluginService?.marketplace))
-    .use("*", async (c, next) => {
-      const path = c.req.path;
-      // Installation publishes a new snapshot for future runs; only destructive
-      // maintenance may interrupt current plugin UI actions.
-      const mutation = c.req.method === "POST" && /^\/plugins\/(reload|[^/]+\/(enable|disable))$/.test(path)
-        || c.req.method === "DELETE" && /^\/plugins\/[^/]+$/.test(path);
-      if (!mutation || !context.pluginLifecycle || !context.pluginService) return next();
-      if (c.req.method === "DELETE" && !context.pluginService.uninstall) return next();
-      let body: Record<string, unknown>;
-      try { body = await readJson(c); } catch { return next(); }
-      const cwd = typeof body.cwd === "string" ? body.cwd : path === "/plugins/reload" ? c.req.query("cwd") : undefined;
-      if (!cwd) return next();
-      let scope: PluginLifecycleScope = { kind: "global" };
-      if (path === "/plugins/reload") {
-        scope = { kind: "cwd", cwd };
-      } else if (c.req.method === "DELETE" || /\/(enable|disable)$/.test(path)) {
-        scope = { kind: "global", pluginId: decodeURIComponent(path.split("/")[2]!) };
-      }
-      await context.pluginLifecycle.withMutation(scope, async () => { await next(); });
-    })
+    .route("/plugins/marketplace", createMarketplaceRoutes(
+      context.pluginService?.marketplace,
+      context.marketplaceInstallLifecycle,
+    ))
     .get("/context/composer-catalog", async (c) => {
       if (!context.contextService?.composerCatalog)
         return errorResponse(501, "Composer catalog is not configured");
@@ -424,35 +409,24 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
       setPluginEnabled(context, c.req.param("id"), false, await readJson(c)),
     )
     .delete("/plugins/:id", async (c) => {
-      if (!context.pluginService?.uninstall)
+      const service = context.pluginService;
+      if (!service?.uninstall)
         return errorResponse(501, "Plugin uninstall is not configured");
       const body = await readJson(c);
       const cwd = typeof body.cwd === "string" ? body.cwd : undefined;
       if (!cwd) return errorResponse(400, "cwd is required");
-      const lease = context.control.acquireGlobalMutation();
-      if (!lease)
-        return errorResponse(
-          409,
-          "Cannot uninstall plugins while session runs are active",
-        );
-      try {
-        const result = await context.pluginService.uninstall({
-          cwd,
-          id: c.req.param("id"),
-        });
-        if (result.restartRuntimes) await context.control.closeAllRuntimes();
-        return jsonResponse({ message: result.message });
-      } catch (error) {
-        return errorResponse(
-          400,
-          error instanceof Error ? error.message : String(error),
-        );
-      } finally {
-        lease.release();
-      }
+      const id = c.req.param("id");
+      return runPluginMutation(
+        context,
+        { kind: "global", pluginId: id },
+        "Cannot uninstall plugins while session runs are active",
+        400,
+        async () => reportSavedPluginChange(context.control, await service.uninstall!({ cwd, id })),
+      );
     })
     .post("/plugins/reload", async (c) => {
-      if (!context.pluginService)
+      const service = context.pluginService;
+      if (!service)
         return errorResponse(501, "Plugin service is not configured");
       const body = await readJson(c);
       const cwd =
@@ -460,29 +434,21 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
           ? body.cwd
           : (c.req.query("cwd") ?? undefined);
       if (!cwd) return errorResponse(400, "cwd is required");
-      const lease = context.control.acquireCwdMutation(cwd);
-      if (!lease) {
-        return errorResponse(
-          409,
-          "Cannot reload plugins while session runs are active for this cwd",
-        );
-      }
-      try {
-        await context.control.closeRuntimesForCwd(cwd);
-        const listed = await context.pluginService.list({ cwd });
-        return jsonResponse({
-          ...listed,
-          message:
-            "Plugins rediscovered; session runtimes will reload on next use.",
-        });
-      } catch (error) {
-        return errorResponse(
-          500,
-          error instanceof Error ? error.message : String(error),
-        );
-      } finally {
-        lease.release();
-      }
+      return runPluginMutation(
+        context,
+        { kind: "cwd", cwd },
+        "Cannot reload plugins while session runs are active for this cwd",
+        500,
+        async () => {
+          await context.control.closeRuntimesForCwd(cwd);
+          const listed = await service.list({ cwd });
+          return jsonResponse({
+            ...listed,
+            message:
+              "Plugins rediscovered; session runtimes will reload on next use.",
+          });
+        },
+      );
     })
     .get("/skills", async () => {
       if (!context.skillService)
@@ -736,29 +702,58 @@ async function setPluginEnabled(
   enabled: boolean,
   body: Record<string, unknown>,
 ): Promise<Response> {
-  if (!context.pluginService)
+  const service = context.pluginService;
+  if (!service)
     return errorResponse(501, "Plugin service is not configured");
   if (!id) return errorResponse(400, "plugin id is required");
   const cwd = typeof body.cwd === "string" ? body.cwd : undefined;
   if (!cwd) return errorResponse(400, "cwd is required");
-  const lease = context.control.acquireGlobalMutation();
-  if (!lease) {
-    return errorResponse(
-      409,
-      "Cannot update plugins while session runs are active",
-    );
+  return runPluginMutation(
+    context,
+    { kind: "global", pluginId: id },
+    "Cannot update plugins while session runs are active",
+    400,
+    async () => reportSavedPluginChange(context.control, await service.setEnabled({ id, cwd, enabled })),
+  );
+}
+
+async function reportSavedPluginChange(
+  control: Pick<DaemonControlService, "closeAllRuntimes">,
+  result: { message: string; restartRuntimes?: boolean },
+): Promise<Response> {
+  if (result.restartRuntimes) {
+    try {
+      await control.closeAllRuntimes();
+    } catch {
+      return jsonResponse({ code: "plugin_change_saved", error: "插件变更已保存，但运行时清理未确认。请重新读取插件状态。" }, 500);
+    }
   }
+  return jsonResponse({ message: result.message });
+}
+
+async function runPluginMutation(
+  context: ServiceRoutesContext,
+  scope: PluginLifecycleScope,
+  busyMessage: string,
+  failureStatus: 400 | 500,
+  work: () => Promise<Response>,
+): Promise<Response> {
+  const busy = () => errorResponse(409, busyMessage);
   try {
-    const result = await context.pluginService.setEnabled({ id, cwd, enabled });
-    if (result.restartRuntimes) await context.control.closeAllRuntimes();
-    return jsonResponse({ message: result.message });
+    if (context.pluginLifecycle) {
+      return await context.pluginLifecycle.tryWithMaintenance(scope, work) ?? busy();
+    }
+    const lease = scope.kind === "cwd"
+      ? context.control.acquireCwdMutation(scope.cwd)
+      : context.control.acquireGlobalMutation();
+    if (!lease) return busy();
+    try {
+      return await work();
+    } finally {
+      lease.release();
+    }
   } catch (error) {
-    return errorResponse(
-      400,
-      error instanceof Error ? error.message : String(error),
-    );
-  } finally {
-    lease.release();
+    return errorResponse(failureStatus, error instanceof Error ? error.message : String(error));
   }
 }
 

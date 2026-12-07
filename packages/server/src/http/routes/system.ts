@@ -27,7 +27,7 @@ import type { ApplicationRetentionService } from "../../application/retention/ap
 import { DEFAULT_ATTACHMENT_LIMITS } from "@vykor/services";
 import { CURRENT_PROTOCOL_VERSION, DESKTOP_EXTENSION_READ_FEATURE, parseExecutionObservationFilter } from "@vykor/protocol";
 import type { AttachmentLimits, RuntimeDefaults, ServerCapabilities } from "@vykor/protocol";
-import { settingsPatchRuntimeImpact } from "../../application/default-services/configuration/settings-service.js";
+import { isPluginSettingsPatch, settingsPatchRuntimeImpact } from "../../application/default-services/configuration/settings-service.js";
 import { readProviderDefaultModel, updateProviderDefaultModel } from "../../application/default-services/configuration/default-model-selection.js";
 import type { PluginLifecycle } from "../../application/session/plugins/plugin-lifecycle.js";
 import { exportPortableSettings, parsePortableSettings, portableSettingsFrom } from "../../application/settings/settings-transfer.js";
@@ -80,7 +80,8 @@ function withSessionFiles(capabilities: ServerCapabilities, ready = false): Serv
 export function createSystemRoutes(context: SystemRoutesContext): Hono {
   const defaultModelBootId = randomUUID();
   const patchSettings = async (c: Context, kind?: "preferences" | "portable") => {
-    if (!context.settingsService)
+    const service = context.settingsService;
+    if (!service)
       return errorResponse(501, "Settings service is not configured");
     let input;
     try { input = await readJson(c); }
@@ -100,16 +101,13 @@ export function createSystemRoutes(context: SystemRoutesContext): Hono {
       return errorResponse(409, "导入预览所属的后台数据库已变化，请重新选择文件。");
     const body = kind === "portable" ? { importConfiguration: input } : input;
     const impact = settingsPatchRuntimeImpact(body);
-    const lease = context.control.acquireGlobalMutation();
-    if (!lease && impact === "restart")
-      return errorResponse(409, "Cannot update daemon settings while session runs are active");
+    const busy = () => errorResponse(409, "Cannot update daemon settings while session runs are active");
     let saved = false;
-    try {
-      const result = await context.settingsService.patch(body);
+    const apply = async (canRestart: boolean, save = () => service.patch(body)) => {
+      const result = await save();
       saved = true;
       if (result.restartRuntimes) {
-        if (!lease)
-          return errorResponse(409, "Cannot update daemon settings while session runs are active");
+        if (!canRestart) return busy();
         await context.control.closeAllRuntimes();
       } else if (result.invalidateRuntimes) {
         await context.control.invalidateRuntimes();
@@ -120,9 +118,23 @@ export function createSystemRoutes(context: SystemRoutesContext): Hono {
       }
       if (kind !== "preferences") return jsonResponse({ settings: result.settings });
       try {
-        return jsonResponse(settingsPreferences(await context.settingsService.get()));
+        return jsonResponse(settingsPreferences(await service.get()));
       } catch {
         return jsonResponse({ code: "settings_preferences_saved", error: "设置已保存，但读取最新状态失败。请重新读取。" }, 500);
+      }
+    };
+    try {
+      const pluginSettings = kind === undefined && isPluginSettingsPatch(body);
+      if (pluginSettings && context.pluginLifecycle && service.preparePatch) {
+        const save = await service.preparePatch(body);
+        return await context.pluginLifecycle.tryWithMaintenance({ kind: "global" }, () => apply(true, save)) ?? busy();
+      }
+      const lease = context.control.acquireGlobalMutation();
+      try {
+        if (!lease && impact === "restart") return busy();
+        return await apply(!!lease);
+      } finally {
+        lease?.release();
       }
     } catch (error) {
       if (kind === "portable" && (saved ||
@@ -132,21 +144,12 @@ export function createSystemRoutes(context: SystemRoutesContext): Hono {
         error instanceof Error && "code" in error && error.code === "settings_conflict" ? 409 : 400,
         error instanceof Error && "code" in error && error.code === "settings_conflict" ? "权限或访问边界已被其他入口修改。请重新读取后保存。" : error instanceof Error ? error.message : String(error),
       );
-    } finally {
-      lease?.release();
     }
   };
   return new Hono()
     .use("/providers/*", async (c, next) => {
       if (c.req.method === "GET" || c.req.path === "/providers/connection-test") return next();
       await withProviderConfigurationUpdate(context.control, next);
-    })
-    .use("/settings", async (c, next) => {
-      if (c.req.method !== "PATCH" || !context.pluginLifecycle) return next();
-      let body: Record<string, unknown>;
-      try { body = await readJson(c); } catch { return next(); }
-      if (!Object.hasOwn(body, "plugins") && !(typeof body.path === "string" && body.path.startsWith("plugins."))) return next();
-      await context.pluginLifecycle.withMutation({ kind: "global" }, async () => { await next(); });
     })
     .get("/capabilities", async () =>
       jsonResponse(

@@ -85,8 +85,8 @@ describe("FrameworkAgentRun model retry projection", () => {
       { type: "tool_use_end", toolUseId: "committed", result: { content: [{ type: "text", text: "already completed" }], executionState: "completed" } },
       { type: "tool_use_end", toolUseId: "forged", result: { content: [{ type: "text", text: "must not appear" }] } },
     ]);
-    const original = (run as any).options.session.submitMessage;
-    (run as any).options.session.submitMessage = async function* (...args: any[]) {
+    const original = (run as any).options.engine.submitMessage;
+    (run as any).options.engine.submitMessage = async function* (...args: any[]) {
       for await (const event of original(...args)) {
         if (event.type === "tool_use_end") controller.abort(reason);
         yield event;
@@ -127,8 +127,8 @@ describe("FrameworkAgentRun model retry projection", () => {
       },
       { type: "text_delta", delta: "late" },
     ]);
-    const original = (run as any).options.session.submitMessage;
-    (run as any).options.session.submitMessage = async function* (...args: any[]) {
+    const original = (run as any).options.engine.submitMessage;
+    (run as any).options.engine.submitMessage = async function* (...args: any[]) {
       for await (const event of original(...args)) {
         if (event.type === "model_attempt_finished") controller.abort(interrupted);
         yield event;

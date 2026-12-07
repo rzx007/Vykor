@@ -55,6 +55,8 @@ export interface PluginAppBackendCaptureInput {
   /** Trusted host catalogue with the current host/role/deny/environment policy applied. */
   toolRegistry: IToolRegistry;
   pluginDataWriteApproved?: boolean;
+  /** Installation lifetime, captured before asynchronous approval checks. */
+  isInstallationCurrent?: () => boolean;
 }
 
 /** Receiver and identity belong to the installed definition, never a newly generated equivalent wrapper. */

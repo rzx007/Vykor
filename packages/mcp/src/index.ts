@@ -38,16 +38,38 @@ export type {
   PreparedMcpConnection,
 } from "./connections/connection-types.js";
 
+export class McpConnectionCleanupError extends Error {
+  constructor(readonly serverName: string, cause: unknown) {
+    super(`Could not confirm closing MCP server '${serverName}'`, { cause });
+    this.name = "McpConnectionCleanupError";
+  }
+}
+
+class ManagedMcpClient extends Client {
+  override close(): Promise<void> {
+    const work = super.close();
+    // The SDK also calls close without awaiting it when initialization fails.
+    void work.catch(() => {});
+    return work;
+  }
+}
+
+export interface CapturedMcpRunResources {
+  list(): readonly McpResourceInfo[];
+  read(uri: string, signal?: AbortSignal): Promise<string>;
+}
+
 export class McpClientManager {
   private connections = new Map<string, McpConnection>();
   private clients = new Map<string, Client>();
   private transports = new Map<string, Transport>();
   private readonly appGenerations = new WeakMap<Client, string>();
+  private readonly runResources = new WeakMap<Client, CapturedMcpRunResources>();
   private readonly runLeases = new Map<Client, number>();
   private readonly retiredClients = new Map<Client, string>();
-  private readonly retiredClosures = new Map<
+  private readonly closingClients = new Map<
     Client,
-    { name: string; work: Promise<void> }
+    { name: string; work?: Promise<void> }
   >();
 
   constructor(
@@ -106,8 +128,8 @@ export class McpClientManager {
   /**
    * Connect and discover a server without publishing it to the current maps.
    *
-   * On failure the staged client is closed and the original error is thrown.
-   * Callers must either activate the result or call `discardPrepared()`.
+   * On failure the staged client is closed before reporting the error.
+   * Callers must either activate the result or call `discardPreparedConnection()`.
    */
   async prepareConnection(
     name: string,
@@ -117,6 +139,16 @@ export class McpClientManager {
     signal?.throwIfAborted();
     const kind = resolveTransportKind(config);
     if (typeof kind !== "string") throw new Error(kind.error);
+
+    const closing = [...this.closingClients].filter(([, entry]) => entry.name === name);
+    if (closing.length) {
+      try {
+        await Promise.all(closing.map(([client]) => this.closeConnection(name, client)));
+      } catch (error) {
+        throw new McpConnectionCleanupError(name, error);
+      }
+      signal?.throwIfAborted();
+    }
 
     const connection: McpConnection = {
       name,
@@ -133,20 +165,25 @@ export class McpClientManager {
     };
 
     const transport = this.createTransport(name, kind, config);
-    const client = new Client(
+    const client = new ManagedMcpClient(
       { name: "vykor", version: "0.1.0" },
       { capabilities: {} },
     );
     let closed = false;
     client.onclose = () => {
       closed = true;
-      if (this.clients.get(name) !== client) return;
-      connection.status = "disconnected";
-      connection.error = new Error(`MCP connection closed: ${name}`);
-      connection.tools = [];
-      connection.resources = [];
-      this.clients.delete(name);
-      this.transports.delete(name);
+      this.retiredClients.delete(client);
+      this.runLeases.delete(client);
+      if (connection.status !== "disconnected") {
+        connection.status = "disconnected";
+        connection.error = new Error(`MCP connection closed: ${name}`);
+        connection.tools = [];
+        connection.resources = [];
+      }
+      if (this.clients.get(name) === client) {
+        this.clients.delete(name);
+        this.transports.delete(name);
+      }
     };
 
     let abortStartup: (() => void) | undefined;
@@ -217,11 +254,19 @@ export class McpClientManager {
         ),
       };
     } catch (err) {
-      await client.close().catch(() => undefined);
+      try {
+        await this.closeConnection(name, client);
+      } catch (error) {
+        throw new McpConnectionCleanupError(name, error);
+      }
       throw err instanceof Error ? err : new Error(String(err));
     } finally {
       if (abortStartup) signal?.removeEventListener("abort", abortStartup);
     }
+  }
+
+  async discardPreparedConnection(prepared: PreparedMcpConnection): Promise<void> {
+    await this.closeConnection(prepared.name, prepared.client);
   }
 
   /**
@@ -287,7 +332,7 @@ export class McpClientManager {
       return {
         committed: false,
         error,
-        discardPrepared: () => this.closeClient(prepared.client),
+        discardPrepared: () => this.discardPreparedConnection(prepared),
       };
     }
 
@@ -299,7 +344,7 @@ export class McpClientManager {
           this.retiredClients.set(previousClient, name);
           return;
         }
-        await this.closeClient(previousClient);
+        await this.closeConnection(name, previousClient);
       },
     };
   }
@@ -319,8 +364,9 @@ export class McpClientManager {
         if (remaining > 0) this.runLeases.set(client, remaining);
         else {
           this.runLeases.delete(client);
-          if (this.retiredClients.has(client)) {
-            void this.closeRetiredClient(client).catch(() => {
+          const name = this.retiredClients.get(client);
+          if (name) {
+            void this.closeConnection(name, client).catch(() => {
               process.stderr.write("[mcp] Deferred connection close failed\n");
             });
           }
@@ -379,44 +425,40 @@ export class McpClientManager {
   /**
    * Close one connection and clear its local maps.
    *
-   * Local state is always cleared, and any sanitized `client.close()` error is
-   * rethrown so the caller (Runtime coordinator) can report it.
+   * Published state is cleared. An unconfirmed close remains available for retry.
    */
   async disconnect(name: string): Promise<void> {
+    const closing = new Set<Client>();
     const client = this.clients.get(name);
-    const retired = [...this.retiredClients]
-      .filter(([, owner]) => owner === name)
-      .map(([item]) => item);
-    const closing = [...this.retiredClosures.values()]
-      .filter((item) => item.name === name)
-      .map((item) => item.work);
-    const failures: unknown[] = [];
-    try {
-      const results = await Promise.allSettled([
-        ...(client ? [Promise.resolve().then(() => client.close())] : []),
-        ...retired.map((item) => this.closeRetiredClient(item)),
-        ...closing,
-      ]);
-      for (const result of results)
-        if (result.status === "rejected") failures.push(result.reason);
-    } finally {
-      this.clients.delete(name);
-      this.transports.delete(name);
+    if (client) closing.add(client);
+    for (const [retired, owner] of this.retiredClients)
+      if (owner === name) closing.add(retired);
+    for (const [pending, entry] of this.closingClients)
+      if (entry.name === name) closing.add(pending);
 
-      const connection = this.connections.get(name);
-      if (connection) {
-        connection.status = "disconnected";
-        connection.tools = [];
-        connection.resources = [];
-        this.connections.delete(name);
-      }
+    this.clients.delete(name);
+    this.transports.delete(name);
+    const connection = this.connections.get(name);
+    if (connection) {
+      connection.status = "disconnected";
+      connection.tools = [];
+      connection.resources = [];
+      this.connections.delete(name);
     }
-    if (failures.length) throw failures[0];
+
+    const results = await Promise.allSettled([...closing].map(item => this.closeConnection(name, item)));
+    const failure = results.find(result => result.status === "rejected");
+    if (failure) throw failure.reason;
   }
 
   async disconnectAll(): Promise<void> {
     const failures: unknown[] = [];
-    for (const name of [...this.connections.keys()]) {
+    const names = new Set([
+      ...this.connections.keys(),
+      ...this.retiredClients.values(),
+      ...[...this.closingClients.values()].map(entry => entry.name),
+    ]);
+    for (const name of names) {
       try {
         await this.disconnect(name);
       } catch (error) {
@@ -466,6 +508,25 @@ export class McpClientManager {
     );
   }
 
+  /** A Run may use its original client while an atomic reconnect keeps it alive. */
+  captureRunResources(name: string): CapturedMcpRunResources | undefined {
+    const client = this.clients.get(name);
+    const connection = this.connections.get(name);
+    if (!client || connection?.status !== "connected") return undefined;
+    let resources = this.runResources.get(client);
+    if (!resources) {
+      resources = Object.freeze({
+        list: () => this.hasRunClient(name, client) ? connection.resources : [],
+        read: async (uri: string, signal?: AbortSignal) => {
+          if (!this.hasRunClient(name, client)) throw new Error(this.runClientUnavailable(name));
+          return await this.readClientResource(client, uri, signal);
+        },
+      });
+      this.runResources.set(client, resources);
+    }
+    return resources;
+  }
+
   getConnections(): readonly McpConnection[] {
     return [...this.connections.values()];
   }
@@ -491,9 +552,7 @@ export class McpClientManager {
   /**
    * Build a Tool Definition bound to one concrete client.
    *
-   * The closure refuses to call a client that is no longer the manager's
-   * current client, so a captured Run can never be redirected to a newer
-   * connection.
+   * A captured Run uses the current or retained original client.
    */
   private buildToolDefinition(
     tool: McpToolInfo,
@@ -507,16 +566,12 @@ export class McpClientManager {
       ...(tool.ui ? { ui: tool.ui } : {}),
       ...(tool.annotations ? { annotations: tool.annotations } : {}),
       execute: async (input, context) => {
-        if (
-          !client ||
-          (this.clients.get(serverName) !== client &&
-            this.retiredClients.get(client) !== serverName)
-        ) {
+        if (!client || !this.hasRunClient(serverName, client)) {
           return {
             content: [
               {
                 type: "text",
-                text: `MCP connection changed or closed: ${serverName}. Start a new Run to use the current connection.`,
+                text: this.runClientUnavailable(serverName),
               },
             ],
             isError: true,
@@ -539,22 +594,25 @@ export class McpClientManager {
     };
   }
 
-  private async closeClient(client: Client | undefined): Promise<void> {
-    if (!client) return;
-    await client.close();
+  private hasRunClient(name: string, client: Client): boolean {
+    return this.clients.get(name) === client || this.retiredClients.get(client) === name;
   }
 
-  private closeRetiredClient(client: Client): Promise<void> {
-    const existing = this.retiredClosures.get(client);
-    if (existing) return existing.work;
-    const name = this.retiredClients.get(client);
-    if (!name) return Promise.resolve();
+  private runClientUnavailable(name: string): string {
+    return `MCP connection changed or closed: ${name}. Start a new Run to use the current connection.`;
+  }
+
+  private closeConnection(name: string, client: Client): Promise<void> {
+    const existing = this.closingClients.get(client)?.work;
+    if (existing) return existing;
     this.retiredClients.delete(client);
-    const work = Promise.resolve().then(() => client.close());
-    this.retiredClosures.set(client, { name, work });
-    void work
-      .finally(() => this.retiredClosures.delete(client))
-      .catch(() => undefined);
+    const work = Promise.resolve().then(() => client.close()).then(() => {
+      this.closingClients.delete(client);
+    }, error => {
+      this.closingClients.set(client, { name });
+      throw error;
+    });
+    this.closingClients.set(client, { name, work });
     return work;
   }
 
@@ -614,7 +672,10 @@ export class McpClientManager {
     if (!client) {
       throw new Error(`MCP server not found: ${serverName}`);
     }
+    return await this.readClientResource(client, uri, signal);
+  }
 
+  private async readClientResource(client: Client, uri: string, signal?: AbortSignal): Promise<string> {
     const result = await client.readResource(
       { uri },
       signal ? { signal } : undefined,

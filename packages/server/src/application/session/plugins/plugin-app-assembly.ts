@@ -1,5 +1,5 @@
 import { pluginAppHostBinding } from "./plugin-app-host-binding.js";
-import type { PluginAppRuntimeHost, HostedAgent } from "@vykor/agent-runtime";
+import type { HostedAgent, NodeAgentHost } from "@vykor/agent-runtime";
 import type { Settings } from "@vykor/host-config";
 import { isCommittedModelPart } from "@vykor/domain-contracts/sessions";
 import { readSessionRuntimeConfig } from "../configuration/runtime-configuration.js";
@@ -25,48 +25,55 @@ import {
   nativeToolResultToAppResult,
 } from "@vykor/agent-runtime";
 import type { ToolResult } from "@vykor/agent-contracts";
+import type { PluginLifecycleScope } from "./plugin-lifecycle.js";
 
-type AppMutationScope = {
-  kind: "global" | "cwd";
-  cwd?: string;
-  sessionId?: string;
-  pluginId?: string;
-};
+type LiveHostedAgent = HostedAgent & { host: NonNullable<HostedAgent["host"]> };
 
-/** Only host facades are retained here. All captures and the one lease table stay inside each Agent. */
+/** All App capabilities come from the session Agent's verified backend and lease table. */
 export function assemblePluginApps(
   options: Omit<PluginAppOperationOptions, "apps" | "execute"> & {
     store: SessionStore;
+    acquireSessionForRun(id: string, runId: string): Promise<{ release(): void }>;
+    getHostedSession(id: string): Promise<HostedAgent | undefined>;
+    peekHost(id: string, touch?: boolean): NodeAgentHost | undefined;
     operationGate: DaemonOperationGate;
     events: SessionEventPublisher;
     settings(cwd: string): Promise<Settings | undefined>;
     waitForRuns(ids: string[]): Promise<void>;
   },
 ) {
-  const hosts = new Map<string, PluginAppRuntimeHost>();
   const notifications = new PluginAppNotifications();
-  const mutations = new Set<AppMutationScope>();
+  const mutations = new Set<PluginLifecycleScope>();
+  const replacementRevisions = new Map<string, number>();
   const matches = (
-    scope: AppMutationScope,
+    scope: PluginLifecycleScope,
     sessionId: string,
     pluginId?: string,
   ) => {
     const session = options.store.sessions.get(sessionId);
-    return (
-      !!session &&
-      (!scope.pluginId || !pluginId || scope.pluginId === pluginId) &&
-      (!scope.sessionId || scope.sessionId === sessionId) &&
-      (scope.kind !== "cwd" || scope.cwd === session.cwd)
-    );
+    if (!session) return false;
+    if (scope.kind === "global") return !scope.pluginId || scope.pluginId === pluginId;
+    if (scope.kind === "session") return scope.sessionId === sessionId;
+    return scope.cwd === session.cwd;
   };
   const blocked = (sessionId: string, pluginId?: string) =>
     [...mutations].some((scope) => matches(scope, sessionId, pluginId));
-  const acquire = async (id: string): Promise<HostedAgent> => {
-    const hosted = await options.acquireSession(id);
-    if (!hosted.host) throw new Error("plugin_app_runtime_unavailable");
-    hosts.set(id, hosted.host.plugins.pluginApps);
-    return hosted;
+  const acquire = async (id: string): Promise<LiveHostedAgent> => {
+    const session = options.store.sessions.get(id);
+    if (!session) throw new ApplicationError(404, "会话不存在");
+    const lease = options.operationGate.enter({ sessionId: id, cwd: session.cwd });
+    try {
+      const { agent, host } = await options.acquireSession(id);
+      if (!host) throw new Error("plugin_app_runtime_unavailable");
+      return { agent, host };
+    } finally {
+      lease.release();
+    }
   };
+  const hostFor = (sessionId: string) => options.peekHost(sessionId)?.plugins.pluginApps;
+  const revoke = (source: PluginAppSource) => hostFor(source.sessionId)?.revoke({
+    sessionId: source.sessionId, instanceId: source.appId,
+  });
   const resolveToolResult = async (
     session: SessionRecord,
     part: SessionMessagePartRecord,
@@ -125,38 +132,65 @@ export function assemblePluginApps(
     },
     leaseAuthority: {
       issue: (app, generation) => {
-        const host = hosts.get(app.sessionId);
+        const host = hostFor(app.sessionId);
         if (!host || blocked(app.sessionId, app.pluginId))
           throw new Error("plugin_app_runtime_unavailable");
         return host.issue(pluginAppHostBinding(app), generation);
       },
       validate: (app, lease, generation) =>
         !blocked(app.sessionId, app.pluginId) &&
-        hosts.get(app.sessionId)?.validate(pluginAppHostBinding(app), lease, generation) === true,
-      revoke: (source) => hosts.get(source.sessionId)?.revoke({ sessionId: source.sessionId, instanceId: source.appId }),
+        hostFor(app.sessionId)?.validate(pluginAppHostBinding(app), lease, generation) === true,
+      revoke,
       clear: () => {
-        for (const host of hosts.values()) host.clear();
-        hosts.clear();
+        for (const id of new Set(options.store.pluginApps.list().map(app => app.sessionId))) hostFor(id)?.clear();
       },
     },
-    resolveCurrent: async (session, app) => {
+    resolveCurrent: async (session, app, opening) => {
+      const unavailable = {
+        enabled: false,
+        renderApproved: false,
+        invokeApproved: false,
+        snapshot: "missing" as const,
+        resourceAvailable: false,
+        toolsAvailable: false,
+        isCurrent: () => false,
+      };
+      if (app.status !== "open") return unavailable;
+      const appIsOpen = () => options.store.pluginApps.get(app.id)?.status === "open";
+      const revision = replacementRevisions.get(app.pluginId);
+      const sameInstallation = () => replacementRevisions.get(app.pluginId) === revision;
+      const canInspect = () => (opening || appIsOpen()) && sameInstallation() && !blocked(session.id, app.pluginId);
       const settings = await options.settings(session.cwd);
       if (
-        !blocked(session.id, app.pluginId) &&
+        session.status !== "closing" &&
+        session.status !== "archived" &&
+        canInspect() &&
         settings?.plugins?.enabled !== false &&
         settings?.plugins?.uiEnabled !== false &&
         readSessionRuntimeConfig(session).pluginsEnabled !== false
       ) {
+        const readLiveFacts = async (host: NodeAgentHost) => {
+          if (!canInspect()) return;
+          const facts = await host.plugins.pluginApps.refresh(pluginAppHostBinding(app));
+          if (facts.resourceAvailable && canInspect() && options.peekHost(session.id) === host) return {
+            ...facts,
+            isCurrent: () => appIsOpen() && sameInstallation() && options.peekHost(session.id) === host && facts.isCurrent(),
+          };
+        };
         try {
-          const facts = await (
-            await acquire(session.id)
-          ).host!.plugins.pluginApps.refresh(pluginAppHostBinding(app));
-          if (facts.resourceAvailable) return facts;
+          const warm = options.peekHost(session.id, true);
+          const live = warm && await readLiveFacts(warm);
+          if (live) return live;
+          // A failed install publication can leave the original backend stopped and waiting for refresh.
+          if (canInspect()) {
+            const refreshed = await readLiveFacts((await acquire(session.id)).host);
+            if (refreshed) return refreshed;
+          }
         } catch {
           /* exact static resources may still be readable */
         }
         const staticResources = await verifiedStaticAppResources(session, app);
-        if (staticResources && !blocked(session.id, app.pluginId))
+        if (staticResources && canInspect())
           return {
             enabled: true,
             renderApproved: true,
@@ -168,16 +202,7 @@ export function assemblePluginApps(
             isCurrent: () => false,
           };
       }
-      hosts.get(session.id)?.revoke({ sessionId: session.id, instanceId: app.id });
-      return {
-        enabled: false,
-        renderApproved: false,
-        invokeApproved: false,
-        snapshot: "missing",
-        resourceAvailable: false,
-        toolsAvailable: false,
-        isCurrent: () => false,
-      };
+      return unavailable;
     },
     readExecutionState: (run, app) => {
       const action = verifiedAppAction(run, app);
@@ -200,13 +225,13 @@ export function assemblePluginApps(
         : undefined;
     },
     listTools: (app, lease) =>
-      hosts.get(app.sessionId)?.listTools(pluginAppHostBinding(app), lease) ?? [],
+      hostFor(app.sessionId)?.listTools(pluginAppHostBinding(app), lease) ?? [],
   });
   let executor: PluginAppOperationExecutor;
   const actions = new PluginAppOperationService({
     ...options,
     apps,
-    acquireSession: acquire,
+    acquireSession: async (id) => await options.getHostedSession(id) ?? await acquire(id),
     assertAvailable: (source) => {
       if (
         blocked(
@@ -221,6 +246,7 @@ export function assemblePluginApps(
   executor = new PluginAppOperationExecutor({
     store: options.store,
     service: actions,
+    acquireSessionForRun: options.acquireSessionForRun,
     operationGate: options.operationGate,
     events: options.events,
   });
@@ -231,7 +257,7 @@ export function assemblePluginApps(
     const { app, facts } = await apps.assertCanReadResource(source);
     const port =
       facts.backendGeneration && lease
-        ? (await acquire(source.sessionId)).host!.plugins.pluginApps.resource(
+        ? hostFor(app.sessionId)?.resource(
             pluginAppHostBinding(app),
             lease,
           )
@@ -246,9 +272,7 @@ export function assemblePluginApps(
       if (
         facts.backendGeneration &&
         (!lease ||
-          !hosts
-            .get(source.sessionId)
-            ?.validate(pluginAppHostBinding(latest.app), lease, facts.backendGeneration))
+          !hostFor(latest.app.sessionId)?.validate(pluginAppHostBinding(latest.app), lease, facts.backendGeneration))
       )
         throw new ApplicationError(409, "应用运行凭证已失效");
       return result;
@@ -273,7 +297,7 @@ export function assemblePluginApps(
           return (
             !!latest &&
             !blocked(source.sessionId, app.pluginId) &&
-            hosts.get(source.sessionId)?.validate(pluginAppHostBinding(latest), lease, generation) ===
+            hostFor(latest.sessionId)?.validate(pluginAppHostBinding(latest), lease, generation) ===
               true
           );
         };
@@ -300,28 +324,37 @@ export function assemblePluginApps(
         after(port.listResourceTemplates(cursor, signal)),
     };
   };
-  const revokeScope = async (scope: AppMutationScope): Promise<() => void> => {
+  const scopeApps = (scope: PluginLifecycleScope) => options.store.pluginApps.list()
+    .filter(app => matches(scope, app.sessionId, app.pluginId));
+  const activeRunsInScope = (scope: PluginLifecycleScope): ReadonlySet<string> => {
+    const runIds = new Set<string>();
+    for (const app of scopeApps(scope)) {
+      const runId = options.engine.runtimeBridge.activeRunId(app.sessionId);
+      const run = runId && options.store.runs.getRun(runId);
+      if (run && verifiedAppAction(run, app)) runIds.add(run.id);
+    }
+    return runIds;
+  };
+  const revokeScope = async (scope: PluginLifecycleScope, drainRuns: ReadonlySet<string>) => {
     const owned = { ...scope };
     mutations.add(owned);
     try {
-      const selected = options.store.pluginApps
-        .list()
-        .filter((app) => matches(scope, app.sessionId, app.pluginId));
       const checkpoint = options.events.checkpoint();
-      const runIds: string[] = [];
+      const interrupted: string[] = [];
       options.store.transaction(() => {
-        for (const app of selected) {
+        for (const app of scopeApps(scope)) {
           apps.invalidateLease({ sessionId: app.sessionId, appId: app.id });
-          if (app.activeActionRunId) {
-            runIds.push(app.activeActionRunId);
-            options.interrupt(app.sessionId, app.activeActionRunId);
+          const runId = app.activeActionRunId;
+          if (runId && drainRuns.has(runId)) {
+            interrupted.push(runId);
+            options.interrupt(app.sessionId, runId);
           }
         }
       });
       options.events.publishSince(checkpoint);
-      await options.waitForRuns(runIds);
+      if (drainRuns.size) await options.waitForRuns([...drainRuns]);
       const before = options.events.checkpoint();
-      for (const id of runIds)
+      for (const id of interrupted)
         actions.settle(
           id,
           "interrupted",
@@ -329,9 +362,7 @@ export function assemblePluginApps(
           "plugin_app_lifecycle_changed",
         );
       options.events.publishSince(before);
-      return () => {
-        mutations.delete(owned);
-      };
+      return () => { mutations.delete(owned); };
     } catch (error) {
       mutations.delete(owned);
       throw error;
@@ -345,9 +376,7 @@ export function assemblePluginApps(
     const { app, facts } = await apps.assertCanReadResource(source);
     if (
       !facts.backendGeneration ||
-      !hosts
-        .get(source.sessionId)
-        ?.validate(pluginAppHostBinding(app), lease, facts.backendGeneration)
+      !hostFor(app.sessionId)?.validate(pluginAppHostBinding(app), lease, facts.backendGeneration)
     )
       throw new ApplicationError(409, "应用凭证失效");
     const part = options.store.conversations
@@ -379,9 +408,7 @@ export function assemblePluginApps(
         ? mcpToolResultToAppResult(part.output as ToolResult)
         : nativeToolResultToAppResult(part.output as ToolResult);
     if (
-      !hosts
-        .get(source.sessionId)
-        ?.validate(pluginAppHostBinding(app), lease, facts.backendGeneration)
+      !hostFor(app.sessionId)?.validate(pluginAppHostBinding(app), lease, facts.backendGeneration)
     )
       throw new ApplicationError(409, "应用凭证失效");
     return { arguments: origin.arguments, ...result };
@@ -392,6 +419,21 @@ export function assemblePluginApps(
     resources,
     notifications,
     initialResult,
+    /** Fence old reads and prevent the target App from renewing leases until replacement finishes. */
+    revokePluginLeases(pluginId: string): () => void {
+      const scope: PluginLifecycleScope = { kind: "global", pluginId };
+      mutations.add(scope);
+      replacementRevisions.set(pluginId, (replacementRevisions.get(pluginId) ?? 0) + 1);
+      try {
+        for (const app of options.store.pluginApps.list())
+          if (app.pluginId === pluginId) revoke({ sessionId: app.sessionId, appId: app.id });
+      } catch (error) {
+        mutations.delete(scope);
+        throw error;
+      }
+      return () => { mutations.delete(scope); };
+    },
+    activeRunsInScope,
     revokeScope,
     mutate: <T>(sessionId: string, work: () => Promise<T>) =>
       options.operations.run(sessionId, work),

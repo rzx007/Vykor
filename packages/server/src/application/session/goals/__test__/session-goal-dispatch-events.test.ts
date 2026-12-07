@@ -23,9 +23,10 @@ describe("SessionGoalService dispatch event boundary", () => {
       });
       const eventService = new ApplicationEventService(store.conversations);
       const publisher = new SessionEventPublisher(store.conversations, eventService);
+      const operationGate = new DaemonOperationGate();
       const operationRunner = new SessionOperationRunner({
         sessions: store.sessions,
-        operationGate: new DaemonOperationGate(),
+        operationGate,
         events: publisher,
       });
       const admission = {
@@ -63,6 +64,7 @@ describe("SessionGoalService dispatch event boundary", () => {
         conversations: store.conversations,
         permissions: store.permissions,
         goals: store.goals,
+        operationGate,
         operationRunner,
         admission,
         control,

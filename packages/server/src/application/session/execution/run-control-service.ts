@@ -38,7 +38,7 @@ export interface RunControlDurableInputs {
 export interface RunControlRuntime {
   activeRunId(sessionId: string): string | undefined;
   queuedRunIds(sessionId: string): string[];
-  hasWork(sessionId: string): boolean;
+  hasWork(sessionId: string, exceptActiveRuns?: ReadonlySet<string>): boolean;
   sessionIds(): string[];
   interruptSession(sessionId: string, reason?: string): {
     activeRunId?: string;
@@ -91,7 +91,7 @@ export interface RunControlServiceOptions {
   events: RunControlEvents;
   goals?: RunControlGoals;
   admission?: RunControlAdmissionQuery;
-  materializeSteerInput?: (sessionId: string, items: SessionInputRecord["items"]) => Promise<string>;
+  materializeSteerInput?: (sessionId: string, items: SessionInputRecord["items"], runId: string) => Promise<string | undefined>;
 }
 
 export interface PromoteQueuedRunResult {
@@ -120,8 +120,8 @@ export class RunControlService {
     return this.options.runtime.queuedRunIds(sessionId);
   }
 
-  hasWork(sessionId: string): boolean {
-    return this.options.runtime.hasWork(sessionId);
+  hasWork(sessionId: string, exceptActiveRuns?: ReadonlySet<string>): boolean {
+    return this.options.runtime.hasWork(sessionId, exceptActiveRuns);
   }
 
   hasUserWork(sessionId: string): boolean {
@@ -135,16 +135,16 @@ export class RunControlService {
       );
   }
 
-  hasAnyActiveRuns(): boolean {
+  hasAnyActiveRuns(exceptActiveRuns?: ReadonlySet<string>): boolean {
     return this.options.durableSessions
       .listSessions({ includeArchived: true })
-      .some((session) => this.hasWork(session.id));
+      .some((session) => this.hasWork(session.id, exceptActiveRuns));
   }
 
-  hasActiveRunsForCwd(cwd: string): boolean {
+  hasActiveRunsForCwd(cwd: string, exceptActiveRuns?: ReadonlySet<string>): boolean {
     return this.options.durableSessions
       .listSessions({ cwd, includeArchived: true })
-      .some((session) => this.hasWork(session.id));
+      .some((session) => this.hasWork(session.id, exceptActiveRuns));
   }
 
   interruptSession(
@@ -368,7 +368,7 @@ export class RunControlService {
     if (!compatible) {
       throw new SessionApplicationError(409, "session_capability_requires_queued_run");
     }
-    const content = await this.materializeSteerInput(sessionId, input.items);
+    const content = await this.materializeSteerInput(sessionId, input.items, expectedActiveRunId);
     assertCurrent?.();
     const currentQueuedRun = this.options.durableRuns.getRun(queuedRunId);
     const previousPromotion = currentQueuedRun?.metadata.promotion;
@@ -570,11 +570,14 @@ export class RunControlService {
   private async materializeSteerInput(
     sessionId: string,
     items: SessionInputRecord["items"],
+    runId: string,
   ): Promise<string> {
     if (!items.some((item) => item.type === "skill")) return sessionUserInputText(items);
     if (!this.options.materializeSteerInput) {
       throw new Error("session_input_skill_catalog_unavailable");
     }
-    return await this.options.materializeSteerInput(sessionId, items);
+    const content = await this.options.materializeSteerInput(sessionId, items, runId);
+    if (content === undefined) throw new SessionApplicationError(409, "session_input_skill_catalog_unavailable");
+    return content;
   }
 }

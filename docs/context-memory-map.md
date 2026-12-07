@@ -181,11 +181,13 @@ Project Memory 是项目级长期语义记忆，适合保存无法稳定从代�
 - 运行时检索：`createAgentMemoryRuntime()` + `QueryEngine.setMemoryRetriever()`
 - 来源查看：`/memory show` 或记忆 API 的 `source` 字段（来源类型、会话 ID、消息指纹）
 - 手动命令：`/memory`、`/remember`
-- 自动抽取：`maybeExtractMemoriesAfterTurn()`
+- 自动抽取：Daemon 的 `SessionPostRunMaintenance` 在根 Run 的成功终态落盘后调用 Node 记忆服务。
+
+Node 用已结算 Run 的工具活动判断本轮是否已经写过长期记忆。会话重开后的 `/remember` 以当前转录中最近的用户输入定位所属 Run，读取该轮已确认的工具结果。失败或中断的 Run 提供空的工具结果。旧转录缺少 Run 关联时，沿用从历史消息判断的逻辑。
 
 ### Session Memory checkpoint
 
-Session Memory checkpoint 是“本次会话的连续性文件”，不是长期知识库。它主要给 compact 使用。
+Session Memory checkpoint 是从已保存会话文本生成的压缩辅助文件。长期项目记忆单独保存可跨会话检索的事实。
 
 写入内容：
 
@@ -200,7 +202,8 @@ Session Memory checkpoint 是“本次会话的连续性文件”，不是长期
 
 读取时机：
 
-- `/compact` 或 autocompact 时，通过 `sessionMemoryToCompactText()` 包装后塞进 compact summary prompt
+- `/compact`、主动压缩或模型报超长后的压缩共用读取入口。worktree 使用所属项目的设置根。临时会话、关闭检查点或无法读取项目设置时跳过检查点。
+- 文件记录来源消息 ID。来源必须还在同一会话的持久转录中，回退或手动替换历史后才能排除旧快照。早期无来源标记的文件等下一次成功 Run 更新后才可再次使用。
 
 所以它不是常规 system prompt 的一部分，也不是 `/resume` 的完整会话历史。
 

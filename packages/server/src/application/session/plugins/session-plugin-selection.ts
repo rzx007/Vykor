@@ -22,14 +22,13 @@ export type RunPluginSelection = PluginSelectionResult & {
   candidates?: PluginSelectionCandidate[];
 };
 
-/** Capture eligibility with the Input, independently of later session selections. */
+/** Capture automatic eligibility after admission found no explicit or inherited plugin. */
 export function capturePluginSelectionPolicy(
   session: SessionRecord,
 ): "auto" | "none" {
   const runtime = readRuntimeMetadata(session.metadata);
   return runtime.pluginsEnabled !== false &&
-    runtime.pluginAutoSelectionEnabled !== false &&
-    typeof session.metadata?.activePluginId !== "string"
+    runtime.pluginAutoSelectionEnabled !== false
     ? "auto"
     : "none";
 }

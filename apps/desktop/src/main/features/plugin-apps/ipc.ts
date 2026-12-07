@@ -6,7 +6,6 @@ import { desktopRendererSessionAccess } from "../session/renderer-session-access
 import { desktopSessionService } from "../session/session-service"
 import type { DesktopPluginAppsAPI } from "../../../shared/plugin-app-types"
 import { requireDesktopPluginAppService } from "./service-runtime"
-import { PluginAppBusyError } from "./plugin-app-service"
 export function createPluginAppsIpcContribution(
   getService = requireDesktopPluginAppService
 ): IpcContribution {
@@ -128,14 +127,7 @@ export function createPluginAppsIpcContribution(
             !service.isOwner(event.sender.id)
           )
             throw new Error("plugin_app_owner_unavailable")
-          const result = service[method](event.sender.id, value)
-          if (method !== "invokeTool") return result
-          // Electron discards Error fields. Carry only this Main-owned, verified rejection as data.
-          return Promise.resolve(result).catch((error) => {
-            if (error instanceof PluginAppBusyError)
-              return { code: "plugin_app_busy", notAccepted: true, requestId: error.requestId }
-            throw error
-          })
+          return service[method](event.sender.id, value)
         },
       })),
     ],

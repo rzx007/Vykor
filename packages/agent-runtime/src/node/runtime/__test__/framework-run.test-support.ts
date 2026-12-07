@@ -9,7 +9,18 @@ export class FrameworkAgentRun extends KernelRun {
    const view=prepared?.capabilityView??options.capabilityView??(registry?createRunCapabilityView({toolRegistry:registry}):undefined);
    return {run:{tools:readonlyMap(view?.tools??[]),contribution:(prepared?.pluginGuidance??options.pluginGuidance)?{systemGuidance:prepared?.pluginGuidance??options.pluginGuidance}:undefined},release(){}};
   }};
-  super({...options,engine:options.engine??options.runtime?.queryEngine,preparation});
+  const { session, runtime, engine, ...runOptions } = options;
+  const queryEngine = engine ?? runtime?.queryEngine;
+  super({
+   ...runOptions,
+   sessionId: session.id,
+   getHistory: session.getHistory.bind(session),
+   engine: {
+    submitMessage: session.submitMessage.bind(session),
+    getTotalUsage: () => queryEngine.getTotalUsage(),
+   },
+   preparation,
+  });
  }
 }
 

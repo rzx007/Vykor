@@ -4,6 +4,8 @@ import { isAbsolute, relative, sep } from "node:path";
 export interface DaemonOperationScope {
   sessionId: string;
   cwd: string;
+  /** Set by the App executor for the lifetime of its admitted action. */
+  appRunId?: string;
 }
 
 export type DaemonOperationBarrier =
@@ -95,8 +97,22 @@ export class DaemonOperationGate {
       operationId: randomUUID(), operationName: "关闭会话", startedAt: Date.now(),
     },
   ): DaemonClosingLease | undefined {
+    return this.tryEnterDrainingBarrier(barrier, () => true, () => true, maintenance);
+  }
+
+  /** Reserve before cancelling existing users. Only explicitly drainable work may overlap. */
+  tryEnterDrainingBarrier(
+    barrier: DaemonOperationBarrier,
+    canDrain: (scope: DaemonOperationScope) => boolean,
+    isIdle: () => boolean,
+    maintenance: DaemonMaintenanceInfo = {
+      operationId: randomUUID(), operationName: "系统维护", startedAt: Date.now(),
+    },
+  ): DaemonClosingLease | undefined {
     if (this.phase !== "open" || [...this.barriers.values()].some(active => barriersConflict(barrier, active))) return;
-    const token = Symbol("daemon-session-close");
+    if ([...this.shared.values()].some(scope => conflictsWithScope(barrier, scope) && !canDrain(scope))) return;
+    if (!isIdle()) return;
+    const token = Symbol(`daemon-${barrier.kind}-drain`);
     this.barriers.set(token, { token, ...barrier, maintenance });
     return {
       ...this.lease(() => this.barriers.delete(token)),

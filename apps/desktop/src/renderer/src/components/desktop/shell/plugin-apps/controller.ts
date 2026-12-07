@@ -1,10 +1,15 @@
-import type { DesktopPluginAppsAPI, PluginAppHostState, PluginAppMount, PluginAppConfirmation } from "@shared/plugin-app-types"
+import type { DesktopPluginAppsAPI, PluginAppBusyResult, PluginAppHostState, PluginAppMount, PluginAppConfirmation } from "@shared/plugin-app-types"
 import { CallToolResultSchema, ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js"
 import { pluginAppModelContexts } from "./plugin-app-model-context"
 import { parseMcpCallResultData } from "@vykor/protocol"
 export interface AppConfirmationSource { title: string; pluginId: string; sessionId: string; description?: string }
 export type AppConfirmation = (request: PluginAppConfirmation, signal: AbortSignal, source?: AppConfirmationSource) => Promise<boolean>
 const hiddenToolError = () => new McpError(ErrorCode.InvalidRequest, "页面当前隐藏，不能发起新操作。", { code: "plugin_app_hidden", notAccepted: true })
+function busyError(proof: PluginAppBusyResult, requestId: string): McpError {
+  if (proof.code !== "plugin_app_busy" || proof.notAccepted !== true || proof.requestId !== requestId)
+    throw new Error("plugin_app_invalid_admission_response")
+  return new McpError(ErrorCode.InvalidRequest, "plugin_app_busy", { code: "plugin_app_busy", notAccepted: true })
+}
 export class PluginAppController {
   state: PluginAppHostState
   private visible = true
@@ -73,9 +78,9 @@ export class PluginAppController {
       this.confirming.delete(request.requestId)
       const invoked = await this.api.invokeTool(input)
       if ("notAccepted" in invoked) {
-        if (invoked.code === "plugin_app_busy" && invoked.notAccepted === true && invoked.requestId === request.requestId)
-          throw new McpError(ErrorCode.InvalidRequest, "plugin_app_busy", { code: "plugin_app_busy", notAccepted: true })
-        throw new Error("plugin_app_invalid_admission_response")
+        const error = busyError(invoked, request.requestId)
+        await this.api.cancelTool(input).catch(() => {})
+        throw error
       }
       let response = invoked
       while (response.receipt.status === "pending" || response.receipt.status === "running") {
@@ -117,10 +122,16 @@ export class PluginAppController {
       this.assertInteraction()
       if (abort.signal.aborted || !this.state.availability.canMessage) throw new Error("发送已取消，草稿已保留。")
       this.confirming.delete(request.requestId)
-      try { await this.api.submitMessage(input) }
+      let submitted
+      try { submitted = await this.api.submitMessage(input) }
       catch (error) {
         // Lost delivery acknowledgements are recovered by reading, never by starting a new message.
         try { await this.api.getMessageSubmission(input) } catch { void this.api.cancelMessage(input).catch(() => {}); throw error }
+      }
+      if (submitted && "notAccepted" in submitted) {
+        const error = busyError(submitted, request.requestId)
+        await this.api.cancelMessage(input).catch(() => {})
+        throw error
       }
       if (this.closed || abort.signal.aborted) throw new Error("页面已关闭或发送已取消；原消息可能已接收。")
       return {}

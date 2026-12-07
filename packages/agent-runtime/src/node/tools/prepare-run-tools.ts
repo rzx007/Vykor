@@ -22,16 +22,11 @@ export function prepareNodeRunTools(
         agentDefinitions: [...view.agents.values()].map(
           (item) => item.definition,
         ),
-        mcp: createNodeMcpPort(
-          runtime.mcpManager,
-          runtime.mcpAuth,
-          new Set([...view.mcpServers.values()].map((item) => item.serverName)),
-          new Set(
-            [...(view.mcpAuthServers ?? view.mcpServers).values()].map(
-              (item) => item.serverName,
-            ),
-          ),
-        ),
+        mcp: createNodeMcpPort({
+          servers: view.mcpServers.values(),
+          auth: runtime.mcpAuth,
+          authServers: view.mcpAuthServers?.values(),
+        }),
         authorization: Object.freeze({
           ...view,
           tools: readonlyMap([...(view.delegatableTools ?? []), ...view.tools]),

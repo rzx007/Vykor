@@ -69,7 +69,9 @@ export interface LoadDaemonAgentContext {
  */
 export type LoadDaemonAgent = (
   context: LoadDaemonAgentContext,
-) => Promise<HostedAgent>;
+) => Promise<HostedAgent & {
+  restoreHistory?(context: LoadDaemonAgentContext): Promise<void>;
+}>;
 
 // Evidence from the warm Agent's actual construction, not settings re-read later.
 // Host Git cannot enforce the Agent's path-read policy; only explicitly disabled
@@ -184,19 +186,18 @@ export function createDaemonAgentLoader(
   )
     return undefined;
 
-  return async ({ session, history, parts }) => {
+  const readSessionSettings = async (session: SessionRecord) => {
     const settingsRoot = sessionSettingsRoot(session);
-    const storedSettings = await resolveSettingsForSession(
-      options,
-      settingsRoot,
-    );
-    const configuration = agentConfigurationFromSession(
-      session,
-      storedSettings,
-    );
+    const storedSettings = await resolveSettingsForSession(options, settingsRoot);
+    const configuration = agentConfigurationFromSession(session, storedSettings);
     const settings = storedSettings
       ? settingsForApprovalMode(storedSettings, configuration.approvalMode)
       : undefined;
+    return { settingsRoot, storedSettings, configuration, settings };
+  };
+
+  return async ({ session, history, parts }) => {
+    const { settingsRoot, storedSettings, configuration, settings } = await readSessionSettings(session);
     if (!options.createAgent && !settings)
       throw new Error("Agent settings are not configured");
 
@@ -277,6 +278,7 @@ export function createDaemonAgentLoader(
       ...(settings ? { settings } : {}),
       cwd: session.cwd,
       memoryRoot: settingsRoot,
+      mcpSettingsRoot: settingsRoot,
       sessionId: session.id,
       ...(options.mcpRuntimeRegistry
         ? { mcpRuntimeRegistry: options.mcpRuntimeRegistry }
@@ -388,15 +390,17 @@ export function createDaemonAgentLoader(
           return { agent: node, host: node.host };
         })();
     const agent = hosted.agent;
-    try {
-      // 重启 daemon / 热加载 session 时，内存 Agent 是空的；必须先灌历史再对外暴露，
-      // 否则下一句 prompt 会丢上下文。
+    const loadHistory = async ({ session, history, parts }: LoadDaemonAgentContext, settings?: Settings) => {
       const attachmentContent = await options.restoreHistoryAttachments?.({
         session, history, settings,
         availableTools: (hosted.host?.inspect().tools ?? []).map(tool => tool.name),
       });
-      const transcript = buildAgentTranscript(history, parts, attachmentContent);
-      agent.loadHistory(transcript.messages);
+      agent.loadHistory(buildAgentTranscript(history, parts, attachmentContent).messages);
+    };
+    try {
+      // 重启 daemon / 热加载 session 时，内存 Agent 是空的；必须先灌历史再对外暴露，
+      // 否则下一句 prompt 会丢上下文。
+      await loadHistory({ session, history, parts }, settings);
       // Agent 有了，投影才能建。先把纸箱里攒的事件按顺序喂给它。
       eventSink = options.createEventSink?.(agent, session);
       if (eventSink && pendingEvents.length > 0) {
@@ -425,7 +429,14 @@ export function createDaemonAgentLoader(
           localAgentWorkspaces.set(agent, session.cwd);
         }
       }
-      return hosted;
+      return {
+        agent,
+        host: hosted.host,
+        async restoreHistory(context) {
+          const { settings } = await readSessionSettings(context.session);
+          await loadHistory(context, settings);
+        },
+      };
     } catch (error) {
       try {
         await agent.close();

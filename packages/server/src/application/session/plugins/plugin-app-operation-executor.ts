@@ -12,6 +12,7 @@ export class PluginAppOperationExecutor {
     private readonly options: {
       store: SessionStore;
       service: PluginAppOperationService;
+      acquireSessionForRun(sessionId: string, runId: string): Promise<{ release(): void }>;
       operationGate: DaemonOperationGate;
       events: SessionEventPublisher;
     },
@@ -28,6 +29,7 @@ export class PluginAppOperationExecutor {
     const session = store.sessions.get(run.sessionId);
     if (!session) return;
     let lease: ReturnType<DaemonOperationGate["enter"]> | undefined,
+      borrowed: { release(): void } | undefined,
       saving = false;
     const publish = (work: () => void) => {
       const before = events.checkpoint();
@@ -38,7 +40,10 @@ export class PluginAppOperationExecutor {
       lease = this.options.operationGate.enter({
         sessionId: session.id,
         cwd: session.cwd,
+        appRunId: runId,
       });
+      context.signal.throwIfAborted();
+      borrowed = await this.options.acquireSessionForRun(session.id, runId);
       context.signal.throwIfAborted();
       const prepared = await service.prepare(runId, request);
       publish(() => store.runs.updateRun(runId, { status: "running" }));
@@ -143,6 +148,7 @@ export class PluginAppOperationExecutor {
         ),
       );
     } finally {
+      borrowed?.release();
       lease?.release();
     }
   }

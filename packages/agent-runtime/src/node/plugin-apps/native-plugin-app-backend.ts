@@ -35,8 +35,9 @@ export function captureNativePluginAppBackend(input: PluginAppBackendCaptureInpu
     throw new Error("plugin_app_backend_unavailable");
   }
   const generation = snapshot?.generation ?? host!.generation;
-  const isCurrent = snapshot ? () => snapshot.isCurrent()
-    : () => host!.state === "active" && host!.generation === generation;
+  const isCurrent = () => input.isInstallationCurrent?.() !== false && (snapshot
+    ? snapshot.isCurrent()
+    : host!.state === "active" && host!.generation === generation);
   const assertCurrent = () => { if (!isCurrent()) throw new Error("plugin_app_backend_changed"); };
   const declaredResources = input.metadata.resources.filter(resource => definition.resources.some(item => item.uri === resource.definition.uri));
   const port: PluginAppBackendPort = Object.freeze({

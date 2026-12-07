@@ -2,7 +2,8 @@ import { createToolExecutionContext } from "./tools/tool-execution-context";
 import { projectInstructionProgress, projectInstructionState, protectedProjectInstructionBlocks } from "./tools/project-instructions";
 import { createTurnRequest, composeTurnPrompt, appendSystemGuidance } from "./turn-context";
 import { runModelAttempt, type ModelAttemptResult } from "./model/model-attempt-runner";
-import { isModelAttemptControlFailure } from "./model/model-attempt-control";
+import { isModelAttemptControlFailure, modelAttemptControl } from "./model/model-attempt-control";
+import { createNativeImageGeneration } from "./model/native-image-generation";
 import { randomUUID } from "node:crypto";
 import { isAgentExecutionLimitError } from "@vykor/agent-contracts";
 
@@ -41,7 +42,7 @@ import {
 import { streamBufferedModelWithRetry } from "./model/buffered-model-retry";
 import { sanitizeMessageHistory } from "../utils/message-history";
 import { executeCheckedTools } from "./tools/checked-tool-execution";
-import { completionCheckFailure, createCompletionCheckCall } from "./tools/shell-completion-check";
+import { completionCheckFailure, ShellCompletionCheck } from "./tools/shell-completion-check";
 import { withToolInputReuseHint } from "./tools/tool-input-reuse";
 import {
   attemptFinishedEvent,
@@ -71,7 +72,6 @@ import {
 } from "./trajectory/tracker";
 
 const MAX_COMPACT_OUTPUT_TOKENS = 20_000;
-const COMPLETION_REPAIR_TURNS = 4;
 const COMPACT_SUMMARIZER_SYSTEM_PROMPT = "You are a conversation summarizer.";
 const RECOVERY_FINALIZATION_PROMPT =
   "Stop using tools for this response. Explain the blocker, summarize what was attempted, and state what input or external change is needed to continue.";
@@ -226,7 +226,7 @@ export class QueryEngine implements IQueryEngine {
     this.model = options.model ?? "deepchat-chat";
     this.costTracker = new CostTracker();
     this.compactService = new CompactService(
-      options.maxTokens ?? 100_000,
+      options.maxTokens,
       options.compactKeepRecent ?? 10,
       {
         hookExecutor: this.hookExecutor,
@@ -325,6 +325,9 @@ export class QueryEngine implements IQueryEngine {
     }
     const contribution = options.execution?.contribution;
     const completionCheckCommand = contribution?.completionCheckCommand;
+    const completionCheck = completionCheckCommand
+      ? new ShellCompletionCheck(completionCheckCommand)
+      : undefined;
     const runToolRegistry = runToolRegistryForRun(
       this.toolRegistry,
       this.allowedTools,
@@ -350,14 +353,12 @@ export class QueryEngine implements IQueryEngine {
         )
         .map((item) => item.definition) ?? [],
     );
-    if (completionCheckCommand && endRunDefinitions.size > 0) {
+    if (completionCheck && endRunDefinitions.size > 0) {
       throw new Error("验收命令不能与结构化交付同时开启");
     }
 
     let turnCount = 0;
     let nextToolImage: { toolUseId: string; image: ModelToolImage } | undefined;
-    let repairTurnLimit: number | undefined;
-    let repairToolSucceeded = false;
     const failedToolCalls = new ToolFailureMemory();
     const trajectoryTracker =
       this.options.trajectoryTrackerFactory === false
@@ -371,15 +372,15 @@ export class QueryEngine implements IQueryEngine {
     let childFinalizing = false;
     let outputContinuations = 0;
     let unverifiedOutput = "";
-    let nativeImageStartedForInput: boolean = false;
-    let nativeImageOfferedForInput: boolean = false;
-    let nativeImageAllowedForInput: boolean = options.execution?.allowsNativeImageGeneration === true;
+    const nativeImage = createNativeImageGeneration(
+      options.execution?.allowsNativeImageGeneration === true,
+      this.permissionChecker,
+      () => this.options.canUseNetwork?.(),
+    );
     const consumeFollowUps = async (closeIfEmpty = false) => {
       const followUp = await this.consumeFollowUps(options, closeIfEmpty);
       if (followUp.accepted) {
-        nativeImageStartedForInput = false;
-        nativeImageOfferedForInput = false;
-        nativeImageAllowedForInput = followUp.allowsNativeImageGeneration === true;
+        nativeImage.acceptInput(followUp.allowsNativeImageGeneration === true);
       }
       return followUp;
     };
@@ -396,7 +397,7 @@ export class QueryEngine implements IQueryEngine {
     const hardMaxTurns = options.execution?.hardMaxTurns;
     const maxTurnsLimit = (): number => {
       const configuredLimit = this.maxTurns === 0 ? Infinity : Math.max(this.maxTurns, acceptedChildFollowUpTurnFloor);
-      return Math.min(configuredLimit, hardMaxTurns ?? Infinity, repairTurnLimit ?? Infinity);
+      return Math.min(configuredLimit, hardMaxTurns ?? Infinity, completionCheck?.repairTurnLimit ?? Infinity);
     };
     const refreshTurnLimit = async () => {
       if (!this.options.resolveRequestConfiguration) return;
@@ -428,11 +429,11 @@ export class QueryEngine implements IQueryEngine {
         const wait = !followingInput && (forceFinalResponse || turnCount + 1 >= maxTurnsLimit());
         const reports = await childResults.collect({ wait });
         this.messages.push(...reports.map(input => ({ type: "user" as const, content: input.content })));
-        if (completionCheckCommand && reports.length) resetOutputContinuation();
+        if (completionCheck && reports.length) resetOutputContinuation();
         if (wait && childResults.hasPending()) {
           const followUp = await consumeFollowUps();
           if (followUp.accepted) {
-            if (completionCheckCommand) resetOutputContinuation();
+            if (completionCheck) resetOutputContinuation();
             followingInput = true;
             requestConfiguration = followUp.requestConfiguration ?? requestConfiguration;
           }
@@ -445,39 +446,24 @@ export class QueryEngine implements IQueryEngine {
           this.applyRequestMaxTurns(requestConfiguration.maxTurns);
         }
       }
-      if (requestConfiguration.contextWindow !== undefined) {
-        this.compactService.setContextWindow(
-          requestConfiguration.contextWindow,
-        );
-      }
-      if (requestConfiguration.maxOutputTokens !== undefined) {
-        this.compactService.setOutputReserve(
-          requestConfiguration.maxOutputTokens,
-        );
-      }
+      this.compactService.setModelBudget(requestConfiguration);
       // Reserve the last request under a frozen child cap for a tool-free
       // partial summary. Do not make an extra request after reaching the cap.
       if (hardMaxTurns !== undefined && turnCount + 1 >= maxTurnsLimit()) {
         childFinalizing = true;
       }
       const forcedFinalTurn = forceFinalResponse || childFinalizing;
-      const deferText = Boolean(completionCheckCommand || childResults?.hasPending());
+      const deferText = Boolean(completionCheck || childResults?.hasPending());
       const continuingOutput = outputContinuations > 0 && !forcedFinalTurn;
-      const hostImageTool = runToolRegistry.inspect("ImageGeneration")?.source.kind === "agent"
-        ? runToolRegistry.get("ImageGeneration")
-        : undefined;
-      const checkNativeImagePermission = async (): Promise<boolean> => {
-        if (!hostImageTool || this.options.canUseNetwork?.() === false) return false;
-        const decision = await this.permissionChecker.checkTool(hostImageTool.name, {}, hostImageTool.inputSchema).catch(() => undefined);
-        return decision?.action === "allow" && this.options.canUseNetwork?.() !== false;
-      };
-      const canOfferNativeImage: boolean = hostImageTool !== undefined && requestConfiguration.client.supportsNativeImageGeneration === true
-        && options.execution?.allowsNativeImageGeneration === true && nativeImageAllowedForInput
-        && !nativeImageStartedForInput && !forcedFinalTurn && !continuingOutput && !completionCheckCommand
-        && endRunDefinitions.size === 0 && !trajectoryControl.hiddenTools.includes(hostImageTool.name)
-        && await checkNativeImagePermission();
-      const hiddenTools: readonly string[] = hostImageTool && (canOfferNativeImage || nativeImageOfferedForInput)
-        ? [...trajectoryControl.hiddenTools, hostImageTool.name]
+      const { hiddenToolName, authorizeDispatch: authorizeNativeImage } = await nativeImage.prepareTurn({
+        registry: runToolRegistry,
+        client: requestConfiguration.client,
+        turnAllowsNativeImage: !forcedFinalTurn && !continuingOutput
+          && !completionCheck && endRunDefinitions.size === 0,
+        hiddenTools: trajectoryControl.hiddenTools,
+      });
+      const hiddenTools: readonly string[] = hiddenToolName !== undefined
+        ? [...trajectoryControl.hiddenTools, hiddenToolName]
         : trajectoryControl.hiddenTools;
       const requestToolRegistry =
         toolDiscovery?.requestRegistry(
@@ -608,18 +594,12 @@ export class QueryEngine implements IQueryEngine {
       let attempt = 1;
       let contextRecoveryAttempted = false;
 
-      let assistantText = "";
-      let toolUses: ToolUseBlock[] = [];
-      let checkingCompletion = false;
-      let stopReason = "end_turn";
-
       let request = buildRequest();
       let inputBoundary = this.contextInputMeasurement.capture(request, requestConfiguration, requestHistory());
       let imagePrepared = false;
       let imageInAttempt = false;
-      const prepareRequest: (() => Promise<StreamMessageParams>) | undefined = toolImage || canOfferNativeImage ? async () => {
-        const allowImageGeneration = canOfferNativeImage && await checkNativeImagePermission();
-        nativeImageOfferedForInput ||= allowImageGeneration;
+      const prepareRequest: (() => Promise<StreamMessageParams>) | undefined = toolImage || authorizeNativeImage ? async () => {
+        const allowImageGeneration = authorizeNativeImage && await authorizeNativeImage();
         let prepared = request;
         if (toolImage && !imagePrepared && toolImage.image.isCurrent()) {
           imagePrepared = true;
@@ -635,11 +615,12 @@ export class QueryEngine implements IQueryEngine {
 
       // 网络重试冻结请求；接口明确报超长时，仅允许压缩后重建请求一次。
       // 临时窗口图像仅在首个实际调用前附上，重试沿用无图的请求。
+      let modelAttempt: ModelAttemptResult;
       while (true) {
         imageInAttempt = false;
         yield { type: "generation_started", generationId, attempt };
 
-        const modelAttempt: ModelAttemptResult = yield* runModelAttempt({
+        modelAttempt = yield* runModelAttempt({
           deferText,
           client: requestConfiguration.client,
           request,
@@ -650,17 +631,10 @@ export class QueryEngine implements IQueryEngine {
           signal: options.signal, execution: options.execution,
           settleUsage: (usage, incomplete) => this.settleModelAttempt(usage, incomplete),
         });
-        assistantText = modelAttempt.text;
-        const assistantReasoning = modelAttempt.reasoning;
-        const assistantReasoningReplay = modelAttempt.reasoningReplay;
-        const assistantReasoningSegments = modelAttempt.reasoningSegments;
-        const assistantPhase = modelAttempt.phase;
-        const attemptToolUses = modelAttempt.toolUses;
         const attemptUsage = modelAttempt.usage;
         const attemptFailed = modelAttempt.failure;
         const clientInvoked = modelAttempt.clientInvoked;
-        nativeImageStartedForInput ||= modelAttempt.nativeImageStarted;
-        stopReason = modelAttempt.stopReason;
+        nativeImage.observeAttempt(modelAttempt.nativeImageStarted);
         if (attemptFailed) {
           this.settleModelAttempt(attemptUsage, clientInvoked);
           yield attemptFinishedEvent(
@@ -725,10 +699,9 @@ export class QueryEngine implements IQueryEngine {
         if (clientInvoked && imageInAttempt && toolImage?.image.isCurrent()) toolImage.image.onPresented?.();
         // Settle before yielding buffered output: cancellation at those yields
         // must not strand a request whose provider has already returned.
-        toolUses = attemptToolUses;
         this.settleModelAttempt(attemptUsage, false);
         this.contextInputMeasurement.record(inputBoundary, attemptUsage);
-        if (forcedFinalTurn && toolUses.length > 0) {
+        if (forcedFinalTurn && modelAttempt.toolUses.length > 0) {
           // A provider can still emit a tool call when tools were omitted.
           // Reject it before recording an unexecuted call as committed history.
           yield attemptFinishedEvent(
@@ -749,84 +722,78 @@ export class QueryEngine implements IQueryEngine {
           "completed",
           attemptUsage,
         );
-
-        if (childResults?.hasPending() && (toolUses.length === 0 || toolUses.some(call =>
-          [...endRunDefinitions].some(definition => definition.name === call.name)))) {
-          const reports = await childResults!.collect({ wait: true });
-          this.messages.push(...reports.map(input => ({ type: "user" as const, content: input.content })));
-          if (completionCheckCommand) await refreshTurnLimit();
-          const canContinue = !completionCheckCommand || turnCount + 1 < maxTurnsLimit();
-          if (!canContinue && (reports.length || childResults!.hasPending())) {
-            throw new MaxTurnsExceeded(maxTurnsLimit());
-          }
-          const followUp = canContinue ? await consumeFollowUps() : undefined;
-          if (reports.length || followUp?.accepted) {
-            if (completionCheckCommand) resetOutputContinuation();
-            turnCount++;
-            preparedNextRequestConfiguration = this.preserveAcceptedFollowUp(followUp?.requestConfiguration, turnCount);
-            this.applyRequestMaxTurns(preparedNextRequestConfiguration?.maxTurns);
-            continue turns;
-          }
-        }
-        const pendingCheckCommand = toolUses.length === 0 ? completionCheckCommand : undefined;
-        if (pendingCheckCommand && !isTruncatedStopReason(stopReason)) {
-          if (forcedFinalTurn) throw new Error("运行已到达停止限制，未完成验收");
-          if (!["stop", "end_turn", "stop_sequence"].includes(stopReason)) {
-            throw new Error(`模型未正常结束（${stopReason}），未完成验收`);
-          }
-          await refreshTurnLimit();
-          if (turnCount + 1 < maxTurnsLimit()) {
-            const followUp = await consumeFollowUps();
-            if (followUp.accepted) {
-              resetOutputContinuation();
-              turnCount++;
-              preparedNextRequestConfiguration = this.preserveAcceptedFollowUp(followUp.requestConfiguration, turnCount);
-              continue turns;
-            }
-          }
-          if (repairTurnLimit !== undefined && !repairToolSucceeded) {
-            throw new Error("验收未通过，返工期间没有新的成功工具结果");
-          }
-          checkingCompletion = true;
-          toolUses = [createCompletionCheckCall(requestToolRegistry, pendingCheckCommand)];
-        }
-        const holdReply = Boolean(pendingCheckCommand || (completionCheckCommand && assistantPhase === "final_answer"));
-        const committedText = holdReply ? "" : assistantText;
-        if (deferText && committedText) yield { type: "text_delta", delta: committedText, ...(assistantPhase ? { phase: assistantPhase } : {}) };
-
-        for (const progress of modelAttempt.progress) yield progress;
-        for (const toolUse of toolUses) {
-          yield { type: "tool_use_start", toolUse };
-        }
-
-        // 如果助手有文本、思考内容或工具调用，则将其添加到消息历史中
-        if (committedText || toolUses.length > 0 || (!holdReply && assistantReasoning)) {
-          this.messages.push({
-            type: "assistant",
-            content: committedText,
-            phase:
-              holdReply ? "commentary" :
-                (assistantPhase ?? (toolUses.length > 0 ? "commentary" : "final_answer")),
-            toolUses: toolUses.length > 0 ? toolUses : undefined,
-            ...(assistantReasoning ? { reasoning: assistantReasoning } : {}),
-            ...(assistantReasoningReplay
-              ? { reasoningReplay: assistantReasoningReplay }
-              : {}),
-            ...(assistantReasoningSegments.length > 0
-              ? { reasoningSegments: assistantReasoningSegments }
-              : {}),
-          });
-        }
-
-        // Tool-free completion is emitted after the boundary decision, so a
-        // terminal truncation notice still precedes its completion event.
-        if (toolUses.length > 0) yield { type: "complete", stopReason };
-        forceFinalResponse = false;
         break;
       }
 
+      // 模型请求已结算，接下来决定哪些回复和工具调用可以提交。
+      const { stopReason, phase: assistantPhase } = modelAttempt;
+      let assistantText = modelAttempt.text;
+      let toolUses = modelAttempt.toolUses;
+      if (childResults?.hasPending() && (toolUses.length === 0 || toolUses.some(call =>
+        [...endRunDefinitions].some(definition => definition.name === call.name)))) {
+        const reports = await childResults!.collect({ wait: true });
+        this.messages.push(...reports.map(input => ({ type: "user" as const, content: input.content })));
+        if (completionCheck) await refreshTurnLimit();
+        const canContinue = !completionCheck || turnCount + 1 < maxTurnsLimit();
+        if (!canContinue && (reports.length || childResults!.hasPending())) {
+          throw new MaxTurnsExceeded(maxTurnsLimit());
+        }
+        const followUp = canContinue ? await consumeFollowUps() : undefined;
+        if (reports.length || followUp?.accepted) {
+          if (completionCheck) resetOutputContinuation();
+          turnCount++;
+          preparedNextRequestConfiguration = this.preserveAcceptedFollowUp(followUp?.requestConfiguration, turnCount);
+          this.applyRequestMaxTurns(preparedNextRequestConfiguration?.maxTurns);
+          continue turns;
+        }
+      }
+      const pendingCheck = toolUses.length === 0 ? completionCheck : undefined;
+      const checkForTurn = isTruncatedStopReason(stopReason) ? undefined : pendingCheck;
+      if (checkForTurn) {
+        checkForTurn.validateModelStop(stopReason, forcedFinalTurn);
+        await refreshTurnLimit();
+        if (turnCount + 1 < maxTurnsLimit()) {
+          const followUp = await consumeFollowUps();
+          if (followUp.accepted) {
+            resetOutputContinuation();
+            turnCount++;
+            preparedNextRequestConfiguration = this.preserveAcceptedFollowUp(followUp.requestConfiguration, turnCount);
+            continue turns;
+          }
+        }
+        toolUses = [checkForTurn.createCall(requestToolRegistry)];
+      }
+      const holdReply = Boolean(pendingCheck || (completionCheck && assistantPhase === "final_answer"));
+      const committedText = holdReply ? "" : assistantText;
+      if (deferText && committedText) yield { type: "text_delta", delta: committedText, ...(assistantPhase ? { phase: assistantPhase } : {}) };
+
+      for (const progress of modelAttempt.progress) yield progress;
+      for (const toolUse of toolUses) {
+        yield { type: "tool_use_start", toolUse };
+      }
+
+      const { reasoning, reasoningReplay, reasoningSegments } = modelAttempt;
+      if (committedText || toolUses.length > 0 || (!holdReply && reasoning)) {
+        this.messages.push({
+          type: "assistant",
+          content: committedText,
+          phase:
+            holdReply ? "commentary" :
+              (assistantPhase ?? (toolUses.length > 0 ? "commentary" : "final_answer")),
+          toolUses: toolUses.length > 0 ? toolUses : undefined,
+          ...(reasoning ? { reasoning } : {}),
+          ...(reasoningReplay ? { reasoningReplay } : {}),
+          ...(reasoningSegments.length > 0 ? { reasoningSegments } : {}),
+        });
+      }
+
+      // Tool-free completion is emitted after the boundary decision, so a
+      // terminal truncation notice still precedes its completion event.
+      if (toolUses.length > 0) yield { type: "complete", stopReason };
+      forceFinalResponse = false;
+
       if (toolUses.length > 0) {
-        if (!checkingCompletion) resetOutputContinuation();
+        if (!checkForTurn) resetOutputContinuation();
         // 执行所有请求的工具调用，并将结果作为工具结果消息加入历史记录
         const recoveringAtTurnStart = recoveryToolTurnsRemaining !== null;
         const modelImages = new Map<string, ModelToolImage>();
@@ -844,7 +811,7 @@ export class QueryEngine implements IQueryEngine {
                 ? { apiFormat: requestConfiguration.apiFormat }
                 : {}),
             },
-            checkingCompletion ? undefined : failedToolCalls,
+            checkForTurn ? undefined : failedToolCalls,
             requestToolRegistry,
             internalTools,
             toolDiscovery,
@@ -889,7 +856,7 @@ export class QueryEngine implements IQueryEngine {
           const awaitingDefinition = discoveryBlockedCalls.has(toolUse.id);
           const awaitingProjectRules = ruleProgress.has(result.toolUseId);
           if (
-            !checkingCompletion &&
+            !checkForTurn &&
             !awaitingDefinition &&
             !awaitingProjectRules &&
             result.isError &&
@@ -931,16 +898,11 @@ export class QueryEngine implements IQueryEngine {
         // Cancellation still owes every committed call its full result, in model order.
         options.signal?.throwIfAborted();
         options.execution?.scope?.signal.throwIfAborted();
-        if (checkingCompletion) {
+        if (checkForTurn) {
           const failure = completionCheckFailure(results[0]!);
           await refreshTurnLimit();
           const canContinue = turnCount + 1 < maxTurnsLimit();
-          if (failure) {
-            if (!failure.repairable || repairTurnLimit !== undefined || !canContinue) {
-              throw new Error(failure.message);
-            }
-            repairTurnLimit = turnCount + 1 + COMPLETION_REPAIR_TURNS;
-          }
+          if (failure) checkForTurn.beginRepair(failure, turnCount + 1, canContinue);
           const followUp = canContinue ? await consumeFollowUps(!failure) : undefined;
           if (failure || followUp?.accepted) {
             resetOutputContinuation();
@@ -957,9 +919,7 @@ export class QueryEngine implements IQueryEngine {
           yield { type: "complete", stopReason };
           return;
         }
-        if (repairTurnLimit !== undefined && results.some(result => !result.isError && result.executionState === "completed")) {
-          repairToolSucceeded = true;
-        }
+        completionCheck?.recordRepairResults(results);
         if (
           [...endRunDefinitions].some(
             (definition) =>
@@ -1022,7 +982,7 @@ export class QueryEngine implements IQueryEngine {
       }
       if (turnCount + 1 >= maxTurnsLimit()) {
         options.execution?.closeSteering();
-        if (completionCheckCommand) throw new Error("回复在验收前被截断，未完成验收");
+        if (completionCheck) throw new Error("回复在验收前被截断，未完成验收");
         if (isTruncatedStopReason(stopReason)) {
           const notice = this.appendOutputTruncationNotice();
           assistantText += notice;
@@ -1055,7 +1015,7 @@ export class QueryEngine implements IQueryEngine {
         continue;
       }
       if (canContinueOutput) {
-        if (completionCheckCommand) unverifiedOutput += assistantText;
+        if (completionCheck) unverifiedOutput += assistantText;
         yield { type: "complete", stopReason };
         options.signal?.throwIfAborted();
         options.execution?.scope.signal.throwIfAborted();
@@ -1064,7 +1024,7 @@ export class QueryEngine implements IQueryEngine {
         continue;
       }
       if (isTruncatedStopReason(stopReason)) {
-        if (completionCheckCommand) throw new Error("回复在验收前被截断，未完成验收");
+        if (completionCheck) throw new Error("回复在验收前被截断，未完成验收");
         yield { type: "text_delta", delta: this.appendOutputTruncationNotice() };
       }
       yield { type: "complete", stopReason };
@@ -1195,17 +1155,20 @@ export class QueryEngine implements IQueryEngine {
     inputTokenOverhead: number,
     measuredInputTokens?: number,
   ): Promise<void> {
+    const execution = options.execution;
     this.compactService.setClient(this.createCompactClient(
-      configuration.client, configuration.model, options.execution,
+      configuration.client, configuration.model, execution,
       configuration.provider, configuration.maxOutputTokens,
     ));
     this.compactService.setHookExecutor(
-      options.execution?.profile?.executableHooks === false ? undefined : this.hookExecutor,
+      execution?.profile?.executableHooks === false ? undefined : this.hookExecutor,
     );
-    this.compactService.setProgressCallback((event) => options.execution?.emit({
-      type: "domain.event",
-      data: { name: "context_compaction", payload: event as unknown as Record<string, unknown> },
-    }));
+    this.compactService.setProgressCallback(execution
+      ? (event) => modelAttemptControl(() => execution.emit({
+          type: "domain.event",
+          data: { name: "context_compaction", payload: event as unknown as Record<string, unknown> },
+        }))
+      : undefined);
     try {
       this.messages = await this.compactService.autoCompact(
         this.messages, trigger, options.signal, inputTokenOverhead, measuredInputTokens,
@@ -1274,25 +1237,12 @@ export class QueryEngine implements IQueryEngine {
     this.contextInputMeasurement.clear();
     // 手动维护可能发生在模型或客户端切换后，不能沿用上次运行的摘要配置。
     const configuration = await this.resolveRequestConfiguration({});
-    if (configuration.contextWindow !== undefined) {
-      this.compactService.setContextWindow(configuration.contextWindow);
-    }
-    if (configuration.maxOutputTokens !== undefined) {
-      this.compactService.setOutputReserve(configuration.maxOutputTokens);
-    }
+    this.compactService.setModelBudget(configuration);
     this.compactService.setClient(this.createCompactClient(
       configuration.client, configuration.model, undefined,
       configuration.provider, configuration.maxOutputTokens,
     ));
-    const microResult = this.compactService.microCompact(this.messages);
-    if (
-      this.compactService.estimateTokens(microResult) <
-      (this.options.maxTokens ?? 100_000)
-    ) {
-      this.messages = microResult;
-      return;
-    }
-    this.messages = await this.compactService.autoCompact(this.messages);
+    this.messages = await this.compactService.compactManually(this.messages);
   }
 
   clear(): void {

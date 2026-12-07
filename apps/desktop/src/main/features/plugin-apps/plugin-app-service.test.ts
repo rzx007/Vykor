@@ -94,18 +94,39 @@ it("keeps default tools at 64 KiB and uses a smaller refreshed tool budget", asy
   const prepared = await f.service.prepareTool(42, { mountId, name: "save", arguments: { scene: "small" } })
   expect(prepared).toMatchObject({ policy: { confirmation: "required", maxArgumentsBytes: 1024 } })
 })
-it("keeps the mounted app online only for an identity-verified unaccepted busy tool", async () => {
+it("keeps the mounted app online and retries the exact unaccepted busy tool", async () => {
   const f = fixture(), { mountId } = await f.mount()
   const first = await f.service.prepareTool(42, { mountId, name: "save", arguments: {} })
-  const invoke = vi.spyOn(f.client.pluginApps, "invoke").mockImplementation(async request => {
+  const invoke = vi.spyOn(f.client.pluginApps, "invoke").mockImplementationOnce(async request => {
     throw new VykorApiError("not accepted", 409, { code: "plugin_app_not_accepted", kind: "tool", source: request.source,
       requestId: request.requestId, expectedRevision: request.expectedRevision, reason: "busy" })
   })
-  await expect(f.service.invokeTool(42, { mountId, requestId: first.requestId })).rejects.toThrow("plugin_app_busy")
+  await expect(f.service.invokeTool(42, { mountId, requestId: first.requestId })).resolves.toEqual({
+    code: "plugin_app_busy", notAccepted: true, requestId: first.requestId,
+  })
   expect(f.service.getBinding(42, mountId).online).toBe(true)
-  await expect(f.service.invokeTool(42, { mountId, requestId: first.requestId })).rejects.toThrow("request_unavailable")
-  expect((await f.service.prepareTool(42, { mountId, name: "save", arguments: {} })).requestId).not.toBe(first.requestId)
-  expect(invoke).toHaveBeenCalledTimes(1)
+  await expect(f.service.invokeTool(42, { mountId, requestId: first.requestId })).resolves.toMatchObject({
+    receipt: { requestId: first.requestId, executionState: "completed" },
+  })
+  expect(invoke.mock.calls[1]).toEqual(invoke.mock.calls[0])
+})
+it("keeps the same confirmed App message after a verified busy response", async () => {
+  const f = fixture(), { mountId } = await f.mount()
+  const prepared = await f.service.prepareMessage(42, { mountId, role: "user", content: [{ type: "text", text: "hello" }] })
+  const submit = vi.spyOn(f.client.pluginApps, "submitConversation").mockImplementation(async request => ({
+    source: request.source, requestId: request.requestId, expectedRevision: request.expectedRevision,
+    inputId: "input", runId: "run", status: "completed",
+  })).mockImplementationOnce(async request => {
+    throw new VykorApiError("not accepted", 409, { code: "plugin_app_not_accepted", kind: "message", source: request.source,
+      requestId: request.requestId, expectedRevision: request.expectedRevision, reason: "busy" })
+  })
+  const request = { mountId, requestId: prepared.requestId }
+  await expect(f.service.submitMessage(42, request)).resolves.toEqual({
+    code: "plugin_app_busy", notAccepted: true, requestId: request.requestId,
+  })
+  expect(f.service.getBinding(42, mountId).online).toBe(true)
+  await expect(f.service.submitMessage(42, request)).resolves.toMatchObject({ requestId: request.requestId })
+  expect(submit.mock.calls[1]).toEqual(submit.mock.calls[0])
 })
 it("does not trust a busy rejection for another request or release uncertain admission", async () => {
   const f = fixture(), { mountId } = await f.mount()
@@ -286,7 +307,7 @@ it("captures finite arguments and original revision before confirmation; stays o
   await f.service.refresh(42, { mountId: mount.mountId })
   const result = await f.service.invokeTool(42, { mountId: mount.mountId, requestId: prepared.requestId })
   expect(f.requests[0]).toMatchObject({ source, expectedRevision: 0, args: { value: "original" } })
-  expect(result.result?._meta).toEqual({ private: true })
+  expect(result).toMatchObject({ result: { _meta: { private: true } } })
   expect(mount.state).not.toHaveProperty("lease")
 })
 it("rejects foreign owners, fake app IDs, retired confirmations and parent navigation", async () => {

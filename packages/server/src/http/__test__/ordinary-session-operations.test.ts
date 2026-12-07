@@ -95,6 +95,43 @@ it("updates only explicit fields on an authorized ordinary session and verifies 
   }
 });
 
+it("honors an explicit automatic plugin preference when clearing the pinned plugin", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vykor-session-plugin-preference-"));
+  const server = new VykorHttpServer({ storePath: join(root, "sessions.db"), token: "instance", logger: () => {} });
+  const request = (path: string, token: string, body: object) => server.app.request(path, {
+    method: "POST", body: JSON.stringify(body), headers: {
+      [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), authorization: `Bearer ${token}`,
+    },
+  });
+  try {
+    await server.listen();
+    const project = await server.application.projects.inspect(root);
+    server.store.sessions.create({ id: "chat", cwd: root, projectId: project.id, model: "test",
+      metadata: { activePluginId: "P", runtime: { pluginAutoSelectionEnabled: true } },
+    });
+    const granted = await request("/session-access", "instance", {
+      projectIds: [project.id], operations: ["session.configure"],
+    });
+    expect(granted.status).toBe(201);
+    const { token } = await granted.json();
+    const patch = { libraryID: server.store.libraryId, clearActivePlugin: true };
+
+    const disabled = await request("/sessions/chat/configuration", token, { ...patch, pluginAutoSelectionEnabled: false });
+    expect(disabled.status).toBe(200);
+    expect((await disabled.json()).session.metadata).not.toHaveProperty("activePluginId");
+    expect(server.store.sessions.get("chat")?.metadata).toMatchObject({
+      activePluginId: null, runtime: { pluginAutoSelectionEnabled: false },
+    });
+
+    const restored = await request("/sessions/chat/configuration", token, patch);
+    expect(restored.status).toBe(200);
+    expect((await restored.json()).session.metadata.runtime.pluginAutoSelectionEnabled).toBe(true);
+  } finally {
+    await server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("allows the trusted Desktop to change a session's approval mode independently of the workspace default", async () => {
   const root = mkdtempSync(join(tmpdir(), "vykor-desktop-session-approval-"));
   let workspaceMode: "ask" | "plan" = "ask";

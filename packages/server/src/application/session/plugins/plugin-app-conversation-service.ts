@@ -25,14 +25,23 @@ export class PluginAppConversationService {
     const app = this.options.actions.readSource(input.source);
     const fingerprint = pluginAppFingerprint(app, { expectedRevision: input.expectedRevision, text: input.text, data: input.data });
     const inputId = pluginAppRequestId(input.source, input.requestId, "submission");
-    return this.options.operations.run(app.sessionId, async () => {
-      this.options.actions.readSource(input.source);
+    const readExisting = () => {
       const existing = this.options.store.conversations.getInput(inputId);
       if (existing) {
         const metadata = existing.metadata.pluginAppSubmission as { fingerprint?: string } | undefined;
         if (metadata?.fingerprint !== fingerprint) throw new ApplicationError(409, "请求 ID 已用于不同消息");
         return this.read(input.source, input.requestId);
       }
+    };
+    const hasRun = () => this.options.store.runs.listRuns(app.sessionId).some(run => run.inputId === inputId);
+    const notAccepted = (busy: boolean) => new PluginAppAdmissionError({
+      code: "plugin_app_not_accepted", kind: "message", source: input.source, requestId: input.requestId,
+      expectedRevision: input.expectedRevision, ...(busy ? { reason: "busy" as const } : {}),
+    });
+    return this.options.operations.run(app.sessionId, async () => {
+      this.options.actions.readSource(input.source);
+      const prior = readExisting();
+      if (prior) return prior;
       try {
       if (!await this.modelReady(app.sessionId)) throw new ApplicationError(409, "当前没有可用模型");
       await this.options.apps.assertCanMessage(input.source, input.lease);
@@ -58,13 +67,16 @@ export class PluginAppConversationService {
       return this.read(input.source, input.requestId);
       } catch (error) {
         // The ordinary Input/Run transaction is the only admission record.
-        if (error instanceof ApplicationError && !this.options.store.conversations.getInput(inputId)
-          && !this.options.store.runs.listRuns(app.sessionId).some(run => run.inputId === inputId))
-          throw new PluginAppAdmissionError({ code: "plugin_app_not_accepted", kind: "message", source: input.source,
-            requestId: input.requestId, expectedRevision: input.expectedRevision });
+        if (error instanceof ApplicationError && !this.options.store.conversations.getInput(inputId) && !hasRun())
+          throw notAccepted(false);
         throw error;
       }
-    });
+    }, { onBlocked: (error) => {
+      const prior = readExisting();
+      if (prior) return prior;
+      if (hasRun()) throw error;
+      throw notAccepted(true);
+    } });
   }
   read(source: PluginAppSource, requestId: string): PluginAppSubmissionReceipt {
     this.options.actions.readSource(source);

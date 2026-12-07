@@ -170,7 +170,7 @@ export function Marketplace({
     if (result.status === "installed") {
       if (owner?.plugin.componentTypes.includes("desktop")) {
         notify(`${result.message} 使用入口见插件详情。`)
-      } else notify(`${result.message} 新版本将在下次对话中生效。`)
+      } else notify(result.message)
       const fresh = await load()
       if (!fresh?.snapshot || current !== generation.current) return
       const installedDesktop =

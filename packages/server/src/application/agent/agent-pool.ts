@@ -43,20 +43,30 @@ interface AgentPoolEntry {
   promise: Promise<VykorAgent>;
   agent?: VykorAgent;
   host?: NodeAgentHost;
+  restoreHistory?: Awaited<ReturnType<LoadDaemonAgent>>["restoreHistory"];
   state: "active" | "closing" | "cleanup_failed";
   closePromise?: Promise<void>;
   /** Soft settings changed while this agent was busy; close once idle. */
   stale?: boolean;
+  runBorrows: Set<RunBorrow>;
+  installedPluginsRevision: number;
+  pluginRefresh?: Promise<void>;
   generation: number;
   idleSince?: number;
   /** Failed idle cleanup retains the resource owner until a confirmed close. */
   retainOnCloseFailure?: boolean;
+  /** The Agent is closed, but a backend it still owns may be running. */
+  retryBackendCleanup?: () => Promise<void>;
 }
+
+type RunBorrow = { kind: "model" } | { kind: "app"; runId: string };
+type Acquisition = { kind: "read" } | RunBorrow;
 
 /** One warm framework agent per pool-owned durable session; live children stay framework-owned. */
 export class AgentPool {
   private readonly agents = new Map<string, AgentPoolEntry>();
   private readonly sessionQueries: AgentPoolSessionQueries;
+  private installedPluginsRevision = 0;
   private idleTimer?: ReturnType<typeof setInterval>;
   private idleSweepRunning = false;
   private idleEvictionStopped = false;
@@ -90,27 +100,35 @@ export class AgentPool {
     return this.context.loadAgent !== undefined;
   }
 
-  peekHost(sessionId: string): NodeAgentHost | undefined { return this.agents.get(sessionId)?.host; }
+  peekHost(sessionId: string, touch = false): NodeAgentHost | undefined {
+    const entry = this.agents.get(sessionId);
+    if (entry?.state !== "active") return undefined;
+    if (touch) {
+      entry.generation++;
+      entry.idleSince = undefined;
+    }
+    return entry.host;
+  }
 
   get size(): number {
     return this.agents.size;
   }
 
-  hasActiveWork(): boolean {
+  hasActiveWork(exceptAppRuns?: ReadonlySet<string>): boolean {
     return [...this.agents.values()].some((entry) =>
-      this.entryHasActiveWork(entry),
+      this.entryHasActiveWork(entry, exceptAppRuns),
     );
   }
 
-  hasActiveWorkForSession(sessionId: string): boolean {
+  hasActiveWorkForSession(sessionId: string, exceptAppRuns?: ReadonlySet<string>): boolean {
     const entry = this.agents.get(sessionId);
-    return entry ? this.entryHasActiveWork(entry) : false;
+    return entry ? this.entryHasActiveWork(entry, exceptAppRuns) : false;
   }
 
-  hasActiveWorkForCwd(cwd: string): boolean {
+  hasActiveWorkForCwd(cwd: string, exceptAppRuns?: ReadonlySet<string>): boolean {
     return this.sessionQueries
       .listSessions({ cwd, includeArchived: true })
-      .some((session) => this.hasActiveWorkForSession(session.id));
+      .some((session) => this.hasActiveWorkForSession(session.id, exceptAppRuns));
   }
 
   async warm(sessionId: string): Promise<void> {
@@ -136,26 +154,61 @@ export class AgentPool {
   }
 
   async acquireHostedSession(sessionId: string): Promise<HostedAgent> {
-    const agent = await this.acquire(sessionId);
+    const agent = await this.acquireSession(sessionId);
     const entry = this.agents.get(sessionId);
     if (entry?.agent !== agent)
       throw new Error(`Agent runtime generation changed: ${sessionId}`);
     return { agent, host: entry.host };
   }
 
+  /** Keep the acquired instance alive while a Run prepares and uses it. */
+  async acquireHostedSessionForRun(sessionId: string, owner: RunBorrow = { kind: "model" }):
+    Promise<HostedAgent & { release(): void; close(): Promise<void>; restoreHistory?(): Promise<void> }> {
+    const borrow = { ...owner };
+    const entry = await this.acquire(sessionId, borrow);
+    const release = () => { entry.runBorrows.delete(borrow); };
+    try {
+      const agent = await entry.promise;
+      if (this.agents.get(sessionId) !== entry || entry.state !== "active")
+        throw new Error(`Agent runtime generation changed: ${sessionId}`);
+      const restoreHistory = entry.restoreHistory;
+      return {
+        agent,
+        host: entry.host,
+        release,
+        ...(restoreHistory && { restoreHistory: async () => {
+          const session = this.sessionQueries.getSession(sessionId);
+          if (!session) throw new Error(`Session not found: ${sessionId}`);
+          await restoreHistory({
+            session,
+            history: this.sessionQueries.listMessages(sessionId),
+            parts: this.sessionQueries.listMessageParts(sessionId),
+          });
+        } }),
+        close: async () => {
+          release();
+          if (this.agents.get(sessionId) === entry) await this.close(sessionId);
+        },
+      };
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
   async getHosted(sessionId: string): Promise<HostedAgent | undefined> {
     const agent = await this.get(sessionId);
     const entry = this.agents.get(sessionId);
-    return agent && entry?.agent === agent
+    return agent && entry?.state === "active" && entry.agent === agent
       ? { agent, host: entry.host }
       : undefined;
   }
 
   async acquireSession(sessionId: string): Promise<VykorAgent> {
-    return await this.acquire(sessionId);
+    return await (await this.acquire(sessionId)).promise;
   }
 
-  private async acquire(sessionId: string): Promise<VykorAgent> {
+  private async acquire(sessionId: string, acquisition: Acquisition = { kind: "read" }): Promise<AgentPoolEntry> {
     if (!this.configured) throw new Error("Agent runtime is not configured");
     if (this.context.isSessionExternallyOwned?.(sessionId)) {
       throw new Error(
@@ -171,22 +224,53 @@ export class AgentPool {
     if (existing?.state === "active") {
       existing.generation++;
       existing.idleSince = undefined;
+      if (!existing.agent) {
+        await existing.promise;
+        return await this.acquire(sessionId, acquisition);
+      }
+      if (existing.pluginRefresh) {
+        await existing.pluginRefresh.catch((error) => {
+          if (acquisition.kind !== "app") throw error;
+          // The App validates its exact lease against the still-live Agent.
+        });
+        return await this.acquire(sessionId, acquisition);
+      }
       if (existing.stale && !this.entryHasActiveWork(existing)) {
         await this.close(sessionId);
-        return await this.acquire(sessionId);
+        return await this.acquire(sessionId, acquisition);
       }
-      return await existing.promise;
+      const revision = this.installedPluginsRevision;
+      if (acquisition.kind !== "app" && existing.installedPluginsRevision !== revision &&
+          existing.runBorrows.size === 0 && existing.agent.state === "idle") {
+        const plugins = existing.host?.plugins;
+        if (plugins?.refreshInstalledPlugins) {
+          existing.pluginRefresh = Promise.resolve()
+            .then(() => plugins.refreshInstalledPlugins!())
+            .then(() => {
+              existing.installedPluginsRevision = revision;
+            })
+            .finally(() => { existing.pluginRefresh = undefined; });
+          await existing.pluginRefresh;
+          return await this.acquire(sessionId, acquisition);
+        }
+        existing.installedPluginsRevision = revision;
+      }
+      if (acquisition.kind !== "read") existing.runBorrows.add(acquisition);
+      return existing;
     }
     if (existing?.closePromise) {
       await existing.closePromise;
-      return await this.acquire(sessionId);
+      return await this.acquire(sessionId, acquisition);
     }
     if (existing?.state === "cleanup_failed") {
       await this.close(sessionId);
-      return await this.acquire(sessionId);
+      return await this.acquire(sessionId, acquisition);
     }
 
-    const entry = { state: "active" as const, generation: 0 } as AgentPoolEntry;
+    const entry = {
+      state: "active" as const, generation: 0, runBorrows: new Set<RunBorrow>(),
+      installedPluginsRevision: this.installedPluginsRevision,
+    } as AgentPoolEntry;
     const promise = this.create(
       current,
       this.sessionQueries.listMessages(sessionId),
@@ -199,7 +283,8 @@ export class AgentPool {
     });
     entry.promise = promise;
     this.agents.set(sessionId, entry);
-    return await promise;
+    await promise;
+    return await this.acquire(sessionId, acquisition);
   }
 
   async close(sessionId: string): Promise<void> {
@@ -207,37 +292,31 @@ export class AgentPool {
     if (!entry) return;
     if (entry.closePromise) return await entry.closePromise;
     entry.state = "closing";
-    const closing = (async () => {
-      let closed = false;
+    entry.closePromise = Promise.resolve().then(async () => {
       try {
-        let agent: VykorAgent;
-        try {
-          agent = entry.agent ?? await entry.promise;
-        } catch {
-          // Failed creation has no usable agent resource to close.
-          closed = true;
+        if (entry.retryBackendCleanup) {
+          await entry.retryBackendCleanup();
           return;
         }
+        const agent = entry.agent ?? await entry.promise.catch(() => undefined);
+        if (!agent) return;
+        if (entry.pluginRefresh) await entry.pluginRefresh.catch(() => {});
         await agent.close();
-        closed = true;
-      } finally {
-        if (!closed && entry.retainOnCloseFailure) {
+      } catch (error) {
+        entry.retryBackendCleanup ??= entry.host?.plugins.pendingBackendCleanup?.();
+        if (entry.retainOnCloseFailure || entry.retryBackendCleanup) {
           entry.state = "cleanup_failed";
-        } else {
+          entry.closePromise = undefined;
+        }
+        throw error;
+      } finally {
+        if (entry.state === "closing") {
           entry.agent = undefined;
           if (this.agents.get(sessionId) === entry) this.agents.delete(sessionId);
         }
       }
-    })();
-    entry.closePromise = closing;
-    try {
-      await closing;
-    } catch (error) {
-      // Also handles a close() that throws before its first await.
-      if (entry.retainOnCloseFailure && entry.closePromise === closing)
-        entry.closePromise = undefined;
-      throw error;
-    }
+    });
+    await entry.closePromise;
   }
 
   async closeForCwd(cwd: string): Promise<void> {
@@ -256,6 +335,29 @@ export class AgentPool {
       [...this.agents.keys()],
       "Agent pool cleanup failed",
     );
+  }
+
+  markInstalledPluginsChanged(): void {
+    this.installedPluginsRevision++;
+  }
+
+  /** Called under the daemon's global idle barrier. Check every warm host before stopping any. */
+  async prepareInstalledPluginStop(pluginId: string): Promise<(() => Promise<void>) | undefined> {
+    const entries = [...this.agents];
+    const ready = await Promise.all(entries.map(([, entry]) =>
+      entry.state === "active" && entry.host?.plugins.stopInstalledPlugin
+        ? entry.host.plugins.canStopInstalledPlugin?.(pluginId) ?? true : true,
+    ));
+    if (ready.includes(false)) return undefined;
+    return async () => {
+      const results = await Promise.allSettled(entries.map(async ([sessionId, entry]) => {
+        if (this.agents.get(sessionId) !== entry) return;
+        if (entry.state === "active") await entry.host?.plugins.stopInstalledPlugin?.(pluginId);
+        else if (entry.closePromise || entry.retryBackendCleanup) await this.close(sessionId);
+      }));
+      const failure = results.find(result => result.status === "rejected");
+      if (failure) throw failure.reason;
+    };
   }
 
   /**
@@ -280,7 +382,7 @@ export class AgentPool {
 
   async closeIfStale(sessionId: string): Promise<void> {
     const entry = this.agents.get(sessionId);
-    if (!entry?.stale) return;
+    if (entry?.state !== "active" || !entry.stale) return;
     if (this.entryHasActiveWork(entry)) return;
     await this.close(sessionId);
   }
@@ -296,6 +398,7 @@ export class AgentPool {
     const hosted = await loadAgent({ session, history, parts });
     const agent = hosted.agent;
     entry.host = hosted.host;
+    entry.restoreHistory = hosted.restoreHistory;
     if (this.context.supplementalSections || this.context.sessionMemory) {
       agent.setCompactContextProvider(
         createCompactContextProvider({
@@ -315,9 +418,14 @@ export class AgentPool {
     return agent;
   }
 
-  private entryHasActiveWork(entry: AgentPoolEntry): boolean {
+  private entryHasActiveWork(entry: AgentPoolEntry, exceptAppRuns?: ReadonlySet<string>): boolean {
+    if (entry.state === "cleanup_failed" && entry.retryBackendCleanup) return false;
     if (entry.state !== "active" || !entry.agent) return true;
-    if (entry.agent.state !== "idle") return true;
+    const onlyDrainingApps = !!exceptAppRuns && entry.runBorrows.size > 0 &&
+      [...entry.runBorrows].every(borrow => borrow.kind === "app" && exceptAppRuns.has(borrow.runId));
+    if (entry.pluginRefresh || (entry.runBorrows.size > 0 && !onlyDrainingApps)) return true;
+    // App calls use the Agent's maintenance state. Other Server maintenance holds a separate gate lease.
+    if (entry.agent.state !== "idle" && !(onlyDrainingApps && entry.agent.state === "maintaining")) return true;
     return entry.agent.children
       .list()
       .some(
@@ -329,7 +437,7 @@ export class AgentPool {
   }
 
   private sessionIsIdle(sessionId: string, entry: AgentPoolEntry): boolean {
-    return this.agents.get(sessionId) === entry &&
+    return entry.state === "active" && this.agents.get(sessionId) === entry &&
       !this.context.isSessionExternallyOwned?.(sessionId) &&
       !this.context.hasSessionWork?.(sessionId) &&
       this.sessionQueries.getSession(sessionId)?.status === "idle" &&

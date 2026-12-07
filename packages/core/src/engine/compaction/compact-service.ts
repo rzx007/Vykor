@@ -106,16 +106,16 @@ export class CompactService {
   private contextProvider: CompactContextProvider | undefined;
 
   /**
-   * @param maxTokens 上下文上限
+   * @param defaultContextWindow 模型未声明上下文上限时使用的上限
    * @param keepRecent 保留的最近消息/工具结果窗口
    * @param options LLM 客户端、hook、进度和附件等配置
    */
   constructor(
-    maxTokens = 100_000,
+    private readonly defaultContextWindow = 100_000,
     keepRecent = 10,
     options: CompactServiceOptions = {},
   ) {
-    this.maxTokens = maxTokens;
+    this.maxTokens = defaultContextWindow;
     this.outputReserve = MAX_OUTPUT_TOKENS_FOR_SUMMARY;
     this.keepRecent = keepRecent;
 
@@ -151,6 +151,15 @@ export class CompactService {
     this.outputReserve = Math.max(tokens, MAX_OUTPUT_TOKENS_FOR_SUMMARY);
   }
 
+  setModelBudget({ contextWindow, maxOutputTokens }: {
+    contextWindow?: number;
+    maxOutputTokens?: number;
+  }): void {
+    if (contextWindow === undefined) this.maxTokens = this.defaultContextWindow;
+    else this.setContextWindow(contextWindow);
+    this.setOutputReserve(maxOutputTokens ?? MAX_OUTPUT_TOKENS_FOR_SUMMARY);
+  }
+
   /** 注册 / 替换上下文提供者（由 QueryEngine 或 Host 接线后注入运行时上下文）。 */
   setCompactContextProvider(fn: CompactContextProvider | undefined): void {
     this.contextProvider = fn;
@@ -169,6 +178,14 @@ export class CompactService {
   /** 返回已记录检查点的浅拷贝（只读快照）。 */
   getCheckpoints(): CompactCheckpoint[] {
     return [...this.checkpoints];
+  }
+
+  /** 手动压缩先清理工具结果，超出当前模型窗口才继续压缩。 */
+  async compactManually(messages: Message[]): Promise<Message[]> {
+    const cleaned = this.microCompact(messages);
+    return this.estimateTokens(cleaned) < this.maxTokens
+      ? cleaned
+      : this.autoCompact(messages);
   }
 
   // -------------------------------------------------------------------------
@@ -627,7 +644,7 @@ export class CompactService {
     try {
       await this.progressCallback(event);
     } catch (error) {
-      if (!validationFailure || isAgentExecutionLimitError(error) || isModelAttemptControlFailure(error)) throw error;
+      if (!validationFailure || isAgentExecutionLimitError(error)) throw error;
       // Reporting failures must not turn known-invalid summaries into fallback or resumed work.
       throw new CompactSummaryValidationError(validationFailure.message, { cause: error });
     }

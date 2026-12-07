@@ -1,4 +1,4 @@
-import {hostedAgentFactory,hostedAgentFixture} from "../../../../../test-helpers/hosted-agent.js";
+import { hostedAgentFixture } from "../../../../../test-helpers/hosted-agent.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync, readFileSync, mkdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -55,8 +55,7 @@ describe("read-only Run workspace observation", () => {
       runChildForCompletedRun: async () => { childCalls++; throw new Error("off mode must not call a reviewer"); },
     } as any;
     const executor = new SessionRunExecutor({ data: store, attachments: store.attachments, goals: store.goals,
-      agentPool: { configured: true, acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
-acquireSession: async () => agent, close: async () => {}, closeIfStale: async () => {} },
+      agentPool: { configured: true, acquireHostedSessionForRun: async () => ({ ...hostedAgentFixture(agent), release() {}, close: async () => {} }), closeIfStale: async () => {} },
       transcriptProjection: { finalizeRunParts: () => {}, projectAttachmentTransformations: () => {} },
       events: events(), traceIdForRun: () => "offline", log: () => {}, workspaceChanges: changes,
       resolveLocalExecutionCwd: () => repo, resolveAutoReviewMode: async () => "off",

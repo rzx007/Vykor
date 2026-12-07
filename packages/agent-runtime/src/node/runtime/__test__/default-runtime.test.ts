@@ -1,4 +1,4 @@
-import type { Message, StreamMessageParams, ToolDefinition } from "@vykor/agent-contracts";
+import type { Message, StreamingMessageClient, StreamMessageParams, ToolDefinition } from "@vykor/agent-contracts";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -224,6 +224,33 @@ const BASE_SETTINGS: Settings = {
   maxTurns: 50,
   permission: { mode: "default" },
 };
+
+it("switches the model client for queries after default runtime construction", async () => {
+  const usedClients: string[] = [];
+  const createClient = (name: string): StreamingMessageClient => ({
+    async *streamMessage() {
+      usedClients.push(name);
+      yield { type: "complete", stopReason: "end_turn" };
+    },
+  });
+  const firstClient = createClient("first");
+  const secondClient = createClient("second");
+  const runtime = await createVykorRuntime({
+    settings: { ...BASE_SETTINGS, sandbox: { enabled: false } },
+    configuration: { client: firstClient },
+  });
+
+  try {
+    for await (const _ of runtime.queryEngine.submitMessage("before")) { /* consume */ }
+    runtime.switchApiClient(secondClient);
+    for await (const _ of runtime.queryEngine.submitMessage("after")) { /* consume */ }
+
+    expect(runtime.apiClient).toBe(secondClient);
+    expect(usedClients).toEqual(["first", "second"]);
+  } finally {
+    await runtime.close();
+  }
+});
 
 describe("resolveAutoApproveTools", () => {
   const base = { permission: { mode: "default" } } as Settings;

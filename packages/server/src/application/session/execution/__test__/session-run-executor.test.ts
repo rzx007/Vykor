@@ -1,4 +1,4 @@
-import {hostedAgentFactory,hostedAgentFixture} from "../../../../../test-helpers/hosted-agent.js";
+import { hostedAgentFixture } from "../../../../../test-helpers/hosted-agent.js";
 import type { AgentExecutionLimits, AgentRunHandle } from "@vykor/agent-contracts";
 import type { AgentCapabilitySnapshot } from "@vykor/agent-runtime";
 import type {AgentRunContribution} from "@vykor/agent-contracts";
@@ -13,13 +13,17 @@ import {
   type SessionRunExecutorContext,
 } from "../session-run-executor.js";
 
+function borrowedAgentFixture(agent: Parameters<typeof hostedAgentFixture>[0], close = async () => {}) {
+  return { ...hostedAgentFixture(agent), release() {}, close };
+}
+
 describe("SessionRunExecutor", () => {
   it.each(["vykor-ui-v1", undefined, "unknown-version"])("uses the admitted reply presentation %s for this run only", async (replyPresentation) => {
     const store = createStore({ metadata: { replyPresentation } });
     const submitMessage = vi.fn((_content: unknown, _options: { contribution?: AgentRunContribution }) => completedHandle());
     const executor = new SessionRunExecutor({
       data: store.data, attachments: store.attachments,
-      agentPool: { configured: true, acquireHostedSession: async () => hostedAgentFixture({ setModel: () => {}, submitMessage }), close: async () => {}, closeIfStale: async () => {} } as any,
+      agentPool: { configured: true, acquireHostedSessionForRun: async () => borrowedAgentFixture({ setModel: () => {}, submitMessage }), close: async () => {}, closeIfStale: async () => {} } as any,
       events: { checkpoint: () => 0, publishSince: () => {} },
       transcriptProjection: { finalizeRunParts: () => {} } as any,
       traceIdForRun: () => "trace-1", log: () => {},
@@ -38,7 +42,7 @@ describe("SessionRunExecutor", () => {
     const submitMessage = vi.fn(() => completedHandle());
     const executor = new SessionRunExecutor({
       data: store.data, attachments: store.attachments,
-      agentPool: { configured: true, acquireHostedSession: async () => hostedAgentFixture({ setModel: () => {}, submitMessage }), close: async () => {}, closeIfStale: async () => {} } as any,
+      agentPool: { configured: true, acquireHostedSessionForRun: async () => borrowedAgentFixture({ setModel: () => {}, submitMessage }), close: async () => {}, closeIfStale: async () => {} } as any,
       events: { checkpoint: () => 0, publishSince: () => {} },
       transcriptProjection: { finalizeRunParts: () => {} } as any,
       traceIdForRun: () => "trace-1", log: () => {},
@@ -52,7 +56,7 @@ describe("SessionRunExecutor", () => {
     Object.assign(store.spies.getRun(), { metadata: { outputSchema: { type: "object" } } });
     const submitMessage = vi.fn(() => completedHandle());
     const executor = new SessionRunExecutor({ data: store.data, attachments: store.attachments,
-      agentPool: { configured: true, acquireHostedSession: async () => hostedAgentFixture({ setModel: () => {}, submitMessage }), close: async () => {}, closeIfStale: async () => {} } as any,
+      agentPool: { configured: true, acquireHostedSessionForRun: async () => borrowedAgentFixture({ setModel: () => {}, submitMessage }), close: async () => {}, closeIfStale: async () => {} } as any,
       events: { checkpoint: () => 0, publishSince: () => {} }, transcriptProjection: { finalizeRunParts: () => {} } as any,
       traceIdForRun: () => "trace-1", log: () => {},
     });
@@ -174,7 +178,7 @@ describe("SessionRunExecutor", () => {
       data: store.data, attachments: store.attachments, goals: store.goals,
       readGoalSnapshot, submitGoalUpdate,
       checkGoalExecution: vi.fn(), checkGoalRunExecution,
-      agentPool: { configured: true, acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+      agentPool: { configured: true, acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: async () => ({
         submitMessage: (_content: unknown, options: { contribution?: AgentRunContribution; limits?: AgentExecutionLimits }) => {
           observedGoal = options.contribution;
@@ -227,7 +231,7 @@ acquireSession: async () => ({
     let submittedView: unknown;
     const executor = new SessionRunExecutor({
       data: store.data, attachments: store.attachments, goals: store.goals,
-      agentPool: { configured: true, acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+      agentPool: { configured: true, acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: async () => ({
         createRunCapabilityView: () => view,
         submitMessage: (_content: unknown, options: { capabilityView: unknown }) => {
@@ -252,7 +256,7 @@ acquireSession: async () => ({
       data: store.data,
       attachments: store.attachments,
       goals: store.goals,
-      agentPool: { configured: true, acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+      agentPool: { configured: true, acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: async () => ({
         setModel: () => {},
         createRunCapabilityView: (pluginId?: string) => createRunCapabilityView({
@@ -287,7 +291,7 @@ acquireSession: async () => ({
       data: store.data,
       attachments: store.attachments,
       goals: store.goals,
-      agentPool: { configured: true, acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+      agentPool: { configured: true, acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: async () => ({
         setModel: () => {}, createRunCapabilityView: () => view,
         submitMessage: (content: string) => { submitted = content; return completedHandle(); },
@@ -313,7 +317,7 @@ acquireSession: async () => ({
       goals: store.goals,
       agentPool: {
         configured: true,
-        acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+        acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: async () => ({
           setModel: () => {},
           createRunCapabilityView: (pluginId?: string) => createRunCapabilityView({ toolRegistry: registry, pluginIds: new Set(["selected"]) }, pluginId),
@@ -347,7 +351,7 @@ acquireSession: async () => ({
       goals: store.goals,
       agentPool: {
         configured: true,
-        acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+        acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: vi.fn(async () => agent),
         close: vi.fn(async () => {}),
         closeIfStale,
@@ -393,7 +397,7 @@ acquireSession: vi.fn(async () => agent),
       goals: store.goals,
       agentPool: {
         configured: true,
-        acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+        acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: vi.fn(async () => ({ setModel: vi.fn(), submitMessage })),
         close: vi.fn(),
       } as any,
@@ -436,7 +440,7 @@ acquireSession: vi.fn(async () => ({ setModel: vi.fn(), submitMessage })),
       goals: store.goals,
       agentPool: {
         configured: true,
-        acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+        acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: vi.fn(async () => { throw new Error("agent failed"); }),
         close,
       } as any,
@@ -451,7 +455,7 @@ acquireSession: vi.fn(async () => { throw new Error("agent failed"); }),
       { signal: new AbortController().signal, registerHandle: vi.fn() },
     );
 
-    expect(close).toHaveBeenCalledWith("s1");
+    expect(close).not.toHaveBeenCalled();
     expect(finalizeRunParts).toHaveBeenCalledWith("s1", "run-1", "failed");
     expect(store.spies.updateRun).toHaveBeenCalledWith("run-1", { status: "failed", error: "agent failed" });
     expect(publishSince).toHaveBeenCalledWith(7);
@@ -467,9 +471,9 @@ acquireSession: vi.fn(async () => { throw new Error("agent failed"); }),
       goals: store.goals,
       agentPool: {
         configured: true,
-        acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
-acquireSession: vi.fn(async () => { throw new Error("agent failed"); }),
-        close: vi.fn(async () => { throw closeError; }),
+        acquireHostedSessionForRun: async () => borrowedAgentFixture({
+          submitMessage: () => { throw new Error("agent failed"); },
+        }, async () => { throw closeError; }),
       } as any,
       events: { checkpoint: () => 3, publishSince: vi.fn() },
       transcriptProjection: { finalizeRunParts: vi.fn() },
@@ -510,7 +514,7 @@ acquireSession: vi.fn(async () => { throw new Error("agent failed"); }),
       goals: store.goals,
       agentPool: {
         configured: true,
-        acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+        acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: vi.fn(async () => ({
           setModel: vi.fn(),
           submitMessage,
@@ -593,7 +597,7 @@ acquireSession: vi.fn(async () => ({
       data: store.data,
       attachments: store.attachments,
       goals: store.goals,
-      agentPool: { configured: true, acquireHostedSession:async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+      agentPool: { configured: true, acquireHostedSessionForRun:async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession, close } as any,
       events: { checkpoint: () => 4, publishSince: vi.fn() },
       transcriptProjection: {
@@ -649,7 +653,7 @@ acquireSession, close } as any,
       goals: store.goals,
       agentPool: {
         configured: true,
-        acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+        acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: async () => ({ setModel: () => {}, submitMessage: () => handle }),
         close: async () => {},
         closeIfStale: async () => {},
@@ -685,7 +689,7 @@ acquireSession: async () => ({ setModel: () => {}, submitMessage: () => handle }
       goals: store.goals,
       agentPool: {
         configured: true,
-        acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+        acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: async () => ({ setModel: () => {}, submitMessage: () => handle }),
         close: async () => {},
         closeIfStale: async () => {},
@@ -718,7 +722,7 @@ acquireSession: async () => ({ setModel: () => {}, submitMessage: () => handle }
     const handle = deferredHandle();
     const executor = new SessionRunExecutor({
       data: store.data, attachments: store.attachments, goals: store.goals,
-      agentPool: { configured: true, acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+      agentPool: { configured: true, acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: async () => ({ setModel: () => {}, submitMessage: () => handle }), close: async () => {}, closeIfStale: async () => {} } as any,
       events: { checkpoint: () => 1, publishSince: () => {} },
       transcriptProjection: { finalizeRunParts: () => {} } as any,
@@ -752,7 +756,7 @@ acquireSession: async () => ({ setModel: () => {}, submitMessage: () => handle }
     });
     const executor = new SessionRunExecutor({
       data: store.data, attachments: store.attachments, goals: store.goals,
-      agentPool: { configured: true, acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+      agentPool: { configured: true, acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: async () => ({ setModel: () => {}, submitMessage }), close: async () => {}, closeIfStale: async () => {} } as any,
       events: { checkpoint: () => 1, publishSince: () => {} },
       transcriptProjection: { finalizeRunParts: () => {} } as any,
@@ -784,7 +788,7 @@ acquireSession: async () => ({ setModel: () => {}, submitMessage }), close: asyn
     };
     const executor = new SessionRunExecutor({
       data: store.data, attachments: store.attachments, goals: store.goals,
-      agentPool: { configured: true, acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+      agentPool: { configured: true, acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: async () => ({ setModel: () => {}, submitMessage: () => completedHandle() }), close: async () => {}, closeIfStale: async () => {} } as any,
       events: { checkpoint: () => 1, publishSince: () => {} },
       transcriptProjection: { finalizeRunParts: () => {} } as any,
@@ -813,7 +817,7 @@ acquireSession: async () => ({ setModel: () => {}, submitMessage: () => complete
     };
     const executor2 = new SessionRunExecutor({
       data: store2.data, attachments: store2.attachments, goals: store2.goals,
-      agentPool: { configured: true, acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+      agentPool: { configured: true, acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: async () => ({ setModel: () => {}, submitMessage: () => { run2.status = "completed"; return completedHandle(); } }), close: async () => {}, closeIfStale: async () => {} } as any,
       events: { checkpoint: () => 1, publishSince: () => {} },
       transcriptProjection: { finalizeRunParts: () => {} } as any,
@@ -843,7 +847,7 @@ acquireSession: async () => ({ setModel: () => {}, submitMessage: () => { run2.s
     const closeIfStale = vi.fn(async () => {});
     const executor = new SessionRunExecutor({
       data: store.data, attachments: store.attachments, goals: store.goals,
-      agentPool: { configured: true, acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+      agentPool: { configured: true, acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: async () => ({ setModel: () => {}, submitMessage: () => { run.status = "completed"; return completedHandle(); } }), close: async () => {}, closeIfStale } as any,
       events: { checkpoint: () => 1, publishSince: () => {} },
       transcriptProjection: { finalizeRunParts: () => {} } as any,
@@ -885,7 +889,7 @@ acquireSession: async () => ({ setModel: () => {}, submitMessage: () => { run.st
     const handle = deferredHandle();
     const executor = new SessionRunExecutor({
       data: store.data, attachments: store.attachments, goals: store.goals,
-      agentPool: { configured: true, acquireHostedSession: async function(...args:any[]){return hostedAgentFixture(await (this.acquireSession as any)(...args));},
+      agentPool: { configured: true, acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: async () => ({ setModel: () => {}, submitMessage: () => { run.status = "completed"; return handle; } }), close: async () => {}, closeIfStale: async () => {} } as any,
       events: { checkpoint: () => 1, publishSince: () => {} },
       transcriptProjection: { finalizeRunParts: () => {} } as any,
@@ -947,8 +951,8 @@ function autoSelectionFixture(pluginId: string | null = "office") {
   }, id));
   const executor = new SessionRunExecutor({
     data: store.data, attachments: store.attachments, goals: store.goals,
-    agentPool: { configured: true, acquireHostedSession: async function(...args:any[]){
-      const hosted = hostedAgentFixture(await (this.acquireSession as any)(...args));
+    agentPool: { configured: true, acquireHostedSessionForRun: async function(...args:any[]){
+      const hosted = borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));
       if (hosted.host) hosted.host.plugins.waitForPluginMcp = waitForPluginMcp;
       return hosted;
     },

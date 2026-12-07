@@ -341,6 +341,133 @@ describe("McpClientManager", () => {
     }));
   });
 
+  it("closes a child acquired after transport startup is cancelled", async () => {
+    const acquired = deferred<Awaited<ReturnType<typeof createProcess>>>();
+    vi.mocked(createProcess).mockReturnValueOnce(acquired.promise);
+    const transport = new SandboxStdioClientTransport({ command: "node" });
+    const child = makeChildProcess();
+    child.stdin.once("finish", () => child.emit("close", 0, null));
+    const starting = transport.start().then(() => undefined, (error: unknown) => error);
+    const stopped = vi.fn();
+    const closing = transport.close().then(stopped);
+    await Promise.resolve();
+    const closedBeforeAcquisition = stopped.mock.calls.length;
+
+    acquired.resolve(child as Awaited<ReturnType<typeof createProcess>>);
+    await Promise.resolve();
+    child.emit("spawn");
+    await closing;
+
+    expect(closedBeforeAcquisition).toBe(0);
+    expect(child.stdin.writableEnded).toBe(true);
+    expect(await starting).toBeInstanceOf(Error);
+  });
+
+  it("fails closed while startup is unconfirmed and still closes the late child", async () => {
+    vi.useFakeTimers();
+    try {
+      const acquired = deferred<Awaited<ReturnType<typeof createProcess>>>();
+      vi.mocked(createProcess).mockReturnValueOnce(acquired.promise);
+      const transport = new SandboxStdioClientTransport({ command: "node" });
+      const child = makeChildProcess();
+      child.stdin.once("finish", () => child.emit("close", 0, null));
+      const starting = transport.start().then(() => undefined, (error: unknown) => error);
+      const closeFailed = vi.fn();
+      const closing = transport.close().catch(closeFailed);
+      await vi.advanceTimersByTimeAsync(2_000);
+      const failureWhilePending = closeFailed.mock.calls[0]?.[0];
+
+      acquired.resolve(child as Awaited<ReturnType<typeof createProcess>>);
+      await vi.advanceTimersByTimeAsync(1);
+      child.emit("spawn");
+      await closing;
+      await transport.close();
+
+      expect(failureWhilePending).toBeInstanceOf(Error);
+      expect(child.stdin.writableEnded).toBe(true);
+      expect(await starting).toBeInstanceOf(Error);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits for confirmed exit after the final MCP termination signal", async () => {
+    vi.useFakeTimers();
+    try {
+      const exited = deferred<{ exitCode: number }>();
+      const signalled = deferred<void>();
+      const signal = vi.fn().mockResolvedValueOnce(undefined).mockReturnValueOnce(signalled.promise);
+      const processExecutor = {
+        execShell: vi.fn(),
+        execProcess: async () => ({
+          pid: 123,
+          write() {},
+          end() {},
+          onOutput: () => () => {},
+          signal,
+          wait: () => exited.promise,
+        }),
+      };
+      const transport = new SandboxStdioClientTransport({ command: "node", processExecutor });
+      const starting = transport.start();
+      await vi.advanceTimersByTimeAsync(1);
+      await starting;
+
+      const stopped = vi.fn();
+      const closing = transport.close().then(stopped);
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(signal).toHaveBeenCalledTimes(2);
+      expect(stopped).not.toHaveBeenCalled();
+      signalled.resolve();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stopped).not.toHaveBeenCalled();
+
+      exited.resolve({ exitCode: 137 });
+      await closing;
+      expect(stopped).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retains an MCP process whose exit could not be observed", async () => {
+    vi.useFakeTimers();
+    try {
+      const wait = vi.fn().mockRejectedValue(new Error("exit observation lost"));
+      const processExecutor = {
+        execShell: vi.fn(),
+        execProcess: async () => ({
+          pid: 123,
+          write() {},
+          end() {},
+          onOutput: () => () => {},
+          signal: vi.fn().mockResolvedValue(undefined),
+          wait,
+        }),
+      };
+      const transport = new SandboxStdioClientTransport({ command: "node", processExecutor });
+      const onclose = vi.fn();
+      transport.onclose = onclose;
+      const starting = transport.start().then(() => undefined, (error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1);
+      await starting;
+      const closedBeforeConfirmation = onclose.mock.calls.length;
+      const closing = transport.close().then(() => undefined, (error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(7_000);
+
+      expect(closedBeforeConfirmation).toBe(0);
+      expect(await closing).toBeInstanceOf(Error);
+      expect(transport.pid).toBe(123);
+
+      wait.mockResolvedValue({ exitCode: 0 });
+      await transport.close();
+      expect(onclose).toHaveBeenCalledOnce();
+      expect(transport.pid).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("authConfigured reflects headers (http) and env (stdio)", async () => {
     const http = await manager.connect("http-auth", {
       type: "http",
@@ -441,6 +568,50 @@ describe("McpClientManager", () => {
       expect(manager.getConnection("slow")).toBeUndefined();
     });
 
+    it("reports failed cleanup of an aborted startup and retries it on disconnect", async () => {
+      const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+      const closeError = new Error("termination unconfirmed");
+      const close = vi.fn().mockRejectedValueOnce(closeError).mockResolvedValue(undefined);
+      vi.mocked(Client).mockImplementationOnce(() => ({
+        connect: () => new Promise<void>(() => {}),
+        close,
+      } as any));
+      const controller = new AbortController();
+      const pending = manager.prepareConnection("slow", { type: "stdio", command: "node" }, controller.signal);
+      controller.abort(new Error("runtime closed"));
+
+      await expect(pending).rejects.toMatchObject({ name: "McpConnectionCleanupError", cause: closeError });
+      await manager.disconnect("slow");
+      expect(close).toHaveBeenCalledTimes(2);
+    });
+
+    it("confirms staged cleanup before preparing the same MCP server again", async () => {
+      const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+      const closeError = new Error("termination unconfirmed");
+      const close = vi.fn().mockRejectedValueOnce(closeError).mockRejectedValueOnce(closeError).mockResolvedValue(undefined);
+      const config = { type: "stdio", command: "node" } as const;
+      vi.mocked(Client).mockImplementationOnce(() => ({
+        connect: () => new Promise<void>(() => {}),
+        close,
+      } as any));
+      const controller = new AbortController();
+      const running = manager.prepareConnection("server", config, controller.signal);
+      controller.abort(new Error("runtime closed"));
+      await expect(running).rejects.toMatchObject({ name: "McpConnectionCleanupError" });
+
+      const clientsConstructed = vi.mocked(Client).mock.calls.length;
+      await expect(manager.prepareConnection("server", config)).rejects.toMatchObject({
+        name: "McpConnectionCleanupError", cause: closeError,
+      });
+      expect(vi.mocked(Client)).toHaveBeenCalledTimes(clientsConstructed);
+      expect(close).toHaveBeenCalledTimes(2);
+
+      const prepared = await manager.prepareConnection("server", config);
+      expect(prepared.connection.status).toBe("connected");
+      expect(close).toHaveBeenCalledTimes(3);
+      await manager.discardPreparedConnection(prepared);
+    });
+
     it("prepareConnection discovers tools without publishing the connection", async () => {
       const prepared = await manager.prepareConnection("linear", { type: "stdio", command: "node" });
 
@@ -528,6 +699,8 @@ describe("McpClientManager", () => {
       expect(manager.getConnection("linear")).toBeUndefined();
       expect(manager["clients"].has("linear")).toBe(false);
       expect(manager["transports"].has("linear")).toBe(false);
+      await manager.disconnect("linear");
+      expect(client.close).toHaveBeenCalledTimes(2);
     });
 
     it("keeps captured tool definitions on their original client after activation", async () => {
@@ -598,6 +771,12 @@ describe("McpClientManager", () => {
     });
   });
 });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
 
 function makeChildProcess(): EventEmitter & {
   stdin: PassThrough;

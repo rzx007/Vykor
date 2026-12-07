@@ -1,6 +1,6 @@
 import { createFileReadTool } from "@vykor/tools";
 import {hostedAgentFactory} from "../../../test-helpers/hosted-agent.js";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,7 +16,7 @@ import { ToolRegistry } from "@vykor/core";
 import type { CompactContextProvider } from "@vykor/core";
 import type { AgentEvent, AgentEventContext, AgentEventInput, AgentRunHandle, AgentRunResult, StreamingMessageClient, ToolDefinition } from "@vykor/agent-contracts";
 import type { Message } from "@vykor/agent-contracts";
-import { AttachmentBlobStore, LightOcrEngine, SessionStore } from "@vykor/services";
+import { AttachmentBlobStore, getSessionMemoryContent, getSessionMemoryPath, LightOcrEngine, SessionStore } from "@vykor/services";
 
 import type { CreateDaemonAgent } from "../../daemon/daemon-agent.js";
 import { AttachmentService } from "../attachments/attachment-service.js";
@@ -442,19 +442,25 @@ describe("DaemonApplication", () => {
     process.env.VYKOR_CONFIG_DIR = join(dir, "config");
     const store = new SessionStore({ path: join(dir, "store.db") });
     let compactContextProvider: CompactContextProvider | undefined;
+    let failSettingsRead = false;
+    const settings = {
+      model: "test-model",
+      apiFormat: "openai" as const,
+      maxTurns: 10,
+      permission: { mode: "default" as const },
+      plugins: { enabled: false },
+      memory: {
+        enabled: true,
+        sessionMemoryEnabled: true,
+        autoExtractEnabled: false,
+      },
+    };
     const application = new DaemonApplication({
       store,
-      settings: {
-        model: "test-model",
-        apiFormat: "openai",
-        maxTurns: 10,
-        permission: { mode: "default" },
-        plugins: { enabled: false },
-        memory: {
-          enabled: true,
-          sessionMemoryEnabled: true,
-          autoExtractEnabled: false,
-        },
+      settings,
+      getSettingsForCwd: async () => {
+        if (failSettingsRead) throw new Error("invalid project settings");
+        return settings;
       },
       createAgent: hostedAgentFactory(async (context) => ({
         ...(await createEchoAgent(context)),
@@ -500,11 +506,88 @@ describe("DaemonApplication", () => {
       });
       expect(compactContext.supplementalSections?.[0]?.content)
         .toContain("Use Read with attachment://");
+
+      failSettingsRead = true;
+      const withoutCheckpoint = await compactContextProvider!();
+      expect(withoutCheckpoint.sessionMemory).toBeUndefined();
+      expect(withoutCheckpoint.supplementalSections).toEqual(compactContext.supplementalSections);
     } finally {
       await application.close().catch(() => {});
       store.close();
       if (previousConfigDir === undefined) delete process.env.VYKOR_CONFIG_DIR;
       else process.env.VYKOR_CONFIG_DIR = previousConfigDir;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([false, true])("validates the session checkpoint against durable history after rewind (worktree=%s)", async worktree => {
+    const dir = mkdtempSync(join(tmpdir(), "vykor-rewind-checkpoint-"));
+    const database = join(dir, "store.db");
+    const settingsRoot = worktree ? join(dir, "project") : dir;
+    mkdirSync(settingsRoot, { recursive: true });
+    vi.stubEnv("VYKOR_CONFIG_DIR", join(dir, "config"));
+    let store = new SessionStore({ path: database });
+    let application: DaemonApplication | undefined;
+    let compactContext: CompactContextProvider | undefined;
+    const settings = {
+      model: "test-model", apiFormat: "openai" as const, maxTurns: 8,
+      permission: { mode: "default" as const }, sandbox: { enabled: false },
+      plugins: { enabled: false },
+      memory: { enabled: false, sessionMemoryEnabled: true, autoExtractEnabled: false },
+    };
+    const client: StreamingMessageClient = { async *streamMessage() {
+      yield { type: "text_delta", delta: "Checkpoint reply." };
+      yield { type: "complete", stopReason: "end_turn" };
+    } };
+    const open = async () => {
+      const app = new DaemonApplication({
+        store, settings, log: () => {},
+        createAgent: async context => {
+          const agent = await createDefaultNodeAgent({ ...context.options, client });
+          const setCompactContext = agent.setCompactContextProvider.bind(agent);
+          agent.setCompactContextProvider = provider => {
+            compactContext = provider;
+            setCompactContext(provider);
+          };
+          return { agent, host: agent.host };
+        },
+      });
+      await app.ready();
+      return app;
+    };
+
+    try {
+      const app = application = await open();
+      const session = app.commands.createSession({
+        cwd: dir, model: settings.model, metadata: { desktop: { settingsRoot } },
+      });
+      const text = "This fact was in a turn that will be rewound.";
+      const admitted = await app.interactions.admitPrompt(session.id, { content: text });
+      expect(await app.runControl.awaitRun(session.id, admitted.run!.id)).toMatchObject({ status: "completed" });
+      await vi.waitFor(() => {
+        expect(getSessionMemoryContent(getSessionMemoryPath(settingsRoot, session.id))).toContain(text);
+      });
+      expect((await compactContext!()).sessionMemory ?? "").toContain(text);
+      settings.memory.sessionMemoryEnabled = false;
+      expect((await compactContext!()).sessionMemory).toBeUndefined();
+      settings.memory.sessionMemoryEnabled = true;
+      await vi.waitFor(() => expect(app.runControl.hasWork(session.id)).toBe(false));
+      await app.maintenance.rewind(session.id, 1);
+      expect((await compactContext!()).sessionMemory ?? "").not.toContain(text);
+      await app.close();
+      application = undefined;
+      store.close();
+
+      store = new SessionStore({ path: database });
+      compactContext = undefined;
+      application = await open();
+      await application.control.inspectRuntimeHooks(session.id);
+      expect((await compactContext!()).sessionMemory ?? "").not.toContain(text);
+      expect(store.conversations.listMessages(session.id)).toHaveLength(0);
+    } finally {
+      await application?.close();
+      store.close();
+      vi.unstubAllEnvs();
       rmSync(dir, { recursive: true, force: true });
     }
   });

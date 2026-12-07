@@ -4,15 +4,13 @@ import {
 } from "@vykor/host-config";
 import { DEFAULT_MODEL_RETRY_POLICY } from "@vykor/core/engine";
 import { NodeRunCatalogue } from "../capabilities/node-run-catalogue.js";
-import { NodeRuntimeBuilder } from "./node-runtime-builder.js";
 import { createToolAuthorization } from "./tool-authorization.js";
 import type { AgentRequestConfigurationReader } from "@vykor/host-config";
-import type { RunCapabilityView } from "./node-runtime-resources.js";
+import { NodeRuntimeResources, type RunCapabilityView } from "./node-runtime-resources.js";
 import type {
   StreamingMessageClient,
   ToolDefinition,
 } from "@vykor/agent-contracts";
-import { NodeRuntimeResources as RuntimeBundle } from "./node-runtime-resources.js";
 import {
   ExecutionRuntimeOwner,
   createShellOutputLogHost,
@@ -150,7 +148,7 @@ export function resolveEffectiveAllowedTools(options: {
 
 export async function createVykorRuntime(
   options: VykorRuntimeOptions,
-): Promise<RuntimeBundle> {
+): Promise<NodeRuntimeResources> {
   const runCatalogue = options.runCatalogue ?? new NodeRunCatalogue();
   const authorization = createToolAuthorization({
     settings: options.settings, configuration: options.configuration,
@@ -547,13 +545,15 @@ export async function createVykorRuntime(
       engineOptions,
     );
 
-    const bundle = new NodeRuntimeBuilder()
-      .setApiClient(apiClient)
-      .setToolRegistry(toolRegistry)
-      .setPermissionChecker(permissionChecker)
-      .setHookExecutor(hookExecutor)
-      .setQueryEngine(queryEngine)
-      .build(settings, runCatalogue);
+    const bundle = new NodeRuntimeResources(
+      settings,
+      apiClient,
+      toolRegistry,
+      permissionChecker,
+      hookExecutor,
+      queryEngine,
+      runCatalogue,
+    );
 
     bundle.toolFactoryOptions = toolFactoryOptions;
     bundle.trustedToolOverrides = new Map(

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import * as runtime from "@vykor/agent-runtime";
 import { getInstalledPluginStorePath } from "@vykor/host-config";
 import { updateInstalledPluginStore } from "@vykor/plugins";
 import { pluginAppHarness } from "../../../../../test-helpers/plugin-app-harness.js";
@@ -117,6 +118,88 @@ it.each(["native-tools", "mcp-server"] as const)("preserves closed state and unk
   expect((await h.pluginApps.getAction(h.opened.source, "request")).receipt.executionState).toBe("unknown");
   expect(h.effects()).toBe(1); expect(h.modelCalls()).toBe(0);
 }, 30_000);
+
+it("preserves an active App action when another Run blocks HTTP plugin reload, then interrupts it on retry", async () => {
+  const h = await fixture("native-tools");
+  const ordinarySessionId = "ordinary-reload-blocker";
+  const modelEntered = vi.fn();
+  const release = Promise.withResolvers<void>();
+  const createAgent = runtime.createDefaultNodeAgent;
+  vi.spyOn(runtime, "createDefaultNodeAgent").mockImplementation(options => {
+    if (options?.sessionId !== ordinarySessionId) return createAgent(options);
+    return createAgent({
+      ...options,
+      client: {
+        async *streamMessage() {
+          modelEntered();
+          await release.promise;
+          yield { type: "text_delta", delta: "Done" };
+          yield { type: "complete", stopReason: "end_turn" };
+        },
+      },
+    });
+  });
+  const ordinarySession = await h.client().sessions.create({
+    id: ordinarySessionId, cwd: h.root, model: h.session.model, metadata: h.session.metadata,
+  });
+  const runControl = h.server().application.runControl;
+  const interrupt = vi.spyOn(runControl, "interruptRun");
+  const readApp = () => h.pluginApps.readResource(
+    h.opened.source, h.opened.lease!, h.opened.app.resourceUri,
+  );
+  const action = () => h.pluginApps.getAction(h.opened.source, h.request.requestId);
+  const originalResource = await readApp();
+  const accepted = await h.pluginApps.invoke({
+    ...h.request,
+    args: { value: "approved", wait: true },
+  });
+  await expect.poll(h.effects, { timeout: 15_000 }).toBe(1);
+  const active = await action();
+  expect(active.receipt.status).toBe("running");
+
+  const ordinary = await h.client().sessions.admitPrompt(ordinarySession.id, {
+    items: [{ type: "text", text: "Hold an ordinary model run" }],
+  });
+  try {
+    await vi.waitFor(() => expect(modelEntered).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    expect((await h.raw("/plugins/reload", { cwd: h.root })).status).toBe(409);
+    expect((await action()).receipt).toEqual(active.receipt);
+    expect(interrupt).not.toHaveBeenCalled();
+    await expect(readApp()).resolves.toEqual(originalResource);
+  } finally {
+    release.resolve();
+    await h.wait(ordinary.run!.id);
+  }
+
+  expect(h.store().runs.getRun(ordinary.run!.id)?.status).toBe("completed");
+  const draining = vi.fn();
+  const finishDrain = Promise.withResolvers<void>();
+  const waitForRuns = runControl.waitForRuns.bind(runControl);
+  vi.spyOn(runControl, "waitForRuns").mockImplementation(async runIds => {
+    if (runIds.includes(accepted.receipt.runId)) {
+      draining();
+      await finishDrain.promise;
+    }
+    await waitForRuns(runIds);
+  });
+  const reloading = h.raw("/plugins/reload", { cwd: h.root });
+  try {
+    await vi.waitFor(() => expect(draining).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    expect(interrupt).toHaveBeenCalledWith(h.session.id, accepted.receipt.runId, "plugin_app_cancelled");
+    await expect(h.client().sessions.admitPrompt(ordinarySession.id, {
+      id: "prompt-during-reload", items: [{ type: "text", text: "Run during plugin reload" }],
+    })).rejects.toMatchObject({ status: 409 });
+    expect(h.store().conversations.getInput("prompt-during-reload")).toBeUndefined();
+  } finally {
+    finishDrain.resolve();
+    await reloading;
+  }
+  expect((await reloading).status).toBe(200);
+  expect((await action()).receipt).toMatchObject({
+    runId: accepted.receipt.runId, status: "interrupted", executionState: "unknown",
+  });
+  await expect(readApp()).rejects.toMatchObject({ status: 409 });
+}, 45_000);
 
 it.each(["native-tools", "mcp-server"] as const)("keeps %s unknown after failed result save, reopen and daemon restart, and rejects generic resume", async kind => {
   const h = await fixture(kind);

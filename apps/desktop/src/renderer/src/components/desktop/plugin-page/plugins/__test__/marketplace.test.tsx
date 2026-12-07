@@ -333,7 +333,7 @@ describe("marketplace browsing", () => {
         message: "已安装",
       })
     )
-    expect(notify).toHaveBeenCalledTimes(1)
+    expect(notify).toHaveBeenCalledExactlyOnceWith("已安装")
     const { operationId } = api.marketplaceInstall.mock.calls[0]![0]
     expect(host.textContent).toContain(operationId)
     expect(host.textContent).not.toContain("1.0.0")

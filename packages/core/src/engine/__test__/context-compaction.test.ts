@@ -19,10 +19,10 @@ const scope = {
   runId: "run-test", traceId: "trace-test", cwd: "/work", signal: new AbortController().signal,
 };
 
-function history(): Message[] {
-  return Array.from({ length: 60 }, (_, i) => ({
+function history(count = 60, messageChars = 1000): Message[] {
+  return Array.from({ length: count }, (_, i) => ({
     type: i % 2 === 0 ? "user" as const : "assistant" as const,
-    content: `message ${i}: ${"x".repeat(1000)}`,
+    content: `message ${i}: ${"x".repeat(messageChars)}`,
   }));
 }
 
@@ -81,6 +81,58 @@ describe("request context compaction", () => {
     expect(mainRequests[0]!.messages.length).toBeLessThan(20);
     expect(mainRequests[0]!.messages.at(-1)).toMatchObject({ content: "Continue; preserve the source files." });
     expect(mainRequests[0]!.maxTokens).toBe(20_000);
+  });
+
+  it.each([
+    { trigger: "auto", phase: "compact_start" },
+    { trigger: "auto", phase: "compact_end" },
+    { trigger: "reactive", phase: "compact_start" },
+    { trigger: "reactive", phase: "compact_end" },
+  ])("stops when the reliable host rejects $trigger $phase", async ({ trigger, phase }) => {
+    const source = history();
+    const reportingFailure = new Error("Compaction event could not be saved");
+    const reportedPhases: unknown[] = [];
+    let summaryRequests = 0;
+    let mainRequests = 0;
+    const client: StreamingMessageClient = {
+      async *streamMessage(params) {
+        if (params.system === "You are a conversation summarizer.") {
+          summaryRequests++;
+          yield { type: "text_delta", delta: "<summary>Earlier work summarized.</summary>" };
+        } else {
+          mainRequests++;
+          if (trigger === "reactive" && mainRequests === 1) throw overflow();
+        }
+        yield { type: "complete", stopReason: "end_turn" };
+      },
+    };
+    const engine = new QueryEngine(client, new ToolRegistry(), permissions, hooks, {
+      compactKeepRecent: 4,
+      resolveRequestConfiguration: async () => ({
+        revision: 1, model: "test", client,
+        contextWindow: trigger === "reactive" ? 1_048_576 : 48_000,
+      }),
+    });
+    engine.loadMessages(source);
+    const execution = {
+      scope,
+      async emit(event: AgentEventInput) {
+        if (event.type !== "domain.event" || event.data.name !== "context_compaction") return;
+        const reported = event.data.payload?.phase;
+        reportedPhases.push(reported);
+        if (reported === phase && event.data.payload?.trigger === trigger) throw reportingFailure;
+      },
+      takeSteeredInputs: async () => [],
+      closeSteering() {},
+    } as unknown as AgentExecutionContext;
+
+    await expect(collect(engine, { execution })).rejects.toBe(reportingFailure);
+    expect(mainRequests).toBe(trigger === "reactive" ? 1 : 0);
+    expect(summaryRequests).toBe(phase === "compact_end" ? 1 : 0);
+    expect(reportedPhases).not.toContain("compact_failed");
+    expect(engine.getHistory()).toEqual([
+      ...source, { type: "user", content: "Continue; preserve the source files." },
+    ]);
   });
 
   it.each(["request", "stream"] as const)("recovers a %s overflow without repeating tools or consuming a turn", async (phase) => {
@@ -289,6 +341,72 @@ describe("request context compaction", () => {
     await engine.compact();
     expect(summaries.map(request => request.maxTokens)).toEqual([4096, change === "configuration switch" ? 2048 : 4096]);
     expect(summaries.at(-1)!.model).toBe(model);
+  });
+
+  it.each([
+    { budget: "context window", previous: { contextWindow: 1_048_576 }, count: 120, summarizes: true },
+    { budget: "output reserve", previous: { contextWindow: 100_000, maxOutputTokens: 65_536 }, count: 60, summarizes: false },
+  ])("restores the default $budget when the new model omits it", async ({ previous, count, summarizes }) => {
+    const summaries: string[] = [];
+    let model = "known-model";
+    const client: StreamingMessageClient = {
+      async *streamMessage(params) {
+        if (params.system === "You are a conversation summarizer.") {
+          summaries.push(params.model);
+          yield { type: "text_delta", delta: "<summary>Earlier work summarized.</summary>" };
+        }
+        yield { type: "complete", stopReason: "end_turn" };
+      },
+    };
+    const engine = new QueryEngine(client, new ToolRegistry(), permissions, hooks, {
+      compactKeepRecent: 4,
+      resolveRequestConfiguration: async () => ({
+        revision: model === "known-model" ? 1 : 2,
+        model,
+        client,
+        ...(model === "known-model" ? previous : {}),
+      }),
+    });
+    await collect(engine);
+    model = "model-without-budget-metadata";
+    engine.loadMessages(history(count, 2000));
+
+    await collect(engine);
+
+    expect(summaries).toEqual(summarizes ? [model] : []);
+    expect(engine.getHistory().some(message => message.type === "assistant" && message.compactRole === "summary")).toBe(summarizes);
+  });
+
+  it.each([
+    { location: "below", count: 60, summarizes: false },
+    { location: "above", count: 90, summarizes: true },
+  ])("uses the hard model window for manual compaction $location it", async ({ count, summarizes }) => {
+    let summaryRequests = 0;
+    const client: StreamingMessageClient = {
+      async *streamMessage() {
+        summaryRequests++;
+        yield { type: "text_delta", delta: "<summary>Earlier work summarized.</summary>" };
+        yield { type: "complete", stopReason: "end_turn" };
+      },
+    };
+    const source = history(count, 2000);
+    const engine = new QueryEngine(client, new ToolRegistry(), permissions, hooks, {
+      compactKeepRecent: 4,
+      resolveRequestConfiguration: async () => ({
+        revision: 1, model: "small-window-model", client, contextWindow: 48_000,
+      }),
+    });
+    engine.loadMessages(source);
+
+    await engine.compact();
+
+    expect(summaryRequests).toBe(summarizes ? 1 : 0);
+    if (summarizes) {
+      expect(engine.getHistory()).toContainEqual(expect.objectContaining({ compactRole: "summary" }));
+      expect(engine.getHistory()).toHaveLength(6);
+    } else {
+      expect(engine.getHistory()).toEqual(source);
+    }
   });
 
   it("honors the host limit before dispatching reactive compaction", async () => {

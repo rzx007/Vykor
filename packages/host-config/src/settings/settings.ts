@@ -167,6 +167,16 @@ export async function loadSettings(
     ...cliOverrides?.autoReview,
   } as NonNullable<Settings["autoReview"]>;
   merged.customProviders = fileSettings?.customProviders;
+  const fileMcpServers = projectSettings?.mcpServers ?? fileSettings?.mcpServers;
+  if (fileMcpServers && merged.mcpServers === fileMcpServers) {
+    const scope = projectSettings?.mcpServers ? "project" : "global";
+    const projectRoot = options.includeProject ? options.projectRoot ?? process.cwd() : undefined;
+    for (const config of Object.values(fileMcpServers)) {
+      if (config && typeof config === "object" && !Array.isArray(config)) {
+        markMcpSettingsSource(config, { scope, projectRoot });
+      }
+    }
+  }
   return merged;
 }
 
@@ -238,12 +248,29 @@ export interface McpServerConfigSnapshot {
   config?: McpServerConfig;
 }
 
+interface McpSettingsSource {
+  scope: McpServerConfigSnapshot["scope"];
+  projectRoot?: string;
+}
+
+// Host config and the Node Agent may each have a bundled copy of this module.
+const mcpSettingsSourceKey = Symbol.for("@vykor/mcp-settings-source");
+
+export function readMcpSettingsSource(config: McpServerConfig | undefined): McpSettingsSource | undefined {
+  return (config as (McpServerConfig & { [mcpSettingsSourceKey]?: McpSettingsSource }) | undefined)?.[mcpSettingsSourceKey];
+}
+
+/** Record the durable origin on a newly loaded or staged definition. */
+export function markMcpSettingsSource(config: McpServerConfig, source: McpSettingsSource): void {
+  Object.defineProperty(config, mcpSettingsSourceKey, { value: Object.freeze(source) });
+}
+
 /** Capture the original durable source and target before preparing authentication. */
 export async function loadMcpServerConfigSnapshot(
   serverName: string,
-  options: { projectRoot?: string } = {},
+  options: { projectRoot?: string; includeProject?: boolean } = {},
 ): Promise<McpServerConfigSnapshot> {
-  const project = await loadProjectSettings(options.projectRoot);
+  const project = options.includeProject === false ? undefined : await loadProjectSettings(options.projectRoot);
   if (project && Object.hasOwn(project, "mcpServers")) {
     return { scope: "project", config: project.mcpServers?.[serverName] };
   }
@@ -254,8 +281,17 @@ export async function loadMcpServerConfigSnapshot(
 export async function saveMcpServerConfig(
   serverName: string,
   config: McpServerConfig,
-  options: { projectRoot?: string; expected?: McpServerConfigSnapshot; commit?: () => void } = {},
+  options: { projectRoot?: string; includeProject?: boolean; expected?: McpServerConfigSnapshot; commit?: () => void } = {},
 ): Promise<"project" | "global"> {
+  const saveGlobal = () => withSettingsFileLock<"global">(async () => {
+    const global = await loadFromFile();
+    assertMcpServerConfigUnchanged(serverName, { scope: "global", config: global?.mcpServers?.[serverName] }, options.expected);
+    await saveSettings({ ...global, mcpServers: { ...global?.mcpServers, [serverName]: config } } as Settings);
+    await commitSavedMcpConfig(getConfigFilePath(), global, options.commit);
+    return "global";
+  });
+  if (options.includeProject === false) return saveGlobal();
+
   const projectPath = getProjectSettingsFilePath(options.projectRoot);
   await mkdir(getProjectConfigDir(options.projectRoot), { recursive: true });
   return withSettingsFileLock<"project" | "global">(async () => {
@@ -269,13 +305,7 @@ export async function saveMcpServerConfig(
       await commitSavedMcpConfig(projectPath, project, options.commit);
       return "project";
     }
-    return withSettingsFileLock<"global">(async () => {
-      const global = await loadFromFile();
-      assertMcpServerConfigUnchanged(serverName, { scope: "global", config: global?.mcpServers?.[serverName] }, options.expected);
-      await saveSettings({ ...global, mcpServers: { ...global?.mcpServers, [serverName]: config } } as Settings);
-      await commitSavedMcpConfig(getConfigFilePath(), global, options.commit);
-      return "global";
-    });
+    return saveGlobal();
   }, { lockPath: `${projectPath}.lock` });
 }
 
@@ -459,9 +489,10 @@ const TOP_LEVEL_SETTINGS_FIELDS = new Set([
   "verbose",
 ]);
 
-function validateSettingsFields(
+/** Validate the durable settings shape and normalize its permission field. */
+export function validateSettingsFields(
   settings: Record<string, unknown>,
-  configPath: string,
+  configPath: string = getConfigFilePath(),
 ): void {
   assertKnownFields(settings, TOP_LEVEL_SETTINGS_FIELDS, "settings", configPath);
   if (settings.modelDisabled !== undefined && typeof settings.modelDisabled !== "boolean") throw new SettingsFileError("settings.modelDisabled", configPath);

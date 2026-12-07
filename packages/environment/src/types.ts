@@ -55,6 +55,8 @@ export interface EnvironmentProcess {
   onOutput(listener: (chunk: Uint8Array) => void): () => void;
   onErrorOutput?(listener: (chunk: Uint8Array) => void): () => void;
   wait(): Promise<EnvironmentProcessResult>;
+  /** Confirms process closure even when reading the command result fails. */
+  waitForClose?(): Promise<void>;
   signal(signal: "interrupt" | "terminate"): Promise<void>;
 }
 

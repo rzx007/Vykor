@@ -1,5 +1,6 @@
 import type { ContentBlock } from "@vykor/agent-contracts";
 import type { RunCapabilityView } from "@vykor/agent-runtime";
+import { SkillRegistry } from "@vykor/skills";
 import { normalizeSessionUserInputItems, sessionUserInputText } from "@vykor/domain-contracts/inputs";
 import type { SessionUserInputItem } from "@vykor/domain-contracts/inputs";
 
@@ -10,9 +11,24 @@ export interface SessionInputCatalogSkill {
   source?: "bundled" | "user" | "project" | "plugin";
 }
 
-/** The cwd-scoped catalog used to confirm renderer-provided skill paths. */
+/** The catalog used to confirm renderer-provided skill paths. */
 export interface SessionInputSkillCatalog {
   resolvePath(path: string): SessionInputCatalogSkill | undefined;
+}
+
+export function capturedSessionSkillCatalog(view: Pick<RunCapabilityView, "skills" | "tools">): SessionInputSkillCatalog {
+  const registry = new SkillRegistry();
+  if (view.tools.has("Skill")) {
+    for (const { definition, path } of view.skills.values()) {
+      if (definition.path === path) registry.register(definition);
+    }
+  }
+  return {
+    resolvePath(path) {
+      const skill = registry.resolvePath(path);
+      return skill && registry.resolve(skill.name) === skill ? skill : undefined;
+    },
+  };
 }
 
 export interface SessionInputConversationCatalog {

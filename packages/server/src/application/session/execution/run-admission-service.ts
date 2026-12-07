@@ -188,7 +188,8 @@ export interface RunAdmissionMaterializer {
   materializeSteerInput?(
     sessionId: string,
     items: readonly SessionUserInputItem[],
-  ): Promise<string>;
+    runId: string,
+  ): Promise<string | undefined>;
 }
 
 export interface RunAdmissionServiceOptions {

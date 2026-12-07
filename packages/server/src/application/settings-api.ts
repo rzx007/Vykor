@@ -15,22 +15,20 @@ export type { MemoryEntryRecord } from "@vykor/domain-contracts/memory";
  * Kept separate from slash-command registries — clients mutate via resource APIs.
  */
 
+export interface SettingsPatchResult {
+  settings: Record<string, unknown>;
+  restartRuntimes?: boolean;
+  invalidateRuntimes?: boolean;
+}
+
 export interface SettingsService {
   agentEnvironmentCapabilities?(): Promise<
     import("./default-services/query-models.js").AgentEnvironmentCapabilities
   >;
   get(): Promise<Record<string, unknown>> | Record<string, unknown>;
+  preparePatch?(patch: Record<string, unknown>): Promise<() => Promise<SettingsPatchResult>>;
   patch(patch: Record<string, unknown>, expectedDefaultModel?: DefaultModelSettingsSnapshot):
-    | Promise<{
-        settings: Record<string, unknown>;
-        restartRuntimes?: boolean;
-        invalidateRuntimes?: boolean;
-      }>
-    | {
-        settings: Record<string, unknown>;
-        restartRuntimes?: boolean;
-        invalidateRuntimes?: boolean;
-      };
+    Promise<SettingsPatchResult> | SettingsPatchResult;
 }
 
 export interface DefaultModelSettings {
@@ -122,7 +120,7 @@ export interface ContextService {
   composerCatalog?(input: { cwd: string; sessionId?: string }): Promise<{
     commands: CommandCatalogEntry[];
     plugins: PluginCatalogEntry[];
-    contextUsage?: import("@vykor/core").ContextUsageSnapshot | null;
+    contextUsage?: import("@vykor/core/context-budget").ContextUsageSnapshot | null;
   }>;
   plugins?(input: { cwd: string }): Promise<{ plugins: PluginCatalogEntry[] }>;
   preview(input: {
@@ -137,7 +135,7 @@ export interface ContextService {
     refresh?: boolean;
     previousContextWindow?: number;
   }): Promise<{
-    snapshot: import("@vykor/core").ContextUsageSnapshot;
+    snapshot: import("@vykor/core/context-budget").ContextUsageSnapshot;
     report: string;
   }>;
 }

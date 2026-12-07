@@ -3,7 +3,7 @@ import {
   type NodeChildManagerOptions,
 } from "../children/node-child-manager.js";
 import type { AgentChildManager } from "../../kernel/children/child-agent.js";
-import type { NodeRuntimeResources as RuntimeBundle } from "../runtime/node-runtime-resources.js";
+import type { NodeRuntimeResources } from "../runtime/node-runtime-resources.js";
 import type { AgentRequestConfigurationReader } from "@vykor/host-config";
 import type { ExecutionRuntimeOwner } from "@vykor/execution-node";
 import type { TerminalProvider } from "@vykor/terminal";
@@ -12,10 +12,8 @@ import type { WorkflowHostDirectory } from "../workflow/workflow-host-directory.
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 
-import type { AgentSession } from "@vykor/core";
 import type { McpRuntimeRegistry } from "@vykor/mcp";
 import type { McpServerConfig, Settings } from "@vykor/host-config";
-import { createAgentSession } from "@vykor/core";
 import { getSkillsDir, loadSettings } from "@vykor/host-config";
 import type { McpClientManager } from "@vykor/mcp";
 
@@ -94,10 +92,13 @@ export interface AgentCompositionContext {
 export interface AgentComposition {
   workflowHost?: import("../workflow/workflow-host.js").WorkflowHost;
   stopBackgroundWork: () => Promise<void>;
-  runtime: RuntimeBundle;
+  runtime: NodeRuntimeResources;
   pluginApps: PluginAppBackendCatalogue;
   pluginSelection: PluginSelectionCatalog;
-  session: AgentSession;
+  refreshInstalledPlugins: () => Promise<void>;
+  canStopInstalledPlugin: (pluginId: string, isIdle: () => Promise<boolean>) => Promise<boolean>;
+  stopInstalledPlugin: (pluginId: string) => Promise<void>;
+  sessionId: string;
   mcpConnections: () => ReturnType<McpClientManager["getConnections"]>;
   retainMcpConnectionsForRun: () => () => void;
   memory: AgentMemoryRuntime | undefined;
@@ -147,46 +148,15 @@ async function composeVykorAgentInternal(
       ),
   );
   const sessionId = options.sessionId ?? `agent_session_${randomUUID()}`;
-  let activeRuntime: RuntimeBundle | undefined;
-  let ownsExecutionEnvironment = options.ownsExecutionEnvironment === true;
-  let executionEnvironment: ExecutionEnvironmentHandle | undefined =
-    await options.executionEnvironment?.({ sessionId, cwd, settings });
-  if (options.executionEnvironment && !executionEnvironment) {
-    throw new Error(`Execution environment factory returned no lease: ${sessionId}`);
-  }
-  if (!options.executionEnvironment && options.executionSurface === "desktop_managed") {
-    const config = resolveExecutionEnvironmentConfig({
-      surface: "desktop_managed",
-      settings,
-      cwd,
-    });
-    const baseEnvironment = await createExecutionEnvironment({
-      config,
-      settings,
-      binding: createAgentWorkspaceBinding(cwd, config.kind),
-      sessionId,
-      userSkillsRoot: getSkillsDir(),
-    });
-    executionEnvironment = {
-      ...baseEnvironment,
-      files: createEnvironmentFileSystem(baseEnvironment),
-    };
-    ownsExecutionEnvironment = true;
-  }
-  if (executionEnvironment && ownsExecutionEnvironment) {
-    const supplied = executionEnvironment;
-    let released: Promise<void> | undefined;
-    executionEnvironment = {
-      ...supplied,
-      release: () =>
-        (released ??= Promise.resolve().then(() => supplied.release())),
-    };
-    rollback.add(
-      () =>
-        ownsExecutionEnvironment ? executionEnvironment?.release() : undefined,
-      executionEnvironment,
-    );
-  }
+  const environmentLease = await acquireNodeExecutionEnvironment(options, { sessionId, cwd, settings });
+  let activeRuntime: NodeRuntimeResources | undefined;
+  rollback.add(() => {
+    if (activeRuntime) return activeRuntime.close();
+    if (environmentLease?.owned) return environmentLease.handle.release();
+  });
+  const executionEnvironment = environmentLease?.source === "desktop"
+    ? { ...environmentLease.handle, files: createEnvironmentFileSystem(environmentLease.handle) }
+    : environmentLease?.handle;
   if (
     executionEnvironment &&
     resolve(executionEnvironment.workspace.hostRoot) !== resolve(cwd)
@@ -201,7 +171,9 @@ async function composeVykorAgentInternal(
   for (const warning of discovery.warnings) {
     process.stderr.write(`[plugins] ${warning}\n`);
   }
-  const environment = await resolveDefaultAgentCapabilities({
+  const {
+    capabilities, childManager, jobs, memory, workflowHost, workflowTool,
+  } = await resolveDefaultAgentCapabilities({
     runCatalogue: internal.runCatalogue,
     workflowHosts: internal.workflowHosts,
     agentDefinitions: discovery.agentDefinitions,
@@ -268,60 +240,88 @@ async function composeVykorAgentInternal(
   const runtime = await createVykorRuntime({
     runCatalogue: internal.runCatalogue,
     teams: internal.teams,
-    workflowTool: environment.workflowTool,
+    workflowTool,
     executionOwner: internal.executionOwner,
     settings,
     cwd,
     sessionId,
     configuration: options,
-    capabilities: environment.capabilities,
+    capabilities,
     executionEnvironment,
-    ownsExecutionEnvironment,
+    ownsExecutionEnvironment: environmentLease?.owned,
     skillRegistry: discovery.skillRegistry,
     agentDefinitions: discovery.agentDefinitions,
     requestConfigurationStore,
   });
-  ownsExecutionEnvironment = false;
   activeRuntime = runtime;
-  rollback.add(() => runtime.close(), runtime);
 
-  const mcpIntegration = await installRuntimeIntegrations({
+  const integrations = await installRuntimeIntegrations({
     cwd,
+    mcpSettingsRoot: options.mcpSettingsRoot,
     sessionId,
     settings,
     runtime,
     discovery,
+    pluginsEnabled: options.internalTextOnly ? false : options.pluginsEnabled,
     extensions: options.internalTextOnly ? [] : options.extensions,
     mcpServers: options.internalTextOnly ? {} : options.mcpServers,
-    memory: environment.memory,
+    memory,
     executionEnvironment,
     mcpRuntimeRegistry: options.internalTextOnly
       ? undefined
       : options.mcpRuntimeRegistry,
   });
-  const session = createAgentSession({
-    queryEngine: runtime.queryEngine,
-    sessionId,
-  });
 
   return {
-    workflowHost: environment.workflowHost,
+    workflowHost,
     stopBackgroundWork: () =>
-      environment.workflowTool?.close() ?? Promise.resolve(),
+      workflowTool?.close() ?? Promise.resolve(),
     runtime,
-    pluginSelection: mcpIntegration.pluginSelection,
-    pluginApps: mcpIntegration.pluginApps,
-    session,
-    mcpConnections: mcpIntegration.getConnections,
-    retainMcpConnectionsForRun: mcpIntegration.retainConnectionsForRun,
-    memory: environment.memory,
-    childManager: environment.childManager,
-    jobs: environment.jobs,
-    capabilities: environment.capabilities,
+    pluginSelection: integrations.pluginSelection,
+    pluginApps: integrations.pluginApps,
+    refreshInstalledPlugins: integrations.refreshInstalledPlugins,
+    canStopInstalledPlugin: integrations.canStopInstalledPlugin,
+    stopInstalledPlugin: integrations.stopInstalledPlugin,
+    sessionId,
+    mcpConnections: integrations.getConnections,
+    retainMcpConnectionsForRun: integrations.retainConnectionsForRun,
+    memory,
+    childManager,
+    jobs,
+    capabilities,
     model: options.model ?? settings.model,
     requestConfigurationStore,
     cleanup,
   };
+}
+
+async function acquireNodeExecutionEnvironment(
+  options: AgentCompositionOptions,
+  scope: { sessionId: string; cwd: string; settings: Settings },
+): Promise<{
+  handle: ExecutionEnvironmentHandle;
+  source: "host" | "desktop";
+  owned: boolean;
+} | undefined> {
+  if (options.executionEnvironment) {
+    const handle = await options.executionEnvironment(scope);
+    if (!handle) {
+      throw new Error(`Execution environment factory returned no lease: ${scope.sessionId}`);
+    }
+    return { handle, source: "host", owned: options.ownsExecutionEnvironment === true };
+  }
+  if (options.executionSurface !== "desktop_managed") return;
+
+  const { cwd, sessionId, settings } = scope;
+  const config = resolveExecutionEnvironmentConfig({ surface: "desktop_managed", cwd, settings });
+  const handle = await createExecutionEnvironment({
+    config,
+    settings,
+    sessionId,
+    binding: createAgentWorkspaceBinding(cwd, config.kind),
+    userSkillsRoot: getSkillsDir(),
+  });
+  return { handle, source: "desktop", owned: true };
 }
 
 export function createAgentWorkspaceBinding(

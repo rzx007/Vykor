@@ -2,9 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { AgentEvent } from "@vykor/agent-contracts";
+import type { AgentEvent, StreamingMessageClient } from "@vykor/agent-contracts";
+import { createDefaultNodeAgent } from "@vykor/agent-runtime";
+import type { Settings } from "@vykor/host-config";
 import { SessionStore } from "@vykor/services";
 import { describe, expect, it, vi } from "vitest";
+import { DaemonApplication } from "../../daemon-application.js";
 import { DaemonAgentEventProjector } from "../daemon-agent-event-projector.js";
 import { SessionExecutionProjector } from "../../session/transcript/session-execution-projector.js";
 import { SessionTranscriptProjection } from "../../session/transcript/transcript-projection.js";
@@ -15,6 +18,118 @@ import {
 } from "../projection-settlement-recovery.js";
 
 describe("projection settlement recovery", () => {
+  it("clears a stale receipt when startup repairs a completed child Run without a delivery", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "vk-run-terminal-restart-"));
+    const path = join(directory, "store.db");
+    const settings: Settings = {
+      model: "offline",
+      apiFormat: "openai",
+      permission: { mode: "full_access" },
+      sandbox: { enabled: false },
+      plugins: { enabled: false },
+      memory: { enabled: false, sessionMemoryEnabled: false },
+    };
+    let requestCount = 0;
+    const client: StreamingMessageClient = {
+      async *streamMessage({ messages, tools }) {
+        requestCount++;
+        const prompt = messages.findLast(message => message.type === "user")?.content;
+        if (prompt === "Delegate a plain reply" && !messages.some(message => message.type === "tool_result")) {
+          expect(tools?.some(tool => tool.name === "Agent")).toBe(true);
+          yield { type: "tool_use_start", toolUse: {
+            type: "tool_use", id: "delegate", name: "Agent",
+            input: { prompt: "Reply from the child", description: "Produce a reply", subagentType: "worker" },
+          } };
+          yield { type: "complete", stopReason: "tool_use" };
+          return;
+        }
+        if (prompt === "Continue from the original reply") {
+          expect(messages).toContainEqual(expect.objectContaining({
+            type: "assistant", content: "Original reply",
+          }));
+        }
+        const delta = prompt === "Reply from the child" ? "Original reply"
+          : prompt === "Continue from the original reply" ? "Follow-up reply" : "Delegated reply";
+        yield { type: "text_delta", delta };
+        yield { type: "complete", stopReason: "end_turn" };
+      },
+    };
+    const staleReceipt = {
+      status: "done", summary: "Stale receipt", data: {},
+      validation: "schema_valid", verification: "passed",
+    };
+    let store = new SessionStore({ path });
+    const createApplication = (seedStaleReceipt = false) => new DaemonApplication({
+      store, settings, log: () => {},
+      createAgent: async ({ options }) => {
+        const agent = await createDefaultNodeAgent({
+          ...options,
+          client,
+          capabilityOverrides: { ...options.capabilityOverrides, terminal: false, backgroundShell: false },
+          onEvent: async event => {
+            await options.onEvent?.(event);
+            if (seedStaleReceipt && event.type === "run.started" && event.context.childId && event.context.runId) {
+              store.runs.updateRun(event.context.runId, { metadata: { delivery: staleReceipt } });
+            }
+          },
+        });
+        return { agent, host: agent.host };
+      },
+    });
+    let application = createApplication(true);
+    try {
+      await application.ready();
+      const session = application.commands.createSession({ cwd: directory, model: "offline" });
+      const updateRun = store.runs.updateRun.bind(store.runs);
+      vi.spyOn(store.runs, "updateRun").mockImplementation((id, input) => {
+        if (input.status && ["completed", "failed", "interrupted"].includes(input.status)) {
+          const candidate = store.runs.getRun(id);
+          if (candidate && store.sessions.get(candidate.sessionId)?.parentId) {
+            throw new Error("terminal storage unavailable");
+          }
+        }
+        return updateRun(id, input);
+      });
+      const { run } = await application.interactions.admitPrompt(session.id, {
+        items: [{ type: "text", text: "Delegate a plain reply" }],
+      });
+      expect(await application.runControl.awaitRun(session.id, run!.id)).toMatchObject({ status: "completed" });
+      const child = await vi.waitFor(() => {
+        const event = store.listProjectionSettlements({ status: ["pending"] })
+          .map(record => record.payload.event as AgentEvent | undefined)
+          .find(event => event?.type === "run.completed" && event.context.childId);
+        expect(event?.data).toMatchObject({ output: "Original reply" });
+        return event!.context;
+      });
+      await expect(application.close()).rejects.toThrow();
+      expect(store.runs.getRun(child.runId!)?.metadata.delivery).toEqual(staleReceipt);
+      const previousRequests = requestCount;
+      store.close();
+
+      store = new SessionStore({ path });
+      application = createApplication();
+      await application.ready();
+      expect(await application.runControl.awaitRun(child.sessionId, child.runId!)).toEqual({
+        status: "completed", output: "Original reply",
+      });
+      expect(requestCount).toBe(previousRequests);
+      expect(store.listProjectionSettlements({ status: ["pending", "retrying"] })).toEqual([]);
+      expect(store.runs.getRun(child.runId!)?.metadata.delivery).toBeNull();
+
+      const followUp = await application.interactions.admitPrompt(child.sessionId, {
+        items: [{ type: "text", text: "Continue from the original reply" }],
+      });
+      expect(await application.runControl.awaitRun(child.sessionId, followUp.run!.id)).toEqual({
+        status: "completed", output: "Follow-up reply",
+      });
+      expect(requestCount).toBe(previousRequests + 1);
+    } finally {
+      await application.close().catch(() => {});
+      store.close();
+      rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
   // Missing durable persistence or replay deduplication must leave this test
   // with a running task after restart, or more than one terminal event.
   it.each(["completed", "failed", "interrupted", "stopped"] as const)(

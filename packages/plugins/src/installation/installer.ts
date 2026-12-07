@@ -55,8 +55,8 @@ export interface InstallLocalNativePluginInput {
   operation?: StoredPluginInstallOperation;
   allowSourceChange?: boolean;
   reuseApprovedPermissions?: boolean;
-  /** Source coordinators revalidate revocation/expiry at the atomic publication boundary. */
-  validateBeforeCommit?: () => Promise<void>;
+  /** Source coordinators revalidate publication against the previous record under the install lock. */
+  validateBeforeCommit?: (previous: InstalledPluginRecord | undefined) => Promise<void>;
   sourcePath: string;
   scope: "user";
   cwd: string;
@@ -260,10 +260,10 @@ async function installNativePlugin(
   const updatedStore = await updateInstalledPluginStore(
     input.storePath ?? getInstalledPluginStorePath(),
     async (store) => {
-      await input.validateBeforeCommit?.();
       const previous = store.plugins[key];
       // Uninstall can complete while the replacement package is being cached.
       checkReusedApproval(previous);
+      await input.validateBeforeCommit?.(previous);
       store.plugins[key] = previous
         ? {
             ...record,

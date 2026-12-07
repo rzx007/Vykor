@@ -754,6 +754,13 @@ describe("createDefaultNodeAgent", () => {
         ]);
       };
       await agent.compact();
+      const firstRemember = agent.host.memory.remember();
+      expect(() => agent.submitMessage("a rejected prompt during memory maintenance"))
+        .toThrow(AgentOperationConflictError);
+      await expect(firstRemember).resolves.toMatchObject({
+        skipped: true,
+        reason: "main conversation already wrote memory",
+      });
       await expect(agent.host.memory.remember()).resolves.toMatchObject({
         skipped: true,
         reason: "main conversation already wrote memory",

@@ -195,7 +195,7 @@ export function createOrdinarySessionOperationsRoutes(context: {
         if (permissionMode !== undefined) runtime.approvalMode = permissionMode;
         if (workMode !== undefined) runtime.workMode = workMode;
         if (pluginAutoSelectionEnabled !== undefined || clearActivePlugin === true)
-          runtime.pluginAutoSelectionEnabled = clearActivePlugin === true || pluginAutoSelectionEnabled;
+          runtime.pluginAutoSelectionEnabled = pluginAutoSelectionEnabled ?? true;
         const input: UpdateSessionCommand = { metadata: {
           ...(clearActivePlugin === true ? { activePluginId: null } : {}), runtime,
         } };

@@ -24,7 +24,9 @@ export function captureMcpPluginAppBackend(input: PluginAppBackendCaptureInput &
     const uri = input.toolRegistry.get(name)?.ui?.resourceUri;
     return uri !== undefined && resourceUris.has(uri);
   });
-  return capturedBackend(input, Object.freeze({ kind: "mcp-server", ...input.resources }), pageBindings,
+  return capturedBackend(input, Object.freeze({ kind: "mcp-server", ...input.resources,
+    isCurrent: () => input.isInstallationCurrent?.() !== false && input.resources.isCurrent(),
+  }), pageBindings,
     captureAppToolBindings(input, originTools, input.serverId, true));
 }
 
