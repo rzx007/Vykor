@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
-import { posix, win32 } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join, posix, relative, sep, win32 } from "node:path";
 import { getDataRoot, resolveUserDataPaths } from "./paths.js";
 import { assertManagedPathBoundary, isCompleteAbsolutePath, isWithinManagedPath, relocateManagedPath, resolveManagedRealPath } from "./managed-path-relocation.js";
 
@@ -61,10 +62,17 @@ export function isManagedWorkspacePath(path: string, dataRoot: string = getDataR
   return getManagedWorkspaceRoots(dataRoot).some(root => isWithin(path, root));
 }
 
-/** Staging/retained roots are hidden but never added to file access roots. */
+/** Hide managed and legacy chat directories from project listings. */
 export function isHiddenManagedProjectPath(path: string, dataRoot: string = getDataRoot()): boolean {
   const map = readManagedPathMap(dataRoot);
-  return [...workspaceRoots(dataRoot, map), ...(map.excludedRoots ?? [])].some(root => isWithin(path, root));
+  if ([...workspaceRoots(dataRoot, map), ...(map.excludedRoots ?? [])].some(root => isWithin(path, root))) return true;
+
+  const homes = [homedir(), process.env.OneDrive, process.env.OneDriveCommercial];
+  return homes.some(home => {
+    if (!home || !isAbsolute(home)) return false;
+    const [day = "", slot = "", extra] = relative(join(home, "Documents", "Vykor"), path).split(sep);
+    return extra === undefined && /^\d{4}-\d{2}-\d{2}$/.test(day) && /^x[1-9]\d*$/.test(slot);
+  });
 }
 
 function workspaceRoots(dataRoot: string, map: ManagedPathMap): string[] {

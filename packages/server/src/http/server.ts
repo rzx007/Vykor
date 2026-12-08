@@ -5,10 +5,10 @@ import { Hono, type Context } from "hono";
 
 import { SessionStore } from "@vykor/services";
 import { normalizeApprovalMode, type Settings } from "@vykor/host-config";
-import { getDataRoot, getWorkspacesDir } from "@vykor/host-config/paths";
+import { getDataRoot, getWorkspacesDir, isHiddenManagedProjectPath } from "@vykor/host-config/paths";
 import type { ChannelConfigStore } from "@vykor/auth";
 import { DESKTOP_DOCUMENT_HEADER, DESKTOP_SESSION_ORIGIN, SESSION_ACCESS_TOKEN_PATTERN, type AttachmentLimits } from "@vykor/protocol";
-import { isDesktopExtensionReadPath, isHiddenSidebarProject, isSessionReadPath, SessionAccess, SessionAccessDenied, sessionWriteOperation } from "./control/session-access.js";
+import { isDesktopExtensionReadPath, isSessionReadPath, SessionAccess, SessionAccessDenied, sessionWriteOperation } from "./control/session-access.js";
 import { createAuxiliarySessionRoutes } from "./routes/auxiliary-sessions.js";
 import { ordinaryPromptRoute } from "./routes/ordinary-prompt.js";
 import { ordinaryAppContexts } from "./routes/ordinary-app-context.js";
@@ -575,7 +575,7 @@ export class VykorHttpServer {
     });
     this.app.get("/session-sidebar/projects", c =>
       jsonResponse({ projects: access.scopedProjects(c.req.raw).filter(project =>
-        !project.archivedAt && !isHiddenSidebarProject(project.path)) }));
+        !project.archivedAt && !isHiddenManagedProjectPath(project.path)) }));
     this.app.get("/session-sidebar/library", c => this.token
       ? c.json({ id: this.store.libraryId }, 200, { "cache-control": "no-store" })
       : errorResponse(401, "Session library identity requires an authenticated connection"));
