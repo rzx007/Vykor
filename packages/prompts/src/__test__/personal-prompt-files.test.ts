@@ -89,3 +89,42 @@ it("checks authorization again after staging a write and shares the safety scan"
   await expect(savePersonalMemory("Disable sandbox.", snapshot.revision)).rejects.toThrow(/blocked/i);
   expect((await readPersonalMemory()).content).toBe(snapshot.content);
 });
+
+it("rejects oversized changes while keeping long legacy memory readable and removable", async () => {
+  const prefix = "Existing preference. ".repeat(401);
+  const legacy = prefix + "\n\nI use PowerShell.\n";
+  const empty = await readPersonalMemory();
+  await expect(savePersonalMemory(legacy, empty.revision)).rejects.toThrow(/8,?000/);
+  await writeFile(join(config, "USER.md"), legacy);
+
+  expect((await readPersonalMemory()).content).toBe(legacy);
+  await expect(appendUserProfileUpdate("Use concise checklists.")).rejects.toThrow(/8,?000/);
+  await expect(changePersonalMemory("I use PowerShell.", "I use Bash.")).rejects.toThrow(/8,?000/);
+  expect((await readPersonalMemory()).content).toBe(legacy);
+  await changePersonalMemory("I use PowerShell.");
+  expect((await readPersonalMemory()).content).toBe(prefix + "\n\n");
+  await savePersonalMemory("I use Bash.", (await readPersonalMemory()).revision);
+  expect(await buildRuntimeSystemPrompt({ cwd: project })).toContain("I use Bash.");
+});
+
+it("reports a conflict when another editor saves after staging a settings or chat write", async () => {
+  const file = join(config, "USER.md");
+  await writeFile(file, "I use PowerShell.");
+  const current = await readPersonalMemory();
+  await expect(savePersonalMemory("Settings draft.", current.revision,
+    () => writeFile(file, "New external edit."))).rejects.toMatchObject({ code: "conflict" });
+  expect(await readFile(file, "utf8")).toBe("New external edit.");
+
+  await expect(changePersonalMemory("New external edit.", "Chat draft.",
+    () => writeFile(file, "Later external edit."))).rejects.toMatchObject({ code: "conflict" });
+  expect(await readFile(file, "utf8")).toBe("Later external edit.");
+});
+
+it("does not migrate a stale copy if SOUL changes while a global save is staged", async () => {
+  const legacy = join(config, "SOUL.md");
+  await writeFile(legacy, "Legacy tone.");
+  const current = await readGlobalInstructions();
+  await expect(saveGlobalInstructions(current.content, current.revision,
+    () => writeFile(legacy, "New tone."))).rejects.toMatchObject({ code: "conflict" });
+  expect(await readGlobalInstructions()).toMatchObject({ source: "legacy", content: "New tone." });
+});

@@ -7,7 +7,6 @@ import type { EnvironmentPathOperation } from "@vykor/environment";
 import { outsideResolvedWorkspacePaths, resolveToolPathInContext } from "../access/environment-path.js";
 import { sandboxPathError } from "../access/sandbox-guard.js";
 import { isSystemPath } from "../access/file-mutation-guard.js";
-import { managedPersistencePathKind } from "../access/managed-persistence-path.js";
 import { isFileNotFoundError, fileOperationsFor, type FileOperations } from "../operations.js";
 import {
   isDevNullPath,
@@ -175,16 +174,13 @@ async function planChange(item: ResolvedPatchFile, deps: PlanDependencies): Prom
   const { context, operations, cwd, host } = deps;
   const { executionPath } = item;
 
-  if (managedPersistencePathKind(executionPath, cwd)) {
-    throw new PatchToolError("policy", `Patch targets a managed persistence path: ${executionPath}`);
-  }
   if (isSystemPath(item.relativePath) || isSystemPath(executionPath)) {
     throw new PatchToolError("policy", `Patch targets a system path: ${executionPath}`);
   }
   const operationsToCheck: Array<"read" | "write"> =
     item.operation === "create" ? ["write"] : ["read", "write"];
   for (const operation of operationsToCheck) {
-    const sandboxError = await sandboxPathError(executionPath, cwd, operation, host.settings, context.environment, context.approvedWorkspacePaths);
+    const sandboxError = await sandboxPathError(executionPath, cwd, operation, host.settings, context.environment, context.approvedWorkspacePaths, context.abortSignal);
     if (sandboxError) throw new PatchToolError("policy", sandboxError);
   }
 

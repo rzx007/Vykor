@@ -6,7 +6,6 @@ import { resolveToolPathInContext, workspacePathArgument } from "./access/enviro
 import { sandboxPathError } from "./access/sandbox-guard.js";
 import { isFileNotFoundError, fileOperationsFor, type FileOperations } from "./operations.js";
 import { decodeUtf8Text, isBinaryContent } from "./text-content.js";
-import { managedPersistencePathKind } from "./access/managed-persistence-path.js";
 import { isSystemPath } from "./access/file-mutation-guard.js";
 import { targetProjectInstructions } from "./instructions.js";
 
@@ -414,9 +413,7 @@ async function inspectFileInfo(
   }
   const policy = isSystemPath(rawPath) || isSystemPath(filePath)
     ? "System paths cannot be modified."
-    : managedPersistencePathKind(filePath, context.cwd)
-      ? "Managed persistence paths must use their dedicated tool."
-      : await sandboxPathError(filePath, context.cwd, "write", host.settings, context.environment);
+    : await sandboxPathError(filePath, context.cwd, "write", host.settings, context.environment, undefined, context.abortSignal);
   if (policy) info.writePolicyError = policy;
   return {
     content: [{ type: "text", text: JSON.stringify(info, null, 2) }],

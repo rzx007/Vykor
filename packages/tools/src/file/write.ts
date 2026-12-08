@@ -4,7 +4,6 @@ import type { ToolDefinition, ToolResult } from "@vykor/agent-contracts";
 import { resolveToolPathInContext, workspacePathArgument } from "./access/environment-path.js";
 import { sandboxPathError } from "./access/sandbox-guard.js";
 import { isFileNotFoundError, fileOperationsFor, fileSnapshotMatches } from "./operations.js";
-import { managedPersistencePathKind } from "./access/managed-persistence-path.js";
 import { isSystemPath } from "./access/file-mutation-guard.js";
 import { fileDigest, hostFileFacts } from "./read.js";
 import { withFileMutationLock } from "./mutation-lock.js";
@@ -105,15 +104,6 @@ export function createFileWriteTool(host: FileToolHost = {}): ToolDefinition {
         const filePath = await resolveToolPathInContext(rawPath, context, "write");
         const operations = fileOperationsFor(context);
         return await withFileMutationLock(operations, [filePath], context, async () => {
-          if (managedPersistencePathKind(filePath, cwd)) {
-            return {
-              content: [{ type: "text", text: "Error: use Settings or the dedicated memory tool to edit a managed file." }],
-              isError: true,
-              failureKind: "policy",
-              executionState: "not_started",
-            };
-          }
-
           // Guard raw Windows-style paths even when the resolver runs on another platform.
           if (isSystemPath(rawPath) || isSystemPath(filePath)) {
             return {
@@ -124,7 +114,7 @@ export function createFileWriteTool(host: FileToolHost = {}): ToolDefinition {
             };
           }
 
-          const sandboxError = await sandboxPathError(filePath, cwd, "write", host.settings, context.environment, context.approvedWorkspacePaths);
+          const sandboxError = await sandboxPathError(filePath, cwd, "write", host.settings, context.environment, context.approvedWorkspacePaths, context.abortSignal);
           if (sandboxError) {
             return {
               content: [{ type: "text", text: sandboxError }],

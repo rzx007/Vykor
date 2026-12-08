@@ -197,6 +197,39 @@ it("withholds personal memory editing from third-party grants and scheduled Runs
   } finally { await f.close(); }
 }, 30_000);
 
+it("accepts the personal-memory approval only from a trusted connection", async () => {
+  const f = await fixture();
+  try {
+    const grant = await f.call("/session-access", "POST", { projectIds: [f.project.id], operations: ["permission.reply"] }, {});
+    expect(grant.status).toBe(201);
+    const app = await grant.json() as { token: string };
+    const runID = await f.admit(editRequest);
+    const approval = await f.waitForPermission(runID);
+    const reply = { libraryID: f.libraryID, sessionID: f.sessionID, runID, status: "approved", decision: "once" };
+    const path = `/permissions/${approval.id}/reply`;
+    expect((await f.call(path, "POST", reply, { authorization: `Bearer ${app.token}` })).status).toBe(403);
+    expect((await f.call(path, "POST", reply, { "sec-fetch-site": "same-origin" })).status).toBe(403);
+    expect(await readFile(f.userFile, "utf8")).toBe(original + "\n");
+    expect((await f.approve(runID, approval.id)).status).toBe(200);
+    expect(await f.finish(runID)).toMatchObject({ status: "completed" });
+    expect(await readFile(f.userFile, "utf8")).toBe(replacement + "\n");
+  } finally { await f.close(); }
+}, 30_000);
+
+it("retains a trusted user message's personal-memory authorization while a Goal is active", async () => {
+  const f = await fixture();
+  try {
+    // Prepare an active Goal, then exercise admission and the permission flow over HTTP.
+    const goal = f.server.store.goals.createGoal({ sessionId: f.sessionID, objective: "Review the docs.", maxAutoTurns: 0 });
+    const runID = await f.admit(editRequest);
+    const approval = await f.waitForPermission(runID);
+    expect(f.server.store.runs.getRun(runID)?.metadata).toMatchObject({ goalId: goal.id, goalRunKind: "user" });
+    expect((await f.approve(runID, approval.id)).status).toBe(200);
+    expect(await f.finish(runID)).toMatchObject({ status: "completed" });
+    expect(await readFile(f.userFile, "utf8")).toBe(replacement + "\n");
+  } finally { await f.close(); }
+}, 30_000);
+
 it.each(["disconnect", "steer"] as const)("refuses an approved write when the original source changes during it (%s)", async (mode) => {
   const f = await fixture();
   let release!: () => void;

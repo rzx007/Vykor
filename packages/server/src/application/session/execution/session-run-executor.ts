@@ -545,7 +545,8 @@ export class SessionRunExecutor {
       if (discoveryTool) {
         scopedTools.push({ definition: discoveryTool, permission: "runtime-confirm-once", sourceAvailable: discoveryTool.sourceAvailable });
       }
-      if (personalMemorySource && !goalBinding && !storedRun.metadata.recovery && !storedRun.metadata.recoveredAdmission &&
+      if (personalMemorySource && (!goalBinding || storedRun.metadata.goalRunKind === "user") &&
+          !storedRun.metadata.recovery && !storedRun.metadata.recoveredAdmission &&
           !storedRun.metadata.recoveredFromSteer && admitted.delivery === "queue" && storedRun.metadata.source !== "scheduled_task" &&
           this.isInteractiveSession(session)) {
         const revision = readSessionRuntimeRevision(session.metadata);

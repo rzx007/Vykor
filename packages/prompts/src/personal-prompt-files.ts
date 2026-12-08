@@ -1,4 +1,5 @@
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { readFileSync, renameSync } from "node:fs";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { getConfigDir, withSettingsFileLock } from "@vykor/host-config";
@@ -241,7 +242,7 @@ export class PersonalTextSaveError extends Error {
 
 type BeforeCommit = () => void | Promise<void>;
 
-async function writePromptFile(path: string, content: string, assertCurrent?: BeforeCommit) {
+async function writePromptFile(path: string, content: string, assertUnchanged: () => void, assertCurrent?: BeforeCommit) {
   const blocking = scanPersonalPromptFile(content).find(issue => issue.severity === "block");
   if (blocking) throw new PersonalTextSaveError("invalid_request", `Blocked ${basename(path)} update: ${blocking.code}`);
 
@@ -253,7 +254,10 @@ async function writePromptFile(path: string, content: string, assertCurrent?: Be
     if (getConfigDir() !== dirname(path)) {
       throw new PersonalTextSaveError("conflict", "The configuration directory changed. Reload before saving.");
     }
-    await rename(temporaryPath, path);
+    // Recheck direct edits as well as writes coordinated by the lock. Keep this
+    // check and rename together, after any asynchronous authorization.
+    assertUnchanged();
+    renameSync(temporaryPath, path);
   } catch (error) {
     await rm(temporaryPath, { force: true }).catch(() => undefined);
     throw error;
@@ -266,6 +270,18 @@ function revisionFor(path: string, ...contents: Array<string | null>): string {
 
 function assertRevision(current: string, expected: string) {
   if (current !== expected) {
+    throw new PersonalTextSaveError("conflict", "Content changed. Reload before saving.");
+  }
+}
+
+function assertFileUnchanged(path: string, expected: string | null, optional = false): void {
+  let actual: string | null = null;
+  try {
+    actual = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !optional) throw error;
+  }
+  if (actual !== expected) {
     throw new PersonalTextSaveError("conflict", "Content changed. Reload before saving.");
   }
 }
@@ -302,7 +318,10 @@ export function saveGlobalInstructions(content: string, expectedRevision: string
   return withSettingsFileLock(async () => {
     const current = await readGlobalText(configDir);
     assertRevision(globalSnapshot(current).revision, expectedRevision);
-    await writePromptFile(path, content, assertCurrent);
+    await writePromptFile(path, content, () => {
+      assertFileUnchanged(path, current.raw);
+      assertFileUnchanged(current.legacyPath, current.legacy, current.raw !== null);
+    }, assertCurrent);
     return globalSnapshot({ ...current, raw: content });
   }, { lockPath: path + ".lock" });
 }
@@ -322,7 +341,10 @@ export async function initializePersonalPromptFiles(): Promise<PersonalPromptIni
         skipped.push(path);
         return;
       }
-      await writePromptFile(path, template);
+      await writePromptFile(path, template, () => {
+        assertFileUnchanged(path, null);
+        if (file === "AGENTS.md") assertFileUnchanged(join(configDir, "SOUL.md"), null);
+      });
       created.push(path);
     }, { lockPath: path + ".lock" });
   }
@@ -373,13 +395,18 @@ export async function readPersonalMemory() {
 
 function writePersonalMemory(
   change: (current: ReturnType<typeof personalMemorySnapshot>) => string,
-  assertCurrent?: BeforeCommit,
+  options: { assertCurrent?: BeforeCommit; removing?: boolean } = {},
 ) {
   const path = join(getConfigDir(), "USER.md");
   return withSettingsFileLock(async () => {
-    const current = personalMemorySnapshot(path, await readOptionalFile(path));
+    const raw = await readOptionalFile(path);
+    const current = personalMemorySnapshot(path, raw);
     const content = change(current);
-    await writePromptFile(path, content, assertCurrent);
+    if (content.length > MAX_USER_PROFILE_CHARS && !options.removing) {
+      throw new PersonalTextSaveError("invalid_request",
+        `Personal memory must fit within ${MAX_USER_PROFILE_CHARS} characters to be visible to the model. Shorten it in Settings → Memory.`);
+    }
+    await writePromptFile(path, content, () => assertFileUnchanged(path, raw), options.assertCurrent);
     return personalMemorySnapshot(path, content);
   }, { lockPath: path + ".lock" });
 }
@@ -388,7 +415,7 @@ export function savePersonalMemory(content: string, expectedRevision: string, as
   return writePersonalMemory(current => {
     assertRevision(current.revision, expectedRevision);
     return content;
-  }, assertCurrent);
+  }, { assertCurrent });
 }
 
 export async function appendUserProfileUpdate(
@@ -402,7 +429,7 @@ export async function appendUserProfileUpdate(
     const note = content.replace(/\r?\n/g, newline);
     const previous = current.content.replace(/(?:\r?\n)+$/, "");
     return [previous, note].filter(Boolean).join(newline + newline) + newline;
-  }, assertCurrent);
+  }, { assertCurrent });
   return saved.path;
 }
 
@@ -424,7 +451,7 @@ export async function changePersonalMemory(previousContent: string, replacement?
     if (replacement === undefined) return before + after.replace(/^\r?\n/, "");
     const newline = content.includes("\r\n") ? "\r\n" : "\n";
     return before + replacement.replace(/\r?\n/g, newline) + after;
-  }, assertCurrent);
+  }, { assertCurrent, removing: replacement === undefined });
 }
 
 export async function queueUserProfileUpdate(input: {

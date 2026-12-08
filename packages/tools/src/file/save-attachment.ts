@@ -2,7 +2,6 @@ import type { ToolContext, ToolDefinition, ToolFailureKind, ToolResult } from "@
 import type { FileToolHost } from "../ports/policy.js";
 import { resolveToolPathInContext, workspacePathArgument } from "./access/environment-path.js";
 import { isSystemPath } from "./access/file-mutation-guard.js";
-import { managedPersistencePathKind } from "./access/managed-persistence-path.js";
 import { sandboxPathError } from "./access/sandbox-guard.js";
 import { targetProjectInstructions } from "./instructions.js";
 import { withFileMutationLock } from "./mutation-lock.js";
@@ -47,10 +46,7 @@ export function createSaveAttachmentTool(host: FileToolHost & {
         return await withFileMutationLock(files, [filePath], context, async () => {
           if (isSystemPath(input.file_path as string) || isSystemPath(filePath) || (hostPath && isSystemPath(hostPath)))
             return refused("Writing to a system directory is not allowed.", "policy");
-          if (managedPersistencePathKind(filePath, context.cwd) ||
-              (hostPath && managedPersistencePathKind(hostPath, context.environment!.workspace.hostRoot)))
-            return refused("This is a managed persistence path. Use Remember instead.", "policy");
-          const sandboxError = await sandboxPathError(filePath, context.cwd, "write", host.settings, context.environment, context.approvedWorkspacePaths);
+          const sandboxError = await sandboxPathError(filePath, context.cwd, "write", host.settings, context.environment, context.approvedWorkspacePaths, context.abortSignal);
           if (sandboxError) return refused(sandboxError, "policy");
           const instructions = await targetProjectInstructions([filePath], context, host, true);
           if (instructions) return instructions;

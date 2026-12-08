@@ -4,7 +4,6 @@ import type { ToolDefinition, ToolResult } from "@vykor/agent-contracts";
 import { resolveToolPathInContext, workspacePathArgument } from "../access/environment-path.js";
 import { sandboxPathError } from "../access/sandbox-guard.js";
 import { fileOperationsFor, fileSnapshotMatches, isFileNotFoundError } from "../operations.js";
-import { managedPersistencePathKind } from "../access/managed-persistence-path.js";
 import { isSystemPath } from "../access/file-mutation-guard.js";
 import { decodeUtf8Text } from "../text-content.js";
 import { EditPlanError, parseTextEdits, planTextEdits } from "./edit-plan.js";
@@ -54,10 +53,9 @@ export function createFileEditTool(host: FileToolHost = {}): ToolDefinition {
         const filePath = await resolveToolPathInContext(rawPath, context, "write");
         const operations = fileOperationsFor(context);
         return await withFileMutationLock(operations, [filePath], context, async () => {
-          if (managedPersistencePathKind(filePath, cwd)) return refused("Error: use Settings or the dedicated memory tool to edit a managed file.", "policy");
           if (isSystemPath(rawPath) || isSystemPath(filePath)) return refused(`Error: editing system directory files is not allowed: ${filePath}`, "policy");
           for (const operation of ["read", "write"] as const) {
-            const denied = await sandboxPathError(filePath, cwd, operation, host.settings, context.environment, context.approvedWorkspacePaths);
+            const denied = await sandboxPathError(filePath, cwd, operation, host.settings, context.environment, context.approvedWorkspacePaths, context.abortSignal);
             if (denied) return refused(denied, "policy");
           }
           const instructions = await targetProjectInstructions([filePath], context, host, true);

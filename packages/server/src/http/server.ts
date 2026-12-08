@@ -924,6 +924,7 @@ export class VykorHttpServer {
         traces: this.requestTraces,
         scoped: {
           access, libraryId: this.store.libraryId,
+          trustedManagementAccess: request => trustedManagementAccess(request) ?? access.checkAdmission(request),
           getRun: id => this.store.runs.getRun(id),
           getRequest: id => this.application.permissions.getRequest(id),
           desktopReplyTarget: request => this.application.permissions.desktopReplyTarget(request),

@@ -1,5 +1,6 @@
 import { loadSettings, type Settings } from "@vykor/host-config";
-import type { ExecutionEnvironmentHandle } from "@vykor/environment";
+import type { ExecutionEnvironmentHandle, ResolvedEnvironmentPath } from "@vykor/environment";
+import { resolvedManagedPersistencePathKind } from "./managed-persistence-path.js";
 import {
   resolveSandboxPolicy,
   validateSandboxPath,
@@ -34,17 +35,29 @@ export async function sandboxPathError(
   settingsOverride?: Settings,
   environment?: ExecutionEnvironmentHandle,
   approvedPaths?: readonly string[],
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
+  let resolved: ResolvedEnvironmentPath | undefined;
   if (environment) {
-    const result = await environment.paths.resolve(filePath, operation);
-    if (operation === "write" && result.mountMode === "ro") {
-      return `Sandbox: path is on a read-only mount: ${result.executionPath}`;
+    resolved = await environment.paths.resolve(filePath, operation);
+    if (operation === "write" && resolved.mountMode === "ro") {
+      return `Sandbox: path is on a read-only mount: ${resolved.executionPath}`;
     }
-    filePath = result.executionPath;
+    filePath = resolved.executionPath;
   }
   const settings = settingsOverride ?? await loadSettings();
   if (environment?.info?.kind === "wsl" && settings.sandbox?.enabled) {
     return "Sandbox: WSL cannot currently be combined with the configured local sandbox";
+  }
+  if (operation === "write") {
+    try {
+      if (await resolvedManagedPersistencePathKind(filePath, cwd, environment, resolved, signal)) {
+        return "This is a managed persistence path. Use Settings or the dedicated memory tool to edit it.";
+      }
+    } catch {
+      signal?.throwIfAborted();
+      return "Cannot verify the actual write target.";
+    }
   }
   const result = await sandboxPathDecision(filePath, environment?.workspace.hostRoot ?? cwd, operation, settings, approvedPaths);
   if (!result) return undefined;
