@@ -1,10 +1,14 @@
 # 技能管理应用服务
 
-提供本地技能查询、官方技能市场安装和技能卸载。
+提供本地技能查询、聊天 ZIP 安装、官方技能市场安装和技能卸载。
 
 ## 入口与流程
 
 技能管理服务接收应用请求，解析工作目录与技能来源，调用技能能力并将结果返回调用方。
+
+把 ZIP 拖入普通聊天后发送「安装这个技能」，或直接发送「安装 D:\Downloads\example.zip」。默认安装到个人目录，指令末尾加「到当前项目」可安装到该会话所属项目。后台在一条独立排队的运行中处理安装，并按该会话的权限设置确认。获得授权后才读取本机路径或按会话核实 ZIP 附件。
+
+`installArchive` 用技能市场同一套 ZIP 校验解包，识别根目录或唯一一层外目录中的 `SKILL.md`，保留配套文件。完整目录就位后，聊天直接用回执报告技能名和范围。如果所选范围或当前工作目录已有内容不同的同名技能，保留现有文件并报告冲突。成功后原会话的下一轮重新发现技能，配套的模板不会进入技能列表。
 
 市场索引由 [Vykor 技能市场](https://github.com/rzx007/vykor-skills) 维护。安装请求携带技能 ID、版本、ZIP 摘要和安装范围。服务重新读取目录确认版本，校验下载并在临时目录解包。此时可以继续对话。准备完成后，主机在没有对话运行时重新检查安装范围和同名技能，再将完整目录移入个人数据目录的 `skills/` 或已登记项目的 `.vykor/skills/`。
 
@@ -17,6 +21,8 @@
 | 文件 | 主要接口或用途 |
 | --- | --- |
 | [skill-management-service.ts](./skill-management-service.ts) | `SkillManagementServiceOptions`、`SkillManagementService`、`createSkillManagementService` |
+| [skill-install-command.ts](./skill-install-command.ts) | 将用户指令绑定到本轮安装工具，审批后读取来源并反馈回执 |
+| [skill-archive.ts](./skill-archive.ts) | 本地 ZIP 准备及发布、技能目录检查和内容摘要 |
 | [skill-marketplace.ts](./skill-marketplace.ts) | 官方索引校验、技能包安装和按目录卸载 |
 
 ## 测试与维护

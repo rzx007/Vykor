@@ -32,6 +32,7 @@ export interface ServiceRoutesContext {
   marketplaceInstallLifecycle?: MarketplaceInstallLifecycle;
   pluginLifecycle?: PluginLifecycle;
   contextService?: ContextService;
+  projectSkillRoot?(sessionId: string, cwd: string): string | undefined;
   dreamService?: DreamService;
   profileService?: ProfileService;
   outputStyleService?: OutputStyleService;
@@ -69,7 +70,10 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
       try {
         // Initial usage can start an agent using the same discovery. Do not interleave it with revocation.
         if (sessionId) lease = context.control.acquireComposerCatalogUsage?.(sessionId, cwd);
-        const catalog = await context.contextService.composerCatalog({ cwd, ...(lease && sessionId ? { sessionId } : {}) });
+        const projectSkillRoot = sessionId ? context.projectSkillRoot?.(sessionId, cwd) : undefined;
+        const catalog = await context.contextService.composerCatalog({ cwd,
+          ...(lease && sessionId ? { sessionId } : {}), ...(projectSkillRoot ? { projectSkillRoot } : {}),
+        });
         return jsonResponse(sessionId && !lease ? { ...catalog, contextUsage: null } : catalog);
       } catch {
         return errorResponse(500, "Composer catalog could not be loaded");

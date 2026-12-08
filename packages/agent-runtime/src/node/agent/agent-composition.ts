@@ -167,6 +167,7 @@ async function composeVykorAgentInternal(
   }
   const discovery = await discoverVykorExtensions(cwd, settings, {
     pluginsEnabled: options.internalTextOnly ? false : options.pluginsEnabled,
+    projectSkillRoot: options.projectSkillRoot,
   });
   for (const warning of discovery.warnings) {
     process.stderr.write(`[plugins] ${warning}\n`);
@@ -258,6 +259,7 @@ async function composeVykorAgentInternal(
   const integrations = await installRuntimeIntegrations({
     cwd,
     mcpSettingsRoot: options.mcpSettingsRoot,
+    projectSkillRoot: options.projectSkillRoot,
     sessionId,
     settings,
     runtime,

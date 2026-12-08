@@ -428,10 +428,10 @@ function uniqueDirectories(directories: readonly string[]): string[] {
  *
  * 每层收集顺序：.agents/skills → .vykor/skills。
  *
- * 若祖先链上没有 `.git`，只扫描 cwd 自身，避免把家目录下的个人技能
- * （如 `~/.vykor/skills`）误标成 project。个人技能目录始终排除。
+ * 若祖先链上没有 `.git`，只扫描 cwd 自身。宿主登记的项目根可作为低优先级来源，
+ * 支持工作树与其所属项目分离的会话。个人技能目录始终排除。
  */
-export async function findProjectSkillDirs(cwd: string): Promise<string[]> {
+export async function findProjectSkillDirs(cwd: string, projectRoot?: string): Promise<string[]> {
   const levels: string[] = [];
   let current = resolve(cwd);
   let foundGitRoot = false;
@@ -451,6 +451,12 @@ export async function findProjectSkillDirs(cwd: string): Promise<string[]> {
 
   // 无 git-root 时不是项目树：只保留 cwd，不要扫到家目录/盘符根。
   const orderedLevels = foundGitRoot ? levels.reverse() : [resolve(cwd)];
+  if (projectRoot) {
+    const rootKey = normalizePathKey(projectRoot);
+    if (!orderedLevels.some((level) => normalizePathKey(level) === rootKey)) {
+      orderedLevels.unshift(resolve(projectRoot));
+    }
+  }
   const excluded = personalSkillDirectories();
 
   const dirs: string[] = [];

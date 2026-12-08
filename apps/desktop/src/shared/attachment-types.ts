@@ -63,7 +63,7 @@ const supportedTextExtensions = new Set([
 const documentExtensions = new Set([
   "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp",
 ])
-const archiveExtensions = new Set(["zip", "rar", "7z", "tar", "gz", "gzip", "tgz", "bz2", "xz"])
+const archiveExtensions = new Set(["rar", "7z", "tar", "gz", "gzip", "tgz", "bz2", "xz"])
 
 export function resolveDesktopAttachmentCompatibility(
   attachment: Pick<DesktopAttachmentDraft, "displayName" | "declaredMediaType" | "mediaType">
@@ -75,6 +75,7 @@ export function resolveDesktopAttachmentCompatibility(
   const name = attachment.displayName.trim().toLowerCase()
   const extension = name.includes(".") ? name.split(".").at(-1)! : ""
   if(officeFormat(name))return {supported:true}
+  if (extension === "zip") return { supported: true }
   if (mediaType.startsWith("image/")) return { supported: true }
   if (
     mediaType === "application/pdf" ||

@@ -372,7 +372,9 @@ function ConversationPane({
   const composerCatalog = useComposerCatalog(
     commandCwd,
     loadStatus === "ready" && (!activeSessionId || catalogSessionId !== undefined),
-    catalogSessionId
+    catalogSessionId,
+    undefined,
+    sessionView?.parts
   )
   const commandCatalog = composerCatalog?.commands ?? []
   const skillCommands: ComposerSkill[] = toComposerSkills(commandCatalog)

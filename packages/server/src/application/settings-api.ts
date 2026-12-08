@@ -117,7 +117,7 @@ export interface AuthService {
 }
 
 export interface ContextService {
-  composerCatalog?(input: { cwd: string; sessionId?: string }): Promise<{
+  composerCatalog?(input: { cwd: string; sessionId?: string; projectSkillRoot?: string }): Promise<{
     commands: CommandCatalogEntry[];
     plugins: PluginCatalogEntry[];
     contextUsage?: import("@vykor/core/context-budget").ContextUsageSnapshot | null;

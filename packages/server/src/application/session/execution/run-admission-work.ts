@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { assertSupportedOutputSchema } from "@vykor/agent-runtime";
 import { ComputerSessionUnavailableError, SessionApplicationError } from "../session-application-error.js";
 import { readSessionObservationGrant } from "./session-observation-grant.js";
-import { normalizeSessionUserInputItems, sessionUserInputText } from "@vykor/domain-contracts/inputs";
+import { normalizeSessionUserInputItems, readSkillInstallRequest, sessionUserInputText } from "@vykor/domain-contracts/inputs";
 import type { SessionUserInputItem } from "@vykor/domain-contracts/inputs";
 import { AttachmentError, normalizePromptAttachments, promptAttachmentFingerprint } from "@vykor/services";
 import { jsonEqual, normalizeTraceId, withoutTraceId } from "../../support.js";
@@ -95,6 +95,7 @@ export async function admitPromptWork(
   if (ordinary) runMetadata.ordinarySessionPrompt = true;
   if (computer) runMetadata.hostPrivate = true;
   if (allowsNativeImageChat) runMetadata.nativeImageChat = true;
+  if (allowsNativeImageChat && readSkillInstallRequest(inputItems(input))) runMetadata.skillArchiveChat = true;
   const existingInput = input.id
     ? options.conversationTransactions.getInput(input.id)
     : undefined;

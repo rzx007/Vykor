@@ -156,6 +156,30 @@ describe("prompt actions session runtime", () => {
     })
   })
 
+  it.each([String.raw`安装 D:\Downloads\example.zip`, "安装这个技能"])(
+    "sends the explicit install request through ordinary chat with Windows computer actions enabled: %s",
+    async (content) => {
+      const getSettings = vi.fn(async () => ({ enabled: true }))
+      const sendPrompt = vi.fn(async (_input: SendDesktopPromptInput) => undefined)
+      const nativePrompt = vi.fn(async () => undefined)
+      stubOrdinaryPromptWindow({ desktop: { computer: { getSettings }, sessions: { sendPrompt } } })
+      window.desktop.sessions.sendPrompt = nativePrompt
+      vi.spyOn(sidebarQuery.connection!, "library").mockResolvedValue("fixture-library")
+      useDesktopSessionStore.setState({ activeSessionId: "main", sessionView: emptySessionView("main") })
+
+      await sendOrdinaryFixtureMessage(content, content === "安装这个技能" ? {
+        attachments: [{ ...readyAttachment("zip-draft", "zip-asset"), displayName: "example.zip",
+          declaredMediaType: "application/zip", mediaType: "application/zip" }],
+      } : undefined)
+
+      expect(nativePrompt).not.toHaveBeenCalled()
+      expect(sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        sessionId: "main",
+        items: [{ type: "text", text: content }],
+      }))
+    }
+  )
+
   it.each(["accepted", "rejected"])("does not recreate a destroyed runtime when a pending send is later %s", async (result) => {
     let finish!: () => void
     stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt: () => new Promise<void>((resolve, reject) => {

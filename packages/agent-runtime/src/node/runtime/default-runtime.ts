@@ -209,7 +209,7 @@ export async function createVykorRuntime(
         agentDefinitions: options.agentDefinitions,
         workflow: options.workflowTool,
         teams: options.teams ?? narrowTeamPort(createTeamRegistry()),
-        skills: createNodeSkillCatalog(options.skillRegistry),
+        skills: createNodeSkillCatalog(options.skillRegistry, { projectSkillRoot: configuration.projectSkillRoot }),
       };
     const baseToolRegistry = createDefaultToolRegistry(toolFactoryOptions);
     const trustedOverrides = applyConfiguredTools(

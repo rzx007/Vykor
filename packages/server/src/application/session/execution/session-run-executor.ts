@@ -1,8 +1,8 @@
 import { hostedContextUsageAgent } from "../../context-usage/assemble-session-context-usage.js";
 import type { AutoReviewMode } from "@vykor/domain-contracts/approvals";
 import { INTERACTIVE_UI_REPLY_FORMAT } from "@vykor/domain-contracts/inputs";
-import type { SessionRecord } from "@vykor/domain-contracts/sessions";
-import { readSessionModelRetryState } from "@vykor/domain-contracts/sessions";
+import type { SessionInputRecord, SessionRecord } from "@vykor/domain-contracts/sessions";
+import { isOrdinarySessionReadTarget, readSessionModelRetryState } from "@vykor/domain-contracts/sessions";
 import { resolveRunPluginSelection } from "../plugins/session-plugin-selection.js";
 import type { ProviderInputCapabilities } from "@vykor/api";
 import { PluginPreparationError } from "@vykor/agent-runtime";
@@ -61,6 +61,7 @@ import {
 } from "./run-auto-review.js";
 import type { SessionWorkspaceChanges } from "./session-workspace-changes.js";
 import { isRecord } from "../../support.js";
+import type { createSkillInstallCommand } from "../../skills/skill-install-command.js";
 
 const ATTACHMENT_LEASE_TTL_MS = 2 * 60 * 1_000;
 const ATTACHMENT_LEASE_RENEW_INTERVAL_MS = 30 * 1_000;
@@ -88,6 +89,9 @@ export interface SessionRunExecutorContext {
   createSessionDiscoveryTool?(input: ExecuteSessionRunInput & { cwd: string }): SessionDiscoveryTool | undefined;
   createSessionHandoffTool?(input: ExecuteSessionRunInput): ToolDefinition | undefined;
   createComputerTool?(input: ExecuteSessionRunInput): AgentRunToolContribution | undefined;
+  createSkillInstallCommand?(input: SessionInputRecord, session: SessionRecord,
+    permitsTool: (tool: ToolDefinition, args: Record<string, unknown>) => Promise<boolean>,
+  ): ReturnType<typeof createSkillInstallCommand>;
   isChannelSession?(sessionId: string): boolean;
   checkGoalExecution?(goalId: string, objectiveVersion: number): void;
   checkGoalRunExecution?(
@@ -346,6 +350,16 @@ export class SessionRunExecutor {
       };
       recordPreparation("session.run.agent_acquired", acquiringAgent);
       const { agent, host } = hosted;
+      const skillInstall = storedRun.metadata?.skillArchiveChat === true && !outputSchema && !goalBinding &&
+        !storedRun.metadata.recovery && !storedRun.metadata.recoveredAdmission && isOrdinarySessionReadTarget(session) &&
+        session.metadata.source !== "channel" && session.metadata.externalConversation === undefined &&
+        session.metadata.scheduledTask === undefined && !this.context.isChannelSession?.(sessionId)
+        ? this.context.createSkillInstallCommand?.(admitted, session, async (tool, args) =>
+          await host?.permitsHostRunTool?.(tool, args) === true)
+        : undefined;
+      if (skillInstall && !await host?.permitsHostRunTool?.(skillInstall.tool.definition, skillInstall.args)) {
+        throw new Error("当前会话的权限设置不允许安装技能。");
+      }
       const hadResolvedSelection =
         (storedRun.metadata?.pluginSelection as { status?: string } | undefined)
           ?.status === "resolved";
@@ -431,7 +445,7 @@ export class SessionRunExecutor {
 
       let submittedContent: string | ContentBlock[] =
         materialized?.text ?? admitted.content;
-      if (admitted.attachments.length > 0) {
+      if (admitted.attachments.length > 0 && !skillInstall) {
         if (
           !this.context.resolveCapabilities ||
           !this.context.routeAttachments
@@ -523,6 +537,19 @@ export class SessionRunExecutor {
       }
       const computerTool = this.context.createComputerTool?.(input);
       if (computerTool) scopedTools.push(computerTool);
+      if (skillInstall) {
+        const name = skillInstall.tool.definition.name;
+        if (preparedCapabilities?.tools.has(name)) {
+          const tools = new Map(preparedCapabilities.tools);
+          tools.delete(name);
+          preparedCapabilities = { ...preparedCapabilities, tools };
+        }
+        contribution = {
+          ...contribution,
+          tools: [skillInstall.tool],
+          command: { toolName: name, input: skillInstall.args },
+        };
+      }
       for (const { definition: tool, sourceAvailable, beforeDispatch, ...policy } of scopedTools) {
         if (preparedCapabilities?.tools.has(tool.name)) {
           // The host contribution owns this name for the eligible Run.

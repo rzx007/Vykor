@@ -3,7 +3,7 @@ import type { AppendEventInput } from "@vykor/services";
 import type { SessionEventRecord, SessionInputRecord, SessionMessagePartRecord, SessionMessageRecord, SessionRunRecord } from "@vykor/domain-contracts/sessions";
 import type { SessionGoal } from "@vykor/domain-contracts/goals";
 import { readRuntimeMetadata } from "@vykor/domain-contracts/sessions";
-import { sessionUserInputText } from "@vykor/domain-contracts/inputs";
+import { readSkillInstallRequest, sessionUserInputText } from "@vykor/domain-contracts/inputs";
 import { AttachmentError } from "@vykor/services";
 import { isRecord, jsonEqual, normalizeTraceId } from "../../support.js";
 import { SessionApplicationError } from "../session-application-error.js";
@@ -328,6 +328,9 @@ export class RunControlService {
       throw new SessionApplicationError(409, "The selected prompt is no longer waiting in the queue");
     }
     readCompletionCheckCommand(inputItems(input), "steer");
+    if (readSkillInstallRequest(inputItems(input))) {
+      throw new SessionApplicationError(409, "安装技能需要单独运行，请选择排队。");
+    }
     if (this.options.runtime.activeRunId(sessionId) !== expectedActiveRunId) {
       throw new SessionApplicationError(409, "The active run changed before the prompt could be promoted");
     }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ActiveMcpRuntimeHandle, McpRuntimeRegistry } from "@vykor/mcp";
@@ -26,6 +26,41 @@ it("resolves exact plugin workspace/session placeholders without interpolating a
   expect(resolvePluginMcpEnvironment({ workspace: "${VYKOR_WORKSPACE_ROOT}", session: "${VYKOR_SESSION_ID}",
     literal: "prefix-${VYKOR_WORKSPACE_ROOT}", data: "/data/plugin" }, { cwd: "D:/workspace", sessionId: "session" }))
     .toEqual({ workspace: "D:/workspace", session: expect.stringMatching(/^[a-f0-9]{64}$/), literal: "prefix-${VYKOR_WORKSPACE_ROOT}", data: "/data/plugin" });
+});
+
+it("captures owning project skills after refreshing plugins in a separate worktree", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vk-worktree-skills-"));
+  const projectSkillRoot = join(root, "project");
+  const cwd = join(root, "worktree");
+  const name = "project-skill";
+  const directory = join(projectSkillRoot, ".vykor", "skills", name);
+  const file = join(directory, "SKILL.md");
+  const header = `---\nname: ${name}\ndescription: A project skill\n---\n`;
+  vi.stubEnv("VYKOR_CONFIG_DIR", join(root, "config"));
+  let agent: Awaited<ReturnType<typeof createDefaultNodeAgent>> | undefined;
+  try {
+    await mkdir(cwd);
+    await mkdir(directory, { recursive: true });
+    await writeFile(file, header + "Original project contents.");
+    agent = await createDefaultNodeAgent({
+      cwd, projectSkillRoot, pluginsEnabled: false,
+      settings: { model: "test", apiFormat: "anthropic", maxTurns: 1, permission: { mode: "default" } },
+      capabilityOverrides: { terminal: false, memory: false },
+    });
+    const plugins = agent.host.plugins;
+    const beforeRefresh = plugins.createRunCapabilityView();
+    expect(beforeRefresh.skills.get(name)?.definition.content).toEqual(expect.stringContaining("Original project contents."));
+
+    await writeFile(file, header + "Updated project contents.");
+    await plugins.refreshInstalledPlugins!();
+
+    expect(plugins.createRunCapabilityView().skills.get(name)?.definition.content).toEqual(expect.stringContaining("Updated project contents."));
+    expect(beforeRefresh.skills.get(name)?.definition.content).toEqual(expect.stringContaining("Original project contents."));
+  } finally {
+    await agent?.close();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 describe("MCP execution domains", () => {

@@ -45,7 +45,7 @@ Review the current diff and report correctness issues first.
 bundled < plugin < user < project
 ```
 
-目录由宿主传入，用户技能可来自配置目录的 `skills/`，默认配置目录为 `~/.vykor`。`standardUserSkillDirs()` 另提供 `~/.agents/skills` 与 `~/.config/agents/skills`。项目目录由 `findProjectSkillDirs()` 从 Git 根向工作目录逐层查找，每层按 `.agents/skills`、`.vykor/skills` 顺序返回，越靠近工作目录的同名技能优先。没有 Git 根时只查当前目录，个人技能目录会被排除在项目来源之外。
+目录由宿主传入，用户技能可来自配置目录的 `skills/`，默认配置目录为 `~/.vykor`。`standardUserSkillDirs()` 另提供 `~/.agents/skills` 与 `~/.config/agents/skills`。项目目录由 `findProjectSkillDirs()` 从 Git 根向工作目录逐层查找，每层按 `.agents/skills`、`.vykor/skills` 顺序返回，越靠近工作目录的同名技能优先。没有 Git 根时，默认只查当前目录。宿主可以指定已登记的项目根，让单独工作树或非 Git 子目录也能读取所属项目的技能。项目根只补充当前目录链中没有的来源，工作树的同名技能仍优先，个人技能目录仍从项目来源排除。
 
 创建本地技能时，在所用用户或项目技能目录下写 `<名称>/SKILL.md`。内置 `create-skill` 技能也说明了创建方式，可由 `/create-skill` 或 `Skill` 工具读取；除非用户要求，不把新技能写到 `.agents/skills` 布局。
 

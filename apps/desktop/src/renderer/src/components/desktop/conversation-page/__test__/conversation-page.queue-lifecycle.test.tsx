@@ -12,19 +12,20 @@ import {
 } from "@renderer/stores/desktop-session/store-test-fixtures"
 import { createEmptySessionRuntime } from "@renderer/stores/desktop-session/operation-state"
 import { selectComposerDocumentText } from "@renderer/stores/desktop-session/composer-document"
+import { sidebarQuery, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import type { DesktopSessionActivity } from "@shared/activity-types"
 import type { DesktopComputerInteractionEvent } from "@shared/computer-types"
 import { ComputerInteractionProvider } from "../../tools/computer/computer-interaction"
-import type { DesktopPermissionRequest, DesktopSessionInput, DesktopSessionRecord, DesktopSessionRun } from "@shared/session-types"
+import type { DesktopPermissionRequest, DesktopSessionInput, DesktopSessionPart, DesktopSessionRecord, DesktopSessionRun } from "@shared/session-types"
 import type { Composer } from "../composer/composer"
 
 // Keep the actual page/queue relationship; omit unrelated native surfaces and the rich editor.
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }))
-type ObservationProps = Pick<ComponentProps<typeof Composer>, "observationEnabled" | "conversations" | "conversationActivities">
+type ObservationProps = Pick<ComponentProps<typeof Composer>, "observationEnabled" | "conversations" | "conversationActivities" | "skills">
 const { readComposer } = vi.hoisted(() => ({ readComposer: vi.fn<(props: ObservationProps) => void>() }))
 vi.mock("../composer/composer", () => ({
-  Composer: ({ draft, observationEnabled, conversations, conversationActivities }: ComponentProps<typeof Composer>) => {
-    readComposer({ observationEnabled, conversations, conversationActivities })
+  Composer: ({ draft, observationEnabled, conversations, conversationActivities, skills }: ComponentProps<typeof Composer>) => {
+    readComposer({ observationEnabled, conversations, conversationActivities, skills })
     return <textarea aria-label="正文草稿" value={selectComposerDocumentText(draft)} readOnly />
   },
 }))
@@ -70,6 +71,39 @@ afterEach(() => {
   resetDesktopSessionStore()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+it("refreshes the same chat's composer skills after a successful install result", async () => {
+  const view = emptySessionView("chat")
+  const signal = new AbortController().signal
+  const composerCatalog = vi.fn<SidebarConnection["composerCatalog"]>()
+    .mockResolvedValueOnce({ commands: [], plugins: [] })
+    .mockResolvedValueOnce({ commands: [{ kind: "template", name: "/example", skillName: "example", path: "D:/repo/example/SKILL.md" }], plugins: [] })
+  const connection = { signal, composerCatalog } as unknown as SidebarConnection
+  vi.spyOn(sidebarQuery, "connection", "get").mockReturnValue(connection)
+  useDesktopSessionStore.setState({
+    activeSessionId: "chat", sessions: [view.session], loadStatus: "ready", sessionView: view,
+    sessionReadAccess: { sessionID: "chat", connection, signal },
+    refreshGoal: vi.fn(async () => {}), refreshContextUsage: vi.fn(async () => {}),
+  })
+  await act(async () => root.render(
+    <ConversationPane panelOpen canOpenReview={false} onTogglePanel={vi.fn()} onOpenFile={vi.fn()}
+      onOpenReview={vi.fn()} onOpenTerminal={vi.fn()} onOpenAgents={vi.fn()} />
+  ))
+  expect(composerCatalog).toHaveBeenCalledOnce()
+  expect(readComposer.mock.lastCall?.[0].skills).toEqual([])
+
+  const installPart: DesktopSessionPart = {
+    id: "install-tool", sessionId: "chat", messageId: "reply", seq: 1,
+    type: "tool", toolName: "InstallSkill", status: "running", createdAt: 1, updatedAt: 1, metadata: {},
+  }
+  await act(async () => useDesktopSessionStore.setState({ sessionView: { ...view, parts: [installPart] } }))
+  expect(composerCatalog).toHaveBeenCalledOnce()
+  await act(async () => useDesktopSessionStore.setState({
+    sessionView: { ...view, parts: [{ ...installPart, status: "completed", updatedAt: 2 }] },
+  }))
+  expect(composerCatalog).toHaveBeenCalledTimes(2)
+  expect(readComposer.mock.lastCall?.[0].skills).toMatchObject([{ name: "example" }])
 })
 
 it("keeps the selected approval when the main chat receives a new queue and replies only to its visible card", async () => {

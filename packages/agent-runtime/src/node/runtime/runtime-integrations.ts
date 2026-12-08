@@ -49,6 +49,7 @@ import { selectPluginInstallationWinners, type PluginCapabilityOwner } from "../
 export interface InstallRuntimeIntegrationsOptions {
   cwd: string;
   mcpSettingsRoot?: string;
+  projectSkillRoot?: string;
   sessionId: string;
   settings: Settings;
   runtime: RuntimeBundle;
@@ -588,7 +589,10 @@ export async function installRuntimeIntegrations(
   runtime.addCleanup(pluginAppBackends.close);
 
   async function reconcilePlugins(): Promise<void> {
-    const next = await discoverVykorExtensions(options.cwd, options.settings, { pluginsEnabled: options.pluginsEnabled });
+    const next = await discoverVykorExtensions(options.cwd, options.settings, {
+      pluginsEnabled: options.pluginsEnabled,
+      projectSkillRoot: options.projectSkillRoot,
+    });
     mcpLifetime.signal.throwIfAborted();
     assertPluginMcpServerNamesAvailable({ ...options, discovery: next });
     const nextInventory = next.pluginCapabilityInventory;

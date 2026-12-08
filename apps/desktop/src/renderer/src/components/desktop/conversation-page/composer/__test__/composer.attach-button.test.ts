@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { Composer } from "../composer"
 import { PermissionModeMenu } from "../controls"
-import { emptyComposerDocument } from "@renderer/stores/desktop-session/composer-document"
+import { composerDocument, emptyComposerDocument } from "@renderer/stores/desktop-session/composer-document"
 import { NEW_CONVERSATION_SCOPE } from "@renderer/stores/desktop-session/composer-draft-state"
 
 describe("Composer attach button", () => {
@@ -26,20 +26,24 @@ describe("Composer attach button", () => {
     Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT")
   })
 
-  it("explains before sending that a full-access follow-up with an attachment will queue", async () => {
+  it.each([
+    { draft: emptyComposerDocument, attachments: [{ draftId: "file", taskId: "upload", displayName: "说明.txt",
+      declaredMediaType: "text/plain", sizeBytes: 123, bytesUploaded: 123, progress: 1,
+      status: "ready" as const, assetId: "asset", mediaType: "text/plain" }], reason: "附件需要排队发送" },
+    { draft: composerDocument([{ type: "text", text: String.raw`安装 D:\Downloads\example.zip` }]),
+      attachments: [], reason: "安装技能需要排队发送" },
+  ])("queues a full-access follow-up when $reason", async ({ draft, attachments, reason }) => {
     const onSubmit = vi.fn()
     const props = {
-      id: "attachment-follow-up", draft: emptyComposerDocument, running: true, followUpRunId: "run",
+      id: "queue-only-follow-up", draft, running: true, followUpRunId: "run",
       sending: false, canSubmit: true, models: [], selectedModel: null, selectedProvider: null,
       modelLabel: "模型", permissionMode: "full_access" as const, effort: null,
-      attachments: [{ draftId: "file", taskId: "upload", displayName: "说明.txt",
-        declaredMediaType: "text/plain", sizeBytes: 123, bytesUploaded: 123, progress: 1,
-        status: "ready" as const, assetId: "asset", mediaType: "text/plain" }],
+      attachments,
       onDraftChange: vi.fn(), onSubmit, onSelectModel: vi.fn(), onSelectPermissionMode: vi.fn(), onSelectEffort: vi.fn(),
     }
     await act(async () => root.render(createElement(Composer, props)))
     expect(container.querySelector('[aria-label="本条消息的发送方式"]')).toBeNull()
-    expect(container.textContent).toContain("附件需要排队发送")
+    expect(container.textContent).toContain(reason)
     expect(onSubmit).not.toHaveBeenCalled()
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="发送"]')!.click())
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith("queue")

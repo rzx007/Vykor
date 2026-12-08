@@ -8,6 +8,7 @@ export interface SessionRuntimeDiscoveryOptions {
   settings?: Settings;
   getSettings?: () => Settings;
   getSettingsForCwd?: (cwd: string) => Promise<Settings>;
+  projectSkillRoot?(session: SessionRecord): string | undefined;
 }
 
 /** Shared discovery callbacks for session runtime and application assembly. */
@@ -16,11 +17,6 @@ export function createSessionRuntimeDiscovery(options: SessionRuntimeDiscoveryOp
     options.getSettingsForCwd
       ? await options.getSettingsForCwd(cwd)
       : (options.getSettings?.() ?? options.settings);
-  const discover = async (cwd: string, unavailable: string) => {
-    const settings = await resolveSettings(cwd);
-    if (!settings) throw new Error(unavailable);
-    return { settings, extensions: await discoverVykorExtensions(cwd, settings) };
-  };
   return {
     resolveSettings,
     resolveModelLimits: (session: SessionRecord, settings: Settings) =>
@@ -29,10 +25,13 @@ export function createSessionRuntimeDiscovery(options: SessionRuntimeDiscoveryOp
         settings,
         listProviders: () => createDefaultModelService({ current: settings }).list(),
       }),
-    resolveSkillsList: async (cwd: string, settings: Settings) =>
-      (await discoverVykorExtensions(cwd, settings)).skillRegistry.modelVisibleList(),
-    resolveSkillCatalog: async (session: SessionRecord) =>
-      (await discover(session.cwd, "session_input_skill_catalog_unavailable")).extensions.skillRegistry,
+    resolveSkillsList: async (session: SessionRecord, settings: Settings) =>
+      (await discoverVykorExtensions(session.cwd, settings, { projectSkillRoot: options.projectSkillRoot?.(session) })).skillRegistry.modelVisibleList(),
+    resolveSkillCatalog: async (session: SessionRecord) => {
+      const settings = await resolveSettings(session.cwd);
+      if (!settings) throw new Error("session_input_skill_catalog_unavailable");
+      return (await discoverVykorExtensions(session.cwd, settings, { projectSkillRoot: options.projectSkillRoot?.(session) })).skillRegistry;
+    },
     resolvePluginInventory: async (session: SessionRecord) => {
       const settings = await resolveSettings(session.cwd);
       // A host that cannot resolve settings simply has no plugin inventory; ordinary

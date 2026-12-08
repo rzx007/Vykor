@@ -132,6 +132,7 @@ export interface DaemonAgentLoaderOptions {
   onSettingsReloadError?: (sessionId: string, error: unknown) => void;
   /** Returns the durable record so a warm Agent can read a later selection. */
   getSession?: (sessionId: string) => SessionRecord | undefined;
+  projectSkillRoot?(session: SessionRecord): string | undefined;
   createAgent?: CreateDaemonAgent;
   restoreHistoryAttachments?(context: Omit<LoadDaemonAgentContext, "parts"> & {
     availableTools: readonly string[];
@@ -277,6 +278,7 @@ export function createDaemonAgentLoader(
         : {}),
       ...(settings ? { settings } : {}),
       cwd: session.cwd,
+      projectSkillRoot: options.projectSkillRoot?.(session),
       memoryRoot: settingsRoot,
       mcpSettingsRoot: settingsRoot,
       sessionId: session.id,

@@ -1,4 +1,5 @@
 import type { OrdinarySessionCreateInput } from "@rzx/client"
+import { readSkillInstallRequest } from "@vykor/protocol"
 import { formatBrowserAnnotationContext } from "@renderer/components/desktop/tools/browser/browser-annotation-context"
 import { errorMessage } from "./error-state"
 import { formatSessionTitle, resolveProjectForSession, upsertSession } from "./helpers"
@@ -107,7 +108,8 @@ export function createStartSessionAction(
     if (!connection) throw new Error("请连接普通会话库，原草稿已保留。")
     const originalLibrary = connection.library().catch(() => undefined)
     const computerEnabled =
-      !saved && (await window.desktop?.computer?.getSettings?.())?.enabled === true
+      !saved && !readSkillInstallRequest(items) &&
+      (await window.desktop?.computer?.getSettings?.())?.enabled === true
     const interactiveUiEnabled =
       !saved &&
       (await window.desktop?.settings?.getInteractiveUiEnabled?.().catch(() => false)) === true

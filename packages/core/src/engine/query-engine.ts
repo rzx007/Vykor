@@ -309,6 +309,32 @@ export class QueryEngine implements IQueryEngine {
       options.execution,
     );
 
+    const contribution = options.execution?.contribution;
+    if (contribution?.command) {
+      const { toolName, input } = contribution.command;
+      const registry = runToolRegistryForRun(this.toolRegistry, this.allowedTools, contribution, options.execution?.tools);
+      const tool = contribution.tools?.find(item => item.definition.name === toolName && item.permission === "runtime-confirm-once");
+      if (!tool || registry.get(toolName) !== tool.definition) throw new Error("Host command tool is unavailable");
+      options.execution?.closeSteering();
+      const call: ToolUseBlock = { type: "tool_use", id: `command_${randomUUID()}`, name: toolName, input };
+      this.messages.push({ type: "assistant", phase: "commentary", content: "", toolUses: [call] });
+      yield { type: "tool_use_start", toolUse: call };
+      const { results: [result], fatalFailure } = await this.executeTools(
+        [call], options.signal, options.execution, undefined, undefined, registry,
+      );
+      if (!result) throw new Error("Host command returned no result");
+      this.messages.push({ type: "tool_result", toolUseId: call.id, content: result.content,
+        isError: result.isError, ...toolFeedbackFields(result) });
+      yield { type: "tool_use_end", toolUseId: call.id, result };
+      if (fatalFailure) throw fatalFailure.error;
+      options.signal?.throwIfAborted();
+      const reply = result.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n");
+      this.messages.push({ type: "assistant", phase: "final_answer", content: reply });
+      yield { type: "text_delta", phase: "final_answer", delta: reply };
+      yield { type: "complete", stopReason: "end_turn" };
+      return;
+    }
+
     // per-turn 相关记忆检索：按本轮用户输入选相关记忆，作为瞬态上下文。
     // 仅在本轮（这次 submitMessage）拼进发往 API 的 system，不污染持久历史，
     // 也不改写常驻 systemPrompt。缺省未设 retriever 时该值为 undefined，
@@ -323,7 +349,6 @@ export class QueryEngine implements IQueryEngine {
         // retriever failure is non-fatal; continue without memory context
       }
     }
-    const contribution = options.execution?.contribution;
     const completionCheckCommand = contribution?.completionCheckCommand;
     const completionCheck = completionCheckCommand
       ? new ShellCompletionCheck(completionCheckCommand)

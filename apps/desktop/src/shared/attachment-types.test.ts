@@ -102,6 +102,8 @@ describe("desktop attachment compatibility", () => {
     ["proposal.docx", "application/zip"],
     ["table.xlsx", "application/octet-stream"],
     ["slides.pptx", "application/zip"],
+    ["source.zip", "application/zip"],
+    ["SOURCE.ZIP", "application/octet-stream"],
   ])("allows %s", (displayName, mediaType) => {
     expect(resolveDesktopAttachmentCompatibility({
       displayName,
@@ -112,7 +114,7 @@ describe("desktop attachment compatibility", () => {
 
   it.each([
     ["report.pdf", "application/pdf", "暂不支持此文档格式（支持 DOCX、XLSX、PPTX）"],
-    ["source.zip", "application/zip", "暂不支持压缩包"],
+    ["source.7z", "application/x-7z-compressed", "暂不支持压缩包"],
     ["program.exe", "application/octet-stream", "暂不支持这种二进制文件"],
   ])("blocks %s", (displayName, mediaType, reason) => {
     expect(resolveDesktopAttachmentCompatibility({

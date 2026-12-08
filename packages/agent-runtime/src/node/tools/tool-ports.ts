@@ -18,7 +18,7 @@ import {
 
 export function createNodeSkillCatalog(
   shared?: SkillRegistry,
-  discovery: { userDirs?: readonly string[]; userDir?: string } = {},
+  discovery: { userDirs?: readonly string[]; userDir?: string; projectSkillRoot?: string } = {},
 ): SkillCatalogPort {
   return {
     async resolve(context) {
@@ -32,6 +32,7 @@ export function createNodeSkillCatalog(
         userDir: discovery.userDir ?? getSkillsDir(),
         projectDirs: await findProjectSkillDirs(
           context.environment?.workspace?.hostRoot ?? context.cwd,
+          discovery.projectSkillRoot,
         ),
       });
       return snapshot;

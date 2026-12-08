@@ -76,6 +76,7 @@ describe("PermissionCard", () => {
     ["Edit", "修改文件"],
     ["ApplyPatch", "应用文件补丁"],
     ["Read", "读取文件"],
+    ["InstallSkill", "安装技能"],
     ["Browser", "操作浏览器"],
     ["BrowserDeveloper", "检查网页"],
     ["JobCancel", "停止任务"],

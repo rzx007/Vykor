@@ -1,5 +1,5 @@
 import { pluginAppModelContexts } from "@renderer/components/desktop/shell/plugin-apps/plugin-app-model-context"
-import { desktopPermissionReplyTarget } from "@vykor/protocol"
+import { desktopPermissionReplyTarget, readSkillInstallRequest } from "@vykor/protocol"
 import { isComputerPromptSession } from "@shared/computer-types"
 import {
   formatBrowserAnnotationContext,
@@ -254,6 +254,7 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
         ordinary &&
         session &&
         isComputerPromptSession(session) &&
+        !readSkillInstallRequest(items) &&
         !appContexts.length &&
         delivery !== "steer" &&
         expectedActiveRunId === undefined &&

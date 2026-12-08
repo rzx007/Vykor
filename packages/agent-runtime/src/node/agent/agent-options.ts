@@ -84,6 +84,8 @@ export interface VykorAgentConfiguration {
   memoryRoot?: string;
   /** Owning project directory for MCP settings when a task runs in a separate worktree. */
   mcpSettingsRoot?: string;
+  /** Registered project root for Skills, checked before a separate workspace's Skill directories. */
+  projectSkillRoot?: string;
   client?: StreamingMessageClient;
   apiKey?: string;
   apiFormat?: Settings["apiFormat"];

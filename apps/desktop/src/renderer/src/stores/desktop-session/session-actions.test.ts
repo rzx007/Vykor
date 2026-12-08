@@ -265,6 +265,32 @@ describe("desktop session actions", () => {
     )
   })
 
+  it("starts a regular chat when the first prompt installs a skill and Windows computer actions are enabled", async () => {
+    const session = emptySessionView("session-created").session
+    const getSettings = vi.fn(async () => ({ enabled: true }))
+    const sendPrompt = vi.fn(async () => undefined)
+    stubSessionOperationWindow({ desktop: {
+      computer: { getSettings },
+      sessions: {
+        create: vi.fn(async () => session),
+        openTemporary: vi.fn(async () => emptySessionView(session.id, 1)),
+        sendPrompt,
+      },
+    } })
+    resetNewConversationState()
+    useDesktopSessionStore.setState({ newSessionModes: { workMode: "execute" } })
+    connectSessionCreationFixture()
+    const content = String.raw`安装 D:\Downloads\example.zip`
+
+    await useDesktopSessionStore.getState().startSession(content)
+
+    expect(getSettings).not.toHaveBeenCalled()
+    expect(sendPrompt).toHaveBeenCalledExactlyOnceWith({
+      id: expect.any(String), sessionId: session.id,
+      items: [{ type: "text", text: content }], attachments: [],
+    })
+  })
+
   it("starts a session with ordered structured items through the normal prompt API", async () => {
     const session = emptySessionView("session-skill").session
     const sendPrompt = vi.fn(async () => undefined)

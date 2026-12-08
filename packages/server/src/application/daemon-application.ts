@@ -70,7 +70,7 @@ import type { ObservabilityEvent } from "../shared/observability.js";
 import { createAgentTerminalBundle } from "@vykor/terminal-node";
 import { DaemonTerminalService } from "../terminal/daemon-terminal-service.js";
 import { createSessionEnvironmentAcquirer } from "../runtime/session-execution-environment.js";
-import { sessionSettingsRoot } from "../runtime/session-settings-root.js";
+import { sessionProjectSkillRoot, sessionSettingsRoot } from "../runtime/session-settings-root.js";
 import { sessionPermissionRequest } from "../permissions/session-approval.js";
 import { StorePermissionBroker } from "../permissions/permission-broker.js";
 import {
@@ -160,6 +160,8 @@ import { createDefaultPluginService } from "./default-services/extensions/plugin
 import { createPluginInstallTool } from "./plugins/plugin-install-tool.js";
 import { createMcpConfigureTool } from "./mcp/mcp-configure-tool.js";
 import { McpConfigApplicationService } from "./mcp/mcp-config-application-service.js";
+import { createSkillManagementService, type SkillManagementService } from "./skills/skill-management-service.js";
+import { createSkillInstallCommand } from "./skills/skill-install-command.js";
 
 export interface DaemonApplicationOptions {
   /** Transferred to the application and closed with it; omitted means a private owner. */
@@ -212,6 +214,7 @@ export interface DurableAgentApplication {
   readonly store: SessionStore;
   readonly facts: ProjectFactsService;
   readonly attachments: AttachmentService;
+  readonly skills?: SkillManagementService;
   readonly interactions: SessionInteractionService;
   readonly goals: SessionGoalService;
   readonly queries: SessionQueryService;
@@ -276,6 +279,7 @@ export class DaemonApplication implements DurableAgentApplication {
   readonly store: SessionStore;
   readonly facts: ProjectFactsService;
   readonly attachments: AttachmentService;
+  readonly skills: SkillManagementService;
   readonly permissions: StorePermissionBroker;
   readonly backgroundShells: BackgroundShellService;
   readonly interactions: SessionInteractionService;
@@ -453,6 +457,7 @@ export class DaemonApplication implements DurableAgentApplication {
         enterRebind: (isIdle) => this.operationGate.tryEnterBarrier({ kind: "global" }, isIdle),
         events: this.eventPublisher,
       });
+      this.skills = createSkillManagementService({ projects: this.projects });
       this.permissions = new StorePermissionBroker({
         permissions: store.permissions,
         getSession: (sessionId) => store.sessions.get(sessionId),
@@ -466,7 +471,8 @@ export class DaemonApplication implements DurableAgentApplication {
         sessions: store.sessions, operationGate: this.operationGate, events: this.eventPublisher,
         assertReady: () => this.assertReady(),
       });
-      const runtimeDiscovery = createSessionRuntimeDiscovery(options);
+      const projectSkillRoot = (session: SessionRecord) => sessionProjectSkillRoot(store.projects, session);
+      const runtimeDiscovery = createSessionRuntimeDiscovery({ ...options, projectSkillRoot });
       const pluginCapabilities = new SessionPluginCapabilityService({
         store,
         resolveInventory: runtimeDiscovery.resolvePluginInventory,
@@ -624,6 +630,7 @@ export class DaemonApplication implements DurableAgentApplication {
       }, this.attachments);
       const enableBrowserDeveloper = options.enableBrowserDeveloper === true && Boolean(browserHost?.executeDeveloper);
       const loadAgent = createDaemonAgentLoader({
+        projectSkillRoot,
         readAttachment: async (uri, context) => {
           const authorizationSessionId = context.sessionId
             ? attachmentAuthorizationSessions.resolve(context.sessionId) : undefined;
@@ -868,7 +875,7 @@ export class DaemonApplication implements DurableAgentApplication {
           provider: settings.provider,
         });
         const limits = await resolveSessionModelLimits(session, settings);
-        const skillsList = await resolveSessionSkillsList(session.cwd, settings);
+        const skillsList = await resolveSessionSkillsList(session, settings);
         await assembleSessionContextUsage({
           sessionId,
           session,
@@ -893,7 +900,7 @@ export class DaemonApplication implements DurableAgentApplication {
         });
         const limits = await resolveSessionModelLimits(session, settings);
         const sessionCwd = session.cwd || cwd;
-        const skillsList = await resolveSessionSkillsList(sessionCwd, settings);
+        const skillsList = await resolveSessionSkillsList(session, settings);
         return await tryAssembleSessionContextUsageLive({
           sessionId,
           session,
@@ -945,6 +952,17 @@ export class DaemonApplication implements DurableAgentApplication {
       const readRunCapabilityView = toolAppOrigins.readRunCapabilityView.bind(toolAppOrigins);
       const runExecution = assembleSessionRunExecutor({
         store, attachmentService: this.attachments, goals: store.goals,
+        resolveSkillCatalog: runtimeDiscovery.resolveSkillCatalog,
+        createSkillInstallCommand: (input, session, permitsTool) => createSkillInstallCommand(input, {
+          skills: this.skills,
+          attachments: attachmentContents,
+          projectSkillRoot: projectSkillRoot(session),
+          cwd: session.cwd,
+          permitsTool,
+          refreshSkills: () => this.agentPool.invalidateWarmAgents().catch(error => options.log({
+            level: "warn", event: "skills.refresh.failed", sessionId: session.id, error: String(error),
+          })),
+        }),
         isChannelSession: (sessionId) => store.channels.hasConversationSession(sessionId),
         ...(computerRuns ? { createComputerTool: input => computerRuns.contribution(input) } : {}),
         createSessionObservationTool: (input, grant) => createSessionObservationTool({

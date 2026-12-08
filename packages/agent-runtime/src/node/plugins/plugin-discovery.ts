@@ -61,11 +61,11 @@ export function withSharedExtensionDiscovery<T>(operation: () => Promise<T>): Pr
   });
 }
 
-function sharedExtensionReads(cwd: string): ExtensionReads | undefined {
+function sharedExtensionReads(cwd: string, projectSkillRoot?: string): ExtensionReads | undefined {
   const scope = sharedDiscovery.getStore();
   if (!scope?.active) return;
   const { directories } = scope;
-  const key = resolve(cwd);
+  const key = JSON.stringify([resolve(cwd), resolve(projectSkillRoot ?? cwd)]);
   const existing = directories.get(key);
   if (existing) return existing;
   const reads: ExtensionReads = {};
@@ -88,22 +88,23 @@ async function readInstalledPlugins(cwd: string): Promise<PluginReads> {
   return { installations, diagnostics, warnings };
 }
 
-async function loadWorkspaceSkillRegistry(cwd: string, plugins: readonly SkillDefinition[], bundled: boolean) {
+async function loadWorkspaceSkillRegistry(cwd: string, plugins: readonly SkillDefinition[], bundled: boolean, projectSkillRoot?: string) {
   return createSkillRegistrySnapshot({
     bundled,
     plugins,
     userDirs: standardUserSkillDirs(),
     userDir: getSkillsDir(),
-    projectDirs: await findProjectSkillDirs(cwd),
+    projectDirs: await findProjectSkillDirs(cwd, projectSkillRoot),
   });
 }
 
 export async function discoverVykorExtensions(
   cwd: string,
   settings: Settings,
-  options: { pluginsEnabled?: boolean } = {},
+  options: { pluginsEnabled?: boolean; projectSkillRoot?: string } = {},
 ): Promise<VykorExtensionDiscovery> {
-  const reads = sharedExtensionReads(cwd);
+  const { projectSkillRoot } = options;
+  const reads = sharedExtensionReads(cwd, projectSkillRoot);
   const pluginsEnabled = (settings.plugins?.enabled ?? true) && (options.pluginsEnabled ?? true);
   const installed = pluginsEnabled
     ? await (reads ? (reads.plugins ??= readInstalledPlugins(cwd)) : readInstalledPlugins(cwd))
@@ -124,11 +125,11 @@ export async function discoverVykorExtensions(
   const pluginSkills = plugins.flatMap((plugin) => plugin.components.skills?.value ?? []);
   const skillRegistry = reads
     ? await createSkillRegistrySnapshot({ plugins: pluginSkills })
-    : await loadWorkspaceSkillRegistry(cwd, pluginSkills, true);
+    : await loadWorkspaceSkillRegistry(cwd, pluginSkills, true, projectSkillRoot);
   if (reads) {
     // Bundled skills were registered before plugins. User and project winners go last.
     const workspaceSkills = await (reads.workspaceSkills ??=
-      loadWorkspaceSkillRegistry(cwd, [], false).then((registry) => registry.getNonPluginSkills()));
+      loadWorkspaceSkillRegistry(cwd, [], false, projectSkillRoot).then((registry) => registry.getNonPluginSkills()));
     for (const skill of workspaceSkills) skillRegistry.register({ ...skill });
   }
   const agentDefinitions = loadNodeAgentDefinitions(plugins.flatMap((plugin) => plugin.components.agents?.value ?? []));

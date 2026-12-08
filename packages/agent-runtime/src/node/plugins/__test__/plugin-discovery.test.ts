@@ -79,3 +79,45 @@ it("shares discovery reads while applying each caller's plugin and MCP settings"
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("loads project skills beneath worktree skills and keeps different project roots separate", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vykor-project-skills-"));
+  vi.stubEnv("VYKOR_CONFIG_DIR", join(root, "config"));
+  try {
+    const worktree = join(root, "worktrees", "task");
+    const project = join(root, "project");
+    const otherProject = join(root, "other");
+    for (const [directory, name, body] of [
+      [project, "project-skill", "Project body"],
+      [project, "shared-skill", "Project default"],
+      [otherProject, "project-skill", "Other project body"],
+      [worktree, "shared-skill", "Worktree override"],
+    ] as const) {
+      const skill = join(directory, ".vykor", "skills", name);
+      await mkdir(skill, { recursive: true });
+      await writeFile(join(skill, "SKILL.md"), `---\nname: ${name}\n---\n${body}\n`);
+    }
+    await writeFile(join(worktree, ".git"), "gitdir: fixture\n");
+    const settings = await loadSettings({});
+    await discovery.withSharedExtensionDiscovery(async () => {
+      const discover = (projectSkillRoot?: string) => discovery.discoverVykorExtensions(worktree, settings, {
+        pluginsEnabled: false, projectSkillRoot,
+      });
+      const current = await discover(project);
+      expect(current.skillRegistry.resolveContent("project-skill")).toContain("Project body");
+      expect(current.skillRegistry.resolveContent("shared-skill")).toContain("Worktree override");
+      const other = await discover(otherProject);
+      expect(other.skillRegistry.resolveContent("project-skill")).toContain("Other project body");
+      expect((await discover()).skillRegistry.resolve("project-skill")).toBeUndefined();
+    });
+    const subfolder = join(project, "notes");
+    await mkdir(subfolder);
+    const nested = await discovery.discoverVykorExtensions(subfolder, settings, {
+      pluginsEnabled: false, projectSkillRoot: project,
+    });
+    expect(nested.skillRegistry.resolveContent("project-skill")).toContain("Project body");
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});

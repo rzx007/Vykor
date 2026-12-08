@@ -23,7 +23,7 @@ import type { BrowserHost } from "../application/browser-tools/browser-host.js";
 import { DesktopBrowserBridge } from "../application/browser-tools/browser-bridge.js";
 import { DesktopComputerBridge } from "../application/computer-tools/computer-bridge.js";
 import { captureComputerApproval } from "../application/computer-tools/computer-approval.js";
-import { sessionSettingsRoot } from "../runtime/session-settings-root.js";
+import { sessionProjectSkillRoot, sessionSettingsRoot } from "../runtime/session-settings-root.js";
 import { createDefaultNodeApplication } from "../application/default-node-application.js";
 import type { CreateDaemonAgent } from "../daemon/daemon-agent.js";
 import type {
@@ -358,6 +358,10 @@ export class VykorHttpServer {
     nativeOnly: boolean,
   ): void {
     const dataRoot = getDataRoot();
+    const projectSkillRoot = (sessionId: string, cwd: string) => {
+      const session = this.store.sessions.get(sessionId);
+      return session?.cwd === cwd ? sessionProjectSkillRoot(this.store.projects, session) : undefined;
+    };
     const access = new SessionAccess(
       () => this.application.projects.list({ includeArchived: true }),
       sessionId => this.application.queries.getSession(sessionId),
@@ -743,6 +747,7 @@ export class VykorHttpServer {
       "/",
       createServiceRoutes({
         sessionAccess: access,
+        projectSkillRoot,
         desktopChangeRevision: () => this.application.desktopChangeRevision ?? 0,
         marketplaceInstallLifecycle: {
           beforeReplace: async (pluginId) => {
@@ -763,6 +768,7 @@ export class VykorHttpServer {
         pluginLifecycle: this.application.pluginLifecycle ?? createExclusivePluginLifecycle(this.application.control),
         skillService:
           this.services.skill ??
+          this.application.skills ??
           createSkillManagementService({ projects: this.application.projects }),
         agentPersonaService: this.services.agentPersona,
         hooksService: this.services.hooks,
@@ -875,6 +881,7 @@ export class VykorHttpServer {
     this.app.route("/jobs", createJobRoutes(this.jobs));
     this.app.route("/", createOrdinarySessionOperationsRoutes({
       access, libraryId: this.store.libraryId, commands: this.application.commands,
+      projectSkillRoot,
       sessionHandoff: this.application.sessionHandoff,
       getSession: id => this.store.sessions.get(id),
       forkReceipt: id => this.store.sessions.getOrdinaryCreation(id)?.fingerprint,

@@ -18,6 +18,7 @@ export function createOrdinarySessionOperationsRoutes(context: {
   commands: SessionCommandService;
   sessionHandoff?: SessionHandoffService;
   getSession(id: string): SessionRecord | undefined;
+  projectSkillRoot?(sessionId: string, cwd: string): string | undefined;
   forkReceipt(id: string): string | undefined;
   recordForkReceipt(session: SessionRecord, fingerprint: string): void;
   children(id: string): SessionRecord[];
@@ -126,7 +127,10 @@ export function createOrdinarySessionOperationsRoutes(context: {
       if (!context.contextService?.composerCatalog) return { commands: [], plugins: [], contextUsage: null };
       const lease = sessionId ? context.control.acquireComposerCatalogUsage(sessionId, cwd) : undefined;
       try {
-        const catalog = await context.contextService.composerCatalog({ cwd, ...(lease && sessionId ? { sessionId } : {}) });
+        const projectSkillRoot = sessionId ? context.projectSkillRoot?.(sessionId, cwd) : undefined;
+        const catalog = await context.contextService.composerCatalog({ cwd,
+          ...(lease && sessionId ? { sessionId } : {}), ...(projectSkillRoot ? { projectSkillRoot } : {}),
+        });
         return sessionId && !lease ? { ...catalog, contextUsage: null } : catalog;
       } finally { lease?.release(); }
     }))

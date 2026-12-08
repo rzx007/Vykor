@@ -12,6 +12,7 @@ import {
 import { jsonEqual, normalizeTraceId, withoutTraceId } from "../../support.js";
 import { admitPromptWork, inputItems, validateOutputSchemaRequest, outputSchemaMetadata, readStoredOutputSchema } from "./run-admission-work.js";
 import { readCompletionCheckCommand } from "./completion-check-command.js";
+import { readSkillInstallRequest } from "@vykor/domain-contracts/inputs";
 import { SessionApplicationError } from "../session-application-error.js";
 
 import type { SessionObservationGrant } from "./session-observation-grant.js";
@@ -564,6 +565,9 @@ export class RunAdmissionService {
     input = validateOutputSchemaRequest(input);
     computer?.assertCurrent();
     readCompletionCheckCommand(inputItems(input), input.delivery === "steer" ? "steer" : undefined);
+    if (input.delivery === "steer" && readSkillInstallRequest(inputItems(input))) {
+      throw new SessionApplicationError(409, "安装技能需要单独运行，请选择排队。");
+    }
     if (input.expectedActiveRunId !== undefined && (!input.expectedActiveRunId.trim() || input.delivery !== "steer")) {
       throw new SessionApplicationError(400, "expectedActiveRunId requires steer delivery");
     }

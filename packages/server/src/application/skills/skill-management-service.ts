@@ -15,6 +15,8 @@ import type { MarketplaceRequest } from "@vykor/plugin-sources";
 import type { SkillMarketplaceInstallInput } from "@vykor/domain-contracts/skills";
 import {
   createBundledSkills,
+  createSkillRegistrySnapshot,
+  findProjectSkillDirs,
   SkillLoader,
   SkillRegistry,
   standardUserSkillDirs,
@@ -27,10 +29,10 @@ import type {
   SkillSnapshot,
   SkillSource,
 } from "../settings-api.js";
+import { commitSkillArchive, ensureSkillRoot, skillTreeDigest, stageSkillArchive } from "./skill-archive.js";
 import {
   cleanupMarketplaceStage,
   commitMarketplaceSkill,
-  ensureSkillRoot,
   listSkillMarketplace,
   needsMarketplaceArchive,
   readInstalledMarketplaceSkill,
@@ -57,6 +59,15 @@ export interface SkillManagementServiceOptions {
 interface ValidProject {
   info: SkillProject;
   root: string;
+}
+
+export type SkillArchiveScope = { scope: "personal" } | { scope: "project"; projectPath: string };
+
+export interface SkillArchiveReceipt {
+  name: string;
+  scope: SkillArchiveScope["scope"];
+  path: string;
+  status: "installed" | "already-installed";
 }
 
 export class SkillManagementService implements SkillService {
@@ -119,29 +130,58 @@ export class SkillManagementService implements SkillService {
     return listSkillMarketplace(this.options.marketplaceRequest);
   }
 
+  async installArchive(
+    bytes: Uint8Array,
+    scope: SkillArchiveScope,
+    signal?: AbortSignal,
+    workspace?: { cwd: string; projectSkillRoot?: string },
+  ): Promise<SkillArchiveReceipt> {
+    signal?.throwIfAborted();
+    const root = await this.installRoot(scope);
+    const archive = await stageSkillArchive(root, bytes, signal);
+    try {
+      await this.installRoot(scope, root);
+      await this.assertNoOtherSkill(root, archive.name);
+      if (workspace) {
+        const projectDirs = await findProjectSkillDirs(workspace.cwd, workspace.projectSkillRoot);
+        const visible = await createSkillRegistrySnapshot({ bundled: false, projectDirs });
+        const existing = visible.get(archive.name);
+        const existingPath = existing && await realpath(existing.path);
+        if (existingPath && key(existingPath) !== key(join(root, archive.name, "SKILL.md")) &&
+            await skillTreeDigest(dirname(existingPath)).catch(() => undefined) !== archive.digest) {
+          throw new Error(`当前工作目录已有内容不同的同名技能「${archive.name}」，已保留现有文件。`);
+        }
+      }
+      const status = await commitSkillArchive(root, archive, signal);
+      return { name: archive.name, scope: scope.scope, path: join(root, archive.name, "SKILL.md"), status };
+    } finally {
+      await archive.cleanup();
+    }
+  }
+
   async prepareMarketplaceInstall(input: SkillMarketplaceInstallInput): Promise<PreparedSkillMarketplaceInstall> {
     const catalog = await this.listMarketplace();
     const skill = catalog.find((entry) => entry.id === input.id
       && entry.version === input.version && entry.artifact.sha256 === input.sha256);
     if (!skill) throw new Error("技能市场条目已变化，请刷新后重试。");
 
-    const root = await this.marketplaceRoot(input);
-    await this.assertNoMarketplaceCollision(root, skill.name);
-    const revalidateRoot = () => this.marketplaceRoot(input, root);
+    const root = await this.installRoot(input);
+    await this.assertNoOtherSkill(root, skill.name);
+    const revalidateRoot = () => this.installRoot(input, root);
     const staging = await needsMarketplaceArchive(root, skill)
       ? await stageMarketplaceSkill(skill, revalidateRoot, this.options.marketplaceRequest)
       : undefined;
     return {
       commit: async () => {
         await revalidateRoot();
-        await this.assertNoMarketplaceCollision(root, skill.name);
+        await this.assertNoOtherSkill(root, skill.name);
         return commitMarketplaceSkill(root, skill, staging);
       },
       cleanup: () => cleanupMarketplaceStage(staging),
     };
   }
 
-  private async marketplaceRoot(input: SkillMarketplaceInstallInput, expected?: string): Promise<string> {
+  private async installRoot(input: SkillArchiveScope, expected?: string): Promise<string> {
     let owner: string;
     let parts: string[];
     if (input.scope === "project") {
@@ -166,7 +206,7 @@ export class SkillManagementService implements SkillService {
     return ensureSkillRoot(owner, parts);
   }
 
-  private async assertNoMarketplaceCollision(root: string, name: string): Promise<void> {
+  private async assertNoOtherSkill(root: string, name: string): Promise<void> {
     const installed = await new SkillLoader(new SkillRegistry()).loadFromDirectory(root, { recursive: true });
     if (installed.some((item) => item.name.toLowerCase() === name
       && key(item.path) !== key(join(root, name, "SKILL.md")))) {
