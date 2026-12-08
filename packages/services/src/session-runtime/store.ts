@@ -404,7 +404,13 @@ export class SessionStore {
     return seq;
   }
 
-  acquireApplicationOwner(input: ApplicationOwnerClaim): ApplicationOwnerLease {
+  acquireApplicationOwner(input: ApplicationOwnerClaim | ApplicationOwnerLease): ApplicationOwnerLease {
+    if ("generation" in input) {
+      if (input !== this.initialOwnerLease) throw new Error("Application owner lease is not available for handoff");
+      this.assertApplicationOwner(input);
+      this.initialOwnerLease = undefined;
+      return input;
+    }
     if (this.coordinator.inTransaction || hasPendingMutations(this.storage.mutations)
       || this.storage.deltaCheckpoint.dirtyPartIds().length > 0) {
       throw new Error("Application ownership requires a settled local store");
@@ -425,12 +431,6 @@ export class SessionStore {
     this.storage.eventSequence = acquired.eventSequence;
     this.activeOwnerLease = acquired.lease;
     return acquired.lease;
-  }
-
-  acceptInitialApplicationOwner(lease: ApplicationOwnerLease): void {
-    if (this.initialOwnerLease !== lease) throw new Error("Application owner lease is not available for handoff");
-    this.assertApplicationOwner(lease);
-    this.initialOwnerLease = undefined;
   }
 
   heartbeatApplicationOwner(

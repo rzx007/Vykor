@@ -264,7 +264,7 @@ export class VykorHttpServer {
     this.store = this.application.store;
     this.terminals = this.application.terminals;
     this.jobs = this.application.jobs;
-    this.eventHub = new HttpEventHub(this.application.events, this.store.conversations.latestEventSeq());
+    this.eventHub = new HttpEventHub(this.application.events, this.application.events.checkpoint());
     this.terminalEvents = new TerminalHttpEventHub(this.terminals);
     this.mountRoutes(computerToken, options.outsideProjectWorkspaceRoot ?? getWorkspacesDir(), async (cwd) => {
       if (cwd && options.getSettingsForCwd) return { ...await options.getSettingsForCwd(cwd) };

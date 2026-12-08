@@ -31,6 +31,9 @@ describe("loadSessionReadModel", () => {
         try {
           expect(store.sessions.get("s1")?.id).toBe("s1");
           expect(lease.generation).toBe(1);
+          expect(() => store.acquireApplicationOwner({ ...lease })).toThrow("not available for handoff");
+          expect(store.acquireApplicationOwner(lease)).toBe(lease);
+          expect(() => store.acquireApplicationOwner(lease)).toThrow("not available for handoff");
         } finally {
           store.releaseApplicationOwner(lease);
           store.close();

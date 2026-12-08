@@ -106,7 +106,7 @@ export class ApplicationEventService {
     this.subscribers.add(subscriber);
     let snapshotCursor: number;
     try {
-      snapshotCursor = this.store.latestEventSeq();
+      snapshotCursor = this.checkpoint();
     } catch (error) {
       this.terminate(subscriber);
       throw error;
@@ -127,7 +127,7 @@ export class ApplicationEventService {
   }
 
   broadcastSince(seq: number): void {
-    const through = this.store.latestEventSeq();
+    const through = this.checkpoint();
     while (seq < through) {
       const page = this.store.listEvents({ afterSeq: seq, limit: EVENT_PAGE_SIZE });
       if (!page.length) break;

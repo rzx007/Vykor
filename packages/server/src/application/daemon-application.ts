@@ -345,7 +345,6 @@ export class DaemonApplication implements DurableAgentApplication {
 
   constructor(private readonly options: DaemonApplicationOptions, initialOwner?: ApplicationOwnerLease) {
     const { store } = options;
-    if (initialOwner) store.acceptInitialApplicationOwner(initialOwner);
     this.store = store;
     const executionOwner = options.executionOwner ?? new ExecutionRuntimeOwner();
     this.executionOwner = executionOwner;
@@ -353,7 +352,7 @@ export class DaemonApplication implements DurableAgentApplication {
     this.mcpOAuth = new McpOAuthApplicationService({ coordinator: this.mcpRuntimes });
     this.mcpOAuthOperations = new McpOAuthOperationService({ application: this.mcpOAuth });
     this.modelCatalog = createModelCatalogService();
-    this.ownerLease = initialOwner ?? store.acquireApplicationOwner(applicationOwnerClaim(options));
+    this.ownerLease = store.acquireApplicationOwner(initialOwner ?? applicationOwnerClaim(options));
     this.ownerHeartbeat = setInterval(() => {
       try {
         this.ownerLease = store.heartbeatApplicationOwner(this.ownerLease);
@@ -1492,11 +1491,7 @@ export class DaemonApplication implements DurableAgentApplication {
   }
 }
 
-/**
- * signal 0 不会终止进程，只检查 PID 是否存在。EPERM 表示进程存在但当前用户无权发信号，
- * 这种情况必须按“仍存活”处理，不能冒险启动第二个 daemon。
- */
-export function applicationOwnerClaim(options: Pick<DaemonApplicationOptions, "ownerId" | "ownerStaleAfterMs" | "ownerProcessAlive">): Parameters<SessionStore["acquireApplicationOwner"]>[0] {
+export function applicationOwnerClaim(options: Pick<DaemonApplicationOptions, "ownerId" | "ownerStaleAfterMs" | "ownerProcessAlive">): Parameters<typeof SessionStore.openForApplication>[1] {
   return {
     ownerId: options.ownerId ?? `daemon:${process.pid}:${randomUUID()}`,
     pid: process.pid,
@@ -1505,6 +1500,10 @@ export function applicationOwnerClaim(options: Pick<DaemonApplicationOptions, "o
   };
 }
 
+/**
+ * signal 0 不会终止进程，只检查 PID 是否存在。EPERM 表示进程存在但当前用户无权发信号，
+ * 这种情况必须按“仍存活”处理，不能冒险启动第二个 daemon。
+ */
 function isProcessAlive(pid: number): boolean {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {

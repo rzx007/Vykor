@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { randomUUID } from "node:crypto";
 import { publicPartEvent } from "../mappers/part-wire-view.js";
 
-import type { ActivityReminder, SessionEventRecord } from "@vykor/protocol";
+import type { SessionEventRecord } from "@vykor/protocol";
 import { matchesSessionEventScope } from "@vykor/domain-contracts/sessions";
 
 import type { ApplicationEventService, ApplicationEventStreamOptions } from "../../application/events/application-event-service.js";
@@ -82,19 +82,19 @@ export class HttpEventHub {
     }, () => access.checkViewTarget(request, sessionId), () => ({ frame: frame() }), frame);
   }
 
-  sessionActivity<T extends { libraryID: string; cursor: number }>(
+  sessionActivity<T extends { libraryID: string; cursor: number }, Reminder extends object>(
     request: Request,
     access: SessionAccess,
     matches: NonNullable<ApplicationEventStreamOptions["liveFilter"]>,
     baseline: (cursor: number) => T,
     change: (event: SessionEventRecord) => T | undefined,
     replay: {
-      reminder: (event: SessionEventRecord) => ActivityReminder | undefined;
+      reminder: (event: SessionEventRecord) => Reminder | undefined;
       empty: { sessions: [] } | { runs: [] };
     },
   ): Response {
     const generation = this.generation;
-    const frame = (data: T | { libraryID: string; cursor: number; delivery: "catchup" }, reminders: ActivityReminder[], rewound = false) =>
+    const frame = (data: T | { libraryID: string; cursor: number; delivery: "catchup" }, reminders: Reminder[], rewound = false) =>
       `id: ${data.libraryID}:${generation}:${data.cursor}\ndata: ${JSON.stringify({ ...data, generation, reminders, ...(rewound && { rewound }) })}\n\n`;
     const token = request.headers.get("Last-Event-ID");
     const [library, previousGeneration, previousCursor] = token?.split(":") ?? [];
