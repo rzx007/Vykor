@@ -1,7 +1,8 @@
 import { Hono } from "hono";
+import { randomUUID } from "node:crypto";
 import { publicPartEvent } from "../mappers/part-wire-view.js";
 
-import type { SessionEventRecord } from "@vykor/protocol";
+import type { ActivityReminder, SessionEventRecord } from "@vykor/protocol";
 import { matchesSessionEventScope } from "@vykor/domain-contracts/sessions";
 
 import type { ApplicationEventService, ApplicationEventStreamOptions } from "../../application/events/application-event-service.js";
@@ -29,8 +30,9 @@ interface PendingEvent {
 export class HttpEventHub {
   private readonly encoder = new TextEncoder();
   private readonly clients = new Set<HttpEventClient>();
+  private readonly generation = randomUUID();
 
-  constructor(private readonly events: ApplicationEventService) {}
+  constructor(private readonly events: ApplicationEventService, private readonly bootCursor = 0) {}
 
   get clientCount(): number {
     return this.clients.size;
@@ -80,19 +82,58 @@ export class HttpEventHub {
     }, () => access.checkViewTarget(request, sessionId), () => ({ frame: frame() }), frame);
   }
 
-  sessionActivity(
+  sessionActivity<T extends { libraryID: string; cursor: number }>(
     request: Request,
     access: SessionAccess,
     matches: NonNullable<ApplicationEventStreamOptions["liveFilter"]>,
-    baseline: (cursor: number) => unknown,
-    change: (event: SessionEventRecord) => unknown,
+    baseline: (cursor: number) => T,
+    change: (event: SessionEventRecord) => T | undefined,
+    replay: {
+      reminder: (event: SessionEventRecord) => ActivityReminder | undefined;
+      empty: { sessions: [] } | { runs: [] };
+    },
   ): Response {
-    const frame = (data: unknown) => data === undefined ? ": keepalive\n\n" : `data: ${JSON.stringify(data)}\n\n`;
+    const generation = this.generation;
+    const frame = (data: T | { libraryID: string; cursor: number; delivery: "catchup" }, reminders: ActivityReminder[], rewound = false) =>
+      `id: ${data.libraryID}:${generation}:${data.cursor}\ndata: ${JSON.stringify({ ...data, generation, reminders, ...(rewound && { rewound }) })}\n\n`;
+    const token = request.headers.get("Last-Event-ID");
+    const [library, previousGeneration, previousCursor] = token?.split(":") ?? [];
+    const bootCursor = this.bootCursor;
+    const events = this.events;
+    let through = 0;
     return this.open(
       { liveFilter: matches, signal: access.streamSignal(request) },
       () => access.checkLifetime(request),
-      event => ({ frame: frame(change(event)) }),
-      cursor => frame(baseline(cursor)),
+      event => {
+        const update = event.seq > through ? change(event) : undefined;
+        const reminder = update ? replay.reminder(event) : undefined;
+        return { frame: update ? frame(update, reminder ? [reminder] : []) : ": keepalive\n\n" };
+      },
+      undefined,
+      function* () {
+        const snapshot = baseline(events.checkpoint());
+        through = snapshot.cursor;
+        const seq = Number(previousCursor);
+        let rewound = false;
+        if (library === snapshot.libraryID && previousGeneration && /^\d+$/.test(previousCursor ?? "") &&
+            Number.isSafeInteger(seq)) {
+          // After a restart, include anything written since this boot, even if restored sequence numbers were reused.
+          let after = previousGeneration === generation ? seq : Math.min(seq, bootCursor);
+          rewound = after < seq;
+          while (after < through) {
+            const page = events.list({ afterSeq: after, limit: 128 }).filter(event => event.seq <= through);
+            if (!page.length) break;
+            after = page.at(-1)!.seq;
+            const reminders = page.flatMap(event => {
+              const reminder = replay.reminder(event);
+              return reminder ? [reminder] : [];
+            });
+            yield frame({ ...replay.empty, libraryID: snapshot.libraryID, cursor: after, delivery: "catchup" }, reminders, rewound);
+            rewound = false;
+          }
+        }
+        yield frame(snapshot, [], rewound);
+      },
     );
   }
 
@@ -101,6 +142,7 @@ export class HttpEventHub {
     check: () => Response | undefined,
     project: (event: SessionEventRecord) => { frame: string; deletion?: boolean },
     initial: (cursor: number) => string | Promise<string> = () => ": connected\n\n",
+    opening?: (cursor: number) => Iterator<string>,
   ): Response {
     const rejected = check();
     if (rejected) return rejected;
@@ -114,6 +156,7 @@ export class HttpEventHub {
     let pending: PendingEvent | undefined;
     let wake: (() => void) | undefined;
     let connected = false;
+    const initialFrames = opening?.(subscription.snapshotCursor);
 
     const stream = new ReadableStream<Uint8Array>({
       start: (controller) => {
@@ -138,6 +181,15 @@ export class HttpEventHub {
       pull: async (controller) => {
         if (!client || !this.clients.has(client)) return;
         try {
+          if (initialFrames && !connected) {
+            if (check()) { abort.abort(); return; }
+            const next = initialFrames.next();
+            if (!next.done) {
+              controller.enqueue(this.encoder.encode(next.value));
+              return;
+            }
+            connected = true;
+          }
           if (!connected) {
             connected = true;
             const frame = await initial(subscription.snapshotCursor);

@@ -300,7 +300,8 @@ it("streams schedule state to two authorized windows and closes a revoked window
           if (end >= 0) {
             const frame = queued.slice(0, end);
             queued = queued.slice(end + 2);
-            if (frame.startsWith("data: ")) return JSON.parse(frame.slice(6));
+            const data = frame.split("\n").find(line => line.startsWith("data: "));
+            if (data !== undefined) return JSON.parse(data.slice(6));
           } else {
             const result = await reader.read();
             if (result.done) return;

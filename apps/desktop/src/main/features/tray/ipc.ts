@@ -1,3 +1,4 @@
+import { VykorApiError } from "@rzx/client"
 import { IpcChannels, type TrayNotificationOptions } from "../../../shared/ipc-channels"
 import type { IpcContribution } from "../../core/ipc/types"
 import { sendTrayNotification } from "./tray"
@@ -22,10 +23,18 @@ export const trayIpcContribution: IpcContribution = {
           if (access) {
             const libraryID = await access.client.session.library({ signal: access.signal })
             if (libraryID !== options.libraryID) throw new Error("通知所属会话库已变化。")
-            if (options.sessionId) await access.client.sessions.getState(options.sessionId, { signal: access.signal, partView: "summary" })
+            if (options.sessionId) {
+              try {
+                await access.client.sessions.getState(options.sessionId, { signal: access.signal, partView: "summary" })
+              } catch (error) {
+                access.signal.throwIfAborted()
+                if (error instanceof VykorApiError && (error.status === 403 || error.status === 404)) return "skipped"
+                throw error
+              }
+            }
             access.signal.throwIfAborted()
           }
-          sendTrayNotification(
+          return sendTrayNotification(
             options,
             () => ctx.windowManager.getMain(),
             () => ctx.windowManager.getNotificationFocusWindow(),

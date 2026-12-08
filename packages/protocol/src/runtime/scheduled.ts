@@ -1,11 +1,15 @@
 export { type ScheduledTaskStatus, type ScheduledTaskDestination, type ScheduledTaskExecutionMode, type ScheduledRecurrenceFormat, type ScheduledOverlapPolicy, type ScheduledMissedRunPolicy, type ScheduledPermissionProfile, type ScheduledStopPolicy, type ScheduledTaskRecord, type ScheduledTaskStatusSummary, type ScheduledRunCause, type ScheduledRunStatus, type ScheduledRunRecord } from "@vykor/domain-contracts/schedules";
 export type { ScheduledRunRequestAccepted, ScheduledRunRequestResult } from "@vykor/domain-contracts/schedules";
 import type { ScheduledRunRecord, ScheduledTaskStatus, ScheduledTaskDestination, ScheduledTaskExecutionMode, ScheduledRecurrenceFormat, ScheduledOverlapPolicy, ScheduledMissedRunPolicy, ScheduledPermissionProfile, ScheduledStopPolicy, ScheduledTaskRecord } from "@vykor/domain-contracts/schedules";
+import type { ActivityReminder } from "../session/session-activity.js";
 
 export interface ScheduledActivityUpdate {
   libraryID: string;
   cursor: number;
-  delivery: "baseline" | "live";
+  delivery: "baseline" | "live" | "catchup";
+  generation?: string;
+  rewound?: boolean;
+  reminders?: ActivityReminder[];
   runs: ScheduledRunRecord[];
   eventType?: string;
   previousStatus?: string;

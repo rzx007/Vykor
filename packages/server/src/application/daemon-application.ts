@@ -343,8 +343,9 @@ export class DaemonApplication implements DurableAgentApplication {
   private ownerLease: ApplicationOwnerLease;
   private readonly ownerHeartbeat: ReturnType<typeof setInterval>;
 
-  constructor(private readonly options: DaemonApplicationOptions) {
+  constructor(private readonly options: DaemonApplicationOptions, initialOwner?: ApplicationOwnerLease) {
     const { store } = options;
+    if (initialOwner) store.acceptInitialApplicationOwner(initialOwner);
     this.store = store;
     const executionOwner = options.executionOwner ?? new ExecutionRuntimeOwner();
     this.executionOwner = executionOwner;
@@ -352,13 +353,7 @@ export class DaemonApplication implements DurableAgentApplication {
     this.mcpOAuth = new McpOAuthApplicationService({ coordinator: this.mcpRuntimes });
     this.mcpOAuthOperations = new McpOAuthOperationService({ application: this.mcpOAuth });
     this.modelCatalog = createModelCatalogService();
-    // 同一份会话库同时只允许一个 daemon 当主人。心跳断了，别人才能接管。
-    this.ownerLease = store.acquireApplicationOwner({
-      ownerId: options.ownerId ?? `daemon:${process.pid}:${randomUUID()}`,
-      pid: process.pid,
-      staleAfterMs: options.ownerStaleAfterMs ?? 30_000,
-      canTakeOver: (current) => !(options.ownerProcessAlive ?? isProcessAlive)(current.pid),
-    });
+    this.ownerLease = initialOwner ?? store.acquireApplicationOwner(applicationOwnerClaim(options));
     this.ownerHeartbeat = setInterval(() => {
       try {
         this.ownerLease = store.heartbeatApplicationOwner(this.ownerLease);
@@ -1331,7 +1326,7 @@ export class DaemonApplication implements DurableAgentApplication {
         finally { await executionOwner.close(); }
       })().catch(() => {});
       clearInterval(this.ownerHeartbeat);
-      store.releaseApplicationOwner(this.ownerLease);
+      if (!initialOwner) store.releaseApplicationOwner(this.ownerLease);
       throw error;
     }
   }
@@ -1501,6 +1496,15 @@ export class DaemonApplication implements DurableAgentApplication {
  * signal 0 不会终止进程，只检查 PID 是否存在。EPERM 表示进程存在但当前用户无权发信号，
  * 这种情况必须按“仍存活”处理，不能冒险启动第二个 daemon。
  */
+export function applicationOwnerClaim(options: Pick<DaemonApplicationOptions, "ownerId" | "ownerStaleAfterMs" | "ownerProcessAlive">): Parameters<SessionStore["acquireApplicationOwner"]>[0] {
+  return {
+    ownerId: options.ownerId ?? `daemon:${process.pid}:${randomUUID()}`,
+    pid: process.pid,
+    staleAfterMs: options.ownerStaleAfterMs ?? 30_000,
+    canTakeOver: current => !(options.ownerProcessAlive ?? isProcessAlive)(current.pid),
+  };
+}
+
 function isProcessAlive(pid: number): boolean {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {

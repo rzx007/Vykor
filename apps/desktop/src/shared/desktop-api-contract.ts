@@ -19,6 +19,7 @@ import type {
   PetState,
   PlatformInfo,
   TrayNotificationOptions,
+  TrayNotificationResult,
 } from "./ipc-channels"
 import { IpcChannels, type IpcInvokeMap } from "./ipc-channels"
 import type { DesktopExtensionsAPI } from "./desktop-extension-types"
@@ -137,7 +138,7 @@ export type DesktopAPI = {
     onOpenRequest: (listener: () => void) => () => void
   }
   tray: {
-    notify: (options: TrayNotificationOptions) => Promise<void>
+    notify: (options: TrayNotificationOptions) => Promise<TrayNotificationResult>
     onNotificationClick: (listener: (sessionId: string, libraryID: string) => void) => () => void
   }
   pet: {

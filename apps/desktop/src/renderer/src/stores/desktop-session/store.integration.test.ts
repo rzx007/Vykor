@@ -35,6 +35,7 @@ describe("desktop session store event lifecycle", () => {
     })
     const connection = vi.spyOn(sidebarQuery, "connection", "get").mockReturnValue({
       signal: document.signal, platform: { schedule: { activity } },
+      library: async () => "scheduled-library",
       observeActivity: async function* () {},
     } as unknown as SidebarConnection)
     vi.stubGlobal("window", {
@@ -50,8 +51,8 @@ describe("desktop session store event lifecycle", () => {
     const first = attachDesktopSessionEvents()
     const second = attachDesktopSessionEvents()
     try {
-      expect(activity).toHaveBeenCalledOnce()
       await vi.waitFor(() => {
+        expect(activity).toHaveBeenCalledOnce()
         expect(useDesktopSessionStore.getState().activity.scheduledCursor).toBe(2)
       })
       const { signal } = activity.mock.calls[0]![0]

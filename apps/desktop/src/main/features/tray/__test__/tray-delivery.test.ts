@@ -10,6 +10,7 @@ const { native, preferences, getFocusedWindow, noteUnfocusedAttention } = vi.hoi
     outcome: "pending" as "pending" | "show" | "failed" | "throw",
     instances: [] as (EventEmitter & { options: unknown })[],
     showCalls: 0,
+    failSave: false,
   },
   preferences: {
     notificationMode: "when_unfocused" as "when_unfocused" | "always" | "never",
@@ -47,7 +48,10 @@ vi.mock("electron", async () => {
 
 vi.mock("../../settings/desktop-preferences", () => ({
   getDesktopPreferences: () => preferences,
-  patchDesktopPreferences: (patch: unknown) => Object.assign(preferences, patch),
+  patchDesktopPreferences: (patch: unknown) => {
+    if (native.failSave) throw new Error("preferences temporarily busy")
+    return Object.assign(preferences, patch)
+  },
 }))
 vi.mock("../attention-badge", () => ({ noteUnfocusedAttention }))
 vi.mock("../../main-window/window", () => ({ showMainWindow: vi.fn() }))
@@ -76,6 +80,7 @@ beforeEach(async () => {
   native.outcome = "pending"
   native.instances = []
   native.showCalls = 0
+  native.failSave = false
   preferences.notificationMode = "when_unfocused"
   preferences.notificationEvents = { completed: true, failed: true, needs_input: true }
   preferences.notifiedEventIds = []
@@ -120,9 +125,9 @@ describe("native task notification delivery", () => {
     expect(native.showCalls).toBe(1)
   })
 
-  it("can send the same authorization in the background after focused suppression", () => {
+  it("can send the same authorization in the background after focused suppression", async () => {
     getFocusedWindow.mockReturnValue(visibleWindow)
-    sendTrayNotification(approval, () => null)
+    await expect(sendTrayNotification(approval, () => null)).resolves.toBe("suppressed")
     expect(native.showCalls).toBe(0)
     expect(preferences.notifiedEventIds).toEqual([])
 
@@ -142,13 +147,15 @@ describe("native task notification delivery", () => {
     expect(native.showCalls).toBe(1)
   })
 
-  it("suppresses duplicate attempts in flight and persists only a reported show", () => {
-    sendTrayNotification(approval, () => null)
-    sendTrayNotification(approval, () => null)
+  it("suppresses duplicate attempts in flight and persists only a reported show", async () => {
+    const delivery = sendTrayNotification(approval, () => null)
+    const duplicate = sendTrayNotification(approval, () => null)
     expect(native.showCalls).toBe(1)
     expect(preferences.notifiedEventIds).toEqual([])
 
     native.instances[0].emit("show")
+    await expect(delivery).resolves.toBe("shown")
+    await expect(duplicate).resolves.toBe("skipped")
     expect(preferences.notifiedEventIds).toEqual(["permission-1"])
     sendTrayNotification(approval, () => null)
     expect(native.showCalls).toBe(1)
@@ -164,6 +171,19 @@ describe("native task notification delivery", () => {
     expect(native.showCalls).toBe(2)
     expect(preferences.notifiedEventIds).toEqual(["permission-1"])
     expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain("SECRET")
+  })
+
+  it("deduplicates a confirmed show while its preferences write retries", async () => {
+    native.outcome = "show"
+    native.failSave = true
+    await expect(sendTrayNotification(approval, () => null)).resolves.toBe("shown")
+    expect(preferences.notifiedEventIds).toEqual([])
+    await expect(sendTrayNotification(approval, () => null)).resolves.toBe("skipped")
+    expect(native.showCalls).toBe(1)
+
+    native.failSave = false
+    vi.advanceTimersByTime(500)
+    expect(preferences.notifiedEventIds).toEqual(["permission-1"])
   })
 
   it("allows a retry after show throws without exposing the native error", () => {

@@ -12,7 +12,7 @@ import {
   workflowExecutionClaims,
   workflowRuns,
 } from "./schema.js";
-import { now, type SessionState } from "./persistence/store-state.js";
+import { now } from "./persistence/store-state.js";
 
 export interface RetentionPolicy {
   durableEventMaxAgeMs: number;
@@ -38,10 +38,8 @@ export const DEFAULT_RETENTION_POLICY: RetentionPolicy = {
 
 export function applyRetention(
   database: SessionDatabase["orm"],
-  state: SessionState,
   policy: RetentionPolicy = DEFAULT_RETENTION_POLICY,
   timestamp = Date.now(),
-  temporaryEventIds: ReadonlySet<string> = new Set(),
 ): {
   events: number;
   workflowEvents: number;
@@ -49,7 +47,7 @@ export function applyRetention(
   runAttempts: number;
   settlements: number;
 } {
-  const result = database.transaction((transaction) => {
+  return database.transaction((transaction) => {
     const deletedWorkflowEvents = transaction
       .delete(workflowEvents)
       .where(and(
@@ -129,15 +127,6 @@ export function applyRetention(
       .run();
     return retentionResult;
   });
-  if (result.events > 0) {
-    const removed = new Set(
-      database.select({ id: sessionEvents.id }).from(sessionEvents).all().map((row) => row.id),
-    );
-    state.events = state.events.filter((event) =>
-      removed.has(event.id) || temporaryEventIds.has(event.id),
-    );
-  }
-  return result;
 }
 
 export function listRetentionAudits(database: SessionDatabase["orm"]): Array<Record<string, unknown>> {

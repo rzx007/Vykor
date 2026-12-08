@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { assertPromptMetadataAllowed } from "@vykor/domain-contracts/inputs";
 import type { PromptAttachment as AdmitPromptAttachmentInput, SessionUserInputItem } from "@vykor/domain-contracts/inputs";
 import type { AttachmentLimits } from "@vykor/domain-contracts/attachments";
+import type { ScheduledRunRecord } from "@vykor/domain-contracts/schedules";
 import type { ReplaceTranscriptMessageInput } from "@vykor/services";
 import type { SessionInputRecord, SessionRunRecord } from "@vykor/domain-contracts/sessions";
 import {
@@ -26,6 +27,8 @@ function hasPluginCapability(items: readonly SessionUserInputItem[]): boolean {
 }
 
 export interface AdmitPromptInput {
+  /** Supplied by the scheduler, outside the request's metadata. */
+  scheduledRun?: Pick<ScheduledRunRecord, "id" | "taskId" | "scheduledFor">;
   /** Trusted route supplies the request fingerprint and rechecks the grant before committing. */
   ordinaryAdmission?: { fingerprint: string; assertCurrent(): void; bindHandoff?(runId: string): void };
   pluginAppContexts?: import("../plugins/plugin-app-inputs.js").PluginAppConversationRequest[];
@@ -367,7 +370,7 @@ export class RunAdmissionService {
     sessionId: string,
     input: AdmitPromptInput,
   ): { input: SessionInputRecord; run: SessionRunRecord } {
-    assertPromptMetadataAllowed(input);
+    assertPromptMetadataAllowed(input, { allowGoalMetadata: true });
     if (!this.accepting) throw new Error("Session run engine is stopping");
     if (!this.options.runtimeQueue.hasRuntime) throw new Error("请先配置模型，再启动目标");
     if (typeof input.runMetadata?.goalId === "string" && typeof input.runMetadata.goalObjectiveVersion === "number")
@@ -377,7 +380,7 @@ export class RunAdmissionService {
 
   /** Save an accepted Goal answer/change while a budget prevents any Run. */
   persistGoalInput(sessionId: string, input: AdmitPromptInput): SessionInputRecord {
-    assertPromptMetadataAllowed(input);
+    assertPromptMetadataAllowed(input, { allowGoalMetadata: true });
     input = validateOutputSchemaRequest(input);
     return this.options.conversationTransactions.admitPrompt({
       id: input.id, sessionId, delivery: "queue", items: input.items, content: input.content,
@@ -563,6 +566,15 @@ export class RunAdmissionService {
   preparePrompt(sessionId: string, input: AdmitPromptInput, computer?: ComputerPromptAuthorization): Promise<AdmitPromptResult | { completion: Promise<AdmitPromptResult> }> {
     assertPromptMetadataAllowed(input);
     input = validateOutputSchemaRequest(input);
+    const scheduledRun = input.scheduledRun;
+    if (scheduledRun) {
+      const origin = { source: "scheduled_task", scheduledTaskId: scheduledRun.taskId, scheduledRunId: scheduledRun.id };
+      input = {
+        ...input,
+        metadata: { ...input.metadata, ...origin, scheduledFor: scheduledRun.scheduledFor },
+        runMetadata: { ...input.runMetadata, ...origin },
+      };
+    }
     computer?.assertCurrent();
     readCompletionCheckCommand(inputItems(input), input.delivery === "steer" ? "steer" : undefined);
     if (input.delivery === "steer" && readSkillInstallRequest(inputItems(input))) {

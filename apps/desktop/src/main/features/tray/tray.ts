@@ -7,12 +7,14 @@ import { quitApp } from "../../core/services/lifecycle"
 import { showMainWindow } from "../main-window/window"
 import { hidePetWindow, showPetWindow } from "../pet/window"
 import { noteUnfocusedAttention } from "./attention-badge"
-import { IpcEvents, type TrayNotificationOptions } from "../../../shared/ipc-channels"
+import { IpcEvents, type TrayNotificationOptions, type TrayNotificationResult } from "../../../shared/ipc-channels"
 import { notificationInteractionOptions, notificationLibraryAvailable, type NotificationSessionAccess } from "./notification-actions"
 
 let tray: Tray | null = null
-const pendingNotificationIds = new Set<string>()
+const pendingNotificationIds = new Map<string, Promise<TrayNotificationResult>>()
 const pendingNotifications = new Set<Notification>()
+const shownAwaitingSave = new Set<string>()
+let saveRetry: ReturnType<typeof setTimeout> | undefined
 const notificationAcknowledgementTimeoutMs = 5000
 
 export function createTray(ctx: AppContext): void {
@@ -42,20 +44,19 @@ export function sendTrayNotification(
   getMainWindow: () => BrowserWindow | null,
   getFocusedWindow: () => BrowserWindow | null = BrowserWindow.getFocusedWindow,
   access?: NotificationSessionAccess
-): void {
+): Promise<TrayNotificationResult> {
   const preferences = getDesktopPreferences()
   const eventId = options.eventStatus ? options.eventId : undefined
+  if (eventId && (shownAwaitingSave.has(eventId) || preferences.notifiedEventIds?.includes(eventId)))
+    return Promise.resolve("skipped")
+  const pending = eventId && pendingNotificationIds.get(eventId)
+  if (pending) return pending.then(result => result === "shown" ? "skipped" : result)
   if (options.eventStatus) {
     if (
       !normalizeNotificationEvents(preferences.notificationEvents)[options.eventStatus] ||
       preferences.notificationMode === "never"
     )
-      return
-    if (
-      eventId &&
-      (preferences.notifiedEventIds?.includes(eventId) || pendingNotificationIds.has(eventId))
-    )
-      return
+      return Promise.resolve("suppressed")
   }
   const mainWindow = getMainWindow()
   const focusedWindow = getFocusedWindow()
@@ -73,10 +74,12 @@ export function sendTrayNotification(
     focused &&
     !(options.eventStatus ? preferences.notificationMode === "always" : options.showWhenFocused)
   )
-    return
-  if (!Notification.isSupported()) return
+    return Promise.resolve("suppressed")
+  if (!Notification.isSupported()) return Promise.resolve("suppressed")
 
-  if (eventId) pendingNotificationIds.add(eventId)
+  let acknowledge!: (result: TrayNotificationResult) => void
+  const receipt = new Promise<TrayNotificationResult>(resolve => { acknowledge = resolve })
+  if (eventId) pendingNotificationIds.set(eventId, receipt)
   let settled = false
   let notification: Notification | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -91,17 +94,11 @@ export function sendTrayNotification(
       notification.removeListener("close", closed)
     }
     if (eventId) pendingNotificationIds.delete(eventId)
+    acknowledge(result)
     if (result === "failed") console.warn("[tray] native notification could not be displayed")
     if (result !== "shown" || !eventId) return
-    try {
-      // Native confirmation can arrive out of order; merge into the latest saved ledger.
-      const notifiedEventIds = getDesktopPreferences().notifiedEventIds ?? []
-      if (!notifiedEventIds.includes(eventId)) {
-        patchDesktopPreferences({ notifiedEventIds: [...notifiedEventIds, eventId].slice(-1000) })
-      }
-    } catch {
-      console.warn("[tray] displayed notification could not be recorded")
-    }
+    shownAwaitingSave.add(eventId)
+    saveShownNotifications()
   }
   const shown = (): void => finish("shown")
   const failed = (): void => finish("failed")
@@ -115,6 +112,7 @@ export function sendTrayNotification(
     : options.body
   const deliver = (interaction?: Electron.NotificationConstructorOptions): void => {
     try {
+      access?.signal.throwIfAborted()
       notification = new Notification({
         title: options.title,
         body,
@@ -151,6 +149,27 @@ export function sendTrayNotification(
     else deliver()
   } catch {
     failed()
+  }
+  return receipt
+}
+
+function saveShownNotifications(retry = true): void {
+  if (saveRetry) return
+  try {
+    const prior = getDesktopPreferences().notifiedEventIds ?? []
+    patchDesktopPreferences({ notifiedEventIds: [...new Set([...prior, ...shownAwaitingSave])].slice(-1000) })
+    shownAwaitingSave.clear()
+  } catch {
+    if (!retry) {
+      console.warn("[tray] displayed notifications could not be persisted")
+      return
+    }
+    // On Windows another reader can briefly prevent the atomic preferences rename.
+    saveRetry = setTimeout(() => {
+      saveRetry = undefined
+      saveShownNotifications(false)
+    }, 500)
+    saveRetry.unref?.()
   }
 }
 

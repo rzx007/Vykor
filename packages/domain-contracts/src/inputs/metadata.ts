@@ -9,7 +9,7 @@ export function withoutHostPluginMetadata(metadata: Record<string, unknown>): Re
 export function assertPromptMetadataAllowed(input: {
   metadata?: unknown;
   runMetadata?: unknown;
-}): void {
+}, options: { allowGoalMetadata?: true } = {}): void {
   for (const namespace of ["metadata", "runMetadata"] as const) {
     const metadata = input[namespace];
     if (!metadata || typeof metadata !== "object") continue;
@@ -17,13 +17,19 @@ export function assertPromptMetadataAllowed(input: {
       const field = `${namespace}.outputSchema`;
       throw new DomainValidationError(`${field} is a stored snapshot; use explicit outputSchema`, field);
     }
-    for (const name of ["pluginUi", "uiAction", "pluginUiSubmission", "pluginAppAction", "pluginAppSubmission", "pluginAppSource", "sessionObservationGrant", "sessionLookupAllowed", "sessionHandoffAllowed", "nativeImageChat", "skillArchiveChat", "appliedInputState", "steerTargetRunId", "promotion"]) {
+    for (const name of ["pluginUi", "uiAction", "pluginUiSubmission", "pluginAppAction", "pluginAppSubmission", "pluginAppSource", "sessionObservationGrant", "sessionLookupAllowed", "sessionHandoffAllowed", "nativeImageChat", "skillArchiveChat", "appliedInputState", "steerTargetRunId", "promotion", "scheduledTaskId", "scheduledRunId", "scheduledFor"]) {
       if (Object.hasOwn(metadata, name)) {
         const field = `${namespace}.${name}`;
         throw new DomainValidationError(
           `${field} is reserved for the host`,
           field,
         );
+      }
+    }
+    if (!options.allowGoalMetadata) {
+      for (const name of ["goalId", "goalObjectiveVersion", "goalRunKind", "goalSettled", "goalUpdate", "goalWaitSource", "goalProgress"]) {
+        const field = `${namespace}.${name}`;
+        if (Object.hasOwn(metadata, name)) throw new DomainValidationError(`${field} is reserved for the host`, field);
       }
     }
   }

@@ -106,8 +106,10 @@ export class DaemonAgentEventProjector {
         if (event.data.purpose === "plugin_selection" && event.context.runId) this.projectAtomicEvent(() => {
           const run = this.context.store.runs.getRun(event.context.runId!);
           if (!run || !["pending", "running"].includes(run.status)) return;
-          const duplicate = this.context.store.conversations.listEvents({ sessionId: run.sessionId }).some(item =>
-            item.type === "session.model.attempt.started" && item.payload.runId === run.id
+          const duplicate = this.context.store.conversations.hasEvent({
+            sessionId: run.sessionId, type: "session.model.attempt.started", includeGlobal: false,
+          }, item =>
+            item.payload.runId === run.id
             && item.payload.generationId === event.data.generationId && item.payload.attempt === event.data.attempt);
           if (duplicate) return;
           this.context.store.runs.updateRun(run.id, { metadata: { pluginSelection: { status: "selecting", source: "auto" } } });
@@ -663,8 +665,9 @@ export class DaemonAgentEventProjector {
             event.data.generationId,
             event.data.attempt,
           );
-          const started = this.context.store.conversations.listEvents({ sessionId: run.sessionId }).some(candidate =>
-            candidate.type === "session.model.attempt.started" && candidate.payload.runId === runId && candidate.payload.generationId === event.data.generationId && candidate.payload.attempt === event.data.attempt);
+          const started = this.context.store.conversations.hasEvent({
+            sessionId: run.sessionId, type: "session.model.attempt.started", includeGlobal: false,
+          }, candidate => candidate.payload.runId === runId && candidate.payload.generationId === event.data.generationId && candidate.payload.attempt === event.data.attempt);
           if (!started) {
             const attempt = this.context.store.runs.listRunAttempts(runId).filter(candidate => candidate.status === "pending" || candidate.status === "running").at(-1);
             this.context.store.conversations.appendEvent({ type: "session.model.attempt.started", sessionId: run.sessionId, payload: {
@@ -962,8 +965,8 @@ export class DaemonAgentEventProjector {
     beforeAppend?: () => void,
   ): void {
     if (
-      this.context.store.conversations.listEvents({ sessionId: event.context.sessionId }).some(
-        (candidate) => candidate.type === type && candidate.payload.frameworkEventId === event.id,
+      this.context.store.conversations.hasEvent({ sessionId: event.context.sessionId, type, includeGlobal: false },
+        (candidate) => candidate.payload.frameworkEventId === event.id,
       )
     ) return;
     const append = () => this.context.store.conversations.appendEvent({

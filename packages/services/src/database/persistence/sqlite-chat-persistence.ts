@@ -5,7 +5,6 @@ import type { SessionState } from "../../session-runtime/persistence/store-state
 import type { MutationBuffer } from "../transactions/mutation-buffer.js";
 import { persistSessionChanges } from "../../session-runtime/persistence/store-persistence.js";
 import { loadSessionReadModel } from "./read-model.js";
-import type { DurableEventRegistry } from "../../session-runtime/events/event-registry.js";
 import {
   sessions, sessionInputs, sessionMessages, sessionMessageParts, sessionRuns,
   sessionRunAttempts, sessionTasks, sessionEvents, permissionRequests, scheduledRuns, scheduledTasks, sessionPluginApps, toolResults,
@@ -15,8 +14,8 @@ import {
 export class SqliteChatPersistence implements ChatPersistence {
   constructor(private readonly database: SessionDatabase) {}
 
-  load(eventRegistry: DurableEventRegistry): SessionState {
-    return loadSessionReadModel(this.database.orm, eventRegistry).state;
+  load(): SessionState {
+    return loadSessionReadModel(this.database.orm).state;
   }
 
   commit(state: SessionState, mutations: MutationBuffer): void {

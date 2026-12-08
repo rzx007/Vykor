@@ -21,6 +21,11 @@ describe("product input invariants", () => {
       .toThrow(expect.objectContaining({ field: `${namespace}.sessionLookupAllowed` }));
   });
 
+  it.each(["metadata", "runMetadata"])("reserves scheduled ownership in %s", namespace => {
+    expect(() => assertPromptMetadataAllowed({ [namespace]: { scheduledRunId: "scheduled" } }))
+      .toThrow(expect.objectContaining({ field: `${namespace}.scheduledRunId` }));
+  });
+
   it("requires the objective version for an answer and validates stored runtime data", () => {
     expect(() => parseGoalActionInput({ requestId: "r", expectedRevision: 0, action: "resume", questionId: "q" })).toThrow(expect.objectContaining({ field: "objectiveVersion" }));
     expect(() => readRuntimeMetadata({ runtime: { pluginAutoSelectionEnabled: "false" } })).toThrow(expect.objectContaining({ field: "metadata.runtime.pluginAutoSelectionEnabled" }));

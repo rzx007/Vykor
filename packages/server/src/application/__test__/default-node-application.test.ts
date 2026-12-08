@@ -116,6 +116,48 @@ describe("default database selection", () => {
 });
 
 describe("createDefaultNodeApplication Store ownership", () => {
+  it("opens an old store without decoding its history and installs the activity index", async () => {
+    const path = tempStorePath();
+    const seed = new SessionStore({ path });
+    try {
+      seed.sessions.create({ id: "existing", cwd: process.cwd(), model: "test" });
+      const connection = Reflect.get(seed, "storage").database.connection;
+      connection.prepare("UPDATE session_event SET schema_version = 999").run();
+      expect(connection.prepare("SELECT name FROM sqlite_schema WHERE name = 'session_event_type_session_seq_idx'").get()).toBeUndefined();
+    } finally {
+      seed.close();
+    }
+    const application = createDefaultNodeApplication({ storePath: path, settings, log: () => {} });
+    try {
+      await application.ready();
+      expect(application.store.sessions.get("existing")?.id).toBe("existing");
+      const connection = Reflect.get(application.store, "storage").database.connection;
+      expect(connection.prepare("SELECT name FROM sqlite_schema WHERE name = 'session_event_type_session_seq_idx'").get()).toBeDefined();
+      expect(() => application.store.conversations.listEvents({ sessionId: "existing" }))
+        .toThrow(/Unsupported durable event schema version 999/);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("keeps a live owner's store even when its heartbeat is stale", async () => {
+    const storePath = tempStorePath();
+    const options = { storePath, settings, log: () => {}, ownerStaleAfterMs: 0, ownerProcessAlive: () => true };
+    const application = createDefaultNodeApplication(options);
+    try {
+      await application.ready();
+      expect(() => createDefaultNodeApplication(options)).toThrow(/Data directory is already owned/);
+    } finally {
+      await application.close();
+    }
+    const replacement = createDefaultNodeApplication(options);
+    try {
+      await replacement.ready();
+    } finally {
+      await replacement.close();
+    }
+  });
+
   it.each([undefined, true, false])(
     "closes its untransferred Store on synchronous construction failure (ownsStore=%s)",
     (ownsStore) => {

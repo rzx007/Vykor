@@ -31,6 +31,7 @@ function projectorStore(flat: Record<string, any>) {
   const createTask = flat.createSessionTask ?? ((input: any) => { const task = { ...input, status: "pending" }; tasks.set(input.id, task); return task; });
   const getTask = flat.getSessionTask ?? ((id: string) => tasks.get(id));
   const updateTask = flat.updateSessionTask ?? ((id: string, patch: any) => Object.assign(getTask(id) ?? {}, patch));
+  const listEvents: SessionStore["conversations"]["listEvents"] = flat.listEvents ?? (() => []);
   return {
     goals: { getGoal: flat.getGoal ?? vi.fn() },
     sessions: {
@@ -44,7 +45,8 @@ function projectorStore(flat: Record<string, any>) {
       createMessage: flat.createMessage ?? vi.fn(),
       upsertMessagePart: flat.upsertMessagePart ?? vi.fn(),
       appendEvent: flat.appendEvent ?? vi.fn(),
-      listEvents: flat.listEvents ?? vi.fn(() => []),
+      listEvents,
+      hasEvent: (selection, matches) => listEvents(selection).some(event => (!selection.type || event.type === selection.type) && matches(event)),
     },
     conversationTransactions: {
       admitPrompt: flat.admitPrompt ?? vi.fn(),

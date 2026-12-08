@@ -306,7 +306,7 @@ export class SidebarQuery {
           }
         }, caller)
       },
-      observeActivity: (options) => subscribe(signal => session.activity({ signal }), options?.signal),
+      observeActivity: (options) => subscribe(signal => session.activity({ ...options, signal }), options?.signal),
       list: (host) =>
         read(async (signal) => {
           const [records, projectRecords] = await Promise.all([

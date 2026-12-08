@@ -442,7 +442,7 @@ export class SessionInteractionService {
       readCompletionCheckCommand(items, "live-child");
     }
     const live =
-      hasAttachments || capability.pluginId || input.pluginAppContexts?.length || input.ordinaryAdmission
+      hasAttachments || capability.pluginId || input.pluginAppContexts?.length || input.ordinaryAdmission || input.scheduledRun
         ? undefined
         : input.expectedActiveRunId !== undefined ? undefined : await this.context.liveChildren.send(sessionId, {
             id: input.id,

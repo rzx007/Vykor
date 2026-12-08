@@ -141,26 +141,31 @@ export class SessionReadResource {
     private readonly sse: SseTransport,
   ) {}
 
-  /** Baseline of permitted sessions, then changes. Reconnects start with a fresh baseline. */
-  async *activity(options: RequestOptions = {}): AsyncIterable<SessionActivityUpdate> {
+  /** Replays permitted notification transitions after resume, then sends a fresh baseline and live changes. */
+  async *activity(options: RequestOptions & { resume?: string } = {}): AsyncIterable<SessionActivityUpdate> {
     const capabilities = await this.transport.ensureProtocol(options.signal);
     if (!capabilities.features[SESSION_ACTIVITY_FEATURE])
       throw new VykorApiError("当前 daemon 版本不支持限权会话活动。", 501, null);
     let libraryID: string | undefined;
+    let generation: string | undefined;
     let cursor = -1;
     for await (const update of this.sse.stream<SessionActivityUpdate>(
       this.transport.resolveUrl("/session-sidebar/activity"),
-      { signal: options.signal, reconnect: true, idleTimeoutMs: 35_000 },
+      { signal: options.signal, lastEventId: options.resume, reconnect: true, idleTimeoutMs: 35_000 },
     )) {
       options.signal?.throwIfAborted();
       if (!update || typeof update.libraryID !== "string" || !update.libraryID ||
         !Number.isSafeInteger(update.cursor) || update.cursor < 0 || !Array.isArray(update.sessions) ||
-        (update.delivery !== "baseline" && update.delivery !== "live") ||
-        (libraryID === undefined && update.delivery !== "baseline"))
+        (update.delivery !== "baseline" && update.delivery !== "live" && update.delivery !== "catchup") ||
+        (libraryID === undefined && update.delivery === "live"))
         throw new Error("会话活动数据无效。");
       if (libraryID !== undefined && update.libraryID !== libraryID)
         throw new VykorApiError("会话库已变化，请重新连接。", 409, null);
       libraryID = this.rememberLibrary(update.libraryID);
+      if (generation !== update.generation) {
+        cursor = -1;
+        generation = update.generation;
+      }
       if (update.delivery === "baseline" && update.cursor < cursor)
         throw new VykorApiError("会话活动基线落后于已核实的进度。", 409, null);
       if (update.delivery === "live" && update.cursor <= cursor) continue;

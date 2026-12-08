@@ -3,6 +3,7 @@ import { assertCanonicalDataLocation } from "../daemon-host/data-location.js";
 
 import { getDefaultSessionStorePath } from "../daemon/paths.js";
 import {
+  applicationOwnerClaim,
   DaemonApplication,
   type DaemonApplicationOptions,
 } from "./daemon-application.js";
@@ -24,28 +25,31 @@ export function createDefaultNodeApplication(
   options: DefaultNodeApplicationOptions,
 ): DaemonApplication {
   if (!options.store && options.storePath === undefined) assertCanonicalDataLocation();
-  const store =
-    options.store ??
-    new SessionStore({
+  const { store, lease } = options.store
+    ? { store: options.store, lease: undefined }
+    : SessionStore.openForApplication({
       path: options.storePath ?? getDefaultSessionStorePath(),
       fileMustExist: options.storeFileMustExist,
       attachmentLimits: options.attachmentLimits,
-    });
+    }, applicationOwnerClaim(options));
   const ownsStore = options.ownsStore ?? !options.store;
   try {
-    return new DaemonApplication({ ...options, store, ownsStore });
+    return new DaemonApplication({ ...options, store, ownsStore }, lease);
   } catch (constructionError) {
+    const errors = [constructionError];
+    if (lease) {
+      try { store.releaseApplicationOwner(lease); }
+      catch (error) { errors.push(error); }
+    }
     // 尚未返回的自建 Store 没有接手者，即使成功后不归应用关闭也要回收。
     if (!options.store || ownsStore) {
       try {
         store.close();
       } catch (closeError) {
-        throw new AggregateError(
-          [constructionError, closeError],
-          "Daemon application construction and Store cleanup failed",
-        );
+        errors.push(closeError);
       }
     }
+    if (errors.length > 1) throw new AggregateError(errors, "Daemon application construction and Store cleanup failed");
     throw constructionError;
   }
 }

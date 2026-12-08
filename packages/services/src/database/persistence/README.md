@@ -8,7 +8,7 @@ ChatPersistence 规定同步读写接口，SQLite 实现调用状态加载和保
 
 ## 状态归属
 
-正式会话写入 SQLite；临时会话与临时控制记录保存在内存；检查点、序号预留和计时器由对应实例管理。
+正式会话写入 SQLite。启动读取当前会话状态和事件末尾序号，历史事件在有查询或补读时按页解码。持有写入权的进程把预留上限保存在数据库旁的 `sessions.db.event-seq`，供同库文件原地回退后继续发号。临时会话与临时控制记录保存在内存，检查点和计时器由对应实例管理。
 
 执行头、工具操作与派发尝试也经 ChatPersistenceRouter 按 sessionId 分流；正式数据在 read-model 中加载，memory 会话关闭后不留下 SQLite 记录。删除会话同时删除三个集合，普通保留清理保留工具审计与未决操作。
 
@@ -18,8 +18,9 @@ ChatPersistence 规定同步读写接口，SQLite 实现调用状态加载和保
 | --- | --- |
 | [chat-persistence.ts](./chat-persistence.ts) | `assertSynchronousCommit`、`ChatPersistence`、`ChatStoragePersistence` 等 |
 | [delta-checkpoint.ts](./delta-checkpoint.ts) | `DeltaCheckpointOptions`、`DeltaCheckpointSnapshot`、`DeltaCheckpoint` |
-| [event-sequence.ts](./event-sequence.ts) | `EVENT_SEQUENCE_BLOCK_SIZE`、`EventSequenceSnapshot`、`DurableEventSequence` |
+| [event-sequence.ts](./event-sequence.ts) | 按块预留事件序号，持有应用写入权时在数据库旁保留同库已预留的上限 |
 | [read-model.ts](./read-model.ts) | `LoadedSessionReadModel`、`loadSessionReadModel` |
+| [session-event-reader.ts](./session-event-reader.ts) | 按游标读取 SQLite 事件，合并待提交及临时事件 |
 | [sqlite-chat-persistence.ts](./sqlite-chat-persistence.ts) | `SqliteChatPersistence` |
 | [temporary-control-records.ts](./temporary-control-records.ts) | `TemporaryControlSnapshot`、`TemporaryControlRecords` |
 

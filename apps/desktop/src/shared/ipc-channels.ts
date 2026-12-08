@@ -276,6 +276,8 @@ export interface TrayNotificationOptions {
   eventStatus?: "completed" | "failed" | "needs_input"
 }
 
+export type TrayNotificationResult = "shown" | "suppressed" | "skipped" | "failed" | "unconfirmed"
+
 export interface PetPosition {
   x: number
   y: number
@@ -370,7 +372,7 @@ export interface IpcInvokeMap
     result: BrowserAnnotationSnapshot
   }
 
-  [IpcChannels.trayNotify]: { args: [options: TrayNotificationOptions]; result: void }
+  [IpcChannels.trayNotify]: { args: [options: TrayNotificationOptions]; result: TrayNotificationResult }
   [IpcChannels.trayNotificationReady]: { args: []; result: void }
 
   [IpcChannels.petShow]: { args: []; result: void }

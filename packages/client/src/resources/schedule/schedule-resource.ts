@@ -19,20 +19,25 @@ export class ScheduleResource {
     return this.transport.request<ScheduledTaskStatusSummary>("/schedules/status", { signal: options.signal });
   }
 
-  /** The daemon sends a current baseline on each connection, followed by scheduled changes only. */
-  async *activity(options: RequestOptions = {}): AsyncIterable<ScheduledActivityUpdate> {
+  /** Replays permitted notification transitions after resume, then sends a fresh baseline and live changes. */
+  async *activity(options: RequestOptions & { resume?: string } = {}): AsyncIterable<ScheduledActivityUpdate> {
     const libraryID = await this.getLibrary(options);
     let cursor = -1;
+    let generation: string | undefined;
     for await (const update of this.sse.stream<ScheduledActivityUpdate>(
       this.transport.resolveUrl("/schedules/activity"),
-      { signal: options.signal, reconnect: true, idleTimeoutMs: 35_000 },
+      { signal: options.signal, lastEventId: options.resume, reconnect: true, idleTimeoutMs: 35_000 },
     )) {
       options.signal?.throwIfAborted();
       if (!update || update.libraryID !== libraryID || !Number.isSafeInteger(update.cursor) ||
         update.cursor < 0 || !Array.isArray(update.runs) ||
-        (update.delivery !== "baseline" && update.delivery !== "live") ||
-        (cursor < 0 && update.delivery !== "baseline"))
+        (update.delivery !== "baseline" && update.delivery !== "live" && update.delivery !== "catchup") ||
+        (cursor < 0 && update.delivery === "live"))
         throw new VykorApiError("定时任务活动连接已变化。", 409, null);
+      if (generation !== update.generation) {
+        cursor = -1;
+        generation = update.generation;
+      }
       if (update.delivery === "baseline" && update.cursor < cursor)
         throw new VykorApiError("定时任务活动基线落后于已核实的进度。", 409, null);
       if (update.delivery === "live" && update.cursor <= cursor) continue;

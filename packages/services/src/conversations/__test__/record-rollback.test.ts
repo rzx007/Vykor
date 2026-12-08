@@ -48,6 +48,7 @@ describe("business record rollback", () => {
   it.each(["session", "run", "message", "part"] as const)("rolls back an independent %s write on commit failure, including reopen", (kind) => {
     fixture((store, storage, directory) => {
       const before = structuredClone(storage.state);
+      const beforeEvents = store.conversations.listEvents();
       const sessions = new SessionRepository({ storage, projects: store.projects });
       const runs = new RunRepository(storage);
       const conversations = new ConversationRepository(storage);
@@ -67,20 +68,20 @@ describe("business record rollback", () => {
         expect(reopened.runs.getRun("r1")).toEqual(before.runs.r1);
         expect(reopened.conversations.listMessages("s1")).toEqual(Object.values(before.messages));
         expect(reopened.conversations.listMessageParts("s1")).toEqual(Object.values(before.parts));
-        expect(reopened.conversations.listEvents()).toEqual(before.events);
+        expect(reopened.conversations.listEvents()).toEqual(beforeEvents);
       } finally { reopened.close(); }
     });
   });
 
   it("keeps event payloads independent of later business writes, inputs and retained return values", () => {
-    fixture((store, storage) => {
+    fixture((store) => {
       const payload = { session: { ...store.sessions.get("s1")!, metadata: { nested: { value: "original" } } } };
       const event = store.conversations.appendEventInMemory({ type: "session.updated", sessionId: "s1", payload });
       payload.session.metadata.nested.value = "caller mutation";
       (event.payload.session as typeof payload.session).metadata.nested.value = "return mutation";
       store.runs.updateRun("r1", { status: "running" });
-      expect(storage.state.events.find(({ id }) => id === event.id)!.payload).toMatchObject({ session: { metadata: { nested: { value: "original" } } } });
-      expect(storage.state.events.find(({ type }) => type === "session.run.created")!.payload).toMatchObject({ run: { status: "pending" } });
+      expect(store.conversations.listEvents().find(({ id }) => id === event.id)!.payload).toMatchObject({ session: { metadata: { nested: { value: "original" } } } });
+      expect(store.conversations.listEvents().find(({ type }) => type === "session.run.created")!.payload).toMatchObject({ run: { status: "pending" } });
     });
   });
 
@@ -88,6 +89,7 @@ describe("business record rollback", () => {
     fixture((store, storage, directory) => {
       store.acquireApplicationOwner({ ownerId: "first", pid: 1, staleAfterMs: 1000 });
       const before = structuredClone(storage.state);
+      const beforeEvents = store.conversations.listEvents();
       storage.database.connection.prepare("UPDATE application_owner SET owner_id = ?, generation = generation + 1 WHERE key = 'application'").run("second");
       const sessions = new SessionRepository({ storage, projects: store.projects });
       const runs = new RunRepository(storage);
@@ -108,17 +110,23 @@ describe("business record rollback", () => {
         expect(reopened.runs.getRun("r1")).toEqual(before.runs.r1);
         expect(reopened.conversations.listMessages("s1")).toEqual(Object.values(before.messages));
         expect(reopened.conversations.listMessageParts("s1")).toEqual(Object.values(before.parts));
-        expect(reopened.conversations.listEvents()).toEqual(before.events);
+        expect(reopened.conversations.listEvents()).toEqual(beforeEvents);
       }
       finally { reopened.close(); }
     });
   });
 
-  it("sorts queried events without rearranging retained history", () => {
+  it("reads scoped pending and persisted events in order without moving the overlay", () => {
     fixture((store, storage) => {
-      storage.state.events.reverse();
+      store.sessions.create({ id: "temp", cwd: ".", model: "m", storage: "memory" });
+      store.conversations.appendEventInMemory({ type: "session.closing", sessionId: "s1", payload: { sessionId: "s1" } });
       const retainedOrder = storage.state.events.map(({ id }) => id);
       const queried = store.conversations.listEvents();
+      expect(queried).toEqual(expect.arrayContaining([
+        expect.objectContaining({ sessionId: "s1", type: "session.created" }),
+        expect.objectContaining({ sessionId: "temp", type: "session.created" }),
+        expect.objectContaining({ sessionId: "s1", type: "session.closing" }),
+      ]));
       expect(queried.map(({ seq }) => seq)).toEqual([...queried.map(({ seq }) => seq)].sort((a, b) => a - b));
       expect(storage.state.events.map(({ id }) => id)).toEqual(retainedOrder);
     });

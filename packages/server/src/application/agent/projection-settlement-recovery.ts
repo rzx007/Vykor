@@ -242,8 +242,8 @@ function appendFrameworkEventOnce(
   type: string,
   payload: Record<string, unknown>,
 ): void {
-  const exists = store.conversations.listEvents({ sessionId: event.context.sessionId }).some(
-    (candidate) => candidate.type === type && candidate.payload.frameworkEventId === event.id,
+  const exists = store.conversations.hasEvent({ sessionId: event.context.sessionId, type, includeGlobal: false },
+    (candidate) => candidate.payload.frameworkEventId === event.id,
   );
   if (!exists) {
     store.conversations.appendEvent({
@@ -260,9 +260,8 @@ function appendRunErrorOnce(
   runId: string,
   message: string,
 ): void {
-  const exists = store.conversations.listEvents({ sessionId: event.context.sessionId }).some(
+  const exists = store.conversations.hasEvent({ sessionId: event.context.sessionId, type: "session.run.error", includeGlobal: false },
     (candidate) =>
-      candidate.type === "session.run.error" &&
       candidate.payload.runId === runId &&
       candidate.payload.projectionSettlementEventId === event.id,
   );

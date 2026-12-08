@@ -75,6 +75,10 @@ export class ApplicationEventService {
     return this.subscribers.size;
   }
 
+  checkpoint(): number {
+    return this.store.latestEventSeq();
+  }
+
   list(options: {
     afterSeq?: number;
     sessionId?: string;

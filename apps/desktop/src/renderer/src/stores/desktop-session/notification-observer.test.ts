@@ -1,173 +1,36 @@
-import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, expect, it, vi } from "vitest"
+import type { ActivityReminder } from "@vykor/protocol"
+import { playNotificationSound } from "@renderer/lib/notification-sound"
+import { deliverActivityReminders } from "./notification-observer"
 
-import type {
-  DesktopPermissionRequest,
-  DesktopSessionRun,
-  DesktopSessionView,
-} from "@shared/session-types"
-import type { DesktopSettingsSnapshot } from "@shared/settings-types"
-import { notifyForSessionViewChange } from "./notification-observer"
-import { emptySessionView } from "./store-test-fixtures"
-
-describe("notifyForSessionViewChange", () => {
-  const notify = vi.fn<(...args: unknown[]) => Promise<void>>(async () => undefined)
-  const snapshot = vi.fn<() => Promise<DesktopSettingsSnapshot>>(async () => ({
-    notificationMode: "when_unfocused" as const,
-    notificationSounds: {
-      completed: "staplebops-01",
-      needs_input: "staplebops-02",
-      failed: "nope-03",
-    },
-    browserDeveloperMode: false,
-    defaultOpenerId: null,
-    defaultTerminalShellId: null,
-  }))
-
-  beforeEach(() => {
-    notify.mockClear()
-    snapshot.mockClear()
-    vi.stubGlobal("window", {
-      desktop: { businessData: businessDataFixture,
-        settings: { snapshot },
-        tray: { notify },
-      },
-    })
-  })
-
-  it("notifies when a running run completes", async () => {
-    await notifyForSessionViewChange({
-      previous: withRuns(emptySessionView("session-1"), [run("run-1", "running")]),
-      next: withRuns(emptySessionView("session-1"), [run("run-1", "completed")]),
-    })
-
-    expect(notify).toHaveBeenCalledWith({
-      title: "Vykor",
-      body: "test 已完成。",
-    })
-  })
-
-  it("notifies when a running run fails", async () => {
-    await notifyForSessionViewChange({
-      previous: withRuns(emptySessionView("session-1"), [run("run-1", "running")]),
-      next: withRuns(emptySessionView("session-1"), [
-        run("run-1", "failed", { error: "model failed" }),
-      ]),
-    })
-
-    expect(notify).toHaveBeenCalledWith({
-      title: "Vykor",
-      body: "test 运行失败。",
-    })
-  })
-
-  it("notifies when a new pending permission appears", async () => {
-    await notifyForSessionViewChange({
-      previous: emptySessionView("session-1"),
-      next: withPermissions(emptySessionView("session-1"), [permission("permission-1")]),
-    })
-
-    expect(notify).toHaveBeenCalledWith({
-      title: "Vykor 需要处理",
-      body: "test 正在等待 Bash 授权。",
-    })
-  })
-
-  it("does not notify for initial snapshots", async () => {
-    await notifyForSessionViewChange({
-      previous: null,
-      next: withRuns(emptySessionView("session-1"), [run("run-1", "completed")]),
-    })
-
-    expect(notify).not.toHaveBeenCalled()
-  })
-
-  it("does not notify when notification mode is never", async () => {
-    snapshot.mockResolvedValueOnce({
-              notificationMode: "never",
-      notificationSounds: {
-        completed: "staplebops-01",
-        needs_input: "staplebops-02",
-        failed: "nope-03",
-      },
-      browserDeveloperMode: false,
-      defaultOpenerId: null,
-      defaultTerminalShellId: null,
-    })
-
-    await notifyForSessionViewChange({
-      previous: withRuns(emptySessionView("session-1"), [run("run-1", "running")]),
-      next: withRuns(emptySessionView("session-1"), [run("run-1", "completed")]),
-    })
-
-    expect(notify).not.toHaveBeenCalled()
-  })
-
-  it("uses showWhenFocused only for always mode", async () => {
-    snapshot.mockResolvedValueOnce({
-              notificationMode: "always",
-      notificationSounds: {
-        completed: "staplebops-01",
-        needs_input: "staplebops-02",
-        failed: "nope-03",
-      },
-      browserDeveloperMode: false,
-      defaultOpenerId: null,
-      defaultTerminalShellId: null,
-    })
-
-    await notifyForSessionViewChange({
-      previous: withRuns(emptySessionView("session-1"), [run("run-1", "running")]),
-      next: withRuns(emptySessionView("session-1"), [run("run-1", "completed")]),
-    })
-
-    expect(notify).toHaveBeenCalledWith({
-      title: "Vykor",
-      body: "test 已完成。",
-      showWhenFocused: true,
-    })
-  })
+vi.mock("@renderer/lib/notification-sound", () => ({ playNotificationSound: vi.fn() }))
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
 })
 
-function withRuns(view: DesktopSessionView, runs: DesktopSessionRun[]): DesktopSessionView {
-  return { ...view, runs }
+const reminder: ActivityReminder = {
+  id: "permission:request", sessionId: "origin", permissionId: "request", status: "needs_input",
 }
 
-function withPermissions(
-  view: DesktopSessionView,
-  permissions: DesktopPermissionRequest[]
-): DesktopSessionView {
-  return { ...view, permissions }
-}
+it("delivers the scoped reminder and plays the selected sound when the native toast is suppressed", async () => {
+  const notify = vi.fn(async () => "suppressed")
+  vi.stubGlobal("window", { desktop: {
+    tray: { notify },
+    settings: { snapshot: async () => ({ notificationSounds: { needs_input: "bip-bop-08" } }) },
+  } })
+  await deliverActivityReminders({ libraryID: "library", delivery: "live", reminders: [reminder] }, "scoped-session", new AbortController().signal)
+  expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    eventId: "library:permission:request", eventStatus: "needs_input", sessionId: "origin", permissionId: "request",
+  }))
+  expect(playNotificationSound).toHaveBeenCalledExactlyOnceWith("bip-bop-08")
+})
 
-function run(
-  id: string,
-  status: DesktopSessionRun["status"],
-  overrides: Partial<DesktopSessionRun> = {}
-): DesktopSessionRun {
-  return {
-    id,
-    sessionId: "session-1",
-    status,
-    metadata: {},
-    createdAt: 1,
-    updatedAt: 1,
-    ...overrides,
-  }
-}
-
-function permission(
-  id: string,
-  overrides: Partial<DesktopPermissionRequest> = {}
-): DesktopPermissionRequest {
-  return {
-    id,
-    sessionId: "session-1",
-    toolName: "Bash",
-    payload: {},
-    status: "pending",
-    createdAt: 1,
-    updatedAt: 1,
-    ...overrides,
-  }
-}
+it("leaves an undelivered page for retry when the native notification fails", async () => {
+  const notify = vi.fn(async () => "failed")
+  vi.stubGlobal("window", { desktop: { tray: { notify } } })
+  await expect(deliverActivityReminders({
+    libraryID: "library", delivery: "catchup", reminders: [reminder, { ...reminder, id: "second" }],
+  }, "scoped-session", new AbortController().signal)).rejects.toThrow("桌面提醒发送失败")
+  expect(notify).toHaveBeenCalledTimes(1)
+})

@@ -19,9 +19,21 @@ export interface SessionActivitySummary {
 export interface SessionActivityUpdate {
   libraryID: string;
   cursor: number;
-  delivery: "baseline" | "live";
+  delivery: "baseline" | "live" | "catchup";
+  generation?: string;
+  rewound?: boolean;
+  reminders?: ActivityReminder[];
   sessions: SessionActivitySummary[];
   eventType?: string;
   removedSessionIds?: string[];
   outsideScopeSessionIds?: string[];
+}
+
+/** A permitted notification transition, with no tool, message, or Goal content. */
+export interface ActivityReminder {
+  id: string;
+  status: "completed" | "failed" | "needs_input";
+  sessionId?: string;
+  permissionId?: string;
+  attentionId?: string;
 }

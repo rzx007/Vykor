@@ -144,6 +144,15 @@ export interface ApplicationOwnerLease {
   heartbeatAt: number;
 }
 
+interface ApplicationOwnerClaim {
+  ownerId: string;
+  pid: number;
+  staleAfterMs: number;
+  now?: number;
+  /** When supplied, takeover requires independent confirmation the old process cannot write. */
+  canTakeOver?: (current: ApplicationOwnerLease) => boolean;
+}
+
 export type {
   CreateSessionGoalStoreInput,
   SessionGoalRequestRecord,
@@ -183,6 +192,7 @@ export class SessionStore {
   private readonly attachmentLimits: AttachmentLimits;
   private readonly taskListeners = new Map<string, Set<() => void>>();
   private activeOwnerLease?: ApplicationOwnerLease;
+  private initialOwnerLease?: ApplicationOwnerLease;
   private legacyNotes?: NoteRepository;
 
   private get coordinator(): TransactionCoordinator {
@@ -196,10 +206,27 @@ export class SessionStore {
     }
   }
 
-  constructor(options: SessionStoreOptions) {
-    const database = SessionDatabase.open({ path: options.path, fileMustExist: options.fileMustExist });
+  static openForApplication(options: SessionStoreOptions, claim: ApplicationOwnerClaim) {
+    const database = SessionDatabase.open(options);
+    try {
+      return database.connection.transaction(() => {
+        const owner = claimApplicationOwner(database, claim);
+        const store = new SessionStore(options, { database, owner });
+        const lease = store.heartbeatApplicationOwner(owner, claim.now ?? Date.now());
+        store.initialOwnerLease = lease;
+        return { store, lease };
+      }).immediate();
+    } catch (error) {
+      database.close();
+      throw error;
+    }
+  }
+
+  constructor(options: SessionStoreOptions, owned?: { database: SessionDatabase; owner: ApplicationOwnerLease }) {
+    const database = owned?.database ?? SessionDatabase.open(options);
     this.path = database.path;
     this.libraryId = database.libraryId;
+    this.activeOwnerLease = owned?.owner;
     const deltaFlushIntervalMs = Math.max(
       1,
       options.deltaFlushIntervalMs ?? DEFAULT_DELTA_FLUSH_INTERVAL_MS,
@@ -214,12 +241,12 @@ export class SessionStore {
       flush: () => this.incrementalOutput.flushMessagePartDeltas(),
     });
     this.eventRegistry = options.eventRegistry ?? defaultDurableEventRegistry;
-    this.attachmentLimits = parseAttachmentLimits({
-      ...DEFAULT_ATTACHMENT_LIMITS,
-      ...options.attachmentLimits,
-    });
     try {
-      const loadedState = new SqliteChatPersistence(database).load(this.eventRegistry);
+      this.attachmentLimits = parseAttachmentLimits({
+        ...DEFAULT_ATTACHMENT_LIMITS,
+        ...options.attachmentLimits,
+      });
+      const loadedState = new SqliteChatPersistence(database).load();
       this.storage = {
         database,
         state: loadedState,
@@ -227,6 +254,7 @@ export class SessionStore {
         eventSequence: DurableEventSequence.load(
           database.orm,
           loadedState,
+          owned?.database,
         ),
         deltaCheckpoint,
         atomic: (work) => this.coordinator.atomic(work),
@@ -308,7 +336,7 @@ export class SessionStore {
         recordAttachmentSource: (assetId, sessionId) => this.recordChatAttachmentSource(assetId, sessionId),
       });
     } catch (error) {
-      database.close();
+      if (!owned) database.close();
       throw error;
     }
   }
@@ -376,51 +404,33 @@ export class SessionStore {
     return seq;
   }
 
-  acquireApplicationOwner(input: {
-    ownerId: string;
-    pid: number;
-    staleAfterMs: number;
-    now?: number;
-    /** 仅在调用方已经独立确认当前 owner 不可能继续写入时返回 true。 */
-    canTakeOver?: (current: ApplicationOwnerLease) => boolean;
-  }): ApplicationOwnerLease {
+  acquireApplicationOwner(input: ApplicationOwnerClaim): ApplicationOwnerLease {
     if (this.coordinator.inTransaction || hasPendingMutations(this.storage.mutations)
       || this.storage.deltaCheckpoint.dirtyPartIds().length > 0) {
       throw new Error("Application ownership requires a settled local store");
     }
-    const timestamp = input.now ?? Date.now();
     const acquired = this.database.transaction(() => {
-      const row = this.orm.select().from(applicationOwners)
-        .where(eq(applicationOwners.key, "application")).get();
-      const current = row ? applicationOwnerFromRow(row) : undefined;
-      if (
-        current &&
-        current.heartbeatAt > timestamp - input.staleAfterMs &&
-        !input.canTakeOver?.(current)
-      ) {
-        throw new ApplicationOwnerConflictError(current);
-      }
-      const generation = (current?.generation ?? 0) + 1;
-      const next: ApplicationOwnerLease = {
-        ownerId: input.ownerId,
-        pid: input.pid,
-        generation,
-        startedAt: timestamp,
-        heartbeatAt: timestamp,
-      };
-      this.orm.insert(applicationOwners).values({ key: "application", ...next })
-        .onConflictDoUpdate({ target: applicationOwners.key, set: next }).run();
+      const owner = claimApplicationOwner(this.databaseKernel, input);
       // Construction may precede the old owner's final commit. Read under the
       // same write lock as the claim, before startup recovery can inspect state.
-      const state = new SqliteChatPersistence(this.databaseKernel).load(this.eventRegistry);
+      const state = new SqliteChatPersistence(this.databaseKernel).load();
       this.storage.chatPersistence?.restoreTemporaryState(state);
-      const eventSequence = DurableEventSequence.load(this.orm, state);
-      return { lease: next, state, eventSequence };
-    })();
+      const eventSequence = DurableEventSequence.load(this.orm, state, this.databaseKernel);
+      const lease = { ...owner, heartbeatAt: input.now ?? Date.now() };
+      this.orm.update(applicationOwners).set({ heartbeatAt: lease.heartbeatAt })
+        .where(eq(applicationOwners.key, "application")).run();
+      return { lease, state, eventSequence };
+    }).immediate();
     this.storage.state = acquired.state;
     this.storage.eventSequence = acquired.eventSequence;
     this.activeOwnerLease = acquired.lease;
     return acquired.lease;
+  }
+
+  acceptInitialApplicationOwner(lease: ApplicationOwnerLease): void {
+    if (this.initialOwnerLease !== lease) throw new Error("Application owner lease is not available for handoff");
+    this.assertApplicationOwner(lease);
+    this.initialOwnerLease = undefined;
   }
 
   heartbeatApplicationOwner(
@@ -448,8 +458,10 @@ export class SessionStore {
     if (
       this.activeOwnerLease?.ownerId === lease.ownerId &&
       this.activeOwnerLease.generation === lease.generation
-    )
+    ) {
+      this.storage.eventSequence.stopSavingReservation();
       this.activeOwnerLease = undefined;
+    }
   }
 
   assertApplicationOwner(lease: ApplicationOwnerLease): void {
@@ -476,8 +488,7 @@ export class SessionStore {
     settlements: number;
   } {
     if (this.activeOwnerLease) this.assertApplicationOwner(this.activeOwnerLease);
-    return applyRetention(this.orm, this.state, policy, timestamp,
-      new Set(this.storage.chatPersistence?.snapshot().events.map((event) => event.id)));
+    return applyRetention(this.orm, policy, timestamp);
   }
 
   listRetentionAudits(): Array<Record<string, unknown>> {
@@ -803,6 +814,24 @@ export class SessionStore {
       this.attachments.recordChatSource(assetId, assertSession(this.state, sessionId));
     }
   }
+}
+
+function claimApplicationOwner(database: SessionDatabase, claim: ApplicationOwnerClaim): ApplicationOwnerLease {
+  const { orm, connection } = database;
+  const timestamp = claim.now ?? Date.now();
+  const row = orm.select().from(applicationOwners).where(eq(applicationOwners.key, "application")).get();
+  const current = row && applicationOwnerFromRow(row);
+  if (current && !(claim.canTakeOver?.(current) ?? current.heartbeatAt <= timestamp - claim.staleAfterMs)) {
+    throw new ApplicationOwnerConflictError(current);
+  }
+  const lease: ApplicationOwnerLease = {
+    ownerId: claim.ownerId, pid: claim.pid, generation: (current?.generation ?? 0) + 1,
+    startedAt: timestamp, heartbeatAt: timestamp,
+  };
+  orm.insert(applicationOwners).values({ key: "application", ...lease })
+    .onConflictDoUpdate({ target: applicationOwners.key, set: lease }).run();
+  connection.exec("CREATE INDEX IF NOT EXISTS session_event_type_session_seq_idx ON session_event(type, session_id, seq)");
+  return lease;
 }
 
 function applicationOwnerFromRow(

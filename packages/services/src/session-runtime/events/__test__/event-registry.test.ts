@@ -23,7 +23,7 @@ const versionedFixture: DurableEventDefinition = {
 };
 
 describe("DurableEventRegistry", () => {
-  it("opens an existing database with obsolete desktop refresh notifications and preserves event order", () => {
+  it.each([1, 999])("preserves the event order and checks obsolete desktop refresh version %s", (version) => {
     const dir = mkdtempSync(join(tmpdir(), "vk-registry-desktop-"));
     const path = join(dir, "events.db");
     let store: SessionStore | undefined = new SessionStore({ path });
@@ -36,10 +36,11 @@ describe("DurableEventRegistry", () => {
       try {
         db.prepare("UPDATE session_event_sequence SET reserved_through = ? WHERE id = 1").run(saved.seq);
         db.prepare("INSERT INTO session_event (id, seq, type, payload_json, created_at, schema_version) VALUES (?, ?, ?, ?, ?, ?)")
-          .run("desktop-refresh", saved.seq + 1, type, JSON.stringify({ revision: 4 }), saved.createdAt, 1);
+          .run("desktop-refresh", saved.seq + 1, type, JSON.stringify({ revision: 4 }), saved.createdAt, version);
       } finally { db.close(); }
       store = new SessionStore({ path });
-      expect(store.conversations.listEvents()).toEqual([saved]);
+      if (version === 1) expect(store.conversations.listEvents()).toEqual([saved]);
+      else expect(() => store!.conversations.validateDurableHistory()).toThrow(/Unregistered durable event/);
       const next = store.conversations.appendEvent({ type: "scheduled.task.deleted", payload: { taskId: "after" } });
       expect(next.seq).toBeGreaterThan(saved.seq + 1);
       expect(() => store!.conversations.appendEvent({ type, payload: { revision: 5 } })).toThrow(/Unregistered durable event/);

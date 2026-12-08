@@ -3,10 +3,10 @@ import { randomUUID } from "node:crypto";
 import type { AppendEventInput, CreateMessageInput, ListEventsOptions, ListMessagePartsOptions, ListMessagesOptions, UpsertMessagePartInput } from "./commands.js";
 import { readModelGenerationMetadata, withoutGeneratedImageOutput } from "@vykor/domain-contracts/sessions";
 import type { SessionEventRecord, SessionInputRecord, SessionMessagePartRecord, SessionMessageRecord } from "@vykor/domain-contracts/sessions";
-import { matchesSessionEventScope } from "@vykor/domain-contracts/sessions";
 import type { SessionInputAttachmentRecord } from "@vykor/domain-contracts/attachments";
 
 import { atomicWrite } from "../database/transactions/atomic-write.js";
+import { readSessionEvents, type SessionEventSelection } from "../database/persistence/session-event-reader.js";
 import type { StorageContext } from "../database/storage-context.js";
 import {
   type DurableEventRegistry,
@@ -62,7 +62,8 @@ export class ConversationRepository {
     retain = true,
   ): SessionEventRecord {
     const id = input.id ?? randomUUID();
-    if (retain && input.id && this.storage.state.events.some((event) => event.id === id)) {
+    if (retain && input.id && (this.storage.database.connection.prepare("SELECT id FROM session_event WHERE id = ?").get(id)
+      || this.storage.state.events.some((event) => event.id === id))) {
       throw new Error(`Session event already exists: ${id}`);
     }
     const prepared = this.eventRegistry.prepareWrite(
@@ -358,50 +359,30 @@ export class ConversationRepository {
   }
 
   listEvents(options: ListEventsOptions = {}): SessionEventRecord[] {
-    if (options.limit !== undefined && Number.isFinite(options.limit) && options.limit >= 0) {
-      // 写入按序追加，数据库加载和临时会话合并也按 seq 排序。
-      // 有限页只定位游标并复制本页，不为每个慢连接构造整段历史。
-      const retained = this.storage.state.events;
-      let low = 0;
-      let high = retained.length;
-      const after = options.afterSeq ?? -Infinity;
-      while (low < high) {
-        const middle = Math.floor((low + high) / 2);
-        if (retained[middle]!.seq <= after) low = middle + 1;
-        else high = middle;
-      }
-      const page: SessionEventRecord[] = [];
-      const limit = Math.floor(options.limit);
-      for (let index = low; index < retained.length && page.length < limit; index++) {
-        const event = retained[index]!;
-        if (matchesSessionEventScope(event, options.sessionId, options.includeGlobal)) page.push(event);
-      }
-      return clone(page);
+    const limit = options.limit ?? Infinity;
+    const bounded = limit >= 0;
+    const page: SessionEventRecord[] = [];
+    if (bounded && Math.floor(limit) === 0) return page;
+    for (const event of readSessionEvents(this.storage, this.eventRegistry, options)) {
+      page.push(event);
+      if (bounded && page.length >= Math.floor(limit)) break;
     }
-    let events = this.storage.state.events;
-    if (options.afterSeq !== undefined)
-      events = events.filter((event) => event.seq > options.afterSeq!);
-    if (options.sessionId || options.includeGlobal === false) {
-      events = events.filter(event => matchesSessionEventScope(event, options.sessionId, options.includeGlobal));
+    return clone(bounded ? page : page.slice(0, limit));
+  }
+
+  hasEvent(selection: SessionEventSelection, matches: (event: Readonly<SessionEventRecord>) => boolean): boolean {
+    for (const event of readSessionEvents(this.storage, this.eventRegistry, selection)) {
+      if (matches(event)) return true;
     }
-    events = [...events].sort((a, b) => a.seq - b.seq);
-    if (options.limit !== undefined) events = events.slice(0, options.limit);
-    return clone(events);
+    return false;
   }
 
   wasObservationTargetCreatedAfter(sessionId: string, runId: string | null, afterSeq: number): boolean {
-    const events = this.storage.state.events;
-    for (let index = events.length - 1; index >= 0; index--) {
-      const event = events[index]!;
-      if (event.seq <= afterSeq) break;
-      if (event.sessionId !== sessionId) continue;
-      if (event.type === "session.created") return true;
-      if (runId !== null && event.type === "session.run.created") {
+    return this.hasEvent({ sessionId, afterSeq, type: "session.created", includeGlobal: false }, () => true) ||
+      (runId !== null && this.hasEvent({ sessionId, afterSeq, type: "session.run.created", includeGlobal: false }, event => {
         const run = event.payload.run;
-        if (run && typeof run === "object" && "id" in run && run.id === runId) return true;
-      }
-    }
-    return false;
+        return !!run && typeof run === "object" && "id" in run && run.id === runId;
+      }));
   }
 
   latestEventSeq(): number {
@@ -410,16 +391,27 @@ export class ConversationRepository {
 
   latestSessionEventCursors(
     sessionIds: ReadonlySet<string>,
+    types: readonly string[],
     matches: (event: SessionEventRecord) => boolean,
   ): ReadonlyMap<string, number> {
     const cursors = new Map<string, number>();
-    const events = this.storage.state.events;
-    for (let index = events.length - 1; index >= 0 && cursors.size < sessionIds.size; index--) {
-      const event = events[index]!;
-      const id = event.sessionId;
-      if (id && sessionIds.has(id) && !cursors.has(id) && matches(event))
-        cursors.set(id, event.seq);
+    for (const sessionId of sessionIds) {
+      for (const type of types) {
+        const selection = { sessionId, type, includeGlobal: false, afterSeq: cursors.get(sessionId) };
+        for (const event of readSessionEvents(this.storage, this.eventRegistry, selection, true)) {
+          if (!matches(event)) continue;
+          cursors.set(sessionId, event.seq);
+          break;
+        }
+      }
     }
     return cursors;
+  }
+
+  validateDurableHistory(): void {
+    // Backup validation consumes bounded SQLite pages and never materializes the history.
+    for (const _ of readSessionEvents(this.storage, this.eventRegistry)) {
+      // Decoding is the validation.
+    }
   }
 }

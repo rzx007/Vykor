@@ -2,10 +2,9 @@ import { registerBusinessDataFlusher } from "@renderer/lib/business-data"
 import { create } from "zustand"
 import type { DesktopActivityUpdate } from "@shared/activity-types"
 import { projectScheduledActivity } from "@shared/scheduled-activity-view"
-import { playNotificationSound } from "@renderer/lib/notification-sound"
-import { normalizeNotificationSounds } from "@shared/settings-types"
+import type { ScheduledActivityUpdate, SessionActivityUpdate } from "@vykor/protocol"
 
-import { applyActivityUpdate as reduceActivity, createActivityState, markSessionRead, type ActivityNotification } from "./activity-state"
+import { applyActivityUpdate as reduceActivity, createActivityState, markSessionRead } from "./activity-state"
 import { readActivityPersistence, saveActivityPersistence } from "./activity-persistence"
 import { clearPersistedActiveSessionId } from "./persistence"
 import { saveComposerRecovery } from "./composer-recovery"
@@ -34,6 +33,7 @@ import { selectActiveSessionRecord } from "./selectors"
 import { createGoalActions } from "./goal-actions"
 import { createApplySessionUpdate } from "./session-view-actions"
 import type { DesktopSessionState } from "./types"
+import { deliverActivityReminders } from "./notification-observer"
 
 const selectedProjectGitRefreshScheduler = createSelectedProjectGitRefreshScheduler(
   (options) => useDesktopSessionStore.getState().refreshSelectedProjectGit(options),
@@ -85,11 +85,7 @@ export const useDesktopSessionStore = create<DesktopSessionState>((set, get) => 
         get().activeSessionId !== null && unavailableSessions.has(get().activeSessionId!)
       const viewedSessionId =
         get().sessionView?.session.id === get().activeSessionId ? get().activeSessionId : null
-      const {
-        state: activity,
-        notifications,
-        sounds,
-      } = reduceActivity(previous, update, viewedSessionId)
+      const activity = reduceActivity(previous, update, viewedSessionId)
       if (activity === previous) return
       const scoped = update.source === "scoped-session"
       const scope = get().sidebarScope
@@ -159,40 +155,6 @@ export const useDesktopSessionStore = create<DesktopSessionState>((set, get) => 
       }))
       if (activeDeleted) clearPersistedActiveSessionId()
       saveActivityPersistence(activity)
-      const settingsApi = typeof window === "undefined" ? undefined : window.desktop?.settings
-      if ((sounds.length || notifications.length) && settingsApi?.snapshot) {
-        const connection = scoped || update.source === "scheduled" ? sidebarQuery.connection : undefined
-        void settingsApi
-          .snapshot()
-          .then((settings) => {
-            if (connection?.signal.aborted) return
-            const stillVisible = (item: ActivityNotification) =>
-              !scoped || !item.sessionId || !!get().activity.sessions[item.sessionId]
-            const selectedSounds = normalizeNotificationSounds(settings.notificationSounds)
-            for (const { status } of sounds.filter(stillVisible)) {
-              if (status === "completed" || status === "needs_input" || status === "failed")
-                void playNotificationSound(selectedSounds[status])
-            }
-            if (settings.notificationMode === "never") return
-            return Promise.all(
-              notifications.filter(stillVisible).map((notification) => {
-                return window.desktop.tray.notify({
-                  title: notification.title,
-                  body: notification.body,
-                  source: scoped ? "scoped-session" : "scheduled",
-                  ...((scoped ? activity.libraryID : update.libraryID) ? { libraryID: scoped ? activity.libraryID : update.libraryID } : {}),
-                  silent: true,
-                  ...(notification.status === "completed" || notification.status === "failed" || notification.status === "needs_input" ? { eventStatus: notification.status, eventId: notification.eventId } : {}),
-                  ...(notification.sessionId ? { sessionId: notification.sessionId } : {}),
-                  ...(notification.permissionId ? { permissionId: notification.permissionId } : {}),
-                  ...(notification.attentionId ? { attentionId: notification.attentionId } : {}),
-                  ...(settings.notificationMode === "always" ? { showWhenFocused: true } : {}),
-                })
-              })
-            )
-          })
-          .catch(() => undefined)
-      }
     },
     markActivitySessionRead: (sessionId) => {
       const activity = markSessionRead(get().activity, sessionId)
@@ -343,21 +305,56 @@ function attachDirectSessionObservation() {
   }
 }
 
+async function consumeActivity<T extends SessionActivityUpdate | ScheduledActivityUpdate>(
+  connection: SidebarConnection,
+  source: "scoped-session" | "scheduled",
+  signal: AbortSignal,
+  stream: (options: { signal: AbortSignal; resume?: string }) => AsyncIterable<T>,
+  apply: (update: T) => void,
+): Promise<void> {
+  let delay = 250
+  let checkpoint: string | undefined
+  while (!signal.aborted) {
+    try {
+      const library = await connection.library({ signal })
+      const key = `vykor.desktop.activity.resume:${source}:${library}`
+      try { checkpoint ??= localStorage.getItem(key) ?? undefined } catch {}
+      for await (const update of stream({ signal, resume: checkpoint })) {
+        signal.throwIfAborted()
+        if (update.libraryID !== library) throw new Error("活动连接所属会话库已变化。")
+        apply(update)
+        await deliverActivityReminders(update, source, signal)
+        signal.throwIfAborted()
+        if (update.generation) {
+          // Do not acknowledge a page until every native notification in it has settled.
+          checkpoint = `${library}:${update.generation}:${update.cursor}`
+          try { localStorage.setItem(key, checkpoint) } catch {}
+        }
+        delay = 250
+      }
+    } catch (error) {
+      if (!signal.aborted) console.warn("[activity] reconnecting", source, error)
+    }
+    if (signal.aborted) return
+    await new Promise(resolve => setTimeout(resolve, delay))
+    delay = Math.min(5000, delay * 2)
+  }
+}
+
 export function attachScopedSessionActivity(options: {
   refreshDirectory?(connection: SidebarConnection): void
   sessionUnavailable?(ids: ReadonlySet<string>): void
 } = {}): () => void {
   let controller: AbortController | undefined
-  const reset = (libraryID?: string) => {
+  const reset = (libraryID?: string, rewound = false) => {
     useDesktopSessionStore.setState(({ activity }) => ({
       activity: {
-        ...createActivityState(libraryID ? readActivityPersistence(libraryID) : undefined),
+        ...createActivityState(libraryID && !rewound ? readActivityPersistence(libraryID) : undefined),
         libraryID,
         scheduledRuns: activity.scheduledRuns,
         scheduledLibraryID: activity.scheduledLibraryID,
         scheduledCursor: activity.scheduledCursor,
         scheduledInitialized: activity.scheduledInitialized,
-        lastScheduledNotifiedCursor: activity.lastScheduledNotifiedCursor,
         deletedTaskSeqById: activity.deletedTaskSeqById,
         lastDeletedTaskId: activity.lastDeletedTaskId,
       },
@@ -370,39 +367,41 @@ export function attachScopedSessionActivity(options: {
     if (!connection) return
     const current = new AbortController()
     controller = current
-    void (async () => {
-      for await (const update of connection.observeActivity({ signal: current.signal })) {
-        if (current.signal.aborted || connection.signal.aborted) return
-        const { libraryID, sessions, outsideScopeSessionIds, ...change } = update
-        if (useDesktopSessionStore.getState().activity.libraryID !== libraryID) reset(libraryID)
-        const state = useDesktopSessionStore.getState()
-        const ids = new Set(sessions.map(item => item.session.id))
-        const missedSessionIds = change.delivery === "baseline"
-          ? Object.keys(state.activity.sessions).filter(id => !ids.has(id))
-          : []
-        const unavailable = [...missedSessionIds, ...(outsideScopeSessionIds ?? [])]
-        const refreshDirectory = state.activity.initialized &&
-          sessions.some(item => !Object.hasOwn(state.activity.sessions, item.session.id))
-        state.applyActivityUpdate({
-          ...change,
-          source: "scoped-session",
-          outsideScopeSessionIds: unavailable,
-          scheduled: [],
-          sessions: sessions.map(item => {
-            const prior = state.sessions.find(row => row.id === item.session.id) ??
-              state.archivedSessions.find(row => row.id === item.session.id)
-            return {
-              ...item,
-              attentionState: "read",
-              session: desktopSessionRecord(item.session, prior?.workspaceMode === "outside_project"),
-            }
-          }),
-        })
-        const removed = new Set([...unavailable, ...(change.removedSessionIds ?? [])])
-        if (removed.size) options.sessionUnavailable?.(removed)
-        if (refreshDirectory) options.refreshDirectory?.(connection)
+    const signal = AbortSignal.any([current.signal, connection.signal])
+    void consumeActivity(connection, "scoped-session", signal, connection.observeActivity, update => {
+      const { libraryID, sessions, outsideScopeSessionIds, ...change } = update
+      if (useDesktopSessionStore.getState().activity.libraryID !== libraryID || change.rewound) {
+        reset(libraryID, change.rewound)
+        if (change.rewound) saveActivityPersistence(useDesktopSessionStore.getState().activity)
       }
-    })().catch(() => undefined)
+      if (change.delivery === "catchup") return
+      const state = useDesktopSessionStore.getState()
+      const ids = new Set(sessions.map(item => item.session.id))
+      const missedSessionIds = change.delivery === "baseline"
+        ? Object.keys(state.activity.sessions).filter(id => !ids.has(id))
+        : []
+      const unavailable = [...missedSessionIds, ...(outsideScopeSessionIds ?? [])]
+      const refreshDirectory = state.activity.initialized &&
+        sessions.some(item => !Object.hasOwn(state.activity.sessions, item.session.id))
+      state.applyActivityUpdate({
+        ...change,
+        source: "scoped-session",
+        outsideScopeSessionIds: unavailable,
+        scheduled: [],
+        sessions: sessions.map(item => {
+          const prior = state.sessions.find(row => row.id === item.session.id) ??
+            state.archivedSessions.find(row => row.id === item.session.id)
+          return {
+            ...item,
+            attentionState: "read",
+            session: desktopSessionRecord(item.session, prior?.workspaceMode === "outside_project"),
+          }
+        }),
+      })
+      const removed = new Set([...unavailable, ...(change.removedSessionIds ?? [])])
+      if (removed.size) options.sessionUnavailable?.(removed)
+      if (refreshDirectory) options.refreshDirectory?.(connection)
+    })
   }
   const unsubscribe = sidebarQuery.subscribe(synchronize)
   synchronize()
@@ -424,24 +423,22 @@ function attachScheduledActivity(): () => void {
     if (!connection || !schedule) return
     controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, connection.signal])
-    void (async () => {
-      for await (const { runs, ...change } of schedule.activity({ signal })) {
-        if (signal.aborted || sidebarQuery.connection !== connection) return
-        const state = useDesktopSessionStore.getState()
-        if (change.libraryID !== state.activity.scheduledLibraryID) {
-          useDesktopSessionStore.setState(({ activity }) => ({
-            activity: {
-              ...activity, scheduledLibraryID: change.libraryID, scheduledCursor: 0, scheduledInitialized: false,
-              lastScheduledNotifiedCursor: 0, deletedTaskSeqById: {}, lastDeletedTaskId: undefined,
-            },
-          }))
-        }
-        state.applyActivityUpdate({
-          ...change, source: "scheduled", sessions: [],
-          scheduled: runs.map(run => projectScheduledActivity(run, change.cursor)),
-        })
+    void consumeActivity(connection, "scheduled", signal, options => schedule.activity(options), ({ runs, ...change }) => {
+      const state = useDesktopSessionStore.getState()
+      if (change.libraryID !== state.activity.scheduledLibraryID || change.rewound) {
+        useDesktopSessionStore.setState(({ activity }) => ({
+          activity: {
+            ...activity, scheduledRuns: {}, scheduledLibraryID: change.libraryID, scheduledCursor: 0, scheduledInitialized: false,
+            deletedTaskSeqById: {}, lastDeletedTaskId: undefined,
+          },
+        }))
       }
-    })().catch(() => undefined)
+      if (change.delivery === "catchup") return
+      state.applyActivityUpdate({
+        ...change, source: "scheduled", sessions: [],
+        scheduled: runs.map(run => projectScheduledActivity(run, change.cursor)),
+      })
+    })
   }
   const unsubscribe = sidebarQuery.subscribe(synchronize)
   synchronize()

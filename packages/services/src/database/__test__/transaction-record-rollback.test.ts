@@ -31,6 +31,7 @@ const delta = { sessionId: "s", messageId: "m", partId: "p", field: "text" as co
 describe("record transaction boundaries", () => {
   it("does not read unrelated retained history or invoke full memory/control snapshots", () => {
     fixture((store, storage) => {
+      store.sessions.create({ id: "temporary-history", cwd: ".", model: "m", storage: "memory" });
       const historical = storage.state.events[0]!;
       const payload = historical.payload;
       Object.defineProperty(historical, "payload", { configurable: true, enumerable: true, get() { throw new Error("unrelated history read"); } });

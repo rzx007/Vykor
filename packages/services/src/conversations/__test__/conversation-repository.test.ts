@@ -30,6 +30,30 @@ describe("ConversationRepository read operations", () => {
     } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
   });
 
+  it("reads a durable page without decoding the rest of the stored history", () => {
+    const directory = mkdtempSync(join(tmpdir(), "vk-conv-sqlite-event-page-"));
+    const path = join(directory, "store.db");
+    const seed = new SessionStore({ path });
+    try {
+      seed.sessions.create({ id: "s1", cwd: directory, model: "m" });
+      const later = seed.conversations.appendEvent({ type: "session.closing", sessionId: "s1", payload: { sessionId: "s1" } });
+      Reflect.get(seed, "storage").database.connection.prepare("UPDATE session_event SET schema_version = 999 WHERE id = ?").run(later.id);
+      seed.close();
+      const store = new SessionStore({ path });
+      try {
+        expect(store.conversations.listEvents({ sessionId: "s1", limit: 1 })).toEqual([
+          expect.objectContaining({ type: "session.created" }),
+        ]);
+        expect(() => store.conversations.listEvents({ afterSeq: later.seq - 1, limit: 1 })).toThrow(/schema version 999/);
+      } finally {
+        store.close();
+      }
+    } finally {
+      seed.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("filters parts by Run before applying pagination without including other sessions", () => {
     const directory = mkdtempSync(join(tmpdir(), "vk-conv-run-parts-"));
     const store = new SessionStore({ path: join(directory, "store.db") });
