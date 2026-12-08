@@ -58,6 +58,7 @@ const desktopPlatformOperations: readonly [methods: readonly string[], path: Reg
   [["GET", "PATCH"], /^\/settings\/preferences$/],
   [["GET", "PATCH"], /^\/settings\/runtime-environment$/, checkEnvironment],
   [["GET", "PATCH"], /^\/settings\/personalization$/, checkPersonalization],
+  [["GET", "PATCH"], /^\/settings\/(?:global-instructions|personal-memory)$/],
   [["GET", "PATCH"], /^\/settings\/portable$/, requireWholeLibrary],
   [["POST"], /^\/settings\/portable\/preview$/, requireWholeLibrary],
   [["GET"], /^\/settings\/permissions$/, checkEnvironment],

@@ -17,7 +17,7 @@ import { AppearanceSettings } from "@renderer/components/appearance/appearance-s
 import { ConnectionsSettings } from "./connections/connections-settings"
 import { KeyboardShortcutsSettings } from "./general/keyboard-shortcuts-settings"
 import { ProfileSettings } from "./account/profile-settings"
-import { PersonalizationSettings } from "./personalization/personalization-settings"
+import { GlobalInstructionsSettings, MemorySettings } from "./personalization/personalization-settings"
 
 type SettingsContentProps = {
   selectedSection: string
@@ -31,7 +31,8 @@ const pages: Record<string, () => React.JSX.Element> = {
   模型供应商: ProviderSettings,
   权限: PermissionSettings,
   电脑控制: ComputerSettings,
-  个性化: PersonalizationSettings,
+  全局指令: GlobalInstructionsSettings,
+  记忆: MemorySettings,
   键盘快捷键: KeyboardShortcutsSettings,
   用量统计: UsageSettings,
   连接: ConnectionsSettings,
@@ -76,7 +77,7 @@ export function SettingsContent({ selectedSection }: SettingsContentProps): Reac
     }
   }, [target, selectedSection])
   const Page = pages[selectedSection]
-  const ownHeading = ["个人资料", "个性化", "通知", "终端", "Git", "键盘快捷键"].includes(
+  const ownHeading = ["个人资料", "全局指令", "记忆", "通知", "终端", "Git", "键盘快捷键"].includes(
     selectedSection
   )
   return (

@@ -74,6 +74,7 @@ import { createChannelControlRoutes } from "./routes/channel-control.js";
 import { createScheduleRoutes, scheduleActivity, type ScheduleScope } from "./routes/schedules.js";
 import { createEnvironmentSettingsRoutes } from "./routes/environment-settings.js";
 import { createPersonalizationSettingsRoutes } from "./routes/personalization-settings.js";
+import { createPersonalTextRoutes } from "./routes/personal-text.js";
 import { createRetiredNotesRoutes } from "./routes/notes.js";
 import { HttpEventHub } from "./routes/events.js";
 import { scopedSessionActivity } from "./routes/session-activity.js";
@@ -482,12 +483,25 @@ export class VykorHttpServer {
       await next();
     });
 
+    const trustedManagementAccess = (request: Request): Response | undefined => {
+      if (!this.token) return errorResponse(401, "An authenticated management connection is required");
+      if ((access.isScoped(request) || request.headers.has("origin") || request.headers.has("sec-fetch-site")) &&
+        !access.isDesktopPlatformRequest(request)) {
+        return errorResponse(403, "A trusted management connection is required");
+      }
+      return access.checkLifetime(request);
+    };
+    const trustedPersonalMemorySource = (request: Request, sessionId: string, operation: "prompt" | "prompt.edit") => {
+      const available = () => !trustedManagementAccess(request) &&
+        (!access.isScoped(request) || (!access.checkTarget(request, sessionId) && access.writeOperations(request).includes(operation)));
+      if (!available()) return;
+      return () => {
+        if (!available()) throw new Error("The original management connection is no longer authorized.");
+      };
+    };
     this.app.use("/mcp/configuration/*", async (c, next) => {
-      const browser = c.req.header("origin") !== undefined || c.req.header("sec-fetch-site") !== undefined;
-      if (browser && !access.isDesktopPlatformRequest(c.req.raw))
-        c.res = errorResponse(403, "MCP configuration requires a trusted management connection");
-      else if (!this.token)
-        c.res = errorResponse(401, "MCP configuration requires an authenticated management connection");
+      const denied = trustedManagementAccess(c.req.raw);
+      if (denied) c.res = denied;
       else await next();
       c.res.headers.set("cache-control", "no-store");
     });
@@ -678,6 +692,8 @@ export class VykorHttpServer {
         invalidateRuntimes: () => this.application.control.invalidateRuntimes(),
       }));
     }
+    this.app.route("/settings", createPersonalTextRoutes(request =>
+      trustedManagementAccess(request) ?? access.checkAdmission(request)));
     const { memory, settings } = this.services;
     const inspectPersonalization = this.application.inspectPersonalization?.bind(this.application);
     if (memory && settings && inspectPersonalization) {
@@ -989,6 +1005,7 @@ export class VykorHttpServer {
         application: this.application.interactions,
         traces: this.requestTraces,
         access,
+        trustedPersonalMemorySource,
         libraryId: this.store.libraryId,
         allowsEditAttachment: (sessionId, messageId, requestId, assetId) => {
           const submitted = this.store.conversations.getInput(requestId);
@@ -1006,6 +1023,7 @@ export class VykorHttpServer {
           ownsAttachmentDraft: attachmentDrafts.owns,
           appContexts: appContexts.resolve,
           bindHandoff: this.application.sessionHandoff?.bindSource.bind(this.application.sessionHandoff),
+          personalMemorySource: trustedPersonalMemorySource,
         }, this.application.interactions),
       }),
     );

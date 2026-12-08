@@ -11,7 +11,7 @@ export function createRememberTool(options: RememberToolOptions): ToolDefinition
   return {
     name: "Remember",
     description:
-      "Persist something the user explicitly asked you to remember. Use scope=user for cross-project user preferences and stable personal information. Use scope=project for knowledge needed in later sessions of the current project. Never use Write or Edit for managed memory files.",
+      "Persist something new the user explicitly asked you to remember. Use scope=project for knowledge needed in later sessions of the current project. For cross-project personal preferences, use EditPersonalMemory when available, or scope=user to add a new note when it is unavailable. Use the dedicated memory tools for managed files.",
     inputSchema: {
       type: "object",
       properties: {

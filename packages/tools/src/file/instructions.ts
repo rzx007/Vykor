@@ -4,6 +4,7 @@ import { posix, win32 } from "node:path";
 import type { ToolContext, ToolResult } from "@vykor/agent-contracts";
 import type { FileToolHost } from "../ports/policy.js";
 import { sandboxPathError } from "./access/sandbox-guard.js";
+import { managedPersistencePathKind } from "./access/managed-persistence-path.js";
 import { fileOperationsFor, isFileNotFoundError } from "./operations.js";
 
 const MAX_RULE_BYTES = 1024 * 1024;
@@ -86,6 +87,7 @@ export async function targetProjectInstructions(
       try {
         const actual = await canonicalize(candidate);
         if (!actual || !within(actual, canonicalRoot)) continue;
+        if (managedPersistencePathKind(actual, context.cwd) === "global-instructions") continue;
         // Recheck the actual path: an allowed link must not hide a denied rule file.
         if (!await state.canRead(actual) || await sandboxPathError(actual, context.cwd, "read", host.settings, context.environment)) continue;
         if (!files.openRead) continue;

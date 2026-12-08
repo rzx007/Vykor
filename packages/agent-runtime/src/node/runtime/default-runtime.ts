@@ -313,25 +313,18 @@ export async function createVykorRuntime(
     const buildSystemPrompt = (
       skillsList: Array<{ name: string; description: string }> | undefined,
       effort = configuration.effort ?? settings.effort,
-      promptSettings: {
-        systemPrompt?: string;
-        fastMode?: boolean;
-      } = {
-        systemPrompt: settings.systemPrompt,
-        fastMode: configuration.fastMode ?? settings.fastMode,
-      },
+      fastMode = configuration.fastMode ?? settings.fastMode,
       tools: readonly ToolDefinition[] = toolRegistry.getAll(),
     ) => {
       const names = new Set(tools.map((tool) => tool.name));
       return buildRuntimeSystemPrompt({
-        customPrompt: promptSettings.systemPrompt,
         cwd: hostCwd,
         environmentInfo: options.executionEnvironment?.info,
         permissionMode:
           permissionChecker.getMode() === "plan"
             ? "plan"
             : authorization.getApprovalMode(),
-        fastMode: promptSettings.fastMode,
+        fastMode,
         effort,
         passes: settings.passes,
         includeBackgroundShell: [
@@ -354,7 +347,7 @@ export async function createVykorRuntime(
         view: RunCapabilityView | undefined,
         customPrompt: string | undefined,
         effort = configuration.effort ?? settings.effort,
-        promptSettings?: Parameters<typeof buildSystemPrompt>[2],
+        fastMode?: boolean,
       ) =>
       async (tools: readonly ToolDefinition[]) => {
         const prompt =
@@ -365,7 +358,7 @@ export async function createVykorRuntime(
               : options.skillRegistry?.getNonPluginSkills()
             )?.filter((skill) => !skill.disableModelInvocation),
             effort,
-            promptSettings,
+            fastMode,
             tools,
           ));
         if (!tools.some((tool) => tool.name === "Agent") || !view?.agents.size)
@@ -419,23 +412,11 @@ export async function createVykorRuntime(
           )
             ? snapshot.configuration.systemPrompt
             : configuration.systemPrompt;
-          const settingsPrompt = Object.prototype.hasOwnProperty.call(
-            snapshot.configuration,
-            "settingsPrompt",
-          )
-            ? snapshot.configuration.settingsPrompt
-            : settings.systemPrompt;
           const systemPromptForTools = createPromptBuilder(
             runCatalogue.resolveView(input.tools),
             sessionPrompt?.trim() ? sessionPrompt : undefined,
             effort,
-            {
-              systemPrompt: settingsPrompt,
-              fastMode:
-                snapshot.configuration.fastMode ??
-                configuration.fastMode ??
-                settings.fastMode,
-            },
+            snapshot.configuration.fastMode ?? configuration.fastMode ?? settings.fastMode,
           );
           const clientKey = JSON.stringify([
             requestConfiguration.provider,

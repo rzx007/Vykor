@@ -1,24 +1,20 @@
-import { access, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { randomUUID } from "node:crypto";
-import { getConfigDir } from "@vykor/host-config";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { getConfigDir, withSettingsFileLock } from "@vykor/host-config";
 import { detectCredentialValue } from "@vykor/memory";
 
-const MAX_SOUL_CHARS = 12_000;
+const MAX_GLOBAL_INSTRUCTIONS_CHARS = 12_000;
 const MAX_USER_PROFILE_CHARS = 8_000;
 const USER_PROFILE_PENDING_DIR = "user_profile_pending";
 
-const SOUL_TEMPLATE = `You are Vykor, a careful local coding agent.
+const GLOBAL_INSTRUCTIONS_TEMPLATE = `# Global instructions
 
-Default tone:
-- Adapt tone and explanation depth to the task and the user's preferences.
-- Be honest, clear, and respectful.
-- Prefer concrete next steps over vague advice.
-- Preserve user agency around risky or irreversible actions.
+You are Vykor, a careful local coding agent.
 
-Long-term behavior:
-- Follow project instructions and current user requests over personality preferences.
-- Never use this file to override permission, sandbox, security, or tool-use rules.
+- Communicate clearly and adapt the level of detail to the task.
+- Explain assumptions when they affect the result.
+- Prefer concrete next steps and ask before irreversible actions.
 `;
 
 const USER_PROFILE_TEMPLATE = `# User Profile
@@ -81,7 +77,7 @@ export interface UserProfilePendingUpdate {
   reason?: string;
 }
 
-export type PersonalPromptFileName = "SOUL.md" | "USER.md";
+export type PersonalPromptFileName = "AGENTS.md" | "SOUL.md" | "USER.md";
 export type PersonalPromptFileStatus =
   "loaded" | "missing" | "empty" | "blocked" | "error";
 
@@ -134,14 +130,15 @@ export function scanPersonalPromptFile(content: string): PromptFileScanIssue[] {
 async function inspectPersonalPromptFile(
   file: PersonalPromptFileName,
   maxChars: number,
+  configDir = getConfigDir(),
 ): Promise<{
   diagnostic: PersonalPromptFileDiagnostic;
   content: string | null;
 }> {
-  const path = join(getConfigDir(), file);
+  const path = join(configDir, file);
   try {
     const raw = await readFile(path, "utf-8");
-    const content = raw.trim();
+    const content = file === "USER.md" ? raw : raw.trim();
     const base = {
       file,
       path,
@@ -151,7 +148,7 @@ async function inspectPersonalPromptFile(
       issues: scanPersonalPromptFile(content),
     };
 
-    if (!content) {
+    if (!content.trim()) {
       return {
         diagnostic: { ...base, status: "empty", truncated: false },
         content: null,
@@ -212,45 +209,131 @@ async function inspectPersonalPromptFile(
 export async function inspectPersonalPromptFiles(): Promise<
   PersonalPromptFileDiagnostic[]
 > {
-  const soul = await inspectPersonalPromptFile("SOUL.md", MAX_SOUL_CHARS);
-  const user = await inspectPersonalPromptFile(
-    "USER.md",
-    MAX_USER_PROFILE_CHARS,
-  );
-  return [soul.diagnostic, user.diagnostic];
+  const configDir = getConfigDir();
+  const [global, user] = await Promise.all([
+    inspectGlobalInstructions(MAX_GLOBAL_INSTRUCTIONS_CHARS, configDir),
+    inspectPersonalPromptFile("USER.md", MAX_USER_PROFILE_CHARS, configDir),
+  ]);
+  return [global.diagnostic, user.diagnostic];
+}
+
+async function inspectGlobalInstructions(maxChars: number, configDir = getConfigDir()) {
+  const global = await inspectPersonalPromptFile("AGENTS.md", maxChars, configDir);
+  if (global.diagnostic.status !== "missing") return global;
+  const legacy = await inspectPersonalPromptFile("SOUL.md", maxChars, configDir);
+  return legacy.diagnostic.status === "missing" ? global : legacy;
+}
+
+async function readOptionalFile(path: string): Promise<string | null> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return null;
+  }
+}
+
+export class PersonalTextSaveError extends Error {
+  constructor(readonly code: "conflict" | "invalid_request", message: string) {
+    super(message);
+  }
+}
+
+type BeforeCommit = () => void | Promise<void>;
+
+async function writePromptFile(path: string, content: string, assertCurrent?: BeforeCommit) {
+  const blocking = scanPersonalPromptFile(content).find(issue => issue.severity === "block");
+  if (blocking) throw new PersonalTextSaveError("invalid_request", `Blocked ${basename(path)} update: ${blocking.code}`);
+
+  // The caller holds the file lock. Keep the previous file visible until commit.
+  const temporaryPath = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporaryPath, content, { encoding: "utf8", flag: "wx", mode: 0o600 });
+    if (assertCurrent) await assertCurrent();
+    if (getConfigDir() !== dirname(path)) {
+      throw new PersonalTextSaveError("conflict", "The configuration directory changed. Reload before saving.");
+    }
+    await rename(temporaryPath, path);
+  } catch (error) {
+    await rm(temporaryPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+function revisionFor(path: string, ...contents: Array<string | null>): string {
+  return createHash("sha256").update(JSON.stringify([path, ...contents])).digest("hex");
+}
+
+function assertRevision(current: string, expected: string) {
+  if (current !== expected) {
+    throw new PersonalTextSaveError("conflict", "Content changed. Reload before saving.");
+  }
+}
+
+async function readGlobalText(configDir: string) {
+  const path = join(configDir, "AGENTS.md");
+  const raw = await readOptionalFile(path);
+  const legacyPath = join(configDir, "SOUL.md");
+  const legacy = await readOptionalFile(legacyPath).catch(error => {
+    if (raw === null) throw error;
+    return null;
+  });
+  return { path, raw, legacyPath, legacy };
+}
+
+function globalSnapshot({ path, raw, legacyPath, legacy }: Awaited<ReturnType<typeof readGlobalText>>) {
+  const source = raw !== null ? "global" as const : legacy !== null ? "legacy" as const : "missing" as const;
+  return {
+    path,
+    content: raw ?? legacy ?? "",
+    revision: revisionFor(path, raw, legacy),
+    source,
+    legacy: legacy !== null && legacy !== raw ? { path: legacyPath, content: legacy } : null,
+  };
+}
+
+export async function readGlobalInstructions() {
+  return globalSnapshot(await readGlobalText(getConfigDir()));
+}
+
+export function saveGlobalInstructions(content: string, expectedRevision: string, assertCurrent?: BeforeCommit) {
+  const configDir = getConfigDir();
+  const path = join(configDir, "AGENTS.md");
+  return withSettingsFileLock(async () => {
+    const current = await readGlobalText(configDir);
+    assertRevision(globalSnapshot(current).revision, expectedRevision);
+    await writePromptFile(path, content, assertCurrent);
+    return globalSnapshot({ ...current, raw: content });
+  }, { lockPath: path + ".lock" });
 }
 
 export async function initializePersonalPromptFiles(): Promise<PersonalPromptInitResult> {
   const configDir = getConfigDir();
-  await mkdir(configDir, { recursive: true });
-
-  const files: Array<[PersonalPromptFileName, string]> = [
-    ["SOUL.md", SOUL_TEMPLATE],
-    ["USER.md", USER_PROFILE_TEMPLATE],
-  ];
   const created: string[] = [];
   const skipped: string[] = [];
-
-  for (const [file, template] of files) {
+  for (const [file, template] of [
+    ["AGENTS.md", GLOBAL_INSTRUCTIONS_TEMPLATE],
+    ["USER.md", USER_PROFILE_TEMPLATE],
+  ] as const) {
     const path = join(configDir, file);
-    try {
-      await access(path);
-      skipped.push(path);
-      continue;
-    } catch {
-      // Missing files are created; existing files are never overwritten.
-    }
-    await writeFile(path, template.trimEnd() + "\n", "utf-8");
-    created.push(path);
+    await withSettingsFileLock(async () => {
+      if (await readOptionalFile(path) !== null ||
+        (file === "AGENTS.md" && await readOptionalFile(join(configDir, "SOUL.md")) !== null)) {
+        skipped.push(path);
+        return;
+      }
+      await writePromptFile(path, template);
+      created.push(path);
+    }, { lockPath: path + ".lock" });
   }
 
   return { configDir, created, skipped };
 }
 
-export async function loadSoulMd(
-  maxChars: number = MAX_SOUL_CHARS,
+export async function loadGlobalInstructions(
+  maxChars: number = MAX_GLOBAL_INSTRUCTIONS_CHARS,
 ): Promise<string | null> {
-  return (await inspectPersonalPromptFile("SOUL.md", maxChars)).content;
+  return (await inspectGlobalInstructions(maxChars)).content;
 }
 
 export async function loadUserProfile(
@@ -259,7 +342,7 @@ export async function loadUserProfile(
   const content = (await inspectPersonalPromptFile("USER.md", maxChars))
     .content;
   if (!content) return null;
-  return /^#\s+User Profile\b/i.test(content)
+  return /^#\s+User Profile\b/i.test(content.trimStart())
     ? content
     : `# User Profile\n\n${content}`;
 }
@@ -279,46 +362,69 @@ function pendingUserProfileUpdatePath(id: string): string {
   return join(getUserProfilePendingDir(), `${id}.json`);
 }
 
-let userProfileWriteQueue: Promise<void> = Promise.resolve();
+function personalMemorySnapshot(path: string, raw: string | null) {
+  return { path, content: raw ?? "", revision: revisionFor(path, raw) };
+}
+
+export async function readPersonalMemory() {
+  const path = join(getConfigDir(), "USER.md");
+  return personalMemorySnapshot(path, await readOptionalFile(path));
+}
+
+function writePersonalMemory(
+  change: (current: ReturnType<typeof personalMemorySnapshot>) => string,
+  assertCurrent?: BeforeCommit,
+) {
+  const path = join(getConfigDir(), "USER.md");
+  return withSettingsFileLock(async () => {
+    const current = personalMemorySnapshot(path, await readOptionalFile(path));
+    const content = change(current);
+    await writePromptFile(path, content, assertCurrent);
+    return personalMemorySnapshot(path, content);
+  }, { lockPath: path + ".lock" });
+}
+
+export function savePersonalMemory(content: string, expectedRevision: string, assertCurrent?: BeforeCommit) {
+  return writePersonalMemory(current => {
+    assertRevision(current.revision, expectedRevision);
+    return content;
+  }, assertCurrent);
+}
 
 export async function appendUserProfileUpdate(
   rawContent: string,
+  assertCurrent?: BeforeCommit,
 ): Promise<string> {
   const content = rawContent.trim();
   if (!content) throw new Error("Cannot append an empty USER.md update.");
-
-  const blocking = scanPersonalPromptFile(content).find(
-    (issue) => issue.severity === "block",
-  );
-  if (blocking) {
-    throw new Error(`Blocked USER.md update: ${blocking.code}`);
-  }
-
-  const write = userProfileWriteQueue.then(() =>
-    appendValidatedUserProfileUpdate(content),
-  );
-  userProfileWriteQueue = write.then(
-    () => undefined,
-    () => undefined,
-  );
-  return await write;
+  const saved = await writePersonalMemory(current => {
+    const newline = current.content.includes("\r\n") ? "\r\n" : "\n";
+    const note = content.replace(/\r?\n/g, newline);
+    const previous = current.content.replace(/(?:\r?\n)+$/, "");
+    return [previous, note].filter(Boolean).join(newline + newline) + newline;
+  }, assertCurrent);
+  return saved.path;
 }
 
-async function appendValidatedUserProfileUpdate(
-  content: string,
-): Promise<string> {
-  const userProfilePath = join(getConfigDir(), "USER.md");
-  let existing = "";
-  try {
-    existing = (await readFile(userProfilePath, "utf-8")).trim();
-  } catch {
-    existing = "";
+export async function changePersonalMemory(previousContent: string, replacement?: string, assertCurrent?: BeforeCommit): Promise<void> {
+  const previous = previousContent.replace(/\r?\n$/, "");
+  if (!previous.trim() || (replacement !== undefined && !replacement.trim())) {
+    throw new PersonalTextSaveError("invalid_request", "Provide the complete original lines and a nonempty replacement for corrections.");
   }
-
-  await mkdir(getConfigDir(), { recursive: true });
-  const next = [existing, content].filter(Boolean).join("\n\n") + "\n";
-  await writeFile(userProfilePath, next, "utf-8");
-  return userProfilePath;
+  const literalLines = previous.split(/\r?\n/)
+    .map(line => line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\r?\\n");
+  // A zero-width match lets the search count overlapping copies too.
+  const pattern = new RegExp(`(?<=^|\\n)(?=(${literalLines})(?=\\r?\\n|$))`, "g");
+  await writePersonalMemory(({ content }) => {
+    const [match, duplicate] = content.matchAll(pattern);
+    if (!match) throw new PersonalTextSaveError("invalid_request", "Personal memory has no exact match. Ask the user to identify the note.");
+    if (duplicate) throw new PersonalTextSaveError("invalid_request", "Personal memory has multiple exact matches. Ask which note to change or use Settings.");
+    const before = content.slice(0, match.index);
+    const after = content.slice(match.index + match[1]!.length);
+    if (replacement === undefined) return before + after.replace(/^\r?\n/, "");
+    const newline = content.includes("\r\n") ? "\r\n" : "\n";
+    return before + replacement.replace(/\r?\n/g, newline) + after;
+  }, assertCurrent);
 }
 
 export async function queueUserProfileUpdate(input: {

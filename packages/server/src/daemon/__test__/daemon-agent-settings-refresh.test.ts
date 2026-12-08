@@ -1,6 +1,6 @@
 import {hostedAgentFactory,hostedAgentFixture} from "../../../test-helpers/hosted-agent.js";
 import { describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadSettings, saveProjectSettings, updateSettings } from "@vykor/host-config";
@@ -29,10 +29,10 @@ describe("daemon request settings refresh", () => {
     session.metadata.runtime.systemPrompt = "";
     const configuration = (await reader.read()).configuration;
     expect(configuration.systemPrompt).toBe("");
-    expect(configuration.settingsPrompt).toBe("new settings instructions");
+    expect(configuration).not.toHaveProperty("settingsPrompt");
   });
 
-  it("reads changed prompt settings without replacing a session model", async () => {
+  it("reads other settings without activating a legacy default prompt", async () => {
     let settings = {
       model: "settings-model", systemPrompt: "old instructions",
       fastMode: false,
@@ -61,7 +61,7 @@ describe("daemon request settings refresh", () => {
       fastMode: true,
     };
     expect((await reader.read()).configuration).toMatchObject({
-      model: "session-model", settingsPrompt: "new instructions",
+      model: "session-model",
       fastMode: true,
     });
     expect((await reader.read()).configuration.systemPrompt).toBeUndefined();
@@ -123,8 +123,8 @@ describe("daemon request settings refresh", () => {
     try {
       await saveProjectSettings({
         effort: "low", fastMode: false,
-        systemPrompt: "old project instructions",
       }, project);
+      writeFileSync(join(project, "AGENTS.md"), "old project instructions");
       const loader = createDaemonAgentLoader({
         getSettingsForCwd: (cwd) => loadSettings(undefined, { includeProject: true, projectRoot: cwd }),
         createAgent: hostedAgentFactory(async ({ options }) => {
@@ -150,8 +150,8 @@ describe("daemon request settings refresh", () => {
       await firstStarted;
       await saveProjectSettings({
         effort: "high", fastMode: true,
-        systemPrompt: "new project instructions",
       }, project);
+      writeFileSync(join(project, "AGENTS.md"), "new project instructions");
       release();
       await running;
       expect(requests.map((item) => item.effort)).toEqual(["low", "high"]);

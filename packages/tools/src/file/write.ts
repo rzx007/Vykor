@@ -107,7 +107,7 @@ export function createFileWriteTool(host: FileToolHost = {}): ToolDefinition {
         return await withFileMutationLock(operations, [filePath], context, async () => {
           if (managedPersistencePathKind(filePath, cwd)) {
             return {
-              content: [{ type: "text", text: "Error: this is a managed persistence path. Use the Remember tool instead." }],
+              content: [{ type: "text", text: "Error: use Settings or the dedicated memory tool to edit a managed file." }],
               isError: true,
               failureKind: "policy",
               executionState: "not_started",

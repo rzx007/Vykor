@@ -112,7 +112,6 @@ export function createDefaultContextService(
           : undefined;
       const { skillRegistry } = await discoverVykorExtensions(cwd, settings);
       const layers = await buildPromptLayers({
-        customPrompt: settings.systemPrompt,
         cwd,
         permissionMode: settings.permission.mode,
         fastMode: settings.fastMode,
@@ -146,17 +145,17 @@ export function createDefaultContextService(
 
       const rows: ContextStatusRow[] = [
         {
-          source: "SOUL.md",
-          status: diagnosticStatus(diagnostics, "SOUL.md"),
-          written: "/profile init or manual edit",
-          injected: "system prompt stable identity",
-          purpose: "agent identity and tone",
+          source: diagnostics[0]?.file === "SOUL.md" ? "SOUL.md (legacy)" : "AGENTS.md (global)",
+          status: diagnosticStatus(diagnostics[0]),
+          written: "Settings → Global Instructions or /profile init",
+          injected: "system prompt context Global Instructions",
+          purpose: "cross-project identity and workflow defaults",
         },
         {
           source: "USER.md",
-          status: diagnosticStatus(diagnostics, "USER.md"),
-          written: "/profile init, manual edit, approved pending update",
-          injected: "system prompt volatile User Profile",
+          status: diagnosticStatus(diagnostics.find(item => item.file === "USER.md")),
+          written: "Settings → Memory, Remember, or EditPersonalMemory",
+          injected: "system prompt volatile Personal Memory",
           purpose: "user long-term preferences",
         },
         {
@@ -183,9 +182,9 @@ export function createDefaultContextService(
         {
           source: "settings.systemPrompt",
           status: settings.systemPrompt?.trim() ? "set" : "empty",
-          written: "/config, CLI args, session runtime metadata",
-          injected: "system prompt context Custom Instructions",
-          purpose: "extra user-configured instructions",
+          written: "legacy settings",
+          injected: "available for migration in Global Instructions",
+          purpose: "previous workbench instructions",
         },
         {
           source: "Environment",
@@ -298,7 +297,6 @@ export function createDefaultContextService(
               (() => createDefaultModelService({ current: settings }).list()),
           });
       const segments = await buildPromptLedgerSegments({
-        customPrompt: settings.systemPrompt,
         cwd,
         permissionMode: settings.permission.mode,
         fastMode: settings.fastMode,
@@ -385,8 +383,7 @@ function formatContextStatusTable(rows: ContextStatusRow[]): string {
   ].join("\n");
 }
 
-function diagnosticStatus(diagnostics: PersonalPromptFileDiagnostic[], file: "SOUL.md" | "USER.md"): string {
-  const item = diagnostics.find((diagnostic) => diagnostic.file === file);
+function diagnosticStatus(item: PersonalPromptFileDiagnostic | undefined): string {
   if (!item) return "unknown";
   const flags = [
     item.truncated ? "truncated" : "",

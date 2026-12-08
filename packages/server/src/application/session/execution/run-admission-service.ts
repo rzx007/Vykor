@@ -11,7 +11,7 @@ import {
   promptAttachmentFingerprint,
 } from "@vykor/services";
 import { jsonEqual, normalizeTraceId, withoutTraceId } from "../../support.js";
-import { admitPromptWork, inputItems, validateOutputSchemaRequest, outputSchemaMetadata, readStoredOutputSchema } from "./run-admission-work.js";
+import { admitPromptWork, inputItems, personalMemorySourceForPrompt, validateOutputSchemaRequest, outputSchemaMetadata, readStoredOutputSchema } from "./run-admission-work.js";
 import { readCompletionCheckCommand } from "./completion-check-command.js";
 import { readSkillInstallRequest } from "@vykor/domain-contracts/inputs";
 import { SessionApplicationError } from "../session-application-error.js";
@@ -40,6 +40,8 @@ export interface AdmitPromptInput {
   allowSessionLookup?: true;
   /** Supplied by the ordinary chat request or edit route after transport parsing. */
   interactiveChat?: true;
+  /** Live host authorization, never deserialized or stored with the Run. */
+  assertPersonalMemorySource?(): void;
   outputSchema?: Record<string, unknown>;
   items: SessionUserInputItem[];
   content?: string;
@@ -234,6 +236,29 @@ export class RunAdmissionService {
   constructor(private readonly options: RunAdmissionServiceOptions) {}
 
   private readonly preparingUserInputs = new Map<string, Set<Promise<boolean>>>();
+  private readonly personalMemorySources = new Map<string, { assertCurrent(): void; claimed?: true }>();
+
+  takePersonalMemorySource(runId: string): (() => void) | undefined {
+    const source = this.personalMemorySources.get(runId);
+    if (!source || source.claimed) return;
+    source.claimed = true;
+    return () => {
+      if (this.personalMemorySources.get(runId) !== source) throw new Error("This Run can no longer edit personal memory. Submit a new message.");
+      source.assertCurrent();
+    };
+  }
+
+  private bindPersonalMemorySource(runId: string, source: () => void): void {
+    for (const id of this.personalMemorySources.keys()) {
+      const status = this.options.runOperations.getRun(id)?.status;
+      if (status !== "pending" && status !== "running") this.personalMemorySources.delete(id);
+    }
+    this.personalMemorySources.set(runId, { assertCurrent: source });
+  }
+
+  releasePersonalMemorySource(runId: string): void {
+    this.personalMemorySources.delete(runId);
+  }
 
   /** Snapshot only submissions that preceded this resume, not later user input. */
   captureUserInputPreparation(sessionId: string): Promise<boolean> | undefined {
@@ -264,6 +289,7 @@ export class RunAdmissionService {
 
   stop(): void {
     this.accepting = false;
+    this.personalMemorySources.clear();
   }
 
   isAccepting(): boolean {
@@ -512,6 +538,8 @@ export class RunAdmissionService {
       },
       createRun: this.options.runtimeQueue.hasRuntime,
     });
+    const personalMemorySource = personalMemorySourceForPrompt(input);
+    if (admitted.run && personalMemorySource) this.bindPersonalMemorySource(admitted.run.id, personalMemorySource);
     this.options.events.publishSince(before);
     if (!admitted.run) return { input: admitted.input };
     return {
@@ -597,7 +625,12 @@ export class RunAdmissionService {
       if (!input.runMetadata?.goalId) this.prioritizeUserInput(sessionId);
     };
     if (input.observationTargetSessionId === undefined && input.expectedActiveRunId === undefined) prioritize();
-    const admit = () => admitPromptWork(this.options, sessionId, input, prioritize, computer);
+    const admit = () => admitPromptWork(
+      this.options, sessionId, input, prioritize, computer, {
+        bind: (runId, source) => this.bindPersonalMemorySource(runId, source),
+        revoke: runId => this.releasePersonalMemorySource(runId),
+      },
+    );
     if (!input.id) return admit();
 
     const attachments = normalizePromptAttachments(input.attachments);

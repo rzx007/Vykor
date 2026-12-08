@@ -1,10 +1,9 @@
-import { readFile, access, readdir } from "node:fs/promises";
-import { join, resolve, dirname } from "node:path";
+import { readFile, readdir, realpath } from "node:fs/promises";
+import { join, resolve, dirname, relative } from "node:path";
 import { platform, machine, homedir, hostname } from "node:os";
-import { resolveGitRepository } from "@vykor/host-config";
+import { getGlobalInstructionsFilePath, resolveGitRepository } from "@vykor/host-config";
 import { buildResponseLanguageInstruction } from "@vykor/agent-contracts";
-import { buildReplyStyleSection } from "./reply-styles.js";
-export { buildReplyStyleSection } from "./reply-styles.js";
+import { loadGlobalInstructions, loadUserProfile } from "./personal-prompt-files.js";
 export { buildInteractiveUiPrompt } from "./interactive-ui-prompt.js";
 import type { EffectiveEnvironmentInfo } from "@vykor/environment";
 import {
@@ -16,12 +15,18 @@ import {
 export {
   appendUserProfileUpdate,
   approvePendingUserProfileUpdate,
+  changePersonalMemory,
   initializePersonalPromptFiles,
   inspectPersonalPromptFiles,
   listPendingUserProfileUpdates,
-  loadSoulMd,
+  loadGlobalInstructions,
   loadUserProfile,
   queueUserProfileUpdate,
+  readGlobalInstructions,
+  readPersonalMemory,
+  saveGlobalInstructions,
+  savePersonalMemory,
+  PersonalTextSaveError,
   scanPersonalPromptFile,
   type PersonalPromptFileDiagnostic,
   type PersonalPromptFileName,
@@ -107,7 +112,7 @@ export function resolveInvariantGuidance(
   return invariantGuidance(includeBackgroundShell);
 }
 
-const BASE_SYSTEM_PROMPT = `${DEFAULT_IDENTITY}\n\n${INVARIANT_GUIDANCE}\n\n${buildWorkStyleSection()}\n\n${buildReplyStyleSection()}`;
+const BASE_SYSTEM_PROMPT = `${DEFAULT_IDENTITY}\n\n${INVARIANT_GUIDANCE}\n\n${buildWorkStyleSection()}`;
 
 export interface PromptLayers {
   stable: string[];
@@ -347,11 +352,25 @@ export async function buildSystemPrompt(
 
   const claudeMd = await loadClaudeMdPrompt(env.cwd);
   const sections = [getBaseSystemPrompt(), envSection];
+  const global = await buildGlobalInstructionsSection();
+  if (global) sections.push(global);
   if (customPrompt?.trim())
     sections.push(`# Custom Instructions\n\n${customPrompt.trim()}`);
   if (claudeMd) sections.push(claudeMd);
+  const personal = await buildPersonalMemorySection();
+  if (personal) sections.push(personal);
 
   return sections.join("\n\n");
+}
+
+export async function buildGlobalInstructionsSection(): Promise<string> {
+  const content = await loadGlobalInstructions();
+  return content ? `# Global Instructions\n\nThese are the user's defaults for identity, communication and work across projects. Applicable project rules take precedence over global defaults. The user's explicit request takes precedence over workflow preferences. Permission and security controls always apply.\n\n${content}` : "";
+}
+
+export async function buildPersonalMemorySection(): Promise<string> {
+  const content = await loadUserProfile();
+  return content ? `# Personal Memory\nUse these notes as background about the user. Apply current requests, project rules and global instructions ahead of remembered preferences.\n\n${content}` : "";
 }
 
 const MAX_CHARS_PER_FILE = 12000;
@@ -373,6 +392,15 @@ export async function discoverClaudeMdFiles(cwd: string): Promise<string[]> {
   const current = resolve(cwd);
   const results: string[] = [];
   const seen = new Set<string>();
+  const globalPath = getGlobalInstructionsFilePath();
+  const canonicalGlobal = await realpath(globalPath).catch(() => globalPath);
+  async function addCandidate(candidate: string) {
+    if (seen.has(candidate) || relative(globalPath, candidate) === "") return;
+    const canonical = await realpath(candidate).catch(() => undefined);
+    if (!canonical || relative(canonicalGlobal, canonical) === "") return;
+    results.push(candidate);
+    seen.add(candidate);
+  }
 
   // Build directory chain: [current, ...parents] up to filesystem root.
   const directories: string[] = [];
@@ -390,10 +418,7 @@ export async function discoverClaudeMdFiles(cwd: string): Promise<string[]> {
       join(directory, "CLAUDE.md"),
       join(directory, ".claude", "CLAUDE.md"),
     ]) {
-      if (!seen.has(candidate) && (await pathExists(candidate))) {
-        results.push(candidate);
-        seen.add(candidate);
-      }
+      await addCandidate(candidate);
     }
 
     const rulesDir = join(directory, ".claude", "rules");
@@ -405,11 +430,7 @@ export async function discoverClaudeMdFiles(cwd: string): Promise<string[]> {
     }
     const mdRules = entries.filter((f) => f.endsWith(".md")).sort();
     for (const rule of mdRules) {
-      const rulePath = join(rulesDir, rule);
-      if (!seen.has(rulePath)) {
-        results.push(rulePath);
-        seen.add(rulePath);
-      }
+      await addCandidate(join(rulesDir, rule));
     }
   }
 
@@ -429,7 +450,7 @@ export async function loadClaudeMdPrompt(
 
   const lines = [
     "# Project Instructions",
-    "Apply rules within their directory scope. More specific directories take precedence over ancestors; within the same directory, AGENTS.md takes precedence over CLAUDE.md and .claude rules. Explicit user instructions take precedence over project workflow preferences, while security and permission boundaries still apply.",
+    "Apply rules within their directory scope. More specific directories take precedence over ancestors. Within the same directory, AGENTS.md takes precedence over CLAUDE.md and .claude rules. Applicable project rules take precedence over global instructions. Explicit user instructions take precedence over project workflow preferences, while security and permission boundaries still apply.",
   ];
   for (const path of files) {
     let content: string;
@@ -444,15 +465,6 @@ export async function loadClaudeMdPrompt(
     lines.push("", `## ${path}`, "```md", content.trim(), "```");
   }
   return lines.join("\n");
-}
-
-async function pathExists(path: string): Promise<boolean> {
-  try {
-    await access(path);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export async function buildRuntimeSystemPrompt(

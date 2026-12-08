@@ -3,6 +3,7 @@ import type {
   PermissionSettingsSnapshot, PersonalizationManagementSnapshot, PortableSettings, PortableSettingsApplyInput, PortableSettingsPreview,
   RuntimeEnvironmentCheck, RuntimeEnvironmentSettingsSnapshot, SaveRuntimeEnvironmentInput, UpdatePersonalizationInput,
   SettingsPreferences, UpdateSettingsPreferences,
+  GlobalInstructionsSnapshot, PersonalTextSnapshot, SavePersonalTextInput,
 } from "@vykor/protocol";
 import type { HttpTransport } from "../../transport/http-transport.js";
 
@@ -129,5 +130,21 @@ export class SystemResource {
     return this.transport.request("/settings/personalization", {
       method: "PATCH", body: input, signal: options.signal,
     });
+  }
+
+  globalInstructions(options: RequestOptions = {}): Promise<GlobalInstructionsSnapshot> {
+    return this.transport.request("/settings/global-instructions", options);
+  }
+
+  saveGlobalInstructions(input: SavePersonalTextInput, options: RequestOptions = {}): Promise<GlobalInstructionsSnapshot> {
+    return this.transport.request("/settings/global-instructions", { ...options, method: "PATCH", body: input });
+  }
+
+  personalMemory(options: RequestOptions = {}): Promise<PersonalTextSnapshot> {
+    return this.transport.request("/settings/personal-memory", options);
+  }
+
+  savePersonalMemory(input: SavePersonalTextInput, options: RequestOptions = {}): Promise<PersonalTextSnapshot> {
+    return this.transport.request("/settings/personal-memory", { ...options, method: "PATCH", body: input });
   }
 }

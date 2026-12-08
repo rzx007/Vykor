@@ -970,6 +970,16 @@ export class DaemonApplication implements DurableAgentApplication {
           activeRunId: (sessionId) => runServices.engine.runtimeBridge.activeRunId(sessionId),
         }, input),
         createSessionHandoffTool: (input) => this.sessionHandoff.tool(input),
+        takePersonalMemorySource: (runId) => {
+          const assertSource = this.runAdmission.takePersonalMemorySource(runId);
+          if (!assertSource) return;
+          return () => {
+            assertApplicationOwner();
+            if (this.readyState !== "ready" || !this.operationGate.accepting) throw new Error("The host is no longer accepting work.");
+            assertSource();
+          };
+        },
+        releasePersonalMemorySource: runId => this.runAdmission.releasePersonalMemorySource(runId),
         checkGoalExecution: (goalId, version) => this.goals.checkExecution(goalId, version),
         checkGoalRunExecution: (goalId, version, runId, boundary, tool) => this.goals.checkRunExecution(goalId, version, runId, boundary, tool),
         readGoalSnapshot: (goalId, version, runId) => this.goals.readSnapshot(goalId, version, runId),

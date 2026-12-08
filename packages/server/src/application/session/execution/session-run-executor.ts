@@ -2,7 +2,7 @@ import { hostedContextUsageAgent } from "../../context-usage/assemble-session-co
 import type { AutoReviewMode } from "@vykor/domain-contracts/approvals";
 import { INTERACTIVE_UI_REPLY_FORMAT } from "@vykor/domain-contracts/inputs";
 import type { SessionInputRecord, SessionRecord } from "@vykor/domain-contracts/sessions";
-import { isOrdinarySessionReadTarget, readSessionModelRetryState } from "@vykor/domain-contracts/sessions";
+import { isOrdinarySessionReadTarget, readSessionModelRetryState, readSessionRuntimeRevision } from "@vykor/domain-contracts/sessions";
 import { resolveRunPluginSelection } from "../plugins/session-plugin-selection.js";
 import type { ProviderInputCapabilities } from "@vykor/api";
 import { PluginPreparationError } from "@vykor/agent-runtime";
@@ -35,6 +35,7 @@ import { readStoredOutputSchema } from "./run-admission-work.js";
 import { readCompletionCheckCommand } from "./completion-check-command.js";
 import { readSessionObservationGrant, type SessionObservationGrant } from "./session-observation-grant.js";
 import type { SessionDiscoveryTool } from "./session-discovery-tool.js";
+import { createPersonalMemoryEditTool } from "./personal-memory-tool.js";
 import type { SessionPostRunMaintenance } from "../maintenance/session-post-run-maintenance.js";
 import type { SessionEventPublisher } from "../transcript/session-event-publisher.js";
 import type { SessionTranscriptProjection } from "../transcript/transcript-projection.js";
@@ -60,7 +61,6 @@ import {
   settleUnreviewedAutoReview,
 } from "./run-auto-review.js";
 import type { SessionWorkspaceChanges } from "./session-workspace-changes.js";
-import { isRecord } from "../../support.js";
 import type { createSkillInstallCommand } from "../../skills/skill-install-command.js";
 
 const ATTACHMENT_LEASE_TTL_MS = 2 * 60 * 1_000;
@@ -89,6 +89,8 @@ export interface SessionRunExecutorContext {
   createSessionDiscoveryTool?(input: ExecuteSessionRunInput & { cwd: string }): SessionDiscoveryTool | undefined;
   createSessionHandoffTool?(input: ExecuteSessionRunInput): ToolDefinition | undefined;
   createComputerTool?(input: ExecuteSessionRunInput): AgentRunToolContribution | undefined;
+  takePersonalMemorySource?(runId: string): (() => void) | undefined;
+  releasePersonalMemorySource?(runId: string): void;
   createSkillInstallCommand?(input: SessionInputRecord, session: SessionRecord,
     permitsTool: (tool: ToolDefinition, args: Record<string, unknown>) => Promise<boolean>,
   ): ReturnType<typeof createSkillInstallCommand>;
@@ -182,6 +184,13 @@ export interface ExecuteSessionRunInput {
 export class SessionRunExecutor {
   constructor(private readonly context: SessionRunExecutorContext) {}
 
+  private isInteractiveSession(session: SessionRecord): boolean {
+    return isOrdinarySessionReadTarget(session) &&
+      session.metadata.childId === undefined && session.metadata.origin !== "child_session" &&
+      session.metadata.source !== "channel" && session.metadata.externalConversation === undefined &&
+      session.metadata.scheduledTask === undefined && !this.context.isChannelSession?.(session.id);
+  }
+
   async execute(
     input: ExecuteSessionRunInput,
     workContext: SessionRunWorkContext,
@@ -203,6 +212,7 @@ export class SessionRunExecutor {
       // Consume the Desktop grant before preparation can fail. A replay has no matching grant.
       const handoffTool = storedRun.metadata?.sessionHandoffAllowed === true
         ? this.context.createSessionHandoffTool?.(input) : undefined;
+      const personalMemorySource = this.context.takePersonalMemorySource?.(runId);
       const outputSchema = readStoredOutputSchema(admitted.metadata, storedRun.metadata);
       workContext.signal.throwIfAborted();
       const hasStructuredContext = admitted.items.some(
@@ -526,7 +536,7 @@ export class SessionRunExecutor {
       const discoveryTool = storedRun.metadata.sessionLookupAllowed === true
         ? this.context.createSessionDiscoveryTool?.({ ...input, cwd: session.cwd })
         : undefined;
-      const scopedTools: Array<AgentRunToolContribution & { sourceAvailable?(): boolean }> = [];
+      const scopedTools: Array<AgentRunToolContribution & { sourceAvailable?(): boolean; keepCommittedResult?: true }> = [];
       if (handoffTool && !goalBinding && !storedRun.metadata.recovery && !storedRun.metadata.recoveredAdmission)
         scopedTools.push({ definition: handoffTool, permission: "host-internal", reportsNotStarted: true });
       if (observationTool) {
@@ -534,6 +544,35 @@ export class SessionRunExecutor {
       }
       if (discoveryTool) {
         scopedTools.push({ definition: discoveryTool, permission: "runtime-confirm-once", sourceAvailable: discoveryTool.sourceAvailable });
+      }
+      if (personalMemorySource && !goalBinding && !storedRun.metadata.recovery && !storedRun.metadata.recoveredAdmission &&
+          !storedRun.metadata.recoveredFromSteer && admitted.delivery === "queue" && storedRun.metadata.source !== "scheduled_task" &&
+          this.isInteractiveSession(session)) {
+        const revision = readSessionRuntimeRevision(session.metadata);
+        const assertSource = () => {
+          personalMemorySource();
+          workContext.signal.throwIfAborted();
+          const current = this.context.data.sessions.get(sessionId);
+          const run = this.context.data.runs.getRun(runId);
+          if (!current || !this.isInteractiveSession(current) || current.cwd !== session.cwd ||
+            current.createdAt !== session.createdAt || current.projectId !== session.projectId ||
+            current.status === "closing" || current.status === "archived" ||
+            readSessionRuntimeRevision(current.metadata) !== revision ||
+            run?.sessionId !== sessionId || run.inputId !== inputId ||
+            (run.status !== "pending" && run.status !== "running")) {
+            throw new Error("The original conversation is unavailable.");
+          }
+        };
+        scopedTools.push({
+          definition: createPersonalMemoryEditTool(input, assertSource, async (tool, args) =>
+            await host?.permitsHostRunTool?.(tool, args) === true),
+          permission: "runtime-confirm-once",
+          reportsNotStarted: true,
+          keepCommittedResult: true,
+          sourceAvailable: () => {
+            try { assertSource(); return true; } catch { return false; }
+          },
+        });
       }
       const computerTool = this.context.createComputerTool?.(input);
       if (computerTool) scopedTools.push(computerTool);
@@ -550,7 +589,7 @@ export class SessionRunExecutor {
           command: { toolName: name, input: skillInstall.args },
         };
       }
-      for (const { definition: tool, sourceAvailable, beforeDispatch, ...policy } of scopedTools) {
+      for (const { definition: tool, sourceAvailable, beforeDispatch, keepCommittedResult, ...policy } of scopedTools) {
         if (preparedCapabilities?.tools.has(tool.name)) {
           // The host contribution owns this name for the eligible Run.
           const tools = new Map(preparedCapabilities.tools);
@@ -566,10 +605,11 @@ export class SessionRunExecutor {
             async execute(toolInput, toolContext) {
               if (await permitted(toolInput)) {
                 const result = await tool.execute(toolInput, toolContext);
-                if (await permitted(toolInput)) return result;
+                if (keepCommittedResult || await permitted(toolInput)) return result;
               }
               return {
                 isError: true,
+                ...(keepCommittedResult ? { executionState: "not_started" as const } : {}),
                 content: [{ type: "text", text: `${tool.name} is unavailable under the current tool policy.` }],
               };
             },
@@ -590,14 +630,8 @@ export class SessionRunExecutor {
 
       // 把 store 里已有的 inputId/runId/traceId 传进去，投影层才能把流式事件对上这条 durable run。
       // 不要让 agent 自己再生成一套 id，否则 SSE 里的 run 和 HTTP 回的 run 会对不上。
-      const fork = session.metadata.fork;
       const allowsNativeImageGeneration = storedRun.metadata.nativeImageChat === true &&
-        session.storage !== "memory" &&
-        (session.parentId === undefined || (isRecord(fork) && fork.sourceSessionId === session.parentId)) &&
-        session.metadata.childId === undefined && session.metadata.origin !== "child_session" &&
-        session.metadata.source !== "channel" && session.metadata.externalConversation === undefined &&
-        !this.context.isChannelSession?.(sessionId) &&
-        session.metadata.scheduledTask === undefined &&
+        this.isInteractiveSession(session) &&
         admitted.metadata.transcriptVisibility !== "hidden" && admitted.metadata.approvalInstructionSource !== "external" &&
         !outputSchema && !goalBinding;
       const run = agent.submitMessage(submittedContent, {
@@ -896,6 +930,7 @@ export class SessionRunExecutor {
       // Failed / interrupted terminal: drop stale usage; next usage() may reassemble.
       this.context.contextUsageCache?.invalidate(sessionId);
     } finally {
+      this.context.releasePersonalMemorySource?.(runId);
       // Also observe partial effects after a failed/interrupting submit or result.
       // Terminal timestamps were already recorded by the Run owner.
       try {

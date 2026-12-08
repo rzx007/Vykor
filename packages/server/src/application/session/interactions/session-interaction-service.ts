@@ -207,6 +207,7 @@ export class SessionInteractionService {
             ? { runMetadata: { pluginId: capability.pluginId } }
             : {}),
           ...(input.interactiveChat ? { interactiveChat: true } : {}),
+          ...(input.assertPersonalMemorySource ? { assertPersonalMemorySource: input.assertPersonalMemorySource } : {}),
         },
       );
     });

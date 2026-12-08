@@ -1,15 +1,19 @@
 import { isAbsolute, normalize, relative, resolve } from "node:path";
-import { getConfigDir, getProjectMemoryDir } from "@vykor/host-config";
+import { getProjectMemoryDir, resolvePaths } from "@vykor/host-config";
 
-export type ManagedPersistencePathKind = "user-profile" | "project-memory";
+export type ManagedPersistencePathKind = "global-instructions" | "user-profile" | "project-memory";
 
 export function managedPersistencePathKind(
   filePath: string,
   cwd: string,
 ): ManagedPersistencePathKind | null {
   const target = normalizePath(resolve(filePath));
-  const userProfile = normalizePath(resolve(getConfigDir(), "USER.md"));
+  const { globalInstructionsFilePath, soulFilePath, userProfileFilePath } = resolvePaths();
+  const userProfile = normalizePath(userProfileFilePath);
   if (target === userProfile) return "user-profile";
+  if (target === normalizePath(globalInstructionsFilePath) || target === normalizePath(soulFilePath)) {
+    return "global-instructions";
+  }
 
   const memoryDir = normalizePath(resolve(getProjectMemoryDir(cwd)));
   const fromMemoryDir = relative(memoryDir, target);

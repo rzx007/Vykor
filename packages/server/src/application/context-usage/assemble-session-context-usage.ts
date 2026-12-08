@@ -164,7 +164,6 @@ export async function assembleSessionContextUsage(
   input: AssembleSessionContextUsageInput,
 ): Promise<ContextUsageSnapshot> {
   const rebuiltPromptSegments = await buildPromptLedgerSegments({
-    customPrompt: input.settings.systemPrompt,
     cwd: input.cwd,
     permissionMode: input.settings.permission.mode,
     fastMode: input.settings.fastMode,

@@ -16,9 +16,8 @@
 | --- | --- |
 | [src](src/README.md) | 源码导航、提示词组装流程和扩展位置 |
 | [src/prompt-segments-assembly.ts](src/prompt-segments-assembly.ts) | 按来源和层次组装片段 |
-| [src/personal-prompt-files.ts](src/personal-prompt-files.ts) | `SOUL.md`、`USER.md` 的检查、加载与更新 |
+| [src/personal-prompt-files.ts](src/personal-prompt-files.ts) | 全局 `AGENTS.md` 和个人记忆的读取、检查与保存 |
 | [src/ledger-segments.ts](src/ledger-segments.ts) | 供上下文用量估算使用的分类片段 |
-| [src/reply-styles.ts](src/reply-styles.ts) | 统一的回复沟通规则 |
 | [src/interactive-ui-prompt.ts](src/interactive-ui-prompt.ts) | 单次运行中可选的交互表格规则和示例 |
 | [src/__test__](src/__test__) | 提示词层次、规则加载和分类统计测试 |
 
@@ -28,19 +27,19 @@
 
 ## 回复语言
 
-内置提示词默认要求跟随系统语言回复，中文系统默认中文；当轮用户请求、个人资料或自定义指令明确指定回复语言时，优先采用这些要求。语言规则适用于回复、进度消息、澄清问题和总结，代码、路径、标识符及引文可保留原文。
+内置提示词默认要求跟随系统语言回复，中文系统默认中文；当轮用户请求、项目规则、全局指令或用户记忆明确指定回复语言时，优先采用这些要求。语言规则适用于回复、进度消息、澄清问题和总结，代码、路径、标识符及引文可保留原文。
 
 构建函数每次从 `@vykor/agent-contracts` 读取当前默认语言，再生成一份语言段；旧的 `buildSystemPrompt()`、`getBaseSystemPrompt()` 和上下文用量估算也采用同一规则。完整 `systemPrompt` 覆盖仍由运行时原样处理，不追加语言段。
 
 ## 沟通方式
 
-默认提示词要求需要工具的任务在首次调用前简短说明，长任务在有重要发现、阻碍或较长时间无进展时更新，并在完成时提供独立完整的结果。回答详略随任务和用户明确偏好调整，个人资料与自定义指令仍然生效。进度是模型行为指导，不是定时器或强制生成保证。
+默认提示词要求需要工具的任务在首次调用前简短说明，长任务在有重要发现、阻碍或较长时间无进展时更新，并在完成时提供独立完整的结果。回答详略由用户在全局指令中设置，也可在当轮调整。进度是模型行为指导，不是定时器或强制生成保证。
 
 `replyStyle` 与 `workStyle` 已从配置和程序接口移除；历史配置读取时忽略旧字段，下次正常保存不再写入。显式完整 `systemPrompt` 仍由运行时原样使用，不追加默认沟通规则。
 
 ## 设计
 
-- [Prompt 三层分层与 SOUL.md / USER.md 迁移](../../docs/prompt-layering-design.md)
+- [上下文、全局指令与记忆](../../docs/context-memory-map.md)
 
 ## 测试
 

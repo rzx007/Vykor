@@ -1,7 +1,7 @@
 import type { Message, StreamingMessageClient, StreamMessageParams, ToolDefinition } from "@vykor/agent-contracts";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { describe, it, expect, vi } from "vitest";
 
 import {
@@ -52,59 +52,59 @@ it("keeps managed Shell log resources out of generic tool invocation context", a
   }
 });
 
-it("rebuilds the next request prompt from changed file-backed settings", async () => {
+it("reads changed global instructions and personal memory for the next request on a warm runtime", async () => {
+  const configDir = mkdtempSync(join(tmpdir(), "vykor-live-personalization-"));
+  vi.stubEnv("VYKOR_CONFIG_DIR", configDir);
   const prompts: string[] = [];
-  let configuration = {
-    revision: 0,
-    configuration: {
-      model: "model-a",
-      fastMode: false, settingsPrompt: "old instructions",
-    },
-  };
-  const runtime = await createVykorRuntime({
-    settings: {
-      ...BASE_SETTINGS,
-      systemPrompt: "old instructions",
-      fastMode: false,
-      sandbox: { enabled: false },
-    },
-    configuration: {
-      client: {
-        async *streamMessage(input) {
-          prompts.push(String(input.system));
-          yield { type: "complete" as const, stopReason: "end_turn" };
+  let fastMode = false;
+  try {
+    writeFileSync(join(configDir, "AGENTS.md"), "Old global instructions.");
+    writeFileSync(join(configDir, "USER.md"), "I use PowerShell.");
+    const runtime = await createVykorRuntime({
+      settings: {
+        ...BASE_SETTINGS,
+        systemPrompt: "Retired workbench instructions.",
+        fastMode: false,
+        sandbox: { enabled: false },
+      },
+      configuration: {
+        client: {
+          async *streamMessage(input) {
+            prompts.push(String(input.system));
+            yield { type: "complete" as const, stopReason: "end_turn" };
+          },
         },
       },
-    },
-    requestConfigurationStore: { read: async () => configuration },
-  });
-  try {
-    for await (const _ of runtime.queryEngine.submitMessage("first")) { /* consume */ }
-    configuration = {
-      revision: 1,
-      configuration: {
-        model: "model-a",
-        fastMode: true, settingsPrompt: "new instructions",
-      },
-    };
-    for await (const _ of runtime.queryEngine.submitMessage("second")) { /* consume */ }
-    expect(prompts[0]).toContain("# Communication During Work");
-    expect(prompts[0]).toContain("old instructions");
-    expect(prompts[1]).toContain("# Communication During Work");
-    expect(prompts[1]).toContain("Fast mode is enabled");
-    expect(prompts[1]).toContain("new instructions");
-    expect(prompts[1]).not.toContain("old instructions");
+      requestConfigurationStore: { read: async () => ({ revision: Number(fastMode), configuration: { model: "model-a", fastMode } }) },
+    });
+    try {
+      for await (const _ of runtime.queryEngine.submitMessage("first")) { /* consume */ }
+      fastMode = true;
+      writeFileSync(join(configDir, "AGENTS.md"), "New global instructions.");
+      writeFileSync(join(configDir, "USER.md"), "I use Bash.");
+      for await (const _ of runtime.queryEngine.submitMessage("second")) { /* consume */ }
+      expect(prompts[0]).toContain("Old global instructions.");
+      expect(prompts[0]).toContain("I use PowerShell.");
+      expect(prompts[0]).not.toContain("Retired workbench instructions.");
+      expect(prompts[1]).toContain("Fast mode is enabled");
+      expect(prompts[1]).toContain("New global instructions.");
+      expect(prompts[1]).toContain("I use Bash.");
+      expect(prompts[1]).not.toContain("I use PowerShell.");
+      expect(prompts[1]).not.toContain("Old global instructions.");
+    } finally {
+      await runtime.close();
+    }
   } finally {
-    await runtime.close();
+    vi.unstubAllEnvs();
+    rmSync(configDir, { recursive: true, force: true });
   }
 });
 
 it("rebuilds the prompt when a warm session explicitly clears its override", async () => {
   const prompts: string[] = [];
   let sessionPrompt = "old session instructions";
-  let settingsPrompt = "old settings instructions";
   const runtime = await createVykorRuntime({
-    settings: { ...BASE_SETTINGS, systemPrompt: settingsPrompt, sandbox: { enabled: false } },
+    settings: { ...BASE_SETTINGS, systemPrompt: "old workbench instructions", sandbox: { enabled: false } },
     configuration: {
       systemPrompt: sessionPrompt,
       client: {
@@ -116,16 +116,16 @@ it("rebuilds the prompt when a warm session explicitly clears its override", asy
     },
     requestConfigurationStore: { read: async () => ({
       revision: 0,
-      configuration: { model: "model-a", systemPrompt: sessionPrompt, settingsPrompt },
+      configuration: { model: "model-a", systemPrompt: sessionPrompt },
     }) },
   });
   try {
     for await (const _ of runtime.queryEngine.submitMessage("first")) { /* consume */ }
     sessionPrompt = "";
-    settingsPrompt = "new settings instructions";
     for await (const _ of runtime.queryEngine.submitMessage("second")) { /* consume */ }
-    expect(prompts[0]).toContain("old session instructions");
-    expect(prompts[1]).toContain("new settings instructions");
+    expect(prompts[0]).toBe("old session instructions");
+    expect(prompts[1]).toContain("# Communication During Work");
+    expect(prompts[1]).not.toContain("old workbench instructions");
     expect(prompts[1]).not.toContain("old session instructions");
   } finally {
     await runtime.close();

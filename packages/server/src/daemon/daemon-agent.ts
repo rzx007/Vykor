@@ -487,12 +487,6 @@ function createDaemonRequestConfigurationStore(input: {
         ) {
           throw new Error("settings.fastMode must be a boolean");
         }
-        if (
-          loaded.systemPrompt !== undefined &&
-          typeof loaded.systemPrompt !== "string"
-        ) {
-          throw new Error("settings.systemPrompt must be a string");
-        }
         lastValidSettings = loaded;
         lastReportedError = undefined;
       } catch (error) {
@@ -560,7 +554,6 @@ function createDaemonRequestConfigurationStore(input: {
             : runtime.systemPrompt !== undefined
               ? { systemPrompt: runtime.systemPrompt }
               : {}),
-        settingsPrompt: lastValidSettings?.systemPrompt,
         ...(lastValidSettings?.fastMode !== undefined
           ? { fastMode: lastValidSettings.fastMode }
           : {}),

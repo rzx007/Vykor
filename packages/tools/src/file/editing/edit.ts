@@ -54,7 +54,7 @@ export function createFileEditTool(host: FileToolHost = {}): ToolDefinition {
         const filePath = await resolveToolPathInContext(rawPath, context, "write");
         const operations = fileOperationsFor(context);
         return await withFileMutationLock(operations, [filePath], context, async () => {
-          if (managedPersistencePathKind(filePath, cwd)) return refused("Error: this is a managed persistence path. Use the Remember tool instead.", "policy");
+          if (managedPersistencePathKind(filePath, cwd)) return refused("Error: use Settings or the dedicated memory tool to edit a managed file.", "policy");
           if (isSystemPath(rawPath) || isSystemPath(filePath)) return refused(`Error: editing system directory files is not allowed: ${filePath}`, "policy");
           for (const operation of ["read", "write"] as const) {
             const denied = await sandboxPathError(filePath, cwd, operation, host.settings, context.environment, context.approvedWorkspacePaths);

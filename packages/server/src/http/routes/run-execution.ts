@@ -32,6 +32,7 @@ export interface RunExecutionRoutesContext {
   ordinaryPrompt?: ReturnType<typeof import("./ordinary-prompt.js").ordinaryPromptRoute>;
   access?: SessionAccess;
   libraryId?: string;
+  trustedPersonalMemorySource?(request: Request, sessionId: string, operation: "prompt" | "prompt.edit"): (() => void) | undefined;
   allowsEditAttachment?(sessionId: string, messageId: string, requestId: string, assetId: string): boolean;
 }
 
@@ -40,6 +41,7 @@ async function submitPrompt(
   body: Record<string, unknown>,
   traceId: string | undefined,
   interactiveChat = false,
+  assertPersonalMemorySource?: () => void,
 ): Promise<Response> {
   let input;
   try {
@@ -51,6 +53,7 @@ async function submitPrompt(
       ...parsed,
       ...(parsed.delivery !== "steer" ? { allowSessionLookup: true as const } : {}),
       ...(interactiveChat ? { interactiveChat: true as const } : {}),
+      ...(parsed.delivery !== "steer" && assertPersonalMemorySource ? { assertPersonalMemorySource } : {}),
       ...(observationTargetSessionId === undefined ? {} : { observationTargetSessionId }),
       traceId,
     };
@@ -87,7 +90,8 @@ export function createRunExecutionRoutes(
         const body = await readJson(c);
         if (context.access?.isScoped(c.req.raw) && context.ordinaryPrompt)
           return context.ordinaryPrompt(c.req.raw, sessionId, body, context.traces.get(c.req.raw));
-        return submitPrompt(input => context.application.admitPrompt(sessionId, input), body, context.traces.get(c.req.raw), true);
+        return submitPrompt(input => context.application.admitPrompt(sessionId, input), body, context.traces.get(c.req.raw), true,
+          context.trustedPersonalMemorySource?.(c.req.raw, sessionId, "prompt"));
       } catch (error) {
         return protocolValidationErrorResponse(error);
       }
@@ -148,6 +152,7 @@ export function createRunExecutionRoutes(
             throw new SessionAccessDenied(errorResponse(403, "Attachment does not belong to the original message"));
         } : undefined;
         authorize?.();
+        const assertPersonalMemorySource = context.trustedPersonalMemorySource?.(c.req.raw, sessionId, "prompt.edit");
         const admitted = await context.application.editLatestPrompt(sessionId, {
           id: body.id,
           items,
@@ -156,6 +161,7 @@ export function createRunExecutionRoutes(
           ...(outputSchema !== undefined ? { outputSchema } : {}),
           ...(isRecord(body.metadata) ? { metadata: body.metadata } : {}),
           interactiveChat: true,
+          ...(assertPersonalMemorySource ? { assertPersonalMemorySource } : {}),
           traceId: context.traces.get(c.req.raw),
           authorize,
         });

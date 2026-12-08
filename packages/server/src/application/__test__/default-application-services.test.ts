@@ -47,7 +47,7 @@ describe("default daemon application services", () => {
   });
   it("shows profile status and initializes missing personal prompt files", async () => {
     const profile = createDefaultProfileService();
-    expect((await profile.status()).report).toContain("SOUL.md: missing");
+    expect((await profile.status()).report).toContain("AGENTS.md: missing");
     expect((await profile.init()).report).toContain("Created: 2");
     expect((await profile.init()).report).toContain("Skipped existing: 2");
   });
@@ -91,7 +91,7 @@ describe("default daemon application services", () => {
 
     expect(status.report).toContain("Context status:");
     expect(status.report).toContain("| Source");
-    expect(status.report).toContain("SOUL.md");
+    expect(status.report).toContain("AGENTS.md (global)");
     expect(status.report).toContain("settings.systemPrompt");
     expect(status.report).toContain("Project Memory");
     expect(status.report).toContain("Credentials");

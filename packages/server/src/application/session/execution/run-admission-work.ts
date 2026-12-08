@@ -53,18 +53,29 @@ export function inputItems(input: {
   return input.items ? [...input.items] : [{ type: "text", text: input.content ?? "" }];
 }
 
+function hasExternalPromptContent(input: AdmitPromptInput): boolean {
+  return !!input.pluginAppContexts?.length ||
+    input.metadata?.transcriptVisibility === "hidden" || input.metadata?.approvalInstructionSource === "external";
+}
+
+export function personalMemorySourceForPrompt(input: AdmitPromptInput, computer?: ComputerPromptAuthorization) {
+  return !hasExternalPromptContent(input) && !input.scheduledRun && input.delivery !== "steer"
+    ? input.assertPersonalMemorySource ?? computer?.assertCurrent : undefined;
+}
+
 export async function admitPromptWork(
   options: RunAdmissionServiceOptions,
   sessionId: string,
   input: AdmitPromptInput,
   prioritizeObservation: () => void,
   computer?: ComputerPromptAuthorization,
+  personalMemory?: { bind(runId: string, source: () => void): void; revoke(runId: string): void },
 ): Promise<AdmitPromptResult | { completion: Promise<AdmitPromptResult> }> {
   const ordinary = input.ordinaryAdmission;
   ordinary?.assertCurrent();
   const targetRunId = input.expectedActiveRunId;
-  const allowsNativeImageChat = input.interactiveChat === true && !computer && !input.pluginAppContexts?.length &&
-    input.metadata?.transcriptVisibility !== "hidden" && input.metadata?.approvalInstructionSource !== "external";
+  const personalMemorySource = personalMemorySourceForPrompt(input, computer);
+  const allowsNativeImageChat = input.interactiveChat === true && !computer && !hasExternalPromptContent(input);
   if (targetRunId !== undefined && (input.attachments?.length || input.pluginAppContexts?.length)) {
     throw new SessionApplicationError(409, "Attachments and app context require a queued Run");
   }
@@ -193,6 +204,7 @@ export async function admitPromptWork(
         })
       : options.conversationTransactions.admitPromptWithRun(admission);
     computer?.bind({ sessionId, runId: admitted.run.id, inputId: admitted.input.id });
+    if (personalMemorySource) personalMemory?.bind(admitted.run.id, personalMemorySource);
     if (runMetadata.sessionHandoffAllowed === true) ordinary?.bindHandoff?.(admitted.run.id);
     options.events.publishSince(before);
     return {
@@ -249,6 +261,7 @@ export async function admitPromptWork(
       ...(allowsNativeImageChat ? { allowsNativeImageGeneration: true } : {}),
     }, targetRunId === undefined ? undefined : { expectedActiveRunId: targetRunId });
     if (steered.merged && steered.activeRunId) {
+      personalMemory?.revoke(steered.activeRunId);
       options.events.publishSince(before);
       if (targetRunId !== undefined) prioritizeObservation();
       const completion = steered.delivery.then(delivered => {

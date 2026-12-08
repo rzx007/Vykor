@@ -57,6 +57,7 @@ export type {
   RuntimeEnvironmentCheck, RuntimeEnvironmentConfig, RuntimeEnvironmentSettingsSnapshot, SaveRuntimeEnvironmentInput,
   SavedApprovalSummary, SettingsPreferences, UpdateSettingsPreferences,
   PersonalizationManagementSnapshot, PersonalizationMemoryPreferences, UpdatePersonalizationInput,
+  GlobalInstructionsSnapshot, PersonalTextSnapshot, SavePersonalTextInput,
   ClearMemoryInput, FactReplacementResult, MemoryEntryRecord, MemoryListResponse, MemoryRevision,
   ProjectFactRecord, StartDreamResponse, UpdateMemoryEntryInput,
   GitReviewChangedFile, GitReviewChangesOptions, GitReviewChangesResult, GitReviewDiffScope, GitReviewFileDiffOptions,

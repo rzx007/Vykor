@@ -12,12 +12,12 @@
 
 | 来源 | 存放位置 | 什么时候写入 | 哪里注入/读取 | 作用 |
 | --- | --- | --- | --- | --- |
-| `SOUL.md` | `$VYKOR_CONFIG_DIR/SOUL.md`，默认 `~/.vykor/SOUL.md` | `/profile init` 创建模板；之后用户手动编辑 | `buildPromptLayers()` 的 stable identity slot | 定义 agent 默认身份、语气、长期行为风格 |
-| `USER.md` | `$VYKOR_CONFIG_DIR/USER.md`，默认 `~/.vykor/USER.md` | `/profile init` 创建模板；用户手动编辑；pending 更新审批后合并 | `buildPromptLayers()` 的 volatile `# User Profile` | 记录用户长期偏好，例如语言、回复风格、工作流习惯 |
+| 全局 `AGENTS.md` | `$VYKOR_CONFIG_DIR/AGENTS.md`，默认 `~/.vykor/AGENTS.md` | 「设置 → 全局指令」或 `/profile init` | context 层。文件缺失时读取同目录旧 `SOUL.md` | 设置跨项目的身份、语气、详略和协作默认值 |
+| 个人记忆 | `$VYKOR_CONFIG_DIR/USER.md`，默认 `~/.vykor/USER.md` | 「设置 → 记忆」、聊天显式要求或批准候选更新 | volatile 层，每次构建请求时读取 | 记录常用 Shell、语言等跨项目偏好 |
 | `user_profile_pending/*.json` | `$VYKOR_CONFIG_DIR/user_profile_pending/` | `queueUserProfileUpdate()` 生成候选更新 | 不直接注入；`approvePendingUserProfileUpdate()` 后才合并进 `USER.md` | 防止自动抽取直接改用户档案，保留人工审批边界 |
 | local rules | `$VYKOR_CONFIG_DIR/local_rules/projects/<project>-<hash>/facts.json` 和 `rules.md` | daemon root Run 成功收尾后从用户消息正则抽取；`/remember` 也会触发；`/facts replace` 可显式替换 | `buildPromptLayers()` 按 cwd 从本项目 `facts.json` 中有来源且未被取代的条目生成 volatile local environment rules | 记录本项目环境事实，例如 SSH 主机、IP、路径、conda 环境、API endpoint |
-| Project Instructions | 当前 cwd 向上查找 `CLAUDE.md`、`.claude/CLAUDE.md`、`.claude/rules/*.md` | 用户或项目维护者手动写入 | `loadClaudeMdPrompt()` 组装成 `# Project Instructions`，进入 context 层 | 当前项目的构建、测试、协作和代码规范 |
-| `settings.systemPrompt` | `$VYKOR_CONFIG_DIR/settings.json`，也可由 CLI/session runtime 传入 | `/config`、CLI 参数或前端 runtime metadata 更新 | `buildPromptLayers()` 的 `# Custom Instructions` | 当前用户配置的额外系统指令，不替换基础 identity/invariant guidance |
+| Project Instructions | 当前 cwd 向上查找 `AGENTS.md`、`CLAUDE.md`、`.claude/CLAUDE.md`、`.claude/rules/*.md` | 用户或项目维护者手动写入 | `loadClaudeMdPrompt()` 组装成 `# Project Instructions`，进入 context 层 | 当前项目的构建、测试、协作和代码规范 |
+| 旧工作台自定义指令 | `$VYKOR_CONFIG_DIR/settings.json` 的 `systemPrompt` | 保留原有数据 | 「设置 → 全局指令」提供只读预览 | 用户自行选择要合入全局指令的内容 |
 | Environment facts | 运行时动态生成，不单独落盘 | 每次构建 system prompt 时计算 | `formatEnvironmentSection()` 进入 stable 层 | 告诉模型当前 OS、cwd、home、git branch、真实 shell launcher 和命令规则 |
 | Permission/Fast/Reasoning | settings 或 session runtime metadata | `/plan`、权限模式切换、settings 更新、创建 session 时写入 metadata | `buildPromptLayers()` stable 层 | 让模型知道当前权限模式、是否 fast mode、reasoning effort/passes |
 | Available Skills | skills/plugin discovery 结果 | 启动或刷新 runtime 时发现 | `buildPromptLayers()` stable 层 | 告诉模型当前可用 skill 及其描述 |
@@ -37,7 +37,7 @@
 
 ```text
 stable
-  SOUL.md or default identity
+  default identity
   invariant guidance
   Environment
   Permission Mode
@@ -46,7 +46,7 @@ stable
   Delegation Guidance
 
 context
-  Custom Instructions
+  Global Instructions
   Project Instructions
 
 volatile
@@ -59,9 +59,9 @@ volatile
 
 ## 各条线的职责边界
 
-### `SOUL.md`
+### 全局 `AGENTS.md`
 
-`SOUL.md` 只回答“这个 agent 默认应该是什么样”。适合写：
+全局指令决定助手在项目之间延续的默认习惯。
 
 - 默认语气
 - 回答风格
@@ -77,11 +77,15 @@ volatile
 
 入口：
 
-- 读取：`loadSoulMd()`
+- 读取与保存由 `readGlobalInstructions()`、`saveGlobalInstructions()` 处理，运行时通过 `loadGlobalInstructions()` 加载。
 - 诊断：`inspectPersonalPromptFiles()`
 - 初始化：`initializePersonalPromptFiles()`
 
-### `USER.md`
+缺少全局 `AGENTS.md` 时，模型可读取旧 `SOUL.md`。设置中可预览原文并保存到全局 `AGENTS.md`。空文件也算已配置，清空后不会再读取旧人格。两个文件都存在时，旧内容供用户手动合入。历史设置和会话中遗留的 `replyStyle` 会在读取时忽略。
+
+权限与安全规则始终生效。在适用范围内，当前用户明确要求优先于项目的工作流偏好，项目规则优先于全局默认。项目内子目录规则只在自己的范围内优先。显式提供的完整会话提示词继续沿用宿主的覆盖约定。
+
+### 个人记忆（`USER.md`）
 
 `USER.md` 只回答“这个用户长期偏好什么”。适合写：
 
@@ -90,7 +94,11 @@ volatile
 - 是否希望先给风险点
 - 常用工作流习惯
 
-它不应该由自动抽取静默改写。自动候选应先进 `user_profile_pending/*.json`，审批后再合并。个人提示文件在读入和受管写入时会检查明显的凭据值；命中时不注入提示词，诊断不回显原值。
+「设置 → 记忆」显示个人记忆全文，可修改、清空后保存。保存会核对读取版本。并发修改时保留草稿，重新读取后可对照当前内容。切换后台连接时重新加载目标文件。
+
+受信会话用 `EditPersonalMemory` 新增、更正或删除个人记忆，独立于项目记忆开关。更正和删除只在恰好一处完整行匹配时提交，重叠的匹配也算多处。宿主在写入前复查连接、会话、本轮输入和工具权限。追加指令后需新发一轮，第三方应用、后台任务和恢复的 Run 不继承这项授权。原有的 `Remember` 仍支持项目记忆和兼容的个人记忆追加。
+
+设置和聊天共用文件锁，在同目录写临时文件后原子替换。文件读取和受管写入共用内容检查，明显凭据值会被拦截，诊断不回显原值。编辑器可读全文，模型每次请求最多读取全局指令 12,000 字符和个人记忆 8,000 字符。既有的候选更新仍需批准后才能合并。
 
 入口：
 
@@ -229,17 +237,17 @@ Session runtime history 存 daemon 会话的完整运行状态，包括 sessions
 | Project Memory auto extract | 每轮成功结束后，受 `memory.autoExtractEnabled` 控制 | 是 | 是 |
 | auto dream memory consolidation | 满足配置阈值后，受 `memory.autoDreamEnabled` 控制 | 是 | 是 |
 | `USER.md` | 不应自动直接写入 | 不适用 | 不适用 |
-| `SOUL.md` | 不应自动写入 | 不适用 | 不适用 |
+| 全局 `AGENTS.md` | 由用户设置 | 不适用 | 不适用 |
 
 ## 哪些会进模型上下文
 
 | 来源 | 常规 system prompt | per-turn 临时注入 | compact-only | 不进 prompt |
 | --- | --- | --- | --- | --- |
-| `SOUL.md` | 是 | 否 | 否 | 否 |
+| 全局 `AGENTS.md`，缺失时回退旧 `SOUL.md` | 是 | 否 | 否 | 否 |
 | `USER.md` | 是 | 否 | 否 | 否 |
 | local rules 有效且未命中凭据检查的事实 | 是 | 否 | 否 | 否 |
 | Project Instructions | 是 | 否 | 否 | 否 |
-| `settings.systemPrompt` | 是 | 否 | 否 | 否 |
+| 旧 `settings.systemPrompt` | 否 | 否 | 否 | 否 |
 | Environment/Permission/Skills | 是 | 否 | 否 | 否 |
 | Project Memory | 仅 preview 或显式 `memoryContent` | 是 | 否 | 否 |
 | Session Memory checkpoint | 否 | 否 | 是 | 否 |
@@ -253,11 +261,11 @@ Session runtime history 存 daemon 会话的完整运行状态，包括 sessions
 
 1. `/context status`：先看每条上下文/记忆线的加载状态、写入时机和注入位置。
 2. `/context` 或 context preview：看最终 prompt 分层和内容预览。
-3. `/profile status`：看 `SOUL.md` / `USER.md` 是否 loaded、blocked、truncated。
+3. `/profile status`：查看全局指令和个人记忆的加载、拦截与截断状态。
 4. `/facts list`：看当前项目的事实、来源与取代状态；`/context status` 显示有效数量或不可读状态。文件位于 `~/.vykor/local_rules/projects/<项目>-<hash>/facts.json`。
 5. `/memory list` / `/memory show <id>`：看项目长期记忆。
 6. 当前 repo 的 `CLAUDE.md`、`.claude/CLAUDE.md`、`.claude/rules/*.md`。
-7. `settings.json`：看 `systemPrompt`、memory 开关、权限模式。
+7. `settings.json`：查看旧自定义指令、项目记忆开关和权限模式。
 8. compact 问题再查 `data/session-memory/<project>-<hash>/<sessionId>.md`。
 
 ## 维护原则

@@ -156,7 +156,7 @@ export function PersonalizationMemoryManagement() {
     >
       <div className="flex items-center justify-between">
         <h2 id="personalization-memory" className="text-[15px] font-semibold">
-          记忆与项目指令
+          项目记忆
         </h2>
         <Button
           variant="ghost"
@@ -167,7 +167,7 @@ export function PersonalizationMemoryManagement() {
         </Button>
       </div>
       <label className="flex items-center justify-between gap-3 text-sm">
-        编辑范围
+        项目与默认整理设置
         <Select
           value={projectId ?? "global"}
           disabled={busy || editing}
@@ -299,9 +299,8 @@ export function PersonalizationMemoryManagement() {
               移除项目覆盖
             </Button>
           )}
-          <p className="text-xs text-muted-foreground">不影响 SOUL.md、USER.md 或环境信息。</p>
           {!projectId ? (
-            <p className="text-sm text-muted-foreground">请选择项目。</p>
+            <p className="text-sm text-muted-foreground">选择项目后可查看它的指令、记忆条目和整理记录。</p>
           ) : (
             <>
               <div className="space-y-2">

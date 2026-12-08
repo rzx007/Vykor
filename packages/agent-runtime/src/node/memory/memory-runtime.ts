@@ -229,7 +229,7 @@ function hasMemoryWrites(
   for (const toolUse of activity.toolUses) {
     const input = toolUse.input as Record<string, unknown>;
     if (
-      toolUse.name === "Remember" ||
+      toolUse.name === "Remember" || toolUse.name === "EditPersonalMemory" ||
       isMemoryWriteToolCall(toolUse.name, input, memoryDir, cwd)
     ) {
       memoryWriteIds.add(toolUse.id);
