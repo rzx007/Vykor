@@ -166,6 +166,7 @@ export interface VykorServerOptions {
   /** Allow BrowserDeveloper for a trusted host that implements executeDeveloper. Defaults to false. */
   enableBrowserDeveloper?: boolean;
   deferBackgroundActivation?: boolean;
+  prepareEventStorage?: boolean;
   services?: VykorServerServices;
   version?: string;
   logger?: StructuredLogger;
@@ -249,6 +250,7 @@ export class VykorHttpServer {
         outsideProjectWorkspaceRoot: options.outsideProjectWorkspaceRoot,
         channelsWorkspaceRoot: options.channelsWorkspaceRoot,
         deferBackgroundActivation: options.deferBackgroundActivation,
+        prepareEventStorage: options.prepareEventStorage,
         createAgent: options.createAgent,
         browserHost: options.browserHost ?? this.browserBridge,
         enableBrowserDeveloper: options.enableBrowserDeveloper,

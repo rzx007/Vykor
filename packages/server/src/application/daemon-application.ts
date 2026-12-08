@@ -177,6 +177,7 @@ export interface DaemonApplicationOptions {
   getSettingsForCwd?: (cwd: string) => Promise<Settings>;
   executionSurface?: "desktop_managed" | "cli_advanced";
   deferBackgroundActivation?: boolean;
+  prepareEventStorage?: boolean;
   /** Root for projectless schedules; embedded channels use its channels/ subdirectory unless overridden. */
   outsideProjectWorkspaceRoot?: string;
   /** Complete channel workspace root. Product hosts pass the selected data root's channels directory. */
@@ -1491,11 +1492,12 @@ export class DaemonApplication implements DurableAgentApplication {
   }
 }
 
-export function applicationOwnerClaim(options: Pick<DaemonApplicationOptions, "ownerId" | "ownerStaleAfterMs" | "ownerProcessAlive">): Parameters<typeof SessionStore.openForApplication>[1] {
+export function applicationOwnerClaim(options: Pick<DaemonApplicationOptions, "ownerId" | "ownerStaleAfterMs" | "ownerProcessAlive" | "prepareEventStorage">): Parameters<typeof SessionStore.openForApplication>[1] {
   return {
     ownerId: options.ownerId ?? `daemon:${process.pid}:${randomUUID()}`,
     pid: process.pid,
     staleAfterMs: options.ownerStaleAfterMs ?? 30_000,
+    prepareEventStorage: options.prepareEventStorage,
     canTakeOver: current => !(options.ownerProcessAlive ?? isProcessAlive)(current.pid),
   };
 }

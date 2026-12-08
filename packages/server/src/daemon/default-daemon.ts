@@ -32,6 +32,7 @@ export type VykorDaemonOptions = Pick<
   | "enableBrowserDeveloper"
   | "desktopComputerToken"
   | "deferBackgroundActivation"
+  | "prepareEventStorage"
 >;
 
 /** Starts the opinionated daemon application with all standard resource services installed. */

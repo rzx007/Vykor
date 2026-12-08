@@ -149,6 +149,7 @@ interface ApplicationOwnerClaim {
   pid: number;
   staleAfterMs: number;
   now?: number;
+  prepareEventStorage?: boolean;
   /** When supplied, takeover requires independent confirmation the old process cannot write. */
   canTakeOver?: (current: ApplicationOwnerLease) => boolean;
 }
@@ -211,7 +212,7 @@ export class SessionStore {
     try {
       return database.connection.transaction(() => {
         const owner = claimApplicationOwner(database, claim);
-        const store = new SessionStore(options, { database, owner });
+        const store = new SessionStore(options, { database, owner, prepareEventStorage: claim.prepareEventStorage });
         const lease = store.heartbeatApplicationOwner(owner, claim.now ?? Date.now());
         store.initialOwnerLease = lease;
         return { store, lease };
@@ -222,7 +223,7 @@ export class SessionStore {
     }
   }
 
-  constructor(options: SessionStoreOptions, owned?: { database: SessionDatabase; owner: ApplicationOwnerLease }) {
+  constructor(options: SessionStoreOptions, owned?: { database: SessionDatabase; owner: ApplicationOwnerLease; prepareEventStorage?: boolean }) {
     const database = owned?.database ?? SessionDatabase.open(options);
     this.path = database.path;
     this.libraryId = database.libraryId;
@@ -254,7 +255,7 @@ export class SessionStore {
         eventSequence: DurableEventSequence.load(
           database.orm,
           loadedState,
-          owned?.database,
+          owned?.prepareEventStorage === false ? undefined : owned?.database,
         ),
         deltaCheckpoint,
         atomic: (work) => this.coordinator.atomic(work),
@@ -421,7 +422,8 @@ export class SessionStore {
       // same write lock as the claim, before startup recovery can inspect state.
       const state = new SqliteChatPersistence(this.databaseKernel).load();
       this.storage.chatPersistence?.restoreTemporaryState(state);
-      const eventSequence = DurableEventSequence.load(this.orm, state, this.databaseKernel);
+      const eventSequence = DurableEventSequence.load(this.orm, state,
+        input.prepareEventStorage === false ? undefined : this.databaseKernel);
       const lease = { ...owner, heartbeatAt: input.now ?? Date.now() };
       this.orm.update(applicationOwners).set({ heartbeatAt: lease.heartbeatAt })
         .where(eq(applicationOwners.key, "application")).run();
@@ -830,7 +832,9 @@ function claimApplicationOwner(database: SessionDatabase, claim: ApplicationOwne
   };
   orm.insert(applicationOwners).values({ key: "application", ...lease })
     .onConflictDoUpdate({ target: applicationOwners.key, set: lease }).run();
-  connection.exec("CREATE INDEX IF NOT EXISTS session_event_type_session_seq_idx ON session_event(type, session_id, seq)");
+  if (claim.prepareEventStorage !== false) {
+    connection.exec("CREATE INDEX IF NOT EXISTS session_event_type_session_seq_idx ON session_event(type, session_id, seq)");
+  }
   return lease;
 }
 
