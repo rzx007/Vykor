@@ -31,6 +31,13 @@ function rowButton(scope: HTMLElement, text: string): HTMLButtonElement {
 
 beforeEach(() => {
   store.state = { selectedProject: { path: "D:/repo" } }
+  vi.stubGlobal("desktop", {
+    git: {
+      changes: vi.fn().mockResolvedValue({
+        rootPath: "D:/repo", files: [], totalAdditions: 0, totalDeletions: 0,
+      }),
+    },
+  })
   ;(
     globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
@@ -44,6 +51,7 @@ afterEach(() => {
   container.remove()
   resetGitChangesQueryCacheForTests()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean })
     .IS_REACT_ACT_ENVIRONMENT
 })
