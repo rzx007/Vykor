@@ -18,7 +18,8 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@renderer/components/ui/dialog"
-import { pluginErrorMessage } from "@renderer/lib/plugin-error"
+import { PLUGIN_UPDATE_BUSY_MESSAGE, pluginErrorMessage } from "@renderer/lib/plugin-error"
+import { toast } from "@renderer/lib/toast"
 import { useSidebarConnection, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { CircleCheck, Plus, RefreshCw, Settings2 } from "lucide-react"
 import { Skeleton } from "@renderer/components/ui/skeleton"
@@ -167,7 +168,9 @@ export function Marketplace({
     const current = generation.current
     operationEntry.current = owner
     setOperation(result)
-    if (result.status === "installed") {
+    if (result.status === "failed" && result.code === "plugin_marketplace_plugin_in_use") {
+      toast.info(PLUGIN_UPDATE_BUSY_MESSAGE)
+    } else if (result.status === "installed") {
       if (owner?.plugin.componentTypes.includes("desktop")) {
         notify(`${result.message} 使用入口见插件详情。`)
       } else notify(result.message)

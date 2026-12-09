@@ -2,6 +2,7 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { setToastDispatcher } from "@renderer/lib/toast"
 import { Marketplace } from "../marketplace"
 
 let connection: unknown
@@ -126,6 +127,7 @@ describe("marketplace browsing", () => {
   afterEach(async () => {
     await act(async () => root.unmount())
     document.body.innerHTML = ""
+    setToastDispatcher(null)
     vi.unstubAllGlobals()
   })
   it("uses an already installed plugin example after reopening the marketplace", async () => {
@@ -281,6 +283,29 @@ describe("marketplace browsing", () => {
     expect(host.textContent).not.toContain("作者暂未提供")
     expect(host.textContent).not.toContain("与当前版本兼容")
     expect(api.marketplacePreview).not.toHaveBeenCalled()
+  })
+  it.each([
+    { code: "plugin_marketplace_plugin_in_use", info: true },
+    { code: "plugin_marketplace_install_failed", info: false },
+  ])("keeps a failed update receipt and only shows an info toast for the in-use code ($code)", async ({ code, info }) => {
+    const showToast = vi.fn(() => "toast")
+    setToastDispatcher({ showToast, updateToast: vi.fn(), dismissToast: vi.fn() })
+    const message = "这个插件仍在使用，请稍后重试。"
+    api.marketplaceInstall.mockResolvedValue({ status: "failed", code, message })
+
+    await render()
+    await click("查看 测试插件 详情")
+    await click("更新")
+    await click("确认安装")
+
+    if (info) {
+      expect(showToast).toHaveBeenCalledExactlyOnceWith({ status: "info", title: "插件正在使用，等当前任务结束后再更新。" })
+    } else {
+      expect(showToast).not.toHaveBeenCalled()
+    }
+    expect(host.querySelector("summary")?.textContent).toContain(message)
+    expect(host.textContent).toContain("1.0.0")
+    expect(onInstalledSnapshot).not.toHaveBeenCalled()
   })
   it("waits for the confirmed receipt, refreshes detail state, and keeps another source's identical ID separate", async () => {
     const notify = vi.fn()
