@@ -31,31 +31,32 @@ export class StandaloneSkillCatalog {
 
   constructor(private readonly onError: (path: string, error: unknown) => void) {}
 
-  get(cwd: string, projectRoot?: string, loaded?: readonly SkillDefinition[]): readonly SkillDefinition[] | undefined {
+  start(cwd: string, projectRoot?: string): void {
     if (this.closed) return;
-    const key = JSON.stringify([pathKey(resolve(cwd)), pathKey(resolve(projectRoot ?? cwd))]);
-    let scope = this.workspaces.get(key);
-    if (!scope) {
-      scope = {};
-      this.workspaces.set(key, scope);
-      const requested = scope;
-      void findProjectSkillDirs(cwd, projectRoot).then(projectDirs => {
-        if (this.closed) return;
-        const directories = new Map<string, { root: SkillRoot; source: "user" | "project" }>();
-        const add = (directory: string, source: "user" | "project") => {
-          const root = this.watchRoot(directory);
-          directories.delete(pathKey(root.path));
-          directories.set(pathKey(root.path), { root, source });
-        };
-        for (const directory of [...standardUserSkillDirs(), this.personalRoot]) add(directory, "user");
-        for (const directory of projectDirs) add(directory, "project");
-        requested.roots = [...directories.values()];
-      }).catch(error => {
-        this.workspaces.delete(key);
-        this.onError(cwd, error);
-      });
-    }
-    if (!scope.roots) return;
+    const key = workspaceKey(cwd, projectRoot);
+    if (this.workspaces.has(key)) return;
+    const scope: WorkspaceScope = {};
+    this.workspaces.set(key, scope);
+    void findProjectSkillDirs(cwd, projectRoot).then(projectDirs => {
+      if (this.closed) return;
+      const directories = new Map<string, { root: SkillRoot; source: "user" | "project" }>();
+      const add = (directory: string, source: "user" | "project") => {
+        const root = this.watchRoot(directory);
+        directories.delete(pathKey(root.path));
+        directories.set(pathKey(root.path), { root, source });
+      };
+      for (const directory of [...standardUserSkillDirs(), this.personalRoot]) add(directory, "user");
+      for (const directory of projectDirs) add(directory, "project");
+      scope.roots = [...directories.values()];
+    }).catch(error => {
+      this.workspaces.delete(key);
+      this.onError(cwd, error);
+    });
+  }
+
+  get(cwd: string, projectRoot?: string, loaded?: readonly SkillDefinition[]): readonly SkillDefinition[] | undefined {
+    const scope = this.workspaces.get(workspaceKey(cwd, projectRoot));
+    if (!scope?.roots) return;
     const ready = scope.roots.every(({ root }) => root.skills !== undefined);
     if (!ready && !loaded) return;
     if (scope.published?.revision === this.revision) return scope.published.skills;
@@ -85,7 +86,12 @@ export class StandaloneSkillCatalog {
   }
 
   forRun(cwd: string, projectRoot?: string): (loaded: readonly SkillDefinition[]) => readonly SkillDefinition[] {
-    return loaded => this.get(cwd, projectRoot, loaded) ?? loaded.filter(skill => this.isAvailable(skill));
+    return loaded => {
+      const skills = this.get(cwd, projectRoot, loaded);
+      if (skills) return skills;
+      this.start(cwd, projectRoot);
+      return loaded.filter(skill => this.isAvailable(skill));
+    };
   }
 
   private isAvailable(skill: SkillDefinition): boolean {
@@ -199,6 +205,10 @@ async function isDirectory(path: string): Promise<boolean> {
 
 function pathKey(path: string): string {
   return process.platform === "win32" ? path.toLowerCase() : path;
+}
+
+function workspaceKey(cwd: string, projectRoot?: string): string {
+  return JSON.stringify([pathKey(resolve(cwd)), pathKey(resolve(projectRoot ?? cwd))]);
 }
 
 function isWithin(path: string, root: string): boolean {

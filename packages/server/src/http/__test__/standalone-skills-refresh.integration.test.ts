@@ -9,6 +9,7 @@ import type { Settings } from "@vykor/host-config";
 import { CURRENT_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "@vykor/protocol";
 import { expect, it, vi } from "vitest";
 import { zipPluginFixture } from "../../../test-helpers/plugin-archive-fixture.js";
+import { createDefaultContextService } from "../../application/default-services/memory/context-service.js";
 import { createSkillManagementService } from "../../application/skills/skill-management-service.js";
 import { VykorHttpServer } from "../server.js";
 import { openDesktopDocument } from "./desktop-document-fixture.js";
@@ -172,6 +173,102 @@ it("updates installed, edited, and removed standalone skills on the same Agent",
   } finally {
     unblockScan.resolve();
     scans.mockRestore();
+    try { await document?.close(); await server.close(); }
+    finally { vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); }
+  }
+}, 30_000);
+
+it("starts watching standalone skills when the desktop opens a session before its first prompt", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vykor-prewarmed-skills-"));
+  const cwd = join(root, "project");
+  const skillDir = join(cwd, ".vykor", "skills", "prewarmed-skill");
+  const skillPath = join(skillDir, "SKILL.md");
+  const skill = (description: string, body: string) => `---\nname: prewarmed-skill\ndescription: ${description}\n---\n${body}\n`;
+  const initial = "Original prewarmed instructions";
+  const updated = "Edited before the first prompt";
+  const initialBody = "Instructions from the original file.";
+  const updatedBody = "Instructions from the edited file.";
+  await mkdir(skillDir, { recursive: true });
+  await writeFile(skillPath, skill(initial, initialBody));
+  vi.stubEnv("VYKOR_CONFIG_DIR", join(root, "config"));
+  vi.stubEnv("VYKOR_DATA_DIR", join(root, "data"));
+  vi.stubEnv("VYKOR_DISABLE_MODELS_FETCH", "1");
+
+  const settings: Settings = {
+    model: "fixture", provider: "fixture", apiFormat: "openai", maxTurns: 2,
+    permission: { mode: "ask", autoApproveTools: ["Skill"] },
+    memory: { enabled: false }, sandbox: { enabled: false },
+    customProviders: [{ id: "fixture", displayName: "Fixture", baseUrl: "https://gateway.invalid/v1", apiFormat: "openai",
+      models: [{ id: "fixture", displayName: "Fixture" }] }],
+  };
+  const token = "prewarmed-skills-test";
+  let agentCount = 0;
+  const systemPrompts: string[] = [];
+  let skillResult: string | undefined;
+  const server = new VykorHttpServer({
+    token, settings, storePath: join(root, "sessions.db"), deferBackgroundActivation: true, logger: () => {},
+    services: { context: createDefaultContextService({ current: settings }) },
+    async createAgent({ options }) {
+      const agent = await createDefaultNodeAgent({ ...options, client: { async *streamMessage(params) {
+        systemPrompts.push(String(params.system));
+        const result = params.messages.find(message => message.type === "tool_result" && message.toolUseId === "load-skill");
+        if (!result || result.type !== "tool_result") {
+          yield { type: "tool_use_start", toolUse: { type: "tool_use", id: "load-skill", name: "Skill", input: { name: "prewarmed-skill" } } };
+          yield { type: "complete", stopReason: "tool_use" };
+          return;
+        }
+        skillResult = result.content.map(part => part.type === "text" ? part.text : "").join("\n");
+        yield { type: "text_delta", delta: "Reply" };
+        yield { type: "complete", stopReason: "end_turn" };
+      } } });
+      agentCount++;
+      return { agent, host: agent.host };
+    },
+  });
+  let document: Awaited<ReturnType<typeof openDesktopDocument>> | undefined;
+  try {
+    const { url } = await server.listen();
+    const project = await server.application.projects.inspect(cwd);
+    const session = server.store.sessions.create({ id: randomUUID(), projectId: project.id, cwd, model: "fixture",
+      metadata: { runtime: { provider: "fixture", model: "fixture" } } });
+    document = await openDesktopDocument(url, token, "vykor-desktop://app", [project.id]);
+    const headers = {
+      ...document.headers, authorization: `Bearer ${token}`, [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION),
+    };
+    expect(agentCount).toBe(0);
+    const opened = await server.app.request(`/session-sidebar/composer-catalog?sessionId=${session.id}`, { headers });
+    const catalog = await opened.json();
+    expect(opened.status, JSON.stringify(catalog)).toBe(200);
+    expect(catalog).toMatchObject({
+      commands: expect.arrayContaining([expect.objectContaining({ name: "/prewarmed-skill", description: initial })]),
+      contextUsage: { source: "live_assembly" },
+    });
+    expect(agentCount).toBe(1);
+    expect(systemPrompts).toHaveLength(0);
+
+    const waitForSkill = (description: string) => vi.waitFor(() => expect(server.application.resolveStandaloneSkills?.(cwd, project.path)
+      ?.find(item => item.name === "prewarmed-skill")).toMatchObject({ path: skillPath, description }), { timeout: 5000 });
+    await waitForSkill(initial);
+    await writeFile(skillPath, skill(updated, updatedBody));
+    await waitForSkill(updated);
+    expect(systemPrompts).toHaveLength(0);
+
+    const submitted = await server.app.request(`/sessions/${session.id}/prompts`, {
+      method: "POST", headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ libraryID: server.store.libraryId, id: `ordinary-${randomUUID()}`,
+        items: [{ type: "text", text: "Use the prewarmed skill." }] }),
+    });
+    const receipt = await submitted.json() as { runID: string };
+    expect(submitted.status, JSON.stringify(receipt)).toBe(202);
+    await expect(server.application.runControl.awaitRun(session.id, receipt.runID, { timeoutMs: 10_000 }))
+      .resolves.toMatchObject({ status: "completed", output: "Reply" });
+    expect(agentCount).toBe(1);
+    expect(systemPrompts).toHaveLength(2);
+    expect(systemPrompts[0]).toContain(updated);
+    expect(systemPrompts[0]).not.toContain(initial);
+    expect(skillResult).toContain(updatedBody);
+    expect(skillResult).not.toContain(initialBody);
+  } finally {
     try { await document?.close(); await server.close(); }
     finally { vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); }
   }

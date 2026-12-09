@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { isWorkMode, normalizeApprovalMode } from "@vykor/host-config";
 import { isOrdinarySessionReadTarget, type JobReadResult, type SessionRecord } from "@vykor/protocol";
+import type { SkillDefinition } from "@vykor/skills";
 import type { ContextService, ModelService } from "../../application/settings-api.js";
 import type { DaemonControlService } from "../../application/control/index.js";
 import type { SessionCommandService, UpdateSessionCommand } from "../../application/session/session-command-service.js";
@@ -19,6 +20,7 @@ export function createOrdinarySessionOperationsRoutes(context: {
   sessionHandoff?: SessionHandoffService;
   getSession(id: string): SessionRecord | undefined;
   projectSkillRoot?(sessionId: string, cwd: string): string | undefined;
+  resolveStandaloneSkills?(cwd: string, projectRoot?: string): readonly SkillDefinition[] | undefined;
   forkReceipt(id: string): string | undefined;
   recordForkReceipt(session: SessionRecord, fingerprint: string): void;
   children(id: string): SessionRecord[];
@@ -128,8 +130,10 @@ export function createOrdinarySessionOperationsRoutes(context: {
       const lease = sessionId ? context.control.acquireComposerCatalogUsage(sessionId, cwd) : undefined;
       try {
         const projectSkillRoot = sessionId ? context.projectSkillRoot?.(sessionId, cwd) : undefined;
+        const standaloneSkills = context.resolveStandaloneSkills?.(cwd, projectSkillRoot);
         const catalog = await context.contextService.composerCatalog({ cwd,
           ...(lease && sessionId ? { sessionId } : {}), ...(projectSkillRoot ? { projectSkillRoot } : {}),
+          ...(standaloneSkills ? { standaloneSkills } : {}),
         });
         return sessionId && !lease ? { ...catalog, contextUsage: null } : catalog;
       } finally { lease?.release(); }

@@ -35,12 +35,17 @@ function resultText(result: ToolResultMessage) {
 
 it.each(["attachment", "path"] as const)("installs a wrapped ZIP from %s and loads its body in the original chat", async (source) => {
   const directory = mkdtempSync(join(tmpdir(), "vykor-chat-skill-zip-"));
+  const config = join(directory, "config");
+  vi.stubEnv("VYKOR_CONFIG_DIR", config);
+  vi.stubEnv("VYKOR_DATA_DIR", join(config, "data"));
   const projectPath = join(directory, "project");
   mkdirSync(projectPath);
   const path = join(directory, "downloaded skill.zip");
   const scope = source === "attachment" ? "personal" : "project";
   const installed = join(scope === "personal" ? getSkillsDir() : join(getProjectConfigDir(projectPath), "skills"), name);
   const skillPath = join(installed, "SKILL.md");
+  const personalSkillDirectory = join(getSkillsDir(), name);
+  const personalSkillPath = join(personalSkillDirectory, "SKILL.md");
   const installPrompt = source === "attachment" ? "安装这个技能" : `安装 ${path} 到当前项目`;
   const invokePrompt = `请调用 ${name}`;
   const token = "chat-skill-integration";
@@ -92,13 +97,16 @@ it.each(["attachment", "path"] as const)("installs a wrapped ZIP from %s and loa
 
   let desktop: Awaited<ReturnType<typeof openDesktopDocument>> | undefined;
   try {
-    const { url } = await server.listen();
     if (source === "path") {
+      // Identical personal instructions must not stand in for the project installation.
+      mkdirSync(personalSkillDirectory, { recursive: true });
+      writeFileSync(personalSkillPath, `---\nname: ${name}\ndescription: Personal fallback\n---\n\n${skillBody}\n`);
       const git = (...args: string[]) => execFileSync("git", args, { cwd: projectPath, stdio: "pipe" });
       git("init", "-q", "-b", "main");
       git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
         "commit", "--allow-empty", "-qm", "fixture");
     }
+    const { url } = await server.listen();
     const project = await server.application.projects.inspect(projectPath);
     desktop = await openDesktopDocument(url, token, DESKTOP_SESSION_ORIGIN, [project.id]);
     const headers = {
@@ -116,6 +124,8 @@ it.each(["attachment", "path"] as const)("installs a wrapped ZIP from %s and loa
     expect(created.status, JSON.stringify(creation)).toBe(201);
     const { session } = creation;
     if (source === "path") expect(session.cwd).not.toBe(projectPath);
+    const publishedSkill = () => server.application.resolveStandaloneSkills?.(session.cwd, project.path)
+      ?.find(skill => skill.name === name);
     const other = server.application.commands.createSession({ cwd: projectPath, projectId: project.id, model: "test-model" });
     const submit = async (text: string, attachment?: UploadedZip) => {
       const response = await post(`/sessions/${session.id}/prompts`, {
@@ -188,6 +198,9 @@ it.each(["attachment", "path"] as const)("installs a wrapped ZIP from %s and loa
       expect(readFileSync(shadowPath, "utf8")).toBe(shadow);
       rmSync(shadowPath);
       rmSync(path);
+      await vi.waitFor(() => expect(publishedSkill()).toMatchObject({
+        path: personalSkillPath, source: "user", content: expect.stringContaining(skillBody),
+      }), { timeout: runTimeoutMs });
     }
     expect(existsSync(skillPath)).toBe(false);
     const previousModelCalls = modelPrompts.length;
@@ -211,8 +224,9 @@ it.each(["attachment", "path"] as const)("installs a wrapped ZIP from %s and loa
       expect(Buffer.from(await original.arrayBuffer())).toEqual(fixtureZip);
     }
 
-    await vi.waitFor(() => expect(server.application.resolveStandaloneSkills?.(session.cwd, projectPath)
-      ?.find(skill => skill.name === name)?.content).toContain(skillBody));
+    await vi.waitFor(() => expect(publishedSkill()).toMatchObject({
+      path: skillPath, content: expect.stringContaining(skillBody),
+    }), { timeout: runTimeoutMs });
     await finish(await submit(invokePrompt));
     expect(loaded).toBeDefined();
     expect(loaded?.isError).not.toBe(true);

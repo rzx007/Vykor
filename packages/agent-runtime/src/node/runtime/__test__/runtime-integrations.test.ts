@@ -28,7 +28,7 @@ it("resolves exact plugin workspace/session placeholders without interpolating a
     .toEqual({ workspace: "D:/workspace", session: expect.stringMatching(/^[a-f0-9]{64}$/), literal: "prefix-${VYKOR_WORKSPACE_ROOT}", data: "/data/plugin" });
 });
 
-it("captures owning project skills after refreshing plugins in a separate worktree", async () => {
+it("publishes owning project skill changes after preparing a plugin refresh in a separate worktree", async () => {
   const root = await mkdtemp(join(tmpdir(), "vk-worktree-skills-"));
   const projectSkillRoot = join(root, "project");
   const cwd = join(root, "worktree");
@@ -52,8 +52,10 @@ it("captures owning project skills after refreshing plugins in a separate worktr
     expect(beforeRefresh.skills.get(name)?.definition.content).toEqual(expect.stringContaining("Original project contents."));
 
     await writeFile(file, header + "Updated project contents.");
-    await plugins.refreshInstalledPlugins!();
+    const publish = await plugins.refreshInstalledPlugins!();
+    expect(plugins.createRunCapabilityView().skills.get(name)?.definition.content).toContain("Original project contents.");
 
+    publish!();
     expect(plugins.createRunCapabilityView().skills.get(name)?.definition.content).toEqual(expect.stringContaining("Updated project contents."));
     expect(beforeRefresh.skills.get(name)?.definition.content).toEqual(expect.stringContaining("Original project contents."));
   } finally {

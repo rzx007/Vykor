@@ -364,6 +364,8 @@ export class VykorHttpServer {
       const session = this.store.sessions.get(sessionId);
       return session?.cwd === cwd ? sessionProjectSkillRoot(this.store.projects, session) : undefined;
     };
+    const resolveStandaloneSkills = (cwd: string, projectRoot?: string) =>
+      this.application.resolveStandaloneSkills?.(cwd, projectRoot);
     const access = new SessionAccess(
       () => this.application.projects.list({ includeArchived: true }),
       sessionId => this.application.queries.getSession(sessionId),
@@ -777,7 +779,7 @@ export class VykorHttpServer {
           this.services.skill ??
           this.application.skills ??
           createSkillManagementService({ projects: this.application.projects }),
-        resolveStandaloneSkills: (cwd, projectRoot) => this.application.resolveStandaloneSkills?.(cwd, projectRoot),
+        resolveStandaloneSkills,
         agentPersonaService: this.services.agentPersona,
         hooksService: this.services.hooks,
         control: this.application.control,
@@ -889,7 +891,7 @@ export class VykorHttpServer {
     this.app.route("/jobs", createJobRoutes(this.jobs));
     this.app.route("/", createOrdinarySessionOperationsRoutes({
       access, libraryId: this.store.libraryId, commands: this.application.commands,
-      projectSkillRoot,
+      projectSkillRoot, resolveStandaloneSkills,
       sessionHandoff: this.application.sessionHandoff,
       getSession: id => this.store.sessions.get(id),
       forkReceipt: id => this.store.sessions.getOrdinaryCreation(id)?.fingerprint,

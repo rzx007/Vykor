@@ -825,7 +825,11 @@ export class DaemonApplication implements DurableAgentApplication {
           listMessages: (id) => store.conversations.listMessages(id),
           listMessageParts: (id) => store.conversations.listMessageParts(id),
         },
-        loadAgent,
+        loadAgent: loadAgent && (async (input) => {
+          const hosted = await loadAgent(input);
+          this.standaloneSkillCatalog.start(input.session.cwd, projectSkillRoot(input.session));
+          return hosted;
+        }),
         supplementalSections: (sessionId) => {
           const section = buildCompactAttachmentSection({
             listSessionInputAttachments: (id) => store.conversations.listSessionInputAttachments(id),

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 
 import { createDefaultNodeAgent, type VykorAgent } from "@vykor/agent-runtime";
-import type { ContentBlock, StreamingMessageClient, ToolDefinition } from "@vykor/agent-contracts";
+import type { ContentBlock, Message, StreamingMessageClient, ToolDefinition } from "@vykor/agent-contracts";
 import type { Settings } from "@vykor/host-config";
 import { SessionStore } from "@vykor/services";
 import { createFileReadTool } from "@vykor/tools";
@@ -15,7 +15,7 @@ const imageBytes = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
   "base64",
 );
-const notes = "Keep this attachment available after rebuilding the session.";
+const notes = "Keep this attachment available in the conversation history.";
 const settings: Settings = {
   model: "attachment-vision",
   provider: "attachment-fixture",
@@ -35,25 +35,27 @@ const settings: Settings = {
 };
 
 describe("attachment history lifecycle", () => {
-  // Losing the durable references during loader hydration must break both
-  // scenarios, even though the original blobs are still intact.
+  // Restoring the transcript must preserve attachment references on both warm and cold paths.
   it.each([
     "daemon restart", "edit and resend", "idle eviction", "daemon restart with one missing original",
   ] as const)(
     "retains readable attachment context after %s",
     async (lifecycle) => {
+      const editsHistory = lifecycle === "edit and resend";
       const missingImage = lifecycle === "daemon restart with one missing original";
       const directory = mkdtempSync(join(tmpdir(), "vykor-attachment-lifecycle-"));
       const path = join(directory, "sessions.db");
       let store = new SessionStore({ path });
       const agents: VykorAgent[] = [];
+      let modelHistory: readonly Message[] = [];
       let readTool: ToolDefinition | undefined;
       let application: DaemonApplication | undefined;
       if (lifecycle === "idle eviction") {
         vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
       }
       const client: StreamingMessageClient = {
-        async *streamMessage() {
+        async *streamMessage({ messages }) {
+          modelHistory = structuredClone(messages);
           yield { type: "text_delta", delta: "Attachment request completed." };
           yield { type: "complete", stopReason: "end_turn" };
         },
@@ -90,7 +92,7 @@ describe("attachment history lifecycle", () => {
           content: new Blob([notes]).stream(),
         });
         const admitted = await application.interactions.admitPrompt(session.id, {
-          content: lifecycle === "edit and resend" ? "" : "Inspect these attachments.",
+          content: editsHistory ? "" : "Inspect these attachments.",
           attachments: [{ assetId: image.id }, { assetId: text.id }],
         });
         await expect(application.runControl.awaitRun(session.id, admitted.run!.id))
@@ -116,31 +118,38 @@ describe("attachment history lifecycle", () => {
           expect(application.control.runtimeSnapshot().warmAgentCount).toBe(0);
           await application.control.inspectRuntimeHooks(session.id);
         } else {
+          const oldPrompt = "Use the original image in the next step.";
+          const newPrompt = "Process the original image and use the notes.";
           const continuation = await application.interactions.admitPrompt(session.id, {
-            content: "Use the original image in the next step.",
+            content: oldPrompt,
           });
-          await application.runControl.awaitRun(session.id, continuation.run!.id);
+          await expect(application.runControl.awaitRun(session.id, continuation.run!.id))
+            .resolves.toMatchObject({ status: "completed" });
           const latest = store.conversations.listMessages(session.id)
             .filter((message) => message.role === "user").at(-1)!;
           const edited = await application.interactions.editLatestPrompt(session.id, {
             id: "edited-followup",
             sourceMessageId: latest.id,
-            content: "Process the original image and use the notes.",
+            content: newPrompt,
             traceId: "attachment-edit-regression",
           });
           await expect(application.runControl.awaitRun(session.id, edited.run!.id))
             .resolves.toMatchObject({ status: "completed" });
+          const userHistory = JSON.stringify(modelHistory.filter((message) => message.type === "user"));
+          expect(userHistory).toContain(newPrompt);
+          expect(userHistory).not.toContain(oldPrompt);
         }
 
-        expect(agents).toHaveLength(2);
-        const blocks = agents.at(-1)!.getHistory()
+        expect(agents).toHaveLength(editsHistory ? 1 : 2);
+        const restoredHistory = editsHistory ? modelHistory : agents.at(-1)!.getHistory();
+        const blocks = restoredHistory
           .flatMap((message) => message.type === "user" && Array.isArray(message.content)
             ? message.content : []);
         const restoredImage = blocks.find((block) => block.type === "image");
         if (missingImage) {
           expect(restoredImage).toBeUndefined();
         } else {
-          expect(restoredImage, "the rebuilt model history must include the original image").toBeDefined();
+          expect(restoredImage, "the restored model history must include the original image").toBeDefined();
           if (restoredImage?.type !== "image") throw new Error("Original image was not restored");
           expect(readFileSync(restoredImage.source.path)).toEqual(imageBytes);
         }
@@ -171,7 +180,7 @@ describe("attachment history lifecycle", () => {
           const imageBlock = rereadImage.content.find(
             (block): block is Extract<ContentBlock, { type: "image" }> => block.type === "image",
           );
-          expect(imageBlock, "Read must reopen the authorized original after rebuilding").toBeDefined();
+          expect(imageBlock, "Read must reopen the authorized original after restoring history").toBeDefined();
           expect(readFileSync(imageBlock!.source.path)).toEqual(imageBytes);
         }
         const rereadText = await readTool!.execute({
