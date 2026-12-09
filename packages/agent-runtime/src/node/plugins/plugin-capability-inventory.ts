@@ -1,7 +1,8 @@
-import type {
-  InstalledPluginRecord,
-  LoadedNativePlugin,
-  PluginDiagnostic,
+import {
+  isDesktopOnlyPlugin,
+  type InstalledPluginRecord,
+  type LoadedNativePlugin,
+  type PluginDiagnostic,
 } from "@vykor/plugins";
 
 export interface PluginCapabilityOwner {
@@ -106,6 +107,7 @@ export function createPluginCapabilityInventory(
   const agents = new Map<string, { pluginId: string }>();
 
   for (const { record, plugin, behaviorDigest } of active) {
+    if (isDesktopOnlyPlugin(plugin)) continue;
     const pluginId = record.id;
     const skillNames = unique(plugin.components.skills?.value?.map((skill) => skill.name) ?? []);
     const mcpServerIds = Object.keys(plugin.components.mcpServers?.value ?? {})

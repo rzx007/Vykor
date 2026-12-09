@@ -5,6 +5,7 @@ import type {
   VykorPluginManifestV1,
 } from "../shared/types.js";
 import { validateNativePlugin } from "../manifest/validate.js";
+import { isDesktopOnlyPlugin, loadNativePlugin } from "../loading/load-native-plugin.js";
 import {
   assertRegularPluginCacheSnapshot,
   computePluginBehaviorDigest,
@@ -165,6 +166,13 @@ export async function verifyInstalledPluginSnapshot(
     );
   }
   return { ...verified, packageDigest };
+}
+
+export async function isVerifiedDesktopOnlyInstallation(record: InstalledPluginRecord): Promise<boolean> {
+  if (record.scope !== "user" || record.linkedSourcePath || !record.behaviorDigest) return false;
+  const verified = await verifyInstalledPluginSnapshot(record);
+  return verified.status === "valid" && verified.plugin.manifest.components.desktop !== undefined &&
+    isDesktopOnlyPlugin(await loadNativePlugin(verified.plugin));
 }
 
 /** Native activation also requires every mandatory permission declared by this package. */

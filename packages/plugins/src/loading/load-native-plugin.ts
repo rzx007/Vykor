@@ -42,6 +42,11 @@ function unsupported(
   };
 }
 
+export function isDesktopOnlyPlugin(plugin: LoadedNativePlugin): boolean {
+  return plugin.components.desktop?.status === "loaded" &&
+    !plugin.components.apps && Object.keys(plugin.manifest.components).length === 1;
+}
+
 export async function loadNativePlugin(
   plugin: ValidatedNativePlugin,
 ): Promise<LoadedNativePlugin> {

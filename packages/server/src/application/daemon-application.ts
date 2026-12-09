@@ -32,7 +32,7 @@ import { getDataRoot, getGitSettingsFilePath } from "@vykor/host-config/paths";
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 import { getDefaultSessionStorePath } from "../daemon/paths.js";
-import { subscribeInstalledPluginChanges } from "@vykor/plugins";
+import { isVerifiedDesktopOnlyInstallation, subscribeInstalledPluginChanges } from "@vykor/plugins";
 import type { ChannelConfigStore } from "@vykor/auth";
 import { createModelCatalogService } from "@vykor/api";
 import type { TerminalProvider } from "@vykor/terminal";
@@ -492,10 +492,12 @@ export class DaemonApplication implements DurableAgentApplication {
       this.pluginUiHistory = new PluginUiHistoryService({ store });
       this.pluginInstallLifecycle = {
         beforePublish: async ({ action, pluginId, previous, verifyCurrent }) => {
-          const needsStop = action === "disable" || action === "uninstall" ||
-            (action === "install" && previous !== undefined) ||
-            this.control.ownsInstalledPluginBackend(pluginId) || this.control.isPluginMaintenancePending(pluginId);
-          if (!needsStop) return;
+          const replacesInstallation = action === "disable" || action === "uninstall" ||
+            (action === "install" && previous !== undefined);
+          const desktopOnly = replacesInstallation && previous && await isVerifiedDesktopOnlyInstallation(previous);
+          const ownsBackend = this.control.ownsInstalledPluginBackend(pluginId) ||
+            this.control.isPluginMaintenancePending(pluginId);
+          if (!ownsBackend && (!replacesInstallation || desktopOnly)) return;
           const lease = await this.control.acquireInstalledPluginReplacement(
             pluginId, () => this.pluginApps.revokePluginLeases(pluginId), verifyCurrent,
           );

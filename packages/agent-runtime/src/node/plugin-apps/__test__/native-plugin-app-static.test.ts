@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getInstalledPluginStorePath } from "@vykor/host-config";
 import { ToolRegistry } from "@vykor/core";
 import { McpClientManager } from "@vykor/mcp";
-import { installLocalNativePlugin, installedPluginKey, loadNativePlugin, updateInstalledPluginStore, validateNativePlugin } from "@vykor/plugins";
+import { installLocalNativePlugin, installedPluginKey, isVerifiedDesktopOnlyInstallation, loadNativePlugin, updateInstalledPluginStore, validateNativePlugin } from "@vykor/plugins";
 import { SkillRegistry } from "@vykor/skills";
 import { nativeAppDefinition, writeNativeAppFixture } from "../../../../../plugins/src/__test__/helpers/native-app.js";
 import { createVykorRuntime } from "../../runtime/default-runtime.js";
@@ -39,6 +39,7 @@ describe("Native static apps without a Tool Host", () => {
       cacheDir: join(root, "cache"), approvedPermissions: ["ui:invoke-own-tools", "ui:render"] });
     expect(installed.status).toBe("installed");
     if (installed.status !== "installed") throw new Error("installation failed");
+    await expect(isVerifiedDesktopOnlyInstallation(installed.record)).resolves.toBe(false);
     const validated = await validateNativePlugin(installed.record.cachePath);
     expect(validated.status).toBe("valid");
     const plugin = await loadNativePlugin(validated.plugin!);
