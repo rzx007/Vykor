@@ -7,11 +7,13 @@ import type { AgentChildBudget, AgentChildHandle, AgentEvent, AgentEventListener
 import { AgentRunNotAcceptingInputError } from "@vykor/agent-contracts";
 import type { JobTarget, JobInputReceipt, JobReadResult, JobWaitResult, JobSnapshot, JobListResult } from "@vykor/jobs";
 import { decodeJobTarget, decodeJobInputReceipt, decodeJobReadResult, decodeJobWaitResult, decodeJobSnapshot, decodeJobListResult } from "@vykor/protocol";
+import type { AdmitPromptRequest } from "@vykor/protocol";
 import { SessionStore } from "@vykor/services";
 import { DaemonApplication } from "@vykor/server";
 import { recoverProjectionSettlements } from "../../../../packages/server/src/application/agent/projection-settlement-recovery.js";
 
 type AgentTarget = Extract<JobTarget, { kind: "agent" }>;
+type InputDelivery = NonNullable<AdmitPromptRequest["delivery"]>;
 export interface LifecycleFixture {
   agent: DefaultNodeAgent;
   store?: SessionStore;
@@ -41,7 +43,7 @@ export interface LifecycleFixture {
   holdCleanup(label: string): void;
   cleanupEntered(label: string): Promise<void>;
   releaseCleanup(label: string): void;
-  read(target: JobTarget): Promise<JobReadResult>;
+  read(target: JobTarget, daemonDelivery?: InputDelivery): Promise<JobReadResult>;
   wait(target: JobTarget, timeoutMs?: number): Promise<JobWaitResult>;
   send(target: AgentTarget, text: string): Promise<JobInputReceipt>;
   cancel(target: JobTarget): Promise<JobSnapshot>;
@@ -73,7 +75,19 @@ function payload(result: ToolResult): Record<string, any> {
   return JSON.parse(body);
 }
 
-export async function createLifecycleFixture(mode: "sdk" | "daemon", options: { maxTurns?: number; childBudget?: Partial<AgentChildBudget>; failTerminalSave?: boolean; failStartedAck?: boolean | number; failChildCreated?: boolean; failLeaseReleaseOnce?: boolean; failShellSave?: boolean; catalogModels?: string[]; failCleanupOnce?: string; failure?: { label: string; kind: "failed" | "max_turns"; once?: boolean } } = {}): Promise<LifecycleFixture> {
+export async function createLifecycleFixture(mode: "sdk" | "daemon", options: {
+  maxTurns?: number;
+  daemonToolDelivery?: InputDelivery;
+  childBudget?: Partial<AgentChildBudget>;
+  failTerminalSave?: boolean;
+  failStartedAck?: boolean | number;
+  failChildCreated?: boolean;
+  failLeaseReleaseOnce?: boolean;
+  failShellSave?: boolean;
+  catalogModels?: string[];
+  failCleanupOnce?: string;
+  failure?: { label: string; kind: "failed" | "max_turns"; once?: boolean };
+} = {}): Promise<LifecycleFixture> {
   const directory = mkdtempSync(join(tmpdir(), `shared-jobs-${mode}-`));
   if (options.failure?.kind === "max_turns") writeFileSync(join(directory, `${options.failure.label}.txt`), "finalization input");
   let environmentAcquires = 0;
@@ -263,14 +277,22 @@ export async function createLifecycleFixture(mode: "sdk" | "daemon", options: { 
 
   function rootNode(created: DefaultNodeAgent, sessionId?: string) { if (sessionId === rootSessionId) node = created; }
   let activeRoot: AgentRunHandle | undefined;
-  const invoke = async (name: string, input: Record<string, unknown>, probe?: (execution: AgentExecutionContext) => Promise<void>) => {
+  const invoke = async (
+    name: string,
+    input: Record<string, unknown>,
+    probe?: (execution: AgentExecutionContext) => Promise<void>,
+    daemonDelivery = options.daemonToolDelivery ?? "steer",
+  ) => {
     const id = `fixture-${randomUUID()}`;
     const script = { name, input, result: undefined as ToolResult | undefined, finished: gate(), probe, probeError: undefined as unknown };
     scripts.set(id, script);
     try {
       let completion: Promise<unknown>;
       if (application) {
-        const admitted = await application.interactions.admitPrompt(rootSessionId, { items: [{ type: "text", text: `fixture-call:${id}` }], delivery: "steer" });
+        const admitted = await application.interactions.admitPrompt(rootSessionId, {
+          items: [{ type: "text", text: `fixture-call:${id}` }],
+          delivery: daemonDelivery,
+        });
         completion = application.runControl.awaitRun(rootSessionId, admitted.run!.id).then(run => {
           if (run.status !== "completed") throw new Error(`Root run ${run.status}: ${run.error ?? ""}; ${JSON.stringify(script.result)}`);
         });
@@ -351,7 +373,7 @@ export async function createLifecycleFixture(mode: "sdk" | "daemon", options: { 
       if (!handle || handle.sessionId !== result.childSessionId || handle.readRun(target.runId).receipt.inputId !== result.inputId) throw new Error("Child receipt did not select the real handle");
       return { handle, target };
     },
-    read: async target => decodeJobReadResult(await invoke("JobRead", { target })),
+    read: async (target, daemonDelivery) => decodeJobReadResult(await invoke("JobRead", { target }, undefined, daemonDelivery)),
     wait: async (target, timeoutMs = 5_000) => {
       const result = await invoke("JobWait", { targets: [{ target }], timeoutSeconds: timeoutMs / 1_000 });
       const waited = result.results[0];

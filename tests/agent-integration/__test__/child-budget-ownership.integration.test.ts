@@ -42,7 +42,8 @@ describe.each(["sdk", "daemon"] as const)("child budget ownership: %s", mode => 
   it.each(["settings", "role"] as const)("enforces the host %s budget without automatic renewal", async source => {
     const label = "host-capped";
     const f = await createLifecycleFixture(mode, {
-      maxTurns: source === "settings" ? 2 : 0,
+      // In Daemon mode, give each parent tool call a fresh run with the host's two-turn limit.
+      ...(source === "settings" ? { maxTurns: 2, daemonToolDelivery: "queue" } : { maxTurns: 0 }),
       failure: { label, kind: "max_turns" },
     });
     try {

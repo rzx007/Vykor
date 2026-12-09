@@ -275,7 +275,11 @@ it("repairs a real Shell terminal save using the existing process payload withou
 
 it.each(["completed", "failed", "max_turns", "timeout", "user_cancelled"] as const)("preserves identical live, terminal-event and recovered %s output", async cause => {
   const label = `partial-${cause}`;
-  const f = await createLifecycleFixture("daemon", { failTerminalSave: true, ...(cause === "max_turns" ? { maxTurns: 2 } : {}), ...(cause === "failed" || cause === "max_turns" ? { failure: { label, kind: cause } } : {}) });
+  const f = await createLifecycleFixture("daemon", {
+    failTerminalSave: true,
+    ...(cause === "max_turns" ? { maxTurns: 2, daemonToolDelivery: "queue" } : {}),
+    ...(cause === "failed" || cause === "max_turns" ? { failure: { label, kind: cause } } : {}),
+  });
   try {
     if (cause === "timeout" || cause === "user_cancelled") f.hold(label);
     const a = cause === "timeout" ? await f.admit(label, 1) : await f.spawn(label);
@@ -387,6 +391,7 @@ it("returns a stopped followup permit after its started projection is rejected",
 it("keeps budget feedback pinned across followup and archive", async () => {
   const f = await createLifecycleFixture("daemon", {
     maxTurns: 2,
+    daemonToolDelivery: "queue",
     failure: { label: "budget-feedback", kind: "max_turns" },
   });
   try {
@@ -415,7 +420,8 @@ it("keeps budget feedback pinned across followup and archive", async () => {
     expect(current.metadata.childFailure ?? null).toBeNull();
     await f.redeliverTerminal(first.target.runId);
     expect(f.store!.runs.getSessionTask(first.handle.id)?.runId).toBe(next.runId);
-    expect((await f.read(first.target)).snapshot.metadata?.childFailure)
+    // The send's parent run is waiting for the held child. Read the old run inside that parent run.
+    expect((await f.read(first.target, "steer")).snapshot.metadata?.childFailure)
       .toEqual(live.snapshot.metadata?.childFailure);
 
     f.release("remaining-checks");
