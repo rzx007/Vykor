@@ -121,12 +121,14 @@ export interface NodeAgentHost {
   resolveSessionHost(sessionId: string): NodeAgentHost | undefined;
   plugins: {
     pluginApps: PluginAppRuntimeHost;
+    /** Installed plugins still owned by this runtime, including plugins that are stopping. */
+    ownedInstalledPluginIds?(): readonly string[];
     /** Start newly installed plugins without replacing existing backend owners. */
     refreshInstalledPlugins?(): Promise<void>;
     canStopInstalledPlugin?(pluginId: string): Promise<boolean>;
     stopInstalledPlugin?(pluginId: string): Promise<void>;
     /** Identify backend shutdown that still needs confirmation after the Agent closes. */
-    pendingBackendCleanup?(): (() => Promise<void>) | undefined;
+    pendingBackendCleanup?(closeError?: unknown): (() => Promise<void>) | undefined;
     prepareRun(
       view: RunCapabilityView,
     ): import("@vykor/agent-contracts").AgentRunPreparation;
@@ -203,6 +205,7 @@ export interface AssembledAgentOptions {
   runtime: RuntimeBundle;
   pluginApps?: PluginAppBackendCatalogue;
   pluginSelection?: PluginSelectionCatalog;
+  ownedInstalledPluginIds?: () => readonly string[];
   refreshInstalledPlugins?: () => Promise<void>;
   canStopInstalledPlugin?: (pluginId: string, isIdle: () => Promise<boolean>) => Promise<boolean>;
   stopInstalledPlugin?: (pluginId: string) => Promise<void>;
@@ -293,6 +296,7 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
       },
       plugins: Object.freeze({
         pluginApps: this.appRuntime.host,
+        ownedInstalledPluginIds: assembled.ownedInstalledPluginIds,
         refreshInstalledPlugins: assembled.refreshInstalledPlugins,
         ...(assembled.canStopInstalledPlugin && { canStopInstalledPlugin: (pluginId: string) => assembled.canStopInstalledPlugin!(pluginId, async () => {
           const jobs = await assembled.jobs?.list({ sessionId: this.id, includeFinished: false });
@@ -300,7 +304,7 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
             !this.children.list().some(child => ["starting", "running", "closing"].includes(child.state));
         }) }),
         stopInstalledPlugin: assembled.stopInstalledPlugin,
-        pendingBackendCleanup: () => this.runtime.pendingBackendCleanup(),
+        pendingBackendCleanup: (closeError?: unknown) => this.runtime.pendingBackendCleanup(closeError),
         prepareRun: (view: RunCapabilityView) => ({
           prepare: (scope: AgentRunScope) =>
             this.prepare(scope, { capabilityView: view, explicitView: true }),

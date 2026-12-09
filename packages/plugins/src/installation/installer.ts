@@ -50,13 +50,18 @@ export function requestedPluginPermissions(
   return [...result].sort();
 }
 
+export type PluginInstallCommitCheck = (
+  previous: InstalledPluginRecord | undefined,
+  pluginId: string,
+) => Promise<{ release(): void } | void>;
+
 export interface InstallLocalNativePluginInput {
   provenance?: import("@vykor/plugin-contracts/marketplace").MarketplaceProvenance;
   operation?: StoredPluginInstallOperation;
   allowSourceChange?: boolean;
   reuseApprovedPermissions?: boolean;
   /** Source coordinators revalidate publication against the previous record under the install lock. */
-  validateBeforeCommit?: (previous: InstalledPluginRecord | undefined) => Promise<void>;
+  validateBeforeCommit?: PluginInstallCommitCheck;
   sourcePath: string;
   scope: "user";
   cwd: string;
@@ -257,13 +262,14 @@ async function installNativePlugin(
     installedAt: now,
     updatedAt: now,
   };
+  let publication: Awaited<ReturnType<PluginInstallCommitCheck>>;
   const updatedStore = await updateInstalledPluginStore(
     input.storePath ?? getInstalledPluginStorePath(),
     async (store) => {
       const previous = store.plugins[key];
       // Uninstall can complete while the replacement package is being cached.
       checkReusedApproval(previous);
-      await input.validateBeforeCommit?.(previous);
+      publication = await input.validateBeforeCommit?.(previous, record.id);
       store.plugins[key] = previous
         ? {
             ...record,
@@ -281,7 +287,7 @@ async function installNativePlugin(
         prunePluginInstallOperations(store);
       }
     },
-  );
+  ).finally(() => publication?.release());
   return {
     status: "installed",
     record: updatedStore.plugins[key]!,

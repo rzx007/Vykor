@@ -12,6 +12,7 @@ import {
   resolveEffectiveAllowedTools,
   resolveRuntimeModel,
 } from "../default-runtime.js";
+import { NodeRuntimeResources } from "../node-runtime-resources.js";
 import { LOCAL_READ_ONLY_TOOLS, READ_ONLY_TOOLS } from "@vykor/permissions";
 import type { Settings } from "@vykor/host-config";
 
@@ -20,6 +21,25 @@ import { createAgentWorkspaceBinding } from "../../agent/agent-composition.js";
 import { createRunCapabilityView } from "../../plugins/run-capability-view.js";
 import { applyConfiguredTools } from "../../tools/default-runtime-tools.js";
 import { ToolRegistry } from "@vykor/core";
+
+it("only defers a close failure consisting of backend errors", async () => {
+  const runtime = new NodeRuntimeResources(BASE_SETTINGS, {} as StreamingMessageClient, new ToolRegistry(),
+    {} as never, {} as never, {} as never);
+  const backendError = new Error("backend exit unconfirmed");
+  const otherError = new Error("unable to release workspace");
+  const stop = vi.fn().mockRejectedValueOnce(backendError).mockResolvedValueOnce(undefined);
+  runtime.addBackendCleanup(stop);
+  runtime.addCleanup(() => { throw otherError; });
+
+  const closeError = await runtime.close().catch(error => error);
+  expect(closeError).toMatchObject({ errors: [otherError, backendError] });
+  expect(runtime.pendingBackendCleanup(closeError)).toBeUndefined();
+  const retry = runtime.pendingBackendCleanup(new AggregateError([backendError]));
+  expect(retry).toBeDefined();
+  await retry?.();
+  expect(stop).toHaveBeenCalledTimes(2);
+  expect(runtime.pendingBackendCleanup()).toBeUndefined();
+});
 
 it.each(["HostRead","HostUpdate"])("uses generic collision checks for configured %s",name=>{
  const registry=new ToolRegistry();const original:ToolDefinition={name,description:"host",inputSchema:{},execute:async()=>({content:[]})};registry.register(original);

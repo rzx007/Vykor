@@ -4,9 +4,9 @@ import { ProtocolValidationError, parseMarketplaceCatalogRequest, parseMarketpla
   parseMarketplaceInstallRequest, type MarketplaceCancelResponse } from "@vykor/protocol";
 import { errorResponse, jsonResponse, readJson } from "../support.js";
 import { marketplaceCatalogDto, marketplaceSourcesDto, marketplacePreviewDto, marketplaceOperationDto } from "../mappers/marketplace.js";
-import type { MarketplaceInstallLifecycle, PluginMarketplaceService } from "../../application/default-services/extensions/marketplace-service.js";
+import type { PluginInstallLifecycle, PluginMarketplaceService } from "../../application/default-services/extensions/marketplace-service.js";
 
-export function createMarketplaceRoutes(service?: PluginMarketplaceService, lifecycle?: MarketplaceInstallLifecycle): Hono {
+export function createMarketplaceRoutes(service?: PluginMarketplaceService, lifecycle?: PluginInstallLifecycle): Hono {
   return new Hono()
     .use("*", async (_c, next) => {
       if (!service) return errorResponse(501, "Plugin marketplace is not configured");

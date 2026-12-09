@@ -168,10 +168,7 @@ export function createRunExecutionRoutes(
         return context.access?.checkTarget(c.req.raw, sessionId) ?? jsonResponse(admitted, 202);
       } catch (error) {
         if (error instanceof SessionAccessDenied) return error.response;
-        return applicationErrorResponse(
-          error,
-          sessionMutationErrorStatus(error),
-        );
+        return applicationErrorResponse(error, sessionMutationErrorStatus(error, 500));
       }
     })
     .post("/:sessionId/prompts/:inputId/promote", async (c) => {

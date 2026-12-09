@@ -27,8 +27,9 @@ function createPluginRoutes() {
     async installLocal() {
       return { message: "installed", restartRuntimes: true };
     },
-    async uninstall() {
-      return { message: "uninstalled", restartRuntimes: true };
+    async uninstall({ beforeRemove }: { beforeRemove?: () => Promise<void> }) {
+      await beforeRemove?.();
+      return { message: "uninstalled" };
     },
   };
   const routes = createServiceRoutes({
@@ -103,14 +104,11 @@ describe("user-scoped plugin mutation routes", () => {
     expect(setEnabled).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["/plugins/dev.example.plugin/disable", "POST"],
-    ["/plugins/dev.example.plugin", "DELETE"],
-  ])("reports that %s saved the change if runtime cleanup fails", async (path, method) => {
+  it("reports that disabling saved the change if runtime cleanup fails", async () => {
     const context = createPluginRoutes();
     context.closeAllRuntimes.mockRejectedValueOnce(new Error("backend close unconfirmed"));
-    const response = await context.routes.request(path, {
-      method,
+    const response = await context.routes.request("/plugins/dev.example.plugin/disable", {
+      method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ cwd: "C:/workspace" }),
     });

@@ -749,24 +749,20 @@ export function createDefaultPluginService(
         return { message: `Installed plugin '${result.record.id}'.` };
       });
     },
-    async uninstall({ id }) {
-      let changed = false;
+    async uninstall({ id, beforeRemove }) {
       await updateInstalledPluginStore(
         getInstalledPluginStorePath(),
-        (store) => {
-          for (const [key, record] of Object.entries(store.plugins)) {
-            if (record.id !== id) continue;
-            if (record.scope === "managed")
-              throw new Error(`Managed plugin cannot be removed: ${id}`);
-            delete store.plugins[key];
-            changed = true;
-          }
-          if (!changed) throw new Error(`Plugin not found for user: ${id}`);
+        async (store) => {
+          const installed = Object.entries(store.plugins).filter(([, record]) => record.id === id);
+          if (installed.length === 0) throw new Error(`Plugin not found for user: ${id}`);
+          if (installed.some(([, record]) => record.scope === "managed"))
+            throw new Error(`Managed plugin cannot be removed: ${id}`);
+          await beforeRemove?.();
+          for (const [key] of installed) delete store.plugins[key];
         },
       );
       return {
         message: `Uninstalled plugin '${id}' (plugin data retained).`,
-        restartRuntimes: true,
       };
     },
   };

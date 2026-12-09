@@ -37,9 +37,11 @@ export interface AgentPoolContext {
     isIdle: () => boolean,
   ): { release(): void } | undefined;
   onIdleEvictionError?(error: unknown, sessionId: string): void;
+  onBackendCleanupPending?(error: unknown, sessionId: string): void;
 }
 
 interface AgentPoolEntry {
+  cwd: string;
   promise: Promise<VykorAgent>;
   agent?: VykorAgent;
   host?: NodeAgentHost;
@@ -57,6 +59,15 @@ interface AgentPoolEntry {
   retainOnCloseFailure?: boolean;
   /** The Agent is closed, but a backend it still owns may be running. */
   retryBackendCleanup?: () => Promise<void>;
+  backendCleanupDeferred?: true;
+}
+
+interface RetiredBackend {
+  sessionId: string;
+  cwd: string;
+  pluginIds?: readonly string[];
+  retry: () => Promise<void>;
+  attempt?: Promise<void>;
 }
 
 type RunBorrow = { kind: "model" } | { kind: "app"; runId: string };
@@ -65,6 +76,7 @@ type Acquisition = { kind: "read" } | RunBorrow;
 /** One warm framework agent per pool-owned durable session; live children stay framework-owned. */
 export class AgentPool {
   private readonly agents = new Map<string, AgentPoolEntry>();
+  private readonly retiredBackends = new Set<RetiredBackend>();
   private readonly sessionQueries: AgentPoolSessionQueries;
   private installedPluginsRevision = 0;
   private idleTimer?: ReturnType<typeof setInterval>;
@@ -187,7 +199,7 @@ export class AgentPool {
         } }),
         close: async () => {
           release();
-          if (this.agents.get(sessionId) === entry) await this.close(sessionId);
+          if (this.agents.get(sessionId) === entry) await this.retire(sessionId);
         },
       };
     } catch (error) {
@@ -236,7 +248,7 @@ export class AgentPool {
         return await this.acquire(sessionId, acquisition);
       }
       if (existing.stale && !this.entryHasActiveWork(existing)) {
-        await this.close(sessionId);
+        await this.retire(sessionId);
         return await this.acquire(sessionId, acquisition);
       }
       const revision = this.installedPluginsRevision;
@@ -258,17 +270,13 @@ export class AgentPool {
       if (acquisition.kind !== "read") existing.runBorrows.add(acquisition);
       return existing;
     }
-    if (existing?.closePromise) {
-      await existing.closePromise;
-      return await this.acquire(sessionId, acquisition);
-    }
-    if (existing?.state === "cleanup_failed") {
-      await this.close(sessionId);
+    if (existing?.closePromise || existing?.state === "cleanup_failed") {
+      await this.retire(sessionId);
       return await this.acquire(sessionId, acquisition);
     }
 
     const entry = {
-      state: "active" as const, generation: 0, runBorrows: new Set<RunBorrow>(),
+      cwd: current.cwd, state: "active" as const, generation: 0, runBorrows: new Set<RunBorrow>(),
       installedPluginsRevision: this.installedPluginsRevision,
     } as AgentPoolEntry;
     const promise = this.create(
@@ -287,9 +295,25 @@ export class AgentPool {
     return await this.acquire(sessionId, acquisition);
   }
 
-  async close(sessionId: string): Promise<void> {
+  /** Release the session's execution slot after the Agent shuts down. Backend exit can be confirmed later. */
+  async retire(sessionId: string): Promise<void> {
     const entry = this.agents.get(sessionId);
     if (!entry) return;
+    try {
+      await this.closeEntry(sessionId, entry);
+    } catch (error) {
+      if (!entry.backendCleanupDeferred) throw error;
+    }
+  }
+
+  /** Maintenance requires both the active Agent and retired backends to be closed. */
+  async close(sessionId: string): Promise<void> {
+    const entry = this.agents.get(sessionId);
+    if (entry) await this.closeEntry(sessionId, entry);
+    await this.confirmRetiredBackends(backend => backend.sessionId === sessionId);
+  }
+
+  private async closeEntry(sessionId: string, entry: AgentPoolEntry): Promise<void> {
     if (entry.closePromise) return await entry.closePromise;
     entry.state = "closing";
     entry.closePromise = Promise.resolve().then(async () => {
@@ -303,10 +327,19 @@ export class AgentPool {
         if (entry.pluginRefresh) await entry.pluginRefresh.catch(() => {});
         await agent.close();
       } catch (error) {
-        entry.retryBackendCleanup ??= entry.host?.plugins.pendingBackendCleanup?.();
-        if (entry.retainOnCloseFailure || entry.retryBackendCleanup) {
-          entry.state = "cleanup_failed";
-          entry.closePromise = undefined;
+        const retry = entry.agent?.state === "closed" && entry.host?.plugins.pendingBackendCleanup?.(error);
+        if (retry) {
+          this.retiredBackends.add({
+            sessionId, cwd: entry.cwd, pluginIds: entry.host?.plugins.ownedInstalledPluginIds?.(), retry,
+          });
+          entry.backendCleanupDeferred = true;
+          this.context.onBackendCleanupPending?.(error, sessionId);
+        } else {
+          entry.retryBackendCleanup ??= entry.host?.plugins.pendingBackendCleanup?.();
+          if (entry.retainOnCloseFailure || entry.retryBackendCleanup) {
+            entry.state = "cleanup_failed";
+            entry.closePromise = undefined;
+          }
         }
         throw error;
       } finally {
@@ -320,25 +353,28 @@ export class AgentPool {
   }
 
   async closeForCwd(cwd: string): Promise<void> {
-    const sessions = this.sessionQueries.listSessions({
-      cwd,
-      includeArchived: true,
-    });
-    await this.closeSessions(
-      sessions.map((session) => session.id),
-      `Agent pool cleanup failed for cwd: ${cwd}`,
-    );
+    const sessions = this.sessionQueries.listSessions({ cwd, includeArchived: true });
+    const sessionIds = new Set(sessions.map(session => session.id));
+    for (const backend of this.retiredBackends) {
+      if (backend.cwd === cwd) sessionIds.add(backend.sessionId);
+    }
+    await this.closeSessions([...sessionIds], `Agent pool cleanup failed for cwd: ${cwd}`);
   }
 
   async closeAll(): Promise<void> {
-    await this.closeSessions(
-      [...this.agents.keys()],
-      "Agent pool cleanup failed",
-    );
+    const sessionIds = new Set(this.agents.keys());
+    for (const backend of this.retiredBackends) sessionIds.add(backend.sessionId);
+    await this.closeSessions([...sessionIds], "Agent pool cleanup failed");
   }
 
   markInstalledPluginsChanged(): void {
     this.installedPluginsRevision++;
+  }
+
+  ownsInstalledPluginBackend(pluginId: string): boolean {
+    return [...this.retiredBackends].some(backend => backend.pluginIds?.includes(pluginId) ?? true) ||
+      [...this.agents.values()].some(entry => entry.host?.plugins.ownedInstalledPluginIds?.().includes(pluginId)
+        ?? entry.state === "cleanup_failed");
   }
 
   /** Called under the daemon's global idle barrier. Check every warm host before stopping any. */
@@ -350,11 +386,14 @@ export class AgentPool {
     ));
     if (ready.includes(false)) return undefined;
     return async () => {
-      const results = await Promise.allSettled(entries.map(async ([sessionId, entry]) => {
-        if (this.agents.get(sessionId) !== entry) return;
-        if (entry.state === "active") await entry.host?.plugins.stopInstalledPlugin?.(pluginId);
-        else if (entry.closePromise || entry.retryBackendCleanup) await this.close(sessionId);
-      }));
+      const results = await Promise.allSettled([
+        this.confirmRetiredBackends(backend => backend.pluginIds?.includes(pluginId) ?? true),
+        ...entries.map(async ([sessionId, entry]) => {
+          if (this.agents.get(sessionId) !== entry) return;
+          if (entry.state === "active") await entry.host?.plugins.stopInstalledPlugin?.(pluginId);
+          else if (entry.closePromise || entry.retryBackendCleanup) await this.closeEntry(sessionId, entry);
+        }),
+      ]);
       const failure = results.find(result => result.status === "rejected");
       if (failure) throw failure.reason;
     };
@@ -384,7 +423,7 @@ export class AgentPool {
     const entry = this.agents.get(sessionId);
     if (entry?.state !== "active" || !entry.stale) return;
     if (this.entryHasActiveWork(entry)) return;
-    await this.close(sessionId);
+    await this.retire(sessionId);
   }
 
   private async create(
@@ -447,6 +486,7 @@ export class AgentPool {
   private async evictIdleAgents(): Promise<void> {
     if (this.idleEvictionStopped || this.idleSweepRunning) return;
     this.idleSweepRunning = true;
+    const pendingCleanup = this.confirmRetiredBackends().catch(() => {});
     try {
       for (const [sessionId, entry] of this.agents) {
         try {
@@ -478,7 +518,7 @@ export class AgentPool {
           try {
             if (!isIdle()) continue;
             entry.retainOnCloseFailure = true;
-            await this.close(sessionId);
+            await this.retire(sessionId);
           } finally {
             lease.release();
           }
@@ -488,8 +528,19 @@ export class AgentPool {
         }
       }
     } finally {
+      await pendingCleanup;
       this.idleSweepRunning = false;
     }
+  }
+
+  private async confirmRetiredBackends(include: (backend: RetiredBackend) => boolean = () => true): Promise<void> {
+    const settled = await Promise.allSettled([...this.retiredBackends].filter(include).map(backend =>
+      backend.attempt ??= Promise.resolve().then(backend.retry).then(() => {
+        this.retiredBackends.delete(backend);
+      }).finally(() => { backend.attempt = undefined; }),
+    ));
+    const failure = settled.find(result => result.status === "rejected");
+    if (failure) throw failure.reason;
   }
 
   private async closeSessions(

@@ -32,6 +32,7 @@ export interface DaemonControlServiceContext {
     | "closeForCwd"
     | "invalidateWarmAgents"
     | "markInstalledPluginsChanged"
+    | "ownsInstalledPluginBackend"
     | "prepareInstalledPluginStop"
   >;
   operationGate: DaemonOperationGate;
@@ -218,6 +219,10 @@ export class DaemonControlService {
 
   markInstalledPluginsChanged(): void {
     this.context.agentPool.markInstalledPluginsChanged();
+  }
+
+  ownsInstalledPluginBackend(pluginId: string): boolean {
+    return this.context.agentPool.ownsInstalledPluginBackend(pluginId);
   }
 
   async acquireInstalledPluginReplacement(

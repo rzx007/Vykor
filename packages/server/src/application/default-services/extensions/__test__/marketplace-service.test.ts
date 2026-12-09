@@ -133,7 +133,7 @@ it("notifies after the marketplace commit once and preserves the receipt if the 
   const affectedAppPlugins: string[] = [];
   const snapshotsAtRefresh: Awaited<ReturnType<typeof readInstalledPluginStore>>[] = [];
   const app = createServiceRoutes({
-    marketplaceInstallLifecycle: {
+    pluginInstallLifecycle: {
       async onAdded(pluginId) {
         affectedAppPlugins.push(pluginId);
         snapshotsAtRefresh.push(await readInstalledPluginStore(f.options.storePath));
@@ -177,8 +177,9 @@ it("checks replacement under the install lock and preserves the old record while
   const finishStop = Promise.withResolvers<void>();
   const steps: string[] = [];
   const lifecycle = {
-    async beforeReplace(id: string) {
+    async beforePublish(id: string, replacing: boolean) {
       expect(id).toBe(f.selection.pluginId);
+      if (!replacing) return;
       steps.push("check");
       if (!mayStop) throw new MarketplacePluginInUseError();
       stopping.resolve();

@@ -766,8 +766,9 @@ export class VykorHttpServer {
         sessionAccess: access,
         projectSkillRoot,
         desktopChangeRevision: () => this.application.desktopChangeRevision ?? 0,
-        marketplaceInstallLifecycle: {
-          beforeReplace: async (pluginId) => {
+        pluginInstallLifecycle: {
+          beforePublish: async (pluginId, replacing) => {
+            if (!replacing && !this.application.control.ownsInstalledPluginBackend(pluginId)) return;
             const replacement = await this.application.control.acquireInstalledPluginReplacement(
               pluginId, () => this.application.pluginApps?.revokePluginLeases(pluginId),
             );

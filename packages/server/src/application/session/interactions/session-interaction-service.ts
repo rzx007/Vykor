@@ -176,7 +176,7 @@ export class SessionInteractionService {
           "The prompt selected for editing is no longer the latest user message",
         );
       }
-      await this.context.agentPool.close(sessionId);
+      await this.context.agentPool.retire(sessionId);
       const pluginScope = !capability.pluginId
         ? await this.context.pluginCapabilities?.captureScope?.(session) ?? emptyPluginScope()
         : undefined;

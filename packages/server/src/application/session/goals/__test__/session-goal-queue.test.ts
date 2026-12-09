@@ -149,7 +149,7 @@ it.each([[false, false], [true, false], [false, true], [true, true]])("tracks su
   const interactions = new SessionInteractionService({
     sessions: h.store.sessions, conversations: h.store.conversations, runs: h.store.runs,
     admission: h.services.admission, control: h.services.control, operationRunner: h.runner,
-    operationGate: h.operationGate, agentPool: { configured: true, close: async () => {}, warm: async () => {} },
+    operationGate: h.operationGate, agentPool: { configured: true, retire: async () => {}, warm: async () => {} },
     liveChildren: { has: () => false, send: async () => undefined, interrupt: async () => false },
     pluginCapabilities: { admit: async () => ({}), captureScope: async () => {
       entered.resolve(); await preparing.promise;

@@ -91,6 +91,7 @@ export async function installRuntimeIntegrations(
   retainConnectionsForRun: () => () => void;
   /** Agent-internal catalogue; executable captures must never enter HTTP/Client resources. */
   pluginApps: PluginAppBackendCatalogue;
+  ownedInstalledPluginIds: () => readonly string[];
   refreshInstalledPlugins: () => Promise<void>;
   canStopInstalledPlugin: (pluginId: string, isIdle: () => Promise<boolean>) => Promise<boolean>;
   stopInstalledPlugin: (pluginId: string) => Promise<void>;
@@ -711,6 +712,7 @@ export async function installRuntimeIntegrations(
   return {
     pluginSelection,
     pluginApps: pluginAppBackends.catalogue,
+    ownedInstalledPluginIds: () => [...activationCleanups.keys()],
     getConnections: () => mcpManager.getConnections(),
     retainConnectionsForRun: () => mcpManager.retainCurrentConnections(),
     refreshInstalledPlugins: () => refreshWork ??= enqueuePluginWork(reconcilePlugins).finally(() => { refreshWork = undefined; }),

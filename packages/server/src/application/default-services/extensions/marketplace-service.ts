@@ -59,8 +59,8 @@ export interface MarketplaceServiceOptions {
   now?: () => number;
 }
 type MarketplaceReplacement = { release(): void };
-export interface MarketplaceInstallLifecycle {
-  beforeReplace?(pluginId: string): Promise<MarketplaceReplacement>;
+export interface PluginInstallLifecycle {
+  beforePublish?(pluginId: string, replacing: boolean): Promise<MarketplaceReplacement | undefined>;
   onAdded?(pluginId: string): void | Promise<void>;
 }
 export class MarketplacePluginInUseError extends Error {
@@ -343,7 +343,7 @@ export class PluginMarketplaceService {
   }
   async install(
     input: MarketplaceInstallInput,
-    lifecycle?: MarketplaceInstallLifecycle,
+    lifecycle?: PluginInstallLifecycle,
   ): Promise<MarketplaceOperation> {
     if (!/^[a-zA-Z0-9-]{8,128}$/.test(input.operationId))
       throw new Error("安装操作标识无效。");
@@ -383,7 +383,7 @@ export class PluginMarketplaceService {
   private async installCandidate(
     input: MarketplaceInstallInput,
     fingerprint: string,
-    lifecycle?: MarketplaceInstallLifecycle,
+    lifecycle?: PluginInstallLifecycle,
   ): Promise<MarketplaceOperation> {
     const candidate = this.candidates.get(input.candidateId);
     const base = {
@@ -486,16 +486,14 @@ export class PluginMarketplaceService {
           allowSourceChange: input.allowSourceChange,
           storePath: this.storePath,
           cacheDir: this.options.cacheDir ?? getPluginCacheDir(),
-          validateBeforeCommit: async (previous) => {
+          validateBeforeCommit: async (previous, pluginId) => {
             if (hasDifferentSource(previous) && !input.allowSourceChange)
               throw new Error("更换插件来源需要明确确认。");
             if (reuse && !approved && !candidate.requested.every(permission => previous?.approvedPermissions.includes(permission)))
               throw new Error("原有插件权限已撤销，请重新预览并确认。");
             await assertCandidateCurrent();
-            if (previous && lifecycle?.beforeReplace) {
-              replacement = await lifecycle.beforeReplace(previous.id);
-              await assertCandidateCurrent();
-            }
+            replacement = await lifecycle?.beforePublish?.(pluginId, previous !== undefined);
+            if (replacement) await assertCandidateCurrent();
           },
         });
         if (result.status !== "installed")

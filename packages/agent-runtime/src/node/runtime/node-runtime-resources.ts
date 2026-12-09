@@ -90,7 +90,7 @@ export class NodeRuntimeResources {
   waitForPluginMcp?: (pluginIds: readonly string[], signal: AbortSignal) => Promise<void>;
   private cleanupCallbacks: Array<() => Promise<void> | void> = [];
   private syncCleanupCallbacks: Array<() => void> = [];
-  private readonly unconfirmedBackendCleanups = new Set<() => Promise<void>>();
+  private readonly unconfirmedBackendCleanups = new Map<() => Promise<void>, unknown>();
   sandboxStatus?: RuntimeSandboxStatus;
   /** Factory installed by the runtime host; never reloads components from disk. */
   createRunCapabilityView?: (
@@ -139,17 +139,23 @@ export class NodeRuntimeResources {
       try {
         await cleanup();
       } catch (error) {
-        this.unconfirmedBackendCleanups.add(cleanup);
+        this.unconfirmedBackendCleanups.set(cleanup, error);
         throw error;
       }
     }, cleanupSync);
   }
 
-  /** Only retry teardown that can still confirm the exit of its original backend. */
-  pendingBackendCleanup(): (() => Promise<void>) | undefined {
+  /** When given a close error, defer it only if every failure belongs to a retryable backend. */
+  pendingBackendCleanup(closeError?: unknown): (() => Promise<void>) | undefined {
     if (!this.unconfirmedBackendCleanups.size) return undefined;
+    if (closeError !== undefined) {
+      const backendErrors = new Set(this.unconfirmedBackendCleanups.values());
+      const isBackendFailure = (error: unknown): boolean => backendErrors.has(error) ||
+        (error instanceof AggregateError && error.errors.length > 0 && error.errors.every(isBackendFailure));
+      if (!isBackendFailure(closeError)) return undefined;
+    }
     return async () => {
-      const results = await Promise.allSettled([...this.unconfirmedBackendCleanups].map(async cleanup => {
+      const results = await Promise.allSettled([...this.unconfirmedBackendCleanups.keys()].map(async cleanup => {
         await cleanup();
         this.unconfirmedBackendCleanups.delete(cleanup);
       }));

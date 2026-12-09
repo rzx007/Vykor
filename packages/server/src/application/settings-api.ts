@@ -1,4 +1,5 @@
 import type { PluginArchivePreview, PluginGitPreview, PluginInfo } from "@vykor/domain-contracts/plugin-apps";
+import type { PluginInstallCommitCheck } from "@vykor/plugins";
 import type { PluginCatalogEntry } from "@vykor/domain-contracts/inputs";
 import type { SkillMarketplaceEntry, SkillMarketplaceInstallInput, SkillMarketplaceSelection } from "@vykor/domain-contracts/skills";
 import type { MemoryEntryRecord, UpdateMemoryEntryInput, ClearMemoryInput } from "@vykor/domain-contracts/memory";
@@ -198,6 +199,7 @@ export interface PluginService {
     scope: "user";
     approvedPermissions: string[];
     link?: boolean;
+    validateBeforeCommit?: PluginInstallCommitCheck;
   }): Promise<{ message: string; restartRuntimes?: boolean }>;
   previewArchive?(input: {
     cwd: string;
@@ -209,7 +211,7 @@ export interface PluginService {
     archivePath: string;
     expectedArchiveDigest: string;
     approvedPermissions: string[];
-    validateBeforeCommit?: () => Promise<void>;
+    validateBeforeCommit?: PluginInstallCommitCheck;
   }): Promise<{ message: string }>;
   previewGit?(input: {
     cwd: string;
@@ -223,11 +225,12 @@ export interface PluginService {
     ref?: string;
     expectedSourceDigest: string;
     approvedPermissions: string[];
-    validateBeforeCommit?: () => Promise<void>;
+    validateBeforeCommit?: PluginInstallCommitCheck;
   }): Promise<{ message: string }>;
   uninstall?(input: {
     cwd: string;
     id: string;
+    beforeRemove?: () => Promise<void>;
   }): Promise<{ message: string; restartRuntimes?: boolean }>;
 }
 

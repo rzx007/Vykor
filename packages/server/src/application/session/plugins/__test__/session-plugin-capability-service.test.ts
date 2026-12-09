@@ -401,7 +401,7 @@ describe("SessionPluginCapabilityService", () => {
       traceId: "trace-edit",
     })).rejects.toThrow("session_plugin_capability_unavailable");
 
-    expect(agentPool.close).not.toHaveBeenCalled();
+    expect(agentPool.retire).not.toHaveBeenCalled();
     expect(replaceLatestPrompt).not.toHaveBeenCalled();
     expect(store.admitPrompt).not.toHaveBeenCalled();
     expect(store.createRun).not.toHaveBeenCalled();
@@ -523,7 +523,7 @@ function applicationService(current: PluginCapabilityInventory, options: {
     input: { ...input, sessionId: "s1" },
     run: { id: "edited-run", sessionId: "s1", inputId: input.id, metadata: input.runMetadata },
   }));
-  const agentPool = { configured: true, close: vi.fn(async () => {}) };
+  const agentPool = { configured: true, retire: vi.fn(async () => {}) };
   const application = new SessionInteractionService({
     sessions: {
       get: store.getSession,

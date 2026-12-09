@@ -554,12 +554,12 @@ describe("AgentPool", () => {
     expect(pool.size).toBe(0);
   });
 
-  it("keeps an unconfirmed backend owner through refresh and lets a later replacement retry cleanup", async () => {
+  it("rebuilds the session while installation still waits for an old backend to exit", async () => {
     const unconfirmed = new Error("local process exit unconfirmed");
     const confirmExit = vi.fn(async () => { throw unconfirmed; });
     const stopInstalledPlugin = vi.fn(async () => { throw unconfirmed; });
     const old = {
-      ...createAgent(vi.fn(async () => { throw unconfirmed; })),
+      ...createAgent(vi.fn(async () => { old.state = "closed"; throw unconfirmed; })),
       host: { plugins: { stopInstalledPlugin, pendingBackendCleanup: () => confirmExit } },
     };
     const next = createAgent();
@@ -570,10 +570,10 @@ describe("AgentPool", () => {
     await expect(firstStop!()).rejects.toBe(unconfirmed);
 
     await expect(pool.invalidateWarmAgents()).rejects.toBe(unconfirmed);
-    expect(pool.size).toBe(1);
+    expect(pool.size).toBe(0);
     expect(pool.hasActiveWork()).toBe(false);
-    await expect(pool.acquireSession(session.id)).rejects.toBe(unconfirmed);
-    expect(context.loadAgent).toHaveBeenCalledTimes(1);
+    expect(await pool.acquireSession(session.id)).toBe(next);
+    expect(confirmExit).not.toHaveBeenCalled();
 
     const unsafeRetry = await pool.prepareInstalledPluginStop("example.plugin");
     await expect(unsafeRetry!()).rejects.toBe(unconfirmed);
@@ -584,7 +584,7 @@ describe("AgentPool", () => {
     await confirmedRetry!();
     expect(old.close).toHaveBeenCalledTimes(1);
     expect(stopInstalledPlugin).toHaveBeenCalledTimes(1);
-    expect(confirmExit).toHaveBeenCalledTimes(3);
+    expect(confirmExit).toHaveBeenCalledTimes(2);
     expect(await pool.acquireSession(session.id)).toBe(next);
     await pool.closeAll();
   });

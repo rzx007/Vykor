@@ -3,7 +3,7 @@ import { DESKTOP_ID } from "@vykor/plugin-contracts/desktop";
 import { MAX_PLUGIN_ARCHIVE_BYTES, pluginArchiveExtension } from "@vykor/plugin-sources";
 import { DESKTOP_CATALOG_VERSION, parseSkillMarketplaceInstall } from "@vykor/protocol";
 import { getInstalledPluginStorePath } from "@vykor/host-config";
-import { readInstalledPluginStore, subscribeInstalledPluginChanges } from "@vykor/plugins";
+import { readInstalledPluginStore, subscribeInstalledPluginChanges, type PluginInstallCommitCheck } from "@vykor/plugins";
 import { createMarketplaceRoutes } from "./marketplace.js";
 import { openDesktopHostStream } from "./desktop-host-stream.js";
 
@@ -22,14 +22,14 @@ import type {
 import type { DaemonControlService } from "../../application/control/index.js";
 import type { DaemonOperationLease } from "../../application/control/daemon-operation-gate.js";
 import { withStagedPluginArchive } from "../../application/default-services/extensions/plugin-archive-upload.js";
-import type { MarketplaceInstallLifecycle } from "../../application/default-services/extensions/marketplace-service.js";
+import type { PluginInstallLifecycle } from "../../application/default-services/extensions/marketplace-service.js";
 import type { PluginLifecycle, PluginLifecycleScope } from "../../application/session/plugins/plugin-lifecycle.js";
 import type { SessionAccess } from "../control/session-access.js";
 
 export interface ServiceRoutesContext {
   sessionAccess?: SessionAccess;
   desktopChangeRevision?(): number;
-  marketplaceInstallLifecycle?: MarketplaceInstallLifecycle;
+  pluginInstallLifecycle?: PluginInstallLifecycle;
   pluginLifecycle?: PluginLifecycle;
   contextService?: ContextService;
   projectSkillRoot?(sessionId: string, cwd: string): string | undefined;
@@ -57,7 +57,7 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
   return new Hono()
     .route("/plugins/marketplace", createMarketplaceRoutes(
       context.pluginService?.marketplace,
-      context.marketplaceInstallLifecycle,
+      context.pluginInstallLifecycle,
     ))
     .get("/context/composer-catalog", async (c) => {
       if (!context.contextService?.composerCatalog)
@@ -398,7 +398,7 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
         const result = await context.pluginService.installGit({
           cwd, url, ref, expectedSourceDigest, approvedPermissions,
           ...(body.allowSourceChange === true && { allowSourceChange: true }),
-          ...(scoped && { validateBeforeCommit: pluginSourceCommitCheck(admissionDenied) }),
+          validateBeforeCommit: pluginInstallCommitCheck(context, scoped ? admissionDenied : undefined),
         });
         return await pluginInstalledResponse(context, result);
       } catch (error) {
@@ -424,7 +424,19 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
         { kind: "global", pluginId: id },
         "Cannot uninstall plugins while session runs are active",
         400,
-        async () => reportSavedPluginChange(context.control, await service.uninstall!({ cwd, id })),
+        async () => {
+          const result = await service.uninstall!({
+            cwd, id,
+            beforeRemove: async () => {
+              try {
+                await context.control.closeAllRuntimes();
+              } catch (error) {
+                throw new Error("旧插件后端退出尚未确认，卸载未保存。", { cause: error });
+              }
+            },
+          });
+          return jsonResponse({ message: result.message });
+        },
       );
     })
     .post("/plugins/reload", async (c) => {
@@ -641,7 +653,7 @@ async function handlePluginArchiveUpload(context: ServiceRoutesContext, request:
       const result = await service!.installArchive!({
         cwd, archivePath, expectedArchiveDigest: expectedArchiveDigest as string, approvedPermissions: approvedPermissions as string[],
         ...(allowSourceChange === true && { allowSourceChange: true }),
-        ...(scope && { validateBeforeCommit: pluginSourceCommitCheck(admissionDenied) }),
+        validateBeforeCommit: pluginInstallCommitCheck(context, scope ? admissionDenied : undefined),
       });
       return await pluginInstalledResponse(context, result);
     });
@@ -658,9 +670,20 @@ function pluginSourceAdmissionDenied(context: ServiceRoutesContext, request: Req
     return errorResponse(403, "The Desktop credential does not allow this project directory");
 }
 
-function pluginSourceCommitCheck(admissionDenied: () => Response | undefined): () => Promise<void> {
-  return async () => {
-    if (admissionDenied()) throw new Error("Plugin installation grant lost");
+function pluginInstallCommitCheck(
+  context: ServiceRoutesContext,
+  admissionDenied?: () => Response | undefined,
+): PluginInstallCommitCheck | undefined {
+  const lifecycle = context.pluginInstallLifecycle;
+  if (!lifecycle?.beforePublish && !admissionDenied) return;
+  return async (previous, pluginId) => {
+    if (admissionDenied?.()) throw new Error("Plugin installation grant lost");
+    const publication = await lifecycle?.beforePublish?.(pluginId, previous !== undefined);
+    if (admissionDenied?.()) {
+      publication?.release();
+      throw new Error("Plugin installation grant lost");
+    }
+    return publication;
   };
 }
 
@@ -776,6 +799,7 @@ async function installLocalPlugin(
       scope,
       approvedPermissions,
       link,
+      validateBeforeCommit: pluginInstallCommitCheck(context),
     });
     return await pluginInstalledResponse(context, result);
   } catch (error) {
