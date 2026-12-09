@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { VykorApiError } from "@rzx/client"
+import { ORDINARY_PROMPT_ID_PATTERN } from "@vykor/protocol"
 import {
   composerAttachmentSchema as attachment,
   composerDraftSchema as draft,
@@ -133,8 +134,11 @@ export function decodeComposerRecovery(raw: unknown): RecoveredComposer {
     for (const value of envelope.data.submissions) {
       const parsed = submission.safeParse(value)
       if (!parsed.success) continue
+      const { id, requireComputer } = parsed.data
       const pending: PendingPromptSubmission = {
         ...parsed.data,
+        // Older clients saved Computer prompts with a reserved ID that the host rejects.
+        id: requireComputer && ORDINARY_PROMPT_ID_PATTERN.test(id) ? id.slice("ordinary-".length) : id,
         content: selectComposerDocumentText(composerDocument(parsed.data.items)),
         phase: "failed",
         error: "上次发送的结果尚未确认，请核对状态后重试。",

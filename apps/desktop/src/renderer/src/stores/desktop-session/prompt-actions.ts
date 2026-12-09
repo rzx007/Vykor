@@ -284,7 +284,7 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
         ...(requireComputer ? { requireComputer } : {}),
         browserAnnotationContext,
         ...(delivery === "steer" ? { delivery, expectedActiveRunId } : {}),
-        id: (libraryID ? "ordinary-" : "") + globalThis.crypto.randomUUID(),
+        id: (direct ? "ordinary-" : "") + globalThis.crypto.randomUUID(),
         sessionId,
         content: prompt,
         ...(appContexts.length

@@ -250,6 +250,7 @@ it.each(["settings", "save"])("preserves the Computer request for explicit retry
     expect(sessions.sendPrompt).not.toHaveBeenCalled()
     const [pending] = Object.values(getState().sessionRuntimes.A!.pendingPromptSubmissions)
     expect(pending).toMatchObject({ requireComputer: true, phase: "failed", content: "Computer test" })
+    expect(pending!.id).not.toMatch(/^ordinary-/)
     await getState().retryPromptSubmission(pending!.id, "A")
     expect(lookup).toHaveBeenCalledExactlyOnceWith({ sessionID: "A", inputID: pending!.id }, expect.any(AbortSignal))
     expect(sessions.sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: pending!.id, requireComputer: true }))
@@ -304,6 +305,7 @@ it("requires a new user attempt for the first Computer prompt when creation lost
     expect(sessions.sendPrompt).not.toHaveBeenCalled()
     const [pending] = Object.values(getState().sessionRuntimes[sessionId]!.pendingPromptSubmissions)
     expect(pending).toMatchObject({ requireComputer: true, phase: "failed" })
+    expect(pending!.id).not.toMatch(/^ordinary-/)
     await getState().retryPromptSubmission(pending!.id, sessionId)
     expect(sessions.sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: pending!.id, requireComputer: true }))
   } finally {

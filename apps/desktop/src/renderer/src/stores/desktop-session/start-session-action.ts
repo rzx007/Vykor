@@ -141,9 +141,8 @@ export function createStartSessionAction(
       )
     )
       return null
-    const promptSubmissionId = recovered?.id ?? "ordinary-" + globalThis.crypto.randomUUID()
     const createOperation = {
-      id: promptSubmissionId,
+      id: recovered?.id ?? "ordinary-" + globalThis.crypto.randomUUID(),
       kind: "create-session" as const,
       sessionId: null,
       startedAt: Date.now(),
@@ -201,7 +200,7 @@ export function createStartSessionAction(
         recovery: creation.recovery,
         libraryID,
         sessionId: creation.sessionID,
-        id: promptSubmissionId,
+        id: requireComputer ? globalThis.crypto.randomUUID() : createOperation.id,
         ...(requireComputer ? { requireComputer: true } : {}),
         ...(interactiveUiEnabled ? { interactiveUiEnabled: true } : {}),
         browserAnnotationContext,
@@ -251,14 +250,14 @@ export function createStartSessionAction(
       let openedNavigation: number | undefined
       set((state) => {
         const ownsNewConversationRuntime =
-          state.newConversationRuntime.operations[promptSubmissionId]?.phase === "pending"
+          state.newConversationRuntime.operations[createOperation.id]?.phase === "pending"
         ownsCurrentPage = ownsSelection() && ownsNewConversationRuntime
         if (ownsCurrentPage) openedNavigation = controls.advancePrimaryNavigation()
         const bound = ownsNewConversationRuntime
           ? bindOperationToSession(
               state.newConversationRuntime,
               state.sessionRuntimes[session.id] ?? createEmptySessionRuntime(),
-              promptSubmissionId,
+              createOperation.id,
               session.id
             )
           : {
@@ -266,7 +265,7 @@ export function createStartSessionAction(
               target: bindOperationToSession(
                 beginOperation(createEmptySessionRuntime(), createOperation),
                 state.sessionRuntimes[session.id] ?? createEmptySessionRuntime(),
-                promptSubmissionId,
+                createOperation.id,
                 session.id
               ).target,
             }
@@ -274,10 +273,10 @@ export function createStartSessionAction(
           ...bound.target,
           pendingPromptSubmissions: {
             ...bound.target.pendingPromptSubmissions,
-            [promptSubmissionId]: firstSubmission,
+            [firstSubmission.id]: firstSubmission,
           },
         }
-        const acknowledgedRuntime = acknowledgeOperation(runtime, promptSubmissionId, Date.now())
+        const acknowledgedRuntime = acknowledgeOperation(runtime, createOperation.id, Date.now())
         const draft = state.composerDraftsByScope[NEW_CONVERSATION_SCOPE]?.document
         const composerState =
           ownsCurrentPage &&
@@ -359,7 +358,7 @@ export function createStartSessionAction(
           return {
             newConversationRuntime: failOperation(
               state.newConversationRuntime,
-              promptSubmissionId,
+              createOperation.id,
               message,
               Date.now()
             ),

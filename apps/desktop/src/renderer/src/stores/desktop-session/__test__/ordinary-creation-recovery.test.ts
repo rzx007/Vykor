@@ -9,6 +9,7 @@ import { attachDesktopSessionEvents, useDesktopSessionStore } from "../store"
 
 const sessionID = "ordinary-11111111-1111-4111-8111-111111111111"
 const inputID = "ordinary-22222222-2222-4222-8222-222222222222"
+const computerInputID = "22222222-2222-4222-8222-222222222222"
 const creation = { libraryID: "fixture-library", sessionID, model: "test-model", location: "current" }
 const recovery = { version: 1, drafts: {}, submissions: [{
   id: inputID, sessionId: sessionID, libraryID: creation.libraryID, creation,
@@ -57,14 +58,35 @@ it.each(["attachment", "computer-plan", "computer-archived"] as const)(
     } else {
       await expect(result).rejects.toThrow("当前会话的电脑操作暂不可用")
       expect(promptReceipt).not.toHaveBeenCalled()
-      expect(lookup).toHaveBeenCalledExactlyOnceWith({ sessionID, inputID }, expect.any(AbortSignal))
-      expect(sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: inputID, requireComputer: true }))
-      expect(useDesktopSessionStore.getState().sessionRuntimes[sessionID]?.pendingPromptSubmissions[inputID])
+      expect(lookup).toHaveBeenCalledExactlyOnceWith({ sessionID, inputID: computerInputID }, expect.any(AbortSignal))
+      expect(sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: computerInputID, requireComputer: true }))
+      expect(useDesktopSessionStore.getState().sessionRuntimes[sessionID]?.pendingPromptSubmissions[computerInputID])
         .toMatchObject({ requireComputer: true, phase: "failed" })
     }
     expect(creationReceipt).toHaveBeenCalledOnce()
   },
 )
+
+it.each([false, true])("retries a saved Computer submission after creation (already admitted: %s)", async admitted => {
+  const scoped = sidebarFixture(undefined, () => emptySessionView(sessionID))
+  const sendPrompt = vi.fn()
+  vi.stubGlobal("window", { desktop: {
+    businessData: businessDataFixture, sessions: { ...scoped, sendPrompt },
+  } })
+  const connection = sidebarQuery.connect(await scoped.connect())
+  const lookup = vi.spyOn(connection, "hasPromptInput")
+    .mockImplementation(async ({ inputID }) => admitted && inputID === computerInputID)
+  detach = attachDesktopSessionEvents()
+  useDesktopSessionStore.setState({ ...decodeComposerRecovery({
+    ...recovery, submissions: [{ ...recovery.submissions[0], creation: undefined, requireComputer: true }],
+  }), workspaceMode: "outside_project", composerRecoveryReady: true })
+
+  await useDesktopSessionStore.getState().openSession(sessionID)
+  await useDesktopSessionStore.getState().retryPromptSubmission(computerInputID, sessionID)
+  expect(lookup).toHaveBeenCalledExactlyOnceWith({ sessionID, inputID: computerInputID }, expect.any(AbortSignal))
+  if (admitted) expect(sendPrompt).not.toHaveBeenCalled()
+  else expect(sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: computerInputID, requireComputer: true }))
+})
 
 it.each([
   ["created", "admitted"], ["created", "not_admitted"], ["created", "forbidden"],
