@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { toast } from "@renderer/lib/toast"
 import { AssistantMessageActions, CopyActionButton } from "../message-actions"
-import type { DesktopSessionMessage } from "@shared/session-types"
+import { UserMessage } from "../user-message"
+import type { DesktopSessionMessage, DesktopSessionPart } from "@shared/session-types"
 
 let root: Root, host: HTMLDivElement
 beforeEach(() => {
@@ -53,6 +54,30 @@ it("blocks same-frame repeated copies and reports pending, success and failure",
   expect(error).toHaveBeenCalledWith("复制失败", "请重试。")
   expect(button.disabled).toBe(false)
   expect(button.getAttribute("aria-label")).toBe("复制回复")
+})
+
+it("copies a user message with one confirmation and reports clipboard failures once", async () => {
+  const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined)
+  vi.stubGlobal("desktop", { clipboard: { writeText } })
+  const success = vi.spyOn(toast, "success")
+  const error = vi.spyOn(toast, "error")
+  const message: DesktopSessionMessage = {
+    id: "message", sessionId: "chat", role: "user", seq: 1, metadata: {}, createdAt: 1, updatedAt: 1,
+  }
+  const part: DesktopSessionPart = {
+    id: "part", sessionId: "chat", messageId: message.id, seq: 1, type: "text", status: "completed",
+    text: "要复制的消息", metadata: {}, createdAt: 1, updatedAt: 1,
+  }
+  await act(async () => root.render(<UserMessage message={message} parts={[part]} />))
+  const button = host.querySelector<HTMLButtonElement>('[aria-label="复制消息"]')!
+  await act(async () => button.click())
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(part.text)
+  expect(success).toHaveBeenCalledExactlyOnceWith("已复制")
+
+  writeText.mockRejectedValueOnce(new Error("clipboard unavailable"))
+  await act(async () => button.click())
+  expect(success).toHaveBeenCalledTimes(1)
+  expect(error).toHaveBeenCalledExactlyOnceWith("复制失败", "请重试。")
 })
 
 it("keeps a late copy result from marking a different message as copied", async () => {

@@ -19,10 +19,6 @@ import { createTray, destroyTray } from "./features/tray/tray"
 import { initializeNotificationActions } from "./features/tray/notification-actions"
 import { openNotificationSession } from "./features/tray/notification-navigation"
 import { startDesktopUpdater } from "./features/updater/start"
-import {
-  resolveDesktopDaemonMode,
-  runDesktopDaemonEntry,
-} from "./features/daemon-autostart/daemon-entry"
 import icon from "../../resources/icon.png?asset"
 
 import {
@@ -42,19 +38,7 @@ let ipcRegistry: IpcRegistry | null = null
 let desktopExtensions: ReturnType<typeof createDesktopExtensions> | null = null
 let updaterRuntime: ReturnType<typeof startDesktopUpdater> | null = null
 
-const daemonMode = resolveDesktopDaemonMode(process.argv)
-if (daemonMode) {
-  void app
-    .whenReady()
-    .then(() => runDesktopDaemonEntry(daemonMode))
-    .then(() => app.quit())
-    .catch((error: unknown) => {
-      console.error("[daemon] Desktop service failed", error)
-      app.exit(1)
-    })
-} else {
-  startDesktopApplication()
-}
+startDesktopApplication()
 
 function startDesktopApplication(): void {
   if (!app.requestSingleInstanceLock()) {
@@ -67,6 +51,8 @@ function startDesktopApplication(): void {
     await desktopNoteService.initialize().catch((error) => {
       console.warn("[notes] 本地便签尚未准备好", error)
     })
+    // The renderer reuses this connection attempt once its first route loads.
+    void desktopSessionService.agentClient().catch(() => undefined)
     installDocumentPreviewProtocol(
       session.defaultSession,
       resolve(__dirname, "../document-preview")

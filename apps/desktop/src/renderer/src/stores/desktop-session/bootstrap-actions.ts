@@ -363,8 +363,10 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
         const host = await api.hostInfo()
         if (dataRootGeneration !== storageGeneration) return
         set({ outsideProjectWorkspaceRoot: host.outsideProjectWorkspaceRoot })
+        const statusBeforeRead = get().daemonStatus
         void api.daemonStatus().then(daemonStatus => {
-          if (dataRootGeneration === storageGeneration) set({ daemonStatus })
+          if (dataRootGeneration === storageGeneration && get().daemonStatus === statusBeforeRead)
+            set({ daemonStatus })
         }).catch(() => undefined)
         void restoreComposerRecovery()
         void refresh(true, host).catch(() => undefined)

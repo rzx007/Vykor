@@ -207,10 +207,11 @@ export function NewConversationStart({
     setupStep = { message: "工作区加载失败，草稿已保留。", action: "retry" }
   } else if (daemonStatus.phase === "error") {
     setupStep = { message: "后台连接中断，请检查连接。", action: "diagnostics" }
-  } else if (
-    loadStatus !== "ready" ||
-    ["discovering", "connecting", "starting"].includes(daemonStatus.phase)
-  ) {
+  } else if (daemonStatus.phase === "starting") {
+    setupStep = { message: "正在启动本机后台…", action: "loading" }
+  } else if (daemonStatus.phase === "discovering" || daemonStatus.phase === "connecting") {
+    setupStep = { message: "正在连接本机后台…", action: "loading" }
+  } else if (loadStatus !== "ready") {
     setupStep = { message: "正在加载工作区…", action: "loading" }
   } else if (models.length === 0 && modelCatalogStatus === "error") {
     setupStep = { message: "模型列表加载失败，草稿已保留。", action: "retry" }

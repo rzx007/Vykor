@@ -1,5 +1,5 @@
 import { useConversationSearchMatch } from "../../transcript/conversation-scroll-context"
-import { copyConversationText } from "../../shared/conversation-text-actions"
+import { writeConversationText } from "../../shared/conversation-text-actions"
 import { PencilLine } from "lucide-react"
 import { useEffect, useState } from "react"
 import { AttachmentGroup } from "@renderer/components/ui/attachment"
@@ -244,7 +244,7 @@ function UserMessageBlock({
             <CopyActionButton
               label="复制消息"
               copiedLabel="已复制"
-              onCopy={async () => { await copyConversationText(content) }}
+              onCopy={() => writeConversationText(content)}
             />
           ) : null}
           {canEdit ? (

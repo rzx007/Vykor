@@ -25,7 +25,7 @@ import {
   ConversationScrollerProvider,
   ConversationScrollerViewport,
 } from "../conversation-page/transcript/conversation-scroller"
-import { copyConversationText } from "../conversation-page/shared/conversation-text-actions"
+import { writeConversationText } from "../conversation-page/shared/conversation-text-actions"
 import { WebPromptComposer, type WebComposerMemory } from "./web-prompt-composer"
 import {
   followUpFeedback,
@@ -350,9 +350,7 @@ export function WebConversation({
                           },
                         })
                       }}
-                      onCopyAssistantMessage={async (content) => {
-                        await copyConversationText(content)
-                      }}
+                      onCopyAssistantMessage={writeConversationText}
                       onOpenFile={(path) => {
                         const relative = sessionFileOpenPath(path, selected.cwd)
                         if (relative) {
