@@ -37,6 +37,7 @@ asarUnpack:
   - node_modules/@img/**
   - node_modules/sharp/**
 win:
+  icon: resources/icon.ico
   executableName: Vykor
   signExts:
     - '!cua-driver.exe' # Preserve Cua's published signature and digest.
@@ -48,11 +49,14 @@ win:
         - driver-release.json
         - CUA-LICENSE.txt
 nsis:
+  installerIcon: resources/icon.ico
+  uninstallerIcon: resources/icon.ico
   artifactName: ${productName}-${version}-setup.${ext}
   shortcutName: ${productName}
   uninstallDisplayName: ${productName}
   createDesktopShortcut: always
 mac:
+  icon: resources/icon.icns
   # Preserve the pinned upstream engine bytes during app signing.
   signIgnore:
     - /Resources/office-engine/officecli-mac-arm64$
@@ -66,6 +70,7 @@ mac:
 dmg:
   artifactName: ${productName}-${version}.${ext}
 linux:
+  icon: resources/icons
   target:
     - AppImage
     - deb

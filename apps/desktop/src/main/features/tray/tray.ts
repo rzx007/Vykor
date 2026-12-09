@@ -1,4 +1,5 @@
 import { app, BrowserWindow, Menu, nativeImage, Notification, Tray } from "electron"
+import trayIcon from "../../../../resources/icons/32x32.png?asset"
 import { getDesktopPreferences, patchDesktopPreferences } from "../settings/desktop-preferences"
 import { normalizeNotificationEvents } from "../../../shared/notification-settings-types"
 
@@ -20,8 +21,8 @@ const notificationAcknowledgementTimeoutMs = 5000
 export function createTray(ctx: AppContext): void {
   if (tray || shouldSkipTray()) return
 
-  const baseIcon = nativeImage.createFromPath(ctx.paths.iconPath)
-  const icon = prepareTrayIcon(baseIcon)
+  const baseIcon = nativeImage.createFromPath(trayIcon)
+  const icon = process.platform === "darwin" ? baseIcon.resize({ width: 18, height: 18 }) : baseIcon
 
   try {
     tray = new Tray(icon)
@@ -205,14 +206,6 @@ function createTrayMenu(ctx: AppContext): Electron.Menu {
       click: () => quitApp(),
     },
   ])
-}
-
-function prepareTrayIcon(image: Electron.NativeImage): Electron.NativeImage {
-  if (process.platform !== "darwin") return image
-
-  const resized = image.resize({ width: 18, height: 18 })
-  resized.setTemplateImage(true)
-  return resized
 }
 
 function shouldSkipTray(): boolean {

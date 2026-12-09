@@ -60,6 +60,7 @@ function startDesktopApplication(): void {
     installPluginAppDocumentProtocol(desktopPluginAppDocuments, session.defaultSession)
     electronApp.setAppUserModelId(is.dev ? "dev.vykor.desktop" : "app.vykor.desktop")
     app.setName("Vykor")
+    if (is.dev) app.dock?.setIcon(icon)
     Menu.setApplicationMenu(null)
 
     app.on("browser-window-created", (_, window) => {
