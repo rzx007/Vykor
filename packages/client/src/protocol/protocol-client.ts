@@ -29,6 +29,8 @@ export class IncompatibleProtocolError extends Error {
 export interface CapabilitiesOptions {
   signal?: AbortSignal;
   support?: ClientProtocolSupport;
+  /** Use the handshake for a connection whose lifetime the caller already tracks. */
+  reuseHandshake?: boolean;
 }
 
 export interface HealthOptions {
@@ -48,11 +50,12 @@ export class ProtocolClient {
 
   /**
    * `GET /capabilities`
-   * 连接产品应先调用它，再根据 features 决定显示哪些功能。
+   * 同一条已知连接可以复用业务握手，默认读取后台当前能力。
    */
   async capabilities(
     options: CapabilitiesOptions = {},
   ): Promise<ServerCapabilities> {
+    if (options.reuseHandshake && !options.support) return this.transport.ensureProtocol(options.signal);
     const value = await this.transport.request<unknown>("/capabilities", {
       auth: false,
       signal: options.signal,

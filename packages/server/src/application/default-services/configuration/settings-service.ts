@@ -10,7 +10,6 @@ import { isDeepStrictEqual } from "node:util";
 
 import type { DefaultModelSettingsSnapshot, SettingsPatchResult, SettingsService } from "../../settings-api.js";
 import { advanceDesktopPluginRevision } from "@vykor/plugins";
-import type { AgentEnvironmentCapabilities } from "../query-models.js";
 import {
   loadSettings,
   parsePermissionSettings,
@@ -77,7 +76,6 @@ export function isPluginSettingsPatch(patch: Record<string, unknown>): boolean {
 }
 
 export interface AgentEnvironmentService {
-  capabilities(): Promise<AgentEnvironmentCapabilities>;
   validate(kind: "native" | "wsl"): Promise<void>;
   active?(): import("@vykor/host-config").AgentEnvironmentSettings | undefined;
   kindOverride?(): "native" | "wsl" | undefined;
@@ -116,12 +114,6 @@ export function createDefaultSettingsService(
       options.invalidateProviderConnections?.(current.provider);
   };
   const service = {
-    ...(options.agentEnvironment
-      ? {
-          agentEnvironmentCapabilities: () =>
-            options.agentEnvironment!.capabilities(),
-        }
-      : {}),
     async get() {
       return {
         ...sanitizeSettings(await readCurrentSettings(ref)),

@@ -344,6 +344,7 @@ describe("composer picker keyboard navigation", () => {
           draft={{ version: 1, items: [] }}
           sending={false}
           loadStatus="ready"
+          modelCatalogStatus="ready"
           daemonStatus={{ phase: "ready", message: "", updatedAt: 0 }}
           projects={projects}
           selectedProject={projects[0]!}

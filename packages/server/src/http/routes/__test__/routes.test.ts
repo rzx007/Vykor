@@ -133,21 +133,22 @@ describe("Scheduled task routes", () => {
 });
 
 describe("system routes", () => {
-  it("reports execution environments from the daemon settings service", async () => {
+  it("negotiates protocol capabilities without probing execution environments", async () => {
+    const agentEnvironmentCapabilities = vi.fn(async () => ({ native: true as const, wsl: true }));
+    const settingsService = {
+      get: () => ({}),
+      patch: () => ({ settings: {} }),
+      agentEnvironmentCapabilities,
+    };
     const app = createSystemRoutes({
       control: daemonControl(),
-      settingsService: {
-        get: () => ({}),
-        patch: () => ({ settings: {} }),
-        agentEnvironmentCapabilities: async () => ({ native: true, wsl: true }),
-      },
+      settingsService,
     });
 
     const response = await app.request("/capabilities");
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({
-      agentEnvironments: { native: true, wsl: true },
-    });
+    expect(await response.json()).toHaveProperty("protocol.version");
+    expect(agentEnvironmentCapabilities).not.toHaveBeenCalled();
   });
   it("exposes attachment storage scan and explicit safe maintenance actions", async () => {
     const scanAttachments = vi.fn(async () => ({

@@ -349,6 +349,7 @@ export interface DesktopSessionState
   goalsBySession: Record<string, SessionGoal | null>
   goalComposersByScope: Record<string, GoalComposerState>
   loadStatus: LoadStatus
+  modelCatalogStatus: LoadStatus
   composerRecoveryReady: boolean
   sidebarScope?: { sessions: ReadonlySet<string>; projects: ReadonlySet<string> }
   daemonStatus: DesktopDaemonStatus

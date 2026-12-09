@@ -151,7 +151,7 @@ export function createSystemRoutes(context: SystemRoutesContext): Hono {
       if (c.req.method === "GET" || c.req.path === "/providers/connection-test") return next();
       await withProviderConfigurationUpdate(context.control, next);
     })
-    .get("/capabilities", async () =>
+    .get("/capabilities", () =>
       jsonResponse(
         withSessionFiles(context.capabilities ??
           ({
@@ -192,12 +192,6 @@ export function createSystemRoutes(context: SystemRoutesContext): Hono {
             },
             ...(context.mcpOAuthInstanceId
               ? { mcpOAuth: { instanceId: context.mcpOAuthInstanceId } }
-              : {}),
-            ...(context.settingsService?.agentEnvironmentCapabilities
-              ? {
-                  agentEnvironments:
-                    await context.settingsService.agentEnvironmentCapabilities(),
-                }
               : {}),
           } satisfies ServerCapabilities), context.sessionFilesReady),
       ),

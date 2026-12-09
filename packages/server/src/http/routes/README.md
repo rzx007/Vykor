@@ -2,6 +2,8 @@
 
 按会话、项目、模型、渠道、设置等资源组织接口入口。
 
+`GET /capabilities` 用于协议握手，只读取已知的功能和限制。Windows 的 WSL 检查经 `/settings/runtime-environment` 的运行环境设置和检查入口执行。
+
 `system.ts` 的 `POST /providers/connection-test` 使用 daemon 已保存的连接校验选定模型，`GET /providers/connection-test` 返回仍有效的验证摘要。两者需要管理连接，普通会话凭据不能访问。
 
 `GET /providers/default-model` 返回当前默认模型、可用模型和版本。`PATCH /providers/default-model` 检查该版本及模型能力，再保存选定模型或推理强度。两个入口都需要管理凭据。

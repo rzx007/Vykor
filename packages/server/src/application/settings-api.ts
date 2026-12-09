@@ -22,9 +22,6 @@ export interface SettingsPatchResult {
 }
 
 export interface SettingsService {
-  agentEnvironmentCapabilities?(): Promise<
-    import("./default-services/query-models.js").AgentEnvironmentCapabilities
-  >;
   get(): Promise<Record<string, unknown>> | Record<string, unknown>;
   preparePatch?(patch: Record<string, unknown>): Promise<() => Promise<SettingsPatchResult>>;
   patch(patch: Record<string, unknown>, expectedDefaultModel?: DefaultModelSettingsSnapshot):
@@ -71,7 +68,7 @@ export interface ProviderService {
 }
 
 export interface ModelService {
-  list(options?: { refresh?: boolean }): Promise<ModelProviderInfo[]> | ModelProviderInfo[];
+  list(options?: { refresh?: boolean; preferLocal?: boolean }): Promise<ModelProviderInfo[]> | ModelProviderInfo[];
 }
 
 export interface McpServerStatus {

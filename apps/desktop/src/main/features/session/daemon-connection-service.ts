@@ -619,9 +619,10 @@ export class DaemonConnectionService {
 
   private async useEndpoint(endpoint: ServiceEndpoint, signal?: AbortSignal): Promise<VykorClient> {
     this.setDaemonStatus("connecting", "正在连接已运行的 daemon", { url: endpoint.url })
-    const client = new VykorClient(Service.clientOptions(endpoint))
+    const client = new VykorClient({ ...Service.clientOptions(endpoint), handshakeTimeoutMs: probeTimeoutMs })
     const timeout = AbortSignal.timeout(probeTimeoutMs)
     const capabilities = await client.protocol.capabilities({
+      reuseHandshake: true,
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
     const expected = await readRegisteredDataLocation()

@@ -39,6 +39,7 @@ beforeEach(() => {
     draft: composerDocument([{ type: "text", text: "保留这份草稿" }]),
     sending: false,
     loadStatus: "ready",
+    modelCatalogStatus: "ready",
     daemonStatus: { phase: "ready", message: "后台已就绪", updatedAt: 1 },
     projects: [project],
     selectedProject: project,
@@ -114,6 +115,21 @@ it("retries failed initialization without clearing the draft or starting a task"
   await act(async () => action("重新加载").click())
   expect(props.onRetryLoad).toHaveBeenCalledTimes(1)
   expect(props.onSubmit).not.toHaveBeenCalled()
+  expect(container.querySelector('[role="textbox"]')?.textContent).toBe("保留这份草稿")
+})
+
+it("keeps the project and draft visible while models load and offers a retry on failure", async () => {
+  await render({ modelCatalogStatus: "loading", models: [], selectedModel: null })
+  expect(setup()?.textContent).toContain("正在加载模型")
+  expect(setup()?.textContent).not.toContain("配置模型")
+  expect(container.textContent).toContain(project.name)
+  expect(send().disabled).toBe(true)
+
+  await render({ modelCatalogStatus: "error" })
+  await act(async () => action("重新加载").click())
+  expect(props.onRetryLoad).toHaveBeenCalledOnce()
+  await render({ modelCatalogStatus: "ready", models: [model], selectedModel: model.id })
+  expect(send().disabled).toBe(false)
   expect(container.querySelector('[role="textbox"]')?.textContent).toBe("保留这份草稿")
 })
 

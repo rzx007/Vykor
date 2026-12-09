@@ -55,6 +55,7 @@ export function NewConversationStart({
   draft,
   sending,
   loadStatus,
+  modelCatalogStatus,
   daemonStatus,
   projects,
   selectedProject,
@@ -115,6 +116,7 @@ export function NewConversationStart({
   draft: ComposerDocument
   sending: boolean
   loadStatus: LoadStatus
+  modelCatalogStatus: LoadStatus
   daemonStatus: DesktopDaemonStatus
   projects: DesktopProject[]
   selectedProject: DesktopProject | null
@@ -209,7 +211,11 @@ export function NewConversationStart({
     loadStatus !== "ready" ||
     ["discovering", "connecting", "starting"].includes(daemonStatus.phase)
   ) {
-    setupStep = { message: "正在加载项目与模型…", action: "loading" }
+    setupStep = { message: "正在加载工作区…", action: "loading" }
+  } else if (models.length === 0 && modelCatalogStatus === "error") {
+    setupStep = { message: "模型列表加载失败，草稿已保留。", action: "retry" }
+  } else if (models.length === 0 && modelCatalogStatus !== "ready") {
+    setupStep = { message: "正在加载模型…", action: "loading" }
   } else if (models.length === 0) {
     setupStep = { message: "连接模型服务后即可开始对话。", action: "providers" }
   } else if (

@@ -122,6 +122,29 @@ describe("ModelCatalogService sources", () => {
     expect(catalog.cached?.models?.cached?.name).toBe("Cached Model");
   });
 
+  it("returns the disk catalog while an online refresh is pending", async () => {
+    const configDirectory = await createConfigDirectory();
+    const cacheDirectory = join(configDirectory, "cache");
+    await mkdir(cacheDirectory, { recursive: true });
+    await writeFile(join(cacheDirectory, "models-dev.json"), JSON.stringify({ cached: { models: {} } }));
+    const remote = Promise.withResolvers<Response>();
+    const fetchCatalog = vi.fn(() => remote.promise);
+    vi.stubGlobal("fetch", fetchCatalog);
+    const { createModelCatalogService } = await import("../catalog");
+    const service = createModelCatalogService();
+    const loaded = vi.fn();
+    const startup = service.load({ preferLocal: true }).then(loaded);
+    try {
+      await vi.waitFor(() => expect(loaded).toHaveBeenCalledWith(expect.objectContaining({ cached: expect.anything() })));
+      expect(fetchCatalog).toHaveBeenCalledOnce();
+    } finally {
+      remote.resolve(Response.json({ fresh: { models: {} } }));
+      await startup;
+      await service.load({ refresh: true });
+    }
+    expect((await service.load()).fresh).toBeDefined();
+  });
+
   it("injects special providers into an explicitly configured catalog", async () => {
     const configDirectory = await createConfigDirectory();
     const configuredPath = join(configDirectory, "configured-models.json");

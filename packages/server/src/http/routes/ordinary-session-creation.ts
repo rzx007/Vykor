@@ -39,10 +39,13 @@ export function ordinarySessionCreation(options: {
   const { access } = options;
   const preparing = new Map<string, Promise<void>>();
 
-  async function catalog(cwd?: string) {
-    const [settings, providers] = await Promise.all([options.resolveSettings(cwd), options.modelService?.list()]);
+  async function catalog(cwd: string, listOptions?: Parameters<ModelService["list"]>[0]) {
+    const [settings, listed] = await Promise.all([options.resolveSettings(cwd), options.modelService?.list(listOptions)]);
     const model = typeof settings.model === "string" && settings.modelDisabled !== true ? settings.model : undefined;
     const provider = typeof settings.provider === "string" ? settings.provider : undefined;
+    const missingDefault = listOptions?.preferLocal && model && !listed?.some(group =>
+      (!provider || group.name === provider) && group.models.some(item => item.id === model));
+    const providers = missingDefault ? await options.modelService?.list() : listed;
     const models = (providers ?? []).flatMap(group => group.models.map(item => {
       const { id, label, provider: providerLabel, providerName, hint, contextWindow, outputLimit, reasoning, reasoningEfforts,
         vision, inputModalities, inputCapabilities, toolCalling, status } = item;
@@ -149,7 +152,9 @@ export function ordinarySessionCreation(options: {
       if (denied) return denied;
       const session = sessionId ? options.session(sessionId) : undefined;
       if (project) await verifyOrdinaryDirectory(project.path);
-      const result = await catalog(session ? sessionSettingsRoot(session) : project?.path ?? options.outsideRoot);
+      const result = await catalog(session ? sessionSettingsRoot(session) : project?.path ?? options.outsideRoot, {
+        preferLocal: true,
+      });
       return verify() ?? jsonResponse(result.defaults);
     },
 

@@ -53,17 +53,23 @@ it("allocates separate managed directories for concurrent projectless sessions a
 
 it("persists an offered reasoning effort and independent session modes without expanding workspace policy", async () => {
   const root = mkdtempSync(join(tmpdir(), "vykor-ordinary-modes-"));
+  const providers = [{ name: "provider", displayName: "Provider", models: [{
+    id: "test", label: "Test", provider: "Provider", providerName: "provider", reasoningEfforts: ["high"],
+  }] }];
   const server = new VykorHttpServer({ storePath: join(root, "sessions.db"), token: "instance", logger: () => {},
     getSettingsForCwd: async () => ({ model: "test", provider: "provider", permission: { mode: "auto_review" } }) as never,
-    services: { model: { list: () => [{ name: "provider", displayName: "Provider", models: [{
-      id: "test", label: "Test", provider: "Provider", providerName: "provider", reasoningEfforts: ["high"],
-    }] }] } },
+    services: { model: { list: options => options?.preferLocal ? [] : providers } },
   });
   await server.listen();
   const { call, grant } = requests(() => server);
   try {
     const project = await server.application.projects.inspect(root);
     const token = await grant([project.id]);
+    const catalog = await server.app.request(`/session-sidebar/models?projectId=${project.id}`, {
+      headers: { [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), authorization: `Bearer ${token}` },
+    });
+    expect(catalog.status).toBe(200);
+    expect(await catalog.json()).toMatchObject({ model: "test", models: [{ id: "test", provider: "provider" }] });
     const input = { id: "ordinary-" + randomUUID(), libraryID: server.store.libraryId, projectId: project.id,
       model: "test", provider: "provider", effort: "high", permissionMode: "ask", workMode: "plan" };
     expect((await call("/sessions", token, { ...input, permissionMode: "full_access" })).status).toBe(403);
@@ -182,7 +188,8 @@ it("resumes its branch-only Git failure after restart and refuses a pre-existing
   const git = (...args: string[]) => execFileSync("git", ["-C", projectPath, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const start = async () => {
     const instance = new VykorHttpServer({ storePath: join(root, "sessions.db"), token: "instance",
-      getSettingsForCwd: async () => ({ model: "test" }) as never, logger: () => {} });
+      getSettingsForCwd: async () => ({ model: "test" }) as never,
+      services: { model: { list: () => [] } }, logger: () => {} });
     await instance.listen();
     return instance;
   };

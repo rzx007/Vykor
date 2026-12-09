@@ -177,6 +177,7 @@ function ConversationPane({
   const projects = useDesktopSessionStore((state) => state.projects)
   const sessions = useDesktopSessionStore((state) => state.sessions)
   const loadStatus = useDesktopSessionStore((state) => state.loadStatus)
+  const modelCatalogStatus = useDesktopSessionStore((state) => state.modelCatalogStatus)
   const daemonStatus = useDesktopSessionStore((state) => state.daemonStatus)
   const initialize = useDesktopSessionStore((state) => state.initialize)
   const startSession = useDesktopSessionStore((state) => state.startSession)
@@ -613,6 +614,7 @@ function ConversationPane({
             draft={draft}
             sending={sending}
             loadStatus={loadStatus}
+            modelCatalogStatus={modelCatalogStatus}
             daemonStatus={daemonStatus}
             projects={projects}
             selectedProject={selectedProject}
@@ -678,7 +680,10 @@ function ConversationPane({
               else selectEffort(effort)
             }}
             onTogglePanel={onTogglePanel}
-            onRetryLoad={() => void initialize()}
+            onRetryLoad={() => {
+              if (loadStatus !== "ready") void initialize()
+              else void useDesktopSessionStore.getState().refreshBootstrap().catch(() => undefined)
+            }}
             onOpenSettings={(section) => {
               void navigate({ to: "/settings/$section", params: { section } })
             }}

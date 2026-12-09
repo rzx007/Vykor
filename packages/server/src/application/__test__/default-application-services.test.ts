@@ -235,7 +235,6 @@ describe("default daemon application services", () => {
     });
     const settings = createDefaultSettingsService(ref, {
       agentEnvironment: {
-        capabilities: async () => ({ native: true, wsl: false }),
         validate,
       },
     });

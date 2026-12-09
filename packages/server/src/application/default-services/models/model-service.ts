@@ -35,12 +35,16 @@ export function createDefaultModelService(
     async list(options = {}): Promise<ModelProviderInfo[]> {
       // Auth/provider mutations use separate instances; do not retain their old credentials across requests.
       const storage = new CredentialStorage();
-      const catalog = await catalogService.load(options);
+      const [catalog, codexModels, current] = await Promise.all([
+        catalogService.load(options),
+        listCodexModels(),
+        ref ? readCurrentSettings(ref) : undefined,
+      ]);
       const result: ModelProviderInfo[] = [];
 
       for (const spec of PROVIDERS) {
         if (spec.name === "codex") {
-          const models = (await listCodexModels()).map(model =>
+          const models = codexModels.map(model =>
             toModelInfo(spec.name, spec.displayName, model.id, model),
           );
           if (models.length) result.push({ name: spec.name, displayName: spec.displayName, models });
@@ -67,7 +71,6 @@ export function createDefaultModelService(
         });
       }
 
-      const current = ref ? await readCurrentSettings(ref) : undefined;
       for (const provider of current?.customProviders ?? []) {
         const catalogModels =
           provider.source === "models.dev"

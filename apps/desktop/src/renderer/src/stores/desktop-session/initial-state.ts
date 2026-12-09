@@ -54,6 +54,7 @@ export function createInitialState(): Omit<
 > {
   return {
     loadStatus: "idle" as const,
+    modelCatalogStatus: "idle" as const,
     composerRecoveryReady: false,
     sidebarScope: undefined,
     goalsBySession: {},
