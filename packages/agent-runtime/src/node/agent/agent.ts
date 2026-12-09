@@ -119,8 +119,6 @@ export interface NodeAgentHost {
   permitsHostRunTool?(definition: ToolDefinition, input?: Record<string, unknown>): Promise<boolean>;
   /** Existing session host in this root's child registry; lookup never resumes an instance. */
   resolveSessionHost(sessionId: string): NodeAgentHost | undefined;
-  /** Read local Skills and return a commit for the next Run's catalog. */
-  prepareStandaloneSkills?(): Promise<(() => void) | undefined>;
   plugins: {
     pluginApps: PluginAppRuntimeHost;
     /** Installed plugins still owned by this runtime, including plugins that are stopping. */
@@ -209,7 +207,6 @@ export interface AssembledAgentOptions {
   pluginSelection?: PluginSelectionCatalog;
   ownedInstalledPluginIds?: () => readonly string[];
   refreshInstalledPlugins?: NodeAgentHost["plugins"]["refreshInstalledPlugins"];
-  prepareStandaloneSkills?: NodeAgentHost["prepareStandaloneSkills"];
   canStopInstalledPlugin?: (pluginId: string, isIdle: () => Promise<boolean>) => Promise<boolean>;
   stopInstalledPlugin?: (pluginId: string) => Promise<void>;
   onRunCapabilities?: VykorAgentConfiguration["onRunCapabilities"];
@@ -297,7 +294,6 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
         const child = assembled.childManager.getAgentForSession(sessionId);
         return child instanceof NodeAgent && child.state !== "closed" ? child.host : undefined;
       },
-      prepareStandaloneSkills: assembled.prepareStandaloneSkills,
       plugins: Object.freeze({
         pluginApps: this.appRuntime.host,
         ownedInstalledPluginIds: assembled.ownedInstalledPluginIds,

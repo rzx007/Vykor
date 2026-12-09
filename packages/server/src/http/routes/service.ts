@@ -495,7 +495,7 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
           const lease = context.control.acquireGlobalMutation();
           if (!lease) return errorResponse(409, "请等当前对话运行结束后再安装技能。");
           try {
-            await prepared.commit();
+            if (await prepared.commit()) await context.control.closeAllRuntimes();
           } finally {
             lease.release();
           }
@@ -521,10 +521,12 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
         if (typeof body.expectedContent !== "string") {
           return errorResponse(400, "expectedContent is required");
         }
-        return jsonResponse(await context.skillService.remove({
+        const result = await context.skillService.remove({
           id: c.req.param("id"),
           expectedContent: body.expectedContent,
-        }));
+        });
+        await context.control.closeAllRuntimes();
+        return jsonResponse(result);
       } catch (error) {
         return errorResponse(
           400,
