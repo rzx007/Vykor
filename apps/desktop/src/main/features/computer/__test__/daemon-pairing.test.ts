@@ -172,14 +172,15 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("Desktop 
   })
 
   it.each(["changed registration", "dead registered process"])("protects temporary chats before restart and revokes after a %s", async condition => {
-    const notify = vi.fn(async () => {})
-    const service = new DaemonConnectionService({ onDaemonRestarted: notify })
+    const service = new DaemonConnectionService()
+    const invalidated = vi.fn()
+    service.onInvalidated(invalidated)
     const original = await service.getClient()
     await service.getComputerBridge(() => {}, new AbortController().signal)
     expect(state.prepare.mock.invocationCallOrder[0]).toBeLessThan(state.stop.mock.invocationCallOrder[0]!)
     expect(state.stop).toHaveBeenCalledOnce()
     expect(state.ensure).toHaveBeenCalledOnce()
-    expect(notify).toHaveBeenCalledOnce()
+    expect(invalidated).toHaveBeenCalledOnce()
     expect(await service.getClient()).not.toBe(original)
     const paired = await service.getClient()
     const [{ authorizeDaemon }] = state.bridge.mock.calls[0]!

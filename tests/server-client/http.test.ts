@@ -670,7 +670,7 @@ describe("VykorHttpServer", () => {
       ready,
       close,
       store: {},
-      events: { checkpoint: () => 0 },
+      events: {},
       terminals: {},
       jobs: {},
       projects: {},

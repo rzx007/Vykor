@@ -55,8 +55,7 @@ afterEach(() => rmSync(folder, { force: true, recursive: true }))
 
 describe("independent daemon maintenance", () => {
   it("keeps a temporarily disconnected registration and invalidates a replacement in the same library", async () => {
-    const onDaemonRestarted = vi.fn(async () => {})
-    const service = new DaemonConnectionService({ onDaemonRestarted })
+    const service = new DaemonConnectionService()
     const invalidated = vi.fn()
     service.onInvalidated(invalidated)
     const old = await service.getClient()
@@ -68,7 +67,6 @@ describe("independent daemon maintenance", () => {
     expect(invalidated).toHaveBeenCalledTimes(1)
     const current = await service.getClient()
     expect(current).not.toBe(old)
-    expect(onDaemonRestarted).toHaveBeenCalledExactlyOnceWith(current)
     service.invalidateIfDaemonReplaced(old)
     expect(await service.getClient()).toBe(current)
   })

@@ -325,11 +325,9 @@ async function consumeActivity<T extends SessionActivityUpdate | ScheduledActivi
         apply(update)
         await deliverActivityReminders(update, source, signal)
         signal.throwIfAborted()
-        if (update.generation) {
-          // Do not acknowledge a page until every native notification in it has settled.
-          checkpoint = `${library}:${update.generation}:${update.cursor}`
-          try { localStorage.setItem(key, checkpoint) } catch {}
-        }
+        // Do not acknowledge a page until every native notification in it has settled.
+        checkpoint = `${library}:${update.cursor}`
+        try { localStorage.setItem(key, checkpoint) } catch {}
         delay = 250
       }
     } catch (error) {
@@ -346,10 +344,10 @@ export function attachScopedSessionActivity(options: {
   sessionUnavailable?(ids: ReadonlySet<string>): void
 } = {}): () => void {
   let controller: AbortController | undefined
-  const reset = (libraryID?: string, rewound = false) => {
+  const reset = (libraryID?: string) => {
     useDesktopSessionStore.setState(({ activity }) => ({
       activity: {
-        ...createActivityState(libraryID && !rewound ? readActivityPersistence(libraryID) : undefined),
+        ...createActivityState(libraryID ? readActivityPersistence(libraryID) : undefined),
         libraryID,
         scheduledRuns: activity.scheduledRuns,
         scheduledLibraryID: activity.scheduledLibraryID,
@@ -370,10 +368,7 @@ export function attachScopedSessionActivity(options: {
     const signal = AbortSignal.any([current.signal, connection.signal])
     void consumeActivity(connection, "scoped-session", signal, connection.observeActivity, update => {
       const { libraryID, sessions, outsideScopeSessionIds, ...change } = update
-      if (useDesktopSessionStore.getState().activity.libraryID !== libraryID || change.rewound) {
-        reset(libraryID, change.rewound)
-        if (change.rewound) saveActivityPersistence(useDesktopSessionStore.getState().activity)
-      }
+      if (useDesktopSessionStore.getState().activity.libraryID !== libraryID) reset(libraryID)
       if (change.delivery === "catchup") return
       const state = useDesktopSessionStore.getState()
       const ids = new Set(sessions.map(item => item.session.id))
@@ -425,7 +420,7 @@ function attachScheduledActivity(): () => void {
     const signal = AbortSignal.any([controller.signal, connection.signal])
     void consumeActivity(connection, "scheduled", signal, options => schedule.activity(options), ({ runs, ...change }) => {
       const state = useDesktopSessionStore.getState()
-      if (change.libraryID !== state.activity.scheduledLibraryID || change.rewound) {
+      if (change.libraryID !== state.activity.scheduledLibraryID) {
         useDesktopSessionStore.setState(({ activity }) => ({
           activity: {
             ...activity, scheduledRuns: {}, scheduledLibraryID: change.libraryID, scheduledCursor: 0, scheduledInitialized: false,

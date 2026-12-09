@@ -19,7 +19,7 @@ ChatPersistence 规定同步读写接口，SQLite 实现调用状态加载和保
 | [chat-persistence.ts](./chat-persistence.ts) | `assertSynchronousCommit`、`ChatPersistence`、`ChatStoragePersistence` 等 |
 | [delta-checkpoint.ts](./delta-checkpoint.ts) | `DeltaCheckpointOptions`、`DeltaCheckpointSnapshot`、`DeltaCheckpoint` |
 | [event-sequence.ts](./event-sequence.ts) | 按块预留事件序号，持有应用写入权时在数据库旁保留同库已预留的上限 |
-| [read-model.ts](./read-model.ts) | `LoadedSessionReadModel`、`loadSessionReadModel` |
+| [read-model.ts](./read-model.ts) | `loadSessionReadModel` 读取当前会话状态与最后一条事件的序号 |
 | [session-event-reader.ts](./session-event-reader.ts) | 按游标读取 SQLite 事件，合并待提交及临时事件 |
 | [sqlite-chat-persistence.ts](./sqlite-chat-persistence.ts) | `SqliteChatPersistence` |
 | [temporary-control-records.ts](./temporary-control-records.ts) | `TemporaryControlSnapshot`、`TemporaryControlRecords` |

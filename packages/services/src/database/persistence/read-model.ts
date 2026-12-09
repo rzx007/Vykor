@@ -1,10 +1,10 @@
-import { desc, eq } from "drizzle-orm";
+import { desc } from "drizzle-orm";
 
 import type { SessionDatabase } from "../session-database.js";
 import {
   sessions, sessionInputs, sessionInputAttachments, sessionMessages,
   sessionMessageParts, sessionRuns, sessionRunAttempts, sessionTasks,
-  permissionRequests, sessionEvents, sessionEventSequence, sessionPluginApps, toolResults,
+  permissionRequests, sessionEvents, sessionPluginApps, toolResults,
 } from "../../session-runtime/schema.js";
 import { normalizeSessionUserInputItems, sessionUserInputText, type SessionUserInputItem } from "@vykor/domain-contracts/inputs";
 import { type PermissionRequestRecord, type SessionExecutionRecord, type SessionInputRecord, type SessionMessagePartRecord, type SessionMessageRecord, type SessionRecord, type SessionRunAttemptRecord, type SessionRunRecord } from "@vykor/domain-contracts/sessions";
@@ -16,14 +16,9 @@ import {
   type SessionState,
 } from "../../session-runtime/persistence/store-state.js";
 
-export interface LoadedSessionReadModel {
-  state: SessionState;
-  reservedEventSeq: number;
-}
-
 export function loadSessionReadModel(
   database: SessionDatabase["orm"],
-): LoadedSessionReadModel {
+): SessionState {
   const state = emptyState();
   for (const row of database.select().from(toolResults).all()) state.toolResults[row.id] = row;
   for (const row of database.select().from(sessionPluginApps).all()) {
@@ -236,14 +231,8 @@ export function loadSessionReadModel(
   }
   const latest = database.select({ seq: sessionEvents.seq }).from(sessionEvents)
     .orderBy(desc(sessionEvents.seq)).limit(1).get();
-  const sequence = database.select().from(sessionEventSequence)
-    .where(eq(sessionEventSequence.id, 1)).get();
-  const reservedEventSeq = sequence?.reservedThrough ?? 0;
-  state.nextEventSeq = Math.max(
-    (latest?.seq ?? 0) + 1,
-    reservedEventSeq + 1,
-  );
-  return { state, reservedEventSeq };
+  state.nextEventSeq = (latest?.seq ?? 0) + 1;
+  return state;
 }
 
 function hydrateInput(

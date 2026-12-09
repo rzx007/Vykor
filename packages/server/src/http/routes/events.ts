@@ -1,5 +1,4 @@
 import { Hono } from "hono";
-import { randomUUID } from "node:crypto";
 import { publicPartEvent } from "../mappers/part-wire-view.js";
 
 import type { SessionEventRecord } from "@vykor/protocol";
@@ -30,9 +29,7 @@ interface PendingEvent {
 export class HttpEventHub {
   private readonly encoder = new TextEncoder();
   private readonly clients = new Set<HttpEventClient>();
-  private readonly generation = randomUUID();
-
-  constructor(private readonly events: ApplicationEventService, private readonly bootCursor = 0) {}
+  constructor(private readonly events: ApplicationEventService) {}
 
   get clientCount(): number {
     return this.clients.size;
@@ -93,12 +90,9 @@ export class HttpEventHub {
       empty: { sessions: [] } | { runs: [] };
     },
   ): Response {
-    const generation = this.generation;
-    const frame = (data: T | { libraryID: string; cursor: number; delivery: "catchup" }, reminders: Reminder[], rewound = false) =>
-      `id: ${data.libraryID}:${generation}:${data.cursor}\ndata: ${JSON.stringify({ ...data, generation, reminders, ...(rewound && { rewound }) })}\n\n`;
-    const token = request.headers.get("Last-Event-ID");
-    const [library, previousGeneration, previousCursor] = token?.split(":") ?? [];
-    const bootCursor = this.bootCursor;
+    const frame = (data: T | { libraryID: string; cursor: number; delivery: "catchup" }, reminders: Reminder[]) =>
+      `id: ${data.libraryID}:${data.cursor}\ndata: ${JSON.stringify({ ...data, reminders })}\n\n`;
+    const [library, previousCursor] = request.headers.get("Last-Event-ID")?.split(":") ?? [];
     const events = this.events;
     let through = 0;
     return this.open(
@@ -114,12 +108,9 @@ export class HttpEventHub {
         const snapshot = baseline(events.checkpoint());
         through = snapshot.cursor;
         const seq = Number(previousCursor);
-        let rewound = false;
-        if (library === snapshot.libraryID && previousGeneration && /^\d+$/.test(previousCursor ?? "") &&
+        if (library === snapshot.libraryID && /^\d+$/.test(previousCursor ?? "") &&
             Number.isSafeInteger(seq)) {
-          // After a restart, include anything written since this boot, even if restored sequence numbers were reused.
-          let after = previousGeneration === generation ? seq : Math.min(seq, bootCursor);
-          rewound = after < seq;
+          let after = seq;
           while (after < through) {
             const page = events.list({ afterSeq: after, limit: 128 }).filter(event => event.seq <= through);
             if (!page.length) break;
@@ -128,11 +119,10 @@ export class HttpEventHub {
               const reminder = replay.reminder(event);
               return reminder ? [reminder] : [];
             });
-            yield frame({ ...replay.empty, libraryID: snapshot.libraryID, cursor: after, delivery: "catchup" }, reminders, rewound);
-            rewound = false;
+            yield frame({ ...replay.empty, libraryID: snapshot.libraryID, cursor: after, delivery: "catchup" }, reminders);
           }
         }
-        yield frame(snapshot, [], rewound);
+        yield frame(snapshot, []);
       },
     );
   }

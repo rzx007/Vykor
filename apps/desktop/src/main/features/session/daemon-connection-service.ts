@@ -34,7 +34,6 @@ type ComputerPairing = { endpoint: ServiceEndpoint; token: string }
 
 export interface DaemonConnectionServiceOptions {
   onConnected?: (endpoint: ServiceEndpoint) => () => void
-  onDaemonRestarted?: (client: VykorClient) => Promise<void>
 }
 
 export class DaemonConnectionService {
@@ -56,7 +55,6 @@ export class DaemonConnectionService {
     updatedAt: Date.now(),
   }
   private restarting = false
-  private externalRestart = false
 
   constructor(private readonly options: DaemonConnectionServiceOptions = {}) {}
 
@@ -102,7 +100,6 @@ export class DaemonConnectionService {
         ? !sameRegistration(current.endpoint, registered)
         : !daemonPidAlive(current.endpoint.pid)
     ) {
-      this.externalRestart = true
       this.invalidateClient()
     }
   }
@@ -298,7 +295,6 @@ export class DaemonConnectionService {
     authorize: () => void
   ): Promise<void> {
     this.beginMaintenance()
-    let client: VykorClient
     try {
       const registry = this.requireLocalRegistry(endpoint)
       const file = getDaemonRegistryPath()
@@ -349,11 +345,10 @@ export class DaemonConnectionService {
           return this.isPreparedRestartComplete(original, candidate.pid, fallback).catch(() => false)
         }, file)
       })
-      client = await this.getOrConnectClient()
+      await this.getOrConnectClient()
     } finally {
       this.restarting = false
     }
-    await this.options.onDaemonRestarted?.(client)
   }
 
   private async confirmPreparedRestart(
@@ -397,21 +392,13 @@ export class DaemonConnectionService {
     if (!this.clientPromise) {
       const controller = new AbortController()
       this.connectionAbort = controller
-      this.clientPromise = this.connect(controller.signal)
-        .then((client) => {
-          if (this.externalRestart && !controller.signal.aborted) {
-            this.externalRestart = false
-            void this.options.onDaemonRestarted?.(client).catch(() => undefined)
-          }
-          return client
-        })
-        .catch((error: unknown) => {
-          if (this.connectionAbort === controller) {
-            this.clientPromise = null
-            this.setDaemonStatus("error", "后台连接失败", { detail: errorMessage(error) })
-          }
-          throw error
-        })
+      this.clientPromise = this.connect(controller.signal).catch((error: unknown) => {
+        if (this.connectionAbort === controller) {
+          this.clientPromise = null
+          this.setDaemonStatus("error", "后台连接失败", { detail: errorMessage(error) })
+        }
+        throw error
+      })
     }
     return this.clientPromise
   }

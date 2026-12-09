@@ -229,7 +229,6 @@ export const IpcEvents = {
   windowMaximizedChanged: "window:maximized-changed",
   windowMaterialChanged: "window:material-changed",
   petClicked: "pet:clicked",
-  sessionImageAccessRevoked: "session:image-access-revoked",
   sessionDaemonStatusChanged: "session:daemon-status-changed",
   sessionDataDirectoryChanged: "session:data-directory-changed",
   sessionConnectionClosed: "session:connection-closed",

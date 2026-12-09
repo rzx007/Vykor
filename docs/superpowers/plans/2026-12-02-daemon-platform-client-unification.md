@@ -49,7 +49,7 @@ if (tasks[0]) {
 
 | Main 目录 | 当前生产路径 | 目标归属 |
 | --- | --- | --- |
-| `activity` | 普通活动已直读。定时活动由界面经 Main 读状态和订阅，现有流也在会话删除时撤销原生绑定。 | 定时状态和事件由 daemon 提供给 SDK。界面切换订阅前先确保 Main 能收到撤销所需的事件，优先复用正在使用的连接。 [活动订阅](../../../apps/desktop/src/main/features/activity/session-deletion-subscription-service.ts) · [原生撤销接线](../../../apps/desktop/src/main/features/session/session-service.ts) |
+| `activity` | 普通活动已直读。定时活动由界面经 Main 读状态和订阅，现有流也在会话删除时撤销原生绑定。 | 定时状态和事件由 daemon 提供给 SDK。Main 通过正在使用的会话连接处理删除和撤权。 [会话订阅](../../../apps/desktop/src/main/features/session/session-subscription-service.ts) · [原生撤销接线](../../../apps/desktop/src/main/features/session/window-session-bindings.ts) |
 | `attachment` | 上传、读取、预览和 Agent Read 图片已直连。迁移前 Main 处理系统打开、另存、临时文件及管理页的存储维护。 | 存储维护及另存为通过 SDK 直连，Chromium 保存下载。系统关联程序打开及其临时文件归工作区，独立附件目录已删除。 [本机工作区](../../../apps/desktop/src/main/features/workspace/README.md) · [附件操作](../../../apps/desktop/src/renderer/src/components/desktop/conversation-page/message/attachments/attachment-file-actions.tsx) |
 | `browser` | Main 管实际标签页、导航、焦点和窗口生命周期，为 Agent 执行获准的浏览器动作。 | daemon 定义调用、核权并派发，Electron 核实现场标签页、执行并回传。内置浏览器界面及其窗口状态归桌面。 [浏览器宿主](../../../apps/desktop/src/main/features/browser/browser-agent-service.ts) |
 | `business-data` | Main 保存恢复稿和批注，加载旧 renderer 存储并在根目录切换前收集当前窗口数据。 | 当前桌面草稿和批注由 Electron 或 UI 管，当前窗口刷盘属于本机维护。旧 renderer 存储采集随旧导入链退役。 [本机数据 IPC](../../../apps/desktop/src/main/features/business-data/ipc.ts) · [窗口刷盘](../../../apps/desktop/src/main/features/business-data/window-flush.ts) |
@@ -130,7 +130,7 @@ if (tasks[0]) {
 
 - **3A、3B。** 运行环境、权限、配置、记忆、项目管理、Git 和终端日常操作均由页面经 SDK 直连。启动终端会从本机密钥库读取环境并应用桌面 Shell 偏好。真实 HTTP 验证了换库或过期的配置基线会被拒绝、会话 Git diff 来自正确仓库。Windows PTY 与真实 WSL 项目终端已验收输入、读取和关闭。离线 Git 仍可在本机工作区使用。 [配置回归](../../../tests/server-client/__test__/portable-settings.test.ts) · [会话 Git 回归](../../../tests/server-client/__test__/session-git-review.test.ts)
 - **3C。** Provider、MCP、渠道、插件、技能、附件存储和维护的工作台页面直连同一个 SDK。CLI 和 TUI 复用各自已有连接。Provider 和市场操作按原连接读回，MCP 系统授权页、插件文件选择和维护的本机步骤留在 Electron。
-- **3D。** 可信工作台页面直读获准扩展目录、资源、修订和定时活动。Chrome 验证旧资源在修订变化后失效。Main 复核挂载和撤销，独立监听会话删除。真实 Electron 验收覆盖旧引用撤销、断线重新订阅和丢回执后只写入一次。MCP Apps 的模型可用状态、操作和回执由 daemon 管理，隔离挂载和宿主确认由 Main 执行。`nativeComponent` 保持停用。 [工作台资源](../../../packages/client/src/resources/extensions/README.md) · [宿主活动](../../../apps/desktop/src/main/features/activity/README.md)
+- **3D。** 可信工作台页面直读获准扩展目录、资源、修订和定时活动。Chrome 验证旧资源在修订变化后失效。Main 复核挂载和撤销。真实 Electron 验收覆盖旧引用撤销、断线重新订阅和丢回执后只写入一次。当前会话的删除和断线恢复走单会话连接。MCP Apps 的模型可用状态、操作和回执由 daemon 管理，隔离挂载和宿主确认由 Main 执行。`nativeComponent` 保持停用。 [工作台资源](../../../packages/client/src/resources/extensions/README.md) · [会话绑定](../../../apps/desktop/src/main/features/session/README.md)
 - **3E。** 核对了当前会话库、七份便签和现有批注的存放位置。把明确属于当前会话库的 58 条已读位置和两项游标一次性搬到库专用键，复读确认后移除隐藏扫描窗口。普通启动只读当前恢复记录，显式根迁移冻结并刷新扫描收据。 [恢复回归](../../../apps/desktop/src/renderer/src/stores/desktop-session/__test__/business-data-hydration.test.ts) · [根迁移回归](../../../apps/desktop/src/main/features/settings/__test__/data-root-settings-migration.test.ts)
 
 ### 第 4 批　退役 `@vykor/daemon-admin`

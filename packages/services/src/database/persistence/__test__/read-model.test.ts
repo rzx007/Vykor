@@ -58,17 +58,17 @@ describe("loadSessionReadModel", () => {
         content: "hello",
       });
       store.runs.createRun({ id: "r1", sessionId: "s1", inputId: input.id });
+      const lastEvent = store.conversations.listEvents().at(-1)!;
       store.close();
 
       const database = SessionDatabase.open({ path });
       try {
         const loaded = loadSessionReadModel(database.orm);
-        expect(Object.keys(loaded.state.sessions)).toEqual(["s1"]);
-        expect(Object.keys(loaded.state.inputs)).toEqual(["i1"]);
-        expect(Object.keys(loaded.state.runs)).toEqual(["r1"]);
-        expect(loaded.state.events).toEqual([]);
-        expect(loaded.reservedEventSeq).toBe(1024);
-        expect(loaded.state.nextEventSeq).toBe(1025);
+        expect(Object.keys(loaded.sessions)).toEqual(["s1"]);
+        expect(Object.keys(loaded.inputs)).toEqual(["i1"]);
+        expect(Object.keys(loaded.runs)).toEqual(["r1"]);
+        expect(loaded.events).toEqual([]);
+        expect(loaded.nextEventSeq).toBe(lastEvent.seq + 1);
       } finally {
         database.close();
       }

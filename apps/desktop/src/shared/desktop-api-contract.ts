@@ -253,6 +253,5 @@ export type DesktopAPI = {
     onDaemonStatusChanged: (listener: (value: DesktopDaemonStatus) => void) => () => void
     onDataDirectoryChanged: (listener: () => void) => () => void
     onConnectionClosed: (listener: (connectionId: string) => void) => () => void
-    onImageAccessRevoked: (listener: (sessionId: string) => void) => () => void
   }
 }

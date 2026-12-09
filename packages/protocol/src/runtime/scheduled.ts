@@ -7,8 +7,6 @@ export interface ScheduledActivityUpdate {
   libraryID: string;
   cursor: number;
   delivery: "baseline" | "live" | "catchup";
-  generation?: string;
-  rewound?: boolean;
   reminders?: ActivityReminder[];
   runs: ScheduledRunRecord[];
   eventType?: string;

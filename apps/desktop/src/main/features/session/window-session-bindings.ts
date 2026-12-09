@@ -1,6 +1,5 @@
 import type { SessionMessagePartRecord, SessionRecord, VykorClientState } from "@rzx/client"
 import type { WebContents } from "electron"
-import { IpcEvents } from "../../../shared/ipc-channels"
 import { SessionSubscriptionRegistry, type SessionSubscription } from "./session-subscriptions"
 
 export const primarySubscriptionSlot = "primary"
@@ -46,7 +45,6 @@ export class WindowSessionBindings {
   private readonly sources = new SessionSubscriptionRegistry()
   private readonly selections = new Map<number, Selection>()
   private readonly agents = new WeakMap<SessionSubscription, AgentBinding>()
-  private readonly owners = new WeakMap<SessionSubscription, WebContents>()
   private readonly documents = new WeakMap<WebContents, AbortController>()
   private readonly invalidations = new Set<(id: number) => void>()
   private readonly updates = new Set<(id: number) => void>()
@@ -122,7 +120,7 @@ export class WindowSessionBindings {
 
   startPrimary(owner: WebContents, source: SessionSubscription) {
     const id = owner.id
-    this.watch(owner, source)
+    this.documentSignal(owner).throwIfAborted()
     this.suspendPrimary(id)
     if (this.selections.get(id)?.sessionId !== source.sessionId) this.selections.delete(id)
     this.sources.set(id, primarySubscriptionSlot, source)
@@ -150,7 +148,7 @@ export class WindowSessionBindings {
   }
 
   startAuxiliary(owner: WebContents, slot: string, source: SessionSubscription) {
-    this.watch(owner, source)
+    this.documentSignal(owner).throwIfAborted()
     this.sources.set(owner.id, slot, source)
   }
 
@@ -208,19 +206,13 @@ export class WindowSessionBindings {
     for (const listener of this.updates) listener(ownerId)
   }
 
-  retireSource(ownerId: number, slot: string, source: SessionSubscription, revokeImages = false) {
+  retireSource(ownerId: number, slot: string, source: SessionSubscription) {
     if (!this.sources.isCurrent(ownerId, slot, source)) return
     if (slot === primarySubscriptionSlot) {
       this.suspendPrimary(ownerId)
       this.selections.delete(ownerId)
     }
     this.sources.delete(ownerId, slot)
-    if (revokeImages) this.revokeImageAccess(source)
-  }
-
-  closeDeletedSessions(ownerId: number, sessionIds: readonly string[]) {
-    for (const [slot, source] of this.sources.entries(ownerId))
-      if (sessionIds.includes(source.sessionId)) this.retireSource(ownerId, slot, source, true)
   }
 
   closeOwner(ownerId: number) {
@@ -233,11 +225,6 @@ export class WindowSessionBindings {
     for (const ownerId of this.selections.keys()) this.suspendPrimary(ownerId)
     this.selections.clear()
     this.sources.clearAll()
-  }
-
-  private watch(owner: WebContents, source: SessionSubscription) {
-    this.owners.set(source, owner)
-    this.documentSignal(owner).throwIfAborted()
   }
 
   documentSignal(owner: WebContents): AbortSignal {
@@ -265,13 +252,4 @@ export class WindowSessionBindings {
     return document.signal
   }
 
-  private revokeImageAccess(source: SessionSubscription) {
-    const owner = this.owners.get(source)
-    if (!owner || owner.isDestroyed()) return
-    try {
-      owner.send(IpcEvents.sessionImageAccessRevoked, source.sessionId)
-    } catch {
-      /* The window may already be closing. */
-    }
-  }
 }

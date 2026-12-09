@@ -15,7 +15,7 @@ export class SqliteChatPersistence implements ChatPersistence {
   constructor(private readonly database: SessionDatabase) {}
 
   load(): SessionState {
-    return loadSessionReadModel(this.database.orm).state;
+    return loadSessionReadModel(this.database.orm);
   }
 
   commit(state: SessionState, mutations: MutationBuffer): void {

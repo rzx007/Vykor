@@ -132,15 +132,15 @@ it("streams only permitted activity summaries, restores the current baseline, an
     const privateRun = commit(() => store.runs.createRun({ sessionId: "secret-b" }));
     commit(() => store.runs.updateRun(privateRun.id, { status: "running" }));
     commit(() => store.runs.updateRun(privateRun.id, { status: "completed" }));
-    const rewind = await open(grant.token, `${running.libraryID}:${running.generation}:${running.cursor}`);
-    const page = await read(rewind);
+    const replay = await open(grant.token, `${running.libraryID}:${running.cursor}`);
+    const page = await read(replay);
     expect(page).toMatchObject({ delivery: "catchup", sessions: [], reminders: [
       { id: `run:${executing.id}:completed`, sessionId: "public-a", status: "completed" },
       { id: `goal:${goal.id}:question:q1`, sessionId: "public-a", status: "needs_input" },
     ] });
     expect(JSON.stringify(page)).not.toMatch(/secret-b|private goal text|private question/);
-    expect(await read(rewind)).toMatchObject({ delivery: "baseline", reminders: [], sessions: [{ executionState: "needs_input" }] });
-    await rewind.cancel();
+    expect(await read(replay)).toMatchObject({ delivery: "baseline", reminders: [], sessions: [{ executionState: "needs_input" }] });
+    await replay.cancel();
 
     const deletion = await open(grant.token);
     const recovered = await read(deletion);
@@ -238,6 +238,7 @@ it("replays results from both daemons when the same library is rolled back betwe
     const original = await activity(first, project.id);
     const { value: baseline } = await original.read();
     const resume = baseline!.split("\n").find(line => line.startsWith("id: "))!.slice(4);
+    expect(resume).toBe(`${library}:${first.application.events.checkpoint()}`);
     await original.cancel();
     await first.close();
 
@@ -246,20 +247,30 @@ it("replays results from both daemons when the same library is rolled back betwe
     const intermediate = await openDaemon();
     expect(intermediate.store.libraryId).toBe(library);
     complete(intermediate, "before-second-restart");
+    intermediate.store.transaction(() => {
+      for (let i = 0; i < 130; i++) intermediate.store.conversations.appendEvent({ type: "scheduled.task.deleted", payload: { taskId: "gap" } });
+    });
     await intermediate.close();
 
     const final = await openDaemon();
     complete(final, "after-second-restart");
-    const resumed = await activity(final, project.id, resume);
-    const reminders: string[] = [];
+    const replay = await activity(final, project.id, resume);
+    const { value: page } = await replay.read();
+    const checkpoint = page!.split("\n").find(line => line.startsWith("id: "))!.slice(4);
+    const firstPage = JSON.parse(page!.split("\n").find(line => line.startsWith("data: "))!.slice(6));
+    expect(firstPage).toMatchObject({ delivery: "catchup", reminders: [{ id: "run:before-second-restart:completed" }] });
+    await replay.cancel();
+
+    const resumed = await activity(final, project.id, checkpoint);
+    const remaining: string[] = [];
     for (;;) {
       const { value } = await resumed.read();
       const update = JSON.parse(value!.split("\n").find(line => line.startsWith("data: "))!.slice(6));
       if (update.delivery === "baseline") break;
-      reminders.push(...update.reminders.map((item: { id: string }) => item.id));
+      remaining.push(...update.reminders.map((item: { id: string }) => item.id));
     }
     await resumed.cancel();
-    expect(reminders).toEqual(["run:before-second-restart:completed", "run:after-second-restart:completed"]);
+    expect(remaining).toEqual(["run:after-second-restart:completed"]);
   } finally {
     await server?.close();
     rmSync(root, { force: true, recursive: true });

@@ -20,8 +20,6 @@ export interface SessionActivityUpdate {
   libraryID: string;
   cursor: number;
   delivery: "baseline" | "live" | "catchup";
-  generation?: string;
-  rewound?: boolean;
   reminders?: ActivityReminder[];
   sessions: SessionActivitySummary[];
   eventType?: string;

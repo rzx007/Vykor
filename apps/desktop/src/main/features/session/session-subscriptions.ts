@@ -17,10 +17,6 @@ export class SessionSubscriptionRegistry {
     return this.owners.get(ownerId)?.get(slot)
   }
 
-  entries(ownerId: number): Iterable<[string, SessionSubscription]> {
-    return this.owners.get(ownerId) ?? []
-  }
-
   isCurrent(ownerId: number, slot: string, subscription: SessionSubscription): boolean {
     return this.get(ownerId, slot) === subscription
   }

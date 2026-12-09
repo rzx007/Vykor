@@ -343,15 +343,6 @@ it("rejects a child attachment when its SDK grant expires", async () => {
     updatedAt: 1,
   }
   const { access, readPart, revoke } = scopedImageSession("child", async () => generatedPart, agent)
-  let onImageAccessRevoked: (sessionId: string) => void = () => {}
-  Object.assign(window.desktop, {
-    sessions: {
-      onImageAccessRevoked(listener: (sessionId: string) => void) {
-        onImageAccessRevoked = listener
-        return () => {}
-      },
-    },
-  })
   await openScopedImage(part, access)
   const grant = { assetId: "child-asset", sessionId: "child", agent }
   expect(readPreview).toHaveBeenCalledExactlyOnceWith(grant)
@@ -360,9 +351,6 @@ it("rejects a child attachment when its SDK grant expires", async () => {
   expect(open).toBeDefined()
   await open!()
   expect(openAttachment).toHaveBeenCalledExactlyOnceWith(grant)
-  await act(async () => {
-    onImageAccessRevoked("other")
-  })
   expect(host.querySelector("textarea")).not.toBeNull()
   await act(async () => {
     revoke()

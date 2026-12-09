@@ -23,7 +23,6 @@ export class ScheduleResource {
   async *activity(options: RequestOptions & { resume?: string } = {}): AsyncIterable<ScheduledActivityUpdate> {
     const libraryID = await this.getLibrary(options);
     let cursor = -1;
-    let generation: string | undefined;
     for await (const update of this.sse.stream<ScheduledActivityUpdate>(
       this.transport.resolveUrl("/schedules/activity"),
       { signal: options.signal, lastEventId: options.resume, reconnect: true, idleTimeoutMs: 35_000 },
@@ -34,10 +33,6 @@ export class ScheduleResource {
         (update.delivery !== "baseline" && update.delivery !== "live" && update.delivery !== "catchup") ||
         (cursor < 0 && update.delivery === "live"))
         throw new VykorApiError("定时任务活动连接已变化。", 409, null);
-      if (generation !== update.generation) {
-        cursor = -1;
-        generation = update.generation;
-      }
       if (update.delivery === "baseline" && update.cursor < cursor)
         throw new VykorApiError("定时任务活动基线落后于已核实的进度。", 409, null);
       if (update.delivery === "live" && update.cursor <= cursor) continue;
