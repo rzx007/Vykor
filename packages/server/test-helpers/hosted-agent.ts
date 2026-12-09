@@ -13,7 +13,7 @@ export function hostedAgentFixture(agent: any): HostedAgent {
         pluginApps: agent.pluginApps,
         createRunCapabilityView:
           agent.createRunCapabilityView ?? (() => undefined),
-        getPluginCandidates: agent.getPluginCandidates,
+        getPluginCandidates: agent.getPluginCandidates ?? (() => []),
         validatePluginScope: agent.validatePluginScope,
         runPluginAppTool: agent.runPluginAppTool,
         listModelVisibleTools: agent.listModelVisibleTools ?? (() => []),

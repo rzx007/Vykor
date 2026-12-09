@@ -81,10 +81,10 @@ export function createDefaultContextService(
 ): ContextService {
   const getSettingsForCwd = options.getSettingsForCwd ?? (() => readCurrentSettings(ref));
   const service: ContextService = {
-    async composerCatalog({ cwd, sessionId, projectSkillRoot }) {
+    async composerCatalog({ cwd, sessionId, projectSkillRoot, standaloneSkills }) {
       const loadCatalog = async () => {
         const settings = await getSettingsForCwd(cwd);
-        const { pluginCapabilityInventory, skillRegistry } = await discoverVykorExtensions(cwd, settings, { projectSkillRoot });
+        const { pluginCapabilityInventory, skillRegistry } = await discoverVykorExtensions(cwd, settings, { projectSkillRoot, standaloneSkills });
         return {
           commands: mergeCommandCatalog(listSkillCommands(skillRegistry)),
           plugins: listPluginCatalogEntries(pluginCapabilityInventory),
@@ -100,7 +100,7 @@ export function createDefaultContextService(
     },
     async plugins({ cwd }) {
       const settings = await getSettingsForCwd(cwd);
-      const { pluginCapabilityInventory } = await discoverVykorExtensions(cwd, settings);
+      const { pluginCapabilityInventory } = await discoverVykorExtensions(cwd, settings, { standaloneSkills: false });
       return { plugins: listPluginCatalogEntries(pluginCapabilityInventory) };
     },
     async preview({ cwd }) {

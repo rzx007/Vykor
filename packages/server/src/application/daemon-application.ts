@@ -104,6 +104,7 @@ import { SessionQueryService } from "./session/session-query-service.js";
 import { SessionRunEngine } from "./session/execution/session-run-engine.js";
 import { assembleSessionRunServices } from "./session/execution/session-run-assembly.js";
 import { assembleSessionRunExecutor } from "./session/execution/session-run-executor-assembly.js";
+import type { SessionRunExecutorContext } from "./session/execution/session-run-executor.js";
 import { SessionAutoReviewService } from "./auto-review/session-auto-review-service.js";
 import { createGitRunChangeInspector } from "./auto-review/git-run-change-inspector.js";
 import { SessionWorkspaceChanges } from "./session/execution/session-workspace-changes.js";
@@ -138,7 +139,6 @@ import { sharedContextUsageCache } from "./context-usage/context-usage-cache.js"
 import {
   assembleSessionContextUsage,
   tryAssembleSessionContextUsageLive,
-  type SessionContextUsageAgent,
 } from "./context-usage/assemble-session-context-usage.js";
 import { bindContextUsageLiveAssembler } from "./context-usage/context-usage-live-binder.js";
 import {
@@ -157,10 +157,12 @@ import {
 } from "./visual-tools/index.js";
 import { createBrowserDeveloperTool, createBrowserTool, type BrowserHost } from "./browser-tools/index.js";
 import { createDefaultPluginService } from "./default-services/extensions/plugin-service.js";
+import { PluginInUseError, type PluginInstallLifecycle } from "./plugins/plugin-publication.js";
 import { createPluginInstallTool } from "./plugins/plugin-install-tool.js";
 import { createMcpConfigureTool } from "./mcp/mcp-configure-tool.js";
 import { McpConfigApplicationService } from "./mcp/mcp-config-application-service.js";
 import { createSkillManagementService, type SkillManagementService } from "./skills/skill-management-service.js";
+import { StandaloneSkillCatalog } from "./skills/standalone-skill-catalog.js";
 import { createSkillInstallCommand } from "./skills/skill-install-command.js";
 
 export interface DaemonApplicationOptions {
@@ -210,12 +212,14 @@ export interface DurableAgentApplication {
   readonly diagnosticState?: { phase: "starting" | "ready" | "failed" | "closing" | "closed"; accepting: boolean };
   readonly pluginUiHistory?: PluginUiHistoryService;
   readonly pluginLifecycle?: PluginLifecycle;
+  readonly pluginInstallLifecycle: PluginInstallLifecycle;
   readonly pluginApps?: ReturnType<typeof assemblePluginApps>;
   readonly pluginAppConversation?: PluginAppConversationService;
   readonly store: SessionStore;
   readonly facts: ProjectFactsService;
   readonly attachments: AttachmentService;
   readonly skills?: SkillManagementService;
+  resolveStandaloneSkills?(cwd: string, projectRoot?: string): readonly import("@vykor/skills").SkillDefinition[] | undefined;
   readonly interactions: SessionInteractionService;
   readonly goals: SessionGoalService;
   readonly queries: SessionQueryService;
@@ -275,6 +279,7 @@ export class DaemonApplication implements DurableAgentApplication {
   private readonly executionOwner: ExecutionRuntimeOwner;
   readonly pluginUiHistory: PluginUiHistoryService;
   readonly pluginLifecycle: PluginLifecycle;
+  readonly pluginInstallLifecycle: PluginInstallLifecycle;
   readonly pluginApps: ReturnType<typeof assemblePluginApps>;
   readonly pluginAppConversation: PluginAppConversationService;
   readonly store: SessionStore;
@@ -334,10 +339,14 @@ export class DaemonApplication implements DurableAgentApplication {
   private closePromise?: Promise<void>;
   private releaseContextUsageLiveAssembler?: () => void;
   private releasePluginChanges?: () => void;
+  private readonly standaloneSkillCatalog: StandaloneSkillCatalog;
   private desktopRevision = 0;
 
   get desktopChangeRevision(): number {
     return this.desktopRevision;
+  }
+  resolveStandaloneSkills(cwd: string, projectRoot?: string) {
+    return this.standaloneSkillCatalog.get(cwd, projectRoot);
   }
   private readyState: "starting" | "ready" | "failed" | "closing" | "closed" = "starting";
   get diagnosticState() { return { phase: this.readyState, accepting: this.readyState === "ready" && this.operationGate.accepting }; }
@@ -346,6 +355,9 @@ export class DaemonApplication implements DurableAgentApplication {
 
   constructor(private readonly options: DaemonApplicationOptions, initialOwner?: ApplicationOwnerLease) {
     const { store } = options;
+    this.standaloneSkillCatalog = new StandaloneSkillCatalog((path, error) => options.log({
+      level: "warn", event: "skills.refresh.failed", path, error: String(error),
+    }));
     this.store = store;
     const executionOwner = options.executionOwner ?? new ExecutionRuntimeOwner();
     this.executionOwner = executionOwner;
@@ -452,7 +464,10 @@ export class DaemonApplication implements DurableAgentApplication {
         enterRebind: (isIdle) => this.operationGate.tryEnterBarrier({ kind: "global" }, isIdle),
         events: this.eventPublisher,
       });
-      this.skills = createSkillManagementService({ projects: this.projects });
+      this.skills = createSkillManagementService({
+        projects: this.projects,
+        onChange: (path, removed) => this.standaloneSkillCatalog.changed(path, removed),
+      });
       this.permissions = new StorePermissionBroker({
         permissions: store.permissions,
         getSession: (sessionId) => store.sessions.get(sessionId),
@@ -467,12 +482,28 @@ export class DaemonApplication implements DurableAgentApplication {
         assertReady: () => this.assertReady(),
       });
       const projectSkillRoot = (session: SessionRecord) => sessionProjectSkillRoot(store.projects, session);
-      const runtimeDiscovery = createSessionRuntimeDiscovery({ ...options, projectSkillRoot });
+      const runtimeDiscovery = createSessionRuntimeDiscovery({ ...options, projectSkillRoot, standaloneSkillCatalog: this.standaloneSkillCatalog });
       const pluginCapabilities = new SessionPluginCapabilityService({
         store,
         resolveInventory: runtimeDiscovery.resolvePluginInventory,
+        readyRuntimeCandidates: id => this.agentPool.peekHost(id)?.plugins.getPluginCandidates(),
+        isPluginMaintenancePending: id => this.control.isPluginMaintenancePending(id),
       });
       this.pluginUiHistory = new PluginUiHistoryService({ store });
+      this.pluginInstallLifecycle = {
+        beforePublish: async ({ action, pluginId, previous, verifyCurrent }) => {
+          const needsStop = action === "disable" || action === "uninstall" ||
+            (action === "install" && previous !== undefined) ||
+            this.control.ownsInstalledPluginBackend(pluginId) || this.control.isPluginMaintenancePending(pluginId);
+          if (!needsStop) return;
+          const lease = await this.control.acquireInstalledPluginReplacement(
+            pluginId, () => this.pluginApps.revokePluginLeases(pluginId), verifyCurrent,
+          );
+          if (!lease) throw new PluginInUseError();
+          return lease;
+        },
+        onAdded: () => this.control.markInstalledPluginsChanged(),
+      };
       this.pluginLifecycle = {
         tryWithMaintenance: async (scope, work) => {
           const appRuns = this.pluginApps.activeRunsInScope(scope);
@@ -656,6 +687,8 @@ export class DaemonApplication implements DurableAgentApplication {
             catalog: await this.modelCatalog.load(),
           })),
         createAgent: options.createAgent,
+        isPluginMaintenancePending: id => this.control.isPluginMaintenancePending(id),
+        pendingPluginIds: () => this.control.pendingPluginIds(),
         restoreHistoryAttachments: ({ session, history, availableTools, settings }) =>
           restoreSessionAttachmentHistory({
             sessionId: session.id, history, availableTools,
@@ -679,7 +712,7 @@ export class DaemonApplication implements DurableAgentApplication {
               ? [
                   createPluginInstallTool(
                     createDefaultPluginService({ current: pluginSettings }),
-                    () => this.agentPool.invalidateWarmAgents(),
+                    this.pluginInstallLifecycle,
                   ),
                 ]
               : []),
@@ -869,7 +902,7 @@ export class DaemonApplication implements DurableAgentApplication {
       const resolveSessionSettings = runtimeDiscovery.resolveSettings;
       const resolveSessionModelLimits = runtimeDiscovery.resolveModelLimits;
       const resolveSessionSkillsList = runtimeDiscovery.resolveSkillsList;
-      const refreshContextUsage = async (sessionId: string, agent: SessionContextUsageAgent) => {
+      const refreshContextUsage: NonNullable<SessionRunExecutorContext["refreshContextUsage"]> = async (sessionId, agent, skillsList) => {
         const session = store.sessions.get(sessionId);
         if (!session) return;
         const settings = await resolveSessionSettings(session.cwd);
@@ -878,7 +911,6 @@ export class DaemonApplication implements DurableAgentApplication {
           provider: settings.provider,
         });
         const limits = await resolveSessionModelLimits(session, settings);
-        const skillsList = await resolveSessionSkillsList(session, settings);
         await assembleSessionContextUsage({
           sessionId,
           session,
@@ -889,7 +921,7 @@ export class DaemonApplication implements DurableAgentApplication {
           cache: contextUsageCache,
           contextWindow: limits.contextWindow,
           outputLimit: limits.outputLimit,
-          skillsList,
+          skillsList: skillsList ?? await resolveSessionSkillsList(session, settings),
         });
       };
       this.releaseContextUsageLiveAssembler = bindContextUsageLiveAssembler(async ({ sessionId, cwd, previousContextWindow }) => {
@@ -956,15 +988,13 @@ export class DaemonApplication implements DurableAgentApplication {
       const runExecution = assembleSessionRunExecutor({
         store, attachmentService: this.attachments, goals: store.goals,
         resolveSkillCatalog: runtimeDiscovery.resolveSkillCatalog,
+        resolveStandaloneSkills: runtimeDiscovery.resolveStandaloneSkills,
         createSkillInstallCommand: (input, session, permitsTool) => createSkillInstallCommand(input, {
           skills: this.skills,
           attachments: attachmentContents,
           projectSkillRoot: projectSkillRoot(session),
           cwd: session.cwd,
           permitsTool,
-          refreshSkills: () => this.agentPool.invalidateWarmAgents().catch(error => options.log({
-            level: "warn", event: "skills.refresh.failed", sessionId: session.id, error: String(error),
-          })),
         }),
         isChannelSession: (sessionId) => store.channels.hasConversationSession(sessionId),
         ...(computerRuns ? { createComputerTool: input => computerRuns.contribution(input) } : {}),
@@ -1395,6 +1425,7 @@ export class DaemonApplication implements DurableAgentApplication {
    * 最后放掉主人锁、关 store。中途失败都攒着，尽量拆干净再一起报。
    */
   private async closeWork(): Promise<void> {
+    this.standaloneSkillCatalog.close();
     this.releasePluginChanges?.();
     this.releaseContextUsageLiveAssembler?.();
     const failures: unknown[] = [];

@@ -270,7 +270,7 @@ export async function resolveRunPluginSelection(options: {
     const candidates: PluginSelectionCandidate[] = [];
     for (const candidate of scope.candidates) {
       try {
-        await plugins?.validatePluginScope([candidate], signal);
+        await plugins?.validatePluginScope([candidate], signal, true);
         candidates.push(candidate);
       } catch {
         // A newly admitted automatic Run can proceed with the healthy plugins.

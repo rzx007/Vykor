@@ -5,7 +5,7 @@ import type { SessionInputRecord, SessionRecord } from "@vykor/domain-contracts/
 import { isOrdinarySessionReadTarget, readSessionModelRetryState, readSessionRuntimeRevision } from "@vykor/domain-contracts/sessions";
 import { resolveRunPluginSelection } from "../plugins/session-plugin-selection.js";
 import type { ProviderInputCapabilities } from "@vykor/api";
-import { PluginPreparationError } from "@vykor/agent-runtime";
+import { PluginPreparationError, type NodeAgentHost } from "@vykor/agent-runtime";
 import { buildInteractiveUiPrompt } from "@vykor/prompts";
 import {
   createGoalRunContribution,
@@ -154,11 +154,13 @@ export interface SessionRunExecutorContext {
   refreshContextUsage?: (
     sessionId: string,
     agent: SessionContextUsageAgent,
+    skills?: Array<{ name: string; description: string }>,
   ) => Promise<void>;
   /** Read the cwd catalog for hosts that do not provide a captured Run view. */
   resolveSkillCatalog?(
     session: SessionRecord,
   ): Promise<SessionInputSkillCatalog>;
+  resolveStandaloneSkills?(session: SessionRecord): Parameters<NodeAgentHost["plugins"]["createRunCapabilityView"]>[1];
   /** 无进展看门狗：超过该时长没有记录更新且没有运行中的任务或工具时中断 run（默认 10 分钟）。 */
   stallTimeoutMs?: number;
   /** 无进展看门狗检查周期（默认 30 秒）。 */
@@ -199,6 +201,7 @@ export class SessionRunExecutor {
     if (!this.context.agentPool.configured) return;
     const { sessionId, inputId, runId } = input;
     let borrowedAgent: Awaited<ReturnType<AgentPool["acquireHostedSessionForRun"]>> | undefined;
+    let releasePluginView: (() => void) | undefined;
     let watchdog: RunStallWatchdog | undefined;
     let cleanupAttachmentResources: (() => Promise<void>) | undefined;
     let cleanupAttachmentLease: (() => void) | undefined;
@@ -355,6 +358,8 @@ export class SessionRunExecutor {
       const hosted = await this.context.agentPool.acquireHostedSessionForRun(sessionId);
       borrowedAgent = hosted;
       const releaseAgent = () => {
+        releasePluginView?.();
+        releasePluginView = undefined;
         hosted.release();
         borrowedAgent = undefined;
       };
@@ -373,63 +378,53 @@ export class SessionRunExecutor {
       const hadResolvedSelection =
         (storedRun.metadata?.pluginSelection as { status?: string } | undefined)
           ?.status === "resolved";
-      const validatingPlugins = performance.now();
-      let selection = await resolveRunPluginSelection({
-        session,
-        run: storedRun,
-        input: admitted,
-        plugins: host?.plugins,
-        signal: workContext.signal,
-        traceId: this.context.traceIdForRun(runId),
-        limits,
-      }).catch((error: unknown) => {
-        // Plugin scope validation has not submitted anything to the Agent.
+      let automaticScope: boolean;
+      let capabilityView: ReturnType<NodeAgentHost["plugins"]["createRunCapabilityView"]> | undefined;
+      try {
+        const validatingPlugins = performance.now();
+        const selection = await resolveRunPluginSelection({
+          session, run: storedRun, input: admitted, plugins: host?.plugins, signal: workContext.signal,
+          traceId: this.context.traceIdForRun(runId), limits,
+        });
+        recordPreparation("session.run.plugin_scope_validated", validatingPlugins);
+        this.context.data.runs.updateRun(runId, {
+          metadata: { pluginId: selection.pluginId, pluginSelection: selection },
+        });
+        const pluginId = selection.pluginId ?? undefined;
+        const requiredPluginIds = pluginId ? [pluginId] : hadResolvedSelection ? selection.pluginIds ?? [] : [];
+        if (requiredPluginIds.length && host?.plugins.waitForPluginMcp) {
+          const waitingForMcp = performance.now();
+          await host.plugins.waitForPluginMcp(requiredPluginIds, workContext.signal);
+          recordPreparation("session.run.required_mcp_wait_finished", waitingForMcp);
+        }
+        automaticScope = selection.scopeVersion === 2 && selection.source === "auto";
+        const view = host?.plugins.createRunCapabilityView(
+          automaticScope ? (selection.pluginIds ?? []) : pluginId,
+          this.context.resolveStandaloneSkills?.(session),
+        );
+        if ((pluginId || selection.pluginIds?.length) && !view)
+          throw new Error("Plugin capability view is unavailable");
+        if (view) releasePluginView = host?.plugins.retainRunView?.(view);
+        if (automaticScope && view) {
+          const readyIds = (selection.pluginIds ?? []).filter(id => view.pluginIds?.has(id) ?? view.pluginId === id);
+          if (readyIds.length !== selection.pluginIds?.length) {
+            if (hadResolvedSelection)
+              throw new Error("Saved plugin scope could not be prepared; recovery cannot change its plugin scope");
+            this.context.data.runs.updateRun(runId, {
+              metadata: { pluginSelection: {
+                ...selection,
+                pluginIds: readyIds,
+                candidates: selection.candidates?.filter(candidate => readyIds.includes(candidate.pluginId)),
+                reason: readyIds.length ? "matched" : "no_candidates",
+              } },
+            });
+          }
+        }
+        capabilityView = view;
+      } catch (error) {
+        // Scope preparation only borrowed the Agent. No turn has been submitted.
         releaseAgent();
         throw error;
-      });
-      recordPreparation("session.run.plugin_scope_validated", validatingPlugins);
-      this.context.data.runs.updateRun(runId, {
-        metadata: {
-          pluginId: selection.pluginId,
-          pluginSelection: selection,
-        },
-      });
-      const pluginId = selection.pluginId ?? undefined;
-      const requiredPluginIds = pluginId ? [pluginId] : hadResolvedSelection ? selection.pluginIds ?? [] : [];
-      if (requiredPluginIds.length && host?.plugins.waitForPluginMcp) {
-        const waitingForMcp = performance.now();
-        await host.plugins.waitForPluginMcp(requiredPluginIds, workContext.signal);
-        recordPreparation("session.run.required_mcp_wait_finished", waitingForMcp);
-      }
-      const automaticScope =
-        selection.scopeVersion === 2 && selection.source === "auto";
-      const capabilityView = host?.plugins.createRunCapabilityView(
-        automaticScope ? (selection.pluginIds ?? []) : pluginId,
-      );
-      if ((pluginId || selection.pluginIds?.length) && !capabilityView)
-        throw new Error("Plugin capability view is unavailable");
-      if (automaticScope && capabilityView) {
-        const readyIds = (selection.pluginIds ?? []).filter(
-          (id) =>
-            capabilityView.pluginIds?.has(id) ?? capabilityView.pluginId === id,
-        );
-        if (readyIds.length !== selection.pluginIds?.length) {
-          if (hadResolvedSelection)
-            throw new Error(
-              "Saved plugin scope could not be prepared; recovery cannot change its plugin scope",
-            );
-          selection = {
-            ...selection,
-            pluginIds: readyIds,
-            candidates: selection.candidates?.filter((candidate) =>
-              readyIds.includes(candidate.pluginId),
-            ),
-            reason: readyIds.length ? "matched" : "no_candidates",
-          };
-          this.context.data.runs.updateRun(runId, {
-            metadata: { pluginSelection: selection },
-          });
-        }
       }
       const materialized = hasStructuredContext
         ? materializeSessionInput(
@@ -639,7 +634,7 @@ export class SessionRunExecutor {
         ...(outputSchema ? { outputContract: { schema: outputSchema } } : {}),
         ...(allowsNativeImageGeneration ? { allowsNativeImageGeneration: true } : {}),
         ...(preparedCapabilities
-          ? { preparation: host!.plugins.prepareRun(preparedCapabilities) }
+          ? { preparation: host!.plugins.prepareRun(preparedCapabilities, automaticScope && !hadResolvedSelection) }
           : {}),
         ...(contribution ? { contribution } : {}),
         ...(limits ? { limits } : {}),
@@ -796,6 +791,10 @@ export class SessionRunExecutor {
         await this.context.refreshContextUsage?.(
           sessionId,
           hostedContextUsageAgent(hosted),
+          capabilityView && [...capabilityView.skills.values()]
+            .map(binding => binding.definition)
+            .filter(skill => !skill.disableModelInvocation)
+            .map(skill => ({ name: skill.commandName ?? skill.name, description: skill.description })),
         );
       } catch (error) {
         this.context.log({
@@ -819,6 +818,8 @@ export class SessionRunExecutor {
         await borrowedAgent?.close();
       } catch (closeError) {
         cleanupError = closeError;
+      } finally {
+        releasePluginView?.();
       }
       const current = this.context.data.runs.getRun(runId);
       if (cleanupError) {

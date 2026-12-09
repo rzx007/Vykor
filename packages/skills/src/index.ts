@@ -204,7 +204,7 @@ export class SkillLoader {
    * 创建 SkillLoader 实例。
    * @param registry - 用于注册加载后技能的 SkillRegistry 实例。
    */
-  constructor(registry: SkillRegistry) {
+  constructor(registry: SkillRegistry, private readonly strictReads = false) {
     this.registry = registry;
   }
 
@@ -299,7 +299,8 @@ export class SkillLoader {
   async readFile(path: string): Promise<string | undefined> {
     try {
       return await readFile(path, "utf-8");
-    } catch {
+    } catch (error) {
+      this.reportReadError(error);
       return undefined;
     }
   }
@@ -342,7 +343,8 @@ export class SkillLoader {
         }
       }
       return files.sort();
-    } catch {
+    } catch (error) {
+      this.reportReadError(error);
       return [];
     }
   }
@@ -362,9 +364,15 @@ export class SkillLoader {
         }
       }
       return files.sort();
-    } catch {
+    } catch (error) {
+      this.reportReadError(error);
       return [];
     }
+  }
+
+  private reportReadError(error: unknown): void {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (this.strictReads && code !== "ENOENT" && code !== "ENOTDIR") throw error;
   }
 }
 

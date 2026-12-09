@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import type { InstalledPluginRecord, PreparePluginPublication } from "@vykor/plugins";
 import { DaemonControlService } from "../../../application/control/daemon-control-service.js";
 import { DaemonOperationGate } from "../../../application/control/daemon-operation-gate.js";
-import { createExclusivePluginLifecycle } from "../../../application/session/plugins/plugin-lifecycle.js";
+import { PluginInUseError } from "../../../application/plugins/plugin-publication.js";
 import { createServiceRoutes } from "../service.js";
 
 function archiveUpload(metadata: Record<string, unknown>, filename = "plugin.zip"): RequestInit {
@@ -11,51 +12,40 @@ function archiveUpload(metadata: Record<string, unknown>, filename = "plugin.zip
   return { method: "POST", body: form };
 }
 
+const previousPlugin: InstalledPluginRecord = {
+  id: "dev.example.plugin", scope: "user", enabled: true, currentVersion: "1.0.0",
+  cachePath: "C:/plugin-cache", origin: "native", requestedPermissions: [], approvedPermissions: [],
+  installedAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+};
+
 function createPluginRoutes() {
   const release = vi.fn();
-  const acquireGlobalMutation = vi.fn(() => ({ release }));
-  const acquireCwdMutation = vi.fn(() => ({ release }));
-  const closeAllRuntimes = vi.fn(async () => {});
-  const closeRuntimesForCwd = vi.fn(async () => {});
+  const beforePublish = vi.fn(async () => ({ release }));
+  const onAdded = vi.fn();
+  const persist = vi.fn();
+  const update = async ({ id, beforePublish }: { id: string; beforePublish?: PreparePluginPublication }) => {
+    const lease = await beforePublish?.(previousPlugin, id, async () => {});
+    try {
+      persist();
+      return { message: "updated" };
+    } finally {
+      lease?.release();
+    }
+  };
   const pluginService = {
     async list() {
       return { plugins: [], warnings: [] };
     },
-    async setEnabled() {
-      return { message: "updated", restartRuntimes: true };
-    },
-    async installLocal() {
-      return { message: "installed", restartRuntimes: true };
-    },
-    async uninstall({ beforeRemove }: { beforeRemove?: () => Promise<void> }) {
-      await beforeRemove?.();
-      return { message: "uninstalled" };
-    },
+    setEnabled: update,
+    uninstall: update,
   };
+  const control = createPluginControl();
   const routes = createServiceRoutes({
     pluginService,
-    pluginLifecycle: createExclusivePluginLifecycle({ acquireGlobalMutation, acquireCwdMutation }),
-    control: {
-      acquireGlobalMutation,
-      closeAllRuntimes,
-      closeRuntimesForCwd,
-      runtimeInspectionAvailable: false,
-      async inspectRuntimeHooks() {
-        return [];
-      },
-      sessionExists() {
-        return false;
-      },
-    },
+    pluginInstallLifecycle: { beforePublish, onAdded },
+    control,
   });
-  return {
-    routes,
-    acquireGlobalMutation,
-    acquireCwdMutation,
-    closeAllRuntimes,
-    closeRuntimesForCwd,
-    release,
-  };
+  return { routes, control, beforePublish, onAdded, persist, release };
 }
 
 function createUsageRoutes(usage: ReturnType<typeof vi.fn>) {
@@ -102,17 +92,18 @@ describe("user-scoped plugin mutation routes", () => {
     expect(setEnabled).not.toHaveBeenCalled();
   });
 
-  it("reports that disabling saved the change if runtime cleanup fails", async () => {
+  it("does not persist a disable when the previous backend has not confirmed exit", async () => {
     const context = createPluginRoutes();
-    context.closeAllRuntimes.mockRejectedValueOnce(new Error("backend close unconfirmed"));
+    context.beforePublish.mockRejectedValueOnce(new Error("backend close unconfirmed"));
     const response = await context.routes.request("/plugins/dev.example.plugin/disable", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ cwd: "C:/workspace" }),
     });
-    expect(response.status).toBe(500);
-    expect(await response.json()).toMatchObject({ code: "plugin_change_saved" });
-    expect(context.release).toHaveBeenCalledOnce();
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "backend close unconfirmed" });
+    expect(context.persist).not.toHaveBeenCalled();
+    expect(context.onAdded).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -125,7 +116,7 @@ describe("user-scoped plugin mutation routes", () => {
     const closeAllRuntimes = vi.fn(async () => {});
     const onAdded = vi.fn();
     const withMutation = vi.fn(async <T>(_scope: unknown, work: () => Promise<T>): Promise<T> => work());
-    const install = vi.fn(async () => ({ message: "Installed plugin 'dev.example'.", restartRuntimes: true }));
+    const install = vi.fn(async () => ({ message: "Installed plugin 'dev.example'." }));
     const routes = createServiceRoutes({
       pluginService: { list: async () => ({ plugins: [], warnings: [] }), setEnabled: vi.fn(),
         installLocal: install, installArchive: install, installGit: install },
@@ -165,8 +156,8 @@ describe("user-scoped plugin mutation routes", () => {
       { cwd: "C:/workspace" },
     ],
   ] as const)(
-    "treats %s as a global runtime mutation",
-    async (_operation, path, method, body) => {
+    "checks the previous plugin before publishing %s",
+    async (action, path, method, body) => {
       const context = createPluginRoutes();
 
       const response = await context.routes.request(path, {
@@ -176,10 +167,14 @@ describe("user-scoped plugin mutation routes", () => {
       });
 
       expect(response.status).toBe(200);
-      expect(context.acquireGlobalMutation).toHaveBeenCalledOnce();
-      expect(context.acquireCwdMutation).not.toHaveBeenCalled();
-      expect(context.closeAllRuntimes).toHaveBeenCalledOnce();
-      expect(context.closeRuntimesForCwd).not.toHaveBeenCalled();
+      expect(context.beforePublish).toHaveBeenCalledWith({
+        action, pluginId: previousPlugin.id, previous: previousPlugin, verifyCurrent: expect.any(Function),
+      });
+      expect(context.control.acquireGlobalMutation).not.toHaveBeenCalled();
+      expect(context.control.closeAllRuntimes).not.toHaveBeenCalled();
+      expect(context.control.closeRuntimesForCwd).not.toHaveBeenCalled();
+      expect(context.persist).toHaveBeenCalledOnce();
+      expect(context.onAdded).not.toHaveBeenCalled();
       expect(context.release).toHaveBeenCalledOnce();
     },
   );
@@ -216,11 +211,24 @@ it("keeps plugin revocation out of a paired catalog load while allowing catalog-
     }
     return { commands: [], plugins: [] };
   });
-  const setEnabled = vi.fn(async () => ({ message: "disabled" }));
+  const persist = vi.fn();
+  const setEnabled = async ({ id, beforePublish }: { id: string; beforePublish?: PreparePluginPublication }) => {
+    const lease = await beforePublish?.(previousPlugin, id, async () => {});
+    try {
+      persist();
+      return { message: "disabled" };
+    } finally {
+      lease?.release();
+    }
+  };
   const routes = createServiceRoutes({
     contextService: { composerCatalog, usage: vi.fn(), preview: vi.fn(), status: vi.fn() },
     pluginService: { list: vi.fn(), setEnabled },
-    pluginLifecycle: createExclusivePluginLifecycle(control),
+    pluginInstallLifecycle: { async beforePublish() {
+      const lease = control.acquireGlobalMutation();
+      if (!lease) throw new PluginInUseError();
+      return lease;
+    } },
     control,
   });
   const disable = () => routes.request("/plugins/fixture/disable", {
@@ -232,7 +240,7 @@ it("keeps plugin revocation out of a paired catalog load while allowing catalog-
   try {
     expect(await Promise.race([usageStarted.promise.then(() => "started"), Promise.resolve(paired).then(() => "response")])).toBe("started");
     expect((await disable()).status).toBe(409);
-    expect(setEnabled).not.toHaveBeenCalled();
+    expect(persist).not.toHaveBeenCalled();
     expect(gate.tryEnterBarrier({ kind: "session", sessionId: session.id, cwd: session.cwd }, () => true)).toBeUndefined();
     expect(gate.tryEnterBarrier({ kind: "cwd", cwd: session.cwd }, () => true)).toBeUndefined();
   } finally {
@@ -422,7 +430,7 @@ describe("plugin archive routes", () => {
 });
 
 describe("skill management routes", () => {
-  it("lists skills and deletes through a global runtime mutation", async () => {
+  it("lists and deletes skills without closing runtimes", async () => {
     const snapshot = { skills: [], projects: [], warnings: [] };
     const list = vi.fn(async () => snapshot);
     const remove = vi.fn(async () => snapshot);
@@ -453,7 +461,7 @@ describe("skill management routes", () => {
       id: "skill_a",
       expectedContent: "current",
     });
-    expect(closeAllRuntimes).toHaveBeenCalledOnce();
+    expect(closeAllRuntimes).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledOnce();
   });
 

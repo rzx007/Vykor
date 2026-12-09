@@ -4,7 +4,7 @@
 
 ## 入口与流程
 
-`plugin-install-tool.ts` 先让插件服务预览来源，拿到插件身份、内容摘要和申请权限，再调用 `ToolContext.requestPermission`。统一权限策略决定直接批准、拒绝或等待用户；批准后仍用预览时的摘要固定待安装内容，交给插件服务完成安装，最后刷新活动运行。安装确认不再借用 `AskUser` 提问入口。
+`plugin-install-tool.ts` 先让插件服务预览来源，拿到插件身份、内容摘要和申请权限，再调用 `ToolContext.requestPermission`。批准后用预览时的摘要固定待安装内容。工具与 HTTP 入口共用 `plugin-publication.ts`，同 ID 重装先由 Daemon 确认旧后端退出，再提交安装记录。发布成功后安排后台准备，能力就绪后在后续回合使用。
 
 ## 状态归属
 
@@ -15,6 +15,7 @@
 | 文件 | 主要接口或用途 |
 | --- | --- |
 | [plugin-install-tool.ts](./plugin-install-tool.ts) | `createPluginInstallTool` |
+| [plugin-publication.ts](./plugin-publication.ts) | 为安装、启停和卸载接入同一个维护入口并发出变更通知 |
 
 ## 测试与维护
 

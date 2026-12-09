@@ -13,27 +13,27 @@ describe("SessionInteractionService editLatestPrompt", () => {
     })) });
     const service = new SessionInteractionService(context as any);
     await expect(service.editLatestPrompt("session-1", { id: "edit-1", content: "replacement", sourceMessageId: "message-1", traceId: "trace-edit", outputSchema: { type: "object" } })).rejects.toMatchObject({ status: 409 });
-    expect(context.agentPool.retire).not.toHaveBeenCalled();
+    expect(context.agentPool.invalidateHistory).not.toHaveBeenCalled();
     expect(context.runEngine.replaceLatestPrompt).not.toHaveBeenCalled();
   });
-  it.each(["pluginUi", "uiAction"])("rejects %s before closing the agent or editing the transcript", async name => {
+  it.each(["pluginUi", "uiAction"])("rejects %s before editing the transcript", async name => {
     const context = editContext();
     const service = new SessionInteractionService(context as any);
     await expect(service.editLatestPrompt("session-1", {
       id: "edit-1", items: [{ type: "text", text: "replacement" }], sourceMessageId: "message-1",
       traceId: "trace-edit", metadata: { [name]: {} },
     })).rejects.toMatchObject({ code: "invalid_request" });
-    expect(context.agentPool.retire).not.toHaveBeenCalled();
+    expect(context.agentPool.invalidateHistory).not.toHaveBeenCalled();
     expect(context.runEngine.replaceLatestPrompt).not.toHaveBeenCalled();
   });
-  it("rejects an output schema in metadata before closing the agent or editing the transcript", async () => {
+  it("rejects an output schema in metadata before editing the transcript", async () => {
     const context = editContext();
     const service = new SessionInteractionService(context as any);
     await expect(service.editLatestPrompt("session-1", {
       id: "edit-1", content: "replacement", sourceMessageId: "message-1", traceId: "trace-edit",
       metadata: { outputSchema: { type: "string" } },
     })).rejects.toMatchObject({ code: "invalid_request", field: "metadata.outputSchema" });
-    expect(context.agentPool.retire).not.toHaveBeenCalled();
+    expect(context.agentPool.invalidateHistory).not.toHaveBeenCalled();
     expect(context.runEngine.replaceLatestPrompt).not.toHaveBeenCalled();
   });
   it("revalidates the selected source message after entering the session operation", async () => {
@@ -56,18 +56,14 @@ describe("SessionInteractionService editLatestPrompt", () => {
       }),
     ).rejects.toBeInstanceOf(SessionApplicationError);
 
-    expect(context.agentPool.retire).not.toHaveBeenCalled();
+    expect(context.agentPool.invalidateHistory).not.toHaveBeenCalled();
     expect(
       context.runEngine.replaceLatestPrompt,
     ).not.toHaveBeenCalled();
   });
 
-  it("does not mutate the transcript when closing the old agent fails", async () => {
-    const context = editContext({
-      retire: vi.fn(async () => {
-        throw new Error("close failed");
-      }),
-    });
+  it("rejects a transcript edit while the session has running work", async () => {
+    const context = editContext({ hasWork: vi.fn(() => true) });
     const service = new SessionInteractionService(context as any);
 
     await expect(
@@ -77,14 +73,15 @@ describe("SessionInteractionService editLatestPrompt", () => {
         sourceMessageId: "message-1",
         traceId: "trace-edit",
       }),
-    ).rejects.toThrow("close failed");
+    ).rejects.toMatchObject({ status: 409 });
 
+    expect(context.agentPool.invalidateHistory).not.toHaveBeenCalled();
     expect(
       context.runEngine.replaceLatestPrompt,
     ).not.toHaveBeenCalled();
   });
 
-  it("closes the old agent before atomically replacing and admitting", async () => {
+  it("marks the warm transcript before atomically replacing and admitting", async () => {
     const context = editContext();
     const service = new SessionInteractionService(context as any);
 
@@ -97,7 +94,7 @@ describe("SessionInteractionService editLatestPrompt", () => {
       metadata: { origin: { component: "latest-message-editor" } },
     });
 
-    expect(context.agentPool.retire).toHaveBeenCalledWith("session-1");
+    expect(context.agentPool.invalidateHistory).toHaveBeenCalledWith("session-1");
     expect(
       context.runEngine.replaceLatestPrompt,
     ).toHaveBeenCalledWith("session-1", "message-1", {
@@ -112,7 +109,7 @@ describe("SessionInteractionService editLatestPrompt", () => {
         edit: { kind: "latest_prompt", sourceMessageId: "message-1" },
       },
     });
-    expect(context.agentPool.retire.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(context.agentPool.invalidateHistory.mock.invocationCallOrder[0]).toBeLessThan(
       context.runEngine.replaceLatestPrompt.mock
         .invocationCallOrder[0]!,
     );
@@ -156,7 +153,7 @@ describe("SessionInteractionService editLatestPrompt", () => {
       run: { id: "replacement-run" },
       queue_state: "running",
     });
-    expect(context.agentPool.retire).not.toHaveBeenCalled();
+    expect(context.agentPool.invalidateHistory).not.toHaveBeenCalled();
     expect(
       context.runEngine.replaceLatestPrompt,
     ).not.toHaveBeenCalled();
@@ -185,7 +182,7 @@ describe("SessionInteractionService editLatestPrompt", () => {
       }),
     ).rejects.toMatchObject({ status: 409 });
 
-    expect(context.agentPool.retire).not.toHaveBeenCalled();
+    expect(context.agentPool.invalidateHistory).not.toHaveBeenCalled();
   });
 
   it("rejects reusing an edit id with attachments in a different order", async () => {
@@ -217,7 +214,7 @@ describe("SessionInteractionService editLatestPrompt", () => {
       traceId: "trace-collision",
     })).rejects.toMatchObject({ status: 409 });
 
-    expect(context.agentPool.retire).not.toHaveBeenCalled();
+    expect(context.agentPool.invalidateHistory).not.toHaveBeenCalled();
   });
 });
 
@@ -225,7 +222,6 @@ function editContext(
   overrides: {
     enter?: () => { release: ReturnType<typeof vi.fn> };
     listMessages?: () => ReturnType<typeof userMessage>[];
-    retire?: ReturnType<typeof vi.fn>;
     getInput?: ReturnType<typeof vi.fn>;
     hasWork?: ReturnType<typeof vi.fn>;
   } = {},
@@ -274,7 +270,7 @@ function editContext(
       },
     },
     agentPool: {
-      retire: overrides.retire ?? vi.fn(async () => undefined),
+      invalidateHistory: vi.fn(),
     },
     liveChildren: {
       has: vi.fn(() => false),

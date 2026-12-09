@@ -21,7 +21,7 @@ import { createSystemRoutes } from "../../packages/server/src/http/routes/system
 function lifecycleRoutes(fixture: NativePluginFixture) {
   const gate = new DaemonOperationGate();
   const closedCwds: string[] = [];
-  let globalCloseCount = 0;
+  const closedPlugins: string[] = [];
   // This adapter holds the real activation cleanup callbacks. Model runs/AgentPool are out of scope.
   const control: ServiceRoutesContext["control"] = {
     acquireGlobalMutation: () => gate.tryEnterBarrier({ kind: "global" }, () => true),
@@ -30,8 +30,7 @@ function lifecycleRoutes(fixture: NativePluginFixture) {
       await Promise.all(fixture.runtimes.filter(runtime => runtime.cwd === cwd).map(runtime => runtime.close()));
     },
     async closeAllRuntimes() {
-      globalCloseCount += 1;
-      await fixture.closeAll();
+      throw new Error("The plugin route closed every runtime");
     },
     runtimeInspectionAvailable: false,
     sessionExists: () => false,
@@ -43,6 +42,20 @@ function lifecycleRoutes(fixture: NativePluginFixture) {
       acquireCwdMutation: cwd => gate.tryEnterBarrier({ kind: "cwd", cwd }, () => true),
       acquireGlobalMutation: control.acquireGlobalMutation,
     }),
+    pluginInstallLifecycle: { async beforePublish({ pluginId: target, previous, verifyCurrent }) {
+      if (!previous) return;
+      expect(target).toBe(pluginId);
+      const lease = gate.tryEnterBarrier({ kind: "plugin", pluginId: target }, () => true)!;
+      try {
+        await verifyCurrent();
+        await fixture.closeAll();
+        closedPlugins.push(target);
+        return lease;
+      } catch (error) {
+        lease.release();
+        throw error;
+      }
+    } },
   });
   app.route("/", createSystemRoutes({
     control: {
@@ -72,8 +85,7 @@ function lifecycleRoutes(fixture: NativePluginFixture) {
   const agent = new VykorClient(connection);
   const { plugins } = agent;
   return {
-    plugins, requests, reloadResponses, closedCwds,
-    get globalCloseCount() { return globalCloseCount; },
+    plugins, requests, reloadResponses, closedCwds, closedPlugins,
     async install(link: boolean) {
       await plugins.installLocal({
         cwd: fixture.cwds[0], sourcePath: fixture.source, scope: "user", approvedPermissions: ["ui:invoke-own-tools", "ui:render"], link,
@@ -105,20 +117,23 @@ function lifecycleRoutes(fixture: NativePluginFixture) {
 }
 
 describe("plugin lifecycle routes with real installation, discovery, registry and child processes", () => {
-  it("keeps the active copied plugin host on its old snapshot while later activation loads an update", async () => {
+  it("stops the copied plugin host before publishing a same-ID update", async () => {
     await withNativePluginFixture(async fixture => {
       const routes = lifecycleRoutes(fixture);
       const previous = await routes.install(false);
       const active = await fixture.activate();
+      const oldTool = active.registry.get(toolName)!;
+      expect((await callInspector(active)).content[0]).toMatchObject({ text: expect.stringContaining('"trailing-whitespace"') });
       const source = await readFile(fixture.entry, "utf8");
       await writeFile(fixture.entry, source.replaceAll('"trailing-whitespace"', '"updated-whitespace"'));
       const updated = await routes.install(false);
       expect(updated.cachePath).not.toBe(previous.cachePath);
-      expect(routes.globalCloseCount).toBe(0);
-      expect((await callInspector(active)).content[0]).toMatchObject({ text: expect.stringContaining('"trailing-whitespace"') });
+      expect(routes.closedPlugins).toEqual([pluginId]);
+      await expectRuntimeStopped(active);
+      await expect(oldTool.execute({ text: "ok  \n" }, { cwd: active.cwd }))
+        .rejects.toMatchObject({ code: "tool_host_unavailable" });
       const next = await fixture.activate();
       expect((await callInspector(next)).content[0]).toMatchObject({ text: expect.stringContaining('"updated-whitespace"') });
-      expect((await callInspector(active)).content[0]).toMatchObject({ text: expect.stringContaining('"trailing-whitespace"') });
     });
   });
   it("reloads linked implementation changes through the actual slash/HTTP route before reactivation", async () => {
@@ -214,7 +229,6 @@ describe("plugin lifecycle routes with real installation, discovery, registry an
       expect(second.registry.getAll()).toHaveLength(2);
       expect(getNativeToolRuntimeSnapshot(installed.cachePath)).toMatchObject({ hostCount: 2, registeredToolCount: 2 });
       const before = await readInstalledPluginStore(getInstalledPluginStorePath());
-      const previousCloses = routes.globalCloseCount;
 
       if (operation === "disable") await routes.plugins.disable(pluginId, { cwd: fixture.cwds[0] });
       else await routes.plugins.uninstall(pluginId, { cwd: fixture.cwds[0] });
@@ -222,7 +236,7 @@ describe("plugin lifecycle routes with real installation, discovery, registry an
         path: `/plugins/${pluginId}${operation === "disable" ? "/disable" : ""}`,
         method: operation === "disable" ? "POST" : "DELETE",
       });
-      expect(routes.globalCloseCount).toBe(previousCloses + 1);
+      expect(routes.closedPlugins).toEqual([pluginId]);
       expect(routes.closedCwds).toEqual([]);
       await expectRuntimeStopped(first);
       await expectRuntimeStopped(second);

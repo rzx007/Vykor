@@ -105,6 +105,7 @@ it.each(["app recovery", "unconfirmed shutdown"] as const)("keeps marketplace re
   const finishWorkflow = Promise.withResolvers<void>();
   const workflowStarted = Promise.withResolvers<void>();
   const continueStop = Promise.withResolvers<void>();
+  const continueFirstRefresh = Promise.withResolvers<void>();
   const workflowId = "market-detached-workflow";
   let holdPreparation = false;
   let createdAgents = 0;
@@ -192,12 +193,14 @@ it.each(["app recovery", "unconfirmed shutdown"] as const)("keeps marketplace re
           ...agent.host.plugins,
           async refreshInstalledPlugins() {
             refreshedAgents++;
-            await agent.host.plugins.refreshInstalledPlugins!();
+            if (scenario === "app recovery" && refreshedAgents === 1)
+              await continueFirstRefresh.promise;
+            return agent.host.plugins.refreshInstalledPlugins!();
           },
-          async stopInstalledPlugin(pluginId: string) {
+          async stopInstalledPlugin(pluginId: string, scoped?: boolean) {
             stoppedPlugins.push(pluginId);
             await continueStop.promise;
-            await agent.host.plugins.stopInstalledPlugin!(pluginId);
+            await agent.host.plugins.stopInstalledPlugin!(pluginId, scoped);
             if (failInstalledWrite) {
               failInstalledWrite = false;
               writeFault.path = getInstalledPluginStorePath();
@@ -345,7 +348,12 @@ it.each(["app recovery", "unconfirmed shutdown"] as const)("keeps marketplace re
     continuePreparing.resolve();
     await toolResult("held", running, old);
     expect(requests.get("held")).toEqual([["AuditOld"], ["AuditOld"]]);
-    await toolResult("next-alpha", queued, alpha);
+    await server.application.runControl.waitForRuns([queued.runID!]);
+    expect(server.store.runs.getRun(queued.runID!)?.status).toBe("completed");
+    expect(requests.get("next-alpha")).toEqual([["AuditOld"]]);
+    continueFirstRefresh.resolve();
+    await vi.waitFor(async () => expect(await catalog()).toEqual([old.id, alpha.id]), { timeout: 10_000 });
+    await toolResult("alpha-ready", await prompt("alpha-ready", alpha), alpha);
     expect(createdAgents).toBe(1);
     expect(refreshedAgents).toBe(1);
     expect(await catalog()).toEqual([old.id, alpha.id]);
@@ -365,7 +373,7 @@ it.each(["app recovery", "unconfirmed shutdown"] as const)("keeps marketplace re
     expect(refreshedAgents).toBe(1);
 
     const { input, approval } = await install(beta);
-    expect(await catalog()).toEqual([old.id, alpha.id, beta.id]);
+    await vi.waitFor(async () => expect(await catalog()).toEqual([old.id, alpha.id, beta.id]), { timeout: 10_000 });
     const betaPage = await open(beta);
     await toolResult("next-beta", await prompt("next-beta", beta), beta);
     expect((await html(alphaPage, alpha)).contents[0]).toMatchObject({ text: expect.stringContaining(alpha.id) });
@@ -427,9 +435,11 @@ it.each(["app recovery", "unconfirmed shutdown"] as const)("keeps marketplace re
     expect(await installedOld()).toEqual(original);
     expect(await desktop.plugins.marketplaceInstall(rejected.input)).toEqual(rejected.approval);
     expect(stoppedPlugins).toEqual([old.id]);
-    expect(await appService.refresh(owner.id, { mountId: oldMountId })).toMatchObject({
-      online: true, app: { pluginVersion: old.version }, availability: { canInvokeTools: true },
-    });
+    await vi.waitFor(async () => {
+      expect(await appService!.refresh(owner.id, { mountId: oldMountId })).toMatchObject({
+        online: true, app: { pluginVersion: old.version }, availability: { canInvokeTools: true },
+      });
+    }, { timeout: 10_000 });
     const recoveredPage = appService.getBinding(owner.id, oldMountId).response;
     expect(recoveredPage.lease?.token).toBeDefined();
     expect(recoveredPage.lease?.token).not.toBe(oldPage.lease?.token);
@@ -448,8 +458,11 @@ it.each(["app recovery", "unconfirmed shutdown"] as const)("keeps marketplace re
     })).rejects.toMatchObject({ status: 409 });
     expect(await client.pluginApps.prepare(alphaPage.source)).toMatchObject({ lease: alphaPage.lease });
 
-    const updatedPage = await open(oldUpdate);
-    expect(updatedPage.app.pluginVersion).toBe(oldUpdate.version);
+    const updatedPage = await vi.waitFor(async () => {
+      const page = await open(oldUpdate);
+      expect(page).toMatchObject({ app: { pluginVersion: oldUpdate.version }, availability: { canInvokeTools: true } });
+      return page;
+    }, { timeout: 10_000 });
     await toolResult("updated-old", await prompt("updated-old", oldUpdate), oldUpdate);
     expect(requests.get("updated-old")?.flat()).not.toContain(old.toolName);
     expect(createdAgents).toBe(1);
@@ -463,7 +476,9 @@ it.each(["app recovery", "unconfirmed shutdown"] as const)("keeps marketplace re
     expect(requests.get("pin-old")).toEqual([[oldUpdate.toolName], [oldUpdate.toolName]]);
     await desktop.plugins.uninstall(old.id, { cwd });
     await expect(html(updatedPage, oldUpdate)).rejects.toMatchObject({ status: 409 });
-    await expect(html(alphaPage, alpha)).rejects.toMatchObject({ status: 409 });
+    await expect(html(alphaPage, alpha)).resolves.toMatchObject({
+      contents: [expect.objectContaining({ text: expect.stringContaining(alpha.id) })],
+    });
     await expect(prompt("missing-old", oldUpdate, true)).rejects.toMatchObject({ status: 409 });
     expect(await catalog()).toEqual([alpha.id, beta.id]);
     await toolResult("after-uninstall", await prompt("after-uninstall", beta), beta);
@@ -479,6 +494,7 @@ it.each(["app recovery", "unconfirmed shutdown"] as const)("keeps marketplace re
     continuePreparing.resolve();
     finishWorkflow.resolve();
     continueStop.resolve();
+    continueFirstRefresh.resolve();
     writeFault.path = "";
     stop.mockRestore();
     start.mockRestore();

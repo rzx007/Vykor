@@ -5,6 +5,7 @@ import {
 } from "@vykor/host-config";
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { validateNativePlugin } from "../manifest/validate.js";
 import type { PluginDiagnostic } from "../shared/diagnostics.js";
 import type { VykorPluginManifestV1 } from "../shared/types.js";
@@ -52,15 +53,22 @@ export function requestedPluginPermissions(
 
 export type PluginInstallCommitCheck = (
   previous: InstalledPluginRecord | undefined,
+) => Promise<void>;
+
+export type PreparePluginPublication = (
+  previous: InstalledPluginRecord | undefined,
   pluginId: string,
-) => Promise<{ release(): void } | void>;
+  verifyCurrent: () => Promise<void>,
+) => Promise<{ release(): void } | undefined>;
 
 export interface InstallLocalNativePluginInput {
   provenance?: import("@vykor/plugin-contracts/marketplace").MarketplaceProvenance;
   operation?: StoredPluginInstallOperation;
   allowSourceChange?: boolean;
   reuseApprovedPermissions?: boolean;
-  /** Source coordinators revalidate publication against the previous record under the install lock. */
+  /** Reserve the plugin, verify the record, and stop the old backend before taking shared locks. */
+  beforePublish?: PreparePluginPublication;
+  /** Check the source and caller authority before maintenance and again at publication. */
   validateBeforeCommit?: PluginInstallCommitCheck;
   sourcePath: string;
   scope: "user";
@@ -90,10 +98,7 @@ export async function installLocalNativePlugin(
   input: InstallLocalNativePluginInput,
 ): Promise<InstallLocalNativePluginResult> {
   try {
-    return await withPluginInstallationLock(
-      input.storePath ?? getInstalledPluginStorePath(),
-      () => installNativePlugin(input),
-    );
+    return await installNativePlugin(input);
   } catch (error) {
     if (!(error instanceof ReusedPluginApprovalRevoked)) throw error;
     return {
@@ -130,7 +135,8 @@ async function installNativePlugin(
   const validation = await validateNativePlugin(sourcePath);
   if (validation.status === "invalid" || !validation.plugin)
     return { status: "invalid", diagnostics: validation.diagnostics };
-  const requested = requestedPluginPermissions(validation.plugin.manifest, validation.plugin.desktop);
+  const { plugin } = validation;
+  const requested = requestedPluginPermissions(plugin.manifest, plugin.desktop);
   const approved = [...new Set(input.approvedPermissions)].sort();
   const unknown = approved.filter(
     (permission) => !requested.includes(permission),
@@ -156,10 +162,9 @@ async function installNativePlugin(
     };
 
   const digest = await computePluginBehaviorDigest(sourcePath);
-  const current = await readInstalledPluginStore(
-    input.storePath ?? getInstalledPluginStorePath(),
-  );
-  const id = validation.plugin.manifest.id;
+  const storePath = input.storePath ?? getInstalledPluginStorePath();
+  const current = await readInstalledPluginStore(storePath);
+  const id = plugin.manifest.id;
   if (
     Object.values(current.plugins).some(
       (record) => record.id === id && record.scope === "managed",
@@ -209,88 +214,116 @@ async function installNativePlugin(
         },
       ],
     };
-  let cachePath = sourcePath;
-  if (!input.link) {
+  await input.validateBeforeCommit?.(previous);
+  const publication = await input.beforePublish?.(previous, id, async () => {
+    assertCurrent(await readInstalledPluginStore(storePath));
+  });
+  try {
+    return await withPluginInstallationLock(storePath, commit);
+  } finally {
+    publication?.release();
+  }
+
+  function assertCurrent(store: Awaited<ReturnType<typeof readInstalledPluginStore>>) {
+    const record = store.plugins[key];
+    checkReusedApproval(record);
+    if (!isDeepStrictEqual(record, previous) ||
+        Object.values(store.plugins).some(item => item.id === id && item.scope === "managed")) {
+      throw new Error(`Installed plugin changed during preparation: ${id}. Preview and retry.`);
+    }
+  }
+
+  async function commit(): Promise<InstallLocalNativePluginResult> {
+    assertCurrent(await readInstalledPluginStore(storePath));
+    let cachePath = sourcePath;
     let candidateDiagnostics: PluginDiagnostic[] | undefined;
+    const validateCandidate = async (path: string) => {
+      const valid = await validateNativePlugin(path);
+      if (valid.status === "invalid" || !valid.plugin) {
+        candidateDiagnostics = valid.diagnostics;
+        throw new Error("Plugin failed Native validation during publication");
+      }
+      if (valid.plugin.manifest.id !== id || valid.plugin.manifest.version !== plugin.manifest.version ||
+          !isDeepStrictEqual(requestedPluginPermissions(valid.plugin.manifest, valid.plugin.desktop), requested)) {
+        throw new Error(`Plugin identity or permissions changed during preparation: ${id}. Preview and retry.`);
+      }
+    };
     try {
-      cachePath = await materializePluginCache(
-        sourcePath,
-        input.cacheDir ?? getPluginCacheDir(),
-        validation.plugin.manifest.id,
-        validation.plugin.manifest.version,
-        digest,
-        async (candidatePath) => {
-          const candidateValidation = await validateNativePlugin(candidatePath);
-          if (candidateValidation.status === "invalid") {
-            candidateDiagnostics = candidateValidation.diagnostics;
-            throw new Error("Copied plugin cache failed Native validation");
-          }
-        },
-      );
+      if (input.link) {
+        await validateCandidate(sourcePath);
+        if (await computePluginBehaviorDigest(sourcePath) !== digest)
+          throw new Error(`Linked plugin source changed during preparation: ${id}. Preview and retry.`);
+      } else {
+        cachePath = await materializePluginCache(
+          sourcePath,
+          input.cacheDir ?? getPluginCacheDir(),
+          id,
+          plugin.manifest.version,
+          digest,
+          validateCandidate,
+        );
+      }
     } catch (error) {
       if (candidateDiagnostics)
         return { status: "invalid", diagnostics: candidateDiagnostics };
       throw error;
     }
-  }
 
-  const now = new Date().toISOString();
-  const metadata = validation.plugin.manifest.metadata;
-  const manifestOrigin =
-    metadata?.origin === "converted" ? "converted" : "native";
-  const manifestSourceFormat =
-    typeof metadata?.sourceFormat === "string"
-      ? metadata.sourceFormat
-      : undefined;
-  const record: InstalledPluginRecord = {
-    ...(input.provenance
-      ? { provenance: structuredClone(input.provenance) }
-      : {}),
-    id: validation.plugin.manifest.id,
-    scope: input.scope,
-    enabled: true,
-    currentVersion: validation.plugin.manifest.version,
-    cachePath,
-    ...(!input.link ? { behaviorDigest: digest } : {}),
-    ...(input.link ? { linkedSourcePath: sourcePath } : {}),
-    origin: input.origin ?? manifestOrigin,
-    ...((input.sourceFormat ?? manifestSourceFormat)
-      ? { sourceFormat: input.sourceFormat ?? manifestSourceFormat }
-      : {}),
-    requestedPermissions: requested,
-    approvedPermissions: approved,
-    installedAt: now,
-    updatedAt: now,
-  };
-  let publication: Awaited<ReturnType<PluginInstallCommitCheck>>;
-  const updatedStore = await updateInstalledPluginStore(
-    input.storePath ?? getInstalledPluginStorePath(),
-    async (store) => {
-      const previous = store.plugins[key];
-      // Uninstall can complete while the replacement package is being cached.
-      checkReusedApproval(previous);
-      publication = await input.validateBeforeCommit?.(previous, record.id);
-      store.plugins[key] = previous
-        ? {
-            ...record,
-            enabled: previous.enabled,
-            installedAt: previous.installedAt,
-          }
-        : record;
-      if (input.operation) {
-        store.installOperations ??= {};
-        store.installOperations[input.operation.operationId] = {
-          ...input.operation,
-          status: "installed",
-          updatedAt: now,
-        };
-        prunePluginInstallOperations(store);
-      }
-    },
-  ).finally(() => publication?.release());
-  return {
-    status: "installed",
-    record: updatedStore.plugins[key]!,
-    diagnostics: [],
-  };
+    const now = new Date().toISOString();
+    const metadata = plugin.manifest.metadata;
+    const manifestOrigin =
+      metadata?.origin === "converted" ? "converted" : "native";
+    const manifestSourceFormat =
+      typeof metadata?.sourceFormat === "string"
+        ? metadata.sourceFormat
+        : undefined;
+    const record: InstalledPluginRecord = {
+      ...(input.provenance
+        ? { provenance: structuredClone(input.provenance) }
+        : {}),
+      id: plugin.manifest.id,
+      scope: input.scope,
+      enabled: true,
+      currentVersion: plugin.manifest.version,
+      cachePath,
+      ...(!input.link ? { behaviorDigest: digest } : {}),
+      ...(input.link ? { linkedSourcePath: sourcePath } : {}),
+      origin: input.origin ?? manifestOrigin,
+      ...((input.sourceFormat ?? manifestSourceFormat)
+        ? { sourceFormat: input.sourceFormat ?? manifestSourceFormat }
+        : {}),
+      requestedPermissions: requested,
+      approvedPermissions: approved,
+      installedAt: now,
+      updatedAt: now,
+    };
+    const updatedStore = await updateInstalledPluginStore(
+      storePath,
+      async (store) => {
+        assertCurrent(store);
+        await input.validateBeforeCommit?.(previous);
+        store.plugins[key] = previous
+          ? {
+              ...record,
+              enabled: previous.enabled,
+              installedAt: previous.installedAt,
+            }
+          : record;
+        if (input.operation) {
+          store.installOperations ??= {};
+          store.installOperations[input.operation.operationId] = {
+            ...input.operation,
+            status: "installed",
+            updatedAt: now,
+          };
+          prunePluginInstallOperations(store);
+        }
+      },
+    );
+    return {
+      status: "installed",
+      record: updatedStore.plugins[key]!,
+      diagnostics: [],
+    };
+  }
 }

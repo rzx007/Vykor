@@ -577,6 +577,7 @@ describe("installed Native Tool activation", () => {
       .toMatchObject({
         pluginId: "dev.vykor.runtime-tool",
         version: "1.0.0",
+        behaviorDigest: await computePluginBehaviorDigest(join(tempRoot, "cache", "runtime-tool")),
         scope: "user",
         origin: "native",
         nativeToolEntries: ["plugin:dev.vykor.runtime-tool:tool:./tools/index.mjs"],

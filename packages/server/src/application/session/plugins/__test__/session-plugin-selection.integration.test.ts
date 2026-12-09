@@ -58,7 +58,7 @@ function fixture(delivery: "unmerged" | "recovered" | "same" = "unmerged", disco
     sessions: store.sessions, conversations: store.conversations, runs: store.runs, admission,
     operationRunner: { run: async (_id, work) => work() },
     control: { activeRunId: () => activeRun?.id, hasWork: () => false } as never,
-    agentPool: { configured: true, retire: async () => {}, warm: async () => {} } as never,
+    agentPool: { configured: true, invalidateHistory: () => {}, warm: async () => {} } as never,
     liveChildren: { has: () => false, send: async () => undefined, interrupt: async () => {} } as never,
     operationGate: new DaemonOperationGate(),
     pluginCapabilities: new SessionPluginCapabilityService({ resolveInventory: async () => inventory }),

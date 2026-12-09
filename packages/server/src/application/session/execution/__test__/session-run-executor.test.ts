@@ -17,6 +17,11 @@ function borrowedAgentFixture(agent: Parameters<typeof hostedAgentFixture>[0], c
   return { ...hostedAgentFixture(agent), release() {}, close };
 }
 
+const selectedPlugin = {
+  getPluginCandidates: () => [{ pluginId: "selected", displayName: "Selected", description: "Selected", version: "1", behaviorDigest: "selected-digest" }],
+  validatePluginScope: async () => {},
+};
+
 describe("SessionRunExecutor", () => {
   it.each(["vykor-ui-v1", undefined, "unknown-version"])("uses the admitted reply presentation %s for this run only", async (replyPresentation) => {
     const store = createStore({ metadata: { replyPresentation } });
@@ -89,6 +94,15 @@ describe("SessionRunExecutor", () => {
       await run;
     }
     expect(f.observed).toEqual([[["knowledge"], "Public", "Knowledge"]]);
+  });
+  it("keeps the Agent available when a plugin fails before the turn is submitted", async () => {
+    const f = autoSelectionFixture();
+    Object.assign(f.store.spies.getRun(), { metadata: { pluginId: "knowledge" } });
+    f.waitForPluginMcp.mockRejectedValueOnce(new Error("Plugin connection closed during preparation"));
+    await f.execute();
+    expect(f.store.spies.getRun()).toMatchObject({ status: "failed", error: "Plugin connection closed during preparation" });
+    expect(f.close).not.toHaveBeenCalled();
+    expect(f.release).toHaveBeenCalledOnce();
   });
   it("reuses a resolved no-plugin result instead of selecting again on retry", async () => {
     const f = autoSelectionFixture(null);
@@ -259,6 +273,7 @@ acquireSession: async () => ({
       agentPool: { configured: true, acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: async () => ({
         setModel: () => {},
+        ...selectedPlugin,
         createRunCapabilityView: (pluginId?: string) => createRunCapabilityView({
           toolRegistry: new ToolRegistry(), pluginIds: new Set(["selected"]),
           pluginPreparationErrors: new Map([["selected", ["Native Tools: registration exploded"]]]),
@@ -293,6 +308,7 @@ acquireSession: async () => ({
       goals: store.goals,
       agentPool: { configured: true, acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: async () => ({
+        ...selectedPlugin,
         setModel: () => {}, createRunCapabilityView: () => view,
         submitMessage: (content: string) => { submitted = content; return completedHandle(); },
       }), close: async () => {}, closeIfStale: async () => {} } as any,
@@ -320,6 +336,7 @@ acquireSession: async () => ({
         acquireHostedSessionForRun: async function(...args:any[]){return borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));},
 acquireSession: async () => ({
           setModel: () => {},
+          ...selectedPlugin,
           createRunCapabilityView: (pluginId?: string) => createRunCapabilityView({ toolRegistry: registry, pluginIds: new Set(["selected"]) }, pluginId),
           submitMessage: (_content: unknown, options: any) => {
             observed.push([options.preparation.fixtureView?.pluginId, ...options.preparation.fixtureView?.tools.keys() ?? []]);
@@ -944,6 +961,8 @@ function autoSelectionFixture(pluginId: string | null = "office") {
   let requests = 0;
   const preparationFailures = new Set<string>();
   const observed: unknown[][] = [];
+  const release = vi.fn();
+  const close = vi.fn(async () => {});
   const waitForPluginMcp = vi.fn(async (_ids: readonly string[], _signal: AbortSignal) => {});
   const createView = vi.fn((id?: string | readonly string[]) => createRunCapabilityView({ toolRegistry: registry,
     pluginIds: new Set(["office", "knowledge"]),
@@ -954,7 +973,7 @@ function autoSelectionFixture(pluginId: string | null = "office") {
     agentPool: { configured: true, acquireHostedSessionForRun: async function(...args:any[]){
       const hosted = borrowedAgentFixture(await (this.acquireSession as any)(...args), () => (this.close as any)(...args));
       if (hosted.host) hosted.host.plugins.waitForPluginMcp = waitForPluginMcp;
-      return hosted;
+      return { ...hosted, release };
     },
 acquireSession: async () => ({
       getHistory: () => [],
@@ -963,11 +982,11 @@ acquireSession: async () => ({
       selectPluginForRun: async () => { requests++; return { pluginId, reason: pluginId ? "matched" : "no_match", version: "1", behaviorDigest: "digest" }; },
       createRunCapabilityView: createView,
       submitMessage: (_content: unknown, options: any) => { observed.push([[...options.preparation.fixtureView.pluginIds], ...options.preparation.fixtureView.tools.keys()]); return completedHandle(); },
-    }), close: async () => {}, closeIfStale: async () => {} } as any,
+    }), close, closeIfStale: async () => {} } as any,
     events: { checkpoint: () => 1, publishSince: () => {} },
     transcriptProjection: { finalizeRunParts: () => {} } as any, traceIdForRun: () => "trace-1", log: () => {},
   });
-  return { store, controller, observed, preparationFailures, waitForPluginMcp, createView, get requests() { return requests; },
+  return { store, controller, observed, preparationFailures, waitForPluginMcp, createView, release, close, get requests() { return requests; },
     execute: () => executor.execute({ sessionId: "s1", inputId: "input-1", runId: "run-1" }, { signal: controller.signal, registerHandle: async () => {} }) };
 }
 

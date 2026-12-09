@@ -13,7 +13,7 @@ import { createDefaultPluginService } from "../../application/default-services/e
 import { VykorHttpServer } from "../server.js";
 import { openDesktopDocument } from "./desktop-document-fixture.js";
 
-it.each(["earlier retirement", "edit"] as const)("edits after switching models when plugin exit was unconfirmed during %s", async when => {
+it.each(["earlier retirement", "edit"] as const)("edits after switching models without waiting for plugin cleanup during %s", async when => {
   const root = await mkdtemp(join(tmpdir(), "vykor-edit-cleanup-"));
   const cwd = join(root, "project");
   const token = "edit-cleanup-test";
@@ -30,6 +30,7 @@ it.each(["earlier retirement", "edit"] as const)("edits after switching models w
   const cleanupError = new Error("Plugin backend exit was not confirmed");
   let exitConfirmed = false;
   let agentCount = 0;
+  let latestHost: NodeAgentHost | undefined;
   let closeFailed = false;
   let exitAttempts = 0;
   let originalBackend: McpClientManager | undefined;
@@ -69,6 +70,7 @@ it.each(["earlier retirement", "edit"] as const)("edits after switching models w
     async createAgent({ options }) {
       const agent = await createDefaultNodeAgent({ ...options, client });
       agentCount++;
+      latestHost = agent.host;
       return { agent, host: agent.host };
     },
   });
@@ -127,13 +129,14 @@ it.each(["earlier retirement", "edit"] as const)("edits after switching models w
     });
     const receipt = await edited.json() as { run: { id: string } };
     expect(edited.status, JSON.stringify(receipt)).toBe(202);
-    expect(closeFailed).toBe(true);
+    expect(closeFailed).toBe(when === "earlier retirement");
     await expect(server.application.runControl.awaitRun(sessionId, receipt.run.id, { timeoutMs: 10_000 }))
       .resolves.toMatchObject({ status: "completed" });
     await vi.waitFor(() => expect(server.application.runControl.hasWork(sessionId)).toBe(false), { timeout: 10_000 });
     expect(requests.at(-1)).toMatchObject({ model: newModel, messages: expect.stringContaining("replacement text") });
     expect(requests.at(-1)?.messages).not.toContain("original text");
-    expect(agentCount).toBe(2);
+    expect(agentCount).toBe(when === "earlier retirement" ? 2 : 1);
+    if (when === "edit") return;
 
     const attemptsBeforeUninstall = exitAttempts;
     const blockedUninstall = await uninstall();
@@ -141,32 +144,36 @@ it.each(["earlier retirement", "edit"] as const)("edits after switching models w
     expect(exitAttempts).toBeGreaterThan(attemptsBeforeUninstall);
     expect(await installedVersion()).toBe("1.0.0");
 
-    if (when === "earlier retirement") {
-      // Version 1.2.36 could delete the record while a backend was still running.
-      await updateInstalledPluginStore(getInstalledPluginStorePath(), store => {
-        for (const [key, plugin] of Object.entries(store.plugins)) {
-          if (plugin.id === pluginId) delete store.plugins[key];
-        }
-      });
-    }
+    // Version 1.2.36 could delete the record while a backend was still running.
+    await updateInstalledPluginStore(getInstalledPluginStorePath(), store => {
+      for (const [key, plugin] of Object.entries(store.plugins)) {
+        if (plugin.id === pluginId) delete store.plugins[key];
+      }
+    });
     await writeManifest("2.0.0");
     const attemptsBeforeInstall = exitAttempts;
     const blockedInstall = await install();
     expect(blockedInstall.ok, await blockedInstall.text()).toBe(false);
     expect(exitAttempts).toBeGreaterThan(attemptsBeforeInstall);
-    expect(await installedVersion()).toBe(when === "earlier retirement" ? undefined : "1.0.0");
+    expect(await installedVersion()).toBeUndefined();
 
+    const session = server.store.sessions.get(sessionId)!;
+    server.store.sessions.update(sessionId, { metadata: { ...session.metadata, activePluginId: pluginId } });
     const continued = await post("prompts", { id: "ordinary-" + randomUUID(), items: [{ type: "text", text: "continue after maintenance failed" }] });
     const continuedRun = await continued.json() as { runID: string };
     expect(continued.status, JSON.stringify(continuedRun)).toBe(202);
     await expect(server.application.runControl.awaitRun(sessionId, continuedRun.runID, { timeoutMs: 10_000 }))
       .resolves.toMatchObject({ status: "completed" });
+    expect(server.store.runs.getRun(continuedRun.runID)?.metadata.pluginId).toBeNull();
     await vi.waitFor(() => expect(server.application.runControl.hasWork(sessionId)).toBe(false), { timeout: 10_000 });
 
     exitConfirmed = true;
     const reinstalled = await install();
     expect(reinstalled.status, await reinstalled.text()).toBe(200);
     expect(await installedVersion()).toBe("2.0.0");
+    await vi.waitFor(() => expect(latestHost?.plugins.getPluginCandidates()).toContainEqual(
+      expect.objectContaining({ pluginId, version: "2.0.0" }),
+    ), { timeout: 10_000 });
     const uninstalled = await uninstall();
     expect(uninstalled.status, await uninstalled.text()).toBe(200);
     expect(await installedVersion()).toBeUndefined();
@@ -177,7 +184,7 @@ it.each(["earlier retirement", "edit"] as const)("edits after switching models w
   }
 }, 30_000);
 
-it("replies to two normal prompts on the same Agent while an unrelated plugin refresh keeps failing", async () => {
+it("keeps the same Agent through failed plugin refreshes, normal replies and an edit with refresh pending", async () => {
   const root = await mkdtemp(join(tmpdir(), "vykor-warm-plugin-refresh-"));
   const cwd = join(root, "project");
   const token = "warm-refresh-test";
@@ -206,11 +213,22 @@ it("replies to two normal prompts on the same Agent while an unrelated plugin re
   let warmPlugins: NodeAgentHost["plugins"];
   let agentCount = 0;
   let replies = 0;
+  const modelInputs: string[] = [];
+  const ordinaryReplyStarted = Promise.withResolvers<void>();
+  const finishOrdinaryReply = Promise.withResolvers<void>();
+  const refreshStarted = Promise.withResolvers<void>();
+  const finishRefresh = Promise.withResolvers<void>();
   const server = new VykorHttpServer({
     token, settings, storePath: join(root, "sessions.db"), deferBackgroundActivation: true, logger: () => {},
     services: { plugin },
     async createAgent({ options }) {
-      const agent = await createDefaultNodeAgent({ ...options, client: { async *streamMessage() {
+      const agent = await createDefaultNodeAgent({ ...options, client: { async *streamMessage(params) {
+        const messages = JSON.stringify(params.messages);
+        modelInputs.push(messages);
+        if (messages.includes("Hold the unrelated reply")) {
+          ordinaryReplyStarted.resolve();
+          await finishOrdinaryReply.promise;
+        }
         yield { type: "text_delta", delta: `Model reply ${++replies}` };
         yield { type: "complete", stopReason: "end_turn" };
       } } });
@@ -226,23 +244,29 @@ it("replies to two normal prompts on the same Agent while an unrelated plugin re
     const session = server.store.sessions.create({ id: randomUUID(), projectId: project.id, cwd, model,
       metadata: { runtime: { provider, model } } });
     document = await openDesktopDocument(url, token, "vykor-desktop://app", [project.id]);
-    const send = async (message: string) => {
-      const response = await server.app.request(`/sessions/${session.id}/prompts`, {
-        method: "POST", body: JSON.stringify({ libraryID: server.store.libraryId, id: "ordinary-" + randomUUID(), items: [{ type: "text", text: message }] }),
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), ...document!.headers },
-      });
+    const post = (path: string, body: object) => server.app.request(`/sessions/${session.id}/${path}`, {
+      method: "POST", body: JSON.stringify({ libraryID: server.store.libraryId, ...body }),
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), ...document!.headers },
+    });
+    const submit = async (message: string) => {
+      const response = await post("prompts", { id: "ordinary-" + randomUUID(), items: [{ type: "text", text: message }] });
       const receipt = await response.json() as { runID: string };
       expect(response.status, JSON.stringify(receipt)).toBe(202);
-      await expect(server.application.runControl.awaitRun(session.id, receipt.runID, { timeoutMs: 10_000 }))
-        .resolves.toMatchObject({ status: "completed" });
-      await vi.waitFor(() => expect(server.application.runControl.hasWork(session.id)).toBe(false));
       return receipt.runID;
     };
-    await send("Warm up the Agent");
-    const installed = await server.app.request("/plugins/install-local", {
+    const finish = async (runId: string) => {
+      await expect(server.application.runControl.awaitRun(session.id, runId, { timeoutMs: 10_000 }))
+        .resolves.toMatchObject({ status: "completed" });
+      await vi.waitFor(() => expect(server.application.runControl.hasWork(session.id)).toBe(false));
+      return runId;
+    };
+    const send = async (message: string) => finish(await submit(message));
+    const install = () => server.app.request("/plugins/install-local", {
       method: "POST", body: JSON.stringify({ cwd, sourcePath, scope: "user", approvedPermissions: [] }),
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json", [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION) },
     });
+    await send("Warm up the Agent");
+    const installed = await install();
     expect(installed.status, await installed.text()).toBe(200);
 
     await send("First ordinary message");
@@ -261,7 +285,47 @@ it("replies to two normal prompts on the same Agent while an unrelated plugin re
     const next = await send("Message after the new capability is ready");
     expect(server.store.runs.getRun(next)?.metadata.pluginSelection).toMatchObject({ pluginIds: ["fixture.optional"] });
     expect(agentCount).toBe(1);
+
+    server.store.sessions.update(session.id, { metadata: { runtime: { provider, model, pluginAutoSelectionEnabled: false } } });
+    const ordinary = await submit("Hold the unrelated reply");
+    await ordinaryReplyStarted.promise;
+    expect(server.store.runs.getRun(ordinary)?.status).toBe("running");
+    await writeFile(join(sourcePath, ".vykor-plugin", "plugin.json"), JSON.stringify({
+      schemaVersion: 1, id: "fixture.optional", name: "optional", version: "2.0.0", components: { skills: ["./skills/optional"] },
+    }));
+    refresh.mockImplementationOnce(async () => {
+      refreshStarted.resolve();
+      await finishRefresh.promise;
+      return warmPlugins.refreshInstalledPlugins!();
+    });
+    const replacement = await install();
+    expect(replacement.status, await replacement.text()).toBe(200);
+    expect(server.store.runs.getRun(ordinary)?.status).toBe("running");
+    finishOrdinaryReply.resolve();
+    await finish(ordinary);
+    await refreshStarted.promise;
+    const source = server.store.conversations.listMessages(session.id).filter(message => message.role === "user").at(-1)!;
+    let edited: Response | undefined;
+    const editRequest = post("prompts/latest/edit", { id: randomUUID(), sourceMessageId: source.id,
+      items: [{ type: "text", text: "Replacement while plugin preparation is pending" }],
+    }).then(response => { edited = response; });
+    try {
+      await vi.waitFor(() => expect(edited).toBeDefined(), { timeout: 5_000 });
+      const receipt = await edited!.json() as { run: { id: string } };
+      expect(edited!.status, JSON.stringify(receipt)).toBe(202);
+      await finish(receipt.run.id);
+      const latest = modelInputs.at(-1);
+      expect(latest).toContain("Message after the new capability is ready");
+      expect(latest).not.toContain("Hold the unrelated reply");
+      expect(latest?.match(/Replacement while plugin preparation is pending/g)).toHaveLength(1);
+    } finally {
+      finishRefresh.resolve();
+      await editRequest;
+    }
+    expect(agentCount).toBe(1);
   } finally {
+    finishOrdinaryReply.resolve();
+    finishRefresh.resolve();
     try { await document?.close(); await server.close(); }
     finally { vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); }
   }

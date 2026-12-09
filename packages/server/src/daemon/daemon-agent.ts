@@ -134,6 +134,8 @@ export interface DaemonAgentLoaderOptions {
   getSession?: (sessionId: string) => SessionRecord | undefined;
   projectSkillRoot?(session: SessionRecord): string | undefined;
   createAgent?: CreateDaemonAgent;
+  isPluginMaintenancePending?: (pluginId: string) => boolean;
+  pendingPluginIds?: () => readonly string[];
   restoreHistoryAttachments?(context: Omit<LoadDaemonAgentContext, "parts"> & {
     availableTools: readonly string[];
     settings?: Settings;
@@ -279,6 +281,8 @@ export function createDaemonAgentLoader(
       ...(settings ? { settings } : {}),
       cwd: session.cwd,
       projectSkillRoot: options.projectSkillRoot?.(session),
+      isPluginMaintenancePending: options.isPluginMaintenancePending,
+      pendingPluginIds: options.pendingPluginIds,
       memoryRoot: settingsRoot,
       mcpSettingsRoot: settingsRoot,
       sessionId: session.id,

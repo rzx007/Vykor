@@ -5,6 +5,7 @@ import type { AgentDefinition } from "@vykor/coordinator/definitions";
 import type { McpServerConfig, Settings } from "@vykor/host-config";
 import { getSkillsDir } from "@vykor/host-config";
 import {
+  computePluginBehaviorDigest,
   discoverInstalledNativePlugins,
   loadNativePlugin,
   verifyInstalledNativePlugin,
@@ -81,8 +82,12 @@ async function readInstalledPlugins(cwd: string): Promise<PluginReads> {
     const verified = await verifyInstalledNativePlugin(record);
     warnings.push(...verified.diagnostics.map((item) => `${record.id}: ${item.message}`));
     if (verified.status !== "valid") continue;
+    const behaviorDigest = verified.packageDigest ?? await computePluginBehaviorDigest(verified.plugin.root).catch((error: unknown) => {
+      warnings.push(`${record.id}: could not verify plugin content: ${String(error)}`);
+      return undefined;
+    });
     const loaded = await loadNativePlugin(verified.plugin);
-    installations.push({ record, plugin: loaded });
+    installations.push({ record, plugin: loaded, behaviorDigest });
     warnings.push(...loaded.diagnostics.map((item) => `${record.id}: ${item.message}`));
   }
   return { installations, diagnostics, warnings };
@@ -101,7 +106,7 @@ async function loadWorkspaceSkillRegistry(cwd: string, plugins: readonly SkillDe
 export async function discoverVykorExtensions(
   cwd: string,
   settings: Settings,
-  options: { pluginsEnabled?: boolean; projectSkillRoot?: string } = {},
+  options: { pluginsEnabled?: boolean; projectSkillRoot?: string; standaloneSkills?: false | readonly SkillDefinition[] } = {},
 ): Promise<VykorExtensionDiscovery> {
   const { projectSkillRoot } = options;
   const reads = sharedExtensionReads(cwd, projectSkillRoot);
@@ -123,10 +128,18 @@ export async function discoverVykorExtensions(
     .filter(({ record }) => pluginCapabilityInventory.plugins.has(record.id))
     .map(({ plugin }) => plugin);
   const pluginSkills = plugins.flatMap((plugin) => plugin.components.skills?.value ?? []);
-  const skillRegistry = reads
-    ? await createSkillRegistrySnapshot({ plugins: pluginSkills })
-    : await loadWorkspaceSkillRegistry(cwd, pluginSkills, true, projectSkillRoot);
-  if (reads) {
+  const standaloneSkills = options.standaloneSkills;
+  const skillRegistry = standaloneSkills === undefined && !reads
+    ? await loadWorkspaceSkillRegistry(cwd, pluginSkills, true, projectSkillRoot)
+    : await createSkillRegistrySnapshot({
+      bundled: standaloneSkills === false ? false : standaloneSkills?.filter(skill => skill.source === "bundled") ?? true,
+      plugins: pluginSkills,
+    });
+  if (standaloneSkills) {
+    for (const skill of standaloneSkills) {
+      if (skill.source !== "bundled") skillRegistry.register(skill);
+    }
+  } else if (reads && standaloneSkills === undefined) {
     // Bundled skills were registered before plugins. User and project winners go last.
     const workspaceSkills = await (reads.workspaceSkills ??=
       loadWorkspaceSkillRegistry(cwd, [], false, projectSkillRoot).then((registry) => registry.getNonPluginSkills()));

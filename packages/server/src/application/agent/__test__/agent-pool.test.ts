@@ -62,6 +62,28 @@ describe("AgentPool", () => {
     await pool.closeAll();
   });
 
+  it("reloads the rewritten transcript for the next Run even if the edit's Run never starts", async () => {
+    const context = createContext();
+    const agent = createAgent();
+    const restoreHistory = vi.fn(async () => {});
+    const loadAgent = vi.fn(async () => ({ agent, restoreHistory }));
+    const pool = new AgentPool({ ...context, loadAgent });
+    expect(await pool.acquireSession(session.id)).toBe(agent);
+
+    pool.invalidateHistory(session.id);
+    const retainedMessages = [{ id: "unmodified-message" }] as any;
+    context.store.listMessages.mockReturnValue(retainedMessages);
+
+    const followUp = await pool.acquireHostedSessionForRun(session.id);
+    expect(followUp.agent).toBe(agent);
+    expect(restoreHistory).toHaveBeenCalledExactlyOnceWith({ session, history: retainedMessages, parts: [] });
+    followUp.release();
+    await pool.acquireSession(session.id);
+    expect(restoreHistory).toHaveBeenCalledTimes(1);
+    expect(loadAgent).toHaveBeenCalledTimes(1);
+    await pool.closeAll();
+  });
+
   it("starts the idle period only after the host reports no remaining work", async () => {
     vi.useFakeTimers();
     let busy = true;
@@ -468,9 +490,10 @@ describe("AgentPool", () => {
       expect(hosted.agent).toBe(agent);
       expect(publish).not.toHaveBeenCalled();
       hosted.release();
-      expect(publish).toHaveBeenCalledOnce();
+      expect(publish).not.toHaveBeenCalled();
       expect(refreshInstalledPlugins).toHaveBeenCalledOnce();
       resumeRefresh();
+      expect(publish).toHaveBeenCalledOnce();
       await vi.waitFor(() => expect(refreshInstalledPlugins).toHaveBeenCalledTimes(2));
       expect(agent.close).not.toHaveBeenCalled();
     } finally {

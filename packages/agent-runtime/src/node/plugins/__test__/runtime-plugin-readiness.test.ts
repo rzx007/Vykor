@@ -8,6 +8,7 @@ import { getInstalledPluginStorePath, type McpServerConfig } from "@vykor/host-c
 import { computePluginBehaviorDigest, installLocalNativePlugin, installedPluginKey, loadNativePlugin, updateInstalledPluginStore, validateNativePlugin, type LoadedNativePlugin } from "@vykor/plugins";
 import { SkillRegistry } from "@vykor/skills";
 import { createVykorRuntime } from "../../runtime/default-runtime.js";
+import { createDefaultNodeAgent } from "../../agent/default-agent.js";
 import { installRuntimeIntegrations } from "../../runtime/runtime-integrations.js";
 import { createPluginCapabilityInventory } from "../plugin-capability-inventory.js";
 import { deriveChildCapabilityView } from "../../children/child-agent-options.js";
@@ -36,7 +37,8 @@ async function plugin(id: string, source?: string, servers?: Record<string, McpS
   return loadNativePlugin(validated.plugin!);
 }
 
-async function install(plugins: LoadedNativePlugin[], hostServers: Record<string, McpServerConfig> = {}) {
+async function install(plugins: LoadedNativePlugin[], hostServers: Record<string, McpServerConfig> = {},
+  maintenance?: Pick<Parameters<typeof installRuntimeIntegrations>[0], "initiallyPendingPluginIds" | "isPluginMaintenancePending">) {
   const skillRegistry = new SkillRegistry();
   const digests = await Promise.all(plugins.map(item => computePluginBehaviorDigest(item.root)));
   const configRoot = mkdtempSync(join(tmpdir(), "plugin-host-config-"));
@@ -44,7 +46,8 @@ async function install(plugins: LoadedNativePlugin[], hostServers: Record<string
   vi.stubEnv("VYKOR_CONFIG_DIR", configRoot);
   const installations = plugins.map((item, index) => ({ plugin: item, record: {
     id: item.manifest.id, scope: "user" as const, enabled: true, currentVersion: "1.0.0", cachePath: item.root,
-    origin: "native" as const, linkedSourcePath: item.root, behaviorDigest: digests[index], requestedPermissions: [], approvedPermissions: [], installedAt: "now", updatedAt: "now",
+    origin: "native" as const, ...(maintenance ? {} : { linkedSourcePath: item.root }),
+    behaviorDigest: digests[index], requestedPermissions: [], approvedPermissions: [], installedAt: "now", updatedAt: "now",
   }, behaviorDigest: digests[index] }));
   await updateInstalledPluginStore(getInstalledPluginStorePath(), store => {
     for (const { record } of installations) store.plugins[installedPluginKey(record)] = record;
@@ -56,6 +59,7 @@ async function install(plugins: LoadedNativePlugin[], hostServers: Record<string
   });
   runtimes.push(runtime);
   const integration = await installRuntimeIntegrations({ cwd: roots[0]!, sessionId: "readiness", settings: runtime.settings, runtime,
+    ...maintenance,
     discovery: { skillRegistry, plugins, agentDefinitions: [], warnings: [],
       mcpServers: Object.assign({}, ...plugins.map(item => item.components.mcpServers?.value ?? {}), hostServers),
       pluginCapabilityInventory: createPluginCapabilityInventory(installations),
@@ -104,6 +108,119 @@ const readyServer: McpServerConfig = { type: "stdio", command: process.execPath,
 `] };
 const brokenServer: McpServerConfig = { type: "stdio", command: process.execPath, args: ["-e", "process.exit(23)"] };
 
+it("keeps a fenced plugin out of cold activation and warm refresh until commit", async () => {
+  const id = "dev.fenced";
+  const target = await plugin(id, nativeSource);
+  const other = await plugin("dev.other", nativeSource.replaceAll("ReadyTool", "OtherTool"));
+  let pending = false;
+  const { runtime, pluginSelection, refreshInstalledPlugins, supportsScopedMaintenance } = await install([target, other], {}, {
+    initiallyPendingPluginIds: [id], isPluginMaintenancePending: pluginId => pending && pluginId === id,
+  });
+  expect(runtime.toolRegistry.has("ReadyTool")).toBe(false);
+  expect(runtime.toolRegistry.has("OtherTool")).toBe(true);
+  expect(supportsScopedMaintenance(id)).toBe(true);
+  pending = true;
+  (await refreshInstalledPlugins())();
+  expect(runtime.toolRegistry.has("ReadyTool")).toBe(false);
+  expect(pluginSelection.candidates.map(candidate => candidate.pluginId)).toEqual(["dev.other"]);
+  expect(runtime.createRunCapabilityView!([id, "dev.other"]).tools.has("OtherTool")).toBe(true);
+  pending = false;
+  (await refreshInstalledPlugins())();
+  expect(runtime.createRunCapabilityView!(id).tools.has("ReadyTool")).toBe(true);
+});
+
+it("keeps an uninstalled plugin out of a prepared refresh that skipped its activation", async () => {
+  const id = "dev.uninstalled-before-publish";
+  const target = await plugin(id, nativeSource);
+  writeFileSync(join(target.root, ".vykor-plugin/plugin.json"), JSON.stringify({
+    ...target.manifest, components: { skills: ["./skill.md"] },
+  }));
+  writeFileSync(join(target.root, "skill.md"), "---\nname: revoked\ndescription: Installation fixture\n---\nA plugin skill.");
+  let pending = false;
+  const { runtime, pluginSelection, refreshInstalledPlugins, stopInstalledPlugin } = await install([], {}, {
+    isPluginMaintenancePending: pluginId => pending && pluginId === id,
+  });
+  const installTarget = () => installLocalNativePlugin({ sourcePath: target.root, cwd: target.root, scope: "user", approvedPermissions: [] });
+  await expect(installTarget()).resolves.toMatchObject({ status: "installed" });
+
+  pending = true;
+  const publish = await refreshInstalledPlugins();
+  await stopInstalledPlugin(id);
+  await updateInstalledPluginStore(getInstalledPluginStorePath(), store => { delete store.plugins[`user::${id}`]; });
+  pending = false;
+  publish();
+
+  expect(pluginSelection.candidates.map(candidate => candidate.pluginId)).not.toContain(id);
+  expect(runtime.createRunCapabilityView!([id]).skills.has("revoked")).toBe(false);
+
+  await expect(installTarget()).resolves.toMatchObject({ status: "installed" });
+  (await refreshInstalledPlugins())();
+  expect(runtime.createRunCapabilityView!(id).skills.has("revoked")).toBe(true);
+});
+
+it("reports only an active Run's bound plugin as busy", async () => {
+  const id = "dev.bound";
+  const target = await plugin(id, nativeSource);
+  const { runtime } = await install([target], {}, { initiallyPendingPluginIds: [] });
+  const streaming = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const agent = await createDefaultNodeAgent({
+    cwd: target.root, settings: runtime.settings,
+    client: { async *streamMessage() {
+      streaming.resolve();
+      await finish.promise;
+      yield { type: "complete", stopReason: "end_turn" };
+    } },
+  });
+  try {
+    const host = agent.host.plugins;
+    const run = agent.runMessage("finish", { capabilityView: host.createRunCapabilityView(id) });
+    await Promise.race([streaming.promise, run.then(() => { throw new Error("Run settled before reaching the model"); })]);
+    expect(host.supportsScopedMaintenance!(id)).toBe(true);
+    expect(host.isScopedMaintenanceBusy!(id)).toBe(true);
+    expect(host.isScopedMaintenanceBusy!("dev.other")).toBe(false);
+    finish.resolve();
+    await run;
+    expect(host.isScopedMaintenanceBusy!(id)).toBe(false);
+  } finally {
+    finish.resolve();
+    await agent.close();
+  }
+});
+
+it("stops another scoped plugin while the first exit is pending, and awaits both on close", async () => {
+  const first = await plugin("dev.slow-exit", nativeSource);
+  const second = await plugin("dev.fast-exit", nativeSource.replaceAll("ReadyTool", "OtherTool"));
+  const { runtime, stopInstalledPlugin } = await install([first, second]);
+  const started = Promise.withResolvers<void>();
+  const allowExit = Promise.withResolvers<void>();
+  const stop = NativeToolHost.prototype.stop;
+  const stopNative = vi.spyOn(NativeToolHost.prototype, "stop").mockImplementation(async function (this: NativeToolHost) {
+    if (stopNative.mock.calls.length === 1) {
+      started.resolve();
+      await allowExit.promise;
+    }
+    await stop.call(this);
+  });
+  const slow = stopInstalledPlugin(first.manifest.id, true);
+  await started.promise;
+  const fast = stopInstalledPlugin(second.manifest.id, true);
+  let closed: Promise<void> | undefined;
+  let closeFinished = false;
+  try {
+    await vi.waitFor(() => expect(stopNative).toHaveBeenCalledTimes(2));
+    await fast;
+    closed = runtime.close().then(() => { closeFinished = true; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(stopNative).toHaveBeenCalledTimes(2);
+    expect(closeFinished).toBe(false);
+  } finally {
+    allowExit.resolve();
+    try { await Promise.all([slow, fast, closed]); }
+    finally { stopNative.mockRestore(); }
+  }
+});
+
 it("keeps the current backend until an explicit stop and can restore the original installation", async () => {
   const id = "dev.refreshable";
   const first = await plugin(id, nativeSource, { added: readyServer });
@@ -120,7 +237,7 @@ it("keeps the current backend until an explicit stop and can restore the origina
 
   expect(pluginSelection.candidates).toEqual([]);
   await expect(installVersion(first)).resolves.toMatchObject({ status: "installed" });
-  await refreshInstalledPlugins();
+  (await refreshInstalledPlugins())();
   const old = runtime.createRunCapabilityView!(id);
   expect([...old.tools.keys()]).toEqual(expect.arrayContaining(["ReadyTool", "mcp__added__ping"]));
   expect(old.skills.has("refresh-skill")).toBe(true);
@@ -139,27 +256,27 @@ it("keeps the current backend until an explicit stop and can restore the origina
   await stopInstalledPlugin(id);
   expect(pluginSelection.candidates.some(candidate => candidate.pluginId === id)).toBe(false);
   expect(runtime.mcpManager!.getConnection("added")).toBeUndefined();
-  await refreshInstalledPlugins();
+  (await refreshInstalledPlugins())();
   expect(runtime.createRunCapabilityView!(id).tools.has("ReadyTool")).toBe(true);
   expect(runtime.mcpManager!.getConnection("added")).not.toBe(connection);
 
   const restored = runtime.mcpManager!.getConnection("added");
   vi.spyOn(runtime.mcpManager!, "disconnect").mockRejectedValueOnce(new Error("stop unconfirmed"));
   await expect(stopInstalledPlugin(id)).rejects.toThrow("stop unconfirmed");
-  await refreshInstalledPlugins();
+  (await refreshInstalledPlugins())();
   expect(pluginSelection.candidates.some(candidate => candidate.pluginId === id)).toBe(false);
   expect(runtime.mcpManager!.getConnection("added")).toBe(restored);
 
   const stopNative = vi.spyOn(NativeToolHost.prototype, "stop").mockRejectedValueOnce(new Error("native stop unconfirmed"));
   try {
     await expect(stopInstalledPlugin(id)).rejects.toThrow("native stop unconfirmed");
-    await refreshInstalledPlugins();
+    (await refreshInstalledPlugins())();
     expect(pluginSelection.candidates.some(candidate => candidate.pluginId === id)).toBe(false);
     await stopInstalledPlugin(id);
     expect(stopNative).toHaveBeenCalledTimes(2);
   } finally { stopNative.mockRestore(); }
   await expect(installVersion(replacement)).resolves.toMatchObject({ status: "installed" });
-  await refreshInstalledPlugins();
+  (await refreshInstalledPlugins())();
   const current = runtime.createRunCapabilityView!(id);
   expect(current.tools.has("ReadyTool")).toBe(false);
   expect(current.skills.has("refresh-skill")).toBe(false);
@@ -190,7 +307,7 @@ it("retries a plugin's MCP registration without restarting its native tools", as
   expect(nativeTool).toBeDefined();
 
   expect(runtime.toolRegistry.unregister?.(toolName)).toBe(true);
-  await refreshInstalledPlugins();
+  (await refreshInstalledPlugins())();
   const view = runtime.createRunCapabilityView!(id);
   expect(runtime.toolRegistry.get("ReadyTool")).toBe(nativeTool);
   expect((await view.tools.get(toolName)!.invoke({}, { cwd: installed.root })).content)

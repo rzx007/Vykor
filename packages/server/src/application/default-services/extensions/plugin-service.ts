@@ -1,4 +1,5 @@
 import { isOptionalDesktopPermission } from "@vykor/plugin-contracts/desktop";
+import { isDeepStrictEqual } from "node:util";
 import { getInstalledPluginStorePath } from "@vykor/host-config";
 import { getNativeToolRuntimeSnapshot } from "@vykor/agent-runtime";
 import {
@@ -11,6 +12,7 @@ import {
   verifyInstalledNativePlugin,
   type InstalledPluginRecord,
   type InstalledPluginStoreV1,
+  type PreparePluginPublication,
 } from "@vykor/plugins";
 import {
   resolveGitPluginSource,
@@ -26,6 +28,7 @@ import type {
   PluginService,
 } from "../../settings-api.js";
 import type { DaemonSettingsRef } from "../shared.js";
+import { PluginInUseError } from "../../plugins/plugin-publication.js";
 import { createMarketplaceService } from "./marketplace-service.js";
 import { desktopCatalog, desktopResource, installedWinners } from "./desktop-contributions.js";
 
@@ -87,6 +90,37 @@ function findUserPluginRecord(
   return Object.values(store.plugins).find(
     (record) => record.scope === "user" && record.id === pluginId,
   );
+}
+
+async function changeUserInstallation(
+  id: string,
+  beforePublish: PreparePluginPublication | undefined,
+  update: (records: InstalledPluginStoreV1["plugins"], key: string) => void,
+): Promise<void> {
+  const storePath = getInstalledPluginStorePath();
+  const find = (store: InstalledPluginStoreV1) => {
+    const entries = Object.entries(store.plugins).filter(([, record]) => record.id === id);
+    if (entries.some(([, record]) => record.scope === "managed"))
+      throw new Error(`Managed plugin cannot be modified: ${id}`);
+    if (!entries[0]) throw new Error(`Plugin not found for user: ${id}`);
+    return entries[0];
+  };
+  const previous = find(await readInstalledPluginStore(storePath));
+  const assertCurrent = (store: InstalledPluginStoreV1) => {
+    if (!isDeepStrictEqual(find(store), previous))
+      throw new Error(`Installed plugin changed during preparation: ${id}. Retry the change.`);
+  };
+  const publication = await beforePublish?.(previous[1], id, async () => {
+    assertCurrent(await readInstalledPluginStore(storePath));
+  });
+  try {
+    await updateInstalledPluginStore(storePath, store => {
+      assertCurrent(store);
+      update(store.plugins, previous[0]);
+    });
+  } finally {
+    publication?.release();
+  }
 }
 
 function permissionsCovered(requested: string[], approved: string[]): boolean {
@@ -191,7 +225,7 @@ async function withArchive<T>(
     resolved = await resolveLocalPluginArchive(archivePath);
     return await operation(resolved);
   } catch (error) {
-    if (error instanceof PluginArchiveFailure) throw error;
+    if (error instanceof PluginArchiveFailure || error instanceof PluginInUseError) throw error;
     throw archiveFailure(
       "plugin_archive_invalid",
       "The plugin archive could not be read.",
@@ -216,7 +250,7 @@ async function withGitSource<T>(
     resolved = await resolveGitPluginSource(input);
     return await operation(resolved);
   } catch (error) {
-    if (error instanceof PluginArchiveFailure) throw error;
+    if (error instanceof PluginArchiveFailure || error instanceof PluginInUseError) throw error;
     throw archiveFailure(
       "plugin_git_invalid",
       "The plugin Git source could not be read.",
@@ -556,26 +590,12 @@ export function createDefaultPluginService(
       }
       return { plugins, warnings };
     },
-    async setEnabled({ id, enabled }) {
-      let changed = false;
-      await updateInstalledPluginStore(
-        getInstalledPluginStorePath(),
-        (store) => {
-          for (const record of Object.values(store.plugins)) {
-            if (record.id !== id) continue;
-            if (record.scope === "managed")
-              throw new Error(`Managed plugin cannot be modified: ${id}`);
-            record.enabled = enabled;
-            record.updatedAt = new Date().toISOString();
-            changed = true;
-          }
-          if (!changed) throw new Error(`Plugin not found for user: ${id}`);
-        },
-      );
-      return {
-        message: `${enabled ? "Enabled" : "Disabled"} plugin '${id}'.`,
-        restartRuntimes: true,
-      };
+    async setEnabled({ id, enabled, beforePublish }) {
+      await changeUserInstallation(id, beforePublish, (records, key) => {
+        records[key]!.enabled = enabled;
+        records[key]!.updatedAt = new Date().toISOString();
+      });
+      return { message: `${enabled ? "Enabled" : "Disabled"} plugin '${id}'.` };
     },
     async installLocal(input) {
       const result = await installLocalNativePlugin(input);
@@ -583,10 +603,7 @@ export function createDefaultPluginService(
         throw new Error(
           result.diagnostics.map((item) => item.message).join("; "),
         );
-      return {
-        message: `Installed plugin '${result.record.id}'.`,
-        restartRuntimes: true,
-      };
+      return { message: `Installed plugin '${result.record.id}'.` };
     },
     async previewArchive({ archivePath }) {
       return await withArchive(archivePath, inspectArchive);
@@ -597,6 +614,7 @@ export function createDefaultPluginService(
       approvedPermissions,
       cwd,
       allowSourceChange,
+      beforePublish,
       validateBeforeCommit,
     }) {
       return await withArchive(archivePath, async (resolved) => {
@@ -642,11 +660,13 @@ export function createDefaultPluginService(
             scope: "user",
             approvedPermissions: effectiveApprovals,
             allowSourceChange,
+            beforePublish,
             validateBeforeCommit,
             reuseApprovedPermissions:
               reusedApproval && preview.requestedPermissions.length > 0,
           });
         } catch (error) {
+          if (error instanceof PluginInUseError) throw error;
           throw archiveFailure(
             "plugin_archive_install_failed",
             "The plugin archive could not be installed.",
@@ -678,6 +698,7 @@ export function createDefaultPluginService(
       approvedPermissions,
       cwd,
       allowSourceChange,
+      beforePublish,
       validateBeforeCommit,
     }) {
       return await withGitSource({ url, ref }, async (resolved) => {
@@ -723,11 +744,13 @@ export function createDefaultPluginService(
             scope: "user",
             approvedPermissions: effectiveApprovals,
             allowSourceChange,
+            beforePublish,
             validateBeforeCommit,
             reuseApprovedPermissions:
               reusedApproval && preview.requestedPermissions.length > 0,
           });
         } catch (error) {
+          if (error instanceof PluginInUseError) throw error;
           throw archiveFailure(
             "plugin_git_install_failed",
             "The plugin Git source could not be installed.",
@@ -749,21 +772,9 @@ export function createDefaultPluginService(
         return { message: `Installed plugin '${result.record.id}'.` };
       });
     },
-    async uninstall({ id, beforeRemove }) {
-      await updateInstalledPluginStore(
-        getInstalledPluginStorePath(),
-        async (store) => {
-          const installed = Object.entries(store.plugins).filter(([, record]) => record.id === id);
-          if (installed.length === 0) throw new Error(`Plugin not found for user: ${id}`);
-          if (installed.some(([, record]) => record.scope === "managed"))
-            throw new Error(`Managed plugin cannot be removed: ${id}`);
-          await beforeRemove?.();
-          for (const [key] of installed) delete store.plugins[key];
-        },
-      );
-      return {
-        message: `Uninstalled plugin '${id}' (plugin data retained).`,
-      };
+    async uninstall({ id, beforePublish }) {
+      await changeUserInstallation(id, beforePublish, (records, key) => { delete records[key]; });
+      return { message: `Uninstalled plugin '${id}' (plugin data retained).` };
     },
   };
 }

@@ -55,6 +55,7 @@ export interface SkillManagementServiceOptions {
   standardSkillsDirs?: readonly string[];
   bundledSkills?: readonly SkillFixture[];
   marketplaceRequest?: MarketplaceRequest;
+  onChange?(path: string, removed?: boolean): void;
 }
 interface ValidProject {
   info: SkillProject;
@@ -153,7 +154,9 @@ export class SkillManagementService implements SkillService {
         }
       }
       const status = await commitSkillArchive(root, archive, signal);
-      return { name: archive.name, scope: scope.scope, path: join(root, archive.name, "SKILL.md"), status };
+      const path = join(root, archive.name, "SKILL.md");
+      if (status === "installed") this.options.onChange?.(path);
+      return { name: archive.name, scope: scope.scope, path, status };
     } finally {
       await archive.cleanup();
     }
@@ -175,7 +178,9 @@ export class SkillManagementService implements SkillService {
       commit: async () => {
         await revalidateRoot();
         await this.assertNoOtherSkill(root, skill.name);
-        return commitMarketplaceSkill(root, skill, staging);
+        const changed = await commitMarketplaceSkill(root, skill, staging);
+        if (changed) this.options.onChange?.(join(root, skill.name, "SKILL.md"));
+        return changed;
       },
       cleanup: () => cleanupMarketplaceStage(staging),
     };
@@ -241,6 +246,7 @@ export class SkillManagementService implements SkillService {
     } else {
       await unlink(target);
     }
+    this.options.onChange?.(target, true);
     return await this.list();
   }
 

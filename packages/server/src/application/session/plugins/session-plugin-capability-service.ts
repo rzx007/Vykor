@@ -1,5 +1,6 @@
 import type {
   AgentRunCapabilitySnapshot,
+  PluginSelectionCandidate,
   PluginCapabilityInventory,
 } from "@vykor/agent-runtime";
 import { resolve } from "node:path";
@@ -15,6 +16,8 @@ import {
 
 export interface SessionPluginCapabilityServiceContext {
   resolveInventory(session: SessionRecord): Promise<PluginCapabilityInventory>;
+  readyRuntimeCandidates?(sessionId: string): readonly PluginSelectionCandidate[] | undefined;
+  isPluginMaintenancePending?(pluginId: string): boolean;
   /** Required only by the execution host that captures an actual prepared Run. */
   store?: Pick<SessionStore, "sessions" | "runs" | "conversations" | "transaction">;
 }
@@ -77,8 +80,9 @@ export class SessionPluginCapabilityService {
   /** Freeze automatic eligibility before persistence, using the approved inventory. */
   async captureScope(session: SessionRecord): Promise<InputPluginScope> {
     if (capturePluginSelectionPolicy(session) === "none") return emptyPluginScope();
-    const inventory = await this.context.resolveInventory(session);
-    const candidates = [...inventory.plugins.values()].map(({ pluginId, displayName, description, version, behaviorDigest }) => ({
+    const ready = this.context.readyRuntimeCandidates?.(session.id);
+    const owners = ready ?? (await this.context.resolveInventory(session)).plugins.values();
+    const candidates = [...owners].map(({ pluginId, displayName, description, version, behaviorDigest }) => ({
       pluginId, displayName, description, version, ...(behaviorDigest ? { behaviorDigest } : {}),
     }));
     return { scopeVersion: 2, source: "auto", pluginIds: candidates.map(candidate => candidate.pluginId), candidates };
@@ -88,13 +92,18 @@ export class SessionPluginCapabilityService {
     session: SessionRecord,
     items: readonly SessionUserInputItem[],
   ): Promise<{ pluginId?: string }> {
-    const activePluginId = typeof session.metadata?.activePluginId === "string"
-      ? session.metadata.activePluginId : undefined;
+    const savedPluginId = session.metadata?.activePluginId;
+    const activePluginId = typeof savedPluginId === "string" && !this.context.isPluginMaintenancePending?.(savedPluginId)
+      ? savedPluginId : undefined;
     const pluginsEnabled = readRuntimeMetadata(session.metadata ?? {}).pluginsEnabled !== false;
     const hasReferences = items.some((item) =>
       item.type === "capability" || item.type === "skill"
     );
-    if (!hasReferences && (!activePluginId || !pluginsEnabled)) return {};
+    if (!hasReferences) {
+      if (!activePluginId || !pluginsEnabled) return {};
+      const ready = this.context.readyRuntimeCandidates?.(session.id);
+      if (ready) return ready.some(candidate => candidate.pluginId === activePluginId) ? { pluginId: activePluginId } : {};
+    }
 
     const inventory = await this.context.resolveInventory(session);
     const pluginIds = new Set<string>();
@@ -130,7 +139,7 @@ export class SessionPluginCapabilityService {
     }
     // An explicit reference switches the selection; an ordinary turn keeps it.
     const explicitPluginId = [...pluginIds][0];
-    if (explicitPluginId && !pluginsEnabled) {
+    if (explicitPluginId && (!pluginsEnabled || this.context.isPluginMaintenancePending?.(explicitPluginId))) {
       throw new SessionApplicationError(409, "session_plugin_capability_unavailable");
     }
     // A disabled, removed, or globally suspended plugin must not block ordinary

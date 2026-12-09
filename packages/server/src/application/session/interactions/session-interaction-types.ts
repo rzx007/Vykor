@@ -39,7 +39,7 @@ export interface SessionInteractionServiceContext {
     & Partial<Pick<RunAdmissionService, "withUserInputPreparation">>;
   control: Pick<RunControlService, "activeRunId" | "hasWork" | "interruptRun" | "interruptSession" | "interruptQueuedRun" | "prepareQueuedRunPromotion">;
   operationRunner: Pick<SessionOperationRunner, "run">;
-  agentPool: Pick<AgentPool, "retire" | "configured" | "warm">;
+  agentPool: Pick<AgentPool, "invalidateHistory" | "configured" | "warm">;
   liveChildren: Pick<LiveChildAgentDirectory, "has" | "send" | "interrupt">;
   operationGate: Pick<DaemonOperationGate, "enter">;
   resolveSkillCatalog?: SessionRunExecutorContext["resolveSkillCatalog"];

@@ -10,6 +10,7 @@ export interface DaemonOperationScope {
 
 export type DaemonOperationBarrier =
   | { kind: "global" }
+  | { kind: "plugin"; pluginId: string }
   | { kind: "cwd"; cwd: string }
   | { kind: "cwd-tree"; cwd: string }
   | { kind: "session"; sessionId: string; cwd: string };
@@ -175,6 +176,7 @@ export class DaemonOperationGate {
 
 function conflictsWithScope(barrier: DaemonOperationBarrier, scope: DaemonOperationScope): boolean {
   if (barrier.kind === "global") return true;
+  if (barrier.kind === "plugin") return false;
   if (barrier.kind === "cwd-tree") return atOrBelow(barrier.cwd, scope.cwd);
   if (barrier.kind === "cwd") return barrier.cwd === scope.cwd;
   return barrier.sessionId === scope.sessionId;
@@ -182,6 +184,8 @@ function conflictsWithScope(barrier: DaemonOperationBarrier, scope: DaemonOperat
 
 function barriersConflict(left: DaemonOperationBarrier, right: DaemonOperationBarrier): boolean {
   if (left.kind === "global" || right.kind === "global") return true;
+  if (left.kind === "plugin" || right.kind === "plugin")
+    return left.kind !== "plugin" || right.kind !== "plugin" || left.pluginId === right.pluginId;
   if (left.kind === "cwd-tree")
     return atOrBelow(left.cwd, right.cwd) || (right.kind === "cwd-tree" && atOrBelow(right.cwd, left.cwd));
   if (right.kind === "cwd-tree") return atOrBelow(right.cwd, left.cwd);

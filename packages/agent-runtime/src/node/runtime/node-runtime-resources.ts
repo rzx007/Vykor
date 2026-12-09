@@ -7,6 +7,7 @@ import type {
   RunToolBinding,
 } from "@vykor/agent-contracts";
 import type { Settings } from "@vykor/host-config";
+import type { SkillDefinition } from "@vykor/skills";
 import type {
   IQueryEngine as QueryEngine,
   QueryEngineOptions,
@@ -95,6 +96,7 @@ export class NodeRuntimeResources {
   /** Factory installed by the runtime host; never reloads components from disk. */
   createRunCapabilityView?: (
     pluginId?: string | readonly string[],
+    standaloneSkills?: (loaded: readonly SkillDefinition[]) => readonly SkillDefinition[],
   ) => RunCapabilityView;
   resolveRequestConfiguration?: QueryEngineOptions["resolveRequestConfiguration"];
   /** Captured invocation selection, or the latest host selection outside a tool. */

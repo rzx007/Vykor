@@ -81,7 +81,8 @@ async function createNodeAgentForSession(
         createLocal: () => createDefaultNodeTerminal({ cwd, sessionId }),
       }),
     createAgent: (childOptions, identity) =>
-      createNodeAgentForSession(childOptions, {
+      createNodeAgentForSession({ ...childOptions, pendingPluginIds: options.pendingPluginIds,
+        isPluginMaintenancePending: options.isPluginMaintenancePending }, {
         runCatalogue: internal.runCatalogue,
         eventBus: internal.eventBus,
         workflowHosts: internal.workflowHosts,

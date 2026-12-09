@@ -3,7 +3,7 @@ import { DESKTOP_ID } from "@vykor/plugin-contracts/desktop";
 import { MAX_PLUGIN_ARCHIVE_BYTES, pluginArchiveExtension } from "@vykor/plugin-sources";
 import { DESKTOP_CATALOG_VERSION, parseSkillMarketplaceInstall } from "@vykor/protocol";
 import { getInstalledPluginStorePath } from "@vykor/host-config";
-import { readInstalledPluginStore, subscribeInstalledPluginChanges, type PluginInstallCommitCheck } from "@vykor/plugins";
+import { readInstalledPluginStore, subscribeInstalledPluginChanges, type InstallLocalNativePluginInput, type PreparePluginPublication } from "@vykor/plugins";
 import { createMarketplaceRoutes } from "./marketplace.js";
 import { openDesktopHostStream } from "./desktop-host-stream.js";
 
@@ -22,7 +22,7 @@ import type {
 import type { DaemonControlService } from "../../application/control/index.js";
 import type { DaemonOperationLease } from "../../application/control/daemon-operation-gate.js";
 import { withStagedPluginArchive } from "../../application/default-services/extensions/plugin-archive-upload.js";
-import type { PluginInstallLifecycle } from "../../application/default-services/extensions/marketplace-service.js";
+import { PluginInUseError, publishPluginMutation, type PluginInstallLifecycle } from "../../application/plugins/plugin-publication.js";
 import type { PluginLifecycle, PluginLifecycleScope } from "../../application/session/plugins/plugin-lifecycle.js";
 import type { SessionAccess } from "../control/session-access.js";
 
@@ -39,6 +39,7 @@ export interface ServiceRoutesContext {
   projectInitService?: ProjectInitService;
   pluginService?: PluginService;
   skillService?: SkillService;
+  resolveStandaloneSkills?(cwd: string, projectRoot?: string): readonly import("@vykor/skills").SkillDefinition[] | undefined;
   agentPersonaService?: AgentPersonaService;
   hooksService?: HooksService;
   control: Pick<
@@ -70,8 +71,10 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
         // Initial usage can start an agent using the same discovery. Do not interleave it with revocation.
         if (sessionId) lease = context.control.acquireComposerCatalogUsage?.(sessionId, cwd);
         const projectSkillRoot = sessionId ? context.projectSkillRoot?.(sessionId, cwd) : undefined;
+        const standaloneSkills = context.resolveStandaloneSkills?.(cwd, projectSkillRoot);
         const catalog = await context.contextService.composerCatalog({ cwd,
           ...(lease && sessionId ? { sessionId } : {}), ...(projectSkillRoot ? { projectSkillRoot } : {}),
+          ...(standaloneSkills ? { standaloneSkills } : {}),
         });
         return jsonResponse(sessionId && !lease ? { ...catalog, contextUsage: null } : catalog);
       } catch {
@@ -394,10 +397,10 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
       try {
         const denied = admissionDenied();
         if (denied) return denied;
-        return await installPlugin(context, validateBeforeCommit => context.pluginService!.installGit!({
+        return await installPlugin(context, checks => context.pluginService!.installGit!({
           cwd, url, ref, expectedSourceDigest, approvedPermissions,
           ...(body.allowSourceChange === true && { allowSourceChange: true }),
-          ...(validateBeforeCommit && { validateBeforeCommit }),
+          ...checks,
         }), scoped ? admissionDenied : undefined);
       } catch (error) {
         return admissionDenied() ?? pluginArchiveFailureResponse(error, scoped, "git");
@@ -417,25 +420,7 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
       const cwd = typeof body.cwd === "string" ? body.cwd : undefined;
       if (!cwd) return errorResponse(400, "cwd is required");
       const id = c.req.param("id");
-      return runPluginMutation(
-        context,
-        { kind: "global", pluginId: id },
-        "Cannot uninstall plugins while session runs are active",
-        400,
-        async () => {
-          const result = await service.uninstall!({
-            cwd, id,
-            beforeRemove: async () => {
-              try {
-                await context.control.closeAllRuntimes();
-              } catch (error) {
-                throw new Error("旧插件后端退出尚未确认，卸载未保存。", { cause: error });
-              }
-            },
-          });
-          return jsonResponse({ message: result.message });
-        },
-      );
+      return changePlugin(context, "uninstall", beforePublish => service.uninstall!({ cwd, id, beforePublish }));
     })
     .post("/plugins/reload", async (c) => {
       const service = context.pluginService;
@@ -495,7 +480,7 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
           const lease = context.control.acquireGlobalMutation();
           if (!lease) return errorResponse(409, "请等当前对话运行结束后再安装技能。");
           try {
-            if (await prepared.commit()) await context.control.closeAllRuntimes();
+            await prepared.commit();
           } finally {
             lease.release();
           }
@@ -525,7 +510,6 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
           id: c.req.param("id"),
           expectedContent: body.expectedContent,
         });
-        await context.control.closeAllRuntimes();
         return jsonResponse(result);
       } catch (error) {
         return errorResponse(
@@ -648,10 +632,10 @@ async function handlePluginArchiveUpload(context: ServiceRoutesContext, request:
         const preview = await service!.previewArchive!({ cwd, archivePath });
         return admissionDenied() ?? jsonResponse(scope ? redactPluginSourceDiagnostics(preview) : preview);
       }
-      return await installPlugin(context, validateBeforeCommit => service!.installArchive!({
+      return await installPlugin(context, checks => service!.installArchive!({
         cwd, archivePath, expectedArchiveDigest: expectedArchiveDigest as string, approvedPermissions: approvedPermissions as string[],
         ...(allowSourceChange === true && { allowSourceChange: true }),
-        ...(validateBeforeCommit && { validateBeforeCommit }),
+        ...checks,
       }), scope ? admissionDenied : undefined);
     });
   } catch (error) {
@@ -669,28 +653,18 @@ function pluginSourceAdmissionDenied(context: ServiceRoutesContext, request: Req
 
 async function installPlugin(
   context: ServiceRoutesContext,
-  install: (validateBeforeCommit?: PluginInstallCommitCheck) => Promise<{ message: string }>,
+  install: (checks: Pick<InstallLocalNativePluginInput, "beforePublish" | "validateBeforeCommit">) => Promise<{ message: string }>,
   admissionDenied?: () => Response | undefined,
 ): Promise<Response> {
-  const lifecycle = context.pluginInstallLifecycle;
-  let replacement = false;
-  const validateBeforeCommit: PluginInstallCommitCheck | undefined = lifecycle?.beforePublish || admissionDenied ? async (previous, pluginId) => {
-    if (admissionDenied?.()) throw new Error("Plugin installation grant lost");
-    const publication = await lifecycle?.beforePublish?.(pluginId, previous !== undefined);
-    if (admissionDenied?.()) {
-      publication?.release();
-      throw new Error("Plugin installation grant lost");
-    }
-    replacement = publication !== undefined;
-    return publication;
-  } : undefined;
-  const result = await install(validateBeforeCommit);
-  try {
-    if (!replacement) await lifecycle?.onAdded?.();
+  const { result, notification } = await publishPluginMutation("install", context.pluginInstallLifecycle, beforePublish => install({
+    ...(beforePublish && { beforePublish }),
+    ...(admissionDenied && { validateBeforeCommit: async () => {
+      if (admissionDenied()) throw new Error("Plugin installation grant lost");
+    } }),
+  }));
+  if (!notification)
     return jsonResponse({ message: `${result.message} 能力就绪后可在后续对话中使用。` });
-  } catch {
-    return jsonResponse({ message: `${result.message} 会话更新未能启动，可在任务结束后使用 /reload-plugins。` });
-  }
+  return jsonResponse({ message: `${result.message} 会话更新未能启动，可在任务结束后使用 /reload-plugins。` });
 }
 
 function redactPluginSourceDiagnostics<Preview extends { diagnostics: { code: string; severity: string; phase: string; message: string }[] }>(preview: Preview) {
@@ -708,6 +682,7 @@ function pluginArchiveErrorResponse(
 }
 
 function pluginArchiveFailureResponse(error: unknown, redactArchiveDetails = false, source: "archive" | "git" = "archive"): Response {
+  if (error instanceof PluginInUseError) return pluginArchiveErrorResponse(409, "plugin_in_use", error.message);
   const fallback = source === "archive" ? "The plugin archive could not be processed." : "The plugin Git source could not be processed.";
   if (error && typeof error === "object" && "body" in error) {
     const body = (error as { body?: unknown }).body;
@@ -740,27 +715,21 @@ async function setPluginEnabled(
   if (!id) return errorResponse(400, "plugin id is required");
   const cwd = typeof body.cwd === "string" ? body.cwd : undefined;
   if (!cwd) return errorResponse(400, "cwd is required");
-  return runPluginMutation(
-    context,
-    { kind: "global", pluginId: id },
-    "Cannot update plugins while session runs are active",
-    400,
-    async () => reportSavedPluginChange(context.control, await service.setEnabled({ id, cwd, enabled })),
-  );
+  return changePlugin(context, enabled ? "enable" : "disable", async beforePublish => service.setEnabled({ id, cwd, enabled, beforePublish }));
 }
 
-async function reportSavedPluginChange(
-  control: Pick<DaemonControlService, "closeAllRuntimes">,
-  result: { message: string; restartRuntimes?: boolean },
+async function changePlugin(
+  context: ServiceRoutesContext,
+  action: "enable" | "disable" | "uninstall",
+  commit: (beforePublish?: PreparePluginPublication) => Promise<{ message: string }>,
 ): Promise<Response> {
-  if (result.restartRuntimes) {
-    try {
-      await control.closeAllRuntimes();
-    } catch {
-      return jsonResponse({ code: "plugin_change_saved", error: "插件变更已保存，但运行时清理未确认。请重新读取插件状态。" }, 500);
-    }
+  if (!context.pluginInstallLifecycle?.beforePublish) return errorResponse(501, "Plugin maintenance is not configured");
+  try {
+    const { result } = await publishPluginMutation(action, context.pluginInstallLifecycle, commit);
+    return jsonResponse({ message: result.message });
+  } catch (error) {
+    return errorResponse(error instanceof PluginInUseError ? 409 : 400, error instanceof Error ? error.message : String(error));
   }
-  return jsonResponse({ message: result.message });
 }
 
 async function runPluginMutation(
@@ -799,17 +768,17 @@ async function installLocalPlugin(
     return errorResponse(400, "cwd, sourcePath and user scope are required");
   }
   try {
-    return await installPlugin(context, validateBeforeCommit => context.pluginService!.installLocal!({
+    return await installPlugin(context, checks => context.pluginService!.installLocal!({
       cwd,
       sourcePath,
       scope,
       approvedPermissions,
       link,
-      ...(validateBeforeCommit && { validateBeforeCommit }),
+      ...checks,
     }));
   } catch (error) {
     return errorResponse(
-      400,
+      error instanceof PluginInUseError ? 409 : 400,
       error instanceof Error ? error.message : String(error),
     );
   }

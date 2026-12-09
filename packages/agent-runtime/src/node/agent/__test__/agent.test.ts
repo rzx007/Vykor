@@ -296,7 +296,7 @@ describe("createDefaultNodeAgent", () => {
 
   it("releases MCP connection leases after a Run settles", async () => {
     const release = vi.fn();
-    const retain = vi.spyOn(McpClientManager.prototype, "retainCurrentConnections").mockReturnValue(release);
+    const retain = vi.spyOn(McpClientManager.prototype, "retainCapturedConnections").mockReturnValue(release);
     expect("retainMcpConnectionsForRun" in QueryEngine.prototype).toBe(false);
     const agent = await createDefaultNodeAgent({
       client: { async *streamMessage() { yield { type: "complete" as const, stopReason: "end_turn" as const }; } },
@@ -309,7 +309,7 @@ describe("createDefaultNodeAgent", () => {
       },
     });
     try {
-      await agent.runMessage("finish");
+      await agent.runMessage("finish", { capabilityView: agent.host.plugins.createRunCapabilityView() });
       expect(retain).toHaveBeenCalledOnce();
       expect(release).toHaveBeenCalledOnce();
     } finally {

@@ -57,6 +57,7 @@ class ManagedMcpClient extends Client {
 export interface CapturedMcpRunResources {
   list(): readonly McpResourceInfo[];
   read(uri: string, signal?: AbortSignal): Promise<string>;
+  retain(): () => void;
 }
 
 export class McpClientManager {
@@ -351,7 +352,15 @@ export class McpClientManager {
 
   /** Keep the clients captured by one active Run until it settles. */
   retainCurrentConnections(): () => void {
-    const captured = [...this.clients.values()];
+    return this.retainClients([...this.clients.values()]);
+  }
+
+  retainCapturedConnections(resources: Iterable<CapturedMcpRunResources>): () => void {
+    const releases = [...resources].map(resource => resource.retain());
+    return () => { for (const release of releases) release(); };
+  }
+
+  private retainClients(captured: readonly Client[]): () => void {
     for (const client of captured) {
       this.runLeases.set(client, (this.runLeases.get(client) ?? 0) + 1);
     }
@@ -516,6 +525,7 @@ export class McpClientManager {
     let resources = this.runResources.get(client);
     if (!resources) {
       resources = Object.freeze({
+        retain: () => this.retainClients(this.hasRunClient(name, client) ? [client] : []),
         list: () => this.hasRunClient(name, client) ? connection.resources : [],
         read: async (uri: string, signal?: AbortSignal) => {
           if (!this.hasRunClient(name, client)) throw new Error(this.runClientUnavailable(name));

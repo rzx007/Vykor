@@ -13,7 +13,6 @@ interface SkillInstallCommandOptions {
   attachments: AttachmentContentReader;
   cwd: string;
   projectSkillRoot?: string;
-  refreshSkills(): Promise<void>;
   permitsTool(tool: ToolDefinition, args: Record<string, unknown>): Promise<boolean>;
 }
 
@@ -61,12 +60,11 @@ export function createSkillInstallCommand(input: SessionInputRecord, options: Sk
           cwd: options.cwd,
           projectSkillRoot: options.projectSkillRoot,
         });
-        await options.refreshSkills();
         const destination = receipt.scope === "project" ? "当前项目" : "个人范围";
         const text = receipt.status === "installed"
           ? `已将技能 ${receipt.name} 安装到${destination}。`
           : `技能 ${receipt.name} 已在${destination}安装，内容相同。`;
-        return { content: [{ type: "text", text: `${text} 下一条消息即可使用。` }], executionState: "completed" };
+        return { content: [{ type: "text", text: `${text} 技能目录刷新后可在后续回合使用。` }], executionState: "completed" };
       } catch (error) {
         signal?.throwIfAborted();
         return failure(error instanceof Error ? error.message : "技能安装失败。");

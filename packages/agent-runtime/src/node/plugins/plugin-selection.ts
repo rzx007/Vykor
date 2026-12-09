@@ -11,6 +11,7 @@ export interface PluginSelectionCandidate {
 export interface PluginSelectionCatalog {
   candidates: readonly PluginSelectionCandidate[];
   validate(candidate: PluginSelectionCandidate): Promise<void>;
+  validateSnapshot?(candidate: PluginSelectionCandidate): void;
 }
 
 /** Retained for persisted single-plugin runs created before scope version 2. */

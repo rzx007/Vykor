@@ -56,6 +56,7 @@ acquireSession: vi.fn(async () => agent),
     markInstalledPluginsChanged: vi.fn(),
     pausePluginRefresh: vi.fn(() => vi.fn()),
     prepareInstalledPluginStop: vi.fn(),
+    scopedPluginMaintenanceState: vi.fn<() => "idle" | "busy" | "unsupported">(() => "unsupported"),
   };
   const operationGate = new DaemonOperationGate();
   const executionObservations = {
@@ -83,6 +84,62 @@ acquireSession: vi.fn(async () => agent),
 }
 
 describe("DaemonControlService", () => {
+  const verifyCurrent = async () => {};
+
+  it("fences only the target plugin while an unrelated turn continues", async () => {
+    const { control, agentPool, operationGate } = createControl();
+    const unrelated = operationGate.enter({ sessionId: "s1", cwd: "/workspace" });
+    agentPool.scopedPluginMaintenanceState.mockReturnValue("idle");
+    const stopped = Promise.withResolvers<void>();
+    const stop = vi.fn(() => stopped.promise);
+    agentPool.prepareInstalledPluginStop.mockResolvedValue(stop);
+    const replacing = control.acquireInstalledPluginReplacement("example.plugin", () => undefined, verifyCurrent);
+    try {
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+      expect(control.isPluginMaintenancePending("example.plugin")).toBe(true);
+      expect(control.isPluginMaintenancePending("other.plugin")).toBe(false);
+      expect(await control.acquireInstalledPluginReplacement("example.plugin", () => undefined, verifyCurrent)).toBeUndefined();
+      operationGate.enter({ sessionId: "s3", cwd: "/other" }).release();
+      stopped.resolve();
+      const lease = await replacing;
+      expect(lease).toBeDefined();
+      lease?.release();
+      expect(control.isPluginMaintenancePending("example.plugin")).toBe(false);
+    } finally {
+      stopped.resolve();
+      unrelated.release();
+      (await replacing)?.release();
+    }
+  });
+
+  it("keeps an unconfirmed plugin fenced after returning the failure", async () => {
+    const { control, agentPool } = createControl();
+    agentPool.scopedPluginMaintenanceState.mockReturnValue("idle");
+    agentPool.prepareInstalledPluginStop.mockResolvedValueOnce(async () => { throw new Error("exit unconfirmed"); });
+    await expect(control.acquireInstalledPluginReplacement("example.plugin", () => undefined, verifyCurrent)).rejects.toThrow("exit unconfirmed");
+    expect(control.isPluginMaintenancePending("example.plugin")).toBe(true);
+    agentPool.prepareInstalledPluginStop.mockResolvedValueOnce(async () => {});
+    (await control.acquireInstalledPluginReplacement("example.plugin", () => undefined, verifyCurrent))?.release();
+    expect(control.isPluginMaintenancePending("example.plugin")).toBe(false);
+  });
+
+  it("checks the installed record under the maintenance gate before disturbing the current backend", async () => {
+    const { control, agentPool } = createControl();
+    const pluginId = "example.plugin";
+    const blockAppAuthority = vi.fn(() => undefined);
+    const stop = vi.fn(async () => {});
+    agentPool.scopedPluginMaintenanceState.mockReturnValue("idle");
+    agentPool.prepareInstalledPluginStop.mockResolvedValue(stop);
+
+    await expect(control.acquireInstalledPluginReplacement(pluginId, blockAppAuthority, async () => {
+      expect(control.isPluginMaintenancePending(pluginId)).toBe(true);
+      throw new Error("Installed plugin changed during preparation");
+    })).rejects.toThrow("Installed plugin changed during preparation");
+    expect(blockAppAuthority).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+    expect(control.isPluginMaintenancePending(pluginId)).toBe(false);
+  });
+
   it("releases App and daemon admission after a target backend fails to stop", async () => {
     const { control, runEngine, agentPool, operationGate } = createControl();
     const scope = { sessionId: "s1", cwd: "/workspace" };
@@ -99,12 +156,12 @@ describe("DaemonControlService", () => {
       throw new Error("plugin stop failed");
     });
 
-    await expect(control.acquireInstalledPluginReplacement("example.plugin", blockAppAuthority))
+    await expect(control.acquireInstalledPluginReplacement("example.plugin", blockAppAuthority, verifyCurrent))
       .rejects.toThrow("plugin stop failed");
-    expect(agentPool.prepareInstalledPluginStop).toHaveBeenCalledWith("example.plugin");
+    expect(agentPool.prepareInstalledPluginStop).toHaveBeenCalledWith("example.plugin", false);
     expect(unblockApps).toHaveBeenCalledOnce();
     expect(resumeRefresh).toHaveBeenCalledOnce();
-    expect(agentPool.markInstalledPluginsChanged).toHaveBeenCalledOnce();
+    expect(agentPool.markInstalledPluginsChanged).not.toHaveBeenCalled();
     operationGate.enter(scope).release();
   });
 

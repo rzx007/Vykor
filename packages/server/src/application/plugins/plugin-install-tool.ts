@@ -1,5 +1,6 @@
 import type { ToolDefinition, ToolResult } from "@vykor/agent-contracts";
 import type { PluginService } from "../settings-api.js";
+import { publishPluginMutation, type PluginInstallLifecycle } from "./plugin-publication.js";
 
 const reply = (text: string, isError = false): ToolResult => ({
   content: [{ type: "text", text }],
@@ -9,12 +10,11 @@ const reply = (text: string, isError = false): ToolResult => ({
 /** The daemon owns installation; the model only selects a source. */
 export function createPluginInstallTool(
   plugins: PluginService,
-  invalidateRuntimes: () => Promise<void>,
-  withMutation: <T>(work: () => Promise<T>) => Promise<T> = work => work(),
+  lifecycle: PluginInstallLifecycle,
 ): ToolDefinition {
   return {
     name: "PluginInstall",
-    description: "Install an existing Vykor Native Plugin from a local .zip/.tar/.tar.gz/.tgz file or a Git URL. Preview the exact identity and permissions and request permission before installing. New plugins become available in the next conversation.",
+    description: "Install a Vykor Native Plugin from a .zip/.tar/.tar.gz/.tgz file or a Git URL. Preview the identity and permissions and ask for approval before installing. Plugin capabilities become usable in later turns once prepared.",
     inputSchema: {
       type: "object",
       properties: {
@@ -64,30 +64,35 @@ export function createPluginInstallTool(
         });
         if (approval.status !== "approved") return reply("已取消插件安装。");
         const approvedPermissions = candidate.approvalRequired ? candidate.requestedPermissions : [];
-        return await withMutation(async () => {
-        if (context.abortSignal?.aborted || context.runAbortSignal?.aborted) return reply("操作已取消，未安装插件。", true);
-        const result = source === "archive" && "archiveDigest" in candidate
-          ? await plugins.installArchive!({
+        const validateBeforeCommit = async () => {
+          if (context.abortSignal?.aborted || context.runAbortSignal?.aborted)
+            throw new Error("操作已取消，未安装插件。");
+        };
+        await validateBeforeCommit();
+        const { result, notification } = await publishPluginMutation("install", lifecycle, async beforePublish => {
+          const checks = { approvedPermissions, ...(beforePublish && { beforePublish }), validateBeforeCommit };
+          if (source === "archive" && "archiveDigest" in candidate)
+            return plugins.installArchive!({
               cwd: context.cwd,
               archivePath: input.path as string,
               expectedArchiveDigest: candidate.archiveDigest,
-              approvedPermissions,
-            })
-          : "sourceDigest" in candidate ? await plugins.installGit!({
+              ...checks,
+            });
+          if (source === "git" && "sourceDigest" in candidate)
+            return plugins.installGit!({
               cwd: context.cwd,
               url: input.url as string,
               ...(input.ref ? { ref: input.ref as string } : {}),
               expectedSourceDigest: candidate.sourceDigest,
-              approvedPermissions,
-            }) : undefined;
-        if (!result) return reply("插件来源与预览结果不一致。", true);
-        try {
-          await invalidateRuntimes();
-          return reply(`${result.message} 下一次对话生效。`);
-        } catch (error) {
-          return reply(`${result.message} 运行时刷新失败，请使用 /reload-plugins 后再使用新插件：${error instanceof Error ? error.message : String(error)}`);
-        }
+              ...checks,
+            });
+          throw new Error("插件来源与预览结果不一致。");
         });
+        if (notification) {
+          const { error } = notification;
+          return reply(`${result.message} 会话能力刷新未启动，可在任务结束后使用 /reload-plugins：${error instanceof Error ? error.message : String(error)}`);
+        }
+        return reply(`${result.message} 能力就绪后可在后续对话中使用。`);
       } catch (error) {
         return reply(error instanceof Error ? error.message : String(error), true);
       }

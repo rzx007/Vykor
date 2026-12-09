@@ -1,4 +1,4 @@
-import type { NodeRuntimeResources as RuntimeBundle } from "./node-runtime-resources.js";
+import type { NodeRuntimeResources as RuntimeBundle, RunCapabilityView } from "./node-runtime-resources.js";
 import type { Cleanup } from "./cleanup-stack.js";
 import type { RunToolBinding, ToolDefinition } from "@vykor/agent-contracts";
 import { createHash, randomUUID } from "node:crypto";
@@ -43,7 +43,7 @@ import {
 import { createPluginAppBackendCatalogue } from "../plugin-apps/plugin-app-backend-catalogue.js";
 import type { PluginAppBackendCatalogue } from "../plugin-apps/plugin-app-backends.js";
 import { createRunCapabilityView } from "../plugins/run-capability-view.js";
-import type { PluginSelectionCatalog } from "../plugins/plugin-selection.js";
+import type { PluginSelectionCandidate, PluginSelectionCatalog } from "../plugins/plugin-selection.js";
 import { selectPluginInstallationWinners, type PluginCapabilityOwner } from "../plugins/plugin-capability-inventory.js";
 
 export interface InstallRuntimeIntegrationsOptions {
@@ -61,6 +61,8 @@ export interface InstallRuntimeIntegrationsOptions {
   executionEnvironment?: ExecutionEnvironmentHandle;
   /** Host-owned registry used to coordinate OAuth-driven Runtime reconnects. */
   mcpRuntimeRegistry?: McpRuntimeRegistry;
+  initiallyPendingPluginIds?: readonly string[];
+  isPluginMaintenancePending?(pluginId: string): boolean;
 }
 
 /** Only exact host placeholders in an installed plugin's stdio environment are substituted. */
@@ -88,21 +90,33 @@ export async function installRuntimeIntegrations(
 ): Promise<{
   pluginSelection: PluginSelectionCatalog;
   getConnections: () => ReturnType<McpClientManager["getConnections"]>;
-  retainConnectionsForRun: () => () => void;
+  retainConnectionsForRun: (view: RunCapabilityView) => () => void;
   /** Agent-internal catalogue; executable captures must never enter HTTP/Client resources. */
   pluginApps: PluginAppBackendCatalogue;
   ownedInstalledPluginIds: () => readonly string[];
   refreshInstalledPlugins: () => Promise<() => void>;
+  supportsScopedMaintenance: (pluginId: string) => boolean;
   canStopInstalledPlugin: (pluginId: string, isIdle: () => Promise<boolean>) => Promise<boolean>;
-  stopInstalledPlugin: (pluginId: string) => Promise<void>;
+  stopInstalledPlugin: (pluginId: string, scoped?: boolean) => Promise<void>;
 }> {
   const { runtime } = options;
   let discovery = options.discovery;
   let inventory = discovery.pluginCapabilityInventory;
   const retiringPlugins = new Set<string>();
+  const deferredInitialPlugins = new Set(options.initiallyPendingPluginIds);
+  const maintenancePending = (id: string) => options.isPluginMaintenancePending?.(id) === true;
+  const availableForRun = (id: string) => !maintenancePending(id) &&
+    !deferredInitialPlugins.has(id) && !retiringPlugins.has(id);
+  function requireSnapshot(candidate: PluginSelectionCandidate) {
+    const current = inventory.plugins.get(candidate.pluginId);
+    if (!current || !availableForRun(candidate.pluginId) || current.version !== candidate.version ||
+        !candidate.behaviorDigest || candidate.behaviorDigest !== current.behaviorDigest)
+      throw new Error(`Plugin changed during selection: ${candidate.pluginId}`);
+    return current;
+  }
   const pluginSelection: PluginSelectionCatalog = {
     get candidates() {
-      return [...inventory.plugins.values()].filter(({ pluginId }) => !retiringPlugins.has(pluginId)).map(
+      return [...inventory.plugins.values()].filter(({ pluginId }) => availableForRun(pluginId)).map(
         ({ pluginId, displayName, description, version, behaviorDigest }) => Object.freeze({
           pluginId,
           displayName,
@@ -112,17 +126,16 @@ export async function installRuntimeIntegrations(
         }),
       );
     },
+    validateSnapshot(candidate) {
+      if (!requireSnapshot(candidate).copiedInstall)
+        throw new Error(`Plugin requires target verification: ${candidate.pluginId}`);
+    },
     validate: async (candidate) => {
-      const current = inventory.plugins.get(candidate.pluginId);
+      const current = requireSnapshot(candidate);
       const plugin = discovery.plugins.find(
         (item) => item.manifest.id === candidate.pluginId,
       );
-      if (
-        !plugin || retiringPlugins.has(candidate.pluginId) ||
-        current?.version !== candidate.version ||
-        !candidate.behaviorDigest ||
-        current.behaviorDigest !== candidate.behaviorDigest
-      ) {
+      if (!plugin) {
         throw new Error(
           `Plugin changed during selection: ${candidate.pluginId}`,
         );
@@ -209,7 +222,14 @@ export async function installRuntimeIntegrations(
     for (const { synchronous } of [...activationCleanups.values()].reverse())
       for (const cleanup of [...synchronous].reverse()) cleanup();
   });
-  for (const plugin of discovery.plugins) await activatePlugin(plugin);
+  for (const plugin of discovery.plugins) {
+    const id = plugin.manifest.id;
+    if (deferredInitialPlugins.has(id) || maintenancePending(id)) {
+      deferredInitialPlugins.add(id);
+      continue;
+    }
+    await activatePlugin(plugin);
+  }
   await installProgrammaticExtensions(options);
 
   const mcpSettingsRoot = options.mcpSettingsRoot ?? Object.values(options.settings.mcpServers ?? {})
@@ -252,7 +272,10 @@ export async function installRuntimeIntegrations(
     ]),
   );
   for (const [name, config] of Object.entries(mcpServers)) {
-    if (serverOwners.has(name) && config.type === "stdio" && config.env) {
+    const owner = serverOwners.get(name);
+    if (owner && !availableForRun(owner.pluginId) && !options.mcpServers?.[name] && !options.settings.mcpServers?.[name]) {
+      delete mcpServers[name];
+    } else if (owner && config.type === "stdio" && config.env) {
       mcpServers[name] = {
         ...config,
         env: resolvePluginMcpEnvironment(config.env, options),
@@ -478,8 +501,11 @@ export async function installRuntimeIntegrations(
 
   installAgentMemory(options.memory, runtime.toolRegistry, runtime.queryEngine);
 
-  runtime.createRunCapabilityView = (scope) => {
-    const skills = discovery.skillRegistry.getRunCandidates().map((definition) => {
+  runtime.createRunCapabilityView = (scope, standaloneSkills) => {
+    const candidates = discovery.skillRegistry.getRunCandidates();
+    const skills = (standaloneSkills
+      ? [...standaloneSkills(discovery.skillRegistry.getNonPluginSkills()), ...candidates.filter(skill => skill.source === "plugin")]
+      : candidates).map((definition) => {
       const owner = inventory.skills.get(definition.name);
       return { definition, path: definition.path,
         ownerPluginId: definition.source === "plugin" && owner?.path === definition.path ? owner.pluginId : undefined };
@@ -558,7 +584,7 @@ export async function installRuntimeIntegrations(
         delegatableToolRegistry: getDelegationToolRegistry(
           runtime.toolRegistry,
         ),
-        pluginIds: new Set([...inventory.plugins.keys()].filter(id => !retiringPlugins.has(id))),
+        pluginIds: new Set([...inventory.plugins.keys()].filter(availableForRun)),
         pluginPreparationErrors: preparationErrors,
         skills,
         agents,
@@ -568,7 +594,7 @@ export async function installRuntimeIntegrations(
         }),
         mcpAuthServers: configuredServers,
       },
-      scope,
+      typeof scope === "string" ? scope : scope?.filter(availableForRun),
     );
   };
 
@@ -601,7 +627,7 @@ export async function installRuntimeIntegrations(
     assertPluginMcpServerNamesAvailable({ ...options, discovery: next });
     const nextInventory = next.pluginCapabilityInventory;
     const newPlugins = new Set<string>();
-    const nextPlugins = next.plugins.map(plugin => {
+    const nextPlugins = next.plugins.filter(plugin => !maintenancePending(plugin.manifest.id)).map(plugin => {
       const id = plugin.manifest.id;
       const existing = activationCleanups.get(id);
       if (existing) {
@@ -638,9 +664,11 @@ export async function installRuntimeIntegrations(
     const addedConnections: Promise<void>[] = [];
     for (const plugin of nextPlugins) {
       const id = plugin.manifest.id;
+      if (maintenancePending(id)) continue;
       if (newPlugins.has(id)) {
         mcpLifetime.signal.throwIfAborted();
         await activatePlugin(plugin, nextInventory.plugins.get(id), true);
+        deferredInitialPlugins.delete(id);
       } else if (retiringPlugins.has(id)) continue;
       for (const owner of nextInventory.mcpServers.values()) {
         if (owner.pluginId !== id) continue;
@@ -676,7 +704,7 @@ export async function installRuntimeIntegrations(
       discovery = { ...next, plugins: nextPlugins };
       inventory = nextInventory;
       for (const id of newPlugins)
-        if (!stoppingPlugins.has(id)) retiringPlugins.delete(id);
+        if (!stoppingPlugins.has(id) && !maintenancePending(id) && activationCleanups.has(id)) retiringPlugins.delete(id);
     };
   }
 
@@ -688,13 +716,14 @@ export async function installRuntimeIntegrations(
   }
   let refreshWork: Promise<() => void> | undefined;
   const stoppingPlugins = new Map<string, Promise<void>>();
-  function stopInstalledPlugin(pluginId: string): Promise<void> {
+  function stopInstalledPlugin(pluginId: string, scoped = false): Promise<void> {
     const existing = stoppingPlugins.get(pluginId);
     if (existing) return existing;
-    if (!activationCleanups.has(pluginId) && !refreshWork) return Promise.resolve();
+    // A prepared view can still contain the old catalogue even when it skipped activation.
     retiringPlugins.add(pluginId);
+    if (!activationCleanups.has(pluginId) && !refreshWork) return Promise.resolve();
     pluginAppBackends.revokeStaticResources(pluginId);
-    const stopping = enqueuePluginWork(async () => {
+    const stop = async () => {
       for (const [name, owner] of serverOwners) {
         if (owner.pluginId !== pluginId || connectionSource(name) !== "plugin") continue;
         const start = starting.get(name);
@@ -711,13 +740,16 @@ export async function installRuntimeIntegrations(
       if (activation) await stopActivation(activation.callbacks);
       activationCleanups.delete(pluginId);
       toolActivations.delete(pluginId);
-    }).finally(() => { stoppingPlugins.delete(pluginId); });
+    };
+    const stopping = (scoped && !refreshWork ? Promise.resolve().then(stop) : enqueuePluginWork(stop))
+      .finally(() => { stoppingPlugins.delete(pluginId); });
     stoppingPlugins.set(pluginId, stopping);
     return stopping;
   }
   runtime.addCleanup(async () => {
     stopMcpStartup();
     await pluginWork.catch(() => {});
+    await Promise.allSettled(stoppingPlugins.values());
     await Promise.allSettled([...starting.values()].map(({ work }) => work));
   });
 
@@ -726,8 +758,14 @@ export async function installRuntimeIntegrations(
     pluginApps: pluginAppBackends.catalogue,
     ownedInstalledPluginIds: () => [...activationCleanups.keys()],
     getConnections: () => mcpManager.getConnections(),
-    retainConnectionsForRun: () => mcpManager.retainCurrentConnections(),
+    retainConnectionsForRun: view => mcpManager.retainCapturedConnections(
+      [...view.mcpServers.values()].flatMap(server => server.resources ? [server.resources] : []),
+    ),
     refreshInstalledPlugins: () => refreshWork ??= enqueuePluginWork(reconcilePlugins).finally(() => { refreshWork = undefined; }),
+    supportsScopedMaintenance: pluginId => {
+      const plugin = activationCleanups.get(pluginId)?.plugin ?? discovery.plugins.find(item => item.manifest.id === pluginId);
+      return !plugin || Object.keys(plugin.manifest.components).every(component => component === "tools" || component === "skills");
+    },
     canStopInstalledPlugin: async (pluginId, isIdle) => !activationCleanups.has(pluginId) || await isIdle(),
     stopInstalledPlugin,
   };

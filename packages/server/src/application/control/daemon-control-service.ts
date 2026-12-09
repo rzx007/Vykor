@@ -33,6 +33,7 @@ export interface DaemonControlServiceContext {
     | "invalidateWarmAgents"
     | "markInstalledPluginsChanged"
     | "ownsInstalledPluginBackend"
+    | "scopedPluginMaintenanceState"
     | "pausePluginRefresh"
     | "prepareInstalledPluginStop"
   >;
@@ -47,6 +48,7 @@ export interface DaemonControlServiceContext {
  */
 export class DaemonControlService {
   private readonly runControl;
+  private readonly pluginsPendingMaintenance = new Set<string>();
 
   constructor(private readonly context: DaemonControlServiceContext) {
     this.runControl = context.runControl;
@@ -226,32 +228,53 @@ export class DaemonControlService {
     return this.context.agentPool.ownsInstalledPluginBackend(pluginId);
   }
 
+  isPluginMaintenancePending(pluginId: string): boolean {
+    return this.pluginsPendingMaintenance.has(pluginId);
+  }
+
+  pendingPluginIds(): readonly string[] {
+    return [...this.pluginsPendingMaintenance];
+  }
+
   async acquireInstalledPluginReplacement(
     pluginId: string,
     blockAppAuthority: () => (() => void) | undefined,
+    verifyCurrent: () => Promise<void>,
   ): Promise<DaemonOperationLease | undefined> {
-    const barrier = this.acquireGlobalMutation();
+    const state = this.context.agentPool.scopedPluginMaintenanceState(pluginId);
+    if (state === "busy") return;
+    const scoped = state === "idle";
+    const barrier = scoped
+      ? this.context.operationGate.tryEnterBarrier({ kind: "plugin", pluginId }, () => true)
+      : this.acquireGlobalMutation();
     if (!barrier) return undefined;
+    const alreadyPending = this.pluginsPendingMaintenance.has(pluginId);
+    this.pluginsPendingMaintenance.add(pluginId);
     const resumeRefresh = this.context.agentPool.pausePluginRefresh();
-    const releaseBarrier = () => {
-      barrier.release();
-      resumeRefresh();
+    let started = false;
+    let stopped = false;
+    let releaseApps: (() => void) | undefined;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      try {
+        if (stopped || (!started && !alreadyPending)) this.pluginsPendingMaintenance.delete(pluginId);
+        if (stopped) this.markInstalledPluginsChanged();
+        releaseApps?.();
+      } finally {
+        barrier.release();
+        resumeRefresh();
+      }
     };
-    let release = releaseBarrier;
     try {
-      const stop = await this.context.agentPool.prepareInstalledPluginStop(pluginId);
+      const stop = await this.context.agentPool.prepareInstalledPluginStop(pluginId, scoped);
       if (stop) {
-        const unblockApps = blockAppAuthority();
-        release = () => {
-          try {
-            // Rediscover the installed package after every stop attempt, including rollback.
-            this.markInstalledPluginsChanged();
-            unblockApps?.();
-          } finally {
-            releaseBarrier();
-          }
-        };
+        await verifyCurrent();
+        releaseApps = blockAppAuthority();
+        started = true;
         await stop();
+        stopped = true;
         return { release };
       }
     } catch (error) {

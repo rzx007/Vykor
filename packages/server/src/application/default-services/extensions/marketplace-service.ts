@@ -36,6 +36,7 @@ import {
   type MarketplaceSelection,
   type MarketplaceSource,
 } from "@vykor/plugin-contracts/marketplace";
+import { PluginInUseError, publishPluginMutation, type PluginInstallLifecycle } from "../../plugins/plugin-publication.js";
 
 interface Candidate {
   id: string;
@@ -57,16 +58,6 @@ export interface MarketplaceServiceOptions {
   hostVersion?: string;
   nodeVersion?: string;
   now?: () => number;
-}
-type MarketplaceReplacement = { release(): void };
-export interface PluginInstallLifecycle {
-  beforePublish?(pluginId: string, replacing: boolean): Promise<MarketplaceReplacement | undefined>;
-  onAdded?(): void | Promise<void>;
-}
-export class MarketplacePluginInUseError extends Error {
-  constructor() {
-    super("插件运行环境正在使用，请等当前任务结束后重试。");
-  }
 }
 export function createMarketplaceService(
   options: MarketplaceServiceOptions = {},
@@ -473,8 +464,7 @@ export class PluginMarketplaceService {
         if (latest.url !== candidate.source.url || candidate.cancelled || candidate.expiresAt <= this.now())
           throw new Error("安装已取消、预览到期或来源已变更，请重新选择。");
       };
-      let replacement: MarketplaceReplacement | undefined;
-      try {
+      await publishPluginMutation("install", lifecycle, async beforePublish => {
         const result = await installLocalNativePlugin({
           cwd: candidate.cwd,
           sourcePath: candidate.root,
@@ -486,28 +476,16 @@ export class PluginMarketplaceService {
           allowSourceChange: input.allowSourceChange,
           storePath: this.storePath,
           cacheDir: this.options.cacheDir ?? getPluginCacheDir(),
-          validateBeforeCommit: async (previous, pluginId) => {
+          beforePublish,
+          validateBeforeCommit: async (previous) => {
             if (hasDifferentSource(previous) && !input.allowSourceChange)
               throw new Error("更换插件来源需要明确确认。");
-            if (reuse && !approved && !candidate.requested.every(permission => previous?.approvedPermissions.includes(permission)))
-              throw new Error("原有插件权限已撤销，请重新预览并确认。");
             await assertCandidateCurrent();
-            replacement = await lifecycle?.beforePublish?.(pluginId, previous !== undefined);
-            if (replacement) await assertCandidateCurrent();
           },
         });
         if (result.status !== "installed")
           throw new Error(result.diagnostics.map((x) => x.message).join("; "));
-        if (!replacement) {
-          try {
-            await lifecycle?.onAdded?.();
-          } catch {
-            // A refresh failure does not change the durable installation receipt.
-          }
-        }
-      } finally {
-        replacement?.release();
-      }
+      });
       candidate.busy = false;
       await this.cancel(candidate.id);
       return this.operation(input.operationId);
@@ -519,7 +497,7 @@ export class PluginMarketplaceService {
       return save({
         ...base,
         status: "failed",
-        code: error instanceof MarketplacePluginInUseError
+        code: error instanceof PluginInUseError
           ? "plugin_marketplace_plugin_in_use"
           : "plugin_marketplace_install_failed",
         message: error instanceof Error ? error.message : String(error),

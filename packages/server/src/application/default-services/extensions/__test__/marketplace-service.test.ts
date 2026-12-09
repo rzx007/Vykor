@@ -4,14 +4,18 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import { MarketplaceRepository } from "@vykor/plugin-sources";
 import {
+  installLocalNativePlugin,
   readInstalledPluginStore,
   withPluginInstallationLock,
 } from "@vykor/plugins";
 import { zipPluginFixture } from "../../../../../test-helpers/plugin-archive-fixture.js";
 import { createServiceRoutes } from "../../../../http/routes/service.js";
-import { createMarketplaceService, MarketplacePluginInUseError } from "../marketplace-service.js";
+import { PluginInUseError, type PluginInstallLifecycle } from "../../../plugins/plugin-publication.js";
+import { createMarketplaceService } from "../marketplace-service.js";
 let root: string;
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "market-install-"));
@@ -162,7 +166,7 @@ it("notifies after the marketplace commit once and preserves the receipt if the 
     installOperations: { [operationId]: { status: "installed" } },
   }]);
 });
-it("checks replacement under the install lock and preserves the old record while a stop is pending or refused", async () => {
+it("preserves the old record and lets another plugin install while the target stop is pending", async () => {
   const f = await fixture();
   const pluginKey = "user::example.market";
   const input = async (operationId: string) => {
@@ -173,12 +177,14 @@ it("checks replacement under the install lock and preserves the old record while
   const stopping = Promise.withResolvers<void>();
   const finishStop = Promise.withResolvers<void>();
   const steps: string[] = [];
-  const lifecycle = {
-    async beforePublish(id: string, replacing: boolean) {
-      expect(id).toBe(f.selection.pluginId);
-      if (!replacing) return;
+  const lifecycle: PluginInstallLifecycle = {
+    async beforePublish({ action, pluginId, previous, verifyCurrent }) {
+      expect(action).toBe("install");
+      expect(pluginId).toBe(f.selection.pluginId);
+      if (!previous) return;
       steps.push("check");
-      if (!mayStop) throw new MarketplacePluginInUseError();
+      if (!mayStop) throw new PluginInUseError();
+      await verifyCurrent();
       stopping.resolve();
       await finishStop.promise;
       return { release: () => { steps.push("released"); } };
@@ -198,13 +204,21 @@ it("checks replacement under the install lock and preserves the old record while
   mayStop = true;
   const retry = await input("retry-replace");
   const installing = f.service.install(retry, lifecycle);
+  let independent: ReturnType<typeof installLocalNativePlugin> | undefined;
   try {
     await stopping.promise;
     const during = await readInstalledPluginStore(f.options.storePath);
     expect(during.plugins[pluginKey]).toEqual(original);
     expect(during.installOperations?.[retry.operationId]?.status).toBe("pending");
+    independent = installLocalNativePlugin({
+      cwd: root,
+      sourcePath: fileURLToPath(new URL("../../../../../../plugins/fixtures/native-v1/minimal-skill", import.meta.url)),
+      scope: "user", approvedPermissions: [], storePath: f.options.storePath, cacheDir: f.options.cacheDir,
+    });
+    await expect(Promise.race([independent, delay(10_000, "blocked", { ref: false })])).resolves.toMatchObject({ status: "installed" });
   } finally {
     finishStop.resolve();
+    await Promise.allSettled([installing, independent]);
   }
   const receipt = await installing;
   expect(receipt).toMatchObject({ status: "installed" });

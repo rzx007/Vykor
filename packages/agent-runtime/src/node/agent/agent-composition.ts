@@ -61,6 +61,8 @@ interface AgentCompositionOptions extends VykorAgentConfiguration {
   extensions?: VykorAgentExtension[];
   childIdleTtlMs?: number;
   mcpRuntimeRegistry?: McpRuntimeRegistry;
+  isPluginMaintenancePending?(pluginId: string): boolean;
+  pendingPluginIds?(): readonly string[];
   capabilityOverrides?: AgentCapabilityOverrides;
   effects?: AgentEffectOverrides;
 }
@@ -97,11 +99,13 @@ export interface AgentComposition {
   pluginSelection: PluginSelectionCatalog;
   ownedInstalledPluginIds: () => readonly string[];
   refreshInstalledPlugins: () => Promise<() => void>;
+  supportsScopedMaintenance: (pluginId: string) => boolean;
+  isPluginMaintenancePending?: AgentCompositionOptions["isPluginMaintenancePending"];
   canStopInstalledPlugin: (pluginId: string, isIdle: () => Promise<boolean>) => Promise<boolean>;
-  stopInstalledPlugin: (pluginId: string) => Promise<void>;
+  stopInstalledPlugin: (pluginId: string, scoped?: boolean) => Promise<void>;
   sessionId: string;
   mcpConnections: () => ReturnType<McpClientManager["getConnections"]>;
-  retainMcpConnectionsForRun: () => () => void;
+  retainMcpConnectionsForRun: (view: import("../runtime/node-runtime-resources.js").RunCapabilityView) => () => void;
   memory: AgentMemoryRuntime | undefined;
   childManager: AgentChildManager;
   capabilities: ResolvedAgentCapabilities;
@@ -140,6 +144,7 @@ async function composeVykorAgentInternal(
   cleanup: CleanupStack,
   rollback: CleanupStack,
 ): Promise<AgentComposition> {
+  const initiallyPendingPluginIds = options.pendingPluginIds?.();
   const cwd = options.cwd ?? process.cwd();
   const settings = settingsForApprovalMode(
     options.settings ?? (await loadSettings({})),
@@ -265,6 +270,8 @@ async function composeVykorAgentInternal(
     settings,
     runtime,
     discovery,
+    initiallyPendingPluginIds,
+    isPluginMaintenancePending: options.isPluginMaintenancePending,
     pluginsEnabled: options.internalTextOnly ? false : options.pluginsEnabled,
     extensions: options.internalTextOnly ? [] : options.extensions,
     mcpServers: options.internalTextOnly ? {} : options.mcpServers,
@@ -284,6 +291,8 @@ async function composeVykorAgentInternal(
     pluginApps: integrations.pluginApps,
     ownedInstalledPluginIds: integrations.ownedInstalledPluginIds,
     refreshInstalledPlugins: integrations.refreshInstalledPlugins,
+    supportsScopedMaintenance: integrations.supportsScopedMaintenance,
+    isPluginMaintenancePending: options.isPluginMaintenancePending,
     canStopInstalledPlugin: integrations.canStopInstalledPlugin,
     stopInstalledPlugin: integrations.stopInstalledPlugin,
     sessionId,

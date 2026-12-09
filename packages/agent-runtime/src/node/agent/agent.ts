@@ -101,6 +101,9 @@ export interface VykorAgentOptions extends VykorAgentConfiguration {
   childIdleTtlMs?: number;
   /** Host-owned registry that coordinates OAuth-driven MCP Runtime reconnects. */
   mcpRuntimeRegistry?: McpRuntimeRegistry;
+  /** Daemon-scoped fence for an installation being replaced or removed. */
+  isPluginMaintenancePending?(pluginId: string): boolean;
+  pendingPluginIds?(): readonly string[];
   /** Reliable ordered host sink. A rejection fails the active framework operation. */
   onEvent?: AgentEventListener;
   /** 逐项替换或关闭默认能力；未传的项目继续使用各自默认值。 */
@@ -125,21 +128,28 @@ export interface NodeAgentHost {
     ownedInstalledPluginIds?(): readonly string[];
     /** Prepare newly installed plugins and return a commit to expose them between turns. */
     refreshInstalledPlugins?(): Promise<(() => void) | void>;
+    supportsScopedMaintenance?(pluginId: string): boolean;
+    isScopedMaintenanceBusy?(pluginId: string): boolean;
     canStopInstalledPlugin?(pluginId: string): Promise<boolean>;
-    stopInstalledPlugin?(pluginId: string): Promise<void>;
+    /** A scoped stop requires the host to pause plugin refresh and fence new uses of this ID. */
+    stopInstalledPlugin?(pluginId: string, scoped?: boolean): Promise<void>;
     /** Identify backend shutdown that still needs confirmation after the Agent closes. */
     pendingBackendCleanup?(closeError?: unknown): (() => Promise<void>) | undefined;
     prepareRun(
       view: RunCapabilityView,
+      snapshotOnly?: boolean,
     ): import("@vykor/agent-contracts").AgentRunPreparation;
+    retainRunView?(view: RunCapabilityView): () => void;
     createRunCapabilityView(
       pluginId?: string | readonly string[],
+      standaloneSkills?: Parameters<NonNullable<RuntimeBundle["createRunCapabilityView"]>>[1],
     ): RunCapabilityView;
     waitForPluginMcp?(pluginIds: readonly string[], signal: AbortSignal): Promise<void>;
     getPluginCandidates(): readonly PluginSelectionCandidate[];
     validatePluginScope(
       candidates: readonly PluginSelectionCandidate[],
       signal: AbortSignal,
+      snapshotOnly?: boolean,
     ): Promise<void>;
     runPluginAppTool(
       invocation: PluginAppHostInvocation,
@@ -207,14 +217,16 @@ export interface AssembledAgentOptions {
   pluginSelection?: PluginSelectionCatalog;
   ownedInstalledPluginIds?: () => readonly string[];
   refreshInstalledPlugins?: NodeAgentHost["plugins"]["refreshInstalledPlugins"];
+  supportsScopedMaintenance?: NodeAgentHost["plugins"]["supportsScopedMaintenance"];
+  isPluginMaintenancePending?: VykorAgentOptions["isPluginMaintenancePending"];
   canStopInstalledPlugin?: (pluginId: string, isIdle: () => Promise<boolean>) => Promise<boolean>;
-  stopInstalledPlugin?: (pluginId: string) => Promise<void>;
+  stopInstalledPlugin?: NodeAgentHost["plugins"]["stopInstalledPlugin"];
   onRunCapabilities?: VykorAgentConfiguration["onRunCapabilities"];
   modelAttempts?: VykorAgentConfiguration["modelAttempts"];
   bindToolDispatch?: VykorAgentConfiguration["bindToolDispatch"];
   sessionId: string;
   mcpConnections: () => readonly McpConnection[];
-  retainMcpConnectionsForRun?: () => () => void;
+  retainMcpConnectionsForRun?: (view: RunCapabilityView) => () => void;
   memory: AgentMemoryRuntime | undefined;
   eventBus: AgentEventBus;
   effects: AgentEffects;
@@ -239,6 +251,7 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
   private readonly requestConfigurationStore: AgentRequestConfigurationReader;
   private model: string;
   private completedRunToolActivity?: FrameworkAgentRunToolActivity;
+  private readonly pluginRunUses = new Map<string, number>();
   constructor(private readonly assembled: AssembledAgentOptions) {
     let self: NodeAgent;
     super({
@@ -298,6 +311,12 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
         pluginApps: this.appRuntime.host,
         ownedInstalledPluginIds: assembled.ownedInstalledPluginIds,
         refreshInstalledPlugins: assembled.refreshInstalledPlugins,
+        ...(assembled.supportsScopedMaintenance && {
+          supportsScopedMaintenance: (pluginId: string) => assembled.supportsScopedMaintenance!(pluginId) &&
+            !this.children.list().length,
+          isScopedMaintenanceBusy: (pluginId: string) => this.pluginRunUses.has(pluginId) ||
+            this.children.list().length > 0,
+        }),
         ...(assembled.canStopInstalledPlugin && { canStopInstalledPlugin: (pluginId: string) => assembled.canStopInstalledPlugin!(pluginId, async () => {
           const jobs = await assembled.jobs?.list({ sessionId: this.id, includeFinished: false });
           return !jobs?.jobs.length && !jobs?.errors.length && this.state === "idle" &&
@@ -305,11 +324,12 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
         }) }),
         stopInstalledPlugin: assembled.stopInstalledPlugin,
         pendingBackendCleanup: (closeError?: unknown) => this.runtime.pendingBackendCleanup(closeError),
-        prepareRun: (view: RunCapabilityView) => ({
+        prepareRun: (view: RunCapabilityView, snapshotOnly?: boolean) => ({
           prepare: (scope: AgentRunScope) =>
-            this.prepare(scope, { capabilityView: view, explicitView: true }),
+            this.prepare(scope, { capabilityView: view, explicitView: true, snapshotOnly }),
         }),
         createRunCapabilityView: this.createRunCapabilityView.bind(this),
+        retainRunView: this.retainRunView.bind(this),
         waitForPluginMcp: this.runtime.waitForPluginMcp,
         getPluginCandidates: this.getPluginCandidates.bind(this),
         validatePluginScope: this.validatePluginScope.bind(this),
@@ -385,10 +405,10 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
     scope: AgentRunScope,
     options: VykorAgentSubmitOptions & {
       explicitView?: boolean;
+      snapshotOnly?: boolean;
     },
   ) {
-    const releaseConnections =
-      this.assembled.retainMcpConnectionsForRun?.() ?? (() => {});
+    let releaseView: (() => void) | undefined;
     let releaseHost: (() => void | Promise<void>) | undefined;
     let released = false;
     const release = async () => {
@@ -397,7 +417,7 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
       try {
         await releaseHost?.();
       } finally {
-        releaseConnections();
+        releaseView?.();
       }
       released = true;
     };
@@ -406,6 +426,7 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
       let view =
         options.capabilityView ??
         this.createRunCapabilityView(candidates.map((c) => c.pluginId));
+      releaseView = this.retainRunView(view);
       const owners =
         view.pluginIds ?? new Set(view.pluginId ? [view.pluginId] : []);
       const scoped = (options.pluginCandidates ?? candidates).filter((c) =>
@@ -417,7 +438,7 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
           for (const id of owners)
             if (!scoped.some((c) => c.pluginId === id))
               throw new Error(`Plugin owner is not available: ${id}`);
-          await this.validatePluginScope(scoped, scope.signal);
+          await this.validatePluginScope(scoped, scope.signal, options.snapshotOnly);
         }
       } else {
         const available: string[] = [];
@@ -429,6 +450,9 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
             scope.signal.throwIfAborted();
           }
         view = this.createRunCapabilityView(available);
+        const releaseFinalView = this.retainRunView(view);
+        releaseView();
+        releaseView = releaseFinalView;
       }
       scope.signal.throwIfAborted();
       const ids =
@@ -484,7 +508,7 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
             }),
           );
           if (typeof registration === "function") releaseHost = registration;
-          await this.validatePluginScope(accepted, scope.signal);
+          await this.validatePluginScope(accepted, scope.signal, options.snapshotOnly);
           scope.signal.throwIfAborted();
         },
         release,
@@ -501,11 +525,32 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
       throw error;
     }
   }
+  private retainRunView(view: RunCapabilityView): () => void {
+    const ids = view.pluginIds ?? (view.pluginId ? [view.pluginId] : []);
+    for (const id of ids) {
+      if (this.assembled.isPluginMaintenancePending?.(id))
+        throw new Error(`Plugin maintenance is in progress: ${id}`);
+    }
+    const releaseConnections = this.assembled.retainMcpConnectionsForRun?.(view);
+    for (const id of ids) this.pluginRunUses.set(id, (this.pluginRunUses.get(id) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      releaseConnections?.();
+      for (const id of ids) {
+        const count = this.pluginRunUses.get(id) ?? 0;
+        if (count > 1) this.pluginRunUses.set(id, count - 1);
+        else this.pluginRunUses.delete(id);
+      }
+    };
+  }
   createRunCapabilityView(
     pluginId?: string | readonly string[],
+    standaloneSkills?: Parameters<NonNullable<RuntimeBundle["createRunCapabilityView"]>>[1],
   ): RunCapabilityView {
     return (
-      this.runtime.createRunCapabilityView?.(pluginId) ??
+      this.runtime.createRunCapabilityView?.(pluginId, standaloneSkills) ??
       createRunCapabilityView(
         { toolRegistry: this.runtime.toolRegistry },
         pluginId,
@@ -522,6 +567,7 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
   async validatePluginScope(
     candidates: readonly PluginSelectionCandidate[],
     signal: AbortSignal,
+    snapshotOnly = false,
   ): Promise<void> {
     signal.throwIfAborted();
     for (const candidate of candidates) {
@@ -537,7 +583,13 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
           `Plugin changed since scope capture: ${candidate.pluginId}`,
         );
       }
-      await this.assembled.pluginSelection!.validate(current);
+      if (snapshotOnly) {
+        const validateSnapshot = this.assembled.pluginSelection?.validateSnapshot;
+        if (!validateSnapshot) throw new Error("Plugin snapshot verification unavailable");
+        validateSnapshot(current);
+      } else {
+        await this.assembled.pluginSelection!.validate(current);
+      }
       signal.throwIfAborted();
     }
   }
@@ -707,7 +759,7 @@ class NodeAgent extends KernelAgent implements DefaultNodeAgent {
     const candidate = this.getPluginCandidates().find(
       (c) => c.pluginId === app.pluginId,
     );
-    const release = this.assembled.retainMcpConnectionsForRun?.() ?? (() => {});
+    const release = this.retainRunView(prepared.capabilityView);
     try {
       if (candidate)
         await this.validatePluginScope(

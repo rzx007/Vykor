@@ -3643,6 +3643,7 @@ describe("VykorHttpServer", () => {
         expect(userInstall.status).toBe(200);
         expect(installLocal).toHaveBeenCalledWith({
           cwd: process.cwd(), sourcePath: process.cwd(), scope: "user", approvedPermissions: [], link: false,
+          beforePublish: expect.any(Function),
         });
       },
       {
@@ -4649,7 +4650,7 @@ describe("VykorHttpServer", () => {
     );
   });
 
-  it("blocks runtime-restarting resource mutations before they write state while allowing provider auth saves", async () => {
+  it("blocks runtime-restarting writes during a turn while allowing provider auth and plugin enablement", async () => {
     const started = deferred();
     const stopped = deferred();
     const closed: string[] = [];
@@ -4686,11 +4687,12 @@ describe("VykorHttpServer", () => {
           headers: { ...auth(token), "content-type": "application/json" },
           body: JSON.stringify({ id: "s1", cwd, model: "m" }),
         });
-        await fetch(`${baseUrl}/sessions/s1/prompts`, {
+        const prompt = await fetch(`${baseUrl}/sessions/s1/prompts`, {
           method: "POST",
           headers: { ...auth(token), "content-type": "application/json" },
           body: JSON.stringify({ content: "active" }),
         });
+        expect(prompt.status, await prompt.text()).toBe(202);
         await started.promise;
 
         const requests = await Promise.all([
@@ -4723,9 +4725,8 @@ describe("VykorHttpServer", () => {
             headers: auth(token),
           }),
         ]);
-
         expect(requests.map((response) => response.status)).toEqual([
-          409, 200, 409, 409, 409, 409,
+          409, 200, 409, 200, 409, 409,
         ]);
         expect({
           memoryWrites,
@@ -4736,15 +4737,16 @@ describe("VykorHttpServer", () => {
         }).toEqual({
           memoryWrites: 0,
           authWrites: 1,
-          pluginWrites: 0,
+          pluginWrites: 1,
           profileWrites: 0,
           closed: [],
         });
 
-        await fetch(`${baseUrl}/sessions/s1/interrupt`, {
+        const interruption = await fetch(`${baseUrl}/sessions/s1/interrupt`, {
           method: "POST",
           headers: auth(token),
         });
+        expect(interruption.ok, await interruption.text()).toBe(true);
         await stopped.promise;
       },
       {
@@ -4801,7 +4803,7 @@ describe("VykorHttpServer", () => {
           },
           async setEnabled() {
             pluginWrites++;
-            return { message: "unexpected", restartRuntimes: true };
+            return { message: "Enabled plugin 'demo'." };
           },
         },
       },

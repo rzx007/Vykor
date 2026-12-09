@@ -716,11 +716,18 @@ describe("McpClientManager", () => {
       await activation.closePrevious();
     });
 
-    it("keeps a replaced client callable until its owning Run releases it", async () => {
+    it("keeps only the captured client callable until its owning Run releases it", async () => {
       await manager.connect("linear", { type: "stdio", command: "node" });
+      await manager.connect("other", { type: "stdio", command: "node" });
       const oldClient = manager["clients"].get("linear") as { close: ReturnType<typeof vi.fn> };
+      const otherClient = manager["clients"].get("other") as { close: ReturnType<typeof vi.fn> };
       const captured = manager.getAsToolDefinitions()[0]!;
-      const releaseRun = manager.retainCurrentConnections();
+      const releaseRun = manager.captureRunResources("linear")!.retain();
+      const other = await manager.prepareConnection("other", { type: "stdio", command: "node" });
+      const otherActivation = manager.activatePreparedConnection(other, () => undefined);
+      if (!otherActivation.committed) throw new Error("expected commit");
+      await otherActivation.closePrevious();
+      expect(otherClient.close).toHaveBeenCalledOnce();
       const prepared = await manager.prepareConnection("linear", { type: "stdio", command: "node" });
       const activation = manager.activatePreparedConnection(prepared, () => undefined);
       if (!activation.committed) throw new Error("expected commit");

@@ -47,6 +47,8 @@ interface AgentPoolEntry {
   agent?: VykorAgent;
   host?: NodeAgentHost;
   restoreHistory?: Awaited<ReturnType<LoadDaemonAgent>>["restoreHistory"];
+  historyInvalidation?: symbol;
+  historyRestore?: Promise<void>;
   state: "active" | "closing" | "cleanup_failed";
   closePromise?: Promise<void>;
   /** Soft settings changed while this agent was busy; close once idle. */
@@ -81,7 +83,7 @@ export class AgentPool {
   private readonly retiredBackends = new Set<RetiredBackend>();
   private readonly sessionQueries: AgentPoolSessionQueries;
   private installedPluginsRevision = 0;
-  private pluginRefreshPaused = false;
+  private pluginRefreshPauses = 0;
   private idleTimer?: ReturnType<typeof setInterval>;
   private idleSweepRunning = false;
   private idleEvictionStopped = false;
@@ -188,20 +190,11 @@ export class AgentPool {
       const agent = await entry.promise;
       if (this.agents.get(sessionId) !== entry || entry.state !== "active")
         throw new Error(`Agent runtime generation changed: ${sessionId}`);
-      const restoreHistory = entry.restoreHistory;
       return {
         agent,
         host: entry.host,
         release,
-        ...(restoreHistory && { restoreHistory: async () => {
-          const session = this.sessionQueries.getSession(sessionId);
-          if (!session) throw new Error(`Session not found: ${sessionId}`);
-          await restoreHistory({
-            session,
-            history: this.sessionQueries.listMessages(sessionId),
-            parts: this.sessionQueries.listMessageParts(sessionId),
-          });
-        } }),
+        ...(entry.restoreHistory && { restoreHistory: () => this.restoreHistory(sessionId, entry) }),
         close: async () => {
           entry.runBorrows.delete(borrow);
           if (this.agents.get(sessionId) === entry) await this.retire(sessionId);
@@ -223,6 +216,34 @@ export class AgentPool {
 
   async acquireSession(sessionId: string): Promise<VykorAgent> {
     return await (await this.acquire(sessionId)).promise;
+  }
+
+  /** A transcript edit replaces stored messages before the next Agent operation. */
+  invalidateHistory(sessionId: string): void {
+    const entry = this.agents.get(sessionId);
+    if (entry?.state === "active") entry.historyInvalidation = Symbol();
+  }
+
+  private async restoreHistory(sessionId: string, entry: AgentPoolEntry): Promise<void> {
+    const session = this.sessionQueries.getSession(sessionId);
+    if (!session) throw new Error(`Session not found: ${sessionId}`);
+    if (!entry.restoreHistory) throw new Error(`Agent history restore unavailable: ${sessionId}`);
+    await entry.restoreHistory({
+      session,
+      history: this.sessionQueries.listMessages(sessionId),
+      parts: this.sessionQueries.listMessageParts(sessionId),
+    });
+  }
+
+  private async restoreEditedHistory(sessionId: string, entry: AgentPoolEntry): Promise<void> {
+    while (entry.historyInvalidation && entry.state === "active") {
+      const invalidation = entry.historyInvalidation;
+      await (entry.historyRestore ??= this.restoreHistory(sessionId, entry)
+        .then(() => {
+          if (entry.historyInvalidation === invalidation) entry.historyInvalidation = undefined;
+        })
+        .finally(() => { entry.historyRestore = undefined; }));
+    }
   }
 
   private async acquire(sessionId: string, acquisition: Acquisition = { kind: "read" }): Promise<AgentPoolEntry> {
@@ -250,6 +271,18 @@ export class AgentPool {
         return await this.acquire(sessionId, acquisition);
       }
       if (acquisition.kind !== "read") existing.runBorrows.add(acquisition);
+      if (existing.historyInvalidation) {
+        try {
+          await this.restoreEditedHistory(sessionId, existing);
+        } catch (error) {
+          if (acquisition.kind !== "read") existing.runBorrows.delete(acquisition);
+          throw error;
+        }
+        if (existing.state !== "active" || this.agents.get(sessionId) !== existing) {
+          if (acquisition.kind !== "read") existing.runBorrows.delete(acquisition);
+          return await this.acquire(sessionId, acquisition);
+        }
+      }
       return existing;
     }
     if (existing?.closePromise || existing?.state === "cleanup_failed") {
@@ -306,6 +339,7 @@ export class AgentPool {
         }
         const agent = entry.agent ?? await entry.promise.catch(() => undefined);
         if (!agent) return;
+        if (entry.historyRestore) await entry.historyRestore.catch(() => {});
         if (entry.pluginRefresh) await entry.pluginRefresh.catch(() => {});
         await agent.close();
       } catch (error) {
@@ -354,17 +388,18 @@ export class AgentPool {
     for (const [sessionId, entry] of this.agents) this.refreshWarmPlugins(sessionId, entry);
   }
 
-  /** The global replacement lease keeps new preparation from reading the pre-commit install. */
+  /** Pause installation discovery until the maintenance leases finish committing. */
   pausePluginRefresh(): () => void {
-    this.pluginRefreshPaused = true;
+    this.pluginRefreshPauses++;
     return () => {
-      this.pluginRefreshPaused = false;
-      for (const [sessionId, entry] of this.agents) this.refreshWarmPlugins(sessionId, entry);
+      this.pluginRefreshPauses--;
+      if (this.pluginRefreshPauses === 0)
+        for (const [sessionId, entry] of this.agents) this.refreshWarmPlugins(sessionId, entry);
     };
   }
 
   private refreshWarmPlugins(sessionId: string, entry: AgentPoolEntry): void {
-    if (entry.state !== "active" || entry.stale || entry.agent?.state !== "idle" ||
+    if (this.pluginRefreshPauses || entry.state !== "active" || entry.stale || entry.agent?.state !== "idle" ||
         entry.runBorrows.size || entry.pluginRefresh) return;
     const publish = entry.publishPluginRefresh;
     if (publish) {
@@ -377,7 +412,6 @@ export class AgentPool {
       }
     }
 
-    if (this.pluginRefreshPaused) return;
     const revision = this.installedPluginsRevision;
     const plugins = entry.host?.plugins;
     if (entry.installedPluginsRevision === revision || !plugins?.refreshInstalledPlugins) return;
@@ -408,21 +442,35 @@ export class AgentPool {
         ?? entry.state === "cleanup_failed");
   }
 
-  /** Called under the daemon's global idle barrier. Check every warm host before stopping any. */
-  async prepareInstalledPluginStop(pluginId: string): Promise<(() => Promise<void>) | undefined> {
+  scopedPluginMaintenanceState(pluginId: string): "idle" | "busy" | "unsupported" {
+    for (const entry of this.agents.values()) {
+      if (entry.state !== "active") return "unsupported";
+      if (!entry.agent || entry.pluginRefresh || entry.publishPluginRefresh) return "busy";
+      const plugins = entry.host?.plugins;
+      if (!plugins?.supportsScopedMaintenance?.(pluginId) || !plugins.isScopedMaintenanceBusy)
+        return "unsupported";
+      if (plugins.isScopedMaintenanceBusy(pluginId)) return "busy";
+    }
+    return "idle";
+  }
+
+  /** Check every warm host before stopping any backend under the maintenance gate. */
+  async prepareInstalledPluginStop(pluginId: string, scoped = false): Promise<(() => Promise<void>) | undefined> {
     const entries = [...this.agents];
-    await Promise.all(entries.map(([, entry]) => entry.pluginRefresh));
-    const ready = await Promise.all(entries.map(([, entry]) =>
-      entry.state === "active" && entry.host?.plugins.stopInstalledPlugin
-        ? entry.host.plugins.canStopInstalledPlugin?.(pluginId) ?? true : true,
-    ));
-    if (ready.includes(false)) return undefined;
+    if (!scoped) {
+      await Promise.all(entries.map(([, entry]) => entry.pluginRefresh));
+      const ready = await Promise.all(entries.map(([, entry]) =>
+        entry.state === "active" && entry.host?.plugins.stopInstalledPlugin
+          ? entry.host.plugins.canStopInstalledPlugin?.(pluginId) ?? true : true,
+      ));
+      if (ready.includes(false)) return undefined;
+    }
     return async () => {
       const results = await Promise.allSettled([
         this.confirmRetiredBackends(backend => backend.pluginIds?.includes(pluginId) ?? true),
         ...entries.map(async ([sessionId, entry]) => {
           if (this.agents.get(sessionId) !== entry) return;
-          if (entry.state === "active") await entry.host?.plugins.stopInstalledPlugin?.(pluginId);
+          if (entry.state === "active") await entry.host?.plugins.stopInstalledPlugin?.(pluginId, scoped);
           else if (entry.closePromise || entry.retryBackendCleanup) await this.closeEntry(sessionId, entry);
         }),
       ]);
@@ -486,6 +534,7 @@ export class AgentPool {
       );
     }
     entry.agent = agent;
+    this.refreshWarmPlugins(session.id, entry);
     return agent;
   }
 

@@ -211,6 +211,8 @@ it.each(["attachment", "path"] as const)("installs a wrapped ZIP from %s and loa
       expect(Buffer.from(await original.arrayBuffer())).toEqual(fixtureZip);
     }
 
+    await vi.waitFor(() => expect(server.application.resolveStandaloneSkills?.(session.cwd, projectPath)
+      ?.find(skill => skill.name === name)?.content).toContain(skillBody));
     await finish(await submit(invokePrompt));
     expect(loaded).toBeDefined();
     expect(loaded?.isError).not.toBe(true);

@@ -56,6 +56,12 @@ it("shares discovery reads while applying each caller's plugin and MCP settings"
       expect(enabled.skillRegistry.resolve("notes:draft-note")?.source).toBe("plugin");
       expect(enabled.mcpServers.notes).toMatchObject({ command: "notes-plugin" });
 
+      const fromPublished = await discoverVykorExtensions(cwd, settings, {
+        standaloneSkills: enabled.skillRegistry.getNonPluginSkills(),
+      });
+      expect(fromPublished.skillRegistry.get("commit")?.source).toBe("plugin");
+      expect(fromPublished.skillRegistry.get("draft-note")?.source).toBe("project");
+
       const conflict = await discoverVykorExtensions(cwd, {
         ...settings, mcpServers: { notes: { type: "stdio", command: "host-notes" } },
       });
