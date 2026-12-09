@@ -7,13 +7,12 @@ import type { AgentChildBudget, AgentChildHandle, AgentEvent, AgentEventListener
 import { AgentRunNotAcceptingInputError } from "@vykor/agent-contracts";
 import type { JobTarget, JobInputReceipt, JobReadResult, JobWaitResult, JobSnapshot, JobListResult } from "@vykor/jobs";
 import { decodeJobTarget, decodeJobInputReceipt, decodeJobReadResult, decodeJobWaitResult, decodeJobSnapshot, decodeJobListResult } from "@vykor/protocol";
-import type { AdmitPromptRequest } from "@vykor/protocol";
 import { SessionStore } from "@vykor/services";
 import { DaemonApplication } from "@vykor/server";
 import { recoverProjectionSettlements } from "../../../../packages/server/src/application/agent/projection-settlement-recovery.js";
 
 type AgentTarget = Extract<JobTarget, { kind: "agent" }>;
-type InputDelivery = NonNullable<AdmitPromptRequest["delivery"]>;
+type DaemonToolDelivery = "queue" | "steer";
 export interface LifecycleFixture {
   agent: DefaultNodeAgent;
   store?: SessionStore;
@@ -43,7 +42,7 @@ export interface LifecycleFixture {
   holdCleanup(label: string): void;
   cleanupEntered(label: string): Promise<void>;
   releaseCleanup(label: string): void;
-  read(target: JobTarget, daemonDelivery?: InputDelivery): Promise<JobReadResult>;
+  read(target: JobTarget, daemonDelivery?: DaemonToolDelivery): Promise<JobReadResult>;
   wait(target: JobTarget, timeoutMs?: number): Promise<JobWaitResult>;
   send(target: AgentTarget, text: string): Promise<JobInputReceipt>;
   cancel(target: JobTarget): Promise<JobSnapshot>;
@@ -77,7 +76,7 @@ function payload(result: ToolResult): Record<string, any> {
 
 export async function createLifecycleFixture(mode: "sdk" | "daemon", options: {
   maxTurns?: number;
-  daemonToolDelivery?: InputDelivery;
+  daemonToolDelivery?: DaemonToolDelivery;
   childBudget?: Partial<AgentChildBudget>;
   failTerminalSave?: boolean;
   failStartedAck?: boolean | number;
