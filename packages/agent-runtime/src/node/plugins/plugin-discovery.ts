@@ -88,14 +88,19 @@ async function readInstalledPlugins(cwd: string): Promise<PluginReads> {
   return { installations, diagnostics, warnings };
 }
 
-async function loadWorkspaceSkillRegistry(cwd: string, plugins: readonly SkillDefinition[], bundled: boolean, projectSkillRoot?: string) {
+async function loadWorkspaceSkillRegistry(cwd: string, plugins: readonly SkillDefinition[], bundled: boolean, projectSkillRoot?: string, strictReads = false) {
   return createSkillRegistrySnapshot({
     bundled,
     plugins,
     userDirs: standardUserSkillDirs(),
     userDir: getSkillsDir(),
     projectDirs: await findProjectSkillDirs(cwd, projectSkillRoot),
+    strictReads,
   });
+}
+
+export async function readStandaloneSkills(cwd: string, projectSkillRoot?: string): Promise<readonly SkillDefinition[]> {
+  return (await loadWorkspaceSkillRegistry(cwd, [], true, projectSkillRoot, true)).getNonPluginSkills();
 }
 
 export async function discoverVykorExtensions(

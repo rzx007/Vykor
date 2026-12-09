@@ -152,6 +152,18 @@ describe("createSkillRegistrySnapshot", () => {
     expect(second.has("temporary")).toBe(false);
   });
 
+  it("reports unreadable files during a strict refresh and accepts an absent directory", async () => {
+    const denied = Object.assign(new Error("permission denied"), { code: "EACCES" });
+    const options = { userDir: "/user-skills", bundled: false, strictReads: true };
+    mockedReaddir.mockResolvedValueOnce([
+      { name: "existing.md", isFile: () => true, isDirectory: () => false } as any,
+    ]).mockRejectedValueOnce(Object.assign(new Error("directory removed"), { code: "ENOENT" }));
+    mockedReadFile.mockRejectedValueOnce(denied);
+
+    await expect(createSkillRegistrySnapshot(options)).rejects.toBe(denied);
+    expect((await createSkillRegistrySnapshot(options)).getAll()).toEqual([]);
+  });
+
   it("applies bundled < plugin < user < project precedence", async () => {
     mockedReaddir.mockImplementation(async (target) => {
       const value = String(target);

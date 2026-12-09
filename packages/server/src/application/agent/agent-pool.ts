@@ -39,6 +39,7 @@ export interface AgentPoolContext {
   onIdleEvictionError?(error: unknown, sessionId: string): void;
   onBackendCleanupPending?(error: unknown, sessionId: string): void;
   onPluginRefreshError?(error: unknown, sessionId: string): void;
+  onSkillRefreshError?(error: unknown, sessionId: string): void;
 }
 
 interface AgentPoolEntry {
@@ -55,6 +56,8 @@ interface AgentPoolEntry {
   installedPluginsRevision: number;
   pluginRefresh?: Promise<void>;
   publishPluginRefresh?: () => void;
+  skillRefresh?: Promise<void>;
+  publishSkillRefresh?: () => void;
   generation: number;
   idleSince?: number;
   /** Failed idle cleanup retains the resource owner until a confirmed close. */
@@ -74,6 +77,7 @@ interface RetiredBackend {
 
 type RunBorrow = { kind: "model" } | { kind: "app"; runId: string };
 type Acquisition = { kind: "read" } | RunBorrow;
+const SKILL_REFRESH_WAIT_MS = 100;
 
 /** One warm framework agent per pool-owned durable session; live children stay framework-owned. */
 export class AgentPool {
@@ -180,12 +184,15 @@ export class AgentPool {
   async acquireHostedSessionForRun(sessionId: string, owner: RunBorrow = { kind: "model" }):
     Promise<HostedAgent & { release(): void; close(): Promise<void>; restoreHistory?(): Promise<void> }> {
     const borrow = { ...owner };
+    const warmAgent = this.agents.get(sessionId)?.agent;
     const entry = await this.acquire(sessionId, borrow);
     const release = () => {
       if (entry.runBorrows.delete(borrow)) this.refreshWarmPlugins(sessionId, entry);
     };
     try {
       const agent = await entry.promise;
+      if (owner.kind === "model" && agent === warmAgent && entry.runBorrows.size === 1 && agent.state === "idle")
+        await this.refreshStandaloneSkills(sessionId, entry);
       if (this.agents.get(sessionId) !== entry || entry.state !== "active")
         throw new Error(`Agent runtime generation changed: ${sessionId}`);
       const restoreHistory = entry.restoreHistory;
@@ -352,6 +359,31 @@ export class AgentPool {
   markInstalledPluginsChanged(): void {
     this.installedPluginsRevision++;
     for (const [sessionId, entry] of this.agents) this.refreshWarmPlugins(sessionId, entry);
+  }
+
+  private async refreshStandaloneSkills(sessionId: string, entry: AgentPoolEntry): Promise<void> {
+    const host = entry.host;
+    if (!host?.prepareStandaloneSkills) return;
+    const reportError = (error: unknown) => {
+      try { this.context.onSkillRefreshError?.(error, sessionId); } catch {}
+    };
+    const refresh = entry.skillRefresh ??= Promise.resolve()
+      .then(() => host.prepareStandaloneSkills!())
+      .then(publish => { if (publish) entry.publishSkillRefresh = publish; })
+      .catch(reportError)
+      .finally(() => { entry.skillRefresh = undefined; });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // Slow directory reads may finish in the background. Only a later turn may publish them.
+      const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, SKILL_REFRESH_WAIT_MS); });
+      await Promise.race([refresh, deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (entry.state !== "active" || entry.runBorrows.size !== 1) return;
+    const publish = entry.publishSkillRefresh;
+    entry.publishSkillRefresh = undefined;
+    try { publish?.(); } catch (error) { reportError(error); }
   }
 
   /** The global replacement lease keeps new preparation from reading the pre-commit install. */

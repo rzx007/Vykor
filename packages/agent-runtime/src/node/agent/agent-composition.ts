@@ -97,6 +97,7 @@ export interface AgentComposition {
   pluginSelection: PluginSelectionCatalog;
   ownedInstalledPluginIds: () => readonly string[];
   refreshInstalledPlugins: () => Promise<() => void>;
+  prepareStandaloneSkills: () => Promise<() => void>;
   canStopInstalledPlugin: (pluginId: string, isIdle: () => Promise<boolean>) => Promise<boolean>;
   stopInstalledPlugin: (pluginId: string) => Promise<void>;
   sessionId: string;
@@ -284,6 +285,7 @@ async function composeVykorAgentInternal(
     pluginApps: integrations.pluginApps,
     ownedInstalledPluginIds: integrations.ownedInstalledPluginIds,
     refreshInstalledPlugins: integrations.refreshInstalledPlugins,
+    prepareStandaloneSkills: integrations.prepareStandaloneSkills,
     canStopInstalledPlugin: integrations.canStopInstalledPlugin,
     stopInstalledPlugin: integrations.stopInstalledPlugin,
     sessionId,

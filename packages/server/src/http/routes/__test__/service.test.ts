@@ -422,7 +422,7 @@ describe("plugin archive routes", () => {
 });
 
 describe("skill management routes", () => {
-  it("lists skills and deletes through a global runtime mutation", async () => {
+  it("lists skills and deletes without closing Agents", async () => {
     const snapshot = { skills: [], projects: [], warnings: [] };
     const list = vi.fn(async () => snapshot);
     const remove = vi.fn(async () => snapshot);
@@ -453,7 +453,7 @@ describe("skill management routes", () => {
       id: "skill_a",
       expectedContent: "current",
     });
-    expect(closeAllRuntimes).toHaveBeenCalledOnce();
+    expect(closeAllRuntimes).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledOnce();
   });
 

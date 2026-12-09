@@ -845,6 +845,10 @@ export class DaemonApplication implements DurableAgentApplication {
           level: "warn", event: "session.agent.plugin_refresh_failed", sessionId,
           error: error instanceof Error ? error.message : String(error),
         }),
+        onSkillRefreshError: (error, sessionId) => options.log({
+          level: "warn", event: "skills.refresh.failed", sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        }),
       });
       createdAgentPool = this.agentPool;
 
@@ -962,9 +966,6 @@ export class DaemonApplication implements DurableAgentApplication {
           projectSkillRoot: projectSkillRoot(session),
           cwd: session.cwd,
           permitsTool,
-          refreshSkills: () => this.agentPool.invalidateWarmAgents().catch(error => options.log({
-            level: "warn", event: "skills.refresh.failed", sessionId: session.id, error: String(error),
-          })),
         }),
         isChannelSession: (sessionId) => store.channels.hasConversationSession(sessionId),
         ...(computerRuns ? { createComputerTool: input => computerRuns.contribution(input) } : {}),

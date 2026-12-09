@@ -25,12 +25,14 @@ import {
 } from "@vykor/mcp";
 import { McpOAuthCredentialStore } from "@vykor/auth";
 import type { ExecutionEnvironmentHandle } from "@vykor/environment";
+import type { SkillDefinition } from "@vykor/skills";
 
 import type {
   VykorAgentExtension,
   VykorExtensionDiscovery,
 } from "../plugins/extensions.js";
 import { createExtensionToolRegistry, discoverVykorExtensions } from "../plugins/extensions.js";
+import { readStandaloneSkills } from "../plugins/plugin-discovery.js";
 import { activateDiscoveredPlugins } from "../plugins/plugin-activation.js";
 import { installAgentMemory, type AgentMemoryRuntime } from "../memory/memory-runtime.js";
 import { createMcpAuthHost } from "../mcp/mcp-auth.js";
@@ -93,6 +95,7 @@ export async function installRuntimeIntegrations(
   pluginApps: PluginAppBackendCatalogue;
   ownedInstalledPluginIds: () => readonly string[];
   refreshInstalledPlugins: () => Promise<() => void>;
+  prepareStandaloneSkills: () => Promise<() => void>;
   canStopInstalledPlugin: (pluginId: string, isIdle: () => Promise<boolean>) => Promise<boolean>;
   stopInstalledPlugin: (pluginId: string) => Promise<void>;
 }> {
@@ -478,8 +481,12 @@ export async function installRuntimeIntegrations(
 
   installAgentMemory(options.memory, runtime.toolRegistry, runtime.queryEngine);
 
+  let standaloneSkills: readonly SkillDefinition[] | undefined;
   runtime.createRunCapabilityView = (scope) => {
-    const skills = discovery.skillRegistry.getRunCandidates().map((definition) => {
+    const skillDefinitions = standaloneSkills
+      ? [...standaloneSkills, ...discovery.skillRegistry.getAll().filter(skill => skill.source === "plugin")]
+      : discovery.skillRegistry.getRunCandidates();
+    const skills = skillDefinitions.map((definition) => {
       const owner = inventory.skills.get(definition.name);
       return { definition, path: definition.path,
         ownerPluginId: definition.source === "plugin" && owner?.path === definition.path ? owner.pluginId : undefined };
@@ -728,6 +735,10 @@ export async function installRuntimeIntegrations(
     getConnections: () => mcpManager.getConnections(),
     retainConnectionsForRun: () => mcpManager.retainCurrentConnections(),
     refreshInstalledPlugins: () => refreshWork ??= enqueuePluginWork(reconcilePlugins).finally(() => { refreshWork = undefined; }),
+    prepareStandaloneSkills: async () => {
+      const next = await readStandaloneSkills(options.cwd, options.projectSkillRoot);
+      return () => { standaloneSkills = next; };
+    },
     canStopInstalledPlugin: async (pluginId, isIdle) => !activationCleanups.has(pluginId) || await isIdle(),
     stopInstalledPlugin,
   };

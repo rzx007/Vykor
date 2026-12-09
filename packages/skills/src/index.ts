@@ -58,6 +58,7 @@ export interface CreateSkillRegistrySnapshotOptions {
   userDirs?: readonly string[];
   userDir?: string;
   projectDirs?: readonly string[];
+  strictReads?: boolean;
 }
 
 /**
@@ -204,7 +205,7 @@ export class SkillLoader {
    * 创建 SkillLoader 实例。
    * @param registry - 用于注册加载后技能的 SkillRegistry 实例。
    */
-  constructor(registry: SkillRegistry) {
+  constructor(registry: SkillRegistry, private readonly strictReads = false) {
     this.registry = registry;
   }
 
@@ -299,7 +300,8 @@ export class SkillLoader {
   async readFile(path: string): Promise<string | undefined> {
     try {
       return await readFile(path, "utf-8");
-    } catch {
+    } catch (error) {
+      this.checkReadError(error);
       return undefined;
     }
   }
@@ -342,7 +344,8 @@ export class SkillLoader {
         }
       }
       return files.sort();
-    } catch {
+    } catch (error) {
+      this.checkReadError(error);
       return [];
     }
   }
@@ -362,9 +365,15 @@ export class SkillLoader {
         }
       }
       return files.sort();
-    } catch {
+    } catch (error) {
+      this.checkReadError(error);
       return [];
     }
+  }
+
+  private checkReadError(error: unknown): void {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (this.strictReads && code !== "ENOENT" && code !== "ENOTDIR") throw error;
   }
 }
 
@@ -382,7 +391,7 @@ export async function createSkillRegistrySnapshot(
   for (const skill of options.baseline ?? []) registry.register(skill);
   for (const skill of options.plugins ?? []) registry.register(skill);
 
-  const loader = new SkillLoader(registry);
+  const loader = new SkillLoader(registry, options.strictReads);
   for (const directory of uniqueDirectories([
     ...(options.userDirs ?? []),
     ...(options.userDir ? [options.userDir] : []),
