@@ -33,7 +33,6 @@ function lifecycleRoutes(fixture: NativePluginFixture) {
       globalCloseCount += 1;
       await fixture.closeAll();
     },
-    async invalidateRuntimes() { /* Existing fixture hosts represent ongoing work. */ },
     runtimeInspectionAvailable: false,
     sessionExists: () => false,
     async inspectRuntimeHooks() { throw new Error("Hook inspection is outside this lifecycle test"); },
