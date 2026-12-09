@@ -123,8 +123,8 @@ export interface NodeAgentHost {
     pluginApps: PluginAppRuntimeHost;
     /** Installed plugins still owned by this runtime, including plugins that are stopping. */
     ownedInstalledPluginIds?(): readonly string[];
-    /** Start newly installed plugins without replacing existing backend owners. */
-    refreshInstalledPlugins?(): Promise<void>;
+    /** Prepare newly installed plugins and return a commit to expose them between turns. */
+    refreshInstalledPlugins?(): Promise<(() => void) | void>;
     canStopInstalledPlugin?(pluginId: string): Promise<boolean>;
     stopInstalledPlugin?(pluginId: string): Promise<void>;
     /** Identify backend shutdown that still needs confirmation after the Agent closes. */
@@ -206,7 +206,7 @@ export interface AssembledAgentOptions {
   pluginApps?: PluginAppBackendCatalogue;
   pluginSelection?: PluginSelectionCatalog;
   ownedInstalledPluginIds?: () => readonly string[];
-  refreshInstalledPlugins?: () => Promise<void>;
+  refreshInstalledPlugins?: NodeAgentHost["plugins"]["refreshInstalledPlugins"];
   canStopInstalledPlugin?: (pluginId: string, isIdle: () => Promise<boolean>) => Promise<boolean>;
   stopInstalledPlugin?: (pluginId: string) => Promise<void>;
   onRunCapabilities?: VykorAgentConfiguration["onRunCapabilities"];

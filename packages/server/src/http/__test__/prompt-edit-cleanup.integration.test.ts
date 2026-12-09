@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { StreamingMessageClient } from "@vykor/agent-contracts";
-import { createDefaultNodeAgent } from "@vykor/agent-runtime";
+import { createDefaultNodeAgent, type NodeAgentHost } from "@vykor/agent-runtime";
 import { getInstalledPluginStorePath, type Settings } from "@vykor/host-config";
 import { McpClientManager } from "@vykor/mcp";
 import { readInstalledPluginStore, updateInstalledPluginStore } from "@vykor/plugins";
@@ -174,5 +174,95 @@ it.each(["earlier retirement", "edit"] as const)("edits after switching models w
     exitConfirmed = true;
     try { await document?.close(); await server.close(); }
     finally { disconnect.mockRestore(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); }
+  }
+}, 30_000);
+
+it("replies to two normal prompts on the same Agent while an unrelated plugin refresh keeps failing", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vykor-warm-plugin-refresh-"));
+  const cwd = join(root, "project");
+  const token = "warm-refresh-test";
+  const provider = "test-gateway";
+  const model = "test-model";
+  const settings: Settings = {
+    model, provider, apiFormat: "openai", maxTurns: 2, permission: { mode: "ask" },
+    memory: { enabled: false }, sandbox: { enabled: false },
+    customProviders: [{ id: provider, displayName: "Fixture", baseUrl: "https://gateway.invalid/v1", apiFormat: "openai",
+      models: [{ id: model, displayName: "Test" }] }],
+  };
+  const sourcePath = join(root, "plugin");
+  await mkdir(cwd);
+  await mkdir(join(root, "config"));
+  await mkdir(join(sourcePath, ".vykor-plugin"), { recursive: true });
+  await mkdir(join(sourcePath, "skills", "optional"), { recursive: true });
+  await writeFile(join(sourcePath, ".vykor-plugin", "plugin.json"), JSON.stringify({
+    schemaVersion: 1, id: "fixture.optional", name: "optional", version: "1.0.0", components: { skills: ["./skills/optional"] },
+  }));
+  await writeFile(join(sourcePath, "skills", "optional", "SKILL.md"), "---\nname: optional\ndescription: Optional fixture skill\n---\nOptional.\n");
+  vi.stubEnv("VYKOR_CONFIG_DIR", join(root, "config"));
+  vi.stubEnv("VYKOR_DISABLE_MODELS_FETCH", "1");
+  const plugin = createDefaultPluginService({ current: settings });
+  const refreshError = new Error("unrelated plugin refresh failed");
+  const refresh = vi.fn<NonNullable<NodeAgentHost["plugins"]["refreshInstalledPlugins"]>>(async () => { throw refreshError; });
+  let warmPlugins: NodeAgentHost["plugins"];
+  let agentCount = 0;
+  let replies = 0;
+  const server = new VykorHttpServer({
+    token, settings, storePath: join(root, "sessions.db"), deferBackgroundActivation: true, logger: () => {},
+    services: { plugin },
+    async createAgent({ options }) {
+      const agent = await createDefaultNodeAgent({ ...options, client: { async *streamMessage() {
+        yield { type: "text_delta", delta: `Model reply ${++replies}` };
+        yield { type: "complete", stopReason: "end_turn" };
+      } } });
+      agentCount++;
+      warmPlugins = agent.host.plugins;
+      return { agent, host: { ...agent.host, plugins: { ...agent.host.plugins, refreshInstalledPlugins: refresh } } };
+    },
+  });
+  let document: Awaited<ReturnType<typeof openDesktopDocument>> | undefined;
+  try {
+    const { url } = await server.listen();
+    const project = await server.application.projects.inspect(cwd);
+    const session = server.store.sessions.create({ id: randomUUID(), projectId: project.id, cwd, model,
+      metadata: { runtime: { provider, model } } });
+    document = await openDesktopDocument(url, token, "vykor-desktop://app", [project.id]);
+    const send = async (message: string) => {
+      const response = await server.app.request(`/sessions/${session.id}/prompts`, {
+        method: "POST", body: JSON.stringify({ libraryID: server.store.libraryId, id: "ordinary-" + randomUUID(), items: [{ type: "text", text: message }] }),
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), ...document!.headers },
+      });
+      const receipt = await response.json() as { runID: string };
+      expect(response.status, JSON.stringify(receipt)).toBe(202);
+      await expect(server.application.runControl.awaitRun(session.id, receipt.runID, { timeoutMs: 10_000 }))
+        .resolves.toMatchObject({ status: "completed" });
+      await vi.waitFor(() => expect(server.application.runControl.hasWork(session.id)).toBe(false));
+      return receipt.runID;
+    };
+    await send("Warm up the Agent");
+    const installed = await server.app.request("/plugins/install-local", {
+      method: "POST", body: JSON.stringify({ cwd, sourcePath, scope: "user", approvedPermissions: [] }),
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION) },
+    });
+    expect(installed.status, await installed.text()).toBe(200);
+
+    await send("First ordinary message");
+    await vi.waitFor(() => expect(refresh.mock.calls.length).toBeGreaterThanOrEqual(2));
+    refresh.mockImplementation(() => warmPlugins.refreshInstalledPlugins!());
+    const second = await send("Second ordinary message");
+    expect(server.store.runs.getRun(second)?.metadata.pluginSelection).toMatchObject({ pluginIds: [] });
+    expect(agentCount).toBe(1);
+    const assistantIds = new Set(server.store.conversations.listMessages(session.id)
+      .filter(message => message.role === "assistant").map(message => message.id));
+    const replies = server.store.conversations.listMessageParts(session.id)
+      .filter(part => assistantIds.has(part.messageId) && part.type === "text").map(part => part.text);
+    expect(replies).toEqual(["Model reply 1", "Model reply 2", "Model reply 3"]);
+
+    await vi.waitFor(() => expect(warmPlugins.getPluginCandidates()).toContainEqual(expect.objectContaining({ pluginId: "fixture.optional" })));
+    const next = await send("Message after the new capability is ready");
+    expect(server.store.runs.getRun(next)?.metadata.pluginSelection).toMatchObject({ pluginIds: ["fixture.optional"] });
+    expect(agentCount).toBe(1);
+  } finally {
+    try { await document?.close(); await server.close(); }
+    finally { vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); }
   }
 }, 30_000);

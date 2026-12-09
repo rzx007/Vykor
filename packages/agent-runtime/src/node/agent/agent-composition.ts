@@ -96,7 +96,7 @@ export interface AgentComposition {
   pluginApps: PluginAppBackendCatalogue;
   pluginSelection: PluginSelectionCatalog;
   ownedInstalledPluginIds: () => readonly string[];
-  refreshInstalledPlugins: () => Promise<void>;
+  refreshInstalledPlugins: () => Promise<() => void>;
   canStopInstalledPlugin: (pluginId: string, isIdle: () => Promise<boolean>) => Promise<boolean>;
   stopInstalledPlugin: (pluginId: string) => Promise<void>;
   sessionId: string;

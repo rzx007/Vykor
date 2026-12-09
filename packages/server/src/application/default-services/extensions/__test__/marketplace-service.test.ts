@@ -130,12 +130,10 @@ it("notifies after the marketplace commit once and preserves the receipt if the 
   const f = await fixture();
   const preview = await f.service.preview(f.selection);
   const operationId = "refresh-operation";
-  const affectedAppPlugins: string[] = [];
   const snapshotsAtRefresh: Awaited<ReturnType<typeof readInstalledPluginStore>>[] = [];
   const app = createServiceRoutes({
     pluginInstallLifecycle: {
-      async onAdded(pluginId) {
-        affectedAppPlugins.push(pluginId);
+      async onAdded() {
         snapshotsAtRefresh.push(await readInstalledPluginStore(f.options.storePath));
         throw new Error("could not notify runtime");
       },
@@ -159,7 +157,6 @@ it("notifies after the marketplace commit once and preserves the receipt if the 
   expect(receipt).toMatchObject({ operationId, status: "installed" });
   expect(await (await app.request(`/plugins/marketplace/operations/${operationId}`)).json()).toEqual(receipt);
   expect(await (await request()).json()).toEqual(receipt);
-  expect(affectedAppPlugins).toEqual(["example.market"]);
   expect(snapshotsAtRefresh).toMatchObject([{
     plugins: { "user::example.market": { currentVersion: "1.0.0" } },
     installOperations: { [operationId]: { status: "installed" } },
@@ -291,10 +288,19 @@ it("rejects operation ID reuse while an original request is still running", asyn
     operationId: "simultaneous-operation",
     approvedPermissions: preview.requestedPermissions,
   };
-  const original = f.service.install(input);
-  await expect(
-    f.service.install({ ...input, cwd: join(root, "other") }),
-  ).rejects.toThrow();
+  const publishing = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const original = f.service.install(input, { async beforePublish() {
+    publishing.resolve();
+    await finish.promise;
+    return undefined;
+  } });
+  try {
+    await publishing.promise;
+    await expect(f.service.install({ ...input, cwd: join(root, "other") })).rejects.toThrow();
+  } finally {
+    finish.resolve();
+  }
   expect((await original).status).toBe("installed");
 });
 it("does not return inherited object properties as operation receipts", async () => {

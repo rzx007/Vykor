@@ -33,6 +33,7 @@ export interface DaemonControlServiceContext {
     | "invalidateWarmAgents"
     | "markInstalledPluginsChanged"
     | "ownsInstalledPluginBackend"
+    | "pausePluginRefresh"
     | "prepareInstalledPluginStop"
   >;
   operationGate: DaemonOperationGate;
@@ -231,7 +232,12 @@ export class DaemonControlService {
   ): Promise<DaemonOperationLease | undefined> {
     const barrier = this.acquireGlobalMutation();
     if (!barrier) return undefined;
-    let release = () => barrier.release();
+    const resumeRefresh = this.context.agentPool.pausePluginRefresh();
+    const releaseBarrier = () => {
+      barrier.release();
+      resumeRefresh();
+    };
+    let release = releaseBarrier;
     try {
       const stop = await this.context.agentPool.prepareInstalledPluginStop(pluginId);
       if (stop) {
@@ -242,7 +248,7 @@ export class DaemonControlService {
             this.markInstalledPluginsChanged();
             unblockApps?.();
           } finally {
-            barrier.release();
+            releaseBarrier();
           }
         };
         await stop();

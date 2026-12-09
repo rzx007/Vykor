@@ -44,7 +44,6 @@ export interface ServiceRoutesContext {
   control: Pick<
     DaemonControlService,
     | "closeAllRuntimes"
-    | "invalidateRuntimes"
     | "closeRuntimesForCwd"
     | "acquireGlobalMutation"
     | "inspectRuntimeHooks"
@@ -395,12 +394,11 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
       try {
         const denied = admissionDenied();
         if (denied) return denied;
-        const result = await context.pluginService.installGit({
+        return await installPlugin(context, validateBeforeCommit => context.pluginService!.installGit!({
           cwd, url, ref, expectedSourceDigest, approvedPermissions,
           ...(body.allowSourceChange === true && { allowSourceChange: true }),
-          validateBeforeCommit: pluginInstallCommitCheck(context, scoped ? admissionDenied : undefined),
-        });
-        return await pluginInstalledResponse(context, result);
+          ...(validateBeforeCommit && { validateBeforeCommit }),
+        }), scoped ? admissionDenied : undefined);
       } catch (error) {
         return admissionDenied() ?? pluginArchiveFailureResponse(error, scoped, "git");
       }
@@ -650,12 +648,11 @@ async function handlePluginArchiveUpload(context: ServiceRoutesContext, request:
         const preview = await service!.previewArchive!({ cwd, archivePath });
         return admissionDenied() ?? jsonResponse(scope ? redactPluginSourceDiagnostics(preview) : preview);
       }
-      const result = await service!.installArchive!({
+      return await installPlugin(context, validateBeforeCommit => service!.installArchive!({
         cwd, archivePath, expectedArchiveDigest: expectedArchiveDigest as string, approvedPermissions: approvedPermissions as string[],
         ...(allowSourceChange === true && { allowSourceChange: true }),
-        validateBeforeCommit: pluginInstallCommitCheck(context, scope ? admissionDenied : undefined),
-      });
-      return await pluginInstalledResponse(context, result);
+        ...(validateBeforeCommit && { validateBeforeCommit }),
+      }), scope ? admissionDenied : undefined);
     });
   } catch (error) {
     return admissionDenied() ?? pluginArchiveFailureResponse(error, Boolean(scope));
@@ -670,21 +667,30 @@ function pluginSourceAdmissionDenied(context: ServiceRoutesContext, request: Req
     return errorResponse(403, "The Desktop credential does not allow this project directory");
 }
 
-function pluginInstallCommitCheck(
+async function installPlugin(
   context: ServiceRoutesContext,
+  install: (validateBeforeCommit?: PluginInstallCommitCheck) => Promise<{ message: string }>,
   admissionDenied?: () => Response | undefined,
-): PluginInstallCommitCheck | undefined {
+): Promise<Response> {
   const lifecycle = context.pluginInstallLifecycle;
-  if (!lifecycle?.beforePublish && !admissionDenied) return;
-  return async (previous, pluginId) => {
+  let replacement = false;
+  const validateBeforeCommit: PluginInstallCommitCheck | undefined = lifecycle?.beforePublish || admissionDenied ? async (previous, pluginId) => {
     if (admissionDenied?.()) throw new Error("Plugin installation grant lost");
     const publication = await lifecycle?.beforePublish?.(pluginId, previous !== undefined);
     if (admissionDenied?.()) {
       publication?.release();
       throw new Error("Plugin installation grant lost");
     }
+    replacement = publication !== undefined;
     return publication;
-  };
+  } : undefined;
+  const result = await install(validateBeforeCommit);
+  try {
+    if (!replacement) await lifecycle?.onAdded?.();
+    return jsonResponse({ message: `${result.message} 能力就绪后可在后续对话中使用。` });
+  } catch {
+    return jsonResponse({ message: `${result.message} 会话更新未能启动，可在任务结束后使用 /reload-plugins。` });
+  }
 }
 
 function redactPluginSourceDiagnostics<Preview extends { diagnostics: { code: string; severity: string; phase: string; message: string }[] }>(preview: Preview) {
@@ -793,33 +799,18 @@ async function installLocalPlugin(
     return errorResponse(400, "cwd, sourcePath and user scope are required");
   }
   try {
-    const result = await context.pluginService.installLocal({
+    return await installPlugin(context, validateBeforeCommit => context.pluginService!.installLocal!({
       cwd,
       sourcePath,
       scope,
       approvedPermissions,
       link,
-      validateBeforeCommit: pluginInstallCommitCheck(context),
-    });
-    return await pluginInstalledResponse(context, result);
+      ...(validateBeforeCommit && { validateBeforeCommit }),
+    }));
   } catch (error) {
     return errorResponse(
       400,
       error instanceof Error ? error.message : String(error),
     );
-  }
-}
-
-async function pluginInstalledResponse(
-  context: ServiceRoutesContext,
-  result: { message: string },
-): Promise<Response> {
-  try {
-    // Busy agents keep their current snapshot; rebuild only when they become idle.
-    await context.control.invalidateRuntimes();
-    return jsonResponse({ message: `${result.message} 下一次对话生效。` });
-  } catch (error) {
-    // Installation has already committed; do not turn a refresh failure into a failed install.
-    return jsonResponse({ message: `${result.message} 运行时刷新失败，请在任务结束后使用 /reload-plugins：${error instanceof Error ? error.message : String(error)}` });
   }
 }

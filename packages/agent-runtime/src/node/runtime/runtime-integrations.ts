@@ -92,7 +92,7 @@ export async function installRuntimeIntegrations(
   /** Agent-internal catalogue; executable captures must never enter HTTP/Client resources. */
   pluginApps: PluginAppBackendCatalogue;
   ownedInstalledPluginIds: () => readonly string[];
-  refreshInstalledPlugins: () => Promise<void>;
+  refreshInstalledPlugins: () => Promise<() => void>;
   canStopInstalledPlugin: (pluginId: string, isIdle: () => Promise<boolean>) => Promise<boolean>;
   stopInstalledPlugin: (pluginId: string) => Promise<void>;
 }> {
@@ -157,6 +157,7 @@ export async function installRuntimeIntegrations(
     owner: PluginCapabilityOwner | undefined;
     callbacks: Cleanup[];
     synchronous: (() => void)[];
+    publishHooks?: () => void;
   }>();
   async function stopActivation(callbacks: Cleanup[]): Promise<void> {
     const failures: unknown[] = [];
@@ -171,10 +172,11 @@ export async function installRuntimeIntegrations(
     if (failures.length === 1) throw failures[0];
     if (failures.length) throw new AggregateError(failures, "Plugin cleanup failed");
   }
-  async function activatePlugin(plugin: LoadedNativePlugin, owner = inventory.plugins.get(plugin.manifest.id)) {
+  async function activatePlugin(plugin: LoadedNativePlugin, owner = inventory.plugins.get(plugin.manifest.id), stageHooks = false) {
     const callbacks: Cleanup[] = [];
     const synchronous: (() => void)[] = [];
-    activationCleanups.set(plugin.manifest.id, { plugin, owner, callbacks, synchronous });
+    const cleanup = { plugin, owner, callbacks, synchronous, publishHooks: undefined as (() => void) | undefined };
+    activationCleanups.set(plugin.manifest.id, cleanup);
     try {
       const [activation] = await activateDiscoveredPlugins({
         plugins: [plugin],
@@ -187,6 +189,7 @@ export async function installRuntimeIntegrations(
           callbacks.push(cleanup);
           if (cleanupSync) synchronous.push(cleanupSync);
         },
+        ...(stageHooks && { stageHooks: (register: () => void) => { cleanup.publishHooks = register; } }),
         onLog: (message) => process.stderr.write(`${message}\n`),
         onDiagnostic: (diagnostic) => process.stderr.write(`[plugins] ${plugin.manifest.id}: ${diagnostic.message}\n`),
       });
@@ -589,7 +592,7 @@ export async function installRuntimeIntegrations(
   });
   runtime.addCleanup(pluginAppBackends.close);
 
-  async function reconcilePlugins(): Promise<void> {
+  async function reconcilePlugins(): Promise<() => void> {
     const next = await discoverVykorExtensions(options.cwd, options.settings, {
       pluginsEnabled: options.pluginsEnabled,
       projectSkillRoot: options.projectSkillRoot,
@@ -637,7 +640,7 @@ export async function installRuntimeIntegrations(
       const id = plugin.manifest.id;
       if (newPlugins.has(id)) {
         mcpLifetime.signal.throwIfAborted();
-        await activatePlugin(plugin, nextInventory.plugins.get(id));
+        await activatePlugin(plugin, nextInventory.plugins.get(id), true);
       } else if (retiringPlugins.has(id)) continue;
       for (const owner of nextInventory.mcpServers.values()) {
         if (owner.pluginId !== id) continue;
@@ -653,28 +656,37 @@ export async function installRuntimeIntegrations(
       }
     }
     await settleConnections(addedConnections);
-    const sharedSkills = options.discovery.skillRegistry;
-    for (const skill of sharedSkills.getAll())
-      if (skill.source === "plugin") sharedSkills.unregister(skill.commandName ?? skill.name);
-    for (const skill of next.skillRegistry.getAll())
-      if (skill.source === "plugin") sharedSkills.register(skill);
-    for (const skill of next.skillRegistry.getNonPluginSkills())
-      if (next.skillRegistry.get(skill.name) === skill) sharedSkills.register(skill);
-    const definitions = options.discovery.agentDefinitions;
-    definitions.splice(0, definitions.length, ...next.agentDefinitions);
-    discovery = { ...next, plugins: nextPlugins };
-    inventory = nextInventory;
-    for (const id of newPlugins)
-      if (!stoppingPlugins.has(id)) retiringPlugins.delete(id);
+    return () => {
+      for (const plugin of nextPlugins) {
+        const activation = activationCleanups.get(plugin.manifest.id);
+        if (activation?.publishHooks) {
+          activation.publishHooks();
+          activation.publishHooks = undefined;
+        }
+      }
+      const sharedSkills = options.discovery.skillRegistry;
+      for (const skill of sharedSkills.getAll())
+        if (skill.source === "plugin") sharedSkills.unregister(skill.commandName ?? skill.name);
+      for (const skill of next.skillRegistry.getAll())
+        if (skill.source === "plugin") sharedSkills.register(skill);
+      for (const skill of next.skillRegistry.getNonPluginSkills())
+        if (next.skillRegistry.get(skill.name) === skill) sharedSkills.register(skill);
+      const definitions = options.discovery.agentDefinitions;
+      definitions.splice(0, definitions.length, ...next.agentDefinitions);
+      discovery = { ...next, plugins: nextPlugins };
+      inventory = nextInventory;
+      for (const id of newPlugins)
+        if (!stoppingPlugins.has(id)) retiringPlugins.delete(id);
+    };
   }
 
   let pluginWork = Promise.resolve();
-  function enqueuePluginWork(work: () => Promise<void>): Promise<void> {
-    const next = pluginWork.catch(() => {}).then(work);
-    pluginWork = next;
+  function enqueuePluginWork<T>(work: () => Promise<T>): Promise<T> {
+    const next = pluginWork.then(work);
+    pluginWork = next.then(() => {}, () => {});
     return next;
   }
-  let refreshWork: Promise<void> | undefined;
+  let refreshWork: Promise<() => void> | undefined;
   const stoppingPlugins = new Map<string, Promise<void>>();
   function stopInstalledPlugin(pluginId: string): Promise<void> {
     const existing = stoppingPlugins.get(pluginId);

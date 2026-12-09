@@ -39,7 +39,6 @@ function createPluginRoutes() {
       acquireGlobalMutation,
       closeAllRuntimes,
       closeRuntimesForCwd,
-      invalidateRuntimes: vi.fn(async () => {}),
       runtimeInspectionAvailable: false,
       async inspectRuntimeHooks() {
         return [];
@@ -74,7 +73,6 @@ function createUsageRoutes(usage: ReturnType<typeof vi.fn>) {
       acquireGlobalMutation: vi.fn(() => ({ release: vi.fn() })),
       closeAllRuntimes: vi.fn(async () => {}),
       closeRuntimesForCwd: vi.fn(async () => {}),
-      invalidateRuntimes: vi.fn(async () => {}),
       runtimeInspectionAvailable: false,
       async inspectRuntimeHooks() {
         return [];
@@ -125,26 +123,27 @@ describe("user-scoped plugin mutation routes", () => {
   ] as const)("installs through %s during active work without closing runtimes or cancelling plugin actions", async (path, source) => {
     const acquireGlobalMutation = vi.fn(() => undefined);
     const closeAllRuntimes = vi.fn(async () => {});
-    const invalidateRuntimes = vi.fn(async () => {});
+    const onAdded = vi.fn();
     const withMutation = vi.fn(async <T>(_scope: unknown, work: () => Promise<T>): Promise<T> => work());
     const install = vi.fn(async () => ({ message: "Installed plugin 'dev.example'.", restartRuntimes: true }));
     const routes = createServiceRoutes({
       pluginService: { list: async () => ({ plugins: [], warnings: [] }), setEnabled: vi.fn(),
         installLocal: install, installArchive: install, installGit: install },
       pluginLifecycle: { tryWithMaintenance: withMutation },
-      control: { ...createPluginControl(), acquireGlobalMutation, closeAllRuntimes, invalidateRuntimes },
+      pluginInstallLifecycle: { onAdded },
+      control: { ...createPluginControl(), acquireGlobalMutation, closeAllRuntimes },
     });
     const response = await routes.request(path, path === "/plugins/archive/install" ? archiveUpload({ approvedPermissions: [], ...source }) : {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ cwd: "C:/workspace", approvedPermissions: [], ...source }),
     });
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ message: expect.stringContaining("下一次对话生效") });
+    expect(await response.json()).toMatchObject({ message: expect.stringContaining("能力就绪后") });
     expect(install).toHaveBeenCalledOnce();
     expect(acquireGlobalMutation).not.toHaveBeenCalled();
     expect(closeAllRuntimes).not.toHaveBeenCalled();
     expect(withMutation).not.toHaveBeenCalled();
-    expect(invalidateRuntimes).toHaveBeenCalledOnce();
+    expect(onAdded).toHaveBeenCalledOnce();
   });
   it.each([
     [
@@ -191,7 +190,6 @@ function createPluginControl() {
     acquireGlobalMutation: vi.fn(() => ({ release: vi.fn() })),
     closeAllRuntimes: vi.fn(async () => {}),
     closeRuntimesForCwd: vi.fn(async () => {}),
-    invalidateRuntimes: vi.fn(async () => {}),
     runtimeInspectionAvailable: false,
     inspectRuntimeHooks: vi.fn(async () => []), sessionExists: vi.fn(() => false),
   };
@@ -304,7 +302,7 @@ describe("plugin archive routes", () => {
     const release = vi.fn();
     const acquireGlobalMutation = vi.fn(() => ({ release }));
     const closeAllRuntimes = vi.fn(async () => {});
-    const invalidateRuntimes = vi.fn(async () => {});
+    const onAdded = vi.fn();
     const temporaryPaths: string[] = [];
     const inspectUpload = (archivePath: string) => {
       expect(archivePath).toMatch(/[\\/]archive\.tar\.gz$/);
@@ -323,8 +321,9 @@ describe("plugin archive routes", () => {
     });
     const routes = createServiceRoutes({
       pluginService: { list: async () => ({ plugins: [], warnings: [] }), setEnabled: async () => ({ message: "" }), previewArchive, installArchive } as any,
+      pluginInstallLifecycle: { onAdded },
       control: {
-        acquireGlobalMutation, closeAllRuntimes, invalidateRuntimes,
+        acquireGlobalMutation, closeAllRuntimes,
         closeRuntimesForCwd: vi.fn(async () => {}), runtimeInspectionAvailable: false,
         inspectRuntimeHooks: vi.fn(async () => []), sessionExists: vi.fn(() => false),
       },
@@ -333,7 +332,7 @@ describe("plugin archive routes", () => {
     await expect((await routes.request("/plugins/archive/preview", archiveUpload({}, "../../candidate.TGZ"))).json())
       .resolves.toMatchObject({ archiveDigest: "a".repeat(64) });
     expect(acquireGlobalMutation).not.toHaveBeenCalled();
-    expect(invalidateRuntimes).not.toHaveBeenCalled();
+    expect(onAdded).not.toHaveBeenCalled();
 
     const approval = { expectedArchiveDigest: "a".repeat(64), approvedPermissions: ["desktop:render"], allowSourceChange: true };
     expect((await routes.request("/plugins/archive/install", archiveUpload(approval, "bundle.TAR.GZ"))).status).toBe(200);
@@ -342,7 +341,7 @@ describe("plugin archive routes", () => {
     expect(new Set(temporaryPaths).size).toBe(2);
     expect(acquireGlobalMutation).not.toHaveBeenCalled();
     expect(closeAllRuntimes).not.toHaveBeenCalled();
-    expect(invalidateRuntimes).toHaveBeenCalledOnce();
+    expect(onAdded).toHaveBeenCalledOnce();
     expect(release).not.toHaveBeenCalled();
   });
 
@@ -382,7 +381,7 @@ describe("plugin archive routes", () => {
   it("does not refresh or close runtimes when installation fails", async () => {
     const release = vi.fn();
     const closeAllRuntimes = vi.fn(async () => {});
-    const invalidateRuntimes = vi.fn(async () => {});
+    const onAdded = vi.fn();
     let temporaryPath = "";
     const routes = createServiceRoutes({
       pluginService: {
@@ -392,8 +391,9 @@ describe("plugin archive routes", () => {
           throw { body: { code: "plugin_archive_changed", message: "Select the archive again", diagnostics: [] } };
         },
       } as any,
+      pluginInstallLifecycle: { onAdded },
       control: {
-        acquireGlobalMutation: vi.fn(() => ({ release })), closeAllRuntimes, invalidateRuntimes,
+        acquireGlobalMutation: vi.fn(() => ({ release })), closeAllRuntimes,
         closeRuntimesForCwd: vi.fn(async () => {}), runtimeInspectionAvailable: false,
         inspectRuntimeHooks: vi.fn(async () => []), sessionExists: vi.fn(() => false),
       },
@@ -403,16 +403,17 @@ describe("plugin archive routes", () => {
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toEqual({ code: "plugin_archive_changed", message: "Select the archive again", diagnostics: [] });
     expect(closeAllRuntimes).not.toHaveBeenCalled();
-    expect(invalidateRuntimes).not.toHaveBeenCalled();
+    expect(onAdded).not.toHaveBeenCalled();
     expect(release).not.toHaveBeenCalled();
     expect(temporaryPath).toMatch(/[\\/]archive\.zip$/);
   });
 
-  it("reports a committed install as successful even if idle runtime cleanup fails", async () => {
+  it("reports a committed install as successful even if the refresh notification fails", async () => {
     const routes = createServiceRoutes({
       pluginService: { list: async () => ({ plugins: [], warnings: [] }), setEnabled: vi.fn(),
         installArchive: async () => ({ message: "Installed plugin 'dev.example'." }) },
-      control: { ...createPluginControl(), invalidateRuntimes: async () => { throw new Error("cleanup failed"); } },
+      pluginInstallLifecycle: { onAdded: () => { throw new Error("notification failed"); } },
+      control: createPluginControl(),
     });
     const response = await routes.request("/plugins/archive/install", archiveUpload({ expectedArchiveDigest: "digest", approvedPermissions: [] }));
     expect(response.status).toBe(200);
@@ -433,7 +434,6 @@ describe("skill management routes", () => {
         acquireGlobalMutation: vi.fn(() => ({ release })),
         closeAllRuntimes,
         closeRuntimesForCwd: vi.fn(async () => {}),
-        invalidateRuntimes: vi.fn(async () => {}),
         runtimeInspectionAvailable: false,
         inspectRuntimeHooks: vi.fn(async () => []),
         sessionExists: vi.fn(() => false),
@@ -468,7 +468,6 @@ describe("skill management routes", () => {
         acquireGlobalMutation: vi.fn(() => undefined),
         closeAllRuntimes: vi.fn(async () => {}),
         closeRuntimesForCwd: vi.fn(async () => {}),
-        invalidateRuntimes: vi.fn(async () => {}),
         runtimeInspectionAvailable: false,
         inspectRuntimeHooks: vi.fn(async () => []),
         sessionExists: vi.fn(() => false),

@@ -61,7 +61,7 @@ export interface MarketplaceServiceOptions {
 type MarketplaceReplacement = { release(): void };
 export interface PluginInstallLifecycle {
   beforePublish?(pluginId: string, replacing: boolean): Promise<MarketplaceReplacement | undefined>;
-  onAdded?(pluginId: string): void | Promise<void>;
+  onAdded?(): void | Promise<void>;
 }
 export class MarketplacePluginInUseError extends Error {
   constructor() {
@@ -500,7 +500,7 @@ export class PluginMarketplaceService {
           throw new Error(result.diagnostics.map((x) => x.message).join("; "));
         if (!replacement) {
           try {
-            await lifecycle?.onAdded?.(result.record.id);
+            await lifecycle?.onAdded?.();
           } catch {
             // A refresh failure does not change the durable installation receipt.
           }

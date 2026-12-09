@@ -54,6 +54,7 @@ acquireSession: vi.fn(async () => agent),
     closeForCwd: vi.fn(async () => {}),
     invalidateWarmAgents: vi.fn(async () => {}),
     markInstalledPluginsChanged: vi.fn(),
+    pausePluginRefresh: vi.fn(() => vi.fn()),
     prepareInstalledPluginStop: vi.fn(),
   };
   const operationGate = new DaemonOperationGate();
@@ -86,10 +87,14 @@ describe("DaemonControlService", () => {
     const { control, runEngine, agentPool, operationGate } = createControl();
     const scope = { sessionId: "s1", cwd: "/workspace" };
     const unblockApps = vi.fn();
+    const resumeRefresh = vi.fn();
     const blockAppAuthority = vi.fn(() => unblockApps);
     runEngine.hasAnyActiveRuns.mockReturnValue(false);
+    agentPool.pausePluginRefresh.mockReturnValue(resumeRefresh);
     agentPool.prepareInstalledPluginStop.mockResolvedValue(async () => {
       expect(blockAppAuthority).toHaveBeenCalledOnce();
+      expect(agentPool.pausePluginRefresh).toHaveBeenCalledOnce();
+      expect(resumeRefresh).not.toHaveBeenCalled();
       expect(() => operationGate.enter(scope)).toThrow("blocked by maintenance");
       throw new Error("plugin stop failed");
     });
@@ -98,6 +103,7 @@ describe("DaemonControlService", () => {
       .rejects.toThrow("plugin stop failed");
     expect(agentPool.prepareInstalledPluginStop).toHaveBeenCalledWith("example.plugin");
     expect(unblockApps).toHaveBeenCalledOnce();
+    expect(resumeRefresh).toHaveBeenCalledOnce();
     expect(agentPool.markInstalledPluginsChanged).toHaveBeenCalledOnce();
     operationGate.enter(scope).release();
   });

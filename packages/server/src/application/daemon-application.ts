@@ -841,6 +841,10 @@ export class DaemonApplication implements DurableAgentApplication {
           level: "warn", event: "session.agent.backend_cleanup_pending", sessionId,
           error: error instanceof Error ? error.message : String(error),
         }),
+        onPluginRefreshError: (error, sessionId) => options.log({
+          level: "warn", event: "session.agent.plugin_refresh_failed", sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        }),
       });
       createdAgentPool = this.agentPool;
 

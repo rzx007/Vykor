@@ -11,6 +11,7 @@ export interface ActivateDiscoveredPluginsOptions {
   toolRegistry: IToolRegistry;
   hookExecutor: IHookExecutor;
   addCleanup(cleanup: () => Promise<void> | void, cleanupSync?: () => void): void;
+  stageHooks?(register: () => void): void;
   onLog?: (message: string) => void;
   onDiagnostic?: (diagnostic: PluginDiagnostic, plugin: LoadedNativePlugin) => void;
 }
@@ -20,23 +21,26 @@ export async function activateDiscoveredPlugins(
 ): Promise<NativeToolActivationResult[]> {
   const activations: NativeToolActivationResult[] = [];
   for (const plugin of options.plugins) {
-    const registeredHookIds = (plugin.components.hooks?.value ?? []).map((hook) => hook.id);
-    const registeredHookIdsBeforeFailure: string[] = [];
-    try {
-      for (const hook of plugin.components.hooks?.value ?? []) {
-        options.hookExecutor.register(hook);
-        registeredHookIdsBeforeFailure.push(hook.id);
-      }
-    } catch (error) {
-      if (options.hookExecutor.unregister) {
-        for (const id of [...registeredHookIdsBeforeFailure].reverse()) options.hookExecutor.unregister(id);
-      }
-      throw error;
-    }
-    if (registeredHookIds.length && options.hookExecutor.unregister) {
-      options.addCleanup(() => {
-        for (const id of [...registeredHookIds].reverse()) options.hookExecutor.unregister!(id);
-      });
+    const hooks = plugin.components.hooks?.value ?? [];
+    if (hooks.length) {
+      const register = () => {
+        const registered: string[] = [];
+        const unregister = () => {
+          for (const id of registered.reverse()) options.hookExecutor.unregister?.(id);
+        };
+        try {
+          for (const hook of hooks) {
+            options.hookExecutor.register(hook);
+            registered.push(hook.id);
+          }
+        } catch (error) {
+          unregister();
+          throw error;
+        }
+        if (options.hookExecutor.unregister) options.addCleanup(unregister);
+      };
+      if (options.stageHooks) options.stageHooks(register);
+      else register();
     }
 
     const activation = await activateNativePluginTools(plugin, {

@@ -38,6 +38,7 @@ export interface AgentPoolContext {
   ): { release(): void } | undefined;
   onIdleEvictionError?(error: unknown, sessionId: string): void;
   onBackendCleanupPending?(error: unknown, sessionId: string): void;
+  onPluginRefreshError?(error: unknown, sessionId: string): void;
 }
 
 interface AgentPoolEntry {
@@ -53,6 +54,7 @@ interface AgentPoolEntry {
   runBorrows: Set<RunBorrow>;
   installedPluginsRevision: number;
   pluginRefresh?: Promise<void>;
+  publishPluginRefresh?: () => void;
   generation: number;
   idleSince?: number;
   /** Failed idle cleanup retains the resource owner until a confirmed close. */
@@ -79,6 +81,7 @@ export class AgentPool {
   private readonly retiredBackends = new Set<RetiredBackend>();
   private readonly sessionQueries: AgentPoolSessionQueries;
   private installedPluginsRevision = 0;
+  private pluginRefreshPaused = false;
   private idleTimer?: ReturnType<typeof setInterval>;
   private idleSweepRunning = false;
   private idleEvictionStopped = false;
@@ -178,7 +181,9 @@ export class AgentPool {
     Promise<HostedAgent & { release(): void; close(): Promise<void>; restoreHistory?(): Promise<void> }> {
     const borrow = { ...owner };
     const entry = await this.acquire(sessionId, borrow);
-    const release = () => { entry.runBorrows.delete(borrow); };
+    const release = () => {
+      if (entry.runBorrows.delete(borrow)) this.refreshWarmPlugins(sessionId, entry);
+    };
     try {
       const agent = await entry.promise;
       if (this.agents.get(sessionId) !== entry || entry.state !== "active")
@@ -198,7 +203,7 @@ export class AgentPool {
           });
         } }),
         close: async () => {
-          release();
+          entry.runBorrows.delete(borrow);
           if (this.agents.get(sessionId) === entry) await this.retire(sessionId);
         },
       };
@@ -240,32 +245,9 @@ export class AgentPool {
         await existing.promise;
         return await this.acquire(sessionId, acquisition);
       }
-      if (existing.pluginRefresh) {
-        await existing.pluginRefresh.catch((error) => {
-          if (acquisition.kind !== "app") throw error;
-          // The App validates its exact lease against the still-live Agent.
-        });
-        return await this.acquire(sessionId, acquisition);
-      }
       if (existing.stale && !this.entryHasActiveWork(existing)) {
         await this.retire(sessionId);
         return await this.acquire(sessionId, acquisition);
-      }
-      const revision = this.installedPluginsRevision;
-      if (acquisition.kind !== "app" && existing.installedPluginsRevision !== revision &&
-          existing.runBorrows.size === 0 && existing.agent.state === "idle") {
-        const plugins = existing.host?.plugins;
-        if (plugins?.refreshInstalledPlugins) {
-          existing.pluginRefresh = Promise.resolve()
-            .then(() => plugins.refreshInstalledPlugins!())
-            .then(() => {
-              existing.installedPluginsRevision = revision;
-            })
-            .finally(() => { existing.pluginRefresh = undefined; });
-          await existing.pluginRefresh;
-          return await this.acquire(sessionId, acquisition);
-        }
-        existing.installedPluginsRevision = revision;
       }
       if (acquisition.kind !== "read") existing.runBorrows.add(acquisition);
       return existing;
@@ -369,6 +351,55 @@ export class AgentPool {
 
   markInstalledPluginsChanged(): void {
     this.installedPluginsRevision++;
+    for (const [sessionId, entry] of this.agents) this.refreshWarmPlugins(sessionId, entry);
+  }
+
+  /** The global replacement lease keeps new preparation from reading the pre-commit install. */
+  pausePluginRefresh(): () => void {
+    this.pluginRefreshPaused = true;
+    return () => {
+      this.pluginRefreshPaused = false;
+      for (const [sessionId, entry] of this.agents) this.refreshWarmPlugins(sessionId, entry);
+    };
+  }
+
+  private refreshWarmPlugins(sessionId: string, entry: AgentPoolEntry): void {
+    if (entry.state !== "active" || entry.stale || entry.agent?.state !== "idle" ||
+        entry.runBorrows.size || entry.pluginRefresh) return;
+    const publish = entry.publishPluginRefresh;
+    if (publish) {
+      entry.publishPluginRefresh = undefined;
+      try {
+        publish();
+      } catch (error) {
+        this.reportPluginRefreshError(error, sessionId);
+        return;
+      }
+    }
+
+    if (this.pluginRefreshPaused) return;
+    const revision = this.installedPluginsRevision;
+    const plugins = entry.host?.plugins;
+    if (entry.installedPluginsRevision === revision || !plugins?.refreshInstalledPlugins) return;
+    entry.pluginRefresh = Promise.resolve()
+      .then(() => plugins.refreshInstalledPlugins!())
+      .then(commit => {
+        entry.publishPluginRefresh = () => {
+          commit?.();
+          entry.installedPluginsRevision = revision;
+        };
+      })
+      .catch(error => this.reportPluginRefreshError(error, sessionId))
+      .finally(() => {
+        entry.pluginRefresh = undefined;
+        // Publish only between turns. Retry a failed revision on the next release or change.
+        if (entry.publishPluginRefresh || revision !== this.installedPluginsRevision)
+          this.refreshWarmPlugins(sessionId, entry);
+      });
+  }
+
+  private reportPluginRefreshError(error: unknown, sessionId: string): void {
+    try { this.context.onPluginRefreshError?.(error, sessionId); } catch {}
   }
 
   ownsInstalledPluginBackend(pluginId: string): boolean {
@@ -380,6 +411,7 @@ export class AgentPool {
   /** Called under the daemon's global idle barrier. Check every warm host before stopping any. */
   async prepareInstalledPluginStop(pluginId: string): Promise<(() => Promise<void>) | undefined> {
     const entries = [...this.agents];
+    await Promise.all(entries.map(([, entry]) => entry.pluginRefresh));
     const ready = await Promise.all(entries.map(([, entry]) =>
       entry.state === "active" && entry.host?.plugins.stopInstalledPlugin
         ? entry.host.plugins.canStopInstalledPlugin?.(pluginId) ?? true : true,
@@ -462,7 +494,7 @@ export class AgentPool {
     if (entry.state !== "active" || !entry.agent) return true;
     const onlyDrainingApps = !!exceptAppRuns && entry.runBorrows.size > 0 &&
       [...entry.runBorrows].every(borrow => borrow.kind === "app" && exceptAppRuns.has(borrow.runId));
-    if (entry.pluginRefresh || (entry.runBorrows.size > 0 && !onlyDrainingApps)) return true;
+    if (entry.runBorrows.size > 0 && !onlyDrainingApps) return true;
     // App calls use the Agent's maintenance state. Other Server maintenance holds a separate gate lease.
     if (entry.agent.state !== "idle" && !(onlyDrainingApps && entry.agent.state === "maintaining")) return true;
     return entry.agent.children
@@ -476,7 +508,7 @@ export class AgentPool {
   }
 
   private sessionIsIdle(sessionId: string, entry: AgentPoolEntry): boolean {
-    return entry.state === "active" && this.agents.get(sessionId) === entry &&
+    return entry.state === "active" && this.agents.get(sessionId) === entry && !entry.pluginRefresh &&
       !this.context.isSessionExternallyOwned?.(sessionId) &&
       !this.context.hasSessionWork?.(sessionId) &&
       this.sessionQueries.getSession(sessionId)?.status === "idle" &&

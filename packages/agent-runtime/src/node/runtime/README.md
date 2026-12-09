@@ -11,7 +11,7 @@
 
 Agent 组装层调用 `createVykorRuntime()`。工厂创建查询引擎后，将设置、客户端、工具注册表、权限检查、钩子、引擎和能力目录传给 `NodeRuntimeResources`，随后接入沙箱并登记需要释放的资源。每次运行从这些资源中准备自己的能力范围，关闭时只释放当前对象拥有的资源。
 
-市场安装后，宿主调用 `plugins.refreshInstalledPlugins()`，重新发现插件并更新下次运行的工具、技能、角色和应用目录。已运行的插件继续使用原 Native Tool 进程和 MCP 连接。替换现有插件时，宿主在提交前检查旧后端是否空闲，并通过 `plugins.stopInstalledPlugin()` 停止它。刷新时才根据已提交的安装记录启动后端。提交失败时刷新仍读取原记录，可以恢复原安装。
+安装提交后，宿主在后台调用 `plugins.refreshInstalledPlugins()` 准备新能力。它返回一个同步提交函数，宿主在两轮之间调用，更新工具、技能、Hook、角色和应用目录。已有插件继续使用原 Native Tool 进程和 MCP 连接。替换现有插件时，宿主在提交前通过 `plugins.stopInstalledPlugin()` 确认旧后端退出，再从已提交的安装记录启动后端。
 
 独立 SDK 的刷新如因 MCP 工具名冲突失败，冲突解除后再次刷新会补齐尚未登记的连接。已经启动的 Native Tool 后端继续复用。
 
