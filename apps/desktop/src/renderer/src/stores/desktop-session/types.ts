@@ -141,6 +141,7 @@ export interface BootstrapActions {
   restoreComposerRecovery: () => Promise<void>
   refreshBootstrap: () => Promise<void>
   refreshSidebar: () => Promise<void>
+  refreshModelCatalog: () => Promise<void>
 }
 
 export interface ProjectActions {
@@ -363,6 +364,7 @@ export interface DesktopSessionState
   defaultPermissionMode: DesktopPermissionMode
   selectedModel: string | null
   selectedProvider: string | null
+  newSessionModelSelection: { model: string; provider: string | null } | null
   selectedPermissionMode: DesktopPermissionMode
   selectedWorkMode: DesktopWorkMode
   newSessionModes: { permissionMode?: DesktopPermissionMode; workMode?: DesktopWorkMode }

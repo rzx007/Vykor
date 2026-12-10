@@ -91,6 +91,7 @@ export type DesktopAPI = {
   notificationSettings: NotificationSettingsAPI
   personalizationManagement: PersonalizationManagementAPI
   configurationSettings: ConfigurationSettingsAPI
+  readonly startupAppearanceSourceKey?: string
   desktopExtensions: DesktopExtensionsAPI
   pluginApps: DesktopPluginAppsAPI
   app: {

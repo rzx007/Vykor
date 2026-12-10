@@ -264,7 +264,7 @@ export function Sidebar({
             type="button"
             className="flex h-8 items-center gap-1 rounded-md px-1.5 text-base font-semibold hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           >
-            <BrandLabel brand={brand} />
+            <BrandLabel brand={brand} preview={extensions?.startupAppearance?.brand} useStartupImage />
           </button>
           <div className="ml-auto flex items-center gap-0.5">
             <Button

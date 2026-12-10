@@ -70,6 +70,7 @@ export function createInitialState(): Omit<
     defaultPermissionMode: "ask" as const,
     selectedModel: null,
     selectedProvider: null,
+    newSessionModelSelection: null,
     selectedPermissionMode: "ask" as const,
     selectedWorkMode: "execute" as const,
     newSessionModes: {},

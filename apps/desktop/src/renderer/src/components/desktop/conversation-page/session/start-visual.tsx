@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { AoraAvatar } from "@renderer/components/desktop/shared/aora-bot/aora-avatar"
 import {
-  findEntry,
+  selectedStartVisual,
   useDesktopExtensions,
 } from "@renderer/components/desktop/shell/desktop-extensions/context"
 import { ExtensionFrame } from "@renderer/components/desktop/shell/desktop-extensions/frame"
@@ -28,6 +28,7 @@ function PluginVisual({
       <ExtensionImage
         entry={entry}
         kind="cover"
+        startupPreviewKind="cover"
         alt={entry.title}
         className="size-full object-contain"
         fallback={builtin}
@@ -55,9 +56,9 @@ export function StartVisual({ name }: { name: string }) {
   const host = useDesktopExtensions()
   const region = useRef<HTMLDivElement>(null)
   const [intersects, setIntersects] = useState(false)
-  const snapshot = host?.snapshot
-  const selection = snapshot?.prefs.startVisual ?? "builtin"
-  const hidden = selection === "hidden"
+  const selection = selectedStartVisual(host?.appearanceSnapshot ?? host?.snapshot ?? null)
+  const preview = host?.startupAppearance?.visual
+  const hidden = (preview ?? selection) === "hidden"
   const reduced = !!host?.context.reducedMotion
   useEffect(() => {
     const element = region.current
@@ -74,31 +75,32 @@ export function StartVisual({ name }: { name: string }) {
   if (hidden) return null
   const builtin = <AoraAvatar name={name} size={64} />
   let visual = builtin
-  if (typeof selection === "object" && snapshot) {
-    if ("localId" in selection) {
-      const asset = snapshot.localAssets.find((item) => item.id === selection.localId)
-      if (asset)
-        visual = (
-          <ExtensionImage
-            local={{ sourceKey: snapshot.sourceKey, id: asset.id }}
-            kind={reduced || !host?.windowVisible || !intersects ? "cover" : "image"}
-            alt={asset.title}
-            className="size-full object-contain"
-            fallback={builtin}
-          />
-        )
+  if (preview && preview !== "hidden") {
+    if (preview.image.url) visual = (
+      <img src={preview.image.url} alt={preview.alt} className="size-full object-contain" draggable={false} />
+    )
+  } else if (typeof selection === "object") {
+    if ("pluginId" in selection) {
+      visual = (
+        <PluginVisual
+          key={desktopExtensionKey(selection)}
+          entry={selection}
+          name={name}
+          active={intersects}
+          reduce={reduced}
+        />
+      )
     } else {
-      const entry = findEntry(host?.appearanceSnapshot ?? snapshot, selection, "start.visual")
-      if (entry)
-        visual = (
-          <PluginVisual
-            key={desktopExtensionKey(entry)}
-            entry={entry}
-            name={name}
-            active={intersects}
-            reduce={reduced}
-          />
-        )
+      visual = (
+        <ExtensionImage
+          local={selection}
+          kind={reduced || !host?.windowVisible || !intersects ? "cover" : "image"}
+          startupPreviewKind="cover"
+          alt={selection.title}
+          className="size-full object-contain"
+          fallback={builtin}
+        />
+      )
     }
   }
   return (

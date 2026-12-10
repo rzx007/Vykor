@@ -8,6 +8,7 @@ import {
   writeWindowMaterialAttributes,
 } from "./apply-startup-theme"
 import { APPEARANCE_STORAGE_KEY } from "./components/appearance/appearance-preferences"
+import { saveStartupAppearance } from "./components/appearance/startup-appearance"
 
 function stubMatchMedia(prefersDark: boolean): void {
   Object.defineProperty(window, "matchMedia", {
@@ -60,6 +61,24 @@ describe("applyStartupTheme", () => {
     expect(root.style.getPropertyValue("--shell-solid")).toMatch(/^#[0-9A-F]{6}$/)
     expect(root.style.getPropertyValue("--shell")).toBe("")
     expect(root.style.getPropertyValue("--sidebar")).toBe("")
+  })
+
+  it("restores the selected plugin palette before React only for the current data source", () => {
+    const preset = { sourceKey: "home", pluginId: "studio", id: "theme" }
+    localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify({ version: 1, theme: "dark", palettePreset: preset }))
+    saveStartupAppearance({
+      sourceKey: "home",
+      theme: { ...preset, placement: "appearance.theme", colors: { dark: { background: "#302622" } } },
+    })
+    const desktop = { startupAppearanceSourceKey: "home" }
+    vi.stubGlobal("desktop", desktop)
+    const root = document.createElement("html")
+    applyStartupTheme(root)
+    expect(root.style.getPropertyValue("--background")).toBe("#302622")
+
+    desktop.startupAppearanceSourceKey = "other"
+    applyStartupTheme(root)
+    expect(root.style.getPropertyValue("--background")).toBe("#1A202A")
   })
 
   it("restores glass strength before React mounts", () => {

@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react"
+import type { StartupAppearance } from "@renderer/components/appearance/startup-appearance"
 import {
   desktopExtensionKey,
   type DesktopExtensionEntry,
@@ -24,6 +25,15 @@ export function findEntry(
   )
 }
 
+export function selectedStartVisual(snapshot: DesktopExtensionSnapshot | null) {
+  if (!snapshot) return "builtin"
+  const selection = snapshot.prefs.startVisual
+  if (selection === "builtin" || selection === "hidden") return selection
+  if (!("localId" in selection)) return findEntry(snapshot, selection, "start.visual") ?? "builtin"
+  const asset = snapshot.localAssets.find((item) => item.id === selection.localId)
+  return asset ? { ...asset, sourceKey: snapshot.sourceKey } : "builtin"
+}
+
 export function pageCategory(path: string): string {
   if (path === "/") return "start"
   const section = path.split("/")[1] ?? ""
@@ -37,6 +47,7 @@ export function pageCategory(path: string): string {
 export type ExtensionHost = {
   snapshot: DesktopExtensionSnapshot | null
   appearanceSnapshot?: DesktopExtensionSnapshot | null
+  startupAppearance?: StartupAppearance | null
   observeCatalog?: (listener: (snapshot: DesktopExtensionSnapshot) => void) => () => void
   catalogError: boolean
   refreshCatalog: () => void

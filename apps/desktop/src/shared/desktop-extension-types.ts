@@ -77,6 +77,8 @@ export interface DesktopExtensionRequest {
   context: DesktopExtensionContext
   surface: DesktopExtensionSurface
 }
+export const STARTUP_APPEARANCE_SOURCE_ARGUMENT = "--vykor-appearance-source="
+
 export interface DesktopExtensionsAPI {
   snapshot(): Promise<DesktopExtensionHostSnapshot>
   savePreference(input: { sourceKey: string; change: DesktopExtensionPreferenceChange }): Promise<DesktopExtensionHostSnapshot>

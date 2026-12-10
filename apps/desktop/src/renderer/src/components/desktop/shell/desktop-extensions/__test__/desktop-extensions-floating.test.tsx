@@ -13,6 +13,9 @@ import { DesktopExtensionsProvider } from "../provider"
 import { clampRect } from "../floating-layer"
 import { PluginDisplayLocations } from "@renderer/components/desktop/plugin-page/plugins/plugin-display-locations"
 import { StartVisual } from "@renderer/components/desktop/conversation-page/session/start-visual"
+import { BrandLabel, selectedBrand } from "@renderer/components/appearance/appearance-brand"
+import { readStartupAppearance, saveStartupAppearance } from "@renderer/components/appearance/startup-appearance"
+import { useDesktopExtensions } from "../context"
 import { catalogFixture } from "./catalog-fixture"
 
 const setTheme = vi.hoisted(() => vi.fn())
@@ -54,6 +57,11 @@ let snapshot: DesktopExtensionSnapshot
 let changed: (snapshot: DesktopExtensionHostSnapshot) => void
 let scopedCatalog: ReturnType<typeof catalogFixture>
 let save: ReturnType<typeof vi.fn>
+function SidebarBrand() {
+  const host = useDesktopExtensions()
+  return <BrandLabel brand={selectedBrand(host?.appearanceSnapshot)} preview={host?.startupAppearance?.brand} />
+}
+
 const container = document.createElement("div")
 let root: ReturnType<typeof createRoot>
 const render = async (path: string) => {
@@ -61,6 +69,7 @@ const render = async (path: string) => {
     root.render(
       <DesktopExtensionsProvider pathname={path} onOpenWorkbench={vi.fn()}>
         <PluginDisplayLocations pluginId="clock" />
+        <SidebarBrand />
         <StartVisual name="桌面" />
       </DesktopExtensionsProvider>
     )
@@ -79,6 +88,7 @@ async function chooseWindowAction(label: string) {
 }
 
 beforeEach(() => {
+  localStorage.clear()
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   getAppearance.mockReset()
   document.body.append(container)
@@ -127,6 +137,77 @@ afterEach(() => {
   scopedCatalog.close()
   container.remove()
   vi.unstubAllGlobals()
+})
+
+it("shows only the saved artwork while the scoped catalog is pending and clears it when the plugin is missing", async () => {
+  const theme = { sourceKey: "source", pluginId: "studio", id: "theme", placement: "appearance.theme" } as const
+  const visualKey = { sourceKey: "source", pluginId: "studio", id: "visual" }
+  const brandKey = { sourceKey: "source", pluginId: "studio", id: "brand" }
+  const url = "data:image/png;base64,AA=="
+  const image = vi.fn()
+  getAppearance.mockReturnValue({ palettePreset: theme })
+  scopedConnection.mockReturnValue(undefined)
+  snapshot = {
+    ...snapshot,
+    entries: [],
+    prefs: { ...snapshot.prefs, brand: brandKey, startVisual: visualKey },
+  }
+  saveStartupAppearance({
+    sourceKey: "source",
+    theme,
+    brand: { name: "狐狸工作室", image: { key: "brand", url } },
+    visual: { alt: "狐狸", image: { key: "visual", url } },
+  })
+  Object.assign(window.desktop, { startupAppearanceSourceKey: "source" })
+  Object.assign(window.desktop.desktopExtensions, { image })
+  await render("/")
+  expect(container.textContent).toContain("狐狸工作室")
+  expect(container.querySelector('img[alt="狐狸"]')?.getAttribute("src")).toBe(url)
+  expect(container.querySelector("iframe")).toBeNull()
+  expect(image).not.toHaveBeenCalled()
+  expect(setTheme).toHaveBeenLastCalledWith(theme)
+
+  scopedConnection.mockReturnValue(scopedCatalog.connection)
+  await render("/")
+  expect(container.textContent).toContain("Vykor")
+  expect(container.textContent).toContain("默认形象")
+  expect(container.querySelector('img[alt="狐狸"]')).toBeNull()
+  expect(setTheme).toHaveBeenLastCalledWith(null)
+  expect(readStartupAppearance()).toEqual({ sourceKey: "source" })
+})
+
+it("records a static preview of an approved brand once and keeps it across a catalog refresh", async () => {
+  const brand = {
+    ...entry,
+    pluginId: "studio",
+    placement: "shell.brand",
+    name: "狐狸工作室",
+    image: { resourceId: "icon", mimeType: "image/png", sha256: "icon-digest" },
+  } as const
+  const thumbnail = "data:image/png;base64,AA=="
+  const image = vi.fn().mockResolvedValue(thumbnail)
+  const draw = vi.fn()
+  vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue({ width: 256, height: 256, close: vi.fn() }))
+  const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: draw } as unknown as CanvasRenderingContext2D)
+  const png = vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(thumbnail)
+  Object.assign(window.desktop, { startupAppearanceSourceKey: "source" })
+  Object.assign(window.desktop.desktopExtensions, { image })
+  snapshot = { ...snapshot, entries: [brand], prefs: { ...snapshot.prefs, brand } }
+  try {
+    await render("/")
+    expect(draw).toHaveBeenCalledWith(expect.anything(), 0, 0, 128, 128)
+    expect(readStartupAppearance()?.brand).toMatchObject({ name: "狐狸工作室", image: { url: thumbnail } })
+    const calls = image.mock.calls.length
+    await act(async () => {
+      snapshot = { ...snapshot, revision: snapshot.revision + 1 }
+      changed(desktopExtensionHostSnapshot(snapshot))
+      scopedCatalog.publish()
+    })
+    expect(image).toHaveBeenCalledTimes(calls)
+  } finally {
+    canvas.mockRestore()
+    png.mockRestore()
+  }
 })
 
 it("restores the opted-in window, retains its document across routes and collapse, then removes it on revocation", async () => {

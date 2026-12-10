@@ -36,6 +36,8 @@ import {
   isPluginAppExternalOpenBlocked,
 } from "../plugin-apps/window-policy"
 import { rendererDocument } from "../../core/services/renderer-origin"
+import { startupAppearanceSourceKey } from "../desktop-extensions/runtime"
+import { STARTUP_APPEARANCE_SOURCE_ARGUMENT } from "../../../shared/desktop-extension-types"
 import {
   getWindowMaterialPreference,
   setWindowMaterialPreference,
@@ -80,6 +82,7 @@ export function createMainWindow(ctx: AppContext): BrowserWindow {
   const platform = process.platform
   if (platform === "win32") getThemeController()
   const materialState = currentMainWindowMaterialState(platform)
+  const appearanceSource = startupAppearanceSourceKey()
 
   const mainWindow = ctx.windowManager.createWindow({
     id: "main",
@@ -103,7 +106,10 @@ export function createMainWindow(ctx: AppContext): BrowserWindow {
         autoplayPolicy: "no-user-gesture-required",
         // renderer 首帧就要知道玻璃是否真的生效，才能一次性画出正确的外壳底色。
         // 走 additionalArguments 而不是 IPC：IPC 只能异步，会在玻璃与不透明之间闪一帧。
-        additionalArguments: windowMaterialArguments(materialState),
+        additionalArguments: [
+          ...windowMaterialArguments(materialState),
+          ...(appearanceSource ? [STARTUP_APPEARANCE_SOURCE_ARGUMENT + appearanceSource] : []),
+        ],
       },
     },
     onCreated: (win) => {

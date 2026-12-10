@@ -32,6 +32,7 @@ import type { DesktopAPI } from "../shared/desktop-api-contract"
 import {
   DesktopExtensionChannels as ext,
   DesktopExtensionEvents,
+  STARTUP_APPEARANCE_SOURCE_ARGUMENT,
   type DesktopExtensionHostSnapshot,
   type DesktopExtensionsAPI,
 } from "../shared/desktop-extension-types"
@@ -88,6 +89,9 @@ export const desktopAPI = {
       }
     },
   },
+  startupAppearanceSourceKey: process.argv
+    .find((arg) => arg.startsWith(STARTUP_APPEARANCE_SOURCE_ARGUMENT))
+    ?.slice(STARTUP_APPEARANCE_SOURCE_ARGUMENT.length),
   desktopExtensions: {
     snapshot: () => invoke(ext.snapshot),
     savePreference: (input) => invoke(ext.savePreference, input),

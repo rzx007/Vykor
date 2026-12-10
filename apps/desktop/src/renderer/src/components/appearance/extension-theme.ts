@@ -16,9 +16,14 @@ type ThemeBase = Pick<PersonalTheme, "uiFont" | "codeFont"> & {
   colors?: DesktopExtensionEntry["colors"] | PersonalTheme["colors"]
 }
 
+export type AppearanceThemeEntry = Pick<
+  DesktopExtensionEntry,
+  "sourceKey" | "pluginId" | "id" | "placement" | "colors" | "uiFont" | "codeFont"
+>
+
 export function appearanceThemeBase(
   preferences: AppearancePreferences,
-  entry: DesktopExtensionEntry | null
+  entry: AppearanceThemeEntry | null
 ): ThemeBase | undefined {
   const selection = preferences.palettePreset
   if (selection === "mist") return { colors: MIST_COLORS }
@@ -36,7 +41,7 @@ export function appearanceThemeBase(
 
 export function applyExtensionTheme(
   personal: AppearancePreferences,
-  entry: DesktopExtensionEntry | null
+  entry: AppearanceThemeEntry | null
 ): AppearancePreferences {
   const theme = appearanceThemeBase(personal, entry)
   if (!theme) return personal

@@ -247,14 +247,18 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       const newConversationRuntime = createEmptySessionRuntime()
       set((state) => {
         const previous = state.sessions.find((session) => session.id === state.activeSessionId)
+        const previousProvider = previous ? sessionProvider(previous, state.selectedProvider) : null
         return {
           activeSessionId: null,
           sessionView: null,
           contextUsageSnapshot: null,
           selectedModel: previous?.model ?? state.selectedModel ?? state.defaultModel,
           selectedProvider: previous
-            ? sessionProvider(previous, state.selectedProvider)
+            ? previousProvider
             : (state.selectedProvider ?? state.defaultProvider),
+          newSessionModelSelection: previous
+            ? { model: previous.model, provider: previousProvider }
+            : state.newSessionModelSelection,
           selectedPermissionMode: state.defaultPermissionMode,
           selectedWorkMode: "execute",
           newSessionModes: {},
@@ -266,10 +270,11 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
     },
 
     async selectModel(model) {
-      set({
+      set(state => ({
         selectedModel: model.id,
         selectedProvider: model.providerName,
-      })
+        ...(!state.activeSessionId && { newSessionModelSelection: { model: model.id, provider: model.providerName } }),
+      }))
     },
 
     async selectPermissionMode(permissionMode) {
@@ -407,12 +412,14 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       const newConversationRuntime = createEmptySessionRuntime()
       const permissionMode = sessionPermissionMode(session, get().defaultPermissionMode)
       const workMode = sessionWorkMode(session)
+      const provider = sessionProvider(session, get().defaultProvider)
       set((state) => ({
         activeSessionId: null,
         sessionView: null,
         ...workspace,
         selectedModel: session.model,
-        selectedProvider: sessionProvider(session, get().defaultProvider),
+        selectedProvider: provider,
+        newSessionModelSelection: { model: session.model, provider },
         selectedPermissionMode: permissionMode,
         selectedWorkMode: workMode,
         newSessionModes: { permissionMode, workMode },

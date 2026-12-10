@@ -10,8 +10,24 @@ import { desktopRendererSessionAccess } from "../session/renderer-session-access
 import { DesktopExtensionService } from "./service"
 import { ExtensionPreferences } from "./preferences"
 
+function extensionPreferences() {
+  return new ExtensionPreferences(join(app.getPath("userData"), "desktop-extensions"))
+}
+
+function defaultStorePath() {
+  return resolveUserDataPaths(getDataRoot()).sessionsDatabasePath
+}
+
+export function startupAppearanceSourceKey(): string | undefined {
+  try {
+    return extensionPreferences().sourceKey(defaultStorePath(), false)
+  } catch {
+    return undefined
+  }
+}
+
 export function createDesktopExtensions(ctx: AppContext) {
-  const preferences = new ExtensionPreferences(join(app.getPath("userData"), "desktop-extensions"))
+  const preferences = extensionPreferences()
   const claim = desktopRendererSessionAccess(ctx)
   const services = new Map<number, DesktopExtensionService>()
   function serviceFor(contents: WebContents) {
@@ -23,7 +39,7 @@ export function createDesktopExtensions(ctx: AppContext) {
       ctx.windowManager.getMain()?.webContents === contents
     const service = new DesktopExtensionService({
       preferences,
-      defaultStorePath: resolveUserDataPaths(getDataRoot()).sessionsDatabasePath,
+      defaultStorePath: defaultStorePath(),
       documents: desktopExtensionDocuments,
       primarySession: (id) => desktopSessionService.bindings.primarySession(id),
       onSessionUpdate: (listener) => desktopSessionService.bindings.onPrimaryUpdate(listener),

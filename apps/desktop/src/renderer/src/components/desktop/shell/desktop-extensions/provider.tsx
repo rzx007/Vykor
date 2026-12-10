@@ -14,6 +14,7 @@ import { entryKey, ExtensionContext, findEntry, pageCategory } from "./context"
 import { FloatingLayer, type FloatingView } from "./floating-layer"
 import { SessionViewsProvider } from "./session-views"
 import { useScopedDesktopCatalog } from "./catalog"
+import { useStartupPreview } from "./startup-preview"
 
 export function DesktopExtensionsProvider({
   pathname,
@@ -135,10 +136,14 @@ export function DesktopExtensionsProvider({
   const preset = preferences?.palettePreset
   const pluginPreset = preset && typeof preset === "object" && "pluginId" in preset ? preset : null
   const selectedTheme = findEntry(appearanceSnapshot, pluginPreset, "appearance.theme")
+  const startupAppearance = useStartupPreview({
+    api, snapshot, selectedTheme, failed: catalogError, signal: connection?.signal,
+  })
+  const theme = selectedTheme ?? startupAppearance?.theme ?? null
   useLayoutEffect(() => {
-    setExtensionTheme(selectedTheme ?? null)
+    setExtensionTheme(theme)
     return () => setExtensionTheme(null)
-  }, [selectedTheme, setExtensionTheme])
+  }, [theme, setExtensionTheme])
 
   const save = async (change: DesktopExtensionPreferenceChange) => {
     if (!snapshot) throw new Error("桌面扩展设置尚未就绪")
@@ -197,6 +202,7 @@ export function DesktopExtensionsProvider({
       value={{
         snapshot,
         appearanceSnapshot,
+        startupAppearance,
         observeCatalog,
         catalogError,
         refreshCatalog,

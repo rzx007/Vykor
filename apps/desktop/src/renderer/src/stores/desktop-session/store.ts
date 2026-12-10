@@ -53,7 +53,7 @@ let activitySidebarRevision = -1
 const seenActivitySessions = new Set<string>()
 const projectDetailsCoordinator = createProjectDetailsCoordinator()
 
-export const useDesktopSessionStore = create<DesktopSessionState>((set, get) => {
+export const useDesktopSessionStore = create<DesktopSessionState>((set, get, { subscribe }) => {
   const context = {
     set,
     get,
@@ -62,6 +62,13 @@ export const useDesktopSessionStore = create<DesktopSessionState>((set, get) => 
     readDirectSession: (refresh?: boolean) =>
       (directObservation ??= attachDirectSessionObservation()).synchronize(refresh),
   }
+
+  subscribe((state, previous) => {
+    if (state.workspaceMode !== previous.workspaceMode || state.selectedProject !== previous.selectedProject ||
+        state.projects !== previous.projects || state.sidebarScope?.projects !== previous.sidebarScope?.projects) {
+      void state.refreshModelCatalog()
+    }
+  })
 
   return {
     ...createInitialState(),
