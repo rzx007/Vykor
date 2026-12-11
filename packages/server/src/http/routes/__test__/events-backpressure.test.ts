@@ -128,7 +128,8 @@ describe("HTTP event backpressure", () => {
     const reader = reading.body!.getReader();
     await reader.read();
     try {
-      for (let seq = 1; seq <= 1000; seq++) {
+      // 超过单个订阅的缓冲上限，未读连接才会被判定落后并断开。
+      for (let seq = 1; seq <= 2000; seq++) {
         const next = reader.read();
         events.broadcastEvent({ id: `e${seq}`, seq, schemaVersion: 1, type: "session.updated", payload: {}, createdAt: seq });
         expect(new TextDecoder().decode((await next).value)).toContain(`id: ${seq}\n`);

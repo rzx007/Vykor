@@ -51,7 +51,7 @@ it("allocates separate managed directories for concurrent projectless sessions a
   }
 });
 
-it("persists an offered reasoning effort and independent session modes without expanding workspace policy", async () => {
+it("persists an offered reasoning effort and independent session modes regardless of the workspace default", async () => {
   const root = mkdtempSync(join(tmpdir(), "vykor-ordinary-modes-"));
   const providers = [{ name: "provider", displayName: "Provider", models: [{
     id: "test", label: "Test", provider: "Provider", providerName: "provider", reasoningEfforts: ["high"],
@@ -72,7 +72,9 @@ it("persists an offered reasoning effort and independent session modes without e
     expect(await catalog.json()).toMatchObject({ model: "test", models: [{ id: "test", provider: "provider" }] });
     const input = { id: "ordinary-" + randomUUID(), libraryID: server.store.libraryId, projectId: project.id,
       model: "test", provider: "provider", effort: "high", permissionMode: "ask", workMode: "plan" };
-    expect((await call("/sessions", token, { ...input, permissionMode: "full_access" })).status).toBe(403);
+    const elevated = { ...input, id: "ordinary-" + randomUUID(), permissionMode: "full_access" };
+    expect((await call("/sessions", token, elevated)).status).toBe(201);
+    expect(server.store.sessions.get(elevated.id)?.metadata.runtime).toMatchObject({ approvalMode: "full_access" });
     expect((await call("/sessions", token, { ...input, effort: "unsupported" })).status).toBe(400);
     expect((await call("/sessions", token, input)).status).toBe(201);
     expect(server.store.sessions.get(input.id)?.metadata.runtime).toMatchObject({

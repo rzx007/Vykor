@@ -43,7 +43,8 @@ interface Subscriber {
 }
 
 const EVENT_PAGE_SIZE = 128;
-const MAX_BUFFERED_EVENTS = 128;
+/** 单个订阅能容忍的落后条数；超过即断流，让客户端从自己已应用的游标恢复。 */
+const MAX_BUFFERED_EVENTS = 1024;
 
 /** A restricted deletion notification must not expose the rest of the deleted tree. */
 function eventView(event: SessionEventRecord, sessionId?: string, includeGlobal = true): SessionEventRecord {

@@ -82,9 +82,6 @@ export function ordinarySessionCreation(options: {
         throw new ApplicationError(400, "Effort is unsupported for the selected model");
       const requestedApproval = runtime?.approvalMode ?? input.permissionMode;
       const requestedWorkMode = runtime?.workMode ?? input.workMode;
-      const approvalTooBroad = requestedApproval && approvalModes.indexOf(requestedApproval) > approvalModes.indexOf(defaults.approvalMode);
-      if (!source && approvalTooBroad)
-        throw new SessionAccessDenied(errorResponse(403, "The requested session mode exceeds the workspace policy"));
       const agent = settings.agentEnvironment as { kind?: unknown; distribution?: unknown } | undefined;
       const environment = agent?.kind === "wsl"
         ? { kind: "wsl" as const, distribution: typeof agent.distribution === "string" ? agent.distribution : undefined }
@@ -97,7 +94,7 @@ export function ordinarySessionCreation(options: {
       assertCurrent();
       options.reserve({ id, fingerprint, cwd, projectPath: project?.path,
         settingsJson: JSON.stringify({ model, provider: selectedProvider, effort,
-          approvalMode: approvalTooBroad ? defaults.approvalMode : requestedApproval ?? defaults.approvalMode,
+          approvalMode: requestedApproval ?? defaults.approvalMode,
           workMode: requestedWorkMode ?? defaults.workMode,
           environment, baseCommit }) });
       plan = options.plan(id)!;

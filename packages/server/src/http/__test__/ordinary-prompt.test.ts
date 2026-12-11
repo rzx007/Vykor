@@ -130,7 +130,9 @@ it("creates a project session once and reconciles the original request without w
     const reconcile = "/sessions/" + id + "/creation/reconcile";
     expect(await (await call(reconcile, token, input)).json()).toEqual({ status: "not_created" });
     expect((await call("/sessions", token, { ...input, cwd: root })).status).toBe(400);
-    expect((await call("/sessions", token, { ...input, permissionMode: "full_access" })).status).toBe(403);
+    const elevated = { ...input, id: "ordinary-" + randomUUID(), permissionMode: "full_access" };
+    expect((await call("/sessions", token, elevated)).status).toBe(201);
+    expect(server.store.sessions.get(elevated.id)?.metadata.runtime).toMatchObject({ approvalMode: "full_access" });
     const results = await Promise.all([call("/sessions", token, input), call("/sessions", token, input)]);
     for (const response of results) {
       const body = await response.json();
