@@ -43,6 +43,7 @@ export interface SessionRoutesContext {
   interactions: Pick<SessionInteractionService, "warmSession">;
   traces: Pick<RequestTraceRegistry, "get">;
   access?: SessionAccess;
+  libraryId?: string;
   dataRoot?: string;
   ordinaryCreation?: ReturnType<typeof import("./ordinary-session-creation.js").ordinarySessionCreation>;
 }
@@ -143,7 +144,8 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
       if (denied) return denied;
       try {
         const snapshot = context.queries.getSessionState(sessionId);
-        return jsonResponse({ ...snapshot, session: publicSessionRecord(snapshot.session), parts: snapshot.parts.map(c.req.query("partView") === "summary" ? summarizePart : publicPart) });
+        return jsonResponse({ ...snapshot, libraryID: context.libraryId, session: publicSessionRecord(snapshot.session),
+          parts: snapshot.parts.map(c.req.query("partView") === "summary" ? summarizePart : publicPart) });
       } catch (error) {
         return errorResponse(
           sessionMutationErrorStatus(error),

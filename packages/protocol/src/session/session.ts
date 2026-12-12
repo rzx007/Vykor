@@ -3,6 +3,8 @@ export { type SessionModelFailureKind, type SessionModelRetryState, type Session
 import type { SessionRecord, SessionInputRecord, SessionMessageRecord, SessionMessagePartRecord, SessionRunRecord, SessionRunAttemptRecord, SessionExecutionRecord, PermissionRequestRecord } from "@vykor/domain-contracts/sessions";
 /** Atomic, server-owned state used when a client attaches to one session. */
 export interface AgentSessionStateSnapshot {
+  /** Older daemons omit the library identity. */
+  libraryID?: string;
   cursor: number;
   session: SessionRecord;
   inputs: SessionInputRecord[];

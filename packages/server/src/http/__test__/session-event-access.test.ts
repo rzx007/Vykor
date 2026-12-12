@@ -68,6 +68,12 @@ async function through(response: Response, seq?: number): Promise<SessionEventRe
 
 it("filters ordinary HTTP history before its limit and preserves native global visibility", async () => {
   await withServer(async ({ server, ordinary, call }) => {
+    expect(await (await call("/sessions/a/state", ordinary)).json()).toMatchObject({
+      libraryID: server.store.libraryId, session: { id: "a" },
+    });
+    const wrongLibrary = await call("/events/stream?sessionId=a&recovery=snapshot-v1&libraryID=other", ordinary);
+    try { expect(wrongLibrary.status).toBe(409); }
+    finally { await wrongLibrary.body?.cancel(); }
     const before = server.store.conversations.latestEventSeq();
     scheduledReply(server);
     for (let index = 1; index <= 260; index++)

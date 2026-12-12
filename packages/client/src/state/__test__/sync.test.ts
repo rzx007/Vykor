@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { CURRENT_PROTOCOL_VERSION, VykorClient } from "../../index"
 
 import type { SessionEventRecord, SessionStateSnapshot } from "../../types/index"
 import { syncEvents } from "../sync"
@@ -32,6 +33,16 @@ function snapshot(cursor: number): SessionStateSnapshot {
 function emptyStream(): AsyncIterable<SessionEventRecord> {
   return (async function* () {})()
 }
+
+function daemonClient(reply: (url: URL) => Response) {
+  return new VykorClient({ baseUrl: "http://daemon.test", fetch: async input => {
+    const url = new URL(String(input))
+    return url.pathname === "/capabilities" ? Response.json({ serverVersion: "fixture",
+      protocol: { version: CURRENT_PROTOCOL_VERSION }, features: {} }) : reply(url)
+  } })
+}
+
+const resync = 'event: resync_required\ndata: {"sessionId":"s1","through":6}\n\n'
 
 // The same consumer-visible scenarios protect both public synchronization APIs.
 describe.each(["iterator", "controller"] as const)("shared sync behavior: %s", api => {
@@ -104,6 +115,30 @@ describe.each(["iterator", "controller"] as const)("shared sync behavior: %s", a
     expect(updates.at(-1)?.state.buckets.s1?.session?.title).toBe("title-6")
   })
 
+  it("retains the required recovery cursor across failed snapshots and never consumes later events on that stream", async () => {
+    const abort = new AbortController()
+    const cursors: number[] = []
+    const updates: [string, number][] = []
+    const wrong = snapshot(10)
+    wrong.session.id = "other"
+    const snapshots = [snapshot(1), snapshot(5), snapshot(5), wrong, snapshot(6)]
+    const frame = (seq: number) => `data: ${JSON.stringify(record(seq))}\n\n`
+    const client = daemonClient(url => {
+      if (url.pathname === "/sessions/s1/state") return Response.json({ ...snapshots.shift(), attempts: [] })
+      cursors.push(Number(url.searchParams.get("cursor")))
+      return new Response(cursors.length === 1 ? frame(2) + resync + frame(9) : frame(7))
+    })
+    await consume(client, { sessionId: "s1", signal: abort.signal, reconnectDelayMs: () => 0 }, update => {
+      updates.push([update.source, update.state.lastSeq])
+      if (update.state.lastSeq >= 7 || updates.length > 7) abort.abort()
+    })
+    expect(cursors).toEqual([1, 6])
+    expect(updates).toEqual([
+      ["snapshot", 1], ["live", 2], ["reconnecting", 2], ["reconnecting", 2], ["reconnecting", 2],
+      ["snapshot", 6], ["live", 7],
+    ])
+  })
+
   it("retries failed snapshots before reopening and retains the displayed state", async () => {
     const abort = new AbortController()
     const calls: string[] = []
@@ -135,7 +170,7 @@ describe.each(["iterator", "controller"] as const)("shared sync behavior: %s", a
       .toEqual([["replay", 1], ["replay", 2], ["replay", 3], ["live", 4]])
   })
 
-  it.each(["initial snapshot", "refresh snapshot", "gap replay", "live event"])("discards a late %s after cancellation", async stage => {
+  it.each(["initial snapshot", "refresh snapshot", "inline snapshot", "gap replay", "live event"])("discards a late %s after cancellation", async stage => {
     const abort = new AbortController()
     let ready!: () => void
     const started = new Promise<void>(resolve => { ready = resolve })
@@ -147,7 +182,7 @@ describe.each(["iterator", "controller"] as const)("shared sync behavior: %s", a
       snapshots++
       if (stage === "initial snapshot" || snapshots > 1) { ready(); await pending }
       return snapshot(snapshots === 1 ? 1 : 5)
-    } }, events: {
+    } }, events: stage === "inline snapshot" ? daemonClient(() => new Response(resync)).events : {
       list: async options => {
         if (options?.cursor === 1) { ready(); await pending; return [record(2), record(3)] }
         return [record(1)]
@@ -164,6 +199,7 @@ describe.each(["iterator", "controller"] as const)("shared sync behavior: %s", a
     abort.abort(); release()
     await syncing
     expect(updates).toEqual(before)
+    if (stage === "inline snapshot") expect(updates.map(update => update.source)).toEqual(["snapshot"])
   })
 
   it("keeps a replacement subscription when the old generation resolves late", async () => {
@@ -222,6 +258,45 @@ describe.each(["iterator", "controller"] as const)("shared sync behavior: %s", a
 })
 
 describe("iterator transport options", () => {
+  it("negotiates recovery only for stateful session streams and accepts ordinary frames from older servers", async () => {
+    const streams: Array<[string | null, string | null]> = []
+    const event: SessionEventRecord = { id: "e1", seq: 1, type: "session.updated", schemaVersion: 1,
+      sessionId: "s1", payload: { session: snapshot(1).session }, createdAt: 1 }
+    const client = daemonClient(({ pathname, searchParams }) => {
+      if (pathname === "/events") return Response.json({ events: [] })
+      if (pathname === "/sessions/s1/state") return Response.json({ ...snapshot(0), attempts: [] })
+      streams.push([searchParams.get("sessionId"), searchParams.get("recovery")])
+      return new Response(`id: 1\nevent: session.updated\ndata: ${JSON.stringify(event)}\n\n`)
+    })
+    const delivered: SessionEventRecord[] = []
+    for await (const item of client.events.stream({ sessionId: "s1" })) delivered.push(item)
+    for (const sessionId of [undefined, "s1"]) {
+      for await (const update of syncEvents(client, { sessionId })) {
+        if (update.source === "reconnecting") break
+        if (update.event) delivered.push(update.event)
+      }
+    }
+    expect(delivered).toEqual([event, event, event])
+    expect(streams).toEqual([["s1", null], [null, null], ["s1", "snapshot-v1"]])
+  })
+
+  it.each(["other", undefined])("stops when a recovery snapshot loses its original library identity (%s)", async libraryID => {
+    let reads = 0
+    const client = daemonClient(({ pathname }) => {
+      if (pathname === "/sessions/s1/state") return Response.json({
+        ...snapshot(++reads === 1 ? 1 : 6), attempts: [], libraryID: reads === 1 ? "original" : libraryID,
+      })
+      return new Response(resync)
+    })
+    const observer = syncEvents(client, { sessionId: "s1" })[Symbol.asyncIterator]()
+    try {
+      expect((await observer.next()).value?.source).toBe("snapshot")
+      await expect(observer.next()).rejects.toMatchObject({ status: 409 })
+    } finally {
+      await observer.return?.()
+    }
+  })
+
   it("starts a session stream at its snapshot cursor rather than an unrelated requested cursor", async () => {
     const abort = new AbortController()
     let cursor: number | "latest" | undefined
@@ -329,12 +404,12 @@ describe("syncEvents reconnect", () => {
     expect(retainedEvents).toBe(0)
   })
 
-  it("preserves live state when a reconnect snapshot is behind the ordered stream", async () => {
+  it("retains live state until a reconnect snapshot catches up to the ordered stream", async () => {
     let snapshots = 0
     let streams = 0
     const cursors: Array<number | "latest" | undefined> = []
     const client = {
-      sessions: { getState: async () => snapshot(++snapshots === 1 ? 1 : 2) },
+      sessions: { getState: async () => snapshot([1, 2, 5][snapshots++]!) },
       events: { list: async () => [], stream: async function* (options?: { cursor?: number | "latest" }) {
         cursors.push(options?.cursor)
         if (++streams === 1) {
@@ -347,13 +422,15 @@ describe("syncEvents reconnect", () => {
       } },
     }
     for await (const update of syncEvents(client, { sessionId: "s1", reconnectDelayMs: () => 0 })) {
-      if (update.source === "snapshot" && snapshots === 2) {
+      if (snapshots === 2) {
+        expect(update.source).toBe("reconnecting")
         expect(update.state.buckets.s1?.session?.title).toBe("latest")
         expect(update.state.eventsBySeq).toEqual({})
       }
       if (update.state.lastSeq === 6) break
     }
     expect(cursors).toEqual([1, 5])
+    expect(snapshots).toBe(3)
   })
 
   it("lets a global consumer use a lightweight reducer without changing replay boundaries", async () => {

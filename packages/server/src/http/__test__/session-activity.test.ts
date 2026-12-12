@@ -4,6 +4,41 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { CURRENT_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "@vykor/protocol";
 import { VykorHttpServer } from "../server.js";
+import { DEFAULT_RETENTION_POLICY } from "@vykor/services";
+
+it("rebuilds the sidebar from its baseline if pruning removed an unread archive event", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vykor-activity-prune-"));
+  const server = new VykorHttpServer({ storePath: join(root, "session.db"), token: "instance", logger: () => {} });
+  try {
+    await server.application.ready();
+    const project = await server.application.projects.inspect(root);
+    const { store, application } = server;
+    for (const id of ["a", "b"]) store.sessions.create({ id, cwd: root, projectId: project.id, model: "test" });
+    const headers = { [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), "content-type": "application/json" };
+    const grant = await server.app.request("/session-access", {
+      method: "POST", headers: { ...headers, authorization: "Bearer instance" },
+      body: JSON.stringify({ projectIds: [project.id] }),
+    });
+    const { token } = await grant.json();
+    const open = async () => (await server.app.request("/session-sidebar/activity", {
+      headers: { ...headers, authorization: `Bearer ${token}` },
+    })).body!.getReader();
+    const stream = await open();
+    await stream.read();
+    const before = application.events.checkpoint();
+    store.sessions.archive("a");
+    application.events.broadcastSince(before);
+    application.retention.run({ ...DEFAULT_RETENTION_POLICY, durableEventMaxAgeMs: 0 }, Date.now() + 1000);
+    store.sessions.archive("b");
+    application.events.broadcastSince(before);
+    expect((await stream.read()).done).toBe(true);
+    const restored = await open();
+    const frame = new TextDecoder().decode((await restored.read()).value);
+    expect(JSON.parse(frame.split("data: ")[1]!).sessions)
+      .toContainEqual(expect.objectContaining({ session: expect.objectContaining({ id: "a", status: "archived" }) }));
+    await restored.cancel();
+  } finally { await server.close(); rmSync(root, { recursive: true, force: true }); }
+});
 
 it("streams only permitted activity summaries, restores the current baseline, and closes on revocation", async () => {
   const root = mkdtempSync(join(tmpdir(), "vykor-activity-"));
@@ -31,9 +66,6 @@ it("streams only permitted activity summaries, restores the current baseline, an
     return JSON.parse(value!.split("\n").find(line => line.startsWith("data: "))!.slice(6));
   };
   const store = server.store;
-  const emit = (event: Parameters<typeof store.conversations.appendEvent>[0]) => {
-    server.application.events.broadcastEvent(store.conversations.appendEvent(event));
-  };
   const commit = <T>(change: () => T) => {
     const cursor = store.conversations.latestEventSeq();
     const result = change();
@@ -67,9 +99,9 @@ it("streams only permitted activity summaries, restores the current baseline, an
       sessions: [{ session: { id: "public-a" }, executionState: "needs_input", permissionId: pending.id }] });
     expect(JSON.stringify(baseline)).not.toMatch(/secret-b|private-memory|secret payload/);
 
-    emit({ type: "session.deleted", payload: { sessionIds: ["secret-b"] } });
-    store.permissions.reply({ requestId: pending.id, status: "approved" });
-    emit({ type: "permission.replied", sessionId: "public-a", payload: { request: { private: "secret payload" } } });
+    commit(() => store.conversations.appendEvent({ type: "session.deleted", payload: { sessionIds: ["secret-b"] } }));
+    // reply 自身写入 permission.replied。补读会取回这条真实记录，无需再追加一次。
+    commit(() => store.permissions.reply({ requestId: pending.id, status: "approved" }));
     const live = await read(reader);
     expect(live).toMatchObject({ delivery: "live", sessions: [{ session: { id: "public-a" }, executionState: "idle" }] });
     expect(JSON.stringify(live)).not.toMatch(/secret-b|secret payload/);

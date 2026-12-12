@@ -490,7 +490,8 @@ export class SessionStore {
     settlements: number;
   } {
     if (this.activeOwnerLease) this.assertApplicationOwner(this.activeOwnerLease);
-    return applyRetention(this.orm, policy, timestamp);
+    return applyRetention(this.orm, policy, timestamp,
+      (id, through) => this.conversations.historyRemoved(id, through, "pruned"));
   }
 
   listRetentionAudits(): Array<Record<string, unknown>> {

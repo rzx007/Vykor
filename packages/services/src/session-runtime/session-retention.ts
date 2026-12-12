@@ -40,6 +40,7 @@ export function applyRetention(
   database: SessionDatabase["orm"],
   policy: RetentionPolicy = DEFAULT_RETENTION_POLICY,
   timestamp = Date.now(),
+  onPruned?: (sessionId: string, through: number) => void,
 ): {
   events: number;
   workflowEvents: number;
@@ -47,7 +48,8 @@ export function applyRetention(
   runAttempts: number;
   settlements: number;
 } {
-  return database.transaction((transaction) => {
+  const pruned = new Map<string, number>();
+  const result = database.transaction((transaction) => {
     const deletedWorkflowEvents = transaction
       .delete(workflowEvents)
       .where(and(
@@ -87,7 +89,7 @@ export function applyRetention(
       ))
       .run().changes;
     const removableEvents = transaction
-      .select({ id: sessionEvents.id })
+      .select({ id: sessionEvents.id, sessionId: sessionEvents.sessionId, seq: sessionEvents.seq })
       .from(sessionEvents)
       .leftJoin(sessions, eq(sessions.id, sessionEvents.sessionId))
       .where(and(
@@ -106,7 +108,9 @@ export function applyRetention(
     if (removableEvents.length > 0) {
       const remove = transaction.delete(sessionEvents).where(eq(sessionEvents.id, placeholder("id"))).prepare();
       for (const event of removableEvents) {
-        if (event.id !== null) remove.run({ id: event.id });
+        if (event.id === null) continue;
+        remove.run({ id: event.id });
+        if (event.sessionId) pruned.set(event.sessionId, Math.max(pruned.get(event.sessionId) ?? 0, event.seq));
       }
     }
     const retentionResult = {
@@ -127,6 +131,8 @@ export function applyRetention(
       .run();
     return retentionResult;
   });
+  if (onPruned) for (const [id, through] of pruned) onPruned(id, through);
+  return result;
 }
 
 export function listRetentionAudits(database: SessionDatabase["orm"]): Array<Record<string, unknown>> {

@@ -196,7 +196,7 @@ describe("SessionSyncController", () => {
     const cursors: Array<number | "latest" | undefined> = [];
     let controller!: SessionSyncController;
     const client = {
-      sessions: { getState: async () => ++snapshots === 1 ? snapshot(7, "newer") : snapshot(3, "stale") },
+      sessions: { getState: async () => ++snapshots === 2 ? snapshot(3, "stale") : snapshot(7, "newer") },
       events: { list: async () => [], stream: async function* (options?: { cursor?: number | "latest" }) {
         cursors.push(options?.cursor);
         if (cursors.length === 2) controller.abort();
@@ -205,7 +205,7 @@ describe("SessionSyncController", () => {
     controller = new SessionSyncController({ client, sessionId: "s1", reconnectDelayMs: () => 0 });
     await controller.start();
 
-    expect(snapshots).toBe(2);
+    expect(snapshots).toBe(3);
     expect(cursors).toEqual([7, 7]);
     expect(controller.currentState.buckets.s1?.session?.title).toBe("newer");
     expect(controller.currentState.lastSeq).toBe(7);

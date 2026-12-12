@@ -54,6 +54,50 @@ it("reports an observed session deletion instead of silently leaving its last vi
   await expect(updates.next()).rejects.toMatchObject({ status: 404 });
 });
 
+it("keeps one scoped agent stream connected and appends only text beyond the replacement snapshot", async () => {
+  const session = { id: "s1", cwd: "/repo", title: "Saved", model: "fixture", status: "running",
+    createdAt: 1, updatedAt: 1, metadata: {} };
+  const part = { id: "p1", sessionId: "s1", messageId: "m1", seq: 1, type: "text", status: "running",
+    metadata: {}, createdAt: 1, updatedAt: 1 };
+  const delta = (seq: number, text: string) => {
+    const event = { id: `e${seq}`, seq, schemaVersion: 1, type: "session.message.part.delta",
+      sessionId: "s1", createdAt: seq, payload: { sessionId: "s1", messageId: "m1", partId: "p1", field: "text", delta: text } };
+    return `id: ${seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+  };
+  const requests: URL[] = [];
+  let snapshots = 0;
+  const client = new VykorClient({
+    baseUrl: "http://daemon.test", token: "vks1_" + "c".repeat(64),
+    fetch: async input => {
+      const url = new URL(String(input));
+      if (url.pathname === "/capabilities") return Response.json({ serverVersion: "fixture",
+        protocol: { version: CURRENT_PROTOCOL_VERSION }, features: { scopedSessionReads: 2, auxiliarySessions: 1 } });
+      if (url.pathname === "/session-sidebar/library") return Response.json({ id: "library" });
+      requests.push(url);
+      if (url.pathname === "/sessions/s1/state") {
+        const first = ++snapshots === 1;
+        return Response.json({ libraryID: "library", cursor: first ? 1 : 5, session,
+          parts: [{ ...part, text: first ? "A" : "ABCDE" }], messages: [], inputs: [], runs: [], attempts: [], permissions: [], tasks: [] });
+      }
+      return new Response('event: resync_required\ndata: {"sessionId":"s1","through":4}\n\n' + delta(5, "E") + delta(6, "F"));
+    },
+  });
+  const iter = client.session.subscribe({ sessionID: "s1", agent: { parentSessionID: "parent", taskID: "task" } })[Symbol.asyncIterator]();
+  try {
+    expect((await iter.next()).value).toMatchObject({ cursor: 1, status: "connected", parts: [{ text: "A" }] });
+    expect((await iter.next()).value).toMatchObject({ cursor: 5, status: "connected", parts: [{ text: "ABCDE" }] });
+    expect((await iter.next()).value).toMatchObject({ cursor: 6, status: "connected", parts: [{ text: "ABCDEF" }] });
+    expect(requests.map(url => url.pathname)).toEqual(["/sessions/s1/state", "/events/stream", "/sessions/s1/state"]);
+    expect(requests[1]?.searchParams.get("recovery")).toBe("snapshot-v1");
+    expect(requests[1]?.searchParams.get("libraryID")).toBe("library");
+    for (const url of requests) expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      partView: "summary", agentParentId: "parent", agentTaskId: "task",
+    });
+  } finally {
+    await iter.return?.();
+  }
+});
+
 it.each([true, false])("checks the authenticated library before recovering a scoped stream (same library: %s)", async same => {
   const token = "vks1_" + "b".repeat(64);
   const session = {

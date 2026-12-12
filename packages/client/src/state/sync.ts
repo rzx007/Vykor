@@ -17,13 +17,24 @@ import type {
   SessionStateSnapshot, SyncEventUpdate,
 } from "../types/index.js";
 
+export type EventStreamOptions = EventSyncOptions & {
+  transportReconnect?: boolean;
+  agentParentId?: string;
+  agentTaskId?: string;
+};
+// 此键不从 SDK 入口导出，普通 events.stream 调用只会收到事件记录。
+export const sessionRecovery = Symbol("sessionRecovery");
+export type SessionStreamOptions = EventStreamOptions & { sessionId: string; [sessionRecovery]: { libraryID?: string } };
+export type SessionStreamFrame = SessionEventRecord | { sessionId: string; through: number };
+
 export interface SyncEventsClient {
   sessions: {
     getState(sessionId: string, options?: { signal?: AbortSignal; partView?: "summary" }): Promise<SessionStateSnapshot>;
   };
   events: {
     list(options?: ListEventsOptions & { signal?: AbortSignal }): Promise<SessionEventRecord[]>;
-    stream(options?: EventSyncOptions & { transportReconnect?: boolean; agentParentId?: string; agentTaskId?: string }): AsyncIterable<SessionEventRecord>;
+    stream(options: SessionStreamOptions): AsyncIterable<SessionStreamFrame>;
+    stream(options?: EventStreamOptions): AsyncIterable<SessionEventRecord>;
   };
 }
 
@@ -60,6 +71,8 @@ export async function* runEventSync(
 ): AsyncIterable<SyncEventUpdate> {
   let state = initialState;
   let cursor = Math.max(0, options.cursor ?? 0, state.lastSeq);
+  let libraryID: string | undefined;
+  let requiredThrough = 0;
   let attempt = 0;
   const signal = options.signal;
   const delayMs = options.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS;
@@ -71,10 +84,17 @@ export async function* runEventSync(
       signal, partView: options.partView,
     });
     if (signal?.aborted) return;
+    if (libraryID !== undefined && snapshot.libraryID !== libraryID)
+      throw new VykorApiError("会话库已变化，请重新连接。", 409, null);
     // 初次 attach 按会话判断缓存新旧，不能被其他会话的较大游标挡住。
+    const minimum = initial ? 0 : Math.max(cursor, requiredThrough);
+    if (snapshot.session.id !== options.sessionId || !Number.isSafeInteger(snapshot.cursor) || snapshot.cursor < minimum)
+      throw new Error("后台快照与当前会话不同步。");
     const next = initial ? applySessionSnapshot(state, snapshot) : applySessionStreamSnapshot(state, snapshot);
     state = Object.keys(next.eventsBySeq).length ? { ...next, eventsBySeq: {} } : next;
     cursor = Math.max(cursor, snapshot.cursor, state.lastSeq);
+    libraryID = snapshot.libraryID;
+    requiredThrough = 0;
   };
 
   const replayHistory = async function* (initial: boolean): AsyncIterable<SyncEventUpdate> {
@@ -117,11 +137,28 @@ export async function* runEventSync(
           yield { state, source: "snapshot" };
         }
         if (signal?.aborted) return;
-        for await (const event of client.events.stream({
-          cursor, sessionId: options.sessionId, signal, partView: options.partView,
+        const streamOptions = {
+          cursor, signal, partView: options.partView,
           transportReconnect: false, idleTimeoutMs: options.idleTimeoutMs,
-        })) {
+        };
+        const stream = options.sessionId
+          ? client.events.stream({ ...streamOptions, sessionId: options.sessionId, [sessionRecovery]: { libraryID } })
+          : client.events.stream(streamOptions);
+        for await (const event of stream) {
           if (signal?.aborted) return;
+          if (!("seq" in event)) {
+            if (event.sessionId !== options.sessionId || !Number.isSafeInteger(event.through) || event.through < 0)
+              throw new Error("会话事件恢复位置无效。");
+            if (event.through <= (state.snapshotCursorBySession[event.sessionId] ?? 0)) continue;
+            // 在当前迭代位置等快照。若刷新失败，保留下限给重连重试，不向前移动游标。
+            requiredThrough = event.through;
+            await refreshSession(false);
+            if (signal?.aborted) return;
+            attempt = 0;
+            yield { state, source: "snapshot" };
+            if (signal?.aborted) return;
+            continue;
+          }
           onLiveEvent?.();
           if (signal?.aborted) return;
           attempt = 0;

@@ -160,7 +160,7 @@ export function scopedSessionActivity(
     event.type === "session.deleted"
       ? Array.isArray(event.payload.sessionIds) && event.payload.sessionIds.some(id => typeof id === "string" && visible.has(id))
       : !!event.sessionId && changesActivity(event) && (visible.has(event.sessionId) || !!allowed(event.sessionId)),
-    baseline, change, { reminder, empty: { sessions: [] } },
+    baseline, change, { observesHistory: id => visible.has(id) || !!allowed(id), reminder, empty: { sessions: [] } },
   );
 }
 

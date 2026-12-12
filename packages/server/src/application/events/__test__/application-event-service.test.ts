@@ -17,6 +17,46 @@ function event(seq: number, sessionId = "s1"): SessionEventRecord {
 }
 
 describe("ApplicationEventService", () => {
+  it("also catches up persisted records sent over the original single-event API", async () => {
+    const durable: SessionEventRecord[] = [];
+    const service = new ApplicationEventService({
+      latestEventSeq: () => durable.length,
+      listEvents: ({ afterSeq = 0, limit = 128 } = {}) => durable.slice(afterSeq, afterSeq + limit),
+    });
+    try {
+      const slow = service.subscribe({ sessionId: "s1" });
+      for (let i = 1; i <= 2000; i++) {
+        const item = event(i);
+        durable.push(item);
+        service.broadcastEvent(item);
+      }
+      expect(slow.signal.aborted).toBe(false);
+      const iterator = slow.stream[Symbol.asyncIterator]();
+      for (const item of durable) expect((await iterator.next()).value).toEqual(item);
+      await iterator.return?.();
+    } finally { service.close(); }
+  });
+
+  it("bounds transient bytes independently per session and across many sessions", async () => {
+    let seq = 0;
+    const service = new ApplicationEventService({ latestEventSeq: () => seq, listEvents: () => [] });
+    const append = (sessionId: string) => service.broadcastEvent({
+      ...event(++seq, sessionId), type: "session.message.part.delta", payload: { delta: "文".repeat(200_000) },
+    });
+    try {
+      const first = service.subscribeState({ sessionId: "first" });
+      const second = service.subscribeState({ sessionId: "second" });
+      append("first");
+      append("first");
+      append("second");
+      expect((await first.stream[Symbol.asyncIterator]().next()).value).toMatchObject({ kind: "resync_required", sessionId: "first" });
+      expect((await second.stream[Symbol.asyncIterator]().next()).value).toMatchObject({ seq: 3 });
+      const globalVictim = service.subscribeState({ sessionId: "old", after: seq });
+      append("old");
+      for (let i = 0; i < 18; i++) append("other-" + i);
+      expect((await globalVictim.stream[Symbol.asyncIterator]().next()).value).toMatchObject({ kind: "resync_required", sessionId: "old" });
+    } finally { service.close(); }
+  });
   it("preserves a history read failure in both the iterator and termination signal", async () => {
     const failure = new Error("replay read failed");
     const service = new ApplicationEventService({ latestEventSeq: () => 1, listEvents: () => { throw failure; } });
@@ -36,35 +76,91 @@ describe("ApplicationEventService", () => {
   });
 
   it("removes a subscription when reading its checkpoint fails", () => {
-    const service = new ApplicationEventService({ latestEventSeq: () => { throw new Error("store unavailable"); }, listEvents: () => [] });
+    let unavailable = false;
+    const service = new ApplicationEventService({
+      latestEventSeq: () => {
+        if (unavailable) throw new Error("store unavailable");
+        return 0;
+      },
+      listEvents: () => [],
+    });
+    unavailable = true;
     expect(() => service.subscribe()).toThrow("store unavailable");
     expect(service.subscriberCount).toBe(0);
   });
 
-  it("closes an unread subscription after 10000 broadcasts and resumes from the consumed cursor", async () => {
+  it("delivers 10000 committed events on the original stream without reading ahead", async () => {
+    const durable: SessionEventRecord[] = [];
+    let reads = 0;
+    const service = new ApplicationEventService({
+      latestEventSeq: () => durable.at(-1)?.seq ?? 0,
+      listEvents: ({ afterSeq = 0, limit } = {}) => {
+        reads++;
+        if (!limit || limit > 128) throw new Error("unbounded read");
+        return durable.slice(afterSeq, afterSeq + limit);
+      },
+    });
+    durable.push(event(1));
+    service.broadcastSince(0);
+    expect(reads).toBe(0);
+    const slow = service.subscribe();
+    const iterator = slow.stream[Symbol.asyncIterator]();
+    expect((await iterator.next()).value?.seq).toBe(1);
+    for (let seq = 2; seq <= 10000; seq++) {
+      durable.push(event(seq));
+      service.broadcastSince(seq - 1);
+    }
+    expect(reads).toBe(1);
+    expect(slow.signal.aborted).toBe(false);
+    const received: number[] = [];
+    for (let i = 2; i <= 10000; i++) received.push((await iterator.next()).value.seq);
+    expect(received).toEqual(Array.from({ length: 9999 }, (_, index) => index + 2));
+    expect(reads).toBe(1 + Math.ceil(9999 / 128));
+    await iterator.return?.();
+    expect(service.subscriberCount).toBe(0);
+  });
+
+  it("merges transient output with partial durable pages, including a commit during replay", async () => {
     const durable: SessionEventRecord[] = [];
     const service = new ApplicationEventService({
       latestEventSeq: () => durable.at(-1)?.seq ?? 0,
       listEvents: ({ afterSeq = 0, limit } = {}) => durable.filter(item => item.seq > afterSeq).slice(0, limit),
     });
-    const slow = service.subscribe();
-    const iterator = slow.stream[Symbol.asyncIterator]();
-    durable.push(event(1)); service.broadcastEvent(durable[0]!);
-    expect((await iterator.next()).value?.seq).toBe(1);
-    for (let seq = 2; seq <= 10000; seq++) {
-      const record = event(seq); durable.push(record); service.broadcastEvent(record);
+    const iterator = service.subscribe().stream[Symbol.asyncIterator]();
+    const next = iterator.next();
+    for (let seq = 1; seq <= 260; seq++) {
+      if (seq === 3 || seq === 130 || seq === 259) {
+        service.broadcastEvent({ ...event(seq), type: "session.message.part.delta" });
+      } else durable.push(event(seq));
     }
-    expect(service.subscriberCount).toBe(0);
-    expect(slow.signal.aborted).toBe(true);
-    expect(slow.signal.reason).toMatchObject({ lastConsumedCursor: 1 });
-    await expect(iterator.next()).rejects.toMatchObject({ lastConsumedCursor: 1 });
-    const restored = service.subscribe({ after: 1 });
-    const received: number[] = [];
-    for await (const record of restored.stream) {
-      received.push(record.seq);
-      if (record.seq === 10000) break;
-    }
-    expect(received).toEqual(Array.from({ length: 9999 }, (_, index) => index + 2));
+    service.broadcastSince(0);
+    expect((await next).value.seq).toBe(1);
+    durable.push(event(265));
+    service.broadcastSince(260);
+    service.broadcastSince(0);
+    const seqs = [];
+    for (let seq = 2; seq <= 260; seq++) seqs.push((await iterator.next()).value.seq);
+    expect(seqs).toEqual(Array.from({ length: 259 }, (_, i) => i + 2));
+    expect((await iterator.next()).value.seq).toBe(265);
+    await iterator.return?.();
+  });
+
+  it("wakes after empty filtered pages and does not miss publication during a store read", async () => {
+    let latest = 1;
+    const service = new ApplicationEventService({
+      latestEventSeq: () => latest,
+      listEvents: ({ afterSeq } = {}) => {
+        if (afterSeq === 0) {
+          latest = 8;
+          service.broadcastSince(1);
+          return [];
+        }
+        return [event(8)];
+      },
+    });
+    const iterator = service.subscribe({ sessionId: "s1" }).stream[Symbol.asyncIterator]();
+    expect((await iterator.next()).value.seq).toBe(8);
+    await iterator.return?.();
   });
 
   it("pages history only on demand and stops replay at its checkpoint", async () => {
@@ -83,7 +179,7 @@ describe("ApplicationEventService", () => {
     const iterator = subscription.stream[Symbol.asyncIterator]();
     expect((await iterator.next()).value?.seq).toBe(1);
     expect(reads).toBe(1);
-    durable.push(event(1001)); service.broadcastEvent(event(1001));
+    durable.push(event(1001)); service.broadcastSince(1000);
     for (let seq = 2; seq <= 1001; seq++) expect((await iterator.next()).value?.seq).toBe(seq);
     await iterator.return?.();
     expect(service.subscriberCount).toBe(0);
@@ -97,12 +193,27 @@ describe("ApplicationEventService", () => {
     expect(service.subscriberCount).toBe(0);
   });
 
-  it("keeps a normally consumed subscription live when another subscriber overflows", async () => {
+  it("releases an iterator returned before its first read or during an idle read", async () => {
+    const service = new ApplicationEventService({ latestEventSeq: () => 0, listEvents: () => [] });
+    try {
+      const unopened = service.subscribe().stream[Symbol.asyncIterator]();
+      await unopened.return?.();
+      expect(service.subscriberCount).toBe(0);
+      const waiting = service.subscribe().stream[Symbol.asyncIterator]();
+      const next = waiting.next();
+      const closed = waiting.return?.();
+      expect(service.subscriberCount).toBe(0);
+      expect((await next).done).toBe(true);
+      await closed;
+    } finally { service.close(); }
+  });
+
+  it("keeps a fast raw subscription live when another loses transient-only output", async () => {
     const service = new ApplicationEventService({ latestEventSeq: () => 0, listEvents: () => [] });
     const slow = service.subscribe();
     const fast = service.subscribe().stream[Symbol.asyncIterator]();
     for (let seq = 1; seq <= 10000; seq++) {
-      service.broadcastEvent(event(seq));
+      service.broadcastEvent({ ...event(seq), type: "session.message.part.delta" });
       expect((await fast.next()).value?.seq).toBe(seq);
     }
     expect(slow.signal.aborted).toBe(true);

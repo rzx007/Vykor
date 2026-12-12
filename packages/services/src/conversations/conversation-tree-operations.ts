@@ -235,7 +235,8 @@ export function deleteSessionTree(sessionId: string, context: TreeContext): stri
       (event) => !event.sessionId || !sessionIdSet.has(event.sessionId),
     );
     for (const id of removedEventIds) context.storage.mutations.events.delete(id);
-    context.conversations.appendEvent({ type: "session.deleted", payload: { sessionIds } });
+    const deletion = context.conversations.appendEvent({ type: "session.deleted", payload: { sessionIds } });
+    for (const id of sessionIds) context.conversations.historyRemoved(id, deletion.seq, "deleted");
     context.testHooks?.afterDeleteMemory?.();
     return sessionIds;
   });

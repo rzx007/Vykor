@@ -138,6 +138,7 @@ export function createSessionObservationTool(
       try {
         const subscription = options.events.subscribe({
           after,
+          durableOnly: true,
           sessionId: targetSessionId,
           signal: AbortSignal.any([signal, deadline.signal]),
         });

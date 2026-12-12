@@ -96,12 +96,12 @@ describe("HTTP event backpressure", () => {
     } finally { hub.closeClients(); events.close(); vi.useRealTimers(); }
   });
 
-  it("does not drain application events into an unread HTTP body and errors immediately on overflow", async () => {
+  it("keeps the legacy error for raw consumers that lose transient output", async () => {
     const events = new ApplicationEventService({ latestEventSeq: () => 0, listEvents: () => [] });
     const hub = new HttpEventHub(events);
     const response = await hub.createRoutes().request("/stream");
     for (let seq = 1; seq <= 10000; seq++) {
-      events.broadcastEvent({ id: `e${seq}`, seq, schemaVersion: 1, type: "session.updated", payload: {}, createdAt: seq });
+      events.broadcastEvent({ id: `e${seq}`, seq, schemaVersion: 1, type: "session.message.part.delta", payload: {}, createdAt: seq });
       // An eager pump can otherwise move the entire queue into ReadableStream.
       await Promise.resolve();
     }
@@ -121,22 +121,68 @@ describe("HTTP event backpressure", () => {
   });
 
   it("keeps a reading HTTP connection independent of an unread connection", async () => {
-    const events = new ApplicationEventService({ latestEventSeq: () => 0, listEvents: () => [] });
+    const durable: import("@vykor/protocol").SessionEventRecord[] = [];
+    const events = new ApplicationEventService({
+      latestEventSeq: () => durable.length,
+      listEvents: ({ afterSeq = 0, limit = 128 } = {}) => durable.slice(afterSeq, afterSeq + limit),
+    });
     const hub = new HttpEventHub(events);
     const unread = await hub.createRoutes().request("/stream");
     const reading = await hub.createRoutes().request("/stream");
     const reader = reading.body!.getReader();
     await reader.read();
     try {
-      // 超过单个订阅的缓冲上限，未读连接才会被判定落后并断开。
       for (let seq = 1; seq <= 2000; seq++) {
         const next = reader.read();
-        events.broadcastEvent({ id: `e${seq}`, seq, schemaVersion: 1, type: "session.updated", payload: {}, createdAt: seq });
+        durable.push({ id: `e${seq}`, seq, schemaVersion: 1, type: "session.updated", payload: {}, createdAt: seq });
+        events.broadcastSince(seq - 1);
         expect(new TextDecoder().decode((await next).value)).toContain(`id: ${seq}\n`);
       }
-      expect(hub.clientCount).toBe(1);
-      expect(events.subscriberCount).toBe(1);
-      await expect(unread.body!.getReader().read()).rejects.toMatchObject({ lastConsumedCursor: 0 });
+      expect(hub.clientCount).toBe(2);
+      const delayed = unread.body!.getReader();
+      await delayed.read();
+      for (let seq = 1; seq <= 2000; seq++) {
+        expect(new TextDecoder().decode((await delayed.read()).value)).toContain(`id: ${seq}\n`);
+      }
+      await delayed.cancel();
     } finally { await reader.cancel(); hub.closeClients(); events.close(); }
+  });
+
+  it("requests one scoped snapshot without an SSE id, then continues on the same connection", async () => {
+    let latest = 0;
+    const events = new ApplicationEventService({ latestEventSeq: () => latest, listEvents: () => [] });
+    const hub = new HttpEventHub(events);
+    const open = async (id: string) => {
+      const response = await hub.createRoutes().request(`/stream?sessionId=${id}&cursor=0&recovery=snapshot-v1`);
+      const reader = response.body!.getReader();
+      await reader.read();
+      return async () => new TextDecoder().decode((await reader.read()).value);
+    };
+    const send = (sessionId: string) => {
+      const seq = ++latest;
+      events.broadcastEvent({ id: `e${seq}`, seq, sessionId, schemaVersion: 1,
+        type: "session.message.part.delta", payload: { delta: "a" }, createdAt: seq });
+    };
+    try {
+      const slow = await open("s");
+      const other = await open("other");
+      for (let i = 0; i < 2000; i++) send("s");
+      const late = await open("s");
+      for (const read of [slow, late]) {
+        const frame = await read();
+        expect(frame).toMatch(/^event: resync_required\ndata: /);
+        expect(frame).not.toContain("id:");
+        const { sessionId, through } = JSON.parse(frame.split("data: ")[1]!);
+        expect(sessionId).toBe("s");
+        expect(through).toBeGreaterThan(0);
+        expect(through).toBeLessThanOrEqual(2000);
+        for (let seq = through + 1; seq <= 2000; seq++) expect(await read()).toContain(`id: ${seq}\n`);
+      }
+      send("other");
+      send("s");
+      expect(await other()).toContain("id: 2001\n");
+      expect(await slow()).toContain("id: 2002\n");
+      expect(await late()).toContain("id: 2002\n");
+    } finally { hub.closeClients(); events.close(); }
   });
 });

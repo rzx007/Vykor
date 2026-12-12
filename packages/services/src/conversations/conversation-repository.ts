@@ -28,6 +28,24 @@ export interface ConversationRepositoryOptions {
 }
 
 export class ConversationRepository {
+  private readonly historyListeners = new Set<(sessionId: string, through: number, reason: "deleted" | "pruned") => void>();
+
+  onHistoryRemoved(listener: (sessionId: string, through: number, reason: "deleted" | "pruned") => void): () => void {
+    this.historyListeners.add(listener);
+    return () => this.historyListeners.delete(listener);
+  }
+
+  afterCommit(work: () => void): void {
+    if (this.storage.deferUntilCommit) this.storage.deferUntilCommit(work);
+    else work();
+  }
+
+  historyRemoved(sessionId: string, through: number, reason: "deleted" | "pruned"): void {
+    this.afterCommit(() => {
+      for (const listener of this.historyListeners) listener(sessionId, through, reason);
+    });
+  }
+
   /** Host-only provenance, written in the same admission transaction as Input and Run. */
   setInputMetadata(id: string, metadata: Record<string, unknown>): void {
     atomicWrite(this.storage, () => {

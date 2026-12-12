@@ -978,6 +978,7 @@ export class VykorHttpServer {
       "/sessions",
       createSessionRoutes({
         access,
+        libraryId: this.store.libraryId,
         dataRoot,
         ordinaryCreation,
         queries: this.application.queries,
@@ -1021,7 +1022,7 @@ export class VykorHttpServer {
         }, this.application.interactions),
       }),
     );
-    this.app.route("/events", this.eventHub.createRoutes(access));
+    this.app.route("/events", this.eventHub.createRoutes(access, this.store.libraryId));
   }
 
   private authorized(c: Context): boolean {

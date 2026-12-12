@@ -6,10 +6,10 @@ export interface SessionEventCursor {
 
 export interface SessionEventSink {
   broadcastSince(seq: number): void;
-  broadcastEvent(event: SessionEventRecord): void;
+  broadcastEvent(event: SessionEventRecord, source: "transient"): void;
 }
 
-/** Publishes newly persisted session events to live HTTP subscribers. */
+/** 持久写入用 publishSince 通知可读位置，只有未写入历史的增量才用 publish。 */
 export class SessionEventPublisher {
   constructor(
     private readonly store: SessionEventCursor,
@@ -25,6 +25,6 @@ export class SessionEventPublisher {
   }
 
   publish(event: SessionEventRecord): void {
-    this.sink.broadcastEvent(event);
+    this.sink.broadcastEvent(event, "transient");
   }
 }

@@ -2,11 +2,105 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { SessionStore } from "@vykor/services";
+import { DEFAULT_RETENTION_POLICY, SessionStore } from "@vykor/services";
 import type { SessionEventRecord } from "@vykor/domain-contracts/sessions";
 import { ApplicationEventService } from "../application-event-service.js";
 
 describe("session event scope across durable replay and live delivery", () => {
+  it("requires a snapshot for a cursor predating this event service, even with the same library", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "vykor-event-restart-"));
+    const store = new SessionStore({ path: join(directory, "sessions.db") });
+    const original = new ApplicationEventService(store.conversations);
+    try {
+      store.sessions.create({ id: "a", cwd: directory, model: "test" });
+      store.conversations.createMessage({ id: "m", sessionId: "a", role: "assistant" });
+      store.conversations.upsertMessagePart({ id: "p", sessionId: "a", messageId: "m", type: "text", text: "" });
+      const after = original.checkpoint();
+      original.broadcastEvent(store.incrementalOutput.appendMessagePartDelta({
+        sessionId: "a", messageId: "m", partId: "p", field: "text", delta: "recovered",
+      }));
+      original.close();
+      const replacement = new ApplicationEventService(store.conversations);
+      try {
+        const through = replacement.checkpoint();
+        const state = replacement.subscribeState({ sessionId: "a", after });
+        store.sessions.archive("a");
+        replacement.broadcastSince(after);
+        expect((await state.stream[Symbol.asyncIterator]().next()).value)
+          .toEqual({ kind: "resync_required", sessionId: "a", through });
+      } finally { replacement.close(); }
+    } finally { original.close(); store.close(); rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  it("never publishes a rolled back transient event or skips a reused sequence", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "vykor-event-rollback-"));
+    const store = new SessionStore({ path: join(directory, "sessions.db") });
+    const events = new ApplicationEventService(store.conversations);
+    try {
+      const session = store.sessions.create({ id: "a", cwd: directory, model: "test" });
+      const before = events.checkpoint();
+      const iterator = events.subscribe({ sessionId: "a", after: before }).stream[Symbol.asyncIterator]();
+      const pending = iterator.next();
+      expect(() => store.transaction(() => {
+        const event = store.conversations.appendEventInMemory({
+          sessionId: "a", type: "session.message.part.delta",
+          payload: { sessionId: "a", messageId: "m", partId: "p", field: "text", delta: "discard" },
+        }, false);
+        events.broadcastEvent(event);
+        events.broadcastSince(before);
+        throw new Error("rollback");
+      })).toThrow("rollback");
+      await Promise.resolve();
+      const committed = store.conversations.appendEvent({ sessionId: "a", type: "session.updated", payload: { session } });
+      events.broadcastSince(before);
+      expect((await pending).value).toEqual(committed);
+      await iterator.return?.();
+    } finally { events.close(); store.close(); rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  it("recovers only readers affected by selective history pruning and keeps other sessions live", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "vykor-event-prune-"));
+    const store = new SessionStore({ path: join(directory, "sessions.db") });
+    const events = new ApplicationEventService(store.conversations);
+    try {
+      store.sessions.create({ id: "old", cwd: directory, model: "test" });
+      const current = store.sessions.create({ id: "current", cwd: directory, model: "test" });
+      const after = events.checkpoint();
+      const affected = events.subscribeState({ sessionId: "old", after });
+      const raw = events.subscribe({ sessionId: "old", after });
+      const other = events.subscribeState({ sessionId: "current", after });
+      store.sessions.archive("old");
+      const fence = store.conversations.appendEvent({ type: "session.updated", sessionId: "current", payload: { session: current } });
+      events.broadcastSince(after);
+      expect(store.applyRetention({ ...DEFAULT_RETENTION_POLICY, durableEventMaxAgeMs: 0 }, Date.now() + 1000).events).toBeGreaterThan(0);
+      expect(raw.signal.reason).toMatchObject({ name: "ApplicationEventHistoryError", lastConsumedCursor: after });
+      for (const subscription of [affected, events.subscribeState({ sessionId: "old", after })]) {
+        expect((await subscription.stream[Symbol.asyncIterator]().next()).value)
+          .toEqual({ kind: "resync_required", sessionId: "old", through: fence.seq });
+      }
+      expect((await other.stream[Symbol.asyncIterator]().next()).value).toEqual(fence);
+    } finally { events.close(); store.close(); rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  it("discards transient data after a hard deletion even if the session ID is reused", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "vykor-event-reuse-"));
+    const store = new SessionStore({ path: join(directory, "sessions.db") });
+    const events = new ApplicationEventService(store.conversations);
+    try {
+      store.sessions.create({ id: "a", cwd: directory, model: "test" });
+      const after = events.checkpoint();
+      events.broadcastEvent(store.conversations.appendEventInMemory({
+        sessionId: "a", type: "session.message.part.delta",
+        payload: { sessionId: "a", messageId: "m", partId: "p", field: "text", delta: "private" },
+      }, false));
+      store.conversationTransactions.deleteSessionTree("a");
+      store.sessions.create({ id: "a", cwd: directory, model: "test" });
+      const state = events.subscribeState({ sessionId: "a", after, includeGlobal: false });
+      expect((await state.stream[Symbol.asyncIterator]().next()).value)
+        .toEqual({ kind: "resync_required", sessionId: "a", through: events.checkpoint() });
+    } finally { events.close(); store.close(); rmSync(directory, { recursive: true, force: true }); }
+  });
+
   it("projects only the requested deletion ID consistently for restricted history, replay and live", async () => {
     const directory = mkdtempSync(join(tmpdir(), "vykor-restricted-event-scope-"));
     const store = new SessionStore({ path: join(directory, "sessions.db") });

@@ -16,7 +16,7 @@ export interface SseStreamOptions<T = unknown> {
   headers?: RequestInit["headers"];
   signal?: AbortSignal;
   lastEventId?: string;
-  decode?: (value: unknown) => T;
+  decode?: (value: unknown, frame?: Readonly<SseRawFrame>) => T;
   reconnect?: boolean;
   reconnectDelayMs?: number;
   onConnected?: () => void;
@@ -170,7 +170,11 @@ export class SseTransport {
           for await (const frame of readRawSseFrames(response.body, resetIdleTimer)) {
             if (frame.retry !== undefined) retryDelay = reconnectDelayMs = frame.retry;
             if (frame.data !== undefined) {
-              yield (options.decode ?? ((value) => value as T))(JSON.parse(frame.data));
+              const value: unknown = JSON.parse(frame.data);
+              // 消费者可能正在应用快照或等界面处理。此时没有等待网络响应。
+              if (idleTimer) clearTimeout(idleTimer);
+              yield options.decode ? options.decode(value, frame) : value as T;
+              resetIdleTimer();
               reconnectDelayMs = retryDelay;
             }
             if (frame.id !== undefined) lastEventId = frame.id;

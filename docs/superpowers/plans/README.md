@@ -6,6 +6,8 @@
 
 ## 当前计划入口
 
+- [会话事件服务](./2026-12-12-event-stream.md)记录持久事件补读、临时输出恢复和慢连接验收。
+
 - [Agent Core 职责与入口收敛](./2026-12-05-agent-core-responsibility-convergence.md)记录生产入口、职责和分阶段验收。
 - [Daemon 平台能力统一到 `@rzx/client`](./2026-12-02-daemon-platform-client-unification.md)记录 Main 职责审查、定时任务直连、管理包退役和原生边界收口。
 - [Daemon 公开 Agent 契约与应用客户端退役](./2026-11-19-daemon-public-client-convergence.md)记录公开调用、后台管理和桌面便签的迁移、旧包退役及 Windows 覆盖升级验收。

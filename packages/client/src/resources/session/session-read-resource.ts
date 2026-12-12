@@ -504,7 +504,6 @@ export class SessionReadResource {
     if (!sessionID.trim()) throw new Error("sessionID is required");
     if (agent) await this.requireOrdinaryFeature(AUXILIARY_SESSION_FEATURE, signal);
     let libraryID: string | undefined;
-    let cursor = 0;
     const query = agentQuery(agent);
     const client: SyncEventsClient = {
       sessions: { getState: async (id, options) => {
@@ -514,9 +513,8 @@ export class SessionReadResource {
         }
         libraryID = current;
         const snapshot = await this.sessions.getState(id, { ...options, ...query });
-        // A reducer can retain an old view. Only the raw reply can verify recovery.
-        if (snapshot.session.id !== sessionID || !Number.isSafeInteger(snapshot.cursor) || snapshot.cursor < cursor)
-          throw new Error("后台快照与当前会话不同步。");
+        if (snapshot.libraryID !== undefined && snapshot.libraryID !== current)
+          throw new VykorApiError("会话库已变化，请重新连接。", 409, null);
         return snapshot;
       } },
       events: {
@@ -528,13 +526,12 @@ export class SessionReadResource {
       const bucket = update.state.buckets[sessionID];
       if (signal?.aborted || libraryID === undefined) return;
       if (!bucket?.session) throw new VykorApiError("会话已删除或不可用，请选择其他会话。", 404, null);
-      cursor = update.state.lastSeq;
       yield {
         bucket,
         libraryID,
         session: bucket.session,
         status: update.source === "reconnecting" ? "reconnecting" : "connected",
-        cursor,
+        cursor: update.state.lastSeq,
         event: update.event,
       } as const;
     }
