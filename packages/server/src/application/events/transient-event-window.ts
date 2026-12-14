@@ -6,6 +6,7 @@ const SESSION_LIMIT = 1024;
 const SESSION_BYTES = 1024 * 1024;
 const TOTAL_LIMIT = 4096;
 const TOTAL_BYTES = 8 * SESSION_BYTES;
+const MERGED_TEXT_BYTES = 64 * 1024;
 
 interface Entry {
   event: SessionEventRecord;
@@ -60,7 +61,7 @@ export class TransientEventWindow {
     if (session) for (const entry of session.entries.values()) this.evict(entry, false);
   }
 
-  list(after: number, through: number, sessionId: string | undefined, limit: number): SessionEventRecord[] {
+  list(after: number, through: number, sessionId: string | undefined, limit: number, mergeAfter = Infinity): SessionEventRecord[] {
     if (after >= through) return [];
     // 连续输出时只取当前一条，不反复扫描窗口。
     if (after + 1 === through) {
@@ -71,9 +72,34 @@ export class TransientEventWindow {
     if (!entries) return [];
     // 暂停在 Map 迭代器上会保留扩容前的旧表及其已淘汰的数据。交付前先结束遍历。
     const page: SessionEventRecord[] = [];
+    let textBytes = 0;
     for (const { event } of entries.values()) {
       if (event.seq > through) break;
-      if (event.seq > after) page.push(event);
+      if (event.seq <= after) continue;
+      // 只合并当前读者的相邻输出，不修改共享记录，也不跨过持久事件或快照。
+      const last = page.at(-1);
+      const b = event.payload;
+      const bytes = event.seq > mergeAfter && typeof b.delta === "string" ? Buffer.byteLength(b.delta) : 0;
+      if (last && last.seq > mergeAfter && last.seq + 1 === event.seq &&
+          last.sessionId === event.sessionId && last.type === event.type) {
+        const a = last.payload;
+        if (event.type === "session.message.part.delta" && a.partId && a.partId === b.partId &&
+            a.messageId === b.messageId && a.field === b.field && typeof a.delta === "string" &&
+            typeof b.delta === "string" && textBytes + bytes <= MERGED_TEXT_BYTES) {
+          page[page.length - 1] = { ...event, payload: { ...b, delta: a.delta + b.delta } };
+          textBytes += bytes;
+          continue;
+        }
+        if (event.type === "session.run.updated") {
+          const id = (a.run as { id?: string } | undefined)?.id;
+          if (id && id === (b.run as { id?: string } | undefined)?.id) {
+            page[page.length - 1] = event;
+            continue;
+          }
+        }
+      }
+      textBytes = bytes;
+      page.push(event);
       if (page.length === limit) break;
     }
     return page;

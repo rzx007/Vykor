@@ -96,19 +96,25 @@ describe("HTTP event backpressure", () => {
     } finally { hub.closeClients(); events.close(); vi.useRealTimers(); }
   });
 
-  it("keeps the legacy error for raw consumers that lose transient output", async () => {
+  it("fails only the unread raw stream when transient output is evicted", async () => {
     const events = new ApplicationEventService({ latestEventSeq: () => 0, listEvents: () => [] });
     const hub = new HttpEventHub(events);
-    const response = await hub.createRoutes().request("/stream");
-    for (let seq = 1; seq <= 10000; seq++) {
-      events.broadcastEvent({ id: `e${seq}`, seq, schemaVersion: 1, type: "session.message.part.delta", payload: {}, createdAt: seq });
-      // An eager pump can otherwise move the entire queue into ReadableStream.
-      await Promise.resolve();
-    }
-    expect(events.subscriberCount).toBe(0);
-    expect(hub.clientCount).toBe(0);
-    await expect(response.body!.getReader().read()).rejects.toMatchObject({ lastConsumedCursor: 0 });
-    hub.closeClients();
+    const routes = hub.createRoutes();
+    const unread = await routes.request("/stream");
+    const reader = (await routes.request("/stream")).body!.getReader();
+    try {
+      await reader.read();
+      for (let seq = 1; seq <= 10_000; seq++) {
+        const next = reader.read();
+        events.broadcastEvent({ id: `e${seq}`, seq, schemaVersion: 1, type: "session.message.part.delta", payload: {}, createdAt: seq }, "transient");
+        expect(new TextDecoder().decode((await next).value)).toContain(`id: ${seq}\n`);
+      }
+      await expect(unread.body!.getReader().read()).rejects.toMatchObject({ lastConsumedCursor: 0 });
+      expect(hub.clientCount).toBe(1);
+      await reader.cancel();
+      expect(events.subscriberCount).toBe(0);
+      expect(hub.clientCount).toBe(0);
+    } finally { hub.closeClients(); events.close(); }
   });
 
   it("cancels a body that was never read", async () => {
@@ -120,13 +126,15 @@ describe("HTTP event backpressure", () => {
     expect(hub.clientCount).toBe(0);
   });
 
-  it("keeps a reading HTTP connection independent of an unread connection", async () => {
+  it("catches up a slow reader and releases only the stalled connection", async () => {
+    vi.useFakeTimers();
     const durable: import("@vykor/protocol").SessionEventRecord[] = [];
     const events = new ApplicationEventService({
       latestEventSeq: () => durable.length,
       listEvents: ({ afterSeq = 0, limit = 128 } = {}) => durable.slice(afterSeq, afterSeq + limit),
     });
     const hub = new HttpEventHub(events);
+    const stalled = await hub.createRoutes().request("/stream");
     const unread = await hub.createRoutes().request("/stream");
     const reading = await hub.createRoutes().request("/stream");
     const reader = reading.body!.getReader();
@@ -138,14 +146,20 @@ describe("HTTP event backpressure", () => {
         events.broadcastSince(seq - 1);
         expect(new TextDecoder().decode((await next).value)).toContain(`id: ${seq}\n`);
       }
-      expect(hub.clientCount).toBe(2);
+      expect(hub.clientCount).toBe(3);
+      await vi.advanceTimersByTimeAsync(40_000);
       const delayed = unread.body!.getReader();
       await delayed.read();
       for (let seq = 1; seq <= 2000; seq++) {
         expect(new TextDecoder().decode((await delayed.read()).value)).toContain(`id: ${seq}\n`);
+        if (seq === 1) await vi.advanceTimersByTimeAsync(21_000);
       }
+      await expect(stalled.body!.getReader().read()).rejects.toMatchObject({ lastConsumedCursor: 0 });
+      expect(hub.clientCount).toBe(2);
       await delayed.cancel();
-    } finally { await reader.cancel(); hub.closeClients(); events.close(); }
+      await reader.cancel();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { hub.closeClients(); events.close(); vi.useRealTimers(); }
   });
 
   it("requests one scoped snapshot without an SSE id, then continues on the same connection", async () => {

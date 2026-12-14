@@ -40,10 +40,13 @@ export class HttpEventHub {
   }
 
   createRoutes(access?: SessionAccess, libraryId?: string): Hono {
+    const checkTarget = (request: Request, sessionId?: string, expectedLibrary?: string) =>
+      access?.checkViewTarget(request, sessionId) ?? (expectedLibrary !== undefined && expectedLibrary !== libraryId
+        ? errorResponse(409, "Session library has changed") : undefined);
     return new Hono()
       .get("/", (c) => {
         const sessionId = c.req.query("sessionId");
-        const denied = access?.checkViewTarget(c.req.raw, sessionId);
+        const denied = checkTarget(c.req.raw, sessionId, c.req.query("libraryID"));
         if (denied) return denied;
         return jsonResponse({
           events: this.events.list({
@@ -58,9 +61,7 @@ export class HttpEventHub {
         const sessionId = c.req.query("sessionId");
         const snapshotRecovery = !!sessionId && c.req.query("recovery") === "snapshot-v1";
         const expectedLibrary = snapshotRecovery ? c.req.query("libraryID") : undefined;
-        const check = () => access?.checkViewTarget(c.req.raw, sessionId)
-          ?? (expectedLibrary !== undefined && expectedLibrary !== libraryId
-            ? errorResponse(409, "Session library has changed") : undefined);
+        const check = () => checkTarget(c.req.raw, sessionId, expectedLibrary);
         const includeGlobal = access?.sessionFilter(c.req.raw) === undefined;
         return this.open({
           after: readEventCursor(c), sessionId, includeGlobal,

@@ -44,7 +44,7 @@
 
 事件流仅在 HTTP 下游请求读取时才取下一条应用事件，字节流不提前排队。空闲读取等待事件或 15 秒心跳，跨心跳复用同一次读取。持久事件积压时沿当前连接分页补读。
 
-`GET /events/stream` 同时指定 `sessionId` 与 `recovery=snapshot-v1` 时，允许发送不带 `id` 的 `resync_required` 控制帧，内容为 `{ sessionId, through }`。客户端从 `GET /sessions/:sessionId/state` 读取同库、同会话且游标覆盖 `through` 的快照，继续处理未覆盖的帧。控制帧也要通过当前权限核验。原始流和全局流仍只发送事件记录。
+`GET /events/stream` 同时指定 `sessionId` 与 `recovery=snapshot-v1` 时，允许发送不带 `id` 的 `resync_required` 控制帧，内容为 `{ sessionId, through }`。客户端从 `GET /sessions/:sessionId/state` 读取同库、同会话且游标覆盖 `through` 的快照，先用 `GET /events` 补齐截至快照游标的已保存事件，再沿原连接处理未覆盖的帧。补读和恢复开流都核验会话权限，指定的 `libraryID` 与当前库不符时返回 409。控制帧也要通过当前权限核验。原始流和全局流仍只发送事件记录。
 
 ## 主要文件
 

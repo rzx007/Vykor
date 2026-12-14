@@ -979,6 +979,7 @@ export class VykorHttpServer {
       createSessionRoutes({
         access,
         libraryId: this.store.libraryId,
+        onSnapshot: cursor => this.application.events.markSnapshot(cursor),
         dataRoot,
         ordinaryCreation,
         queries: this.application.queries,

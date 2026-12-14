@@ -44,6 +44,7 @@ export interface SessionRoutesContext {
   traces: Pick<RequestTraceRegistry, "get">;
   access?: SessionAccess;
   libraryId?: string;
+  onSnapshot?: (cursor: number) => void;
   dataRoot?: string;
   ordinaryCreation?: ReturnType<typeof import("./ordinary-session-creation.js").ordinarySessionCreation>;
 }
@@ -144,6 +145,7 @@ export function createSessionRoutes(context: SessionRoutesContext): Hono {
       if (denied) return denied;
       try {
         const snapshot = context.queries.getSessionState(sessionId);
+        context.onSnapshot?.(snapshot.cursor);
         return jsonResponse({ ...snapshot, libraryID: context.libraryId, session: publicSessionRecord(snapshot.session),
           parts: snapshot.parts.map(c.req.query("partView") === "summary" ? summarizePart : publicPart) });
       } catch (error) {

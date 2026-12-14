@@ -74,6 +74,7 @@ it("filters ordinary HTTP history before its limit and preserves native global v
     const wrongLibrary = await call("/events/stream?sessionId=a&recovery=snapshot-v1&libraryID=other", ordinary);
     try { expect(wrongLibrary.status).toBe(409); }
     finally { await wrongLibrary.body?.cancel(); }
+    expect((await call("/events?sessionId=a&libraryID=other", ordinary)).status).toBe(409);
     const before = server.store.conversations.latestEventSeq();
     scheduledReply(server);
     for (let index = 1; index <= 260; index++)

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { SessionEventRecord } from "@vykor/domain-contracts/sessions";
 
@@ -17,6 +17,42 @@ function event(seq: number, sessionId = "s1"): SessionEventRecord {
 }
 
 describe("ApplicationEventService", () => {
+  it("merges only adjacent state updates beyond the snapshot and preserves raw events", async () => {
+    let seq = 0;
+    const service = new ApplicationEventService({ latestEventSeq: () => seq, listEvents: () => [] });
+    try {
+      const state = service.subscribeState({ sessionId: "s1" }).stream[Symbol.asyncIterator]();
+      const raw = service.subscribe({ sessionId: "s1" }).stream[Symbol.asyncIterator]();
+      const append = (delta: string) => service.broadcastEvent({
+        ...event(++seq), type: "session.message.part.delta", payload: { messageId: "m", partId: "p", field: "text", delta },
+      }, "transient");
+      append("甲");
+      service.markSnapshot(seq);
+      append("乙");
+      append("丙");
+      for (const id of ["r1", "r1", "r2"]) service.broadcastEvent({
+        ...event(++seq), type: "session.run.updated", payload: { run: { id } },
+      }, "transient");
+      expect((await state.next()).value).toMatchObject({ seq: 1, payload: { delta: "甲" } });
+      expect((await state.next()).value).toMatchObject({ seq: 3, payload: { delta: "乙丙" } });
+      expect((await state.next()).value).toMatchObject({ seq: 5 });
+      expect((await state.next()).value).toMatchObject({ seq: 6 });
+      for (let i = 1; i <= seq; i++) expect((await raw.next()).value.seq).toBe(i);
+    } finally { service.close(); }
+  });
+
+  it("expires an unread initial backlog even if no further events arrive", () => {
+    vi.useFakeTimers();
+    const service = new ApplicationEventService({ latestEventSeq: () => 3, listEvents: () => [event(3)] });
+    try {
+      const pending = service.subscribe();
+      const idle = service.subscribe({ after: 3 });
+      vi.advanceTimersByTime(60_000);
+      expect(pending.signal.reason).toMatchObject({ lastConsumedCursor: 0 });
+      expect(idle.signal.aborted).toBe(false);
+    } finally { service.close(); vi.useRealTimers(); }
+  });
+
   it("also catches up persisted records sent over the original single-event API", async () => {
     const durable: SessionEventRecord[] = [];
     const service = new ApplicationEventService({

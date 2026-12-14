@@ -79,7 +79,7 @@ export async function* runEventSync(
   const reduce = options.sessionId ? applySessionStreamEvent : options.globalReducer ?? applyEvent;
   if (signal?.aborted) return;
 
-  const refreshSession = async (initial: boolean): Promise<void> => {
+  const refreshSession = async function* (initial: boolean): AsyncIterable<SyncEventUpdate> {
     const snapshot = await client.sessions.getState(options.sessionId!, {
       signal, partView: options.partView,
     });
@@ -90,31 +90,38 @@ export async function* runEventSync(
     const minimum = initial ? 0 : Math.max(cursor, requiredThrough);
     if (snapshot.session.id !== options.sessionId || !Number.isSafeInteger(snapshot.cursor) || snapshot.cursor < minimum)
       throw new Error("后台快照与当前会话不同步。");
+    // 快照包含当前状态，但不会逐条通知期间发生的业务事件。先补到快照的截止位置。
+    if (requiredThrough) {
+      yield* replayHistory(false, snapshot.cursor);
+      if (signal?.aborted) return;
+    }
     const next = initial ? applySessionSnapshot(state, snapshot) : applySessionStreamSnapshot(state, snapshot);
     state = Object.keys(next.eventsBySeq).length ? { ...next, eventsBySeq: {} } : next;
     cursor = Math.max(cursor, snapshot.cursor, state.lastSeq);
     libraryID = snapshot.libraryID;
     requiredThrough = 0;
+    yield { state, source: "snapshot" };
   };
 
-  const replayHistory = async function* (initial: boolean): AsyncIterable<SyncEventUpdate> {
+  const replayHistory = async function* (initial: boolean, through = Infinity): AsyncIterable<SyncEventUpdate> {
     let pageCursor = cursor;
-    while (!signal?.aborted) {
+    while (!signal?.aborted && pageCursor < through) {
       const page = await client.events.list({
+        sessionId: options.sessionId, libraryID,
         cursor: pageCursor, limit: EVENT_REPLAY_PAGE_SIZE, partView: options.partView, signal,
       });
       if (signal?.aborted) return;
       for (const event of page) {
-        if (signal?.aborted) return;
+        if (signal?.aborted || event.seq > through) return;
         const before = state;
         state = reduce(state, event);
         // 每条成功应用后立即推进；后续应用失败不能回到整页起点。
         cursor = Math.max(cursor, event.seq, state.lastSeq);
-        if (initial || state !== before) yield { event, state, source: "replay" };
+        if (initial || state !== before) yield { event, state, source: options.sessionId ? "live" : "replay" };
       }
-      const through = page.at(-1)?.seq ?? pageCursor;
-      if (page.length < EVENT_REPLAY_PAGE_SIZE || through <= pageCursor) return;
-      pageCursor = through;
+      const last = page.at(-1)?.seq ?? pageCursor;
+      if (page.length < EVENT_REPLAY_PAGE_SIZE || last <= pageCursor) return;
+      pageCursor = last;
     }
   };
 
@@ -126,15 +133,11 @@ export async function* runEventSync(
       yield { state, source: "snapshot" };
     }
 
-    let needsSnapshot = initialSnapshot;
     while (!signal?.aborted) {
       try {
-        if (needsSnapshot) {
-          await refreshSession(initialSnapshot);
-          if (signal?.aborted) return;
-          needsSnapshot = false;
+        if (options.sessionId) {
+          yield* refreshSession(initialSnapshot);
           initialSnapshot = false;
-          yield { state, source: "snapshot" };
         }
         if (signal?.aborted) return;
         const streamOptions = {
@@ -152,10 +155,8 @@ export async function* runEventSync(
             if (event.through <= (state.snapshotCursorBySession[event.sessionId] ?? 0)) continue;
             // 在当前迭代位置等快照。若刷新失败，保留下限给重连重试，不向前移动游标。
             requiredThrough = event.through;
-            await refreshSession(false);
-            if (signal?.aborted) return;
+            yield* refreshSession(false);
             attempt = 0;
-            yield { state, source: "snapshot" };
             if (signal?.aborted) return;
             continue;
           }
@@ -184,8 +185,6 @@ export async function* runEventSync(
         }
       }
       if (signal?.aborted) return;
-      // 刷新失败也走同一退避入口；needsSnapshot 保持为真，绝不跳过快照恢复。
-      needsSnapshot = Boolean(options.sessionId);
       if (!initialSnapshot) yield { state, source: "reconnecting" };
       if (!(await waitForReconnect(delayMs(attempt), signal))) return;
       attempt += 1;

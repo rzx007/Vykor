@@ -125,6 +125,7 @@ describe.each(["iterator", "controller"] as const)("shared sync behavior: %s", a
     const frame = (seq: number) => `data: ${JSON.stringify(record(seq))}\n\n`
     const client = daemonClient(url => {
       if (url.pathname === "/sessions/s1/state") return Response.json({ ...snapshots.shift(), attempts: [] })
+      if (url.pathname === "/events") return Response.json({ events: [record(4), record(7)] })
       cursors.push(Number(url.searchParams.get("cursor")))
       return new Response(cursors.length === 1 ? frame(2) + resync + frame(9) : frame(7))
     })
@@ -135,7 +136,7 @@ describe.each(["iterator", "controller"] as const)("shared sync behavior: %s", a
     expect(cursors).toEqual([1, 6])
     expect(updates).toEqual([
       ["snapshot", 1], ["live", 2], ["reconnecting", 2], ["reconnecting", 2], ["reconnecting", 2],
-      ["snapshot", 6], ["live", 7],
+      ["live", 4], ["snapshot", 6], ["live", 7],
     ])
   })
 

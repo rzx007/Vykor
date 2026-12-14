@@ -53,6 +53,7 @@ interface Subscriber {
   recoverSession?: string;
   recoverThrough: number;
   wake?: () => void;
+  stalled?: ReturnType<typeof setTimeout>;
   termination: AbortController;
   cleanup: () => void;
 }
@@ -66,8 +67,8 @@ function eventView(event: SessionEventRecord, sessionId?: string, includeGlobal 
 }
 
 export class ApplicationEventBackpressureError extends Error {
-  constructor(readonly lastConsumedCursor: number) {
-    super("Transient event history is no longer available; refresh the session snapshot");
+  constructor(readonly lastConsumedCursor: number, message = "Transient event history is no longer available; refresh the session snapshot") {
+    super(message);
     this.name = "ApplicationEventBackpressureError";
   }
 }
@@ -86,6 +87,7 @@ export class ApplicationEventService {
   private readonly lostThrough = new Map<string, number>();
   private readonly stopWatching?: () => void;
   private unknownThrough: number;
+  private lastSnapshotCursor = 0;
   private historyVersion = 0;
   private closed = false;
 
@@ -118,6 +120,11 @@ export class ApplicationEventService {
 
   checkpoint(): number {
     return this.store.latestEventSeq();
+  }
+
+  /** 已包含在快照中的增量不能与后续正文拼在同一帧。 */
+  markSnapshot(cursor: number): void {
+    this.lastSnapshotCursor = cursor;
   }
 
   list(options: {
@@ -156,9 +163,9 @@ export class ApplicationEventService {
       this.terminate(subscriber);
       throw error;
     }
-    subscriber.available = Math.max(subscriber.available, snapshotCursor);
-    subscriber.durableThrough = Math.max(subscriber.durableThrough, snapshotCursor);
     if (options.liveFilter) subscriber.scanned = subscriber.delivered = snapshotCursor;
+    subscriber.durableThrough = Math.max(subscriber.durableThrough, snapshotCursor);
+    this.notify(subscriber, snapshotCursor);
     if (recoverSession) {
       // 在快照请求与开流之间也可能有临时增量写入甚至被淘汰。
       if (Math.max(this.unknownThrough, this.lostThrough.get(recoverSession) ?? 0) > after)
@@ -233,6 +240,15 @@ export class ApplicationEventService {
   private notify(subscriber: Subscriber, through: number): void {
     subscriber.available = Math.max(subscriber.available, through);
     if (subscriber.scanned >= subscriber.available) return;
+    // 只计未读积压的停滞时间，持续发布不能替代消费进展。
+    if (!subscriber.stalled) {
+      subscriber.stalled = setTimeout(() => {
+        subscriber.stalled = undefined;
+        if (subscriber.scanned < subscriber.available)
+          this.terminate(subscriber, new ApplicationEventBackpressureError(subscriber.delivered, "Event reader stalled"));
+      }, 60_000);
+      subscriber.stalled.unref?.();
+    }
     subscriber.wake?.();
     subscriber.wake = undefined;
   }
@@ -274,7 +290,8 @@ export class ApplicationEventService {
     const durable = scanned < durableThrough
       ? this.store.listEvents({ afterSeq: scanned, sessionId, includeGlobal, limit: EVENT_PAGE_SIZE })
       : [];
-    const live = this.transient.list(Math.max(scanned, liveAfter), through, sessionId, EVENT_PAGE_SIZE);
+    const live = this.transient.list(Math.max(scanned, liveAfter), through, sessionId, EVENT_PAGE_SIZE,
+      subscriber.recoverSession ? this.lastSnapshotCursor : undefined);
     if (!live.length) return durable;
     if (!durable.length) return live;
     return durable.concat(live).sort((a, b) => a.seq - b.seq).slice(0, EVENT_PAGE_SIZE);
@@ -287,16 +304,16 @@ export class ApplicationEventService {
       while (!signal.aborted) {
         const through = subscriber.available;
         if (subscriber.scanned >= through) {
-          await new Promise<void>(resolve => {
-            subscriber.wake = resolve;
-            if (signal.aborted || subscriber.available > subscriber.scanned) resolve();
-          });
+          clearTimeout(subscriber.stalled);
+          subscriber.stalled = undefined;
+          await new Promise<void>(resolve => { subscriber.wake = resolve; });
           continue;
         }
         if (subscriber.recoverThrough && subscriber.recoverSession) {
           // 仅跨过已确认缺失的区间，后续仍可交付的增量不能扩大恢复下限。
           subscriber.scanned = subscriber.recoverThrough;
           subscriber.recoverThrough = 0;
+          subscriber.stalled?.refresh();
           yield { kind: "resync_required", sessionId: subscriber.recoverSession, through: subscriber.scanned };
           continue;
         }
@@ -310,6 +327,7 @@ export class ApplicationEventService {
           subscriber.scanned = event.seq;
           if (liveFilter ? !liveFilter(event) : !matchesSessionEventScope(event, sessionId, includeGlobal)) continue;
           subscriber.delivered = event.seq;
+          subscriber.stalled?.refresh();
           yield eventView(event, sessionId, includeGlobal);
         }
         if (!subscriber.recoverThrough && version === this.historyVersion) subscriber.scanned = Math.max(subscriber.scanned, end);
@@ -326,6 +344,7 @@ export class ApplicationEventService {
 
   private terminate(subscriber: Subscriber, error?: Error): void {
     if (subscriber.termination.signal.aborted) return;
+    clearTimeout(subscriber.stalled);
     subscriber.cleanup();
     this.subscribers.delete(subscriber);
     subscriber.wake?.();

@@ -79,6 +79,7 @@ it("keeps one scoped agent stream connected and appends only text beyond the rep
         return Response.json({ libraryID: "library", cursor: first ? 1 : 5, session,
           parts: [{ ...part, text: first ? "A" : "ABCDE" }], messages: [], inputs: [], runs: [], attempts: [], permissions: [], tasks: [] });
       }
+      if (url.pathname === "/events") return Response.json({ events: [] });
       return new Response('event: resync_required\ndata: {"sessionId":"s1","through":4}\n\n' + delta(5, "E") + delta(6, "F"));
     },
   });
@@ -87,7 +88,8 @@ it("keeps one scoped agent stream connected and appends only text beyond the rep
     expect((await iter.next()).value).toMatchObject({ cursor: 1, status: "connected", parts: [{ text: "A" }] });
     expect((await iter.next()).value).toMatchObject({ cursor: 5, status: "connected", parts: [{ text: "ABCDE" }] });
     expect((await iter.next()).value).toMatchObject({ cursor: 6, status: "connected", parts: [{ text: "ABCDEF" }] });
-    expect(requests.map(url => url.pathname)).toEqual(["/sessions/s1/state", "/events/stream", "/sessions/s1/state"]);
+    expect(requests.map(url => url.pathname)).toEqual(["/sessions/s1/state", "/events/stream", "/sessions/s1/state", "/events"]);
+    expect(Object.fromEntries(requests[3]!.searchParams)).toMatchObject({ libraryID: "library", sessionId: "s1", cursor: "1" });
     expect(requests[1]?.searchParams.get("recovery")).toBe("snapshot-v1");
     expect(requests[1]?.searchParams.get("libraryID")).toBe("library");
     for (const url of requests) expect(Object.fromEntries(url.searchParams)).toMatchObject({
