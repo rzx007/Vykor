@@ -118,7 +118,7 @@ export interface ContextService {
   composerCatalog?(input: { cwd: string; sessionId?: string; projectSkillRoot?: string; standaloneSkills?: readonly import("@vykor/skills").SkillDefinition[] }): Promise<{
     commands: CommandCatalogEntry[];
     plugins: PluginCatalogEntry[];
-    approvalMode?: import("@vykor/protocol").ApprovalMode;
+    approvalMode?: import("@vykor/agent-contracts/permissions").ApprovalMode;
     contextUsage?: import("@vykor/core/context-budget").ContextUsageSnapshot | null;
   }>;
   plugins?(input: { cwd: string }): Promise<{ plugins: PluginCatalogEntry[] }>;
