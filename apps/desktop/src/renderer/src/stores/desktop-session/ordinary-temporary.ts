@@ -44,6 +44,6 @@ export async function closeOwnedTemporary(
   const options = { signal }
   const status = await connection.temporaryStatus(request, options)
   if (status.status === "destroyed") return
-  if (status.status !== "created") throw new Error("临时聊天的关闭结果仍待核对。")
+  if (status.status !== "created") throw new Error("请稍后重试。")
   await connection.destroyTemporary(request, options)
 }

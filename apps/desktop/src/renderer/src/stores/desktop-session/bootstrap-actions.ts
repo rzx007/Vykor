@@ -17,7 +17,7 @@ import {
 } from "./error-state"
 import { resolveInitialProject, sortSessions } from "./helpers"
 import { createModelCatalog, mostRecentSessionSelection } from "./model-catalog"
-import { clearPersistedActiveSessionId, readPersistedActiveSessionId } from "./persistence"
+import { clearPersistedActiveSessionId, readPersistedActiveSessionId, readLastPermissionMode, writeLastPermissionMode } from "./persistence"
 import type { BootstrapActions, DesktopSessionState, DesktopStoreContext } from "./types"
 import { createInitialState } from "./initial-state"
 import { clearComposerRecovery, readComposerRecovery } from "./composer-recovery"
@@ -119,10 +119,26 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
         const runtimeRevision = ++runtimeGeneration
         const isCurrent = () => !connection.signal.aborted &&
           runtimeRevision === runtimeGeneration && dataRootGeneration === storageGeneration
-        if (connection !== previousConnection || get().modelCatalogStatus === "error") modelCatalog.reset("loading")
-        const modelsReady = Promise.all([listsReady, connection.writeAccess()]).then(([, access]) =>
-          isCurrent() ? modelCatalog.useVerifiedAccess(connection, access, host.outsideProjectWorkspaceRoot) : undefined
-        ).catch(error => {
+        if (connection !== previousConnection) {
+          set({ lastPermissionMode: undefined, newSessionPermissionMode: undefined })
+          modelCatalog.reset("loading")
+        } else if (get().modelCatalogStatus === "error") modelCatalog.reset("loading")
+        const modelsReady = Promise.all([listsReady, connection.writeAccess()]).then(([, access]) => {
+          if (!isCurrent()) return
+          if (connection !== previousConnection) {
+            const choice = get().lastPermissionMode
+            if (choice) writeLastPermissionMode(access.libraryID, choice)
+            else {
+              const lastPermissionMode = readLastPermissionMode(access.libraryID)
+              if (lastPermissionMode) set(state => ({
+                lastPermissionMode,
+                newSessionPermissionMode: state.newSessionPermissionMode ?? lastPermissionMode,
+                ...(!state.activeSessionId && !state.newSessionPermissionMode && { selectedPermissionMode: lastPermissionMode }),
+              }))
+            }
+          }
+          return modelCatalog.useVerifiedAccess(connection, access, host.outsideProjectWorkspaceRoot)
+        }).catch(error => {
           if (isCurrent() && (!isRetryableSessionConnectionError(error) || get().modelCatalogStatus !== "ready"))
             modelCatalog.reset("error")
         })
@@ -162,9 +178,10 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
             selectedModel: state.selectedModel,
             selectedProvider: state.selectedProvider,
             selectedPermissionMode: state.selectedPermissionMode,
-          } : state.newSessionModes.permissionMode ? { selectedPermissionMode: state.newSessionModes.permissionMode } : {}),
+          } : state.newSessionPermissionMode ? { selectedPermissionMode: state.newSessionPermissionMode } : {}),
         }
       })
+      if (!runtimeReady) void modelCatalog.refresh()
       const lists = received
       if (lists.projects.length) {
         void (async () => {
@@ -362,7 +379,7 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
     restoreComposerRecovery,
     refreshBootstrap: () => refresh(),
     refreshSidebar: () => refresh(false, undefined, true),
-    refreshModelCatalog: () => modelCatalog.refresh(),
+    refreshModelCatalog: () => modelCatalog.refresh(true),
   }
 }
 

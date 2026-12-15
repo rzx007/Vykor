@@ -244,7 +244,7 @@ it("creates and sends a temporary conversation through the real SDK without pers
   expect(created.body?.clientID).toMatch(/^[a-f0-9-]{36}$/)
   await edit('textarea[aria-label="消息"]', "temporary user input", temporaryPanel())
   await click("发送", temporaryPanel())
-  await until(() => expect(temporaryPanel()?.textContent).toContain("消息已受理"))
+  await until(() => expect(temporaryPanel()?.querySelector("textarea")?.value).toBe(""))
   await until(() => expect(temporaryPanel()?.textContent).toContain("Fixture model reply"))
   expect(requests.filter(request => request.path === `/sessions/${created.body!.id}/prompts`)).toHaveLength(1)
   expect(Object.values(localStorage).join(" ")).not.toContain("temporary user input")
@@ -257,15 +257,15 @@ it("creates and sends a temporary conversation through the real SDK without pers
 it("reconciles lost creation and close replies before repeating an effect", async () => {
   dropped = "/sessions/temporary"
   await click("临时聊天")
-  await until(() => expect(container.textContent).toContain("创建结果待核对"))
+  await until(() => expect(container.textContent).toContain("临时聊天暂未打开"))
   const created = requests.find(request => request.path === "/sessions/temporary" && request.method === "POST")!
-  await click("核对临时创建")
+  await click("重试打开")
   await until(() => expect(temporaryPanel()).not.toBeNull())
   expect(requests.filter(request => request.path === "/sessions/temporary" && request.method === "POST")).toHaveLength(1)
   dropped = `/sessions/${created.body!.id}/temporary/destroy`
   await click("关闭临时聊天")
-  await until(() => expect(container.textContent).toContain("关闭结果待核对"))
-  await click("核对临时关闭")
+  await until(() => expect(container.textContent).toContain("临时聊天暂未关闭"))
+  await click("重试关闭")
   await until(() => expect(container.querySelector('[aria-label="本页临时聊天"]')).toBeNull())
   expect(requests.filter(request => request.path === `/sessions/${created.body!.id}/temporary/destroy`)).toHaveLength(1)
 })
@@ -273,30 +273,30 @@ it("reconciles lost creation and close replies before repeating an effect", asyn
 it("keeps a lost creation with its old owner after changing credentials", async () => {
   dropped = "/sessions/temporary"
   await click("临时聊天")
-  await until(() => expect(container.textContent).toContain("创建结果待核对"))
+  await until(() => expect(container.textContent).toContain("临时聊天暂未打开"))
   const original = requests.find(request => request.path === "/sessions/temporary" && request.method === "POST")!.body!
   await connect(await issue())
-  await click("核对临时创建")
+  await click("重试打开")
   await until(() => expect(container.textContent).toContain("客户端身份已变化"))
   expect(requests.filter(request => request.path === "/sessions/temporary" && request.method === "POST")).toHaveLength(1)
   expect(await savedSession(String(original.id))).toBeDefined()
   await click("关闭临时聊天")
-  await until(() => expect(container.textContent).toContain("关闭结果待核对"))
+  await until(() => expect(container.textContent).toContain("临时聊天暂未关闭"))
   expect(await savedSession(String(original.id))).toBeDefined()
 })
 
 it("does not recreate a lost request after switching to another daemon library", async () => {
   dropped = "/sessions/temporary"
   await click("临时聊天")
-  await until(() => expect(container.textContent).toContain("创建结果待核对"))
+  await until(() => expect(container.textContent).toContain("临时聊天暂未打开"))
   const original = requests.find(request => request.path === "/sessions/temporary" && request.method === "POST")!.body!
   const otherDirectory = mkdtempSync(join(tmpdir(), "vykor-web-other-library-"))
   const other = await startFixture(otherDirectory)
   additionalServers.push({ process: other.process, directory: otherDirectory })
   await edit('input[type="url"]', other.url)
   await connect(await issue(other.url, other.projectId))
-  await click("核对临时创建")
-  await until(() => expect(container.textContent).toMatch(/创建结果待核对。会话库.*变化/))
+  await click("重试打开")
+  await until(() => expect(container.textContent).toMatch(/临时聊天暂未打开。会话库.*变化/))
   expect(requests.filter(request => request.path === "/sessions/temporary" && request.method === "POST")).toHaveLength(1)
   expect(await savedSession(String(original.id))).toBeDefined()
 })
@@ -354,12 +354,13 @@ it("renames, pins, configures, forks, archives and deletes through the same ordi
   await until(async () => expect((await savedSession("parent"))?.title).toBe("Renamed parent"))
   await click("置顶会话")
   await until(async () => expect((await savedSession("parent"))?.metadata.desktop).toMatchObject({ pinnedAt: expect.any(Number) }))
+  expect(container.querySelector('select[aria-label="工作模式"]')).toBeNull()
   await act(() => {
-    const select = container.querySelector<HTMLSelectElement>('select[aria-label="工作模式"]')!
-    select.value = "plan"
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="审批模式"]')!
+    select.value = "ask"
     select.dispatchEvent(new Event("change", { bubbles: true }))
   })
-  await until(async () => expect((await savedSession("parent"))?.metadata.runtime).toMatchObject({ workMode: "plan" }))
+  await until(async () => expect((await savedSession("parent"))?.metadata.runtime).toMatchObject({ approvalMode: "ask" }))
   await click("分支会话")
   await until(() => expect(requests.some(request => request.path === "/sessions/parent/fork-persistent")).toBe(true))
   const fork = requests.find(request => request.path === "/sessions/parent/fork-persistent")!
@@ -380,8 +381,8 @@ it("offers the original pending edit even when its source message is no longer v
     items: [{ type: "text", text: "Original edited content" }], attachments: [] }
   localStorage.setItem(`vykor.web.operations.v1:${encodeURIComponent(access.libraryID!)}:parent:edit:${id}`, JSON.stringify({ kind: "edit", input: original }))
   await click("Parent conversation")
-  await until(() => expect([...container.querySelectorAll("button")].some(button => button.textContent === "核对原编辑")).toBe(true))
-  await click("核对原编辑")
+  await until(() => expect([...container.querySelectorAll("button")].some(button => button.textContent === "重试编辑")).toBe(true))
+  await click("重试编辑")
   await until(() => expect(requests.find(request => request.path === "/sessions/parent/prompts/latest/edit")?.body).toMatchObject({
     id, sourceMessageId: "old-source", items: [{ type: "text", text: "Original edited content" }],
   }))
@@ -396,15 +397,15 @@ it("allows a fresh goal request after a stale revision is confirmed failed", asy
   await readGoal(other)
   await edit('input[aria-label="目标 token 预算"]', "100", other)
   await click("更新目标预算", other)
-  await until(() => expect(other.textContent).toContain("目标请求已核实"))
+  await until(() => expect(other.textContent).toContain("目标已更新"))
   await edit('input[aria-label="目标 token 预算"]', "200")
   await click("更新目标预算")
   await until(() => expect(container.textContent).toContain("目标已变化"))
   const previous = requests.filter(request => request.path.endsWith("/goals/fixture-goal/actions")).at(-1)!.body!
-  await click("核对原目标请求")
+  await click("重试目标操作")
   await until(() => expect([...container.querySelectorAll("button")].find(button => button.textContent === "更新目标预算")?.disabled).toBe(false))
   await click("更新目标预算")
-  await until(() => expect(container.textContent).toContain("目标请求已核实"))
+  await until(() => expect(container.textContent).toContain("目标已更新"))
   const latest = requests.filter(request => request.path.endsWith("/goals/fixture-goal/actions")).at(-1)!.body!
   expect(latest.requestId).not.toBe(previous.requestId)
   expect(Number(latest.expectedRevision)).toBeGreaterThan(Number(previous.expectedRevision))
@@ -425,17 +426,17 @@ it("keeps page A's lost goal request after page B confirms its own request and A
   await readGoal(other)
   await edit('input[aria-label="目标 token 预算"]', "200", other)
   await click("更新目标预算", other)
-  await until(() => expect(other.textContent).toContain("目标请求已核实"))
+  await until(() => expect(other.textContent).toContain("目标已更新"))
   await act(() => root.unmount())
   root = createRoot(container)
   await act(() => root.render(<WebSessionShell />))
   await edit('input[type="url"]', url)
   await connect(token)
   await click("Parent conversation")
-  await until(() => expect([...container.querySelectorAll("button")].some(button => button.textContent === "核对原目标请求")).toBe(true))
+  await until(() => expect([...container.querySelectorAll("button")].some(button => button.textContent === "重试目标操作")).toBe(true))
   const posts = requests.filter(request => request.path.endsWith("/goals/fixture-goal/actions")).length
-  await click("核对原目标请求")
-  await until(() => expect(container.textContent).toContain("目标请求已核实"))
+  await click("重试目标操作")
+  await until(() => expect(container.textContent).toContain("目标已更新"))
   expect(requests.filter(request => request.path.endsWith("/goals/fixture-goal/actions"))).toHaveLength(posts)
   expect(requests.some(request => request.path.endsWith("/goal-requests/" + original.requestId))).toBe(true)
 })
@@ -457,7 +458,7 @@ it("keeps page A's original fork ID after page B confirms a different fork", asy
   expect(second.forkID).not.toBe(original.forkID)
   await reopenPrimary()
   await until(() => expect(container.querySelector(`[data-operation-id="${original.forkID}"]`)).not.toBeNull())
-  await click("核对原分支")
+  await click("重试创建分支")
   await until(() => expect(container.querySelector(`section[data-session-id="${original.forkID}"]`)).not.toBeNull())
   expect(requests.filter(request => request.path.endsWith("/fork-persistent")).at(-1)!.body!.forkID).toBe(original.forkID)
   await until(async () => expect(await savedSession(String(second.forkID))).toBeDefined())
@@ -478,13 +479,13 @@ it("keeps page A's original edit ID and source after page B edits the replacemen
   const original = requests.filter(request => request.path.endsWith("/prompts/latest/edit")).at(-1)!.body!
   await until(() => expect(other.textContent).toContain("Page A original edit"))
   await editLatest("Page B replacement edit", other)
-  await until(() => expect(other.textContent).toContain("编辑已受理"))
+  await until(() => expect(other.textContent).toContain("已提交修改"))
   const second = requests.filter(request => request.path.endsWith("/prompts/latest/edit")).at(-1)!.body!
   expect(second.id).not.toBe(original.id)
   await reopenPrimary()
   await until(() => expect(container.querySelector(`[data-operation-id="${original.id}"]`)).not.toBeNull())
   expect(container.querySelector(`[data-operation-id="${second.id}"]`)).toBeNull()
-  await click("核对原编辑")
+  await click("重试编辑")
   await until(() => expect(requests.filter(request => request.path.endsWith("/prompts/latest/edit"))).toHaveLength(3))
   expect(requests.filter(request => request.path.endsWith("/prompts/latest/edit")).at(-1)!.body).toMatchObject(original)
 })

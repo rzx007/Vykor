@@ -81,19 +81,27 @@ export function ProviderSettings(): React.JSX.Element {
   const [testTarget, setTestTarget] = useState<DesktopProviderInfo | null>(null)
   const [testModel, setTestModel] = useState("")
 
+  const refreshDefaults = useCallback(async () => {
+    if (!platform || !signal || signal.aborted) return
+    const [defaults] = await Promise.all([
+      readProviderDefaults(platform.providers, { signal }),
+      useDesktopSessionStore.getState().refreshModelCatalog(),
+    ])
+    if (!signal.aborted) setDefaults(defaults)
+  }, [platform, signal])
+
   const load = useCallback(async (): Promise<void> => {
     if (!service || !platform || !signal || signal.aborted) return
     setLoading(true)
     try {
       setSnapshot(await service.snapshot({ refresh: true }))
-      setDefaults(await readProviderDefaults(platform.providers, { signal }))
-      await useDesktopSessionStore.getState().refreshBootstrap()
+      await refreshDefaults()
     } catch (loadError) {
       if (!signal.aborted) toast.error(errorMessage(loadError))
     } finally {
       if (!signal.aborted) setLoading(false)
     }
-  }, [service, platform, signal])
+  }, [service, platform, signal, refreshDefaults])
 
   useEffect(() => {
     setSnapshot(null)
@@ -174,12 +182,6 @@ export function ProviderSettings(): React.JSX.Element {
         .includes(query)
     )
   }, [additionalAvailableProviders, providerQuery])
-
-  const refreshDefaults = async () => {
-    if (!platform || !signal || signal.aborted) return
-    setDefaults(await readProviderDefaults(platform.providers, { signal }))
-    await useDesktopSessionStore.getState().refreshBootstrap()
-  }
 
   const runMutation = async (
     providerName: string,

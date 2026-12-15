@@ -431,7 +431,7 @@ describe("BUNDLED_SKILLS", () => {
       expect(s.description).toBeTruthy();
       expect(s.content.trim().length).toBeGreaterThan(0);
       expect(s.source).toBe("bundled");
-      expect(s.userInvocable).toBe(true);
+      expect(s.userInvocable).toBe(s.name !== "plan");
       expect(s.disableModelInvocation).toBe(false);
     }
   });

@@ -173,13 +173,13 @@ describe("desktop session store integration races", () => {
     await vi.waitFor(() => expect(rejectSend).toBeTypeOf("function"))
     rejectSend(new Error("old request failed"))
 
-    await expect(request).rejects.toThrow("发送结果待核对")
+    await expect(request).rejects.toThrow("暂时无法确认消息是否送达，请重试")
     expect(
       Object.values(
         useDesktopSessionStore.getState().sessionRuntimes["session-old"]
           ?.pendingPromptSubmissions ?? {}
       )
-    ).toContainEqual(expect.objectContaining({ phase: "failed", error: "发送结果待核对。" }))
+    ).toContainEqual(expect.objectContaining({ phase: "failed", error: "暂时无法确认消息是否送达，请重试。" }))
     expect(useDesktopSessionStore.getState().sessionRuntimes["session-new"]).toBeUndefined()
   })
 })

@@ -215,7 +215,7 @@ export class SessionReadResource {
 
   async composerCatalog({ projectId, sessionID }: WorkspaceTarget, options: RequestOptions = {}) {
     await this.requireOrdinaryFeature(ORDINARY_SESSION_OPERATIONS_FEATURE, options.signal);
-    return this.transport.request<{ commands: CommandCatalogEntry[]; plugins: PluginCatalogEntry[]; contextUsage?: unknown }>(
+    return this.transport.request<{ commands: CommandCatalogEntry[]; plugins: PluginCatalogEntry[]; approvalMode?: ApprovalMode; contextUsage?: unknown }>(
       "/session-sidebar/composer-catalog", { ...options, query: { projectId, sessionId: sessionID } },
     );
   }

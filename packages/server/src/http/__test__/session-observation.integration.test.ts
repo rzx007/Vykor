@@ -17,10 +17,10 @@ it.each([
   { policy: "session deny", visible: false, deniedTools: undefined, runtime: { disallowedTools: ["SessionObserve"] } },
   { policy: "session allowlist", visible: false, deniedTools: undefined, runtime: { allowedTools: ["Read"] } },
   { policy: "coordinator", visible: false, deniedTools: undefined, runtime: { sessionMode: "coordinator" } },
-  { policy: "switches to plan", visible: true, deniedTools: undefined, runtime: {} },
+  { policy: "legacy read-only", visible: false, deniedTools: undefined, runtime: { workMode: "plan" } },
 ])("limits SessionObserve to the authorized HTTP Run and its tool policy ($policy)", async ({ policy, visible, deniedTools, runtime }) => {
   const hasCustomTool = policy === "custom name collision";
-  const switchesToPlan = policy === "switches to plan";
+  const readOnly = policy === "legacy read-only";
   const directory = mkdtempSync(join(tmpdir(), "vk-session-observation-"));
   const targetSessionId = "observation-target";
   const sourceSessionId = "observation-source";
@@ -34,14 +34,11 @@ it.each([
   const sourceClient: StreamingMessageClient = {
     async *streamMessage(params) {
       sourceRequests.push({ ...params, messages: structuredClone(params.messages) });
-      if (sourceRequests.length === 1 || (switchesToPlan && sourceRequests.length === 2)) {
-        if (sourceRequests.length === 1) await targetAdvanced;
-        const enterPlan = switchesToPlan && sourceRequests.length === 1;
+      if (sourceRequests.length === 1) {
+        await targetAdvanced;
         yield {
           type: "tool_use_start",
-          toolUse: enterPlan
-            ? { type: "tool_use", id: "plan", name: "EnterPlanMode", input: {} }
-            : { type: "tool_use", id: "observe", name: "SessionObserve", input: { timeoutMs: 100 } },
+          toolUse: { type: "tool_use", id: "observe", name: "SessionObserve", input: { timeoutMs: 100 } },
         };
         yield { type: "complete", stopReason: "tool_use" };
         return;
@@ -62,7 +59,7 @@ it.each([
       model: "test-model",
       apiFormat: "openai",
       maxTurns: 3,
-      permission: { mode: switchesToPlan ? "full_access" : "ask", deniedTools },
+      permission: { mode: readOnly ? "full_access" : "ask", deniedTools },
       plugins: { enabled: false },
       memory: { enabled: false },
       sandbox: { enabled: false },
@@ -125,13 +122,8 @@ it.each([
 
     const advertised = sourceRequests[0]?.tools?.some(tool => tool.name === "SessionObserve") ?? false;
     expect(advertised).toBe(visible);
-    if (switchesToPlan) {
-      const plan = sourceRequests[1]?.messages.find(message => message.type === "tool_result" && message.toolUseId === "plan");
-      expect(plan).toBeDefined();
-      expect(plan?.isError).not.toBe(true);
-    }
-    const result = sourceRequests[switchesToPlan ? 2 : 1]?.messages.find(message => message.type === "tool_result" && message.toolUseId === "observe");
-    if (!visible || switchesToPlan) {
+    const result = sourceRequests[1]?.messages.find(message => message.type === "tool_result" && message.toolUseId === "observe");
+    if (!visible) {
       expect(result).toBeDefined();
       expect(result?.isError).toBe(true);
       expect(JSON.stringify(result)).not.toContain(pinnedRunId);
@@ -171,7 +163,7 @@ it.each([
   { policy: "explicit deny" },
   { policy: "source already bound to a channel" },
   { policy: "source rebound before approval", decision: "approved" },
-  { policy: "revoked at runtime" },
+  { policy: "legacy read-only" },
 ] as const)("applies ordinary tool permissions to SessionLookup ($policy)", async scenario => {
   const directory = mkdtempSync(join(tmpdir(), "vk-session-discovery-"));
   const sourceSessionId = "lookup-source";
@@ -180,7 +172,7 @@ it.each([
   const privateReply = "private target reply";
   const explicitAllow = scenario.policy === "explicit allow over a same-name custom tool";
   const explicitDeny = scenario.policy === "explicit deny";
-  const switchToPlan = scenario.policy === "revoked at runtime";
+  const readOnly = scenario.policy === "legacy read-only";
   const alreadyBound = scenario.policy === "source already bound to a channel";
   const rebound = scenario.policy === "source rebound before approval";
   const decision = "decision" in scenario ? scenario.decision : undefined;
@@ -191,7 +183,7 @@ it.each([
     settings: {
       model: "test-model", apiFormat: "openai", maxTurns: 4,
       permission: {
-        mode: switchToPlan ? "full_access" : "default",
+        mode: readOnly ? "full_access" : "default",
         ...(explicitAllow ? { autoApproveTools: ["SessionLookup"] } : {}),
         ...(explicitDeny ? { deniedTools: ["SessionLookup"] } : {}),
       },
@@ -202,12 +194,7 @@ it.each([
         async *streamMessage(params) {
           if (context.session.id === sourceSessionId) {
             requests.push({ ...params, messages: structuredClone(params.messages) });
-            if (switchToPlan && requests.length === 1) {
-              yield { type: "tool_use_start", toolUse: { type: "tool_use", id: "plan", name: "EnterPlanMode", input: {} } };
-              yield { type: "complete", stopReason: "tool_use" };
-              return;
-            }
-            if (requests.length === (switchToPlan ? 2 : 1)) {
+            if (requests.length === 1) {
               yield { type: "tool_use_start", toolUse: { type: "tool_use", id: "lookup", name: "SessionLookup", input: { query: "桌面" } } };
               yield { type: "complete", stopReason: "tool_use" };
               return;
@@ -246,7 +233,10 @@ it.each([
     };
     const awaitRun = (sessionId: string, runId: string) => server.application.runControl.awaitRun(sessionId, runId, { timeoutMs: 15_000 });
     for (const [id, title] of [[targetSessionId, "桌面   打包. 保留标点"], [sourceSessionId, "Lookup"]]) {
-      const response = await post("/sessions", { id, title, cwd: directory, model: "test-model" });
+      const response = await post("/sessions", {
+        id, title, cwd: directory, model: "test-model",
+        ...(readOnly && id === sourceSessionId ? { metadata: { runtime: { workMode: "plan" } } } : {}),
+      });
       expect(response.status, await response.text()).toBe(201);
     }
     const targetRun = await submit(targetSessionId, privatePrompt, "target-prompt");
@@ -263,7 +253,7 @@ it.each([
     expect((await submit(sourceSessionId, "Check the progress of 桌面.", "lookup-prompt")).id).toBe(sourceRun.id);
     await expect.poll(() => requests.length, { timeout: 5_000 }).toBeGreaterThan(0);
     expect(requests[0]?.tools?.some(tool => tool.name === "SessionObserve")).toBe(false);
-    expect(requests[0]?.tools?.some(tool => tool.name === "SessionLookup")).toBe(!explicitDeny && !alreadyBound);
+    expect(requests[0]?.tools?.some(tool => tool.name === "SessionLookup")).toBe(!explicitDeny && !alreadyBound && !readOnly);
     if (decision) {
       const pending = () => server.store.permissions.list({ sessionId: sourceSessionId, status: "pending" });
       await expect.poll(() => pending().map(request => request.toolName), { timeout: 5_000 }).toEqual(["SessionLookup"]);
@@ -277,9 +267,6 @@ it.each([
       if (decision === "approved") expect(reply.request).toMatchObject({ decision: "once" });
     }
     expect(await awaitRun(sourceSessionId, sourceRun.id)).toMatchObject({ status: "completed" });
-    if (switchToPlan) {
-      expect(requests[1]?.messages.find(message => message.type === "tool_result" && message.toolUseId === "plan")?.isError).not.toBe(true);
-    }
     const result = requests.at(-1)?.messages.find(message => message.type === "tool_result" && message.toolUseId === "lookup");
     expect(result).toBeDefined();
     if ((decision === "approved" && !rebound) || explicitAllow) {

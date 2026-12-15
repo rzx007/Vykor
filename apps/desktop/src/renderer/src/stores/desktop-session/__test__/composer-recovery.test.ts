@@ -29,7 +29,7 @@ describe("composer recovery", () => {
     } })
     const store = useDesktopSessionStore.getState
     useDesktopSessionStore.setState({ activeSessionId: "s", sessionView: emptySessionView("s") })
-    await expect(sendOrdinaryFixtureMessage("做成可筛选的表格")).rejects.toMatchObject({ message: "发送结果待核对。", cause: { message: "offline" } })
+    await expect(sendOrdinaryFixtureMessage("做成可筛选的表格")).rejects.toMatchObject({ message: "暂时无法确认消息是否送达，请重试。", cause: { message: "offline" } })
     const original = sendPrompt.mock.calls[0]![0]
     expect(original.interactiveUiEnabled).toBe(true)
     enabled = false
@@ -123,7 +123,7 @@ describe("composer recovery", () => {
     const store = useDesktopSessionStore.getState
     connectSessionCreationFixture()
     const starting = store().startSession("打开记事本")
-    const outcome = switched ? expect(starting).rejects.toThrow(/原会话选择/) : starting
+    const outcome = switched ? expect(starting).rejects.toThrow(/已切换聊天/) : starting
     await vi.waitFor(() => expect(openTemporary).toHaveBeenCalledWith(sessionId))
     store().applySessionUpdate(emptySessionView(sessionId, 5))
     if (switched) {
@@ -183,7 +183,7 @@ describe("composer recovery", () => {
     const checkPromptAccepted = vi.fn().mockResolvedValue(false)
     stubOrdinaryPromptWindow({ desktop: { businessData: businessDataFixture, sessions: { sendPrompt, checkPromptAccepted } } })
     useDesktopSessionStore.setState({ activeSessionId: "s", sessionView: emptySessionView("s") })
-    await expect(sendOrdinaryFixtureMessage("hello")).rejects.toMatchObject({ message: "发送结果待核对。", cause: { message: "offline" } })
+    await expect(sendOrdinaryFixtureMessage("hello")).rejects.toMatchObject({ message: "暂时无法确认消息是否送达，请重试。", cause: { message: "offline" } })
     const id = sendPrompt.mock.calls[0]![0].id
     vi.spyOn(businessDataFixture, "write").mockImplementation(async () => {
       throw new Error("quota")
@@ -407,7 +407,7 @@ describe("composer recovery", () => {
     const id = sendPrompt.mock.calls[0]![0].id
     useDesktopSessionStore.getState().dismissPromptSubmission(id)
     await expect(sendOrdinaryFixtureMessage("hello")).rejects.toMatchObject({
-      message: "发送结果仍待核对，请连接原会话库后重试。", cause: { message: "still offline" },
+      message: "连接尚未恢复，请稍后重试。", cause: { message: "still offline" },
     })
     expect(sendPrompt).toHaveBeenCalledTimes(1)
     expect(

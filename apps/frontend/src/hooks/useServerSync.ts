@@ -7,7 +7,6 @@ import {
   createInitialClientState,
   readSessionRuntimeConfig,
   normalizeApprovalMode,
-  isWorkMode,
   readSessionModelUsage,
   selectSessionModelRetry,
   type ModelProviderInfo,
@@ -60,13 +59,11 @@ const PRESENTATION_LOADING_TEXT = "Loading...";
 export function useServerSync(config: FrontendConfig, onError?: (message: string) => void): TuiSessionController {
   const daemon = config.daemon;
   const initialApprovalMode = normalizeApprovalMode(daemon?.approvalMode ?? daemon?.permissionMode) ?? "ask";
-  const initialWorkMode = isWorkMode(daemon?.workMode) ? daemon.workMode : daemon?.permissionMode === "plan" ? "plan" : "execute";
   const [clientState, setClientState] = useState<VykorClientState>(() => createInitialClientState());
   const [activeSessionId, setActiveSessionId] = useState<string | undefined>();
   const [status, setStatus] = useState<Record<string, unknown>>({
     approval_mode: initialApprovalMode,
     permission_mode: initialApprovalMode,
-    work_mode: initialWorkMode,
     model: daemon?.model ?? "default",
     session_mode: statusSessionMode(daemon?.sessionMode),
     ...(typeof daemon?.maxTurns === "number" ? { max_turns: daemon.maxTurns } : {}),
@@ -96,7 +93,6 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
   const defaultRuntimeRef = useRef<DefaultRuntimeSettings>({
     model: daemon?.model ?? "default",
     approvalMode: initialApprovalMode,
-    workMode: initialWorkMode,
   });
   const nextSessionModeRef = useRef<"coordinator" | "direct">(statusSessionMode(daemon?.sessionMode));
   const statusRef = useRef(status);
@@ -457,7 +453,6 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
         cwd: session.cwd,
         approval_mode: normalizeApprovalMode(runtime.approvalMode) ?? "ask",
         permission_mode: normalizeApprovalMode(runtime.approvalMode) ?? "ask",
-        work_mode: runtime.workMode ?? "execute",
         ...(typeof runtime.maxTurns === "number" ? { max_turns: runtime.maxTurns } : {}),
         session_mode: statusSessionMode(runtime.sessionMode),
       }));
@@ -519,12 +514,9 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
         const pluginsEnabled = daemon.pluginsEnabled ?? defaults.pluginsEnabled;
         const approvalMode = normalizeApprovalMode(daemon.approvalMode ?? daemon.permissionMode)
           ?? defaults.approvalMode;
-        const workMode = isWorkMode(daemon.workMode) ? daemon.workMode
-          : daemon.permissionMode === "plan" ? "plan" : defaults.workMode;
         defaultRuntimeRef.current = {
           model,
           approvalMode,
-          workMode,
           pluginsEnabled,
           ...(provider ? { provider } : {}),
         };
@@ -537,7 +529,6 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
           cwd,
           approval_mode: approvalMode,
           permission_mode: approvalMode,
-          work_mode: workMode,
           max_turns: maxTurns,
           session_mode: statusSessionMode(daemon?.sessionMode),
         }));
@@ -561,7 +552,7 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
       clientRef.current = null;
       adminRef.current = null;
     };
-  }, [activateSession, daemon?.cwd, daemon?.maxTurns, daemon?.model, daemon?.approvalMode, daemon?.workMode, daemon?.permissionMode, daemon?.pluginsEnabled, daemon?.sessionMode, daemon?.token, daemon?.url, reportError]);
+  }, [activateSession, daemon?.cwd, daemon?.maxTurns, daemon?.model, daemon?.approvalMode, daemon?.permissionMode, daemon?.pluginsEnabled, daemon?.sessionMode, daemon?.token, daemon?.url, reportError]);
 
   useEffect(() => {
     const client = clientRef.current;
@@ -688,7 +679,6 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
         baseUrl: defaultRuntimeRef.current.baseUrl,
         apiFormat: defaultRuntimeRef.current.apiFormat,
         approvalMode: statusRef.current.approval_mode ?? statusRef.current.permission_mode ?? initialApprovalMode,
-        workMode: statusRef.current.work_mode ?? initialWorkMode,
         maxTurns: statusRef.current.max_turns ?? daemon?.maxTurns,
         sessionMode: nextSessionModeRef.current,
         pluginsEnabled: defaultRuntimeRef.current.pluginsEnabled,
@@ -706,7 +696,7 @@ export function useServerSync(config: FrontendConfig, onError?: (message: string
       pendingNewSessionTitleRef.current = undefined;
       return session;
     },
-    [activateSession, daemon?.cwd, daemon?.maxTurns, daemon?.model, daemon?.approvalMode, daemon?.workMode, daemon?.permissionMode, daemon?.pluginsEnabled, daemon?.sessionMode],
+    [activateSession, daemon?.cwd, daemon?.maxTurns, daemon?.model, daemon?.approvalMode, daemon?.permissionMode, daemon?.pluginsEnabled, daemon?.sessionMode],
   );
 
   useEffect(() => {

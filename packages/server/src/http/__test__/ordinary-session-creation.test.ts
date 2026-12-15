@@ -53,12 +53,13 @@ it("allocates separate managed directories for concurrent projectless sessions a
 
 it("persists an offered reasoning effort and independent session modes regardless of the workspace default", async () => {
   const root = mkdtempSync(join(tmpdir(), "vykor-ordinary-modes-"));
+  let connected = true;
   const providers = [{ name: "provider", displayName: "Provider", models: [{
     id: "test", label: "Test", provider: "Provider", providerName: "provider", reasoningEfforts: ["high"],
   }] }];
   const server = new VykorHttpServer({ storePath: join(root, "sessions.db"), token: "instance", logger: () => {},
     getSettingsForCwd: async () => ({ model: "test", provider: "provider", permission: { mode: "auto_review" } }) as never,
-    services: { model: { list: options => options?.preferLocal ? [] : providers } },
+    services: { model: { list: options => options?.preferLocal || !connected ? [] : providers } },
   });
   await server.listen();
   const { call, grant } = requests(() => server);
@@ -75,6 +76,13 @@ it("persists an offered reasoning effort and independent session modes regardles
     const elevated = { ...input, id: "ordinary-" + randomUUID(), permissionMode: "full_access" };
     expect((await call("/sessions", token, elevated)).status).toBe(201);
     expect(server.store.sessions.get(elevated.id)?.metadata.runtime).toMatchObject({ approvalMode: "full_access" });
+    connected = false;
+    const unavailable = await call("/sessions", token, input);
+    connected = true;
+    expect(unavailable.status).toBe(400);
+    expect(await unavailable.json()).toMatchObject({ details: { field: "model", reason: "unavailable" } });
+    expect(server.store.sessions.getOrdinaryCreation(input.id)).toBeUndefined();
+    expect((await call("/sessions", token, { ...input, provider: "disconnected" })).status).toBe(400);
     expect((await call("/sessions", token, { ...input, effort: "unsupported" })).status).toBe(400);
     expect((await call("/sessions", token, input)).status).toBe(201);
     expect(server.store.sessions.get(input.id)?.metadata.runtime).toMatchObject({

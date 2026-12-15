@@ -83,7 +83,6 @@ skill 经 command catalog 以 template 形式出现。
 | --------------- | -------------------------------------------------------------------------------------- |
 | `/config`       | `show \| set KEY VALUE`                                                                |
 | `/permissions`  | 权限模式 `default \| plan \| full_auto`                                                |
-| `/plan`         | plan 模式 `on \| off`                                                                  |
 | `/output-style` | 输出样式 `show \| list \| NAME`（default/minimal/codex + 用户自定义，REPL/TUI 热切换） |
 | `/theme`        | 主题 `show \| list \| set NAME`                                                        |
 

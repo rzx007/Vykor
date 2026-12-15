@@ -361,7 +361,7 @@ it("keeps ordinary read and prompt refusals on the scoped connection", async () 
 
     await getState().openSession("allowed")
     await expect(getState().sendMessage("refused prompt")).rejects.toMatchObject({
-      message: "发送结果待核对。",
+      message: "暂时无法确认消息是否送达，请重试。",
       cause: { message: "send denied", status: 403 },
     })
     expect(writes).toBe(1)
@@ -410,7 +410,7 @@ it("creates with composer options and submits rich content on the same scoped SD
     const attachments = [{ draftId: "draft-image", taskId: "upload", assetId: "asset-image", displayName: "image.png", sizeBytes: 45,
       status: "ready" as const, mediaType: "image/png", declaredMediaType: "image/png", bytesUploaded: 45, progress: null }]
     useDesktopSessionStore.setState({ selectedModel: "test-model", selectedEffort: "high", workspaceMode: "outside_project",
-      newSessionModes: { permissionMode: "ask", workMode: "plan" },
+      newSessionPermissionMode: "ask",
       composerDraftsByScope: { "new-conversation": { document, attachments, browserAnnotations: [{
         id: "annotation", pageUrl: "http://127.0.0.1/", target: "Preview", selector: "#preview", comment: "a Browser comment",
         locatorKind: "unique-id", tagName: "section", role: "region", name: "Preview",
@@ -424,8 +424,9 @@ it("creates with composer options and submits rich content on the same scoped SD
     expect(await starting).toBe(sessionId)
     expect(received).toHaveLength(2)
     expect(received[0]).toMatchObject({ id: sessionId, libraryID: "fixture-library", model: "test-model", effort: "high",
-      permissionMode: "ask", workMode: "plan", location: "current",
+      permissionMode: "ask", location: "current",
     })
+    expect(received[0]).not.toHaveProperty("workMode")
     expect(received[1]).toMatchObject({ id: expect.stringMatching(/^ordinary-/), libraryID: "fixture-library",
       interactiveUiEnabled: true, attachmentDraftIDs: ["draft-image"], attachments: [{ assetId: "asset-image" }],
       items: [{ type: "capability", pluginId: "plugin" }, { type: "text", text: "Inspect this" },

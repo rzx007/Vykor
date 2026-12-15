@@ -1610,7 +1610,6 @@ export class QueryEngine implements IQueryEngine {
       cwd: this.cwd, sessionId: this.sessionId, environment: this.options.executionEnvironment,
       toolUse, toolAttemptId, toolRegistry, signal, execution, requestConfiguration, toolDiscovery,
       permissionChecker: this.permissionChecker,
-      setPlanMode: this.options.setPlanMode,
       projectInstructions: projectInstructions && this.isTrustedSummary(toolUse, toolRegistry.get(toolUse.name)!, toolRegistry, execution)
         ? projectInstructions : undefined,
       readToolResult: id => {

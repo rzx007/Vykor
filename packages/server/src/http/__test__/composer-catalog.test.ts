@@ -65,7 +65,9 @@ it("builds both composer catalogs from one verified discovery and checks current
     vi.mocked(readFile).mockClear();
     const response = await get("/context/composer-catalog", cwd);
     expect(response.status).toBe(200);
-    const catalog = await response.json();
+    const { approvalMode, ...catalog } = await response.json();
+    expect(approvalMode).toBe("ask");
+    expect(catalog.commands).not.toContainEqual(expect.objectContaining({ name: "/plan" }));
     expect(catalog).not.toHaveProperty("contextUsage");
     expect(catalog.commands).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: "/status", kind: "session" }),

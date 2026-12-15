@@ -138,7 +138,7 @@ type SessionCommandOutcome = "handled" | "unhandled" | "local_ui";
 ```
 
 - `emit`：呈现层唯一出口（系统/通知文案）。
-- `patchStatus`：可选；`/plan` `/provider` 写本地 UI 状态。
+- `patchStatus`：可选；`/provider` 写本地 UI 状态。
 - `cwd`：由宿主解析（`resolveSessionCwd`），不要在共享层读 React refs。
 
 ## 命令归属速查
@@ -149,8 +149,6 @@ type SessionCommandOutcome = "handled" | "unhandled" | "local_ui";
 | Shared session（资源 API） | `/config` `/provider` `/mcp` `/jobs list\|show\|cancel` `/background` `/memory` `/auth` `/context` `/stats` `/agents` `/compact` `/rewind` `/remember` `/dream` `/profile` `/doctor` `/effort` `/fast` `/turns` `/usage` `/cost` `/export` `/output-style` `/init` `/plugin` `/reload-plugins` `/hooks` `/subagents` `/diff` `/branch` `/commit` `/help` `/status` `/version` `/skills` | `dispatchSessionCommand` |
 | Template | 带可校验文件 path 的 project/user/plugin user-invocable skills | 普通 `admitPrompt` + 结构化 Skill/text items；运行时交给原生 Skill 工具。内嵌 bundled Skill 当前不能通过这条用户路径执行 |
 | 禁止 | 通用 `runCommand`、未知 slash 当 prompt | — |
-
-`/plan`：App 无参 toggle 会改写成 `/plan on|off`；共享层只处理 on/off 并 `patchStatus`。
 
 `/models`：TUI 本地弹窗，不进共享 dispatch。没有 active session 时，它改 settings，作为下一条新 session 的默认模型；有 active session 时，它 PATCH `metadata.runtime.model`，daemon 关闭旧 agent，下一轮消息重建并生效。旧的 `PATCH /sessions/:id { model }` 不再支持。
 

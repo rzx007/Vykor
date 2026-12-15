@@ -249,7 +249,7 @@ export default function WebSessionShell(): React.JSX.Element {
             {temporary.creation(projects, navigationRevision.current)}
             {temporary.entries.length > 0 && (
               <div className="mt-3 grid gap-2" aria-label="本页临时聊天">
-                {temporary.entries.map((entry) => (
+                {temporary.entries.filter(entry => entry.session || !entry.busy).map((entry) => (
                   <div
                     key={entry.request.sessionID}
                     data-temporary-id={entry.request.sessionID}
@@ -274,7 +274,7 @@ export default function WebSessionShell(): React.JSX.Element {
                         disabled={entry.busy}
                         onClick={() => void temporary.retry(entry, navigationRevision.current)}
                       >
-                        核对临时创建
+                        重试打开
                       </Button>
                     )}
                     <Button
@@ -298,7 +298,7 @@ export default function WebSessionShell(): React.JSX.Element {
                         })
                       }}
                     >
-                      {entry.closing ? "核对临时关闭" : "关闭临时聊天"}
+                      {entry.closing && !entry.busy ? "重试关闭" : "关闭临时聊天"}
                     </Button>
                     {entry.error && <p role="alert">{entry.error}</p>}
                   </div>

@@ -100,7 +100,7 @@ pnpm --filter @vykor/tools test
 | [src/job/](./src/job/README.md) | 查询或控制宿主管理的后台任务。 |
 | [src/mcp/](./src/mcp/README.md) | 把已连接 MCP 能力包装成模型可调用的工具。 |
 | [src/meta/](./src/meta/README.md) | 提供询问用户、简报、设置、Skill、等待、待办及工具检索。 |
-| [src/mode/](./src/mode/README.md) | 提交计划模式及 Git worktree 相关操作。 |
+| [src/mode/](./src/mode/README.md) | 进入和退出 Git worktree（独立工作目录）。 |
 | [src/notebook/](./src/notebook/README.md) | 读取或修改 Notebook 文档中的单元格。 |
 | [src/ports/](./src/ports/README.md) | 定义工具依赖的配置、权限、文件、渠道、Skill、MCP 和工作流接口。 |
 | [src/schedule/](./src/schedule/README.md) | 向宿主提交计划任务的读取与修改操作。 |

@@ -1,10 +1,11 @@
+import { isRetryableSessionConnectionError } from "@shared/session-types"
 import type { OrdinaryPromptReceipt } from "@rzx/client"
 import type { SidebarConnection } from "./sidebar-query"
 import type { PendingPromptSubmission } from "./types"
 
 export function ordinaryPromptInput(pending: PendingPromptSubmission) {
   if (!pending.recovery && !pending.libraryID)
-    throw new Error("发送记录缺少原会话库，请保留原记录并核对结果。")
+    throw new Error("无法恢复这条消息，请返回原聊天重试。")
   return {
     ...(pending.recovery
       ? { recovery: pending.recovery }
@@ -51,7 +52,7 @@ export async function submitOrdinaryPrompt(
       if (result.status === "admitted") return result
       if (result.status !== "not_admitted") throw new Error("daemon 尚无足够记录。")
     } catch (error) {
-      throw new Error("发送结果仍待核对，请连接原会话库后重试。", { cause: error })
+      throw new Error("连接尚未恢复，请稍后重试。", { cause: error })
     }
   }
   if (!(await options.save())) throw new Error("无法保存发送记录，本次未提交。")
@@ -59,7 +60,7 @@ export async function submitOrdinaryPrompt(
   options.signal?.throwIfAborted()
   const access = await connection.writeAccess(request)
   if (!access.operations.includes("prompt") || !access.operations.includes("prompt.reconcile"))
-    throw new Error("当前连接未开放普通会话发送，原发送记录已保留。")
+    throw new Error("当前连接无法发送消息，草稿已保留。")
   let appContextCaptureID: string | undefined
   if (input.appContextIDs?.length) {
     if (!options.prepareAppContexts) throw new Error("插件上下文的宿主授权已失效，原草稿已保留。")
@@ -73,6 +74,11 @@ export async function submitOrdinaryPrompt(
       request
     )
   } catch (error) {
-    throw new Error("发送结果待核对。", { cause: error })
+    if (isRetryableSessionConnectionError(error) && !options.signal?.aborted) {
+      options.assertCurrent?.()
+      const receipt = await connection.reconcilePrompt(input, request).catch(() => undefined)
+      if (receipt?.status === "admitted") return receipt
+    }
+    throw new Error("暂时无法确认消息是否送达，请重试。", { cause: error })
   }
 }

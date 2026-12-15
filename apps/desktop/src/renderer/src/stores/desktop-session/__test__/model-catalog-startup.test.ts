@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
-import type { OrdinarySessionModels } from "@rzx/client"
+import { VykorApiError, type OrdinarySessionModels } from "@rzx/client"
+import { composerDocument } from "../composer-document"
 import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
 import type { DesktopProject } from "@shared/session-types"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { sidebarQuery } from "../sidebar-query"
 import { useDesktopSessionStore } from "../store"
 import { refreshedBootstrap, resetDesktopSessionStore, sidebarFixture } from "../store-test-fixtures"
 
@@ -130,30 +132,92 @@ describe("new conversation model catalog startup", () => {
     }
   })
 
-  it("loads the newly selected project's catalog and discards the preceding project's late result", async () => {
-    stubStartup({ projects: [projectA, projectB], models: () => catalog() })
+  it("can submit the selected model while a provider refresh is pending and keeps the draft on rejection", async () => {
+    const request = stubStartup({ projects: [projectA, projectB], models: () => catalog() })
     await store().initialize()
     await vi.waitFor(() => expect(store().selectedModel).toBe(codex.id))
-    resetDesktopSessionStore()
-
-    const first = Promise.withResolvers<Response>()
-    const second = Promise.withResolvers<Response>()
-    const request = stubStartup({ projects: [projectA, projectB], models: scope => scope === projectA.id ? first.promise : second.promise })
+    await store().selectProject(projectB)
+    await store().selectModel(store().models[1])
+    const fresh = Promise.withResolvers<Response>()
+    request.mockImplementation(() => fresh.promise)
+    const refresh = store().refreshModelCatalog()
     try {
-      await store().initialize()
-      await vi.waitFor(() => expect(request).toHaveBeenCalledWith(projectA.id))
-      expect(store().selectedModel).toBe(codex.id)
-      await store().selectProject(projectB)
-      await vi.waitFor(() => expect(request).toHaveBeenCalledWith(projectB.id))
-      expect(store()).toMatchObject({ modelCatalogStatus: "loading", models: [] })
-      second.resolve(catalog(other))
-      await vi.waitFor(() => expect(store().defaultModel).toBe(other.id))
-      first.resolve(catalog())
-      await new Promise(resolve => setTimeout(resolve, 0))
-      expect(store().defaultModel).toBe(other.id)
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+      const connection = sidebarQuery.connection!
+      vi.spyOn(connection, "writeAccess").mockResolvedValue({
+        libraryID: "fixture-library", operations: ["create", "create.reconcile", "prompt", "prompt.reconcile"],
+      })
+      const create = vi.spyOn(connection, "create").mockRejectedValue(new VykorApiError("Model unavailable", 400, {
+        code: "invalid_request", details: { field: "model", reason: "unavailable" },
+      }))
+      const document = composerDocument([{ type: "text", text: "保留消息" }])
+      store().setComposerDraftDocument("new-conversation", document)
+      await expect(store().startSession("保留消息", { document })).rejects.toThrow("当前模型不可用")
+      expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        projectId: projectB.id, model: other.id, provider: other.provider,
+      }), expect.anything())
+      expect(store().composerDraftsByScope["new-conversation"]?.document).toEqual(document)
+      expect(Object.values(store().sessionRuntimes).flatMap(runtime => Object.keys(runtime.pendingPromptSubmissions))).toEqual([])
     } finally {
-      first.resolve(catalog())
-      second.resolve(catalog(other))
+      fresh.resolve(catalog())
+      await refresh
     }
+    expect(store().selectedModel).toBe(other.id)
+  })
+
+  it("keeps one permitted catalog source when project-only access is reordered", async () => {
+    const projects = [projectA, projectB]
+    const request = stubStartup({
+      projects, models: () => catalog(),
+      writeAccess: () => Response.json({ libraryID: "fixture-library", operations: [], outsideProject: false }),
+    })
+    await store().initialize()
+    await vi.waitFor(() => expect(store().selectedModel).toBe(codex.id))
+    await store().selectProject(projectB)
+    projects.reverse()
+    await store().refreshSidebar()
+    expect(request.mock.calls).toEqual([[projectA.id]])
+    projects.pop()
+    await store().refreshSidebar()
+    await vi.waitFor(() => expect(request.mock.calls).toEqual([[projectA.id], [projectB.id]]))
+  })
+
+  it("restores the last explicit approval choice only in the same library", async () => {
+    stubStartup({ projects: [projectA, projectB], models: () => catalog(codex, "ask") })
+    await store().initialize()
+    await vi.waitFor(() => expect(store().selectedModel).toBe(codex.id))
+    await store().selectPermissionMode("full_access")
+    await store().selectProject(projectB)
+    await store().startNewConversation()
+    await store().refreshModelCatalog()
+    expect(store()).toMatchObject({ selectedPermissionMode: "full_access", newSessionPermissionMode: "full_access" })
+
+    resetDesktopSessionStore()
+    stubStartup({ models: () => catalog(codex, "ask") })
+    await store().initialize()
+    await vi.waitFor(() => expect(store().selectedModel).toBe(codex.id))
+    expect(store().newSessionPermissionMode).toBe("full_access")
+    resetDesktopSessionStore()
+    stubStartup({ models: () => catalog(codex, "ask"), writeAccess: () => access("another-library") })
+    await store().initialize()
+    await vi.waitFor(() => expect(store().selectedModel).toBe(codex.id))
+    expect(store().newSessionPermissionMode).toBeUndefined()
+    expect(store().selectedPermissionMode).toBe("ask")
+  })
+
+  it("shares the live list and selection across projects and the outside workspace", async () => {
+    const request = stubStartup({ projects: [projectA, projectB], models: () => catalog() })
+    await store().initialize()
+    await vi.waitFor(() => expect(store().selectedModel).toBe(codex.id))
+    const models = store().models
+    await store().selectModel(models[1])
+    await store().selectProject(projectB)
+    expect(store().models).toBe(models)
+    expect(store()).toMatchObject({ modelCatalogStatus: "ready", selectedModel: other.id, selectedProvider: other.provider })
+    store().selectOutsideProject()
+    await store().selectProject(projectA)
+    expect(store().models).toBe(models)
+    expect(store().selectedModel).toBe(other.id)
+    expect(request.mock.calls).toEqual([[null]])
   })
 })

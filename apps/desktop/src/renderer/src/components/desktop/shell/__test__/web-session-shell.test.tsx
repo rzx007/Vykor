@@ -295,7 +295,8 @@ it("cancels a queued send and a pending control when the session stream reconnec
       button("发送")!.click()
       await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce())
     })
-    expect(conversation().textContent).toContain("消息已受理")
+    expect(conversation().querySelector("textarea")?.value).toBe("")
+    expect(conversation().textContent).not.toContain("消息已受理")
   } finally { await act(async () => { locked.resolve() }); Reflect.deleteProperty(navigator, "locks") }
 })
 

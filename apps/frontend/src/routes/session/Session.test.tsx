@@ -136,9 +136,9 @@ test("Session keeps tool output collapsed by default and expands on click", asyn
   renderer.destroy();
 });
 
-// ─── Test 3: Footer renders plan mode, tokens, MCP count, version ────────
+// ─── Test 3: Footer renders tokens, MCP count, version ────────
 
-test("Footer renders plan indicator, MCP count, tokens, version", async () => {
+test("Footer omits retired work modes and renders MCP count, tokens, version", async () => {
   const status: Record<string, unknown> = {
     model: "claude-3-5-sonnet",
     approval_mode: "auto_review",
@@ -164,7 +164,7 @@ test("Footer renders plan indicator, MCP count, tokens, version", async () => {
   const frame = captureCharFrame();
 
   // Plan mode indicator
-  expect(frame).toContain("[PLAN]");
+  expect(frame).not.toContain("[PLAN]");
   expect(frame).toContain("[COORDINATOR]");
 
   // MCP servers count

@@ -97,7 +97,7 @@ describe("buildDryRunReport", () => {
     expect(report.baseURL).toBe("https://api.deepseek.com/v1");
     expect(report.apiFormat).toBe("openai");
     expect(report.approvalMode).toBe("ask");
-    expect(report.workMode).toBe("execute");
+    expect(report).not.toHaveProperty("workMode");
     expect(report.toolCount).toBe(3);
     expect(report.skillCount).toBe(5);
     expect(report.pluginsEnabled).toBe(true);
@@ -126,7 +126,7 @@ describe("buildDryRunReport", () => {
       options: {
         model: "gpt-5",
         provider: "anthropic",
-        permissionMode: "plan",
+        permissionMode: "auto_review",
         baseUrl: "https://override/v1",
         apiFormat: "anthropic",
       },
@@ -136,8 +136,7 @@ describe("buildDryRunReport", () => {
     });
     expect(report.model).toBe("gpt-5");
     expect(report.provider).toBe("anthropic");
-    expect(report.approvalMode).toBe("ask");
-    expect(report.workMode).toBe("plan");
+    expect(report.approvalMode).toBe("auto_review");
     expect(report.baseURL).toBe("https://override/v1");
     expect(report.apiFormat).toBe("anthropic");
   });

@@ -218,7 +218,7 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
           (matching.delivery ?? "queue") !== delivery ||
           matching.expectedActiveRunId !== expectedActiveRunId
         ) {
-          throw new Error("这条消息还有一次发送待核对，请先处理发送记录。")
+          throw new Error("这条消息尚未送达，请在原消息上重试。")
         }
         if (
           matching.phase === "failed" &&
@@ -262,7 +262,7 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
       const direct = ordinary && !requireComputer
       let libraryID = ordinary && view?.session.id === sessionId ? view.libraryID : undefined
       const connection = originalAccess?.connection ?? sidebarQuery.connection
-      if (direct && !connection) throw new Error("请连接普通会话以核对原会话库。")
+      if (direct && !connection) throw new Error("连接已断开，请稍后重试。")
       libraryID ??= direct
         ? (originalAccess?.libraryID ?? (await connection?.writeAccess())?.libraryID)
         : undefined

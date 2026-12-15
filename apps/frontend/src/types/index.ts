@@ -6,7 +6,6 @@ export type FrontendConfig = {
     model?: string | null;
     permissionMode?: string | null;
     approvalMode?: string | null;
-    workMode?: string | null;
     maxTurns?: number | null;
     sessionMode?: string | null;
     pluginsEnabled?: boolean | null;

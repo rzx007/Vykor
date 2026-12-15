@@ -4,6 +4,7 @@ import { ORDINARY_PROMPT_ID_PATTERN, stringifyCanonicalJson, type SessionRecord 
 import { isWorkMode, normalizeApprovalMode } from "@vykor/host-config";
 import type { ModelService } from "../../application/settings-api.js";
 import type { CreateSessionCommand, SessionCommandService } from "../../application/session/session-command-service.js";
+import { DomainValidationError } from "@vykor/domain-contracts/inputs";
 import type { ProjectRecord } from "@vykor/domain-contracts/sessions";
 import { readSessionRuntimeConfig } from "../../application/session/configuration/runtime-configuration.js";
 import { inspectOrdinaryWorktreeBase, ordinaryWorktreePath, prepareOrdinaryWorkspace, verifyOrdinaryDirectory } from "../../application/projects/ordinary-workspace.js";
@@ -70,16 +71,20 @@ export function ordinarySessionCreation(options: {
       const provider = runtime?.provider ?? input.provider;
       const effort = runtime?.effort ?? input.effort;
       const model = explicitModel ?? defaults.model;
-      if (!model || settings.modelDisabled === true) throw new ApplicationError(409, "No enabled model is configured");
+      if (!model) throw new ApplicationError(409, "No enabled model is configured");
+      if (settings.modelDisabled === true)
+        throw new DomainValidationError("Model is disabled", "model", "unavailable");
       const requestedProvider = provider ?? (model === defaults.model ? defaults.provider : undefined);
       const selected = defaults.models.find(candidate => candidate.id === model &&
         (!requestedProvider || candidate.provider === requestedProvider));
-      if (!selected && (model !== defaults.model || provider !== undefined && provider !== defaults.provider))
-        throw new ApplicationError(400, "Model is unavailable");
+      const configuredDefault = model === defaults.model && requestedProvider === defaults.provider;
+      const validateSelection = input.model !== undefined && options.modelService !== undefined;
+      if (!selected && (validateSelection || !configuredDefault))
+        throw new DomainValidationError("Model is unavailable", "model", "unavailable");
       const selectedProvider = selected?.provider ?? defaults.provider;
       if (effort && !(providers ?? []).some(group => group.models.some(candidate =>
         candidate.id === model && candidate.providerName === selectedProvider && candidate.reasoningEfforts?.includes(effort))))
-        throw new ApplicationError(400, "Effort is unsupported for the selected model");
+        throw new DomainValidationError("Effort is unsupported for the selected model", "effort", "unsupported");
       const requestedApproval = runtime?.approvalMode ?? input.permissionMode;
       const requestedWorkMode = runtime?.workMode ?? input.workMode;
       const agent = settings.agentEnvironment as { kind?: unknown; distribution?: unknown } | undefined;

@@ -136,22 +136,33 @@ it("keeps first-message attachment IDs while recovering a lost Web creation rece
   } }))
   Object.assign(connection, { create, reconcileCreation,
     writeAccess: async () => ({ libraryID: "library", operations: ["create", "create.reconcile", "prompt", "prompt.reconcile"] }),
-    models: async () => ({ model: "default", models: [] }),
+    models: vi.fn(async () => ({ model: "default", provider: "global", models: [] })),
     capabilities: async () => ({ features: { ordinarySessionPrompt: 3 }, attachments: { uploadModes: ["single"], limits: {} } }),
     attachments: { uploadDraft: async () => ({ id: "asset-a", displayName: "notes.txt", mediaType: "text/plain", sizeBytes: 3, status: "ready" }) },
   })
-  const container = await mount(<WebSessionCreation connection={connection} projects={[]}
+  const projects = ["first", "second"].map(id => ({ id, name: id, path: "/" + id, available: true, lastOpenedAt: 1 }))
+  const container = await mount(<WebSessionCreation connection={connection} projects={projects}
     access={{ libraryID: "library", operations: ["create", "create.reconcile"], outsideProject: true } as never} onCreated={() => {}} />)
+  await act(async () => {
+    const project = container.querySelector("select")!
+    project.value = "second"
+    project.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  expect(connection.models).toHaveBeenCalledOnce()
   const input = container.querySelector<HTMLInputElement>('input[type="file"]')
   expect(input).not.toBeNull()
   Object.defineProperty(input, "files", { configurable: true, value: [new File(["abc"], "notes.txt", { type: "text/plain" })] })
   await act(async () => { input!.dispatchEvent(new Event("change", { bubbles: true })) })
   await submit(container)
   expect(created).toBeDefined()
+  expect(create.mock.calls[0][0]).toMatchObject({ projectId: "second", model: "default", provider: "global" })
   const first = readWebComposer("library", created!).pending[0]!
   expect(first).toMatchObject({ attachments: [{ assetId: "asset-a" }], draftAttachmentIds: [expect.any(String)] })
-  const retry = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "核对原创建请求")!
-  await act(async () => retry.click())
+  expect(container.textContent).not.toContain("继续创建会话")
+  expect(reconcileCreation).toHaveBeenCalledOnce()
+  Reflect.deleteProperty(navigator, "locks")
+  await submit(container)
+  expect(readWebComposer("library", created!).pending).toEqual([])
   expect(create).toHaveBeenCalledTimes(1)
   expect(prompt.mock.calls[0][0]).toMatchObject({ inputID: first.id, attachmentDraftIDs: first.draftAttachmentIds, attachments: [{ assetId: "asset-a" }] })
 })
@@ -335,11 +346,11 @@ it("re-submits the original pending Goal payload so the daemon can resume dispat
   const view = { libraryID: "library", session: { id: "session", metadata: {} }, inputs: [] } as unknown as DesktopSessionView
   const container = await mount(<WebSessionControls view={view} access={{ connection, signal: connection.signal, libraryID: "library", sessionID: "session" }}
     can={() => false} recovery={{}} clearEditing={() => {}} />)
-  await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "核对原目标请求")!.click())
+  await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "重试目标操作")!.click())
   expect(sequence).toEqual(["reconcile", "resubmit"])
   expect(goalRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionID: "session", requestID: "pending-dispatch", recovery: "test-recovery" }), expect.anything())
   expect(applyGoalAction).toHaveBeenCalledExactlyOnceWith(record.input, expect.anything())
-  expect(container.textContent).toContain("目标请求已核实")
+  expect(container.textContent).toContain("目标已更新")
   expect(readWebOperations("library", "session")).toEqual([])
 })
 
@@ -354,8 +365,8 @@ it("does not prepare a saved Web operation whose original scope is missing", asy
   const view = { libraryID: "library", session: { id: "session", metadata: {} }, inputs: [] } as unknown as DesktopSessionView
   const container = await mount(<WebSessionControls view={view} access={{ connection, signal: connection.signal, libraryID: "library", sessionID: "session" }}
     can={() => false} recovery={{}} clearEditing={() => {}} />)
-  await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "核对原目标请求")!.click())
-  expect(container.textContent).toContain("缺少原会话库")
+  await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "重试目标操作")!.click())
+  expect(container.textContent).toContain("无法恢复这次操作")
   expect(prepare).not.toHaveBeenCalled()
   expect(goalRequest).not.toHaveBeenCalled()
   expect(applyGoalAction).not.toHaveBeenCalled()

@@ -45,7 +45,7 @@ test("Sidebar renders session info", async () => {
 
   expect(frame).toContain("claude-opus-4-5");
   expect(frame).toContain("approval: ask");
-  expect(frame).toContain("work: execute");
+  expect(frame).not.toContain("work: execute");
 
   renderer.destroy();
 });

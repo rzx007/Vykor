@@ -2,7 +2,6 @@ import type {
   DesktopDaemonStatus,
   DesktopModel,
   DesktopPermissionMode,
-  DesktopWorkMode,
   DesktopProject,
   DesktopSessionRecord,
   DesktopSessionView,
@@ -32,7 +31,6 @@ export interface SubmitPromptOptions {
   delivery?: "queue" | "steer"
   expectedActiveRunId?: string
   taskLocation?: "current" | "worktree"
-  resumeCreationSessionId?: string
   document?: ComposerDocument
   attachments?: readonly DesktopAttachmentDraft[]
   target?: { sessionId: string; view: DesktopSessionView | null; access?: SessionReadAccess }
@@ -161,13 +159,7 @@ export interface ProjectActions {
 export interface SessionActions {
   startNewConversation: () => Promise<void>
   selectModel: (model: DesktopModel) => Promise<void>
-  selectPermissionMode: (mode: DesktopPermissionMode) => Promise<void>
-  selectWorkMode: (mode: DesktopWorkMode) => void
-  updateSessionWorkMode: (
-    sessionId: string,
-    workMode: DesktopWorkMode,
-    isCurrent?: () => boolean
-  ) => Promise<void>
+  selectPermissionMode: (mode: DesktopPermissionMode, source?: "settings") => Promise<void>
   updateSessionModel: (
     sessionId: string,
     model: DesktopModel,
@@ -366,8 +358,8 @@ export interface DesktopSessionState
   selectedProvider: string | null
   newSessionModelSelection: { model: string; provider: string | null } | null
   selectedPermissionMode: DesktopPermissionMode
-  selectedWorkMode: DesktopWorkMode
-  newSessionModes: { permissionMode?: DesktopPermissionMode; workMode?: DesktopWorkMode }
+  lastPermissionMode?: DesktopPermissionMode
+  newSessionPermissionMode?: DesktopPermissionMode
   pendingModeChanges: Record<string, boolean>
   selectedEffort: string | null
   workspaceMode: DesktopWorkspaceMode

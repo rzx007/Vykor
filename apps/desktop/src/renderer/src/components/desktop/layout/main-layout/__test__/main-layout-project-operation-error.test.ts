@@ -520,6 +520,27 @@ describe("MainLayout selected project operation error owner", () => {
   })
 })
 
+it("never lists internal creation records above a new chat, including old failures", async () => {
+  const startSession = vi.fn(async () => null)
+  const state = stateWith({ startSession })
+  const submission = {
+    id: "request", sessionId: "original", content: "hi", items: [], attachments: [], createdAt: 1,
+    phase: "submitting" as const, placement: "transcript" as const,
+    creation: { sessionID: "original", location: "current" as const },
+  }
+  const runtime = { ...state.newConversationRuntime, pendingPromptSubmissions: { request: submission } }
+  const container = await mountReadyLayout({ ...state, sessionRuntimes: { original: runtime } })
+  expect(container.textContent).not.toContain("hi")
+  await act(async () => {
+    useDesktopSessionStore.setState({ sessionRuntimes: { original: {
+      ...runtime, pendingPromptSubmissions: { request: { ...submission, phase: "failed" } },
+    } } })
+  })
+  expect(container.textContent).not.toContain("hi")
+  expect(container.textContent).not.toContain("核对原创建请求")
+  expect(startSession).not.toHaveBeenCalled()
+})
+
 describe("desktop slash command actions", () => {
   async function mountChat(
     overrides: Partial<DesktopSessionState> = {},
@@ -559,9 +580,6 @@ describe("desktop slash command actions", () => {
         expect(new Headers(options.headers).get("authorization")).toBeNull()
         const body = JSON.parse(String(options.body))
         writes.push({ path, body })
-        if (path === `/sessions/${sessionId}/configuration`) return Response.json({
-          session: { ...record, metadata: { runtime: { approvalMode: "ask", workMode: body.workMode } } },
-        })
         if (path === `/sessions/${sessionId}/pin`) return Response.json({
           session: { ...record, metadata: { desktop: { pinnedAt: body.pinned ? 2 : 0 } } },
         })
@@ -597,23 +615,6 @@ describe("desktop slash command actions", () => {
       option!.click()
     })
   }
-
-  it("toggles plan mode through the real session setting action", async () => {
-    const { container, writes } = await mountChatWithWrite({
-      updateSessionWorkMode: initialStoreState.updateSessionWorkMode,
-      selectedWorkMode: "execute",
-      selectedPermissionMode: "ask",
-    })
-    await runSlash(container, "plan")
-    expect(useDesktopSessionStore.getState().selectedWorkMode).toBe("plan")
-    expect(useDesktopSessionStore.getState().selectedPermissionMode).toBe("ask")
-    await runSlash(container, "plan")
-    expect(useDesktopSessionStore.getState().selectedWorkMode).toBe("execute")
-    expect(useDesktopSessionStore.getState().selectedPermissionMode).toBe("ask")
-    expect(writes).toEqual(["plan", "execute"].map(workMode => ({
-      path: "/sessions/slash-chat/configuration", body: { libraryID: "fixture-library", workMode },
-    })))
-  })
 
   it("pins and unpins the current chat without submitting a prompt", async () => {
     const { container, writes } = await mountChatWithWrite({ togglePinSession: initialStoreState.togglePinSession })

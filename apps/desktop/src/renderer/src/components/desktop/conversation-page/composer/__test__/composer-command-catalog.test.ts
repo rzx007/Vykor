@@ -4,7 +4,7 @@ import type { DesktopCommandCatalogEntry } from "@shared/session-types"
 import { pickerItems } from "../composer-picker-model"
 import { toComposerCommands } from "../composer-command-catalog"
 
-const catalog: DesktopCommandCatalogEntry[] = ["compact", "goal", "status", "skills"].map((id) => ({
+const catalog: DesktopCommandCatalogEntry[] = ["compact", "goal", "status", "skills", "plan"].map((id) => ({
   name: `/${id}`,
   displayName: id,
   description: "English description",
@@ -18,7 +18,6 @@ const context = {
   running: false,
   canOpenReview: true,
   pinned: false,
-  permissionMode: "ask" as const,
   hasModels: true,
   hasEffortTiers: true,
 }
@@ -38,7 +37,7 @@ describe("desktop slash commands", () => {
 
   it("adds shortcuts backed by existing desktop controls and session actions", () => {
     const ids = toComposerCommands(catalog, context).map((item) => item.id)
-    for (const id of ["new", "model", "effort", "plan", "diff", "pin", "rename", "fork"]) {
+    for (const id of ["new", "model", "effort", "diff", "pin", "rename", "fork"]) {
       expect(ids).toContain(id)
     }
     expect(new Set(ids).size).toBe(ids.length)
@@ -55,7 +54,7 @@ describe("desktop slash commands", () => {
     for (const id of ["compact", "new", "pin", "rename", "fork", "diff", "model", "effort"]) {
       expect(ids).not.toContain(id)
     }
-    expect(ids).toContain("plan")
+    expect(ids).not.toContain("plan")
     expect(ids).toContain("goal")
     const running = toComposerCommands(catalog, { ...context, running: true }).map(
       (item) => item.id
@@ -90,14 +89,13 @@ describe("desktop slash commands", () => {
     ).toEqual(["compact"])
   })
 
-  it("shows the inverse action when the chat is pinned or in plan mode", () => {
+  it("shows the inverse action when the chat is pinned", () => {
     const commands = toComposerCommands(catalog, {
       ...context,
       pinned: true,
-      workMode: "plan",
     })
     expect(commands.find((item) => item.id === "pin")?.label).toBe("取消置顶")
-    expect(commands.find((item) => item.id === "plan")?.label).toBe("退出计划模式")
+    expect(commands.some((item) => item.id === "plan")).toBe(false)
   })
 
   it("never advertises a server command without a desktop adapter", () => {

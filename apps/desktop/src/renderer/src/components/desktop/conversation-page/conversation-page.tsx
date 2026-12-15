@@ -5,7 +5,7 @@ import { SessionViewAnchor, useSessionViews } from "../shell/desktop-extensions/
 import { submitConversationDraft } from "./session/submit-conversation-draft"
 import { pluginAppModelContexts } from "../shell/plugin-apps/plugin-app-model-context"
 import { MoreHorizontal, PanelRight, SquarePen } from "lucide-react"
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
+import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { useNavigate } from "@tanstack/react-router"
 
 import { OpenWithSplitButton } from "@renderer/components/desktop/open-with"
@@ -20,7 +20,6 @@ import {
   ConversationScrollerViewport as MessageScrollerViewport,
 } from "./transcript/conversation-scroller"
 import { Spinner } from "@renderer/components/ui/spinner"
-import { Button } from "@renderer/components/ui/button"
 import { MessagePluginCatalog } from "./message/blocks/plugin-mention-icon"
 import {
   Select,
@@ -79,7 +78,7 @@ import { ordinarySessionWrite } from "@renderer/stores/desktop-session/ordinary-
 import type { ComposerSkill } from "./composer/rich-prompt-input"
 import { HeaderIconButton } from "./composer/controls"
 import { resolveEffortTiers } from "./composer/effort-picker"
-import { formatSessionTitle, isSessionPinned } from "@renderer/stores/desktop-session/helpers"
+import { isSessionPinned } from "@renderer/stores/desktop-session/helpers"
 import { NewConversationStart } from "./session/new-conversation-start"
 import { PermissionStack } from "./message/blocks/permission-stack"
 import { requiresPermissionReply } from "./message/blocks/permission-presentation"
@@ -121,7 +120,7 @@ function ConversationPane({
   onOpenApps,
   onOpenAgents,
 }: ConversationPaneProps): React.JSX.Element {
-  const [composerValidationError, setComposerValidationError] = useState<string | null>(null)
+  const [validation, setComposerValidationError] = useState<{ owner: string; message: string } | null>(null)
   const [statusOpen, setStatusOpen] = useState(false)
   const extensionViews = useSessionViews()
   const navigate = useNavigate()
@@ -153,19 +152,10 @@ function ConversationPane({
   const selectedModel = useDesktopSessionStore((state) => state.selectedModel)
   const selectedProvider = useDesktopSessionStore((state) => state.selectedProvider)
   const selectedPermissionMode = useDesktopSessionStore((state) => state.selectedPermissionMode)
-  const selectedWorkMode = useDesktopSessionStore((state) =>
-    state.activeSessionId ? state.selectedWorkMode : state.newSessionModes.workMode
-  )
-  const newSessionPermissionMode = useDesktopSessionStore((state) => state.newSessionModes.permissionMode)
+  const newSessionPermissionMode = useDesktopSessionStore((state) => state.newSessionPermissionMode)
   const modeChangePending = useDesktopSessionStore((state) =>
     Boolean(state.pendingModeChanges[state.activeSessionId ?? "new"])
   )
-  const selectWorkMode = useDesktopSessionStore((state) => state.selectWorkMode)
-  const updateSessionWorkMode = useDesktopSessionStore((state) => state.updateSessionWorkMode)
-  const changeWorkMode = (mode: import("@shared/session-types").DesktopWorkMode): void => {
-    if (activeSessionId) void updateSessionWorkMode(activeSessionId, mode).catch(() => {})
-    else selectWorkMode(mode)
-  }
   const selectedEffort = useDesktopSessionStore((state) => state.selectedEffort)
   const workspaceMode = useDesktopSessionStore((state) => state.workspaceMode)
   const selectedProject = useDesktopSessionStore((state) => state.selectedProject)
@@ -240,13 +230,11 @@ function ConversationPane({
     (state) => state.attachmentSupport ?? disabledDesktopAttachmentSupport
   )
   const hasSession = activeSessionId !== null
-  const sessionRuntimes = useDesktopSessionStore(state => state.sessionRuntimes)
-  const pendingCreations = useMemo(() => Object.values(sessionRuntimes)
-    .flatMap(runtime => Object.values(runtime.pendingPromptSubmissions))
-    .filter(submission => submission.creation && submission.phase !== "accepted"), [sessionRuntimes])
   const composerScope = activeSessionId
     ? sessionComposerScope(activeSessionId)
     : NEW_CONVERSATION_SCOPE
+  const errorOwner = activeSessionId ?? selectedProject?.id ?? NEW_CONVERSATION_SCOPE
+  const composerValidationError = validation?.owner === errorOwner ? validation.message : null
   const draft = useDesktopSessionStore((state) => selectDraftDocument(state, composerScope))
   const attachments = useDesktopSessionStore((state) =>
     selectDraftAttachments(state, composerScope)
@@ -313,7 +301,14 @@ function ConversationPane({
             })
           }
         } catch (error) {
-          setComposerValidationError(error instanceof Error ? error.message : String(error))
+          const current = useDesktopSessionStore.getState()
+          if (current.activeSessionId !== activeSessionId || current.selectedProject?.id !== selectedProject?.id) return
+          const message = error instanceof Error ? error.message : String(error)
+          // 已有消息上的重试入口或本次创建错误时，不重复弹出一条提示。
+          if (activeSessionId && Object.values(current.sessionRuntimes[activeSessionId]?.pendingPromptSubmissions ?? {})
+            .some(item => item.phase === "failed" && item.error === message)) return
+          if (!activeSessionId && selectNewConversationError(current) === message) return
+          setComposerValidationError({ owner: errorOwner, message })
         }
       }
     )
@@ -384,13 +379,11 @@ function ConversationPane({
     running,
     canOpenReview,
     pinned: Boolean(activeSession && isSessionPinned(activeSession)),
-    permissionMode: selectedPermissionMode,
-    workMode: selectedWorkMode,
     hasModels: models.length > 0,
     hasEffortTiers: resolveEffortTiers(models, currentModel, selectedProvider).length > 0,
   })
   const pluginCatalog = pluginMentionsEnabled ? (composerCatalog?.plugins ?? []) : []
-  const catalogError = composerCatalog?.error ?? null
+  const catalogError = /(?:^|\s)[/@]\S*$/.test(draftText) ? composerCatalog?.error ?? null : null
   const appContextEntries = useSyncExternalStore(
     pluginAppModelContexts.subscribe,
     pluginAppModelContexts.snapshot,
@@ -475,13 +468,6 @@ function ConversationPane({
         await navigate({ to: "/plugins" })
         return
       }
-      if (command.id === "plan") {
-        if (modeChangePending) throw new Error("模式正在保存，请稍后再试。")
-        const mode = selectedWorkMode === "plan" ? "execute" : "plan"
-        if (activeSessionId) await updateSessionWorkMode(activeSessionId, mode)
-        else selectWorkMode(mode)
-        return
-      }
       if (command.id === "diff") {
         if (!canOpenReview) throw new Error("当前目录无法查看 Git 变更。")
         onOpenReview(undefined, "uncommitted")
@@ -517,10 +503,6 @@ function ConversationPane({
       sessionReadAccess,
       running,
       activeSession,
-      selectedWorkMode,
-      updateSessionWorkMode,
-      selectWorkMode,
-      modeChangePending,
       canOpenReview,
       onOpenReview,
       startConversationFrom,
@@ -625,20 +607,10 @@ function ConversationPane({
             models={models}
             selectedModel={selectedModel}
             selectedProvider={selectedProvider}
-            selectedPermissionMode={newSessionPermissionMode}
-            workMode={selectedWorkMode}
+            selectedPermissionMode={newSessionPermissionMode ?? composerCatalog?.approvalMode ?? selectedPermissionMode}
             modeChangePending={modeChangePending}
-            onWorkModeChange={changeWorkMode}
             effort={selectedEffort}
             operationError={composerValidationError ?? newConversationError ?? catalogError}
-            creationRecovery={pendingCreations.map(submission => (
-              <Button key={submission.id} variant="outline" size="sm" disabled={sending}
-                onClick={() => void startSession(submission.content, {
-                  resumeCreationSessionId: submission.sessionId,
-                }).catch(error => setComposerValidationError(error instanceof Error ? error.message : String(error)))}>
-                核对原创建请求 · {formatSessionTitle(submission.content)}
-              </Button>
-            ))}
             goalError={goalComposer.error}
             onDismissGoalError={() => dismissGoalError(composerScope)}
             goalMode={goalMode}
@@ -873,9 +845,7 @@ function ConversationPane({
                   selectedProvider={selectedProvider}
                   modelLabel={modelLabel}
                   permissionMode={selectedPermissionMode}
-                  workMode={selectedWorkMode}
                   modeChangePending={modeChangePending}
-                  onWorkModeChange={changeWorkMode}
                   effort={selectedEffort}
                   skills={skillCommands}
                   plugins={pluginCatalog}

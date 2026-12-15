@@ -59,8 +59,6 @@ export function Footer({ status, mcpServers, version }: FooterProps) {
   const gitBranch = useGitBranch();
 
   const { inputTokens, outputTokens } = parseStatus(status);
-  const isPlan = status.work_mode === "plan"
-    || (status.work_mode == null && status.permission_mode === "plan");
   const isCoordinator = status.session_mode === "coordinator";
   const hasTokens = inputTokens > 0 || outputTokens > 0;
 
@@ -84,7 +82,6 @@ export function Footer({ status, mcpServers, version }: FooterProps) {
       {/* Left: cwd:branch ⊙N MCP /status（对齐 opencode 左侧信息区） */}
       <text fg={c.muted}>
         {leftLabel}
-        {isPlan ? <span fg={c.warning}>{" [PLAN]"}</span> : null}
         {isCoordinator ? <span fg={c.accent}>{" [COORDINATOR]"}</span> : null}
         {mcpCount > 0 ? <span fg={mcpColor}>{`  ⊙ ${mcpCount} MCP`}</span> : null}
         <span fg={c.muted}>{"  /status"}</span>

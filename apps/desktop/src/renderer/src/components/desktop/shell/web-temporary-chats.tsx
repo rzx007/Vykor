@@ -64,7 +64,7 @@ export function useWebTemporaryChats(
     } catch (reason) {
       update(id, {
         busy: false,
-        error: "创建结果待核对。" + (reason instanceof Error ? reason.message : String(reason)),
+        error: "临时聊天暂未打开。" + (reason instanceof Error ? reason.message : String(reason)),
       })
     } finally {
       inFlight.current.delete(id)
@@ -144,7 +144,7 @@ export function useWebTemporaryChats(
       update(id, {
         busy: false,
         closing: true,
-        error: "关闭结果待核对。" + (reason instanceof Error ? reason.message : String(reason)),
+        error: "临时聊天暂未关闭。" + (reason instanceof Error ? reason.message : String(reason)),
       })
       return false
     } finally {

@@ -299,9 +299,9 @@ export function buildPermissionModeSection(mode: PromptPermissionMode): string {
   let guidance: string;
   if (mode === "plan") {
     guidance =
-      "Plan mode is enabled. Treat this session as read-only planning and analysis. " +
+      "This session is read-only. " +
       "Do not call mutating tools such as file writes, edits, package installs, " +
-      "state-changing shell commands, or task-spawning actions unless the user exits plan mode.";
+      "state-changing shell commands, or task-spawning actions.";
   } else if (mode === "auto_review") {
     guidance = "Automatic approval review is enabled. Operations needing authorization are independently reviewed; do not claim approval, bypass a refusal, or expand access. Continue with allowed work and ask the user when the reviewer requires it.";
   } else if (mode === "full_auto" || mode === "full_access") {

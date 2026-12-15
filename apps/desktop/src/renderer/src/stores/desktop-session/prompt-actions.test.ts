@@ -199,7 +199,7 @@ describe("prompt actions session runtime", () => {
     useDesktopSessionStore.setState({ sessionRuntimes: {}, composerDraftsByScope: {} })
     await vi.waitFor(() => expect(finish).toBeTypeOf("function"))
     finish()
-    if (result === "rejected") await expect(request).rejects.toThrow("发送结果待核对")
+    if (result === "rejected") await expect(request).rejects.toThrow("暂时无法确认消息是否送达，请重试")
     else await request
     expect(useDesktopSessionStore.getState().sessionRuntimes.temporary).toBeUndefined()
     expect(useDesktopSessionStore.getState().composerDraftsByScope["session:temporary"]).toBeUndefined()
@@ -243,7 +243,7 @@ describe("prompt actions session runtime", () => {
       activeSessionId: "session-1",
       composerDraftsByScope: { "session:session-1": { document, attachments: [] } },
     })
-    await expect(sendOrdinaryFixtureMessage("@Quality review", { document })).rejects.toThrow("发送结果待核对")
+    await expect(sendOrdinaryFixtureMessage("@Quality review", { document })).rejects.toThrow("暂时无法确认消息是否送达，请重试")
     expect(received[0].items).toEqual([
       { type: "capability", kind: "plugin", pluginId: "dev.quality", displayName: "Quality" },
       { type: "text", text: " review" },
@@ -390,7 +390,7 @@ describe("prompt actions session runtime", () => {
 
     await expect(
       sendOrdinaryFixtureMessage("", { attachments: [attachment] })
-    ).rejects.toThrow("发送结果待核对")
+    ).rejects.toThrow("暂时无法确认消息是否送达，请重试")
 
     expect(
       useDesktopSessionStore.getState().composerDraftsByScope["session:session-1"]?.attachments
@@ -408,10 +408,10 @@ describe("prompt actions session runtime", () => {
 
     await expect(
       sendOrdinaryFixtureMessage("same text", { attachments: [first] })
-    ).rejects.toThrow("发送结果待核对")
+    ).rejects.toThrow("暂时无法确认消息是否送达，请重试")
     await expect(
       sendOrdinaryFixtureMessage("same text", { attachments: [second] })
-    ).rejects.toThrow("发送结果待核对")
+    ).rejects.toThrow("暂时无法确认消息是否送达，请重试")
 
     expect(sendPrompt.mock.calls[0]?.[0].id).not.toBe(sendPrompt.mock.calls[1]?.[0].id)
   })
@@ -934,7 +934,7 @@ describe("prompt actions with an explicit ordinary session target", () => {
       contextItems: [{ type: "text" as const, text: "context\n" }],
       document: composerDocument([{ type: "skill", name: "review", path: "D:/skills/review/SKILL.md" }]),
     }
-    await expect(sendOrdinaryFixtureMessage("", options)).rejects.toThrow("发送结果待核对")
+    await expect(sendOrdinaryFixtureMessage("", options)).rejects.toThrow("暂时无法确认消息是否送达，请重试")
     expect(onlyPendingPromptSubmission("session-b")).toMatchObject({
       content: "context\n$review", phase: "failed",
       items: [{ type: "text", text: "context\n" }, { type: "skill", name: "review", path: "D:/skills/review/SKILL.md" }],
@@ -1398,7 +1398,7 @@ describe("desktop session store prompt intent boundaries", () => {
     })
 
     await expect(sendOrdinaryFixtureMessage("retry me")).rejects.toThrow(
-      "发送结果待核对"
+      "暂时无法确认消息是否送达，请重试"
     )
     await sendOrdinaryFixtureMessage("retry me")
 

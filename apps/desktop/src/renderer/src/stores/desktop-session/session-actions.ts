@@ -1,6 +1,5 @@
 import { withProjectClient } from "./helpers"
 import { toast } from "@renderer/lib/toast"
-import type { UpdateDesktopSessionPermissionModeInput } from "@shared/session-types"
 import { forgetSessionActivity } from "./activity-state"
 import { saveActivityPersistence } from "./activity-persistence"
 import { errorMessage } from "./error-state"
@@ -10,7 +9,6 @@ import {
   resolveSessionWorkspace,
   sessionEffort,
   sessionPermissionMode,
-  sessionWorkMode,
   sessionProvider,
   upsertProject,
   upsertSession,
@@ -21,7 +19,7 @@ import {
   failOperation,
   removeOperation,
 } from "./operation-state"
-import { clearPersistedActiveSessionId } from "./persistence"
+import { clearPersistedActiveSessionId, writeLastPermissionMode } from "./persistence"
 import { createStartSessionAction } from "./start-session-action"
 import { releaseAcknowledgedRuntime } from "./session-view-state"
 import { parseDesktopContextUsageSnapshot } from "@shared/parse-context-usage-snapshot"
@@ -47,6 +45,7 @@ type OpenSessionResult = "applied" | "cancelled" | "failed"
 
 export function createSessionActions(context: SessionActionsContext): SessionActions {
   const { get, set, projectDetailsCoordinator } = context
+  let approvalRevision = 0
   let primaryNavigationGeneration = 0
   let contextUsageGeneration = 0
   let latestContextUsageRequest: Promise<boolean | void> | undefined
@@ -201,44 +200,6 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
     }
   }
 
-  const updateModes = async (
-    input: UpdateDesktopSessionPermissionModeInput,
-    isCurrent?: () => boolean
-  ): Promise<void> => {
-    const sessionId = input.sessionId
-    if (get().pendingModeChanges[sessionId]) throw new Error("模式正在保存，请稍后再试。")
-    set((state) => ({ pendingModeChanges: { ...state.pendingModeChanges, [sessionId]: true } }))
-    try {
-      const { permissionMode, workMode } = input
-      const session = await writeSession(
-        sessionId,
-        "session.configure",
-        (connection, target, options) =>
-          connection.configure({ ...target, permissionMode, workMode }, options),
-        isCurrent
-      )
-      if (isCurrent && !isCurrent()) return
-      set((state) => ({
-        sessions: upsertSession(state.sessions, session),
-        ...(state.activeSessionId === sessionId
-          ? {
-              selectedPermissionMode: sessionPermissionMode(session, state.selectedPermissionMode),
-              selectedWorkMode: sessionWorkMode(session),
-            }
-          : {}),
-        sessionView:
-          state.sessionView?.session.id === sessionId
-            ? { ...state.sessionView, session }
-            : state.sessionView,
-      }))
-    } catch (error) {
-      toast.error("模式未能保存", errorMessage(error))
-      throw error
-    } finally {
-      set((state) => ({ pendingModeChanges: { ...state.pendingModeChanges, [sessionId]: false } }))
-    }
-  }
-
   return {
     async startNewConversation() {
       advancePrimaryNavigation()
@@ -259,9 +220,8 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
           newSessionModelSelection: previous
             ? { model: previous.model, provider: previousProvider }
             : state.newSessionModelSelection,
-          selectedPermissionMode: state.defaultPermissionMode,
-          selectedWorkMode: "execute",
-          newSessionModes: {},
+          selectedPermissionMode: state.lastPermissionMode ?? state.defaultPermissionMode,
+          newSessionPermissionMode: state.lastPermissionMode,
           selectedEffort: previous ? sessionEffort(previous) : state.selectedEffort,
           newConversationRuntime,
           sessionRuntimes: releaseActiveSessionAcknowledgements(state),
@@ -277,22 +237,15 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       }))
     },
 
-    async selectPermissionMode(permissionMode) {
-      set((state) => ({
-        selectedPermissionMode: permissionMode,
-        newSessionModes: { ...state.newSessionModes, permissionMode },
+    async selectPermissionMode(permissionMode, source) {
+      approvalRevision++
+      writeLastPermissionMode(sidebarQuery.connection?.libraryID, permissionMode)
+      set(state => ({
+        lastPermissionMode: permissionMode,
+        newSessionPermissionMode: permissionMode,
+        ...(!state.activeSessionId && { selectedPermissionMode: permissionMode }),
+        ...(source === "settings" && { defaultPermissionMode: permissionMode }),
       }))
-    },
-
-    selectWorkMode(workMode) {
-      set((state) => ({
-        selectedWorkMode: workMode,
-        newSessionModes: { ...state.newSessionModes, workMode },
-      }))
-    },
-
-    async updateSessionWorkMode(sessionId, workMode, isCurrent) {
-      await updateModes({ sessionId, workMode }, isCurrent)
     },
 
     async updateSessionModel(sessionId, model, isCurrent) {
@@ -332,7 +285,39 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
     },
 
     async updateSessionPermissionMode(sessionId, permissionMode, isCurrent) {
-      await updateModes({ sessionId, permissionMode }, isCurrent)
+      if (get().pendingModeChanges[sessionId]) throw new Error("批准方式正在保存，请稍后再试。")
+      const connection = sidebarQuery.connection
+      const revision = ++approvalRevision
+      set((state) => ({ pendingModeChanges: { ...state.pendingModeChanges, [sessionId]: true } }))
+      try {
+        const session = await writeSession(
+          sessionId,
+          "session.configure",
+          (connection, target, options) =>
+            connection.configure({ ...target, permissionMode }, options),
+          isCurrent
+        )
+        if (connection !== sidebarQuery.connection || connection?.signal.aborted || (isCurrent && !isCurrent())) return
+        const confirmed = sessionPermissionMode(session, get().defaultPermissionMode)
+        const remember = revision === approvalRevision && confirmed === permissionMode
+        if (remember) writeLastPermissionMode(connection?.libraryID, confirmed)
+        set((state) => ({
+          sessions: upsertSession(state.sessions, session),
+          ...(remember && { lastPermissionMode: confirmed, newSessionPermissionMode: confirmed }),
+          ...(state.activeSessionId === sessionId || (!state.activeSessionId && remember)
+            ? { selectedPermissionMode: confirmed }
+            : {}),
+          sessionView:
+            state.sessionView?.session.id === sessionId
+              ? { ...state.sessionView, session }
+              : state.sessionView,
+        }))
+      } catch (error) {
+        toast.error("批准方式未能保存", errorMessage(error))
+        throw error
+      } finally {
+        set((state) => ({ pendingModeChanges: { ...state.pendingModeChanges, [sessionId]: false } }))
+      }
     },
 
     async updateSessionEffort(sessionId, effort, isCurrent) {
@@ -411,7 +396,6 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       const workspace = resolveSessionWorkspace(get().projects, session)
       const newConversationRuntime = createEmptySessionRuntime()
       const permissionMode = sessionPermissionMode(session, get().defaultPermissionMode)
-      const workMode = sessionWorkMode(session)
       const provider = sessionProvider(session, get().defaultProvider)
       set((state) => ({
         activeSessionId: null,
@@ -421,8 +405,7 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
         selectedProvider: provider,
         newSessionModelSelection: { model: session.model, provider },
         selectedPermissionMode: permissionMode,
-        selectedWorkMode: workMode,
-        newSessionModes: { permissionMode, workMode },
+        newSessionPermissionMode: permissionMode,
         selectedEffort: sessionEffort(session),
         selectedProjectGit: false,
         selectedProjectGitCheckedAt: null,
@@ -577,7 +560,6 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
         selectedPermissionMode: isActive
           ? sessionPermissionMode(existing, state.defaultPermissionMode)
           : state.selectedPermissionMode,
-        selectedWorkMode: isActive ? "execute" : state.selectedWorkMode,
         selectedEffort: isActive ? sessionEffort(existing) : state.selectedEffort,
       }))
       if (isActive) {
@@ -635,7 +617,6 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
         selectedPermissionMode: isActive
           ? sessionPermissionMode(existing, state.defaultPermissionMode)
           : state.selectedPermissionMode,
-        selectedWorkMode: isActive ? "execute" : state.selectedWorkMode,
         selectedEffort: isActive ? sessionEffort(existing) : state.selectedEffort,
       }))
       saveActivityPersistence(get().activity)

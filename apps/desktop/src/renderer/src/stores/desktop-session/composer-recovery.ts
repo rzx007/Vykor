@@ -119,7 +119,7 @@ export function decodeComposerRecovery(raw: unknown): RecoveredComposer {
         .filter(([scope]) => scope === "new-conversation" || scope.startsWith("session:"))
         .map(([scope, request]) => [
           scope,
-          { ...request, busy: false, error: "上次目标请求的结果尚未确认，请核对后重试。" },
+          { ...request, busy: false, error: "上次操作中断，请重试。" },
         ])
     )
     result.composerDraftsByScope = Object.fromEntries(
@@ -141,7 +141,7 @@ export function decodeComposerRecovery(raw: unknown): RecoveredComposer {
         id: requireComputer && ORDINARY_PROMPT_ID_PATTERN.test(id) ? id.slice("ordinary-".length) : id,
         content: selectComposerDocumentText(composerDocument(parsed.data.items)),
         phase: "failed",
-        error: "上次发送的结果尚未确认，请核对状态后重试。",
+        error: "上次发送中断，请重试。",
       }
       const runtime = Object.hasOwn(result.sessionRuntimes, pending.sessionId)
         ? result.sessionRuntimes[pending.sessionId]!

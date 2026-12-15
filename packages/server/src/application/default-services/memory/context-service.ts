@@ -6,7 +6,7 @@ import {
   formatContextUsageReport,
   type ContextUsageSnapshot,
 } from "@vykor/core/context-budget";
-import { getCredentialsFilePath, getConfigDir, type Settings } from "@vykor/host-config";
+import { getCredentialsFilePath, getConfigDir, normalizeApprovalMode, type Settings } from "@vykor/host-config";
 import {
   buildPromptLayers,
   buildPromptLedgerSegments,
@@ -86,6 +86,7 @@ export function createDefaultContextService(
         const settings = await getSettingsForCwd(cwd);
         const { pluginCapabilityInventory, skillRegistry } = await discoverVykorExtensions(cwd, settings, { projectSkillRoot, standaloneSkills });
         return {
+          ...(!sessionId && { approvalMode: normalizeApprovalMode(settings.permission?.mode) ?? "ask" }),
           commands: mergeCommandCatalog(listSkillCommands(skillRegistry)),
           plugins: listPluginCatalogEntries(pluginCapabilityInventory),
         };

@@ -170,33 +170,20 @@ describe("Composer attach button", () => {
     expect(onSelect).toHaveBeenCalledExactlyOnceWith("full_access")
   })
 
-  it("enables and removes plan mode independently of full access", async () => {
-    const onWorkModeChange = vi.fn()
+  it("keeps approval controls without work modes in the toolbar or context menu", async () => {
     const onSelectPermissionMode = vi.fn()
     const props = {
       id: "plan-toggle", composerScope: NEW_CONVERSATION_SCOPE, draft: emptyComposerDocument, sending: false, models: [],
       selectedModel: null, selectedProvider: null, modelLabel: "模型",
       permissionMode: "full_access" as const, effort: null,
       onDraftChange: vi.fn(), onSubmit: vi.fn(), onSelectModel: vi.fn(),
-      onSelectPermissionMode, onSelectEffort: vi.fn(), onWorkModeChange,
+      onSelectPermissionMode, onSelectEffort: vi.fn(),
     }
     await act(async () => root.render(createElement(Composer, props)))
-    const useExecute = [...container.querySelectorAll<HTMLButtonElement>("button")]
-      .find((button) => button.textContent?.includes("默认工作模式"))
-    await act(async () => useExecute!.click())
-    expect(onWorkModeChange).toHaveBeenCalledExactlyOnceWith("execute")
+    expect(container.textContent).not.toContain("默认工作模式")
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="添加上下文"]')!.click())
-    const option = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-      .find((button) => button.textContent?.includes("计划模式"))
-    await act(async () => option!.click())
-    expect(onWorkModeChange).toHaveBeenCalledWith("plan")
-    await act(async () => root.render(createElement(Composer, { ...props, workMode: "plan" })))
-    const permissionTrigger = container.querySelector<HTMLButtonElement>('[aria-label="授权模式：完全访问权限"]')
-    const planExit = container.querySelector<HTMLButtonElement>('[aria-label="退出计划模式"]')!
-    expect(permissionTrigger).toBeDefined()
-    expect(permissionTrigger!.compareDocumentPosition(planExit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="退出计划模式"]')!.click())
-    expect(onWorkModeChange).toHaveBeenLastCalledWith("execute")
+    expect(container.textContent).toContain("文件和文件夹")
+    expect(container.textContent).not.toContain("计划模式")
     expect(onSelectPermissionMode).not.toHaveBeenCalled()
     expect(container.textContent).toContain("完全访问权限")
   })

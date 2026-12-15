@@ -5,8 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 vi.mock("@tanstack/react-router", () => ({
   Link: ({ children }: { children: ReactNode }) => <a>{children}</a>,
 }))
+const rememberApproval = vi.hoisted(() => vi.fn())
 vi.mock("@renderer/stores/desktop-session", () => ({
-  useDesktopSessionStore: { getState: () => ({ refreshBootstrap: async () => {} }) },
+  useDesktopSessionStore: { getState: () => ({ selectPermissionMode: rememberApproval }) },
 }))
 vi.mock("@renderer/stores/desktop-session/sidebar-query", () => ({
   useSidebarConnection: () => connection,
@@ -67,6 +68,7 @@ it("requires confirmation for full access and preserves existing restrictions", 
     permission: { ...permission, mode: "full_access" },
     expectedPermission: permission,
   }, { signal: connection.signal })
+  expect(rememberApproval).toHaveBeenCalledWith("full_access", "settings")
 })
 it("keeps shell and variable settings when changing only the default environment", async () => {
   await act(async () => root.render(<RuntimeDefaultControl />))

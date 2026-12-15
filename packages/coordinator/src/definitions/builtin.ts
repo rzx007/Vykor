@@ -234,7 +234,6 @@ const WORKER_DISALLOWED_TOOLS = [
 
 const READ_ONLY_AGENT_DISALLOWED_TOOLS = [
   "Agent",
-  "ExitPlanMode",
   "Shell",
   "Edit",
   "Write",
@@ -243,7 +242,6 @@ const READ_ONLY_AGENT_DISALLOWED_TOOLS = [
 
 const VERIFICATION_DISALLOWED_TOOLS = [
   "Agent",
-  "ExitPlanMode",
   "Edit",
   "Write",
   "NotebookEdit",
@@ -251,7 +249,6 @@ const VERIFICATION_DISALLOWED_TOOLS = [
 
 const REVIEW_DISALLOWED_TOOLS = [
   "Agent",
-  "ExitPlanMode",
   "Shell",
   "Edit",
   "Write",

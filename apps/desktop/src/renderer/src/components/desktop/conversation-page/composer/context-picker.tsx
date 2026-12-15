@@ -1,4 +1,4 @@
-import { Eye, Goal, ListChecks, MessageSquare, Monitor, Paperclip } from "lucide-react"
+import { Eye, Goal, MessageSquare, Monitor, Paperclip } from "lucide-react"
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { Button } from "@renderer/components/ui/button"
@@ -16,7 +16,6 @@ export interface ContextPickerItem {
   action:
     | { kind: "files" }
     | { kind: "window-picture" }
-    | { kind: "plan" }
     | { kind: "goal" }
     | { kind: "observe-mode" }
     | { kind: "observe-session"; sessionId: string }
@@ -173,8 +172,6 @@ export function ContextPicker({
                     <Paperclip className="size-4" />
                   ) : item.action.kind === "window-picture" ? (
                     <Monitor className="size-4" />
-                  ) : item.action.kind === "plan" ? (
-                    <ListChecks className="size-4" />
                   ) : item.action.kind === "goal" ? (
                     <Goal className="size-4" />
                   ) : item.action.kind === "observe-mode" && !observing ? (

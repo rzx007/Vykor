@@ -9,7 +9,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it.each([false, true])("passes only chosen modes when starting a project conversation (explicit=%s)", async (explicit) => {
+it.each([false, true])("passes only an explicitly chosen approval setting when starting a project conversation (explicit=%s)", async (explicit) => {
   resetDesktopSessionStore()
   const view = emptySessionView("new-session")
   const project = { id: "project", path: view.session.cwd, name: "repo", available: true, lastOpenedAt: 0 }
@@ -17,7 +17,6 @@ it.each([false, true])("passes only chosen modes when starting a project convers
   const create = vi.fn(async (input: CreateDesktopSessionInput) => {
     view.session.metadata = { runtime: {
       approvalMode: input.permissionMode ?? "auto_review",
-      workMode: input.workMode ?? "plan",
     } }
     return view.session
   })
@@ -32,17 +31,17 @@ it.each([false, true])("passes only chosen modes when starting a project convers
   })
   if (explicit) {
     await useDesktopSessionStore.getState().selectPermissionMode("ask")
-    useDesktopSessionStore.getState().selectWorkMode("execute")
   }
   connectSessionCreationFixture()
   await useDesktopSessionStore.getState().startSession("first prompt")
 
   expect(create).toHaveBeenCalledWith({
     cwd: project.path, projectId: project.id, model: "fixture",
-    ...(explicit ? { permissionMode: "ask", workMode: "execute" } : {}),
+    ...(explicit ? { permissionMode: "ask" } : {}),
   })
   expect(useDesktopSessionStore.getState()).toMatchObject({
     selectedPermissionMode: explicit ? "ask" : "auto_review",
-    selectedWorkMode: explicit ? "execute" : "plan",
   })
+  await useDesktopSessionStore.getState().startNewConversation()
+  expect(useDesktopSessionStore.getState().newSessionPermissionMode).toBe(explicit ? "ask" : undefined)
 })

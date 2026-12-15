@@ -1285,7 +1285,6 @@ test("useServerSync hydrates daemon state and sends prompt/permission replies", 
         model: "m",
         provider: "openrouter",
         approvalMode: "ask",
-        workMode: "plan",
         maxTurns: 11,
         sessionMode: "coordinator",
       },
@@ -1310,7 +1309,7 @@ test("useServerSync hydrates daemon state and sends prompt/permission replies", 
   const permissionPatch = calls.find((call) => call.url === "http://daemon.test/sessions/s2" && call.init.method === "PATCH" && String(call.init.body ?? "").includes("approvalMode"));
   expect(permissionPatch).toBeTruthy();
   expect(captured?.status.approval_mode).toBe("auto_review");
-  expect(captured?.status.work_mode).toBe("plan");
+  expect(captured?.status).not.toHaveProperty("work_mode");
   expect(JSON.parse(String(permissionPatch?.init.body ?? "{}"))).toMatchObject({
     metadata: { runtime: { approvalMode: "auto_review" } },
   });

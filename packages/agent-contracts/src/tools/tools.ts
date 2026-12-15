@@ -1,7 +1,7 @@
 import type { MemoryImageSource, ToolResult, ToolExecutionResult } from "./tool-data.js";
 export type { ToolResult, ToolExecutionResult, HostFileFacts } from "./tool-data.js";
 import type { McpToolAnnotations, McpToolUiMetadata } from "./tool-data.js";
-import type { PermissionMode, AgentPermissionDecision, AgentPermissionRequest } from "../policy/permissions.js";
+import type { AgentPermissionDecision, AgentPermissionRequest } from "../policy/permissions.js";
 import type { AgentExecutionContext } from "../execution/execution.js";
 import type { ExecutionEnvironmentHandle } from "@vykor/environment";
 
@@ -36,8 +36,6 @@ export interface ToolContext {
   abortSignal?: AbortSignal;
   /** Absolute execution deadline (Unix milliseconds); bounded waits should return before it. */
   deadlineAt?: number;
-  /** Runtime-owned narrowing/restoration only; never changes the user-selected ceiling. */
-  setPlanMode?: (enabled: boolean) => PermissionMode;
   /** Selected model identity for the request that invoked this tool. */
   requestConfiguration?: {
     model: string;

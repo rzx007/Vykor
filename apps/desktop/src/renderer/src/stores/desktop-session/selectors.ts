@@ -1,3 +1,4 @@
+import { NEW_CONVERSATION_SCOPE } from "./composer-draft-state"
 import { createEmptySessionRuntime } from "./operation-state"
 import {
   isChannelSession,
@@ -315,7 +316,8 @@ export function selectActiveSessionComposerError(state: DesktopSessionState): st
 export function selectNewConversationError(state: DesktopSessionState): string | null {
   return selectLatestOperationError(
     state.newConversationRuntime.operations,
-    (operation) => operation.kind === "create-session"
+    (operation) => operation.kind === "create-session" &&
+      (!operation.target || operation.target === (state.selectedProject?.id ?? NEW_CONVERSATION_SCOPE))
   )
 }
 

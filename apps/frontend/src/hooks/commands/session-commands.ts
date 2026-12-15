@@ -65,7 +65,6 @@ export type SessionCommandHost = {
   /** Legacy mode accepted while migrating older hosts. */
   permissionMode?: string;
   approvalMode?: string;
-  workMode?: string;
   statusSessionId?: string;
   commandCatalog: CommandCatalogEntry[];
   clientState: VykorClientState;
@@ -76,7 +75,7 @@ export type SessionCommandHost = {
   present?(title: string, content: string): void;
   /** Present cached read-only output immediately and refresh it asynchronously. */
   cacheFirstRead?(request: PresentationReadRequest): void;
-  /** Optional status patch for /plan /provider */
+  /** Optional status patch for /provider */
   patchStatus?(patch: Record<string, unknown>): void;
   /** Host-specific runtime information used by /doctor. Browsers may omit it. */
   getRuntimeDiagnostics?(): RuntimeDiagnostics | Promise<RuntimeDiagnostics>;
@@ -93,7 +92,6 @@ export const LOCAL_COMMAND_DETAILS: Array<{ name: string; description?: string }
   { name: "/sessions", description: "List and switch sessions" },
   { name: "/resume", description: "Replay an interrupted prompt run" },
   { name: "/permissions", description: "Change permission mode" },
-  { name: "/plan", description: "Toggle plan mode" },
   { name: "/theme", description: "Change TUI theme" },
   { name: "/models", description: "Select model" },
   { name: "/workflow", description: "Open Jobs panel with Workflow details" },
@@ -240,7 +238,7 @@ export async function dispatchSessionCommand(
     }
     emit(await load());
   };
-  if (slash && ["/plan", "/config", "/provider", "/auth", "/profile", "/effort", "/fast", "/reasoning", "/turns", "/output-style"].includes(slash.name)) {
+  if (slash && ["/config", "/provider", "/auth", "/profile", "/effort", "/fast", "/reasoning", "/turns", "/output-style"].includes(slash.name)) {
     return handleSettingsCommand(slash, host, emit, readPresentation);
   }
 

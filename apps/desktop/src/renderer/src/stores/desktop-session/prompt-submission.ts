@@ -79,14 +79,14 @@ export function createPromptSubmissionSender(
       try {
         if (pending.libraryID && !pending.requireComputer) {
           const connection = computerAccess?.connection ?? sidebarQuery.connection
-          if (!connection) throw new Error("请连接原会话库并核对发送结果。")
+          if (!connection) throw new Error("连接已断开，请稍后重试。")
           const receipt = await submitOrdinaryPrompt(connection, pending, {
             retry: mode === "retry",
             signal: computerAccess?.signal,
             assertCurrent: () => {
               if (computerAccess?.sessionID !== pending.sessionId || computerAccess.signal.aborted ||
                   sidebarQuery.connection !== connection)
-                throw new Error("原会话选择已切换或撤权，原发送记录已保留。请核对后重试。")
+                throw new Error("已切换聊天或失去访问权限，请回到原聊天重试。")
             },
             prepareAppContexts: pending.pluginAppContextIds?.length ? async () => {
               if (!window.desktop?.pluginApps?.preparePromptContexts) throw new Error("插件上下文缺少宿主授权。")
@@ -110,12 +110,12 @@ export function createPromptSubmissionSender(
           return
         }
         if (!pending.requireComputer)
-          throw new Error("旧发送记录缺少普通会话库身份。请核对历史记录，原草稿已保留。")
-        if (!window.desktop?.sessions) throw new Error("当前页面没有电脑操作宿主，请核对原请求。")
+          throw new Error("无法恢复这条消息，草稿已保留。")
+        if (!window.desktop?.sessions) throw new Error("请在桌面端重试这条消息。")
         const assertComputerSelection = () => {
           if (!computerAccess || computerAccess.signal.aborted ||
               computerAccess.sessionID !== pending.sessionId || get().sessionReadAccess !== computerAccess)
-            throw new Error("电脑操作的会话已切换或断开，请在当前会话核对并重试。")
+            throw new Error("电脑操作已断开，请回到原聊天重试。")
           return computerAccess
         }
         const checkComputerLibrary = async () => {
@@ -123,7 +123,7 @@ export function createPromptSubmissionSender(
           const access = assertComputerSelection()
           const identity = await access.connection.library({ signal: access.signal })
           assertComputerSelection()
-          if (identity !== pending.libraryID) throw new Error("电脑操作需要在原会话库核对后重试。")
+          if (identity !== pending.libraryID) throw new Error("请在原聊天中重试电脑操作。")
         }
         const enableInteractiveUi = pending.delivery !== "steer" && (
           pending.interactiveUiEnabled === true || (mode !== "retry" &&
@@ -132,7 +132,7 @@ export function createPromptSubmissionSender(
         let accepted = false
         if (mode === "retry") {
           const access = assertComputerSelection()
-          if (!pending.libraryID) throw new Error("旧发送记录缺少原会话库身份。请核对历史，原草稿已保留。")
+          if (!pending.libraryID) throw new Error("无法恢复这条消息，草稿已保留。")
           await checkComputerLibrary()
           accepted = await access.connection.hasPromptInput({
             sessionID: pending.sessionId,

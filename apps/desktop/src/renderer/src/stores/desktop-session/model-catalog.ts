@@ -46,7 +46,7 @@ function saveCache(scope: string, catalog: ModelCatalog): void {
 
 export function createModelCatalog({ get, set }: DesktopStoreContext) {
   let source: { connection: SidebarConnection; access: ModelAccess; outsideRoot: string } | undefined
-  let request: { connection: SidebarConnection; scope: string; abort: AbortController; result: Promise<void> } | undefined
+  let request: { connection: SidebarConnection; projectId?: string; scope: string; abort: AbortController; result: Promise<void> } | undefined
   let displayedScope: string | undefined
 
   const clear = (modelCatalogStatus: "idle" | "loading" | "error") => {
@@ -55,7 +55,7 @@ export function createModelCatalog({ get, set }: DesktopStoreContext) {
       modelCatalogStatus, models: [], defaultModel: null, defaultProvider: null, defaultPermissionMode: "ask",
       ...(!state.activeSessionId && {
         selectedModel: null, selectedProvider: null,
-        selectedPermissionMode: state.newSessionModes.permissionMode ?? "ask",
+        selectedPermissionMode: state.newSessionPermissionMode ?? "ask",
       }),
     }))
   }
@@ -77,7 +77,7 @@ export function createModelCatalog({ get, set }: DesktopStoreContext) {
         ...(!state.activeSessionId && {
           selectedModel: recent.model ?? defaultModel,
           selectedProvider: recent.provider ?? defaultProvider,
-          selectedPermissionMode: state.newSessionModes.permissionMode ?? defaultPermissionMode,
+          selectedPermissionMode: state.newSessionPermissionMode ?? defaultPermissionMode,
         }),
       }
     })
@@ -86,12 +86,11 @@ export function createModelCatalog({ get, set }: DesktopStoreContext) {
   const refresh = (force = false): Promise<void> => {
     if (!source || source.connection.signal.aborted) return Promise.resolve()
     const { connection, access, outsideRoot } = source
-    const { loadStatus, workspaceMode, selectedProject, projects, sidebarScope } = get()
+    const { loadStatus, projects, sidebarScope } = get()
     if (loadStatus !== "ready" || !sidebarScope) return Promise.resolve()
-    const granted = projects.filter(project => sidebarScope.projects.has(project.id))
-    const project = workspaceMode === "project" && !selectedProject?.localOnly
-      ? granted.find(item => item.id === selectedProject?.id) : undefined
-    const fallback = project ?? (!access.outsideProject ? granted[0] : undefined)
+    // 模型列表属于连接。仅限项目的授权需要借用一个获准项目读取列表，与输入框选中的目录无关。
+    const allowed = access.outsideProject ? [] : projects.filter(item => sidebarScope.projects.has(item.id))
+    const fallback = allowed.find(item => item.id === request?.projectId) ?? allowed[0]
     const address = new URL(connection.baseUrl)
     // A registered local daemon can receive a new port when it restarts. Write access verifies its library.
     if (connection.readAccessId && ["127.0.0.1", "localhost", "[::1]"].includes(address.hostname)) address.port = ""
@@ -122,7 +121,7 @@ export function createModelCatalog({ get, set }: DesktopStoreContext) {
         clear("error")
       }
     })
-    request = { connection, scope, abort, result }
+    request = { connection, projectId: fallback?.id, scope, abort, result }
     if (displayedScope !== scope) {
       const cached = canCache ? readCache(scope) : undefined
       if (cached) publish(scope, cached, "ask")

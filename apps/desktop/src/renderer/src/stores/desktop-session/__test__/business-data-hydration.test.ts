@@ -124,7 +124,7 @@ it("preserves both the old input and a new send that starts while recovery is pe
     const newer = Object.keys(useDesktopSessionStore.getState().sessionRuntimes.saved.pendingPromptSubmissions)[0]
     expect(submitted).toEqual([])
     finish()
-    expect(await sending).toMatchObject({ message: "发送结果待核对。" })
+    expect(await sending).toMatchObject({ message: "暂时无法确认消息是否送达，请重试。" })
     await flushRendererBusinessData()
     const runtime = useDesktopSessionStore.getState().sessionRuntimes.saved
     expect(Object.keys(runtime.pendingPromptSubmissions).sort()).toEqual(["saved-input", newer].sort())
