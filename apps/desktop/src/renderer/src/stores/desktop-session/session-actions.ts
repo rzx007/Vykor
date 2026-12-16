@@ -577,9 +577,13 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
       const invalidatesPrimaryNavigation = get().activeSessionId === sessionId
       if (invalidatesPrimaryNavigation) advancePrimaryNavigation()
       const state = get()
+      // 删除只需要连接和临时会话的恢复标记；不借用会话订阅记录，
+      // 免它的取消开关把已经办成的删除判成失败。
       const expected = {
-        access:
-          state.sessionReadAccess?.sessionID === sessionId ? state.sessionReadAccess : undefined,
+        recovery:
+          state.sessionReadAccess?.sessionID === sessionId
+            ? state.sessionReadAccess.recovery
+            : undefined,
       }
       const deletedSessionIds =
         existing.storage === "memory"
