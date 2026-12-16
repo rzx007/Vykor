@@ -1,5 +1,6 @@
 import {
   Bell,
+  BookOpen,
   BrainCircuit,
   CircleUserRound,
   Code2,
@@ -34,7 +35,8 @@ export const agentSettingsNavigation: SettingsNavigationItem[] = [
   { label: "模型供应商", slug: "providers", icon: BrainCircuit },
   { label: "权限", slug: "permissions", icon: ShieldCheck },
   { label: "电脑控制", slug: "computer", icon: MousePointer2 },
-  { label: "个性化", slug: "personalization", icon: Sparkles },
+  { label: "全局指令", slug: "personalization", icon: Sparkles },
+  { label: "记忆", slug: "memory", icon: BookOpen },
   { label: "用量统计", slug: "billing", icon: ChartNoAxesCombined },
 ]
 

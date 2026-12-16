@@ -23,6 +23,7 @@ export function ordinaryPromptRoute(
     ownsAttachmentDraft(request: Request, draftId: string, assetId: string): boolean;
     appContexts: ReturnType<typeof ordinaryAppContexts>["resolve"];
     bindHandoff?: SessionHandoffService["bindSource"];
+    personalMemorySource?(request: Request, sessionId: string, operation: "prompt"): (() => void) | undefined;
   },
   interactions: Pick<SessionInteractionService, "admitPrompt">,
 ) {
@@ -98,8 +99,11 @@ export function ordinaryPromptRoute(
     try {
       const denied = verifyTargets();
       if (denied) return denied;
+      const assertPersonalMemorySource = input.delivery !== "steer"
+        ? facts.personalMemorySource?.(request, sessionId, "prompt") : undefined;
       await interactions.admitPrompt(sessionId, {
         ...input, traceId, interactiveChat: true,
+        ...(assertPersonalMemorySource ? { assertPersonalMemorySource } : {}),
         ...(contexts ? { pluginAppContexts: contexts } : {}),
         ...(body.interactiveUiEnabled === true ? { metadata: { replyPresentation: INTERACTIVE_UI_REPLY_FORMAT } } : {}),
         ordinaryAdmission: {

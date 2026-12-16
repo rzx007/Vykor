@@ -76,7 +76,8 @@ describe("PendingPromptQueue", () => {
     const html = renderToStaticMarkup(
       createElement(PendingPromptQueue, { ...props, localSubmissions: [failed] })
     )
-    expect(html).toContain("核对并重试")
+    expect(html).toContain("重试")
+    expect(html).not.toContain("核对")
     const hidden = renderToStaticMarkup(
       createElement(PendingPromptQueue, {
         ...props,
@@ -137,7 +138,7 @@ describe("PendingPromptQueue", () => {
     )
 
     expect(html).toContain("new request")
-    expect(html).toContain("发送失败")
+    expect(html).not.toContain("发送失败")
     expect(html).toContain("网络连接已断开")
     expect(html).toContain('aria-label="关闭发送错误"')
   })

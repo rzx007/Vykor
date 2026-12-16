@@ -4,15 +4,13 @@ import {
 } from "@vykor/host-config";
 import { DEFAULT_MODEL_RETRY_POLICY } from "@vykor/core/engine";
 import { NodeRunCatalogue } from "../capabilities/node-run-catalogue.js";
-import { NodeRuntimeBuilder } from "./node-runtime-builder.js";
 import { createToolAuthorization } from "./tool-authorization.js";
 import type { AgentRequestConfigurationReader } from "@vykor/host-config";
-import type { RunCapabilityView } from "./node-runtime-resources.js";
+import { NodeRuntimeResources, type RunCapabilityView } from "./node-runtime-resources.js";
 import type {
   StreamingMessageClient,
   ToolDefinition,
 } from "@vykor/agent-contracts";
-import { NodeRuntimeResources as RuntimeBundle } from "./node-runtime-resources.js";
 import {
   ExecutionRuntimeOwner,
   createShellOutputLogHost,
@@ -150,7 +148,7 @@ export function resolveEffectiveAllowedTools(options: {
 
 export async function createVykorRuntime(
   options: VykorRuntimeOptions,
-): Promise<RuntimeBundle> {
+): Promise<NodeRuntimeResources> {
   const runCatalogue = options.runCatalogue ?? new NodeRunCatalogue();
   const authorization = createToolAuthorization({
     settings: options.settings, configuration: options.configuration,
@@ -211,7 +209,7 @@ export async function createVykorRuntime(
         agentDefinitions: options.agentDefinitions,
         workflow: options.workflowTool,
         teams: options.teams ?? narrowTeamPort(createTeamRegistry()),
-        skills: createNodeSkillCatalog(options.skillRegistry),
+        skills: createNodeSkillCatalog(options.skillRegistry, { projectSkillRoot: configuration.projectSkillRoot }),
       };
     const baseToolRegistry = createDefaultToolRegistry(toolFactoryOptions);
     const trustedOverrides = applyConfiguredTools(
@@ -315,25 +313,18 @@ export async function createVykorRuntime(
     const buildSystemPrompt = (
       skillsList: Array<{ name: string; description: string }> | undefined,
       effort = configuration.effort ?? settings.effort,
-      promptSettings: {
-        systemPrompt?: string;
-        fastMode?: boolean;
-      } = {
-        systemPrompt: settings.systemPrompt,
-        fastMode: configuration.fastMode ?? settings.fastMode,
-      },
+      fastMode = configuration.fastMode ?? settings.fastMode,
       tools: readonly ToolDefinition[] = toolRegistry.getAll(),
     ) => {
       const names = new Set(tools.map((tool) => tool.name));
       return buildRuntimeSystemPrompt({
-        customPrompt: promptSettings.systemPrompt,
         cwd: hostCwd,
         environmentInfo: options.executionEnvironment?.info,
         permissionMode:
           permissionChecker.getMode() === "plan"
             ? "plan"
             : authorization.getApprovalMode(),
-        fastMode: promptSettings.fastMode,
+        fastMode,
         effort,
         passes: settings.passes,
         includeBackgroundShell: [
@@ -356,7 +347,7 @@ export async function createVykorRuntime(
         view: RunCapabilityView | undefined,
         customPrompt: string | undefined,
         effort = configuration.effort ?? settings.effort,
-        promptSettings?: Parameters<typeof buildSystemPrompt>[2],
+        fastMode?: boolean,
       ) =>
       async (tools: readonly ToolDefinition[]) => {
         const prompt =
@@ -367,7 +358,7 @@ export async function createVykorRuntime(
               : options.skillRegistry?.getNonPluginSkills()
             )?.filter((skill) => !skill.disableModelInvocation),
             effort,
-            promptSettings,
+            fastMode,
             tools,
           ));
         if (!tools.some((tool) => tool.name === "Agent") || !view?.agents.size)
@@ -421,23 +412,11 @@ export async function createVykorRuntime(
           )
             ? snapshot.configuration.systemPrompt
             : configuration.systemPrompt;
-          const settingsPrompt = Object.prototype.hasOwnProperty.call(
-            snapshot.configuration,
-            "settingsPrompt",
-          )
-            ? snapshot.configuration.settingsPrompt
-            : settings.systemPrompt;
           const systemPromptForTools = createPromptBuilder(
             runCatalogue.resolveView(input.tools),
             sessionPrompt?.trim() ? sessionPrompt : undefined,
             effort,
-            {
-              systemPrompt: settingsPrompt,
-              fastMode:
-                snapshot.configuration.fastMode ??
-                configuration.fastMode ??
-                settings.fastMode,
-            },
+            snapshot.configuration.fastMode ?? configuration.fastMode ?? settings.fastMode,
           );
           const clientKey = JSON.stringify([
             requestConfiguration.provider,
@@ -508,7 +487,6 @@ export async function createVykorRuntime(
           source?: import("@vykor/agent-contracts").ToolRegistrationSource,
         ) => source?.kind === "plugin" || source?.kind === "mcp",
       },
-      setPlanMode: authorization.setPlanMode,
       trustedToolOverrides: new Map(
         [...trustedOverrides].map((name) => [
           name,
@@ -547,13 +525,15 @@ export async function createVykorRuntime(
       engineOptions,
     );
 
-    const bundle = new NodeRuntimeBuilder()
-      .setApiClient(apiClient)
-      .setToolRegistry(toolRegistry)
-      .setPermissionChecker(permissionChecker)
-      .setHookExecutor(hookExecutor)
-      .setQueryEngine(queryEngine)
-      .build(settings, runCatalogue);
+    const bundle = new NodeRuntimeResources(
+      settings,
+      apiClient,
+      toolRegistry,
+      permissionChecker,
+      hookExecutor,
+      queryEngine,
+      runCatalogue,
+    );
 
     bundle.toolFactoryOptions = toolFactoryOptions;
     bundle.trustedToolOverrides = new Map(

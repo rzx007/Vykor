@@ -3,8 +3,10 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { CURRENT_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "@vykor/protocol";
+import { CURRENT_PROTOCOL_VERSION, DESKTOP_SESSION_ORIGIN, PROTOCOL_VERSION_HEADER } from "@vykor/protocol";
+import { readSessionRuntimeConfig } from "../../application/session/configuration/runtime-configuration.js";
 import { VykorHttpServer } from "../server.js";
+import { openDesktopDocument } from "./desktop-document-fixture.js";
 
 it("updates only explicit fields on an authorized ordinary session and verifies the original library", async () => {
   const root = mkdtempSync(join(tmpdir(), "vykor-ordinary-operations-"));
@@ -87,6 +89,102 @@ it("updates only explicit fields on an authorized ordinary session and verifies 
     const grant = await renewed.json();
     expect((await request("/sessions/own/fork-persistent", grant.token, forkInput)).status).toBe(410);
     expect(server.store.sessions.get(forkID)).toBeUndefined();
+  } finally {
+    await server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("honors an explicit automatic plugin preference when clearing the pinned plugin", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vykor-session-plugin-preference-"));
+  const server = new VykorHttpServer({ storePath: join(root, "sessions.db"), token: "instance", logger: () => {} });
+  const request = (path: string, token: string, body: object) => server.app.request(path, {
+    method: "POST", body: JSON.stringify(body), headers: {
+      [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), authorization: `Bearer ${token}`,
+    },
+  });
+  try {
+    await server.listen();
+    const project = await server.application.projects.inspect(root);
+    server.store.sessions.create({ id: "chat", cwd: root, projectId: project.id, model: "test",
+      metadata: { activePluginId: "P", runtime: { pluginAutoSelectionEnabled: true } },
+    });
+    const granted = await request("/session-access", "instance", {
+      projectIds: [project.id], operations: ["session.configure"],
+    });
+    expect(granted.status).toBe(201);
+    const { token } = await granted.json();
+    const patch = { libraryID: server.store.libraryId, clearActivePlugin: true };
+
+    const disabled = await request("/sessions/chat/configuration", token, { ...patch, pluginAutoSelectionEnabled: false });
+    expect(disabled.status).toBe(200);
+    expect((await disabled.json()).session.metadata).not.toHaveProperty("activePluginId");
+    expect(server.store.sessions.get("chat")?.metadata).toMatchObject({
+      activePluginId: null, runtime: { pluginAutoSelectionEnabled: false },
+    });
+
+    const restored = await request("/sessions/chat/configuration", token, patch);
+    expect(restored.status).toBe(200);
+    expect((await restored.json()).session.metadata.runtime.pluginAutoSelectionEnabled).toBe(true);
+  } finally {
+    await server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("allows the trusted Desktop to change a session's approval mode independently of the workspace default", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vykor-desktop-session-approval-"));
+  let workspaceMode: "ask" | "plan" = "ask";
+  let settingsUnavailable = false;
+  const server = new VykorHttpServer({ storePath: join(root, "sessions.db"), token: "instance", logger: () => {},
+    getSettingsForCwd: async () => {
+      if (settingsUnavailable) throw new Error("Fixture workspace settings could not be read");
+      return { model: "test", permission: { mode: workspaceMode } } as never;
+    },
+  });
+  try {
+    const { url } = await server.listen();
+    const project = await server.application.projects.inspect(root);
+    server.store.sessions.create({ id: "chat", cwd: root, projectId: project.id, model: "test",
+      metadata: { runtime: { permissionMode: "plan" } },
+    });
+    const desktop = await openDesktopDocument(url, "instance", DESKTOP_SESSION_ORIGIN);
+    const restricted = await openDesktopDocument(url, "instance", DESKTOP_SESSION_ORIGIN, [project.id]);
+    const headers = { [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), authorization: "Bearer instance" };
+    const configure = async (document: typeof desktop, patch: object) => {
+      const response = await fetch(url + "/sessions/chat/configuration", {
+        method: "POST",
+        headers: { ...headers, ...document.headers, "content-type": "application/json" },
+        body: JSON.stringify({ libraryID: server.store.libraryId, ...patch }),
+      });
+      return { status: response.status, body: await response.json() };
+    };
+
+    for (const approvalMode of ["auto_review", "full_access", "ask"]) {
+      settingsUnavailable = approvalMode === "ask";
+      const result = await configure(desktop, { permissionMode: approvalMode });
+      expect(result.status, JSON.stringify(result.body)).toBe(200);
+      expect(readSessionRuntimeConfig(result.body.session)).toMatchObject({ approvalMode, workMode: "plan" });
+    }
+    settingsUnavailable = false;
+    expect(await configure(restricted, { permissionMode: "full_access" })).toMatchObject({ status: 403 });
+
+    workspaceMode = "plan";
+    expect(await configure(desktop, { workMode: "execute" })).toMatchObject({
+      status: 200, body: { session: { metadata: { runtime: { workMode: "execute" } } } },
+    });
+    expect(await configure(restricted, { permissionMode: "full_access" })).toMatchObject({ status: 403 });
+    workspaceMode = "ask";
+
+    await desktop.close();
+    await expect.poll(async () => {
+      const response = await fetch(url + "/session-sidebar/write-access", { headers: { ...headers, ...desktop.headers } });
+      await response.arrayBuffer();
+      return response.status;
+    }).toBe(401);
+    expect(await configure(desktop, { permissionMode: "full_access" })).toMatchObject({ status: 401 });
+    expect(server.store.sessions.get("chat")?.metadata.runtime).toMatchObject({ approvalMode: "ask" });
+    await restricted.close();
   } finally {
     await server.close();
     rmSync(root, { recursive: true, force: true });

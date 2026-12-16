@@ -119,6 +119,50 @@ describe("desktop session initialize splash", () => {
     expect(requests).toEqual(["?projectId=registered"])
   })
 
+  it("loads write access beside the directory and publishes models before attachment metadata", async () => {
+    stubDesktopSessions({})
+    const directory = Promise.withResolvers<Response>()
+    const models = Promise.withResolvers<Response>()
+    const capabilities = Promise.withResolvers<{ features: Record<string, number>; protocol: { version: number }; serverVersion: string }>()
+    const writeAccessRequested = vi.fn()
+    const original = fetch
+    vi.stubGlobal("fetch", vi.fn((url: string, options?: RequestInit) => {
+      const { pathname } = new URL(url)
+      if (pathname === "/session-sidebar/projects") return directory.promise
+      if (pathname === "/session-sidebar/write-access") writeAccessRequested()
+      if (pathname === "/session-sidebar/models") return models.promise
+      return original(url, options)
+    }))
+    const { sidebarQuery } = await import("./sidebar-query")
+    const connect = sidebarQuery.connect.bind(sidebarQuery)
+    const readAttachments = vi.fn(() => capabilities.promise)
+    const connectSpy = vi.spyOn(sidebarQuery, "connect").mockImplementation(descriptor => {
+      const connection = connect(descriptor)
+      connection.capabilities = readAttachments
+      return connection
+    })
+    try {
+      await useDesktopSessionStore.getState().initialize()
+      await vi.waitFor(() => expect(writeAccessRequested).toHaveBeenCalledOnce())
+      expect(readAttachments).toHaveBeenCalledOnce()
+      directory.resolve(Response.json({ projects: [] }))
+      await vi.waitFor(() => expect(useDesktopSessionStore.getState().loadStatus).toBe("ready"))
+      expect(useDesktopSessionStore.getState().modelCatalogStatus).toBe("loading")
+      models.resolve(Response.json({
+        model: "live-model",
+        provider: "codex",
+        models: [{ id: "live-model", label: "Live", provider: "codex" }],
+      }))
+      await vi.waitFor(() => expect(useDesktopSessionStore.getState().selectedModel).toBe("live-model"))
+      expect(useDesktopSessionStore.getState().modelCatalogStatus).toBe("ready")
+    } finally {
+      directory.resolve(Response.json({ projects: [] }))
+      models.resolve(Response.json({ models: [] }))
+      capabilities.resolve({ features: {}, serverVersion: "test", protocol: { version: 1 } })
+      connectSpy.mockRestore()
+    }
+  })
+
   it("leaves splash readiness to the rendered page when already initialized", async () => {
     stubDesktopSessions({})
     useDesktopSessionStore.setState({ loadStatus: "ready" })

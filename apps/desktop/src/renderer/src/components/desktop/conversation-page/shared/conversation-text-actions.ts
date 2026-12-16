@@ -30,11 +30,15 @@ export function readConversationSelection(
   return { text: selected.toString(), range: selected.getRangeAt(0).cloneRange() }
 }
 
+export async function writeConversationText(text: string): Promise<void> {
+  if (window.desktop?.clipboard) await window.desktop.clipboard.writeText(text)
+  else await navigator.clipboard.writeText(text)
+}
+
 export async function copyConversationText(text: string): Promise<boolean> {
   if (!text) return false
   try {
-    if (window.desktop?.clipboard) await window.desktop.clipboard.writeText(text)
-    else await navigator.clipboard.writeText(text)
+    await writeConversationText(text)
     toast.success("已复制")
     return true
   } catch {

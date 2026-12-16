@@ -27,6 +27,14 @@ describe("portable settings boundaries", () => {
     await importPortableSettings({ version: 1, groups: { general: { maxTurns: 0 } } }, ["general"], expected);
     expect((await exportPortableSettings()).groups.general?.maxTurns).toBe(0);
   });
+  it("imports a retired plan setting as manual approval and keeps its rules", async () => {
+    const permission = { mode: "plan", deniedTools: ["Shell"] };
+    const file = { version: 1, groups: { permission: { permission } } };
+    const normalized = { mode: "ask", deniedTools: ["Shell"] };
+    expect(parsePortableSettings(file).groups.permission).toEqual({ permission: normalized });
+    const updated = await importPortableSettings(file, ["permission"], await exportPortableSettings());
+    expect(updated.permission).toEqual(normalized);
+  });
   it.each([
     { version: 1, groups: {}, apiKey: "fixture-secret" },
     { version: 1, groups: { credentials: { apiKey: "fixture-secret" } } },

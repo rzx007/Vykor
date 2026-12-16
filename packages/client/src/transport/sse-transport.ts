@@ -16,7 +16,7 @@ export interface SseStreamOptions<T = unknown> {
   headers?: RequestInit["headers"];
   signal?: AbortSignal;
   lastEventId?: string;
-  decode?: (value: unknown) => T;
+  decode?: (value: unknown, frame?: Readonly<SseRawFrame>) => T;
   reconnect?: boolean;
   reconnectDelayMs?: number;
   onConnected?: () => void;
@@ -134,7 +134,8 @@ export class SseTransport {
     options: SseStreamOptions<T> = {},
   ): AsyncIterable<T> {
     let lastEventId = options.lastEventId;
-    let reconnectDelayMs = options.reconnectDelayMs ?? 250;
+    let retryDelay = options.reconnectDelayMs ?? 250;
+    let reconnectDelayMs = retryDelay;
     let connected = false;
 
     while (!options.signal?.aborted) {
@@ -167,11 +168,16 @@ export class SseTransport {
         resetIdleTimer();
         try {
           for await (const frame of readRawSseFrames(response.body, resetIdleTimer)) {
-            if (frame.id !== undefined) lastEventId = frame.id;
-            if (frame.retry !== undefined) reconnectDelayMs = frame.retry;
+            if (frame.retry !== undefined) retryDelay = reconnectDelayMs = frame.retry;
             if (frame.data !== undefined) {
-              yield (options.decode ?? ((value) => value as T))(JSON.parse(frame.data));
+              const value: unknown = JSON.parse(frame.data);
+              // 消费者可能正在应用快照或等界面处理。此时没有等待网络响应。
+              if (idleTimer) clearTimeout(idleTimer);
+              yield options.decode ? options.decode(value, frame) : value as T;
+              resetIdleTimer();
+              reconnectDelayMs = retryDelay;
             }
+            if (frame.id !== undefined) lastEventId = frame.id;
           }
         } catch (error) {
           if (!idleExpired) throw error;
@@ -214,10 +220,6 @@ async function* readRawSseFrames(
         if (frame) yield frame;
       }
     }
-    buffer += decoder.decode();
-    onFrame?.();
-    const frame = parseRawSseFrame(buffer);
-    if (frame) yield frame;
   } finally {
     // Ending iteration must close the response, including early return and decode errors.
     try { await reader.cancel(); } catch { /* Preserve the original stream/decode failure. */ }

@@ -97,36 +97,46 @@ function withSpecialProviders(catalog: ModelsDevCatalog): ModelsDevCatalog {
 
 export class ModelCatalogService {
   private loaded: ModelsDevCatalog | undefined;
-  private loading: Promise<ModelsDevCatalog> | undefined;
+  private pending: {
+    local: ReturnType<ModelCatalogService["readLocal"]>;
+    latest: Promise<ModelsDevCatalog>;
+  } | undefined;
 
-  async load(options: { refresh?: boolean } = {}): Promise<ModelsDevCatalog> {
-    if (this.loading) return this.loading;
-    if (this.loaded && !options.refresh) return this.loaded;
-    const pending = this.loadFresh();
-    this.loading = pending;
-    try {
-      return await pending;
-    } finally {
-      if (this.loading === pending) this.loading = undefined;
+  async load(options: { refresh?: boolean; preferLocal?: boolean } = {}): Promise<ModelsDevCatalog> {
+    const preferLocal = options.preferLocal && !options.refresh;
+    if (this.loaded && !options.refresh && (!this.pending || preferLocal)) return this.loaded;
+    if (!this.pending) {
+      const local = this.readLocal();
+      const latest = local
+        .then(({ catalog, online }) => online ? this.loadRemote(this.loaded ?? catalog) : catalog)
+        .then(catalog => this.loaded = catalog)
+        .finally(() => { this.pending = undefined; });
+      this.pending = { local, latest };
     }
+    return preferLocal ? (await this.pending.local).catalog : this.pending.latest;
   }
 
-  private async loadFresh(): Promise<ModelsDevCatalog> {
+  private async readLocal(): Promise<{ catalog: ModelsDevCatalog; online: boolean }> {
     const configuredPath = configuredCatalogPath();
     if (configuredPath) {
       const configured = await readJsonFile(configuredPath);
       if (isUsableCatalog(configured)) {
-        this.loaded = withSpecialProviders(configured);
-        return this.loaded;
+        return { catalog: withSpecialProviders(configured), online: false };
       }
     }
 
-    const cached = this.loaded ?? await readJsonFile(modelsCachePath());
     if (process.env.VYKOR_DISABLE_MODELS_FETCH) {
-      this.loaded = withSpecialProviders(BUNDLED_FALLBACK_CATALOG);
-      return this.loaded;
+      return { catalog: withSpecialProviders(BUNDLED_FALLBACK_CATALOG), online: false };
     }
 
+    const cached = await readJsonFile(modelsCachePath());
+    return {
+      catalog: withSpecialProviders(isUsableCatalog(cached) ? cached : BUNDLED_FALLBACK_CATALOG),
+      online: true,
+    };
+  }
+
+  private async loadRemote(fallback: ModelsDevCatalog): Promise<ModelsDevCatalog> {
     try {
       const response = await fetch(modelsUrl(), {
         headers: { "User-Agent": "vykor/models-catalog" },
@@ -144,13 +154,9 @@ export class ModelCatalogService {
         JSON.stringify(parsed, null, 2) + "\n",
         "utf-8",
       );
-      this.loaded = withSpecialProviders(parsed);
-      return this.loaded;
+      return withSpecialProviders(parsed);
     } catch {
-      this.loaded = withSpecialProviders(
-        isUsableCatalog(cached) ? cached : BUNDLED_FALLBACK_CATALOG,
-      );
-      return this.loaded;
+      return fallback;
     }
   }
 }

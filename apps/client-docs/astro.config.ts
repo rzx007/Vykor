@@ -13,6 +13,7 @@ export default defineConfig({
   vite: {resolve: {noExternal: ['cookie']}},
   integrations: [starlight({
     title: 'Vykor Client SDK',
+    favicon: '/favicon.png',
     description: '连接已有 daemon，管理 Agent 生命周期、权限和同步恢复。',
     defaultLocale: 'root',
     locales: {root: {label: '简体中文',lang: 'zh-CN'}},

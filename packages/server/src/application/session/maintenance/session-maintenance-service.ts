@@ -1,8 +1,8 @@
 import { hostedContextUsageAgent } from "../../context-usage/assemble-session-context-usage.js";
 import type { SessionMessagePartRecord, SessionMessageRecord } from "@vykor/domain-contracts/sessions";
-import { withoutGeneratedImageOutput } from "@vykor/domain-contracts/sessions";
+import { isCommittedModelPart, withoutGeneratedImageOutput } from "@vykor/domain-contracts/sessions";
 import type { SessionStore } from "@vykor/services";
-import type { AgentRememberResult } from "@vykor/agent-runtime";
+import type { AgentRememberOptions, AgentRememberResult } from "@vykor/agent-runtime";
 import {
   updateRulesFromSession,
   type SessionMessageLike,
@@ -29,6 +29,7 @@ import { ApplicationError } from "../../../shared/application-error.js";
 import type { ContextUsageCache } from "../../context-usage/context-usage-cache.js";
 import type { SessionContextUsageAgent } from "../../context-usage/assemble-session-context-usage.js";
 import { isCommittedPublicTextPart } from "../../../session/transcript-text.js";
+import type { ObservabilityEvent } from "../../../shared/observability.js";
 
 export class SessionMaintenanceError extends ApplicationError {
   constructor(status: 400 | 404 | 409 | 501, message: string) {
@@ -48,6 +49,7 @@ export interface SessionMaintenanceServiceContext {
   liveChildren: Pick<LiveChildAgentDirectory, "has">;
   operationGate: Pick<DaemonOperationGate, "enter" | "tryEnterBarrier">;
   events: Pick<SessionEventPublisher, "checkpoint" | "publishSince">;
+  log?(event: ObservabilityEvent): void;
   personalizationUpdater?: (
     messages: SessionMessageLike[],
     cwd: string,
@@ -166,9 +168,9 @@ export class SessionMaintenanceService {
         throw error;
       }
       let replaced: ReturnType<SessionStore["conversationTransactions"]["replaceTranscript"]>;
-      let messageCount: number;
+      let preserved: ReturnType<typeof preserveCompactedAttachments>;
       try {
-        const preserved = preserveCompactedAttachments({
+        preserved = preserveCompactedAttachments({
           sessionId, history: compacted.history, parts: sourceParts,
           canReferenceGeneratedImage: (assetId) => allowsGeneratedImageModelAccess(
             this.context.data.attachments?.getAttachment(assetId), sessionId,
@@ -176,17 +178,21 @@ export class SessionMaintenanceService {
         });
         // Reference ownership and the new transcript move together; there is no unreferenced interval.
         replaced = this.context.data.conversationTransactions.replaceTranscript({ sessionId, messages: preserved.messages });
-        agent.loadHistory(preserved.history);
-        messageCount = preserved.history.length;
       } catch (error) {
         // compact() already changed memory. Reload from the durable transcript after a failed save.
-        await this.context.agentPool.close(sessionId).catch(() => undefined);
+        await this.discardWarmAgent(sessionId);
         this.appendCompactionPresentation(sessionId, "failed");
         this.context.events.publishSince(before);
         throw error;
       }
-      this.context.events.publishSince(before);
       this.context.contextUsageCache?.invalidate(sessionId);
+      try {
+        agent.loadHistory(preserved.history);
+      } catch {
+        // The committed transcript is the replacement on the next acquire.
+        await this.discardWarmAgent(sessionId);
+      }
+      this.context.events.publishSince(before);
       try {
         await this.context.refreshContextUsage?.(
           sessionId,
@@ -198,7 +204,7 @@ export class SessionMaintenanceService {
         // Best-effort refresh; invalidate already dropped the stale snapshot.
       }
       return {
-        messageCount,
+        messageCount: preserved.history.length,
         messages: replaced.messages,
         parts: replaced.parts.map(withoutGeneratedImageOutput),
       };
@@ -209,7 +215,7 @@ export class SessionMaintenanceService {
 
   private appendCompactionPresentation(
     sessionId: string,
-    phase: "started" | "completed" | "failed",
+    phase: "started" | "failed",
   ): void {
     const message = this.context.data.conversations.createMessage({
       sessionId,
@@ -222,11 +228,7 @@ export class SessionMaintenanceService {
       type: "text",
       status: "completed",
       text:
-        phase === "started"
-          ? "正在压缩上下文"
-          : phase === "completed"
-            ? "已压缩上下文"
-            : "上下文压缩失败",
+        phase === "started" ? "正在压缩上下文" : "上下文压缩失败",
     });
   }
 
@@ -266,7 +268,8 @@ export class SessionMaintenanceService {
           sessionId,
           messages: rewound.kept,
         });
-      await this.context.agentPool.close(sessionId);
+      this.context.contextUsageCache?.invalidate(sessionId);
+      await this.discardWarmAgent(sessionId);
       this.context.events.publishSince(before);
       return {
         turns: rewound.turns,
@@ -297,18 +300,37 @@ export class SessionMaintenanceService {
       );
     }
     try {
-      const agent = await this.context.agentPool.acquireSession(sessionId);
       const { host } =
         await this.context.agentPool.acquireHostedSession(sessionId);
       if (!host)
         throw new SessionMaintenanceError(501, "Node host is not configured");
-      const result = await host.memory.remember();
+      const restoredRunToolActivity = readRestoredRunToolActivity(this.context.data, sessionId);
+      const result = await host.memory.remember(restoredRunToolActivity ? { restoredRunToolActivity } : undefined);
       this.updateLocalEnvironmentRules(sessionId, session.cwd);
-      await this.context.agentPool.closeForCwd(session.cwd);
+      await this.context.agentPool.closeForCwd(session.cwd).catch((error: unknown) => {
+        this.logAgentCleanupFailure(sessionId, error);
+      });
       return result;
     } finally {
       lease.release();
     }
+  }
+
+  private async discardWarmAgent(sessionId: string): Promise<void> {
+    try {
+      await this.context.agentPool.close(sessionId);
+    } catch (error) {
+      this.logAgentCleanupFailure(sessionId, error);
+    }
+  }
+
+  private logAgentCleanupFailure(sessionId: string, error: unknown): void {
+    this.context.log?.({
+      level: "warn",
+      event: "session.agent.cleanup_failed",
+      sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 
   private requireSession(
@@ -387,6 +409,34 @@ export class SessionMaintenanceService {
 
 function maintenanceInfo(operationName: string) {
   return { operationId: randomUUID(), operationName, startedAt: Date.now() };
+}
+
+function readRestoredRunToolActivity(
+  { conversations, runs }: SessionMaintenanceServiceContext["data"],
+  sessionId: string,
+): AgentRememberOptions["restoredRunToolActivity"] {
+  if (!runs) return;
+  // Anchor to retained input rather than Run creation order. A queued input can
+  // be promoted into an older Run, and transcript replacement removes the link.
+  const latestInput = conversations.listMessages(sessionId).filter((message) => message.role === "user").at(-1);
+  if (!latestInput?.inputId || !latestInput.runId) return;
+  const run = runs.getRun(latestInput.runId);
+  if (run?.sessionId !== sessionId) return;
+  if (run.status === "failed" || run.status === "interrupted") {
+    return { toolUses: [], toolResults: [] };
+  }
+  if (run.status !== "completed") return;
+
+  const toolUses = conversations.listMessageParts(sessionId, { runId: run.id }).flatMap((part) => {
+    if (
+      part.type !== "tool" || part.status !== "completed" || part.isError || part.output == null ||
+      !part.toolUseId || !part.toolName || !isCommittedModelPart(part)
+    ) return [];
+    const executionState = part.metadata.toolFeedbackVersion === 1 ? part.metadata.executionState : undefined;
+    if (executionState !== undefined && executionState !== "completed") return [];
+    return [{ id: part.toolUseId, name: part.toolName, input: part.input ?? {} }];
+  });
+  return { toolUses, toolResults: toolUses.map(({ id }) => ({ toolUseId: id, isError: false })) };
 }
 
 function transcriptToPersonalizationMessages(

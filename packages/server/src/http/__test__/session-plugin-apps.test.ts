@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
+import * as runtime from "@vykor/agent-runtime";
 import { CURRENT_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "@vykor/protocol";
 import { pluginAppHarness } from "../../../test-helpers/plugin-app-harness.js";
 import { getInstalledPluginStorePath } from "@vykor/host-config";
@@ -108,6 +109,7 @@ it("projects an actual successful Native model result and retrieves appData only
   expect(part.metadata.pluginAppSource).toMatchObject({ pluginId: h.pluginId, backendKind: "native-tools", toolName: "SaveDocument" });
   const opened = await h.pluginApps.openToolResult(h.session.id, part.id);
   expect(opened.app.id).toBe(h.opened.app.id);
+  expect(opened.surface).toEqual(h.opened.surface);
   const initial = await h.pluginApps.initialResult(opened.source, opened.lease!, part.id);
   expect(initial.result.structuredContent).toEqual({ value: "model" });
   expect(initial.result).not.toHaveProperty("metadata");
@@ -127,6 +129,7 @@ it("opens an MCP App from a successful model call through the checked MCP proxy"
     toolName: "mcp__notes__save", sourceToolName: "McpToolCall" });
   const opened = await h.pluginApps.openToolResult(h.session.id, part.id);
   expect(opened.app.id).toBe(h.opened.app.id);
+  expect(opened.surface).toEqual(h.opened.surface);
   await expect(h.pluginApps.initialResult(opened.source, opened.lease!, part.id)).resolves.toMatchObject({
     arguments: { value: "model" },
     result: { structuredContent: { value: "model" }, _meta: { private: "page only" } },
@@ -161,11 +164,14 @@ afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await 
 it.each(["native-tools", "mcp-server"] as const)("mounts %s catalog/resources, capabilities and safe snapshot/SSE app revisions", async kind => {
   const h = await pluginAppHarness(kind); cleanups.push(h.close);
   expect((await h.client().protocol.capabilities()).features.pluginApps).toBe(1);
-  expect((await h.pluginApps.catalog(h.session.id)).backends[0]?.backendKind).toBe(kind);
+  expect((await h.pluginApps.catalog(h.session.id)).backends[0]).toMatchObject({
+    backendKind: kind, surfaces: [{ id: "editor", placement: expect.stringMatching(/^(conversation\.view|tools\.panel)$/) }],
+  });
+  expect((await h.pluginApps.prepare(h.opened.source)).surface).toEqual(h.opened.surface);
   const listed = await h.raw(`/sessions/${encodeURIComponent(h.session.id)}/plugin-apps`);
   expect(listed.status).toBe(200);
   expect(await listed.json()).toMatchObject({ apps: [{ app: h.opened.app }] });
-  expect((await h.pluginApps.readResource(h.opened.source, h.opened.lease!, "ui://fixture/panel.html")).contents).toHaveLength(1);
+  expect((await h.pluginApps.readResource(h.opened.source, h.opened.lease!, h.opened.app.resourceUri)).contents).toHaveLength(1);
   const list = await h.pluginApps.listResources(h.opened.source, h.opened.lease!); expect(list.resources).toHaveLength(1);
   expect((await h.pluginApps.listResourceTemplates(h.opened.source, h.opened.lease!)).resourceTemplates).toEqual([]);
   if (kind === "native-tools") {
@@ -197,6 +203,82 @@ it("preserves app identity and control revision through real reload and disable/
   expect(h.effects()).toBe(0); expect(h.modelCalls()).toBe(0);
 }, 30_000);
 
+it.each(["global", "session"] as const)("preserves the original App lease when a Run blocks %s plugin settings", async scope => {
+  const ordinarySessionId = scope === "global" ? "plugin-settings-blocker" : "app-session";
+  const modelEntered = vi.fn();
+  const release = Promise.withResolvers<void>();
+  const createAgent = runtime.createDefaultNodeAgent;
+  vi.spyOn(runtime, "createDefaultNodeAgent").mockImplementation(options => {
+    if (options?.sessionId !== ordinarySessionId) return createAgent(options);
+    return createAgent({
+      ...options,
+      client: {
+        async *streamMessage() {
+          modelEntered();
+          await release.promise;
+          yield { type: "text_delta", delta: "Done" };
+          yield { type: "complete", stopReason: "end_turn" };
+        },
+      },
+    });
+  });
+  const h = await pluginAppHarness("native-tools"); cleanups.push(h.close);
+  const client = h.client();
+  const setSessionPlugins = (pluginsEnabled: boolean) => client.sessions.update(h.session.id, {
+    metadata: { runtime: { pluginsEnabled } },
+  });
+  let opened = h.opened;
+  if (scope === "session") {
+    await setSessionPlugins(true);
+    opened = await h.pluginApps.open(h.session.id, { pluginId: h.pluginId, surfaceId: "editor" });
+  }
+  const change = () => scope === "global"
+    ? client.system.patchSettings({ path: "plugins.enabled", value: false })
+    : setSessionPlugins(false);
+  const readApp = () => h.pluginApps.readResource(opened.source, opened.lease!, opened.app.resourceUri);
+  const originalResource = await readApp();
+  const startAction = async () => {
+    await h.pluginApps.invoke({ ...h.request, lease: opened.lease!, args: { value: "approved", wait: true } });
+    await expect.poll(h.effects, { timeout: 15_000 }).toBe(1);
+    return (await h.pluginApps.getAction(h.opened.source, h.request.requestId)).receipt;
+  };
+  const active = scope === "global" ? await startAction() : undefined;
+  if (scope === "global") {
+    await expect(client.system.patchSettings({ path: "plugins.invalidSetting", value: true }))
+      .rejects.toMatchObject({ status: 400 });
+    expect((await h.pluginApps.getAction(opened.source, h.request.requestId)).receipt).toEqual(active);
+    await expect(readApp()).resolves.toEqual(originalResource);
+    await client.sessions.create({
+      id: ordinarySessionId, cwd: h.root, model: h.session.model, metadata: h.session.metadata,
+    });
+  }
+  const ordinary = await client.sessions.admitPrompt(ordinarySessionId, {
+    items: [{ type: "text", text: "Hold an ordinary model run" }],
+  });
+  try {
+    await vi.waitFor(() => expect(modelEntered).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    await expect(change()).rejects.toMatchObject({ status: 409 });
+    if (active) expect((await h.pluginApps.getAction(h.opened.source, h.request.requestId)).receipt).toEqual(active);
+    await expect(readApp()).resolves.toEqual(originalResource);
+  } finally {
+    release.resolve();
+    await h.wait(ordinary.run!.id);
+  }
+  expect(h.store().runs.getRun(ordinary.run!.id)?.status).toBe("completed");
+
+  const target = active ?? await startAction();
+  expect(target.status).toBe("running");
+  if (scope === "session") {
+    await expect(setSessionPlugins(true)).resolves.toBeDefined();
+    expect((await h.pluginApps.getAction(opened.source, h.request.requestId)).receipt).toEqual(target);
+    await expect(readApp()).resolves.toEqual(originalResource);
+  }
+  await expect(change()).resolves.toBeDefined();
+  expect((await h.pluginApps.getAction(h.opened.source, h.request.requestId)).receipt)
+    .toMatchObject({ runId: target.runId, status: "interrupted", executionState: "unknown" });
+  await expect(readApp()).rejects.toMatchObject({ status: 409 });
+}, 45_000);
+
 it("allows only verified static Native resources after invoke approval is withdrawn", async () => {
   const h = await pluginAppHarness("native-tools"); cleanups.push(h.close);
   await updateInstalledPluginStore(getInstalledPluginStorePath(), store => {
@@ -205,7 +287,8 @@ it("allows only verified static Native resources after invoke approval is withdr
   const view = await h.pluginApps.prepare(h.opened.source);
   expect(view.availability).toMatchObject({ canReadResource: true, canInvokeTools: false, canMessage: false });
   expect(view.lease).toBeUndefined();
-  expect((await h.pluginApps.readResource(view.source, undefined, "ui://fixture/panel.html")).contents).toHaveLength(1);
+  expect(view.surface).toEqual(h.opened.surface);
+  expect((await h.pluginApps.readResource(view.source, undefined, h.opened.app.resourceUri)).contents).toHaveLength(1);
   await expect(h.pluginApps.listResources(view.source, undefined, "unsupported")).rejects.toMatchObject({ status: 400, body: { error: "应用请求无效或已失效" } });
   await expect(h.pluginApps.listResourceTemplates(view.source, undefined, "unsupported")).rejects.toMatchObject({ status: 400, body: { error: "应用请求无效或已失效" } });
   await expect(h.pluginApps.invoke(h.request)).rejects.toMatchObject({ status: 409 });
@@ -213,6 +296,6 @@ it("allows only verified static Native resources after invoke approval is withdr
     Object.values(store.plugins).forEach(plugin => { plugin.enabled = false; });
   });
   expect((await h.pluginApps.prepare(view.source)).availability.canReadResource).toBe(false);
-  await expect(h.pluginApps.readResource(view.source, undefined, "ui://fixture/panel.html")).rejects.toMatchObject({ status: 409 });
+  await expect(h.pluginApps.readResource(view.source, undefined, h.opened.app.resourceUri)).rejects.toMatchObject({ status: 409 });
   expect(h.effects()).toBe(0); expect(h.modelCalls()).toBe(0);
 }, 30_000);

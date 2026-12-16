@@ -378,6 +378,7 @@ export function serializeSessionEventRecord(event: SessionEventRecord): string {
 
 function validateSessionStateSnapshot(value: unknown): DataRecord {
   const snapshot = object(value, "snapshot");
+  optionalString(snapshot, "libraryID", "snapshot");
   numberField(snapshot, "cursor", "snapshot");
   validateSession(snapshot.session, "snapshot.session");
   arrayField(snapshot, "inputs", "snapshot", validateInput);
@@ -393,8 +394,11 @@ function validateSessionStateSnapshot(value: unknown): DataRecord {
 /** Public SDK snapshot: validate once and project only lifecycle fields. */
 export function decodeAgentSessionStateSnapshot(value: unknown): AgentSessionStateSnapshot {
   const snapshot = validateSessionStateSnapshot(value);
-  const { cursor, session, inputs, messages, parts, runs, attempts, tasks, permissions } = snapshot;
-  return { cursor, session, inputs, messages, parts, runs, attempts, ...(tasks !== undefined ? { tasks } : {}), permissions } as AgentSessionStateSnapshot;
+  const { libraryID, cursor, session, inputs, messages, parts, runs, attempts, tasks, permissions } = snapshot;
+  return {
+    ...(libraryID !== undefined ? { libraryID } : {}),
+    cursor, session, inputs, messages, parts, runs, attempts, ...(tasks !== undefined ? { tasks } : {}), permissions,
+  } as AgentSessionStateSnapshot;
 }
 
 export function decodeSessionStateSnapshot(value: unknown): SessionStateSnapshot {

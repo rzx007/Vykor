@@ -13,7 +13,6 @@ import {
   applyRetention, DEFAULT_RETENTION_POLICY, latestRetentionAudit,
   listRetentionAudits, recordRetentionAudit,
 } from "../session-retention.js";
-import { emptyState } from "../persistence/store-state.js";
 
 function withDatabase(test: (database: SessionDatabase) => void): void {
   const directory = mkdtempSync(join(tmpdir(), "vk-retention-"));
@@ -88,18 +87,13 @@ describe("session retention", () => {
         id: status, projector: "p", rootSessionId: "root", eventSequence: index,
         action: "repair", payloadJson: "{}", status, createdAt: 1, updatedAt: 1,
       }))).run();
-      const state = emptyState();
-      state.events = events.map(({ sessionId, ...event }) => ({
-        ...event, ...(sessionId !== null ? { sessionId } : {}), payload: {},
-      }));
-
-      const result = applyRetention(orm, state, policy, 1_000);
+      const result = applyRetention(orm, policy, 1_000);
 
       expect(result).toEqual({ events: 1, workflowEvents: 2, workflows: 1, runAttempts: 1, settlements: 2 });
       expect(orm.select().from(workflowRuns).all().map((run) => run.runId).sort()).toEqual(["boundary", "claimed", "running"]);
       expect(orm.select().from(workflowEvents).all().map((event) => event.workflowRunId).sort()).toEqual(["boundary", "running"]);
-      expect(state.events.map((event) => event.id)).toEqual(events.filter((event) => event.id !== "remove").map((event) => event.id));
-      expect(orm.select().from(sessionEvents).all()).toHaveLength(state.events.length);
+      expect(orm.select().from(sessionEvents).all().map(event => event.id).sort())
+        .toEqual(events.filter(event => event.id !== "remove").map(event => event.id).sort());
       expect(orm.select().from(sessionRunAttempts).all().map((attempt) => attempt.status).sort()).toEqual(["pending", "running"]);
       expect(orm.select().from(projectionSettlements).all().map((settlement) => settlement.status).sort()).toEqual(["pending", "retrying"]);
       expect(listRetentionAudits(orm)[0]).toMatchObject({ policy: JSON.stringify(policy), result_json: JSON.stringify(result), created_at: 1_000 });
@@ -116,12 +110,11 @@ describe("session retention", () => {
         id: `event-${index}`, seq: index + 1, sessionId: "archived", type: "daemon.heartbeat",
         schemaVersion: 1, payloadJson: "{}", createdAt: 1,
       }))).run();
-      const state = emptyState();
       const prepare = vi.spyOn(connection, "prepare");
       let preparations: number;
       let deletedEvents: number;
       try {
-        deletedEvents = applyRetention(orm, state, { ...DEFAULT_RETENTION_POLICY, durableEventMaxAgeMs: 100 }, 1_000).events;
+        deletedEvents = applyRetention(orm, { ...DEFAULT_RETENTION_POLICY, durableEventMaxAgeMs: 100 }, 1_000).events;
         preparations = prepare.mock.calls.length;
       } finally {
         prepare.mockRestore();

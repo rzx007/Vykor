@@ -20,10 +20,13 @@ test("real stdio read, subscribe, model edit, duplicate and unsubscribe", async 
     const args = { operationId: "manual", expectedRevision: 0, text: "hello" };
     assert.equal((await client.callTool({ name: "save_note_draft", arguments: args })).structuredContent.revision, 1);
     assert.equal((await client.callTool({ name: "save_note_draft", arguments: args })).structuredContent.duplicate, true);
+    assert.equal((await client.listResourceTemplates()).resourceTemplates[0].uriTemplate, "notes://operation/{operationId}");
     assert.equal((await client.callTool({ name: "apply_note_operations", arguments: { operationId: "model", expectedRevision: 1, start: 0, end: 5, text: "together" } })).structuredContent.text, "together");
     assert.equal(notices, 2);
     await client.unsubscribeResource({ uri: "notes://welcome" });
     await client.callTool({ name: "save_note_draft", arguments: { operationId: "after-stop", expectedRevision: 2, text: "end" } });
     assert.equal(notices, 2); assert.equal(JSON.parse((await client.readResource({ uri: "notes://welcome" })).contents[0].text).revision, 3);
+    const receipt = await client.readResource({ uri: "notes://operation/manual" });
+    assert.deepEqual(JSON.parse(receipt.contents[0].text), { id: "welcome", uri: "notes://welcome", revision: 1, text: "hello", operationId: "manual", saved: true });
   } finally { await client.close(); rmSync(root, { recursive: true, force: true }); }
 });

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { assertPromptMetadataAllowed } from "@vykor/domain-contracts/inputs";
 import type { PromptAttachment as AdmitPromptAttachmentInput, SessionUserInputItem } from "@vykor/domain-contracts/inputs";
 import type { AttachmentLimits } from "@vykor/domain-contracts/attachments";
+import type { ScheduledRunRecord } from "@vykor/domain-contracts/schedules";
 import type { ReplaceTranscriptMessageInput } from "@vykor/services";
 import type { SessionInputRecord, SessionRunRecord } from "@vykor/domain-contracts/sessions";
 import {
@@ -10,8 +11,9 @@ import {
   promptAttachmentFingerprint,
 } from "@vykor/services";
 import { jsonEqual, normalizeTraceId, withoutTraceId } from "../../support.js";
-import { admitPromptWork, inputItems, validateOutputSchemaRequest, outputSchemaMetadata, readStoredOutputSchema } from "./run-admission-work.js";
+import { admitPromptWork, inputItems, personalMemorySourceForPrompt, validateOutputSchemaRequest, outputSchemaMetadata, readStoredOutputSchema } from "./run-admission-work.js";
 import { readCompletionCheckCommand } from "./completion-check-command.js";
+import { readSkillInstallRequest } from "@vykor/domain-contracts/inputs";
 import { SessionApplicationError } from "../session-application-error.js";
 
 import type { SessionObservationGrant } from "./session-observation-grant.js";
@@ -25,6 +27,8 @@ function hasPluginCapability(items: readonly SessionUserInputItem[]): boolean {
 }
 
 export interface AdmitPromptInput {
+  /** Supplied by the scheduler, outside the request's metadata. */
+  scheduledRun?: Pick<ScheduledRunRecord, "id" | "taskId" | "scheduledFor">;
   /** Trusted route supplies the request fingerprint and rechecks the grant before committing. */
   ordinaryAdmission?: { fingerprint: string; assertCurrent(): void; bindHandoff?(runId: string): void };
   pluginAppContexts?: import("../plugins/plugin-app-inputs.js").PluginAppConversationRequest[];
@@ -36,6 +40,8 @@ export interface AdmitPromptInput {
   allowSessionLookup?: true;
   /** Supplied by the ordinary chat request or edit route after transport parsing. */
   interactiveChat?: true;
+  /** Live host authorization, never deserialized or stored with the Run. */
+  assertPersonalMemorySource?(): void;
   outputSchema?: Record<string, unknown>;
   items: SessionUserInputItem[];
   content?: string;
@@ -188,7 +194,8 @@ export interface RunAdmissionMaterializer {
   materializeSteerInput?(
     sessionId: string,
     items: readonly SessionUserInputItem[],
-  ): Promise<string>;
+    runId: string,
+  ): Promise<string | undefined>;
 }
 
 export interface RunAdmissionServiceOptions {
@@ -229,6 +236,29 @@ export class RunAdmissionService {
   constructor(private readonly options: RunAdmissionServiceOptions) {}
 
   private readonly preparingUserInputs = new Map<string, Set<Promise<boolean>>>();
+  private readonly personalMemorySources = new Map<string, { assertCurrent(): void; claimed?: true }>();
+
+  takePersonalMemorySource(runId: string): (() => void) | undefined {
+    const source = this.personalMemorySources.get(runId);
+    if (!source || source.claimed) return;
+    source.claimed = true;
+    return () => {
+      if (this.personalMemorySources.get(runId) !== source) throw new Error("This Run can no longer edit personal memory. Submit a new message.");
+      source.assertCurrent();
+    };
+  }
+
+  private bindPersonalMemorySource(runId: string, source: () => void): void {
+    for (const id of this.personalMemorySources.keys()) {
+      const status = this.options.runOperations.getRun(id)?.status;
+      if (status !== "pending" && status !== "running") this.personalMemorySources.delete(id);
+    }
+    this.personalMemorySources.set(runId, { assertCurrent: source });
+  }
+
+  releasePersonalMemorySource(runId: string): void {
+    this.personalMemorySources.delete(runId);
+  }
 
   /** Snapshot only submissions that preceded this resume, not later user input. */
   captureUserInputPreparation(sessionId: string): Promise<boolean> | undefined {
@@ -259,6 +289,7 @@ export class RunAdmissionService {
 
   stop(): void {
     this.accepting = false;
+    this.personalMemorySources.clear();
   }
 
   isAccepting(): boolean {
@@ -365,7 +396,7 @@ export class RunAdmissionService {
     sessionId: string,
     input: AdmitPromptInput,
   ): { input: SessionInputRecord; run: SessionRunRecord } {
-    assertPromptMetadataAllowed(input);
+    assertPromptMetadataAllowed(input, { allowGoalMetadata: true });
     if (!this.accepting) throw new Error("Session run engine is stopping");
     if (!this.options.runtimeQueue.hasRuntime) throw new Error("请先配置模型，再启动目标");
     if (typeof input.runMetadata?.goalId === "string" && typeof input.runMetadata.goalObjectiveVersion === "number")
@@ -375,7 +406,7 @@ export class RunAdmissionService {
 
   /** Save an accepted Goal answer/change while a budget prevents any Run. */
   persistGoalInput(sessionId: string, input: AdmitPromptInput): SessionInputRecord {
-    assertPromptMetadataAllowed(input);
+    assertPromptMetadataAllowed(input, { allowGoalMetadata: true });
     input = validateOutputSchemaRequest(input);
     return this.options.conversationTransactions.admitPrompt({
       id: input.id, sessionId, delivery: "queue", items: input.items, content: input.content,
@@ -507,6 +538,8 @@ export class RunAdmissionService {
       },
       createRun: this.options.runtimeQueue.hasRuntime,
     });
+    const personalMemorySource = personalMemorySourceForPrompt(input);
+    if (admitted.run && personalMemorySource) this.bindPersonalMemorySource(admitted.run.id, personalMemorySource);
     this.options.events.publishSince(before);
     if (!admitted.run) return { input: admitted.input };
     return {
@@ -561,8 +594,20 @@ export class RunAdmissionService {
   preparePrompt(sessionId: string, input: AdmitPromptInput, computer?: ComputerPromptAuthorization): Promise<AdmitPromptResult | { completion: Promise<AdmitPromptResult> }> {
     assertPromptMetadataAllowed(input);
     input = validateOutputSchemaRequest(input);
+    const scheduledRun = input.scheduledRun;
+    if (scheduledRun) {
+      const origin = { source: "scheduled_task", scheduledTaskId: scheduledRun.taskId, scheduledRunId: scheduledRun.id };
+      input = {
+        ...input,
+        metadata: { ...input.metadata, ...origin, scheduledFor: scheduledRun.scheduledFor },
+        runMetadata: { ...input.runMetadata, ...origin },
+      };
+    }
     computer?.assertCurrent();
     readCompletionCheckCommand(inputItems(input), input.delivery === "steer" ? "steer" : undefined);
+    if (input.delivery === "steer" && readSkillInstallRequest(inputItems(input))) {
+      throw new SessionApplicationError(409, "安装技能需要单独运行，请选择排队。");
+    }
     if (input.expectedActiveRunId !== undefined && (!input.expectedActiveRunId.trim() || input.delivery !== "steer")) {
       throw new SessionApplicationError(400, "expectedActiveRunId requires steer delivery");
     }
@@ -580,7 +625,12 @@ export class RunAdmissionService {
       if (!input.runMetadata?.goalId) this.prioritizeUserInput(sessionId);
     };
     if (input.observationTargetSessionId === undefined && input.expectedActiveRunId === undefined) prioritize();
-    const admit = () => admitPromptWork(this.options, sessionId, input, prioritize, computer);
+    const admit = () => admitPromptWork(
+      this.options, sessionId, input, prioritize, computer, {
+        bind: (runId, source) => this.bindPersonalMemorySource(runId, source),
+        revoke: runId => this.releasePersonalMemorySource(runId),
+      },
+    );
     if (!input.id) return admit();
 
     const attachments = normalizePromptAttachments(input.attachments);

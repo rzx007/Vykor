@@ -1,16 +1,26 @@
 import { useEffect, useState } from "react"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
-import type { DesktopComposerCatalog } from "@shared/session-types"
+import type { DesktopComposerCatalog, DesktopSessionPart } from "@shared/session-types"
 import { parseDesktopContextUsageSnapshot } from "@shared/parse-context-usage-snapshot"
 import { useSidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import type { SessionReadAccess } from "@renderer/stores/desktop-session/session-observation"
 
-export function useComposerCatalog(cwd: string | null, enabled = true, sessionId?: string, auxiliary?: SessionReadAccess) {
+export function useComposerCatalog(
+  cwd: string | null,
+  enabled = true,
+  sessionId?: string,
+  auxiliary?: SessionReadAccess,
+  parts?: readonly DesktopSessionPart[]
+) {
   const connection = useSidebarConnection()
   const project = useDesktopSessionStore(state => state.workspaceMode === "project" ? state.selectedProject : null)
   const primary = useDesktopSessionStore(state => state.sessionReadAccess)
   const access = auxiliary ?? (primary?.sessionID === sessionId ? primary : undefined)
   const projectId = sessionId ? undefined : project?.id
+  const lastSkillInstall = parts?.findLast((part) =>
+    part.sessionId === sessionId && part.type === "tool" && part.toolName === "InstallSkill" &&
+    part.status === "completed" && !part.isError
+  )?.id
   const [snapshot, setSnapshot] = useState<
     (DesktopComposerCatalog & {
       cwd: string; sessionId?: string; projectId?: string; connection: typeof connection; access?: SessionReadAccess; error?: string
@@ -49,7 +59,7 @@ export function useComposerCatalog(cwd: string | null, enabled = true, sessionId
       )
     })
     return () => current.abort()
-  }, [cwd, enabled, sessionId, connection, projectId, project?.localOnly, access, auxiliary])
+  }, [cwd, enabled, sessionId, connection, projectId, project?.localOnly, access, auxiliary, lastSkillInstall])
 
   return enabled && snapshot?.cwd === cwd && snapshot.connection === connection && snapshot.sessionId === sessionId &&
     snapshot.projectId === projectId && snapshot.access === access &&

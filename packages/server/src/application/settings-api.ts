@@ -1,4 +1,5 @@
 import type { PluginArchivePreview, PluginGitPreview, PluginInfo } from "@vykor/domain-contracts/plugin-apps";
+import type { InstallLocalNativePluginInput, PreparePluginPublication } from "@vykor/plugins";
 import type { PluginCatalogEntry } from "@vykor/domain-contracts/inputs";
 import type { SkillMarketplaceEntry, SkillMarketplaceInstallInput, SkillMarketplaceSelection } from "@vykor/domain-contracts/skills";
 import type { MemoryEntryRecord, UpdateMemoryEntryInput, ClearMemoryInput } from "@vykor/domain-contracts/memory";
@@ -15,22 +16,17 @@ export type { MemoryEntryRecord } from "@vykor/domain-contracts/memory";
  * Kept separate from slash-command registries — clients mutate via resource APIs.
  */
 
+export interface SettingsPatchResult {
+  settings: Record<string, unknown>;
+  restartRuntimes?: boolean;
+  invalidateRuntimes?: boolean;
+}
+
 export interface SettingsService {
-  agentEnvironmentCapabilities?(): Promise<
-    import("./default-services/query-models.js").AgentEnvironmentCapabilities
-  >;
   get(): Promise<Record<string, unknown>> | Record<string, unknown>;
+  preparePatch?(patch: Record<string, unknown>): Promise<() => Promise<SettingsPatchResult>>;
   patch(patch: Record<string, unknown>, expectedDefaultModel?: DefaultModelSettingsSnapshot):
-    | Promise<{
-        settings: Record<string, unknown>;
-        restartRuntimes?: boolean;
-        invalidateRuntimes?: boolean;
-      }>
-    | {
-        settings: Record<string, unknown>;
-        restartRuntimes?: boolean;
-        invalidateRuntimes?: boolean;
-      };
+    Promise<SettingsPatchResult> | SettingsPatchResult;
 }
 
 export interface DefaultModelSettings {
@@ -73,7 +69,7 @@ export interface ProviderService {
 }
 
 export interface ModelService {
-  list(options?: { refresh?: boolean }): Promise<ModelProviderInfo[]> | ModelProviderInfo[];
+  list(options?: { refresh?: boolean; preferLocal?: boolean }): Promise<ModelProviderInfo[]> | ModelProviderInfo[];
 }
 
 export interface McpServerStatus {
@@ -119,10 +115,11 @@ export interface AuthService {
 }
 
 export interface ContextService {
-  composerCatalog?(input: { cwd: string; sessionId?: string }): Promise<{
+  composerCatalog?(input: { cwd: string; sessionId?: string; projectSkillRoot?: string; standaloneSkills?: readonly import("@vykor/skills").SkillDefinition[] }): Promise<{
     commands: CommandCatalogEntry[];
     plugins: PluginCatalogEntry[];
-    contextUsage?: import("@vykor/core").ContextUsageSnapshot | null;
+    approvalMode?: import("@vykor/agent-contracts/permissions").ApprovalMode;
+    contextUsage?: import("@vykor/core/context-budget").ContextUsageSnapshot | null;
   }>;
   plugins?(input: { cwd: string }): Promise<{ plugins: PluginCatalogEntry[] }>;
   preview(input: {
@@ -137,7 +134,7 @@ export interface ContextService {
     refresh?: boolean;
     previousContextWindow?: number;
   }): Promise<{
-    snapshot: import("@vykor/core").ContextUsageSnapshot;
+    snapshot: import("@vykor/core/context-budget").ContextUsageSnapshot;
     report: string;
   }>;
 }
@@ -179,6 +176,8 @@ export interface PluginArchiveError {
   diagnostics?: PluginInfo["diagnostics"];
 }
 
+type PluginInstallChecks = Pick<InstallLocalNativePluginInput, "beforePublish" | "validateBeforeCommit">;
+
 export interface PluginService {
   desktopCatalog?(): Promise<import("@vykor/plugin-contracts/desktop").DesktopContributionCatalog>;
   desktopResource?(input: import("@vykor/plugin-contracts/desktop").DesktopResourceRequest & { revision?: number }):
@@ -193,9 +192,10 @@ export interface PluginService {
     id: string;
     cwd: string;
     enabled: boolean;
+    beforePublish?: PreparePluginPublication;
   }):
-    | Promise<{ message: string; restartRuntimes?: boolean }>
-    | { message: string; restartRuntimes?: boolean };
+    | Promise<{ message: string }>
+    | { message: string };
   installLocal?(input: {
     allowSourceChange?: boolean;
     cwd: string;
@@ -203,7 +203,7 @@ export interface PluginService {
     scope: "user";
     approvedPermissions: string[];
     link?: boolean;
-  }): Promise<{ message: string; restartRuntimes?: boolean }>;
+  } & PluginInstallChecks): Promise<{ message: string }>;
   previewArchive?(input: {
     cwd: string;
     archivePath: string;
@@ -214,8 +214,7 @@ export interface PluginService {
     archivePath: string;
     expectedArchiveDigest: string;
     approvedPermissions: string[];
-    validateBeforeCommit?: () => Promise<void>;
-  }): Promise<{ message: string }>;
+  } & PluginInstallChecks): Promise<{ message: string }>;
   previewGit?(input: {
     cwd: string;
     url: string;
@@ -228,12 +227,12 @@ export interface PluginService {
     ref?: string;
     expectedSourceDigest: string;
     approvedPermissions: string[];
-    validateBeforeCommit?: () => Promise<void>;
-  }): Promise<{ message: string }>;
+  } & PluginInstallChecks): Promise<{ message: string }>;
   uninstall?(input: {
     cwd: string;
     id: string;
-  }): Promise<{ message: string; restartRuntimes?: boolean }>;
+    beforePublish?: PreparePluginPublication;
+  }): Promise<{ message: string }>;
 }
 
 export type SkillSource =

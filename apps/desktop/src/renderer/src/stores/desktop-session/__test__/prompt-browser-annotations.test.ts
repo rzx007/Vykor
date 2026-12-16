@@ -79,7 +79,7 @@ it("restores and retries the original package while preserving newer draft edits
     checkPromptAccepted: async () => false,
     sendPrompt: async (input: SendDesktopPromptInput) => { received.push(input); if (received.length === 1) throw new Error("offline") },
   } } })
-  await expect(sendOrdinaryFixtureMessage("按批注改进")).rejects.toThrow("发送结果待核对")
+  await expect(sendOrdinaryFixtureMessage("按批注改进")).rejects.toThrow("暂时无法确认消息是否送达，请重试")
   expect(useDesktopSessionStore.getState().composerDraftsByScope["session:chat"]!.browserAnnotations).toEqual([annotation])
   const restored = await readComposerRecovery()
   expect(restored.composerDraftsByScope["session:chat"]!.browserAnnotations).toEqual([annotation])

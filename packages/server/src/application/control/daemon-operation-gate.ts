@@ -4,10 +4,13 @@ import { isAbsolute, relative, sep } from "node:path";
 export interface DaemonOperationScope {
   sessionId: string;
   cwd: string;
+  /** Set by the App executor for the lifetime of its admitted action. */
+  appRunId?: string;
 }
 
 export type DaemonOperationBarrier =
   | { kind: "global" }
+  | { kind: "plugin"; pluginId: string }
   | { kind: "cwd"; cwd: string }
   | { kind: "cwd-tree"; cwd: string }
   | { kind: "session"; sessionId: string; cwd: string };
@@ -95,8 +98,22 @@ export class DaemonOperationGate {
       operationId: randomUUID(), operationName: "关闭会话", startedAt: Date.now(),
     },
   ): DaemonClosingLease | undefined {
+    return this.tryEnterDrainingBarrier(barrier, () => true, () => true, maintenance);
+  }
+
+  /** Reserve before cancelling existing users. Only explicitly drainable work may overlap. */
+  tryEnterDrainingBarrier(
+    barrier: DaemonOperationBarrier,
+    canDrain: (scope: DaemonOperationScope) => boolean,
+    isIdle: () => boolean,
+    maintenance: DaemonMaintenanceInfo = {
+      operationId: randomUUID(), operationName: "系统维护", startedAt: Date.now(),
+    },
+  ): DaemonClosingLease | undefined {
     if (this.phase !== "open" || [...this.barriers.values()].some(active => barriersConflict(barrier, active))) return;
-    const token = Symbol("daemon-session-close");
+    if ([...this.shared.values()].some(scope => conflictsWithScope(barrier, scope) && !canDrain(scope))) return;
+    if (!isIdle()) return;
+    const token = Symbol(`daemon-${barrier.kind}-drain`);
     this.barriers.set(token, { token, ...barrier, maintenance });
     return {
       ...this.lease(() => this.barriers.delete(token)),
@@ -159,6 +176,7 @@ export class DaemonOperationGate {
 
 function conflictsWithScope(barrier: DaemonOperationBarrier, scope: DaemonOperationScope): boolean {
   if (barrier.kind === "global") return true;
+  if (barrier.kind === "plugin") return false;
   if (barrier.kind === "cwd-tree") return atOrBelow(barrier.cwd, scope.cwd);
   if (barrier.kind === "cwd") return barrier.cwd === scope.cwd;
   return barrier.sessionId === scope.sessionId;
@@ -166,6 +184,8 @@ function conflictsWithScope(barrier: DaemonOperationBarrier, scope: DaemonOperat
 
 function barriersConflict(left: DaemonOperationBarrier, right: DaemonOperationBarrier): boolean {
   if (left.kind === "global" || right.kind === "global") return true;
+  if (left.kind === "plugin" || right.kind === "plugin")
+    return left.kind !== "plugin" || right.kind !== "plugin" || left.pluginId === right.pluginId;
   if (left.kind === "cwd-tree")
     return atOrBelow(left.cwd, right.cwd) || (right.kind === "cwd-tree" && atOrBelow(right.cwd, left.cwd));
   if (right.kind === "cwd-tree") return atOrBelow(right.cwd, left.cwd);

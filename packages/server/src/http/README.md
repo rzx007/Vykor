@@ -33,6 +33,8 @@
 
 HTTP 组装与通用请求处理放在本层，资源入口放在 routes，返回格式转换放在 mappers。
 
+[事件补读测试](./__test__/events-catchup.integration.test.ts)通过 SQLite 和两条本机 TCP 连接验证慢读者恢复期间的顺序与完整性。[事件服务说明](../application/events/README.md)给出了调整负载和检查内存回收的命令。
+
 `__test__/daemon-lifecycle.soak.test.ts` 通过实际 HTTP 请求验证多会话、排队与重启后的逐条记录。它使用本层允许的 Protocol 常量；旧 daemon 分类中的同名测试已迁来，不保留转发文件。
 
 测试放在本分类同层的 `__test__/`；覆盖多个子分类的测试放在共同上层的 `__test__/`。迁移文件时同步导入、公开入口和文档链接。

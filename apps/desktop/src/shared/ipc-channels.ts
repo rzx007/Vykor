@@ -229,7 +229,6 @@ export const IpcEvents = {
   windowMaximizedChanged: "window:maximized-changed",
   windowMaterialChanged: "window:material-changed",
   petClicked: "pet:clicked",
-  sessionImageAccessRevoked: "session:image-access-revoked",
   sessionDaemonStatusChanged: "session:daemon-status-changed",
   sessionDataDirectoryChanged: "session:data-directory-changed",
   sessionConnectionClosed: "session:connection-closed",
@@ -275,6 +274,8 @@ export interface TrayNotificationOptions {
   eventId?: string
   eventStatus?: "completed" | "failed" | "needs_input"
 }
+
+export type TrayNotificationResult = "shown" | "suppressed" | "skipped" | "failed" | "unconfirmed"
 
 export interface PetPosition {
   x: number
@@ -370,7 +371,7 @@ export interface IpcInvokeMap
     result: BrowserAnnotationSnapshot
   }
 
-  [IpcChannels.trayNotify]: { args: [options: TrayNotificationOptions]; result: void }
+  [IpcChannels.trayNotify]: { args: [options: TrayNotificationOptions]; result: TrayNotificationResult }
   [IpcChannels.trayNotificationReady]: { args: []; result: void }
 
   [IpcChannels.petShow]: { args: []; result: void }

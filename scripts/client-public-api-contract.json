@@ -59,8 +59,9 @@
     "skills": ["installMarketplaceSkill", "listSkillMarketplace", "removeSkill"],
     "system": [
       "applyPortable", "checkPermissionSettings", "checkRuntimeEnvironment", "exportPortable", "getProfileStatus",
-      "getSettings", "initProfile", "listOutputStyles", "patchSettings", "permissionSettings", "personalization",
-      "preferences", "previewPortable", "runtimeEnvironment", "saveRuntimeEnvironment", "updatePersonalization",
+      "getSettings", "globalInstructions", "initProfile", "listOutputStyles", "patchSettings", "permissionSettings",
+      "personalMemory", "personalization", "preferences", "previewPortable", "runtimeEnvironment", "saveGlobalInstructions",
+      "savePersonalMemory", "saveRuntimeEnvironment", "updatePersonalization",
       "updatePreferences"
     ],
     "terminal": ["close", "create", "get", "list", "read", "resize", "signal", "subscribeEvents", "write"]
@@ -163,6 +164,7 @@
     { "name": "RuntimeEnvironmentCheck", "kind": "type-export" },
     { "name": "RuntimeEnvironmentConfig", "kind": "type-export" },
     { "name": "RuntimeEnvironmentSettingsSnapshot", "kind": "type-export" },
+    { "name": "SavePersonalTextInput", "kind": "type-export" },
     { "name": "SaveRuntimeEnvironmentInput", "kind": "type-export" },
     { "name": "SettingsPreferences", "kind": "type-export" },
     { "name": "SavedApprovalSummary", "kind": "type-export" },
@@ -180,6 +182,8 @@
     { "name": "StartDreamResponse", "kind": "type-export" },
     { "name": "UpdateMemoryEntryInput", "kind": "type-export" },
     { "name": "PersonalizationManagementSnapshot", "kind": "type-export" },
+    { "name": "GlobalInstructionsSnapshot", "kind": "type-export" },
+    { "name": "PersonalTextSnapshot", "kind": "type-export" },
     { "name": "PersonalizationMemoryPreferences", "kind": "type-export" },
     { "name": "UpdatePersonalizationInput", "kind": "type-export" },
     { "name": "UpdateProjectGitIdentityInput", "kind": "type-export" },

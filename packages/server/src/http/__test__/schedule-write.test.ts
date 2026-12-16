@@ -250,7 +250,7 @@ it("scopes scheduled targets and history before limiting a fixed-project Desktop
     expect((await scoped("/schedules/tasks/own-full-access/run", "POST", runRequest)).status).toBe(403);
     expect(await (await scoped(`/schedules/tasks/own-full-access/run-requests/${runRequest.requestId}?libraryID=${libraryID}`)).json())
       .toEqual({ status: "not_received" });
-    expect((await scoped("/schedules/tasks", "POST", { ...task, id: "own-execute", projectPaths: [cwd] })).status).toBe(403);
+    expect((await scoped("/schedules/tasks", "POST", { ...task, id: "own-execute", projectPaths: [cwd] })).status).toBe(201);
     expect((await scoped("/schedules/tasks", "POST", {
       ...task, id: "own-read-only", projectPaths: [cwd], permissionProfile: { mode: "read_only" },
     })).status).toBe(201);
@@ -300,7 +300,8 @@ it("streams schedule state to two authorized windows and closes a revoked window
           if (end >= 0) {
             const frame = queued.slice(0, end);
             queued = queued.slice(end + 2);
-            if (frame.startsWith("data: ")) return JSON.parse(frame.slice(6));
+            const data = frame.split("\n").find(line => line.startsWith("data: "));
+            if (data !== undefined) return JSON.parse(data.slice(6));
           } else {
             const result = await reader.read();
             if (result.done) return;

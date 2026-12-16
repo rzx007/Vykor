@@ -72,6 +72,8 @@ export interface AgentRunToolContribution {
 export interface AgentRunContribution {
   readonly systemGuidance?: string;
   readonly tools?: readonly AgentRunToolContribution[];
+  /** A user command bound by the host to a contributed tool. Its checked result is the reply. */
+  readonly command?: { toolName: string; input: Record<string, unknown> };
   /** User-selected Shell command captured by the host for this Run's final check. */
   readonly completionCheckCommand?: string;
   /** Include actual tool result IDs as model-visible reference data. */
@@ -164,7 +166,12 @@ export interface PreparedAgentRun {
 }
 
 export interface AgentRunPreparation {
-  prepare(scope: AgentRunScope): Promise<{ run: PreparedAgentRun; release(): void | Promise<void> }>;
+  prepare(scope: AgentRunScope): Promise<{
+    run: PreparedAgentRun;
+    /** Confirm this model Run after reliable start delivery and before dispatch. */
+    afterStart?(tools: ReadonlyMap<string, RunToolBinding>): void | Promise<void>;
+    release(): void | Promise<void>;
+  }>;
 }
 
 export interface ModelAttemptIdentity {

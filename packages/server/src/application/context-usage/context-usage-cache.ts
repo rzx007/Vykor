@@ -1,4 +1,4 @@
-import type { ContextUsageSnapshot } from "@vykor/core";
+import type { ContextUsageSnapshot } from "@vykor/core/context-budget";
 
 /** In-memory sessionId → ContextUsageSnapshot cache (not persisted to disk). */
 export class ContextUsageCache {

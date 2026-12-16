@@ -3,7 +3,6 @@ import type { VykorClientState, SessionEventRecord } from "@rzx/client"
 import { createInitialClientState } from "@rzx/client"
 import { projectScheduledActivity } from "@shared/scheduled-activity-view"
 import { projectSessionActivity } from "./activity-fixtures"
-import { applyActivityUpdate, createActivityState } from "../../../../renderer/src/stores/desktop-session/activity-state"
 
 const session = {
   id: "s1",
@@ -26,29 +25,9 @@ const event: SessionEventRecord = {
 }
 
 describe("activity projection", () => {
-  it.each(["ask_user", "timed_out"])("notifies once only after review hands off to %s", (status) => {
-    const state = permissionState({ approvalReview: { status: "reviewing", startedAt: 4 } })
-    let activityState = createActivityState()
-    const deliver = (seq: number, delivery: "baseline" | "live") => {
-      const result = applyActivityUpdate(activityState, {
-        cursor: seq, delivery, scheduled: [], sessions: [projectSessionActivity(state, "s1", seq)!],
-      }, null)
-      activityState = result.state
-      return result
-    }
-    deliver(1, "baseline")
-    for (const reviewStatus of ["reviewing", "approved", "denied"]) {
-      state.buckets.s1!.permissions.p1!.payload = { approvalReview: { status: reviewStatus } }
-      const result = deliver(activityState.cursor + 1, "live")
-      expect(result.notifications).toEqual([])
-      expect(result.sounds).toEqual([])
-    }
-    state.buckets.s1!.permissions.p1!.payload = { approvalReview: { status } }
-    const handoff = deliver(10, "live")
-    expect(handoff.notifications).toMatchObject([{ status: "needs_input", sessionId: "s1" }])
-    expect(handoff.notifications).toHaveLength(1)
-    expect(handoff.sounds).toHaveLength(1)
-    expect(deliver(11, "live").notifications).toEqual([])
+  it.each(["ask_user", "timed_out"])("shows a pending request handed to the user after %s", status => {
+    const state = permissionState({ approvalReview: { status } })
+    expect(projectSessionActivity(state, "s1", 10)).toMatchObject({ executionState: "needs_input", permissionId: "p1" })
   })
 
   it.each([

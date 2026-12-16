@@ -9,7 +9,7 @@ import { QueryEngine, ToolRegistry } from "@vykor/core";
 import { McpClientManager } from "@vykor/mcp";
 import { loadNativePlugin, validateNativePlugin } from "@vykor/plugins";
 import { PLUGIN_APP_DEFAULT_LIMITS } from "../policy.js";
-import { writeNativeAppFixture } from "../../../../../plugins/src/__test__/helpers/native-app.js";
+import { nativeAppDefinition, writeNativeAppFixture } from "../../../../../plugins/src/__test__/helpers/native-app.js";
 import { activateNativePluginTools } from "../../plugins/native-tools/activate.js";
 import { captureNativePluginAppBackend, nativeToolResultToAppResult } from "../native-plugin-app-backend.js";
 import { createVisibilityToolRegistry, getAppToolRegistry, getTrustedToolCatalogue } from "../../tools/default-runtime-tools.js";
@@ -50,14 +50,21 @@ describe("Native app result adaptation", () => {
 });
 
 describe("Native app original bindings", () => {
-  async function fixture(mappedName = "SaveDocument") {
+  async function fixture(mappedName = "SaveDocument", shared = false) {
     const root = await mkdtemp(join(tmpdir(), "vykor-native-app-")); roots.push(root);
-    const plugin = await writeNativeAppFixture(root);
+    const desktop = nativeAppDefinition();
+    if (shared) {
+      const primary = desktop.slots["tools.panel"][0]!;
+      const sharedTool = { ...primary.mcpApp.tools[0]!, visibility: ["model" as const, "app" as const] };
+      primary.mcpApp.tools = [{ ...sharedTool, showResult: true }];
+      desktop.slots["tools.panel"].push({ ...primary, id: "mirror", mcpApp: { tools: [sharedTool] } });
+    }
+    const plugin = await writeNativeAppFixture(root, desktop);
     plugin.manifest.permissions = { network: ["example.test"] };
     plugin.manifest.components.tools = [{ entry: "./tools/index.mjs", permissions: ["network:example.test"] }];
     await writeFile(plugin.manifestPath, JSON.stringify(plugin.manifest));
     if (mappedName !== "SaveDocument") {
-      const appFile = join(root, "ui/apps.json");
+      const appFile = join(root, "ui/desktop.json");
       await writeFile(appFile, (await readFile(appFile, "utf8")).replaceAll("SaveDocument", mappedName));
     }
     await writeFile(join(root, "tools/index.mjs"), `
@@ -107,7 +114,7 @@ describe("Native app original bindings", () => {
       expect([...backend.tools.keys()]).toEqual(["SaveDocument"]);
       expect(backend.port).not.toHaveProperty("invoke");
       expect(backend.port).not.toHaveProperty("tools");
-      await backend.port.readResource("ui://fixture/panel.html");
+      await backend.port.readResource("ui://example.app-fixture/editor.html");
       expect(await backend.port.listResourceTemplates()).toEqual({ resourceTemplates: [] });
       await expect(backend.port.listResources("unsupported")).rejects.toMatchObject({ code: "plugin_app_invalid_cursor" });
       await expect(backend.port.listResourceTemplates("unsupported")).rejects.toMatchObject({ code: "plugin_app_invalid_cursor" });
@@ -149,5 +156,22 @@ describe("Native app original bindings", () => {
     const activation = await activateNativePluginTools(plugin, { cwd: plugin.root, toolRegistry: registry, addCleanup: cleanup => cleanups.push(cleanup) });
     try { expect(activation.state).toBe("error"); expect(registry.getAll().map(tool => tool.name)).toEqual(["ForeignTool"]); }
     finally { for (const cleanup of cleanups.reverse()) await cleanup(); }
+  });
+
+  it("keeps shared tool results attached to the declaring page regardless of other app mappings", async () => {
+    const plugin = await fixture("SaveDocument", true);
+    const registry = new ToolRegistry();
+    const cleanups: Array<() => Promise<void> | void> = [];
+    const activation = await activateNativePluginTools(plugin, { cwd: plugin.root, toolRegistry: registry, addCleanup: cleanup => cleanups.push(cleanup) });
+    try {
+      expect(activation.state).toBe("active");
+      expect(registry.get("SaveDocument")?.ui).toEqual({ visibility: ["model", "app"], resourceUri: "ui://example.app-fixture/editor.html" });
+      const backends = plugin.components.apps!.value!.map(metadata => captureNativePluginAppBackend({
+        pluginId: plugin.manifest.id, pluginVersion: plugin.manifest.version, pluginDigest: "digest",
+        metadata, definition: metadata.definition.backends[0]!, root: plugin.root, host: activation.host!, toolRegistry: registry,
+      }));
+      expect(backends.map(backend => [...backend.tools.keys()])).toEqual([["SaveDocument"], ["SaveDocument"]]);
+      expect(backends.map(backend => [...backend.originTools!.keys()])).toEqual([["SaveDocument"], []]);
+    } finally { for (const cleanup of cleanups.reverse()) await cleanup(); }
   });
 });

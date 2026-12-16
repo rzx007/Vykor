@@ -16,6 +16,7 @@ import {
   requestedPluginPermissions,
   updateInstalledPluginStore,
   validateNativePlugin,
+  type InstalledPluginRecord,
   type StoredPluginInstallOperation,
 } from "@vykor/plugins";
 import {
@@ -35,6 +36,7 @@ import {
   type MarketplaceSelection,
   type MarketplaceSource,
 } from "@vykor/plugin-contracts/marketplace";
+import { PluginInUseError, publishPluginMutation, type PluginInstallLifecycle } from "../../plugins/plugin-publication.js";
 
 interface Candidate {
   id: string;
@@ -245,7 +247,7 @@ export class PluginMarketplaceService {
           previous.provenance?.sourceId !== source.id ||
           previous.provenance.catalogUrl !== source.url),
       );
-      const requested = requestedPluginPermissions(manifest);
+      const requested = requestedPluginPermissions(manifest, validation.plugin.desktop);
       const id = randomUUID();
       const captured = resolved;
       const candidate: Candidate = {
@@ -330,7 +332,10 @@ export class PluginMarketplaceService {
       };
     return result;
   }
-  async install(input: MarketplaceInstallInput): Promise<MarketplaceOperation> {
+  async install(
+    input: MarketplaceInstallInput,
+    lifecycle?: PluginInstallLifecycle,
+  ): Promise<MarketplaceOperation> {
     if (!/^[a-zA-Z0-9-]{8,128}$/.test(input.operationId))
       throw new Error("安装操作标识无效。");
     const fingerprint = createHash("sha256")
@@ -358,7 +363,7 @@ export class PluginMarketplaceService {
         throw new Error("同一安装操作不能用于其他请求。");
       return inFlight.promise;
     }
-    const pending = this.installCandidate(input, fingerprint);
+    const pending = this.installCandidate(input, fingerprint, lifecycle);
     this.running.set(input.operationId, { fingerprint, promise: pending });
     try {
       return await pending;
@@ -369,6 +374,7 @@ export class PluginMarketplaceService {
   private async installCandidate(
     input: MarketplaceInstallInput,
     fingerprint: string,
+    lifecycle?: PluginInstallLifecycle,
   ): Promise<MarketplaceOperation> {
     const candidate = this.candidates.get(input.candidateId);
     const base = {
@@ -415,11 +421,12 @@ export class PluginMarketplaceService {
       const current = (await readInstalledPluginStore(this.storePath)).plugins[
         `user::${candidate.plugin.id}`
       ];
-      const sourceChanged =
-        current &&
-        (current.linkedSourcePath ||
-          current.provenance?.sourceId !== active.id ||
-          current.provenance.catalogUrl !== active.url);
+      const hasDifferentSource = (record?: InstalledPluginRecord) =>
+        !!record &&
+        (record.linkedSourcePath ||
+          record.provenance?.sourceId !== active.id ||
+          record.provenance.catalogUrl !== active.url);
+      const sourceChanged = hasDifferentSource(current);
       if (sourceChanged && !input.allowSourceChange)
         throw new Error("更换插件来源需要明确确认。");
       const supplied = [...new Set(input.approvedPermissions)].sort();
@@ -450,33 +457,35 @@ export class PluginMarketplaceService {
       const operation: StoredPluginInstallOperation = {
         ...base,
         status: "installed",
-        message: "插件已安装，将在新对话中生效。",
+        message: "插件已安装。",
       };
-      const result = await installLocalNativePlugin({
-        cwd: candidate.cwd,
-        sourcePath: candidate.root,
-        scope: "user",
-        approvedPermissions: reuse ? candidate.requested : supplied,
-        provenance,
-        operation,
-        reuseApprovedPermissions: reuse && !approved,
-        allowSourceChange: input.allowSourceChange,
-        storePath: this.storePath,
-        cacheDir: this.options.cacheDir ?? getPluginCacheDir(),
-        validateBeforeCommit: async () => {
-          const latest = await this.repository.activeSource(
-            candidate.source.id,
-          );
-          if (
-            latest.url !== candidate.source.url ||
-            candidate.cancelled ||
-            candidate.expiresAt <= this.now()
-          )
-            throw new Error("安装已取消、预览到期或来源已变更，请重新选择。");
-        },
+      const assertCandidateCurrent = async () => {
+        const latest = await this.repository.activeSource(candidate.source.id);
+        if (latest.url !== candidate.source.url || candidate.cancelled || candidate.expiresAt <= this.now())
+          throw new Error("安装已取消、预览到期或来源已变更，请重新选择。");
+      };
+      await publishPluginMutation("install", lifecycle, async beforePublish => {
+        const result = await installLocalNativePlugin({
+          cwd: candidate.cwd,
+          sourcePath: candidate.root,
+          scope: "user",
+          approvedPermissions: reuse ? candidate.requested : supplied,
+          provenance,
+          operation,
+          reuseApprovedPermissions: reuse && !approved,
+          allowSourceChange: input.allowSourceChange,
+          storePath: this.storePath,
+          cacheDir: this.options.cacheDir ?? getPluginCacheDir(),
+          beforePublish,
+          validateBeforeCommit: async (previous) => {
+            if (hasDifferentSource(previous) && !input.allowSourceChange)
+              throw new Error("更换插件来源需要明确确认。");
+            await assertCandidateCurrent();
+          },
+        });
+        if (result.status !== "installed")
+          throw new Error(result.diagnostics.map((x) => x.message).join("; "));
       });
-      if (result.status !== "installed")
-        throw new Error(result.diagnostics.map((x) => x.message).join("; "));
       candidate.busy = false;
       await this.cancel(candidate.id);
       return this.operation(input.operationId);
@@ -488,7 +497,9 @@ export class PluginMarketplaceService {
       return save({
         ...base,
         status: "failed",
-        code: "plugin_marketplace_install_failed",
+        code: error instanceof PluginInUseError
+          ? "plugin_marketplace_plugin_in_use"
+          : "plugin_marketplace_install_failed",
         message: error instanceof Error ? error.message : String(error),
       });
     } finally {

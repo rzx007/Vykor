@@ -15,7 +15,6 @@
 | 文件 | 主要接口或用途 |
 | --- | --- |
 | [index.ts](./index.ts) | 汇总本分类的公开接口 |
-| [query-models.ts](./query-models.ts) | `AgentEnvironmentCapabilities` |
 | [shared.ts](./shared.ts) | `DaemonSettingsRef`、`sanitizeSettings`、`readCurrentSettings`、`mergeSettingsPatch` 等 |
 
 ## 子目录

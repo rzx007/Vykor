@@ -236,7 +236,6 @@ export function Sidebar({
   const c = theme.colors;
 
   const { mode, model, effort, inputTokens, outputTokens } = parseStatus(status);
-  const workMode = status.work_mode ?? (status.permission_mode === "plan" ? "plan" : "execute");
 
   const modifiedFiles = computeModifiedFiles(transcript);
   const workflow = computeWorkflowPanel(transcript);
@@ -259,7 +258,6 @@ export function Sidebar({
       <SectionHeader title="Session" muted={c.muted} />
       {model ? <text fg={c.foreground}>{" " + model}</text> : null}
       {mode ? <text fg={c.muted}>{" approval: " + mode}</text> : null}
-      <text fg={c.muted}>{" work: " + String(workMode)}</text>
       {effort ? <text fg={c.warning}>{" effort: " + effort}</text> : null}
       {(inputTokens > 0 || outputTokens > 0) ? (
         <text fg={c.muted}>{` ${inputTokens}↓ ${outputTokens}↑`}</text>

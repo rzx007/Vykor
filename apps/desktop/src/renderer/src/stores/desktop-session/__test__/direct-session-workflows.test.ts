@@ -250,6 +250,7 @@ it.each(["settings", "save"])("preserves the Computer request for explicit retry
     expect(sessions.sendPrompt).not.toHaveBeenCalled()
     const [pending] = Object.values(getState().sessionRuntimes.A!.pendingPromptSubmissions)
     expect(pending).toMatchObject({ requireComputer: true, phase: "failed", content: "Computer test" })
+    expect(pending!.id).not.toMatch(/^ordinary-/)
     await getState().retryPromptSubmission(pending!.id, "A")
     expect(lookup).toHaveBeenCalledExactlyOnceWith({ sessionID: "A", inputID: pending!.id }, expect.any(AbortSignal))
     expect(sessions.sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: pending!.id, requireComputer: true }))
@@ -304,6 +305,7 @@ it("requires a new user attempt for the first Computer prompt when creation lost
     expect(sessions.sendPrompt).not.toHaveBeenCalled()
     const [pending] = Object.values(getState().sessionRuntimes[sessionId]!.pendingPromptSubmissions)
     expect(pending).toMatchObject({ requireComputer: true, phase: "failed" })
+    expect(pending!.id).not.toMatch(/^ordinary-/)
     await getState().retryPromptSubmission(pending!.id, sessionId)
     expect(sessions.sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: pending!.id, requireComputer: true }))
   } finally {
@@ -359,7 +361,7 @@ it("keeps ordinary read and prompt refusals on the scoped connection", async () 
 
     await getState().openSession("allowed")
     await expect(getState().sendMessage("refused prompt")).rejects.toMatchObject({
-      message: "发送结果待核对。",
+      message: "暂时无法确认消息是否送达，请重试。",
       cause: { message: "send denied", status: 403 },
     })
     expect(writes).toBe(1)
@@ -408,7 +410,7 @@ it("creates with composer options and submits rich content on the same scoped SD
     const attachments = [{ draftId: "draft-image", taskId: "upload", assetId: "asset-image", displayName: "image.png", sizeBytes: 45,
       status: "ready" as const, mediaType: "image/png", declaredMediaType: "image/png", bytesUploaded: 45, progress: null }]
     useDesktopSessionStore.setState({ selectedModel: "test-model", selectedEffort: "high", workspaceMode: "outside_project",
-      newSessionModes: { permissionMode: "ask", workMode: "plan" },
+      newSessionPermissionMode: "ask",
       composerDraftsByScope: { "new-conversation": { document, attachments, browserAnnotations: [{
         id: "annotation", pageUrl: "http://127.0.0.1/", target: "Preview", selector: "#preview", comment: "a Browser comment",
         locatorKind: "unique-id", tagName: "section", role: "region", name: "Preview",
@@ -422,8 +424,9 @@ it("creates with composer options and submits rich content on the same scoped SD
     expect(await starting).toBe(sessionId)
     expect(received).toHaveLength(2)
     expect(received[0]).toMatchObject({ id: sessionId, libraryID: "fixture-library", model: "test-model", effort: "high",
-      permissionMode: "ask", workMode: "plan", location: "current",
+      permissionMode: "ask", location: "current",
     })
+    expect(received[0]).not.toHaveProperty("workMode")
     expect(received[1]).toMatchObject({ id: expect.stringMatching(/^ordinary-/), libraryID: "fixture-library",
       interactiveUiEnabled: true, attachmentDraftIDs: ["draft-image"], attachments: [{ assetId: "asset-image" }],
       items: [{ type: "capability", pluginId: "plugin" }, { type: "text", text: "Inspect this" },

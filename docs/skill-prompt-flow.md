@@ -9,7 +9,7 @@ Skill 选择和 Skill 执行是两件事：
 - Desktop 输入 `/` 或 `$` 选中 Skill 时，只向输入框插入结构化 Skill 引用；用户发送后才创建 prompt。
 - TUI 输入 `/<skill> [args]` 并回车后，命令目录确认它是 `kind="template"`，随即提交同一种结构化输入。
 - 客户端提交 Skill 的名称、当前 command catalog 给出的 `SKILL.md` 路径和展示快照，不提交 `SKILL.md` 正文。
-- daemon 重新按 session cwd 发现 Skill，并验证客户端引用；真正的正文只由模型调用原生 `Skill` 工具时读取。
+- daemon 用本轮技能目录验证客户端引用。模型通过原生 `Skill` 工具取得正文。
 
 插件能力默认启用后，执行器从已加载的暖 Runtime 为每个 Run 创建内存 View（保存该轮可使用的具体能力）。`$插件Skill` 在准入时按服务端所有权目录推导 pluginId；与同插件的 `@` 或 Agent 引用合并，与其他插件组合则拒绝。
 
@@ -35,11 +35,11 @@ sequenceDiagram
   Client->>App: POST sessions/:id/prompts
   App->>Store: 保存items并创建pending run
   App-->>Client: 202 input和run
-  Exec->>Catalog: 按session cwd刷新目录
+  Exec->>Catalog: 读取本轮捕获的目录
   Exec->>Catalog: 校验每个name和path
   Exec->>Agent: submitMessage(加载指令和用户输入)
   Agent->>Tool: Skill { name, path }
-  Tool->>Catalog: 再次解析当前目录赢家
+  Tool->>Catalog: 核对同一目录中的名称与路径
   Tool-->>Agent: Skill file、Skill root和正文
   Agent->>Projection: output、tool、usage、terminal事件
   Projection->>Store: 持久化transcript和run终态
@@ -77,13 +77,15 @@ HTTP route 解析请求后调用 `SessionInteractionService.admitPrompt()`。它
 
 ### 3. 执行前重新校验 Skill
 
-轮到该 run 后，`SessionRunExecutor` 使用 session cwd 和当前 settings 重新执行扩展发现，取得当前 `SkillRegistry`。每个 Skill item 必须满足：
+轮到该 run 后，`SessionRunExecutor` 用 Agent 捕获的目录校验 Skill。旧宿主未提供能力目录时，执行器按 session cwd 和 settings 发现 Skill。每个 Skill item 必须满足：
 
 1. `path` 能在当前 registry 的目录赢家中解析；
 2. 解析结果的 `name` 与 item 的 `name` 相同；
 3. 同一路径只加载一次，多个不同 Skill 保留首次出现顺序。
 
 任一引用不匹配时抛出 `session_input_skill_catalog_mismatch`。因此 renderer 携带的绝对路径只是待校验引用，不是任意文件读取授权。
+
+运行中补充使用指定 Run 已登记的目录。普通补充遇到 Run 尚未准备好或目标切换时按队列处理。指定 Run 或提升排队输入时，无法取得该 Run 的范围就拒绝交付。
 
 ### 4. materializer 生成本轮 Agent 输入
 
@@ -101,7 +103,7 @@ $archify 画一下系统架构
 
 ### 5. 原生 Skill 工具读取正文
 
-模型按指令调用 `Skill { name, path }`。工具会刷新文件系统 Skill registry，并同时校验：
+模型按指令调用 `Skill { name, path }`。工具在本轮捕获的目录中校验以下两项。独立无 View 的工具调用使用刷新后的文件目录。
 
 - `path` 能解析到 Skill；
 - 该结果与按 `name` 解析出的当前赢家是同一个定义。

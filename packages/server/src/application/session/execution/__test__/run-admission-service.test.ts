@@ -146,6 +146,16 @@ function createMockOptions() {
   };
 }
 
+it("sets scheduled ownership on the host admission path", async () => {
+  const { options } = createMockOptions();
+  const result = await admitPrompt(new RunAdmissionService(options), "s1", {
+    items: [{ type: "text", text: "Scheduled work" }],
+    scheduledRun: { id: "scheduled-run", taskId: "task", scheduledFor: 42 },
+  });
+  expect(result.input.metadata).toMatchObject({ scheduledRunId: "scheduled-run", scheduledTaskId: "task", scheduledFor: 42 });
+  expect(result.run?.metadata).toMatchObject({ scheduledRunId: "scheduled-run", scheduledTaskId: "task" });
+});
+
 const cleanup: (() => void)[] = [];
 afterEach(() => {
   for (const dispose of cleanup.splice(0)) dispose();
@@ -522,14 +532,16 @@ describe("RunAdmissionService user priority", () => {
     expect(cancelGoalRuns).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps Goal admission and replay outside user priority", async () => {
+  it("reserves Goal association for trusted admission and keeps Goal admission outside user priority", () => {
     const { options } = createMockOptions();
     const cancelGoalRuns = vi.fn(() => []);
     options.goals = { getCurrentGoal: () => ({ id: "g1", status: "active", objectiveVersion: 1 }), cancelGoalRuns };
     const service = new RunAdmissionService(options);
-    const admitted = await admitPrompt(service, "s1", {
+    const goalInput: AdmitPromptInput = {
       items: [{ type: "text", text: "goal" }], runMetadata: { goalId: "g1", goalRunKind: "continuation" },
-    });
+    };
+    expect(() => service.preparePrompt("s1", goalInput)).toThrow(/runMetadata.goalId is reserved/);
+    const admitted = service.persistGoalRun("s1", goalInput);
     service.replayInput(admitted.input.id, {});
     expect(cancelGoalRuns).not.toHaveBeenCalled();
   });

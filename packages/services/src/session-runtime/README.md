@@ -4,7 +4,7 @@
 
 ## 入口与流程
 
-`new SessionStore()` 打开数据库并装入共享状态，创建各领域 Repository 与 Transaction；提交后发布事件通知，关闭时保存剩余增量并释放资源。`toolResults` 保存已完成工具的正文，使用原事务回滚、memory 路由和会话删除。取得 owner 写入权时重新读取状态并保留本进程 memory 会话；有未保存本地增量时拒绝接管。启动恢复只收束真实 Run/Task，不恢复或重放工具调用。
+后台通过 `SessionStore.openForApplication()` 取得写入权，在同一事务内创建缺失的事件索引、加载会话状态并刷新心跳。启动时只读事件末尾序号，历史正文按需读取。已有 Store 取得写入权时重新读取状态并保留本进程临时会话，有未保存本地增量时拒绝接管。启动恢复只收束真实 Run/Task，不恢复或重放工具调用。`toolResults` 保存已完成工具的正文，使用原事务回滚、临时会话路由和会话删除。
 
 Workflow 的保存、查询和事件读取直接使用 `store.workflows.saveRun/loadRun/listRuns/listEvents`。`store.appendWorkflowEvent` 同时保存 Workflow 事件并向所属会话追加可订阅事件，因此仍作为跨领域写入入口保留。
 

@@ -4,6 +4,7 @@ import { ORDINARY_PROMPT_ID_PATTERN, stringifyCanonicalJson, type SessionRecord 
 import { isWorkMode, normalizeApprovalMode } from "@vykor/host-config";
 import type { ModelService } from "../../application/settings-api.js";
 import type { CreateSessionCommand, SessionCommandService } from "../../application/session/session-command-service.js";
+import { DomainValidationError } from "@vykor/domain-contracts/inputs";
 import type { ProjectRecord } from "@vykor/domain-contracts/sessions";
 import { readSessionRuntimeConfig } from "../../application/session/configuration/runtime-configuration.js";
 import { inspectOrdinaryWorktreeBase, ordinaryWorktreePath, prepareOrdinaryWorkspace, verifyOrdinaryDirectory } from "../../application/projects/ordinary-workspace.js";
@@ -39,10 +40,13 @@ export function ordinarySessionCreation(options: {
   const { access } = options;
   const preparing = new Map<string, Promise<void>>();
 
-  async function catalog(cwd?: string) {
-    const [settings, providers] = await Promise.all([options.resolveSettings(cwd), options.modelService?.list()]);
+  async function catalog(cwd: string, listOptions?: Parameters<ModelService["list"]>[0]) {
+    const [settings, listed] = await Promise.all([options.resolveSettings(cwd), options.modelService?.list(listOptions)]);
     const model = typeof settings.model === "string" && settings.modelDisabled !== true ? settings.model : undefined;
     const provider = typeof settings.provider === "string" ? settings.provider : undefined;
+    const missingDefault = listOptions?.preferLocal && model && !listed?.some(group =>
+      (!provider || group.name === provider) && group.models.some(item => item.id === model));
+    const providers = missingDefault ? await options.modelService?.list() : listed;
     const models = (providers ?? []).flatMap(group => group.models.map(item => {
       const { id, label, provider: providerLabel, providerName, hint, contextWindow, outputLimit, reasoning, reasoningEfforts,
         vision, inputModalities, inputCapabilities, toolCalling, status } = item;
@@ -51,7 +55,7 @@ export function ordinarySessionCreation(options: {
     }));
     const mode = (settings.permission as { mode?: unknown } | undefined)?.mode;
     return { settings, providers, defaults: { model, provider, models, approvalMode: normalizeApprovalMode(mode) ?? "ask",
-      workMode: mode === "plan" ? "plan" : "execute" } };
+      workMode: "execute" as const } };
   }
 
   async function prepare(input: PrepareCreation, source?: SessionRecord): Promise<CreateSessionCommand> {
@@ -67,22 +71,22 @@ export function ordinarySessionCreation(options: {
       const provider = runtime?.provider ?? input.provider;
       const effort = runtime?.effort ?? input.effort;
       const model = explicitModel ?? defaults.model;
-      if (!model || settings.modelDisabled === true) throw new ApplicationError(409, "No enabled model is configured");
+      if (!model) throw new ApplicationError(409, "No enabled model is configured");
+      if (settings.modelDisabled === true)
+        throw new DomainValidationError("Model is disabled", "model", "unavailable");
       const requestedProvider = provider ?? (model === defaults.model ? defaults.provider : undefined);
       const selected = defaults.models.find(candidate => candidate.id === model &&
         (!requestedProvider || candidate.provider === requestedProvider));
-      if (!selected && (model !== defaults.model || provider !== undefined && provider !== defaults.provider))
-        throw new ApplicationError(400, "Model is unavailable");
+      const configuredDefault = model === defaults.model && requestedProvider === defaults.provider;
+      const validateSelection = input.model !== undefined && options.modelService !== undefined;
+      if (!selected && (validateSelection || !configuredDefault))
+        throw new DomainValidationError("Model is unavailable", "model", "unavailable");
       const selectedProvider = selected?.provider ?? defaults.provider;
       if (effort && !(providers ?? []).some(group => group.models.some(candidate =>
         candidate.id === model && candidate.providerName === selectedProvider && candidate.reasoningEfforts?.includes(effort))))
-        throw new ApplicationError(400, "Effort is unsupported for the selected model");
+        throw new DomainValidationError("Effort is unsupported for the selected model", "effort", "unsupported");
       const requestedApproval = runtime?.approvalMode ?? input.permissionMode;
       const requestedWorkMode = runtime?.workMode ?? input.workMode;
-      const approvalTooBroad = requestedApproval && approvalModes.indexOf(requestedApproval) > approvalModes.indexOf(defaults.approvalMode);
-      const workTooBroad = requestedWorkMode === "execute" && defaults.workMode === "plan";
-      if (!source && (approvalTooBroad || workTooBroad))
-        throw new SessionAccessDenied(errorResponse(403, "The requested session mode exceeds the workspace policy"));
       const agent = settings.agentEnvironment as { kind?: unknown; distribution?: unknown } | undefined;
       const environment = agent?.kind === "wsl"
         ? { kind: "wsl" as const, distribution: typeof agent.distribution === "string" ? agent.distribution : undefined }
@@ -95,8 +99,8 @@ export function ordinarySessionCreation(options: {
       assertCurrent();
       options.reserve({ id, fingerprint, cwd, projectPath: project?.path,
         settingsJson: JSON.stringify({ model, provider: selectedProvider, effort,
-          approvalMode: approvalTooBroad ? defaults.approvalMode : requestedApproval ?? defaults.approvalMode,
-          workMode: workTooBroad ? "plan" : requestedWorkMode ?? defaults.workMode,
+          approvalMode: requestedApproval ?? defaults.approvalMode,
+          workMode: requestedWorkMode ?? defaults.workMode,
           environment, baseCommit }) });
       plan = options.plan(id)!;
     }
@@ -120,7 +124,7 @@ export function ordinarySessionCreation(options: {
         runtime: { ...(settings.provider ? { provider: settings.provider } : {}),
           ...(settings.effort !== undefined ? { effort: settings.effort } : {}),
           ...(approvalMode ? { approvalMode } : {}),
-          ...(settings.workMode ? { workMode: runtime?.workMode === "plan" || current?.defaults.workMode === "plan" ? "plan" : settings.workMode } : {}),
+          ...(settings.workMode ? { workMode: runtime?.workMode === "plan" ? "plan" : settings.workMode } : {}),
           ...(runtime?.allowedTools ? { allowedTools: runtime.allowedTools } : {}),
           ...(runtime?.disallowedTools ? { disallowedTools: runtime.disallowedTools } : {}),
           ...(runtime?.pluginsEnabled !== undefined ? { pluginsEnabled: runtime.pluginsEnabled } : {}),
@@ -150,7 +154,9 @@ export function ordinarySessionCreation(options: {
       if (denied) return denied;
       const session = sessionId ? options.session(sessionId) : undefined;
       if (project) await verifyOrdinaryDirectory(project.path);
-      const result = await catalog(session ? sessionSettingsRoot(session) : project?.path ?? options.outsideRoot);
+      const result = await catalog(session ? sessionSettingsRoot(session) : project?.path ?? options.outsideRoot, {
+        preferLocal: true,
+      });
       return verify() ?? jsonResponse(result.defaults);
     },
 

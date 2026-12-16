@@ -39,6 +39,7 @@ beforeEach(() => {
     draft: composerDocument([{ type: "text", text: "保留这份草稿" }]),
     sending: false,
     loadStatus: "ready",
+    modelCatalogStatus: "ready",
     daemonStatus: { phase: "ready", message: "后台已就绪", updatedAt: 1 },
     projects: [project],
     selectedProject: project,
@@ -101,9 +102,8 @@ it.each(["idle", "loading"] as const)(
   "waits for %s initialization without suggesting model setup",
   async (loadStatus) => {
     await render({ loadStatus, models: [], selectedModel: null })
-    expect(setup()?.getAttribute("role")).toBe("status")
-    expect(setup()?.textContent).toContain("正在加载")
-    expect(setup()?.textContent).not.toContain("配置模型")
+    expect(setup()).toBeNull()
+    expect(container.textContent).toContain(project.name)
     expect(send().disabled).toBe(true)
   }
 )
@@ -114,6 +114,33 @@ it("retries failed initialization without clearing the draft or starting a task"
   await act(async () => action("重新加载").click())
   expect(props.onRetryLoad).toHaveBeenCalledTimes(1)
   expect(props.onSubmit).not.toHaveBeenCalled()
+  expect(container.querySelector('[role="textbox"]')?.textContent).toBe("保留这份草稿")
+})
+
+it("keeps the model, draft and send action available through a background refresh", async () => {
+  await render()
+  const input = container.querySelector<HTMLElement>('[role="textbox"]')!
+  const nextProject = { ...project, name: "另一个项目", id: "other" }
+  await render({ selectedProject: nextProject, modelCatalogStatus: "loading" })
+  expect(setup()).toBeNull()
+  expect(container.textContent).toContain(nextProject.name)
+  expect(container.querySelector('[role="textbox"]')).toBe(input)
+  expect(input.textContent).toBe("保留这份草稿")
+  expect(container.querySelector<HTMLButtonElement>('[aria-label="模型：测试模型"]')?.disabled).toBe(false)
+  expect(send().disabled).toBe(false)
+  await act(async () => send().click())
+  expect(props.onSubmit).toHaveBeenCalledOnce()
+})
+
+it("allows editing on a cold start and offers a retry only after a model error", async () => {
+  await render({ modelCatalogStatus: "loading", models: [], selectedModel: null })
+  expect(setup()).toBeNull()
+  expect(send().disabled).toBe(true)
+  await render({ modelCatalogStatus: "error" })
+  await act(async () => action("重新加载").click())
+  expect(props.onRetryLoad).toHaveBeenCalledOnce()
+  await render({ modelCatalogStatus: "ready", models: [model], selectedModel: model.id })
+  expect(send().disabled).toBe(false)
   expect(container.querySelector('[role="textbox"]')?.textContent).toBe("保留这份草稿")
 })
 
@@ -142,30 +169,30 @@ it("offers model configuration before project selection and blocks Enter as well
   expect(props.onSelectOutsideProject).not.toHaveBeenCalled()
 })
 
-it.each([null, "missing"])(
-  "reuses the model picker for an unavailable selection (%s)",
-  async (selectedModel) => {
-    await render({ selectedModel })
-    expect(send().disabled).toBe(true)
-    await act(async () => action("选择模型").click())
-    const option = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(
-      (item) => item.textContent?.includes(model.label)
-    )!
-    expect(option).toBeDefined()
-    await act(async () => option.click())
-    expect(props.onSelectModel).toHaveBeenCalledWith(model)
-    expect(props.onSubmit).not.toHaveBeenCalled()
-    await render({ selectedModel: model.id })
+it("reuses the model picker when there is no selection", async () => {
+  await render({ selectedModel: null })
+  expect(send().disabled).toBe(true)
+  await act(async () => action("选择模型").click())
+  const option = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(
+    (item) => item.textContent?.includes(model.label)
+  )!
+  expect(option).toBeDefined()
+  await act(async () => option.click())
+  expect(props.onSelectModel).toHaveBeenCalledWith(model)
+  expect(props.onSubmit).not.toHaveBeenCalled()
+  await render({ selectedModel: model.id })
+  expect(setup()).toBeNull()
+  expect(send().disabled).toBe(false)
+})
+
+it.each([{ selectedModel: "missing" }, { selectedProvider: "other-provider" }])(
+  "leaves validation of a previously selected model to the server (%o)", async selection => {
+    await render(selection)
     expect(setup()).toBeNull()
-    expect(send().disabled).toBe(false)
+    await act(async () => send().click())
+    expect(props.onSubmit).toHaveBeenCalledOnce()
   }
 )
-
-it("checks the provider as well as the selected model id", async () => {
-  await render({ selectedProvider: "removed-provider" })
-  expect(send().disabled).toBe(true)
-  expect(action("选择模型")).toBeDefined()
-})
 
 it("opens the existing location picker and accepts working outside a project", async () => {
   await render({ selectedProject: null })

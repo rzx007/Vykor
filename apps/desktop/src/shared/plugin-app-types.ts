@@ -2,13 +2,14 @@ import type { PluginAppActionResponse, PluginAppRecord, PluginAppResponse, Plugi
 export type PluginAppHostState = Omit<PluginAppResponse, "lease"> & { online: boolean }
 export interface PluginAppMount { mountId: string; url: string; state: PluginAppHostState }
 export interface PluginAppPreparedTool { requestId: string; toolName: string; args: Record<string, unknown>; expectedRevision: number; policy?: PluginAppToolPolicy }
-export type PluginAppToolInvocationResult = PluginAppActionResponse | { code: "plugin_app_busy"; notAccepted: true; requestId: string }
+export type PluginAppBusyResult = { code: "plugin_app_busy"; notAccepted: true; requestId: string }
+export type PluginAppToolInvocationResult = PluginAppActionResponse | PluginAppBusyResult
 export interface PluginAppPreparedMessage { pluginId: string; source: PluginAppSource; requestId: string; text: string; data: unknown; expectedRevision: number }
 export type PluginAppConfirmation = PluginAppPreparedTool | PluginAppPreparedMessage
 export interface PluginAppModelContext { id: string; source: PluginAppSource; pluginId: string; text: string; data: unknown }
 export interface DesktopPluginAppsAPI {
   prepareMessage(input: { mountId: string; content: unknown; role: unknown }): Promise<PluginAppPreparedMessage>
-  submitMessage(input: { mountId: string; requestId: string }): Promise<PluginAppSubmissionReceipt>
+  submitMessage(input: { mountId: string; requestId: string }): Promise<PluginAppSubmissionReceipt | PluginAppBusyResult>
   getMessageSubmission(input: { mountId: string; requestId: string }): Promise<PluginAppSubmissionReceipt>
   cancelMessage(input: { mountId: string; requestId: string }): Promise<void>
   updateModelContext(input: { mountId: string; content?: unknown; structuredContent?: unknown }): Promise<PluginAppModelContext>

@@ -51,5 +51,5 @@ export function parsePermissionSettings(value: unknown): PermissionSettings {
   ) {
     throw new Error("路径规则必须包含非空路径和允许或禁止选项。");
   }
-  return structuredClone(settings) as unknown as PermissionSettings;
+  return structuredClone({ ...settings, mode: settings.mode === "plan" ? "ask" : settings.mode }) as PermissionSettings;
 }

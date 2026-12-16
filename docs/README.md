@@ -30,7 +30,7 @@
 - [Jobs 协议](./jobs-protocol.md)：统一读取、等待、输入和取消后台工作。
 - [跨会话进度观察](./product-surface-integration.md#在当前对话观察另一条会话)说明如何授权当前 Agent 查看另一条会话的一轮运行。
 - [Workflow CLI](./workflow-cli.md)：项目文件命令与 daemon SQLite 运行的区别。
-- [权限流程](./permission-flow.md)：审批请求、决定、取消、三档授权与独立计划模式。
+- [权限流程](./permission-flow.md)：审批请求、决定、取消、三档授权与历史只读限制。
 - [Native/WSL 执行流程](./sandbox-runtime-flow.md)、[运行环境与 SRT 配置](./sandbox-runtime-design.md)：文件与命令在哪里执行，以及本机可选限制。
 - [模型网络重试与参数恢复](./model-network-retry-design.md)：断流、工具执行保护和重试上限。
 - [上下文压缩](./compact-service-design.md)：摘要、检查点、工具配对和失败处理。
@@ -91,6 +91,8 @@
 
 本节描述目标与验收要求，不代表代码已经实现；不能从创建日期或文件名推断完成状态。
 
+- [技能与插件变更流程](./superpowers/specs/2026-12-09-extension-update-lifecycle-design.md)定义后台目录更新、回合快照、按插件确认退出和可选后端按需准备的流程与验收。
+- [Agent Core 职责与入口收敛](./superpowers/plans/2026-12-05-agent-core-responsibility-convergence.md)记录从真实运行路径、公开入口到 Node 装配和循环策略的分阶段计划与验收。
 - [Daemon 平台能力统一到 `@rzx/client` 的迁移计划](./superpowers/plans/2026-12-02-daemon-platform-client-unification.md)记录各 Main 目录的实际职责、定时任务先读后写、旧管理包退役及原生边界的验收。
 - [Vykor 普通会话直连 daemon 的迁移方案](./superpowers/specs/2026-11-30-desktop-daemon-direct-connection.md)记录独立 Web 与 Desktop 的共用调用链、OpenCode 风格 SDK，以及四个阶段的验收和回退方式。
 - [Agent 浏览器操作与可重跑流程需求](./browser-agent-requirements.md)与[实施计划](./superpowers/plans/2026-11-17-browser-agent-and-replay.md)涵盖网页观察、操作与核验、从聊天保存和换参重跑，以及桌面验收标准。

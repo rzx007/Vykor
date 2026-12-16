@@ -1,4 +1,21 @@
-/** Plugin packaging declarations. Runtime identities and execution authority are host-owned. */
+/** Page-local packaging declaration. Runtime identities and execution authority are host-owned. */
+export type PluginAppPlacement = "conversation.view" | "tools.panel";
+
+export interface PluginAppNativeToolDeclaration extends PluginAppToolPolicyDefinition {
+  visibility: Array<"model" | "app">;
+  showResult?: boolean;
+}
+
+export interface PluginAppNativeDeclaration {
+  tools: PluginAppNativeToolDeclaration[];
+}
+
+export interface PluginAppMcpDeclaration {
+  server: string;
+  resourceUri: string;
+  toolPolicies?: PluginAppToolPolicyDefinition[];
+}
+
 export interface PluginAppResourceDefinition {
   uri: string;
   entry: string;
@@ -40,8 +57,10 @@ export interface PluginAppSurfaceDefinition {
   backend: string;
   resourceUri: string;
   availability: "session";
+  placement?: PluginAppPlacement;
 }
 
+/** Normalized by the host from desktop slots. */
 export interface PluginAppManifest {
   schemaVersion: 1;
   backends: PluginAppBackendDefinition[];

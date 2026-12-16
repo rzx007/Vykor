@@ -6,7 +6,7 @@ import type { HookInfo } from "../settings-api.js";
 import type { RunControlService } from "../session/execution/run-control-service.js";
 import type { AgentPool } from "../agent/agent-pool.js";
 import type { ExecutionObservationService } from "../observability/execution-observation-service.js";
-import { DaemonOperationUnavailableError, type DaemonOperationGate, type DaemonOperationLease } from "./daemon-operation-gate.js";
+import { DaemonOperationUnavailableError, type DaemonClosingLease, type DaemonOperationBarrier, type DaemonOperationGate, type DaemonOperationLease } from "./daemon-operation-gate.js";
 import { countByStatus, type VykorRuntimeSnapshot } from "../support.js";
 import { buildRuntimeMetricsSnapshot } from "../../shared/runtime-metrics.js";
 import { inspectDurableRun, listProjectionDiagnostics } from "./run-inspector.js";
@@ -19,17 +19,23 @@ export interface DaemonControlServiceContext {
   permissions: Pick<SessionStore["permissions"], "list">;
   workflows: Pick<SessionStore["workflows"], "listRuns">;
   executionObservations: Pick<ExecutionObservationService, "query">;
-  runControl: Pick<RunControlService, "activeRunId" | "hasActiveRunsForCwd" | "hasAnyActiveRuns" | "queuedRunIds" | "stopAndDrain">;
+  runControl: Pick<RunControlService, "activeRunId" | "hasWork" | "hasActiveRunsForCwd" | "hasAnyActiveRuns" | "queuedRunIds" | "stopAndDrain">;
   agentPool: Pick<
     AgentPool,
     | "configured"
     | "size"
     | "hasActiveWork"
     | "hasActiveWorkForCwd"
+    | "hasActiveWorkForSession"
     | "acquireHostedSession"
     | "closeAll"
     | "closeForCwd"
     | "invalidateWarmAgents"
+    | "markInstalledPluginsChanged"
+    | "ownsInstalledPluginBackend"
+    | "scopedPluginMaintenanceState"
+    | "pausePluginRefresh"
+    | "prepareInstalledPluginStop"
   >;
   operationGate: DaemonOperationGate;
   startedAt: number;
@@ -42,6 +48,7 @@ export interface DaemonControlServiceContext {
  */
 export class DaemonControlService {
   private readonly runControl;
+  private readonly pluginsPendingMaintenance = new Set<string>();
 
   constructor(private readonly context: DaemonControlServiceContext) {
     this.runControl = context.runControl;
@@ -135,14 +142,14 @@ export class DaemonControlService {
     return this.context.executionObservations.query(filter);
   }
 
-  hasAnyActiveRuns(): boolean {
-    return this.runControl.hasAnyActiveRuns() || this.context.agentPool.hasActiveWork();
+  hasAnyActiveRuns(exceptAppRuns?: ReadonlySet<string>): boolean {
+    return this.runControl.hasAnyActiveRuns(exceptAppRuns) || this.context.agentPool.hasActiveWork(exceptAppRuns);
   }
 
-  hasActiveRunsForCwd(cwd: string): boolean {
+  hasActiveRunsForCwd(cwd: string, exceptAppRuns?: ReadonlySet<string>): boolean {
     return (
-      this.runControl.hasActiveRunsForCwd(cwd) ||
-      this.context.agentPool.hasActiveWorkForCwd(cwd)
+      this.runControl.hasActiveRunsForCwd(cwd, exceptAppRuns) ||
+      this.context.agentPool.hasActiveWorkForCwd(cwd, exceptAppRuns)
     );
   }
 
@@ -181,6 +188,26 @@ export class DaemonControlService {
     );
   }
 
+  acquirePluginMaintenance(
+    barrier: Extract<DaemonOperationBarrier, { kind: "global" | "cwd" | "session" }>,
+    targetAppRuns: ReadonlySet<string>,
+  ): DaemonClosingLease | undefined {
+    const isIdle = () => {
+      switch (barrier.kind) {
+        case "global": return !this.hasAnyActiveRuns(targetAppRuns);
+        case "cwd": return !this.hasActiveRunsForCwd(barrier.cwd, targetAppRuns);
+        case "session": return !this.runControl.hasWork(barrier.sessionId, targetAppRuns) &&
+          !this.context.agentPool.hasActiveWorkForSession(barrier.sessionId, targetAppRuns);
+      }
+    };
+    return this.context.operationGate.tryEnterDrainingBarrier(
+      barrier,
+      ({ appRunId }) => appRunId !== undefined && targetAppRuns.has(appRunId),
+      isIdle,
+      { operationId: randomUUID(), operationName: "插件维护", startedAt: Date.now() },
+    );
+  }
+
   async closeAllRuntimes(): Promise<void> {
     await this.context.agentPool.closeAll();
   }
@@ -191,6 +218,70 @@ export class DaemonControlService {
 
   async invalidateRuntimes(): Promise<void> {
     await this.context.agentPool.invalidateWarmAgents();
+  }
+
+  markInstalledPluginsChanged(): void {
+    this.context.agentPool.markInstalledPluginsChanged();
+  }
+
+  ownsInstalledPluginBackend(pluginId: string): boolean {
+    return this.context.agentPool.ownsInstalledPluginBackend(pluginId);
+  }
+
+  isPluginMaintenancePending(pluginId: string): boolean {
+    return this.pluginsPendingMaintenance.has(pluginId);
+  }
+
+  pendingPluginIds(): readonly string[] {
+    return [...this.pluginsPendingMaintenance];
+  }
+
+  async acquireInstalledPluginReplacement(
+    pluginId: string,
+    blockAppAuthority: () => (() => void) | undefined,
+    verifyCurrent: () => Promise<void>,
+  ): Promise<DaemonOperationLease | undefined> {
+    const state = this.context.agentPool.scopedPluginMaintenanceState(pluginId);
+    if (state === "busy") return;
+    const scoped = state === "idle";
+    const barrier = scoped
+      ? this.context.operationGate.tryEnterBarrier({ kind: "plugin", pluginId }, () => true)
+      : this.acquireGlobalMutation();
+    if (!barrier) return undefined;
+    const alreadyPending = this.pluginsPendingMaintenance.has(pluginId);
+    this.pluginsPendingMaintenance.add(pluginId);
+    const resumeRefresh = this.context.agentPool.pausePluginRefresh();
+    let started = false;
+    let stopped = false;
+    let releaseApps: (() => void) | undefined;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      try {
+        if (stopped || (!started && !alreadyPending)) this.pluginsPendingMaintenance.delete(pluginId);
+        if (stopped) this.markInstalledPluginsChanged();
+        releaseApps?.();
+      } finally {
+        barrier.release();
+        resumeRefresh();
+      }
+    };
+    try {
+      const stop = await this.context.agentPool.prepareInstalledPluginStop(pluginId, scoped);
+      if (stop) {
+        await verifyCurrent();
+        releaseApps = blockAppAuthority();
+        started = true;
+        await stop();
+        stopped = true;
+        return { release };
+      }
+    } catch (error) {
+      release();
+      throw error;
+    }
+    release();
   }
 
   async shutdown(): Promise<void> {

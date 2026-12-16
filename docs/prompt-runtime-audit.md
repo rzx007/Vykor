@@ -11,14 +11,14 @@
 3. 分层素材由 `packages/prompts/src/prompt-segments-assembly.ts` 汇集，包括身份、环境、权限、项目指令、用户资料与本地事实。只有实际工具齐备时才加入相应委派或后台任务说明。
 4. 运行时把固定后的提示词交给模型请求。长期记忆检索、压缩摘要和历史消息有各自的注入时机，见[上下文与记忆索引](./context-memory-map.md)。
 
-`settings.systemPrompt` 作为自定义指令加入 context 层，不替换基础身份与固定约束。分层顺序及个人资料的读取规则见[提示词分层](./prompt-layering-design.md)，此处只维护调用入口。
+常规模型请求从全局 `AGENTS.md`、项目规则和个人记忆读取指令与背景。旧 `settings.systemPrompt` 仍可在设置中查看。分层顺序和保存规则见[上下文与记忆索引](./context-memory-map.md)。
 
 ## 诊断入口
 
 | 入口 | 实现位置 | 返回什么 |
 | --- | --- | --- |
 | `/context` 及上下文查询 | `packages/server/src/application/default-services/memory/context-service.ts` | 用 `buildPromptLayers()` 生成的预览和个人提示文件诊断 |
-| `/profile` | `packages/server/src/application/default-services/configuration/profile-service.ts` | `SOUL.md`、`USER.md` 的状态及初始化结果 |
+| `/profile` | `packages/server/src/application/default-services/configuration/profile-service.ts` | 全局 `AGENTS.md`、个人记忆文件的状态及初始化结果 |
 | 个人提示文件检查 | `packages/prompts/src/personal-prompt-files.ts` | 缺失、空、已加载、被阻断或读取失败 |
 
 预览是诊断视图，不等于某次实际模型请求的完整输入。插件本轮可见性、会话设置和运行时工具过滤会影响实际请求，应结合当前 Run 与工具列表核实。

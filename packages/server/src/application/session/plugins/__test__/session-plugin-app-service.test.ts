@@ -10,14 +10,14 @@ import type { PluginAppRuntimeLease } from "@vykor/plugin-contracts/runtime";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
-function setup() {
+function setup(resolve?: (app: PluginAppRecord, facts: PluginAppCurrentFacts) => Promise<PluginAppCurrentFacts>) {
   const dir = mkdtempSync(join(tmpdir(), "session-plugin-app-"));
   const store = new SessionStore({ path: join(dir, "store.db") });
   cleanups.push(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
   store.sessions.create({ id: "s", cwd: dir, model: "m" });
   const descriptor: PluginAppBackendDescriptor = {
     pluginId: "notes", pluginVersion: "1", pluginDigest: "p", definitionDigest: "d", backendId: "notes", backendKind: "native-tools",
-    surfaces: [{ id: "notes", title: "Notes", backend: "notes", resourceUri: "ui://notes", availability: "session" }],
+    surfaces: [{ id: "notes", title: "Notes", backend: "notes", resourceUri: "ui://notes", availability: "session", placement: "conversation.view" }],
   };
   const facts: PluginAppCurrentFacts = { enabled: true, renderApproved: true, invokeApproved: true, snapshot: "valid", resourceAvailable: true, toolsAvailable: true,
     backendGeneration: "g1", isCurrent: () => true };
@@ -35,7 +35,7 @@ function setup() {
     revoke(source) { leases.delete(source.appId); }, clear() { leases.clear(); },
   };
   const descriptors = [descriptor];
-  const service = new SessionPluginAppService({ store, leaseAuthority, catalogue: { list: async () => descriptors }, resolveCurrent: async () => ({ ...facts }),
+  const service = new SessionPluginAppService({ store, leaseAuthority, catalogue: { list: async () => descriptors }, resolveCurrent: async (_, app) => resolve ? resolve(app, facts) : { ...facts },
     readExecutionState: () => execution });
   return { store, service, descriptor, descriptors, facts, setExecution: (state: typeof execution) => { execution = state; } };
 }
@@ -63,7 +63,7 @@ describe("session plugin app lifecycle", () => {
     await expect(service.materializeComposerContexts("s", [context])).rejects.toThrow();
   });
   it("opens a surface without any tool Run or fake Part and reuses the durable identity", async () => {
-    const { store, service } = setup();
+    const { store, service, descriptor } = setup();
     const first = await service.open("s", { pluginId: "notes", surfaceId: "notes" });
     const second = await service.open("s", { pluginId: "notes", surfaceId: "notes" });
     expect(second.source).toEqual(first.source);
@@ -73,6 +73,8 @@ describe("session plugin app lifecycle", () => {
     expect(store.runs.listRuns("s")).toEqual([]);
     expect(store.conversations.listMessages("s")).toEqual([]);
     expect(first.app.origin).toEqual({ kind: "surface", surfaceId: "notes" });
+    expect(first.surface).toEqual(expect.objectContaining({ id: "notes", placement: "conversation.view" }));
+    expect((await service.listSurfaces("s"))[0]?.surfaces).toEqual(descriptor.surfaces);
   });
 
   it("keeps unknown and unverifiable last operations blocked across close/reopen", async () => {
@@ -91,6 +93,57 @@ describe("session plugin app lifecycle", () => {
     }
     setExecution("completed");
     expect((await service.prepare(opened.source)).availability.canInvokeTools).toBe(true);
+  });
+
+  it("does not let a late prepare revoke the lease of a reopened app", async () => {
+    const waiting = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const { service } = setup(async (app, facts) => {
+      if (app.status !== "closed") return { ...facts };
+      waiting.resolve();
+      await resume.promise;
+      return { ...facts, backendGeneration: undefined, isCurrent: () => false };
+    });
+    const target = { pluginId: "notes", surfaceId: "notes" };
+    const first = await service.open("s", target);
+    service.close(first.source, { expectedRevision: first.app.controlRevision });
+    const stalePrepare = service.prepare(first.source);
+    try {
+      await waiting.promise;
+      const reopened = await service.open("s", target);
+      resume.resolve();
+      await expect(stalePrepare).rejects.toMatchObject({ status: 409 });
+      await expect(service.assertCanInvoke(reopened.source, reopened.lease!)).resolves.toBeDefined();
+    } finally {
+      resume.resolve();
+    }
+  });
+
+  it("ignores a late unavailable result for an app rebound at the same revision", async () => {
+    let delayLookup = false;
+    const waiting = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const { service, facts } = setup(async (_, current) => {
+      if (!delayLookup) return { ...current };
+      delayLookup = false;
+      waiting.resolve();
+      await resume.promise;
+      return { ...current, backendGeneration: undefined, isCurrent: () => false };
+    });
+    const opened = await service.open("s", { pluginId: "notes", surfaceId: "notes" });
+    delayLookup = true;
+    const stalePrepare = service.prepare(opened.source);
+    try {
+      await waiting.promise;
+      facts.backendGeneration = "g2";
+      const current = await service.prepare(opened.source);
+      expect(current.app.controlRevision).toBe(opened.app.controlRevision);
+      resume.resolve();
+      expect((await stalePrepare).lease).toBeUndefined();
+      await expect(service.assertCanInvoke(current.source, current.lease!)).resolves.toBeDefined();
+    } finally {
+      resume.resolve();
+    }
   });
 
   it("invalidates old generation leases without changing control revision", async () => {
@@ -128,7 +181,7 @@ describe("session plugin app lifecycle", () => {
 it("keeps distinct manifests of one plugin open and revokes both after plugin upgrade", async () => {
   const h = setup();
   h.descriptors.push({ ...h.descriptor, backendId: "second", definitionDigest: "separate-manifest",
-    surfaces: [{ id: "second", title: "Second", backend: "second", resourceUri: "ui://second", availability: "session" }] });
+    surfaces: [{ id: "second", title: "Second", backend: "second", resourceUri: "ui://second", availability: "session", placement: "tools.panel" }] });
   const first = await h.service.open("s", { pluginId: "notes", surfaceId: "notes" });
   const second = await h.service.open("s", { pluginId: "notes", surfaceId: "second" });
   expect(h.store.pluginApps.get(first.app.id)?.status).toBe("open");

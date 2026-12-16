@@ -39,6 +39,29 @@ describe("loadSettings", () => {
     expect(settings.maxTurns).toBe(10);
   });
 
+  it("reads the retired plan mode as ask in user and project files, preserving permission rules", async () => {
+    const configDir = process.env.VYKOR_CONFIG_DIR!;
+    const projectRoot = path.join(configDir, "project");
+    const projectDir = path.join(projectRoot, ".vykor");
+    await fs.mkdir(projectDir, { recursive: true });
+    const userPermission = { mode: "plan", deniedTools: ["Shell"] };
+    const projectPermission = { mode: "plan", deniedCommands: ["git push"] };
+    await fs.writeFile(path.join(configDir, "settings.json"), JSON.stringify({ permission: userPermission }));
+    await fs.writeFile(path.join(projectDir, "settings.json"), JSON.stringify({ permission: projectPermission }));
+
+    const userSettings = await loadSettings();
+    expect(userSettings.permission).toEqual({ ...userPermission, mode: "ask" });
+    expect((await loadSettings(undefined, { projectRoot, includeProject: true })).permission)
+      .toEqual({ ...projectPermission, mode: "ask" });
+
+    await saveSettings({ ...userSettings, permission: { ...userPermission, mode: "plan" } });
+    await saveProjectSettings({ permission: { ...projectPermission, mode: "plan" } }, projectRoot);
+    expect(JSON.parse(await fs.readFile(path.join(configDir, "settings.json"), "utf8")).permission)
+      .toEqual({ ...userPermission, mode: "ask" });
+    expect(JSON.parse(await fs.readFile(path.join(projectDir, "settings.json"), "utf8")).permission)
+      .toEqual({ ...projectPermission, mode: "ask" });
+  });
+
   it("uses VYKOR_CONFIG_DIR for settings.json", async () => {
     const saved = process.env.VYKOR_CONFIG_DIR;
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "oh-settings-"));

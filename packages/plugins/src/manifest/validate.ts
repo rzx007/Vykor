@@ -111,7 +111,7 @@ export async function validateNativePlugin(
         severity: "error",
         phase: "validate",
         code: "plugin_ui_retired",
-        message: "components.ui has retired. Use components.apps for tool pages or components.desktop for desktop views.",
+        message: "components.ui has retired. Declare pages in components.desktop slots.",
         component: "ui",
         path: manifestPath,
       }]);
@@ -204,13 +204,10 @@ export async function validateNativePlugin(
     manifestPath: await realpath(manifestPath),
     manifest: parsed.data,
   };
-  if (plugin.manifest.components.apps) {
-    const apps = await loadNativeAppMetadata(plugin);
-    if (apps.status !== "loaded")
-      return invalid(apps.diagnostics, plugin.manifest);
-  }
   if (plugin.manifest.components.desktop) {
     plugin.desktop = await loadDesktopContributions(plugin);
+    const apps = await loadNativeAppMetadata(plugin);
+    if (apps.status !== "loaded") return invalid(apps.diagnostics, plugin.manifest);
     if (
       Object.keys(plugin.manifest.components).length === 1 &&
       !plugin.desktop.contributions.length

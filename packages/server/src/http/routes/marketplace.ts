@@ -5,8 +5,9 @@ import { ProtocolValidationError, parseMarketplaceCatalogRequest, parseMarketpla
 import { errorResponse, jsonResponse, readJson } from "../support.js";
 import { marketplaceCatalogDto, marketplaceSourcesDto, marketplacePreviewDto, marketplaceOperationDto } from "../mappers/marketplace.js";
 import type { PluginMarketplaceService } from "../../application/default-services/extensions/marketplace-service.js";
+import type { PluginInstallLifecycle } from "../../application/plugins/plugin-publication.js";
 
-export function createMarketplaceRoutes(service?: PluginMarketplaceService): Hono {
+export function createMarketplaceRoutes(service?: PluginMarketplaceService, lifecycle?: PluginInstallLifecycle): Hono {
   return new Hono()
     .use("*", async (_c, next) => {
       if (!service) return errorResponse(501, "Plugin marketplace is not configured");
@@ -31,6 +32,9 @@ export function createMarketplaceRoutes(service?: PluginMarketplaceService): Hon
       await service!.cancel(input.candidateId);
       return jsonResponse({ cancelled: true } satisfies MarketplaceCancelResponse);
     })
-    .post("/install", async c => jsonResponse(marketplaceOperationDto(await service!.install(parseMarketplaceInstallRequest(await readJson(c))))))
+    .post("/install", async c => {
+      const input = parseMarketplaceInstallRequest(await readJson(c));
+      return jsonResponse(marketplaceOperationDto(await service!.install(input, lifecycle)));
+    })
     .get("/operations/:operationId", async c => jsonResponse(marketplaceOperationDto(await service!.operation(c.req.param("operationId")))));
 }

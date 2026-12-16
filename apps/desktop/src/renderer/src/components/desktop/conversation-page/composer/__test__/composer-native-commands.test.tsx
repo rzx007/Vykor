@@ -296,7 +296,7 @@ it("opens supported reasoning tiers and applies the selected effort without a pr
 it("inserts /check into the draft and queues the completed task as an ordinary prompt", async () => {
   const commands = toComposerCommands([], {
     hasSession: true, running: true, canOpenReview: false, pinned: false,
-    permissionMode: "full_access", hasModels: true, hasEffortTiers: true,
+    hasModels: true, hasEffortTiers: true,
   })
   const submit = vi.fn()
   function Fixture() {

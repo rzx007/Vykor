@@ -21,6 +21,25 @@ test("generates distinct standalone native and MCP projects with one backend", a
     assert.equal(manifest.prompts.length, 2);
     assert.equal(manifest.components.tools?.length ?? 0, backend === "native" ? 3 : 0);
     assert.equal(manifest.components.mcpServers?.length ?? 0, backend === "mcp" ? 1 : 0);
+    assert.equal(manifest.components.desktop, "./ui/desktop.json");
+    assert.equal(manifest.components.apps, undefined);
+    const desktop = JSON.parse(await readFile(join(root, manifest.components.desktop), "utf8"));
+    const [page] = desktop.slots["tools.panel"];
+    assert.equal(page.id, `${backend}-weather`);
+    assert.equal(page.title, config.displayName);
+    if (backend === "native") {
+      assert.equal(page.html, "./dist/ui/panel.html");
+      assert.deepEqual(page.mcpApp.tools.find(tool => tool.tool.endsWith("GetForecast")), {
+        tool: `${config.toolPrefix}GetForecast`, visibility: ["model", "app"], showResult: true,
+      });
+      assert.deepEqual(page.mcpApp.tools.find(tool => tool.tool.endsWith("SavePlanDraft")), {
+        tool: `${config.toolPrefix}SavePlanDraft`, visibility: ["app"], authorization: "plugin-data-write",
+      });
+    } else {
+      assert.equal(page.html, undefined);
+      assert.equal(page.mcpApp.resourceUri, "ui://mcp-weather/panel");
+    }
+    await assert.rejects(access(join(root, "ui/apps.json")));
     await access(join(root, "adapters", backend));
     await assert.rejects(access(join(root, "adapters", backend === "native" ? "mcp" : "native")));
     assert.equal(result.root, root);
@@ -45,11 +64,12 @@ test("MCP service names are unique per identity and generated tool names fit pro
     const root = join(work, `unique-${index}`);
     const { config } = await createPlugin({ dir: root, id: `example.long-${index}`, name: "weather-" + "x".repeat(50), backend: "mcp" });
     const mcp = JSON.parse(await readFile(join(root, "mcp.json"), "utf8"));
-    const apps = JSON.parse(await readFile(join(root, "ui/apps.json"), "utf8"));
-    servers.push(apps.backends[0].server);
-    assert.equal(Object.keys(mcp.servers)[0], apps.backends[0].server);
+    const desktop = JSON.parse(await readFile(join(root, "ui/desktop.json"), "utf8"));
+    const { server } = desktop.slots["tools.panel"][0].mcpApp;
+    servers.push(server);
+    assert.equal(Object.keys(mcp.servers)[0], server);
     assert.ok((config.toolPrefix + "ApplyPlanOperations").length <= 64);
-    assert.ok((`mcp__${apps.backends[0].server}__${config.toolPrefix}ApplyPlanOperations`).length <= 64);
+    assert.ok((`mcp__${server}__${config.toolPrefix}ApplyPlanOperations`).length <= 64);
   }
   assert.notEqual(servers[0], servers[1]);
 });

@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url"
 import { BrowserWindow, ipcMain } from "electron"
 import { HttpTransport, VykorClient, type AdmitClientPromptInput } from "@rzx/client"
 import type { PluginAppListResponse } from "@vykor/protocol"
+import { desktopSessionRecord, desktopSessionView } from "../../src/shared/session-view"
 import { DesktopPluginAppService } from "../../src/main/features/plugin-apps/plugin-app-service"
 import { createPluginAppsIpcContribution } from "../../src/main/features/plugin-apps/ipc"
 import { PluginAppDocumentStore } from "../../src/main/features/plugin-apps/document-store"
@@ -19,6 +20,8 @@ interface Ready {
   toolName: string
   effectFile: string
   surfaceId: string
+  historySessionId?: string
+  busySessionId?: string
 }
 /** Actual production Main IPC + root owner + official App, backed by real ToolHost/stdio and SQLite. */
 export async function checkResidentPluginApps(
@@ -45,12 +48,16 @@ export async function checkResidentPluginApps(
   let stderr = ""
   let modelCalls: number | undefined
   let notesLaneIdle = false
+  let busyModelRunning = false
+  let busyModelIdle = false
   child.stdout?.resume()
   child.stderr?.on("data", (data) => {
     stderr += data
   })
   child.on("message", (value) => {
     if (value === "notes-lane-idle") notesLaneIdle = true
+    if (value === "busy-model-running") busyModelRunning = true
+    if (value === "busy-model-idle") busyModelIdle = true
     if (value && typeof value === "object" && "modelCalls" in value)
       modelCalls = Number(value.modelCalls)
   })
@@ -107,6 +114,9 @@ export async function checkResidentPluginApps(
   const handlers = createPluginAppsIpcContribution(() => service).register({} as never)
   for (const { channel, handler } of handlers)
     ipcMain.handle(channel, (event, ...args) => handler(event, ...args))
+  ipcMain.handle("desktop-extensions:session-route", (event, input) => {
+    assert.ok(owners.has(event.sender.id) && (input.sessionId === null || input.sessionId === activeSession))
+  })
   const [owner, second] = windows as [BrowserWindow, BrowserWindow]
   const evaluate = async (window: BrowserWindow, js: string) => {
     try {
@@ -132,6 +142,119 @@ export async function checkResidentPluginApps(
   }
   const effects = () =>
     existsSync(ready.effectFile) ? Number(readFileSync(ready.effectFile, "utf8")) : 0
+  async function checkSlotEntries() {
+    const historySessionId = ready.historySessionId!, busySessionId = ready.busySessionId!
+    const native = kind === "native-tools"
+    const catalog = await client.desktopExtensions.catalog()
+    assert.ok(catalog.contributions.some((item) => item.pluginId === ready.pluginId && item.id === ready.surfaceId && item.mcpApp))
+    const confirmTool = (window: BrowserWindow) => evaluate(window,
+      "(()=>{const button = document.querySelector('[role=alertdialog][data-open] [data-slot=alert-dialog-action]:enabled');if(!button)return false;button.click();return true})()")
+    const prompt = (sessionId: string) => client.sessions.admitPrompt(sessionId, { items: [
+      { type: "text", text: "Exercise the fixture model lane" },
+      { type: "capability", kind: "plugin", pluginId: ready.pluginId, displayName: "Fixture" },
+    ] })
+    const mountState = (window: BrowserWindow) => evaluate(window, "window.fixtureAppIdentity()[0]") as Promise<{ appId: string; mountId: string }>
+    const select = async (window: BrowserWindow, selector: string, description: string) => {
+      const script = `(()=>{const button=${selector};if(!button||button.disabled)return false;button.click();return true})()`
+      await wait(async () => evaluate(window, script), description)
+    }
+    const openMenu = async (window: BrowserWindow, reopen = false) => {
+      if (reopen && !native) await select(window, 'document.querySelector(\'[aria-label="新建工具标签"]\')', "new tool tab menu")
+      const buttons = native ? '[role=tab]' : reopen ? 'button:not(aside button)' : 'aside button'
+      await select(window, `Array.from(document.querySelectorAll(${JSON.stringify(buttons)})).find(b=>b.textContent==='Editor')`, "declared app menu entry")
+      await wait(async () => evaluate(window, "!!window.fixtureAppIdentity()[0] && document.querySelector('[data-plugin-app-mount]')?.style.visibility==='visible'"), "visible menu app")
+    }
+    const openHistory = (window: BrowserWindow) => select(window, "Array.from(document.querySelectorAll('main button')).find(b=>b.textContent.startsWith('查看'))", "successful tool result entry")
+    const chooseChat = (window: BrowserWindow) => select(window, "Array.from(document.querySelectorAll('[role=tab]')).find(b=>b.textContent==='对话')", "chat tab")
+    const appFrame = (window: BrowserWindow) => window.webContents.mainFrame.frames.find((item) => item.url.startsWith("vykor-plugin-app:"))!
+    const setup = async (window: BrowserWindow, sessionId: string) => {
+      const snapshot = await client.sessions.getState(sessionId)
+      const view = desktopSessionView({ ...snapshot, status: "connected" }, desktopSessionRecord(snapshot.session))
+      await window.loadFile(page)
+      await wait(async () => evaluate(window, "typeof window.fixtureShowEntries === 'function'"), "production entry fixture ready")
+      await evaluate(window, `window.fixtureShowEntries(${JSON.stringify(view)},${JSON.stringify(catalog)})`)
+    }
+    const retainDraft = async (window: BrowserWindow, draft: string) => {
+      await evaluate(window, "window.fixtureSavedWindow=document.querySelector('iframe').contentWindow;void 0")
+      await appEvaluate(appFrame(window), `document.querySelector('#draft').value=${JSON.stringify(draft)}`)
+    }
+    const assertRetained = async (window: BrowserWindow, identity: Awaited<ReturnType<typeof mountState>>, draft: string) => {
+      assert.deepEqual(await mountState(window), identity)
+      assert.equal(await evaluate(window, "window.fixtureSavedWindow===document.querySelector('iframe').contentWindow"), true)
+      assert.equal(await appEvaluate(appFrame(window), "document.querySelector('#draft').value"), draft)
+      assert.equal(await appEvaluate(appFrame(window), "window.fixtureHandshakes"), 1)
+    }
+
+    activeSession = historySessionId
+    const effectsBefore = effects()
+    await prompt(historySessionId)
+    await wait(async () => (await client.sessions.getState(historySessionId)).runs.some((run) => run.status === "completed"), "model history run completed")
+    const history = (await client.sessions.getState(historySessionId)).parts.find((part) => part.toolUseId === "model-history-result")
+    assert.ok(history?.metadata.pluginAppSource, "ordinary model tool committed app metadata")
+    assert.equal(effects(), effectsBefore + 1)
+    await Promise.all(windows.map((window) => setup(window, historySessionId)))
+
+    await openMenu(owner)
+    const menuFirst = await mountState(owner)
+    await retainDraft(owner, "menu first unsaved")
+    if (native) await chooseChat(owner)
+    const initialResult = client.pluginApps.initialResult.bind(client.pluginApps)
+    client.pluginApps.initialResult = async () => { throw new Error("test: history result unavailable") }
+    try {
+      await openHistory(owner)
+      await wait(async () => evaluate(owner, "document.querySelector('main [role=alert]')?.textContent.includes('应用来源不可用')"), "failed history result remains on chat")
+      await assertRetained(owner, menuFirst, "menu first unsaved")
+    } finally { client.pluginApps.initialResult = initialResult }
+    await openHistory(owner)
+    await wait(async () => evaluate(owner, "document.querySelector('[data-plugin-app-mount]').style.visibility==='visible' && !document.querySelector('main [role=alert]')"), "history locates existing menu page")
+    await assertRetained(owner, menuFirst, "menu first unsaved")
+    assert.deepEqual(await appEvaluate(appFrame(owner), "window.fixtureHistory"), [])
+
+    await openHistory(second)
+    await wait(async () => !!appFrame(second) && await appEvaluate(appFrame(second), "window.fixtureHistory?.length===1"), "history initializes a new page")
+    assert.deepEqual(await appEvaluate(appFrame(second), "window.fixtureHistory"), [{ value: "recorded model result" }])
+    const historyFirst = await mountState(second)
+    assert.equal(historyFirst.appId, menuFirst.appId)
+    assert.notEqual(historyFirst.mountId, menuFirst.mountId)
+    await retainDraft(second, "history first unsaved")
+    if (native) await chooseChat(second)
+    await openMenu(second, true)
+    await assertRetained(second, historyFirst, "history first unsaved")
+    assert.deepEqual(await appEvaluate(appFrame(second), "window.fixtureHistory"), [{ value: "recorded model result" }])
+    assert.equal(effects(), effectsBefore + 1, "opening history never executes the original tool")
+    console.log(JSON.stringify({ scenario: "slot-app-entry-reuse", kind, menuThenHistory: true, historyThenMenu: true, preservesDraft: true, historyFailureRetainsMount: true }))
+
+    activeSession = busySessionId
+    await prompt(busySessionId)
+    await wait(async () => busyModelRunning, "real agent running before app open")
+    await setup(owner, busySessionId)
+    await openMenu(owner)
+    const busyIdentity = await mountState(owner), busyFrame = appFrame(owner)
+    assert.notEqual(busyIdentity.appId, menuFirst.appId, "another conversation owns a distinct app")
+    assert.equal(await appEvaluate(busyFrame, "window.fixtureHandshakes"), 1)
+    await wait(async () => appEvaluate(busyFrame, "!document.hidden && window.fixtureApp.getHostContext()?.containerDimensions?.width > 0"), "initial read sees a visible app")
+    await appEvaluate(busyFrame, "void window.fixtureReadOnOpen()")
+    await wait(() => confirmTool(owner), "read tool confirmation")
+    await wait(async () => appEvaluate(busyFrame, "window.fixtureReadState().readErrors.length===1"), "busy response reaches SDK")
+    assert.deepEqual(await appEvaluate(busyFrame, "window.fixtureReadState().readErrors[0]"), {
+      code: -32600, data: { code: "plugin_app_busy", notAccepted: true },
+    })
+    child.send("release-busy-model")
+    await wait(async () => {
+      if (!busyModelIdle) child.send("check-busy-lane")
+      return busyModelIdle
+    }, "agent frees session lane")
+    await wait(async () => {
+      const result = await appEvaluate(busyFrame, "window.fixtureReadState()")
+      if (result.readResult) return true
+      assert.ok(result.readPending, `read stopped after Agent completion: ${JSON.stringify(result)}`)
+      await confirmTool(owner)
+      return false
+    }, "read retry succeeds after agent completes")
+    assert.equal(effects(), effectsBefore + 1, "busy recovery did not write")
+    assert.deepEqual(await mountState(owner), busyIdentity)
+    console.log(JSON.stringify({ scenario: "slot-app-busy-read-recovery", kind, connectedBeforeRead: true, structuredBusy: true, originalMount: true, recovered: true }))
+  }
   let scenarioPassed = false
   try {
     await Promise.all(windows.map((window) => window.loadFile(page)))
@@ -948,6 +1071,7 @@ export async function checkResidentPluginApps(
       (await client.pluginApps.prepare(app.source)).availability.reason,
       "action-unconfirmed"
     )
+    await checkSlotEntries()
     console.log(
       JSON.stringify({
         scenario: "resident-plugin-app",
@@ -973,6 +1097,7 @@ export async function checkResidentPluginApps(
     for (const window of windows) if (!window.isDestroyed()) window.destroy()
     service.dispose()
     for (const { channel } of handlers) ipcMain.removeHandler(channel)
+    ipcMain.removeHandler("desktop-extensions:session-route")
     child.send("close")
     await new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
@@ -987,7 +1112,7 @@ export async function checkResidentPluginApps(
     if (scenarioPassed)
       assert.equal(
         modelCalls,
-        kind === "notes-app" ? 2 : kind === "text-inspector" ? 1 : 0,
+        kind === "notes-app" ? 2 : kind === "text-inspector" ? 1 : kind === "native-tools" ? 3 : 4,
         "exact original model invocation count"
       )
     console.log(JSON.stringify({ scenario: "resident-model-count", kind, modelCalls }))

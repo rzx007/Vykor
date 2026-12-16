@@ -11,6 +11,7 @@ import type { AdmitPromptInput } from "../../execution/run-admission-service.js"
 import type { GoalWaitCheck } from "../goal-wait-verifier.js";
 import { GoalWaitVerifier } from "../goal-wait-verifier.js";
 import type { InputPluginScope } from "../../plugins/session-plugin-selection.js";
+import { DaemonOperationGate } from "../../../control/daemon-operation-gate.js";
 
 const disposals: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const dispose of disposals.splice(0)) await dispose(); });
@@ -55,6 +56,7 @@ function harness(realWaitVerifier = false) {
   const service = new SessionGoalService({
     transaction: store, sessions: store.sessions, runs: store.runs, conversations: store.conversations,
     permissions: store.permissions, goals: store.goals, events, admission, control, pluginCapabilities,
+    operationGate: new DaemonOperationGate(),
     operationRunner: { run: async (_id, work) => work() },
     waitVerifier: realWaitVerifier ? new GoalWaitVerifier({ store }) : { check: () => waitResult },
   });

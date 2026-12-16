@@ -75,7 +75,7 @@ function createService(options: {
     configured: true,
     warm: vi.fn(async () => {}),
     get: vi.fn(),
-    close: vi.fn(async () => {}),
+    invalidateHistory: vi.fn(),
     closeForCwd: vi.fn(async () => {}),
     closeAll: vi.fn(async () => {}),
     hasActiveWorkForSession: vi.fn(() => false),

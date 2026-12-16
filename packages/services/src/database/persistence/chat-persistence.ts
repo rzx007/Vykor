@@ -1,9 +1,7 @@
-import type { SessionState } from "../../session-runtime/persistence/store-state.js";
-import { emptyState } from "../../session-runtime/persistence/store-state.js";
+import { emptyState, isDurableEvent, type SessionState } from "../../session-runtime/persistence/store-state.js";
 import { createMutationBuffer, type MutationBuffer } from "../transactions/mutation-buffer.js";
 import type { StorageContext } from "../storage-context.js";
 import { SqliteChatPersistence } from "./sqlite-chat-persistence.js";
-import type { DurableEventRegistry } from "../../session-runtime/events/event-registry.js";
 import type { TransactionJournal } from "../transactions/transaction-journal.js";
 
 const tables = ["sessions", "inputs", "inputAttachments", "messages", "parts", "runs", "attempts", "tasks", "permissions", "pluginApps", "toolResults"] as const;
@@ -25,7 +23,7 @@ const deletions = {
 
 /** Chat records use a separate persistence boundary from attachments and workflows. */
 export interface ChatPersistence {
-  load(eventRegistry: DurableEventRegistry): SessionState;
+  load(): SessionState;
   commit(state: SessionState, changes: MutationBuffer): void;
   checkpoint(state: SessionState, partIds: string[]): void;
   deleteSessions(sessionIds: string[]): void;
@@ -162,18 +160,24 @@ export class ChatPersistenceRouter implements ChatStoragePersistence {
       }
     }
     const durableEvents: SessionState["events"] = [];
+    const persistedIds = new Set<string>();
     for (const event of state.events) {
       if (!this.storage.mutations.events.has(event.id)) continue;
       const deletedIds = event.type === "session.deleted" && Array.isArray(event.payload.sessionIds)
         ? event.payload.sessionIds as string[] : undefined;
       const memoryEvent = event.sessionId ? this.isTemporary(event.sessionId) : deletedIds?.every((id) => this.isTemporary(id));
       (memoryEvent ? temporary : durable).events.add(event.id);
-      if (!memoryEvent) durableEvents.push(deletedIds
-        ? { ...event, payload: { ...event.payload, sessionIds: deletedIds.filter((id) => !this.isTemporary(id)) } }
-        : event);
+      if (memoryEvent) continue;
+      const durableIds = deletedIds?.filter(id => !this.isTemporary(id));
+      durableEvents.push(durableIds ? { ...event, payload: { ...event.payload, sessionIds: durableIds } } : event);
+      if (isDurableEvent(event) && (!deletedIds || durableIds?.length === deletedIds.length)) persistedIds.add(event.id);
     }
     assertSynchronousCommit(this.sqlite.commit({ ...state, events: durableEvents }, durable));
     assertSynchronousCommit(this.memory.commit(state, temporary));
+    if (persistedIds.size) {
+      this.storage.rollback?.captureEvents(state);
+      state.events = state.events.filter(event => !persistedIds.has(event.id));
+    }
   }
 
   checkpoint(partIds: string[]): void {

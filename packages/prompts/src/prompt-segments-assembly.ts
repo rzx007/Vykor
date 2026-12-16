@@ -1,6 +1,5 @@
 import type { ContextBucketId, ContextLedgerSegment } from "@vykor/agent-contracts";
 import { buildResponseLanguageInstruction } from "@vykor/agent-contracts";
-import { buildReplyStyleSection } from "./reply-styles.js";
 import type { EffectiveEnvironmentInfo } from "@vykor/environment";
 import { loadLocalRules } from "@vykor/personalization";
 import type { PromptLayers, PromptPermissionMode } from "./index.js";
@@ -14,8 +13,8 @@ import {
   getDefaultIdentity,
   getEnvironmentInfo,
   loadClaudeMdPrompt,
-  loadSoulMd,
-  loadUserProfile,
+  buildGlobalInstructionsSection,
+  buildPersonalMemorySection,
   resolveInvariantGuidance,
 } from "./index.js";
 
@@ -68,7 +67,7 @@ export async function buildTaggedPromptSegments(
     segments,
     "stable",
     "system",
-    (await loadSoulMd()) ?? getDefaultIdentity(),
+    getDefaultIdentity(),
   );
   pushSegment(
     segments,
@@ -132,7 +131,7 @@ export async function buildTaggedPromptSegments(
   }
 
   pushSegment(segments, "stable", "system", buildResponseLanguageInstruction());
-  pushSegment(segments, "stable", "system", buildReplyStyleSection());
+  pushSegment(segments, "context", "rules", await buildGlobalInstructionsSection());
 
   if (options.customPrompt?.trim()) {
     pushSegment(
@@ -146,8 +145,7 @@ export async function buildTaggedPromptSegments(
   const claudeMd = await loadClaudeMdPrompt(promptCwd);
   if (claudeMd) pushSegment(segments, "context", "rules", claudeMd);
 
-  const userProfile = await loadUserProfile();
-  if (userProfile) pushSegment(segments, "volatile", "rules", userProfile);
+  pushSegment(segments, "volatile", "rules", await buildPersonalMemorySection());
 
   const localRules = loadLocalRules(promptCwd);
   if (localRules) pushSegment(segments, "volatile", "rules", localRules);

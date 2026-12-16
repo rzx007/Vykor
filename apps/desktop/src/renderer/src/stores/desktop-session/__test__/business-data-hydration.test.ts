@@ -124,7 +124,7 @@ it("preserves both the old input and a new send that starts while recovery is pe
     const newer = Object.keys(useDesktopSessionStore.getState().sessionRuntimes.saved.pendingPromptSubmissions)[0]
     expect(submitted).toEqual([])
     finish()
-    expect(await sending).toMatchObject({ message: "发送结果待核对。" })
+    expect(await sending).toMatchObject({ message: "暂时无法确认消息是否送达，请重试。" })
     await flushRendererBusinessData()
     const runtime = useDesktopSessionStore.getState().sessionRuntimes.saved
     expect(Object.keys(runtime.pendingPromptSubmissions).sort()).toEqual(["saved-input", newer].sort())
@@ -142,7 +142,7 @@ it("loads migrated activity before the first live baseline even if the store was
   resetDesktopSessionStore()
   localStorage.clear()
   localStorage.setItem("vykor.desktop.activity.v1", JSON.stringify({
-    version: 1, lastObservedCursor: 10, lastNotifiedCursor: 10, readSeqBySessionId: { saved: 10 },
+    version: 1, lastObservedCursor: 10, readSeqBySessionId: { saved: 10 },
   }))
   vi.stubGlobal("window", { desktop: {
     businessData: businessDataFixture,
@@ -158,7 +158,6 @@ it("loads migrated activity before the first live baseline even if the store was
   const activity = useDesktopSessionStore.getState().activity
   expect(activity.sessions.saved.attentionState).toBe("unread")
   expect(activity.readSeqBySessionId.saved).toBe(10)
-  expect(activity.lastNotifiedCursor).toBe(10)
 })
 
 it("keeps an activity baseline that arrived before initialization", async () => {
@@ -172,7 +171,7 @@ it("keeps an activity baseline that arrived before initialization", async () => 
   })
   const current = useDesktopSessionStore.getState().activity
   localStorage.setItem("vykor.desktop.activity.v1", JSON.stringify({
-    version: 1, lastObservedCursor: 10, lastNotifiedCursor: 10, readSeqBySessionId: { saved: 10 },
+    version: 1, lastObservedCursor: 10, readSeqBySessionId: { saved: 10 },
   }))
   vi.stubGlobal("window", { desktop: {
     businessData: businessDataFixture,

@@ -35,6 +35,7 @@ describe("desktop session store event lifecycle", () => {
     })
     const connection = vi.spyOn(sidebarQuery, "connection", "get").mockReturnValue({
       signal: document.signal, platform: { schedule: { activity } },
+      library: async () => "scheduled-library",
       observeActivity: async function* () {},
     } as unknown as SidebarConnection)
     vi.stubGlobal("window", {
@@ -50,8 +51,8 @@ describe("desktop session store event lifecycle", () => {
     const first = attachDesktopSessionEvents()
     const second = attachDesktopSessionEvents()
     try {
-      expect(activity).toHaveBeenCalledOnce()
       await vi.waitFor(() => {
+        expect(activity).toHaveBeenCalledOnce()
         expect(useDesktopSessionStore.getState().activity.scheduledCursor).toBe(2)
       })
       const { signal } = activity.mock.calls[0]![0]
@@ -172,13 +173,13 @@ describe("desktop session store integration races", () => {
     await vi.waitFor(() => expect(rejectSend).toBeTypeOf("function"))
     rejectSend(new Error("old request failed"))
 
-    await expect(request).rejects.toThrow("发送结果待核对")
+    await expect(request).rejects.toThrow("暂时无法确认消息是否送达，请重试")
     expect(
       Object.values(
         useDesktopSessionStore.getState().sessionRuntimes["session-old"]
           ?.pendingPromptSubmissions ?? {}
       )
-    ).toContainEqual(expect.objectContaining({ phase: "failed", error: "发送结果待核对。" }))
+    ).toContainEqual(expect.objectContaining({ phase: "failed", error: "暂时无法确认消息是否送达，请重试。" }))
     expect(useDesktopSessionStore.getState().sessionRuntimes["session-new"]).toBeUndefined()
   })
 })

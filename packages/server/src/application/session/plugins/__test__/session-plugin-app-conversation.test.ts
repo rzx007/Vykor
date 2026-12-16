@@ -2,6 +2,45 @@ import { afterEach, expect, it, vi } from "vitest";
 import { pluginAppHarness } from "../../../../../test-helpers/plugin-app-harness.js";
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+it("proves non-admission during maintenance and accepts the same App request after the gate opens", async () => {
+  const h = await pluginAppHarness("native-tools"); cleanups.push(h.close);
+  const tool = h.request;
+  const rejectDuringMaintenance = async (kind: "tool" | "message", request: { requestId: string; expectedRevision: number }, send: () => Promise<unknown>) => {
+    const maintenance = h.server().application.control.acquireGlobalMutation();
+    expect(maintenance).toBeDefined();
+    try {
+      await expect(send()).rejects.toMatchObject({ status: 409, body: {
+        code: "plugin_app_not_accepted", kind, reason: "busy", source: tool.source,
+        requestId: request.requestId, expectedRevision: request.expectedRevision,
+      } });
+    } finally { maintenance?.release(); }
+  };
+
+  await rejectDuringMaintenance("tool", tool, () => h.pluginApps.invoke(tool));
+  expect(h.store().runs.listRuns(h.session.id)).toHaveLength(0);
+  expect(h.effects()).toBe(0);
+  const action = await h.pluginApps.invoke(tool);
+  await h.wait(action.receipt.runId);
+  expect(h.effects()).toBe(1);
+
+  const current = await h.pluginApps.prepare(tool.source);
+  const message = { source: tool.source, lease: current.lease!, requestId: "maintenance-message",
+    expectedRevision: current.app.controlRevision, text: "Explain the selection", data: { selected: 1 } };
+  await rejectDuringMaintenance("message", message, () => h.pluginApps.submitConversation(message));
+  expect(h.store().conversations.listInputs(h.session.id)).toHaveLength(0);
+  expect(h.modelCalls()).toBe(0);
+  const submission = await h.pluginApps.submitConversation(message);
+  await h.wait(submission.runId);
+  expect(h.modelCalls()).toBe(1);
+
+  const maintenance = h.server().application.control.acquireGlobalMutation();
+  expect(maintenance).toBeDefined();
+  try {
+    expect((await h.pluginApps.invoke(tool)).receipt.runId).toBe(action.receipt.runId);
+    expect((await h.pluginApps.submitConversation(message)).runId).toBe(submission.runId);
+  } finally { maintenance?.release(); }
+}, 30_000);
+
 it("admits separate ordinary messages, atomically records provenance and never duplicates a model run", async () => {
   const h = await pluginAppHarness("native-tools"); cleanups.push(h.close);
   const input = { source: h.opened.source, lease: h.opened.lease!, requestId: "msg-1", expectedRevision: 0, text: "Explain the selection", data: { selected: 1 } };

@@ -41,8 +41,7 @@ export function rendererSessionAccess(
   ctx: AppContext,
   connection: Pick<MainDaemonConnection, "getClient" | "onInvalidated" | "invalidateIfDaemonReplaced">,
   getTransport: (client: VykorClient) => Promise<HttpTransport>,
-  documentSignal: (owner: WebContents) => AbortSignal,
-  observeNativeRevocations?: (owner: WebContents, client: VykorClient, document: AbortSignal) => void
+  documentSignal: (owner: WebContents) => AbortSignal
 ) {
   const documents = new Map<WebContents, { release: () => void; result: Promise<RendererSessionAccess> }>()
   connection.onInvalidated(() => {
@@ -125,7 +124,6 @@ export function rendererSessionAccess(
           release()
           recheckDaemon(client)
         })
-        observeNativeRevocations?.(owner, client, document)
         return {
           client,
           signal,
@@ -171,10 +169,7 @@ export function desktopRendererSessionAccess(
       ctx,
       desktopSessionService.connection,
       (client) => desktopSessionService.daemonTransport(client),
-      (owner) => desktopSessionService.bindings.documentSignal(owner),
-      (owner, client, document) => {
-        void desktopSessionService.activitySubscriptions.open(client, owner, document).catch(() => undefined)
-      }
+      (owner) => desktopSessionService.bindings.documentSignal(owner)
     )
     desktopConnections.set(ctx, connect)
   }

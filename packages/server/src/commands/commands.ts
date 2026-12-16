@@ -152,7 +152,7 @@ export const BUILTIN_SESSION_COMMANDS: readonly CommandCatalogEntry[] = [
   },
   {
     name: "/profile",
-    description: "Show or initialize SOUL.md / USER.md",
+    description: "Show or initialize global AGENTS.md and personal memory",
     kind: "session",
     source: "builtin",
     argumentHint: "[status|init]",

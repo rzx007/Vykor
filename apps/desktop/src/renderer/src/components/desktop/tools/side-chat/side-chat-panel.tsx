@@ -59,7 +59,6 @@ import {
   sessionProvider,
   sessionPermissionMode,
   latestSessionRecord,
-  sessionWorkMode,
   sessionEffort,
 } from "@renderer/stores/desktop-session/helpers"
 import {
@@ -89,7 +88,6 @@ import type {
   DesktopSessionRecord,
   DesktopModel,
   DesktopPermissionMode,
-  DesktopWorkMode,
 } from "@shared/session-types"
 
 export const sideChatTargets = new Map<string, string>()
@@ -191,7 +189,7 @@ function activeSourceAccess(sourceId: string): SessionReadAccess {
     sidebarQuery.connection !== sessionReadAccess.connection ||
     sessionReadAccess.signal.aborted
   ) {
-    throw new Error("请重新打开主聊天并核对侧边聊天。")
+    throw new Error("请重新打开主聊天后重试。")
   }
   return sessionReadAccess
 }
@@ -336,7 +334,6 @@ export function SideChatPanel({
   const [preferences, setPreferences] = useState<{
     model?: DesktopModel
     mode?: DesktopPermissionMode
-    workMode?: DesktopWorkMode
     effort?: string
   }>({})
   const acceptedView = useRef<DesktopSessionView | null>(null)
@@ -408,9 +405,6 @@ export function SideChatPanel({
     (session ? sessionPermissionMode(session, defaults) : defaults)
   const effort =
     (!targetId ? preferences.effort : undefined) ?? (session ? sessionEffort(session) : null)
-  const workMode =
-    (!targetId ? preferences.workMode : undefined) ??
-    (session ? sessionWorkMode(session) : "execute")
   const running = Boolean(
     view?.runs.some((run) => run.status === "running" || run.status === "pending")
   )
@@ -630,7 +624,6 @@ export function SideChatPanel({
                   model: preferences.model?.id,
                   provider: preferences.model?.providerName,
                   permissionMode: preferences.mode,
-                  workMode: preferences.workMode,
                   effort: preferences.effort,
                 },
                 options
@@ -683,23 +676,14 @@ export function SideChatPanel({
     running,
     canOpenReview,
     pinned: false,
-    permissionMode: mode,
-    workMode,
     hasModels: !!models.length,
     hasEffortTiers: !!models.find((item) => item.id === model)?.reasoningEfforts?.length,
   }).filter(
     (command) =>
       command.id === "compact" ||
       command.id === "model" ||
-      command.id === "effort" ||
-      command.id === "plan"
+      command.id === "effort"
   )
-  const changeWorkMode = (next: DesktopWorkMode): void => {
-    if (creating || unavailable || modeChangePending) return
-    if (targetId)
-      update(actions.updateSessionWorkMode(targetId, next, () => isCurrentTarget(targetId)))
-    else setPreferences((current) => ({ ...current, workMode: next }))
-  }
   return (
     <section
       ref={sectionRef}
@@ -943,9 +927,7 @@ export function SideChatPanel({
               selectedProvider={provider}
               modelLabel={resolveModelLabel(models, model, provider)}
               permissionMode={mode}
-              workMode={workMode}
               modeChangePending={modeChangePending}
-              onWorkModeChange={changeWorkMode}
               effort={effort}
               skills={toComposerSkills(catalog?.commands ?? [])}
               plugins={pluginMentionsEnabled ? (catalog?.plugins ?? []) : []}
@@ -997,17 +979,6 @@ export function SideChatPanel({
                 else setPreferences((current) => ({ ...current, effort: next }))
               }}
               onCommand={async (command) => {
-                if (command.id === "plan") {
-                  if (creating || unavailable || modeChangePending)
-                    throw new Error("模式正在保存或会话尚未就绪。")
-                  const next = workMode === "plan" ? "execute" : "plan"
-                  if (targetId)
-                    await actions.updateSessionWorkMode(targetId, next, () =>
-                      isCurrentTarget(targetId)
-                    )
-                  else setPreferences((current) => ({ ...current, workMode: next }))
-                  return
-                }
                 if (command.id === "compact") {
                   if (!verifiedTargetId || running) throw new Error("当前会话无法压缩。")
                   await ordinarySessionWrite(

@@ -17,28 +17,17 @@ import {
   resetDesktopSessionStore,
   sessionRuntime,
 } from "./store-test-fixtures"
-import { sessionEffort, sessionPermissionMode, sessionWorkMode } from "./helpers"
+import { sessionEffort, sessionPermissionMode } from "./helpers"
 import { toast } from "@renderer/lib/toast"
 import { useDesktopSessionStore } from "./store"
 import { applyBootstrapData } from "./bootstrap-actions"
 import type { DesktopSessionRuntime } from "./types"
 import { composerDocument, emptyComposerDocument } from "./composer-document"
 
-it("stages plan mode without changing the default approval setting", async () => {
-  resetDesktopSessionStore()
-  useDesktopSessionStore.setState({ selectedPermissionMode: "full_access", defaultPermissionMode: "full_access" })
-  useDesktopSessionStore.getState().selectWorkMode("plan")
-  expect(useDesktopSessionStore.getState()).toMatchObject({
-    selectedWorkMode: "plan", selectedPermissionMode: "full_access", defaultPermissionMode: "full_access",
-  })
-  useDesktopSessionStore.getState().selectWorkMode("execute")
-  expect(useDesktopSessionStore.getState()).toMatchObject({ selectedWorkMode: "execute", selectedPermissionMode: "full_access" })
-})
-
-it("keeps the old work mode and blocks sending until the backend confirms a mode change", async () => {
+it("keeps the previous approval setting and blocks sending until the backend confirms a mode change", async () => {
   resetDesktopSessionStore()
   const view = emptySessionView("modes")
-  view.session.metadata = { runtime: { approvalMode: "full_access", workMode: "execute" } }
+  view.session.metadata = { runtime: { approvalMode: "full_access" } }
   let finish!: (session: DesktopSessionView["session"]) => void
   const sendPrompt = vi.fn()
   stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: {
@@ -46,23 +35,24 @@ it("keeps the old work mode and blocks sending until the backend confirms a mode
   } } })
   try {
     useDesktopSessionStore.setState({ activeSessionId: "modes", sessionView: view, sessions: [view.session], selectedPermissionMode: "full_access" })
-    const request = useDesktopSessionStore.getState().updateSessionWorkMode("modes", "plan")
-    expect(useDesktopSessionStore.getState().selectedWorkMode).toBe("execute")
+    const request = useDesktopSessionStore.getState().updateSessionPermissionMode("modes", "ask")
+    expect(useDesktopSessionStore.getState().selectedPermissionMode).toBe("full_access")
     await useDesktopSessionStore.getState().sendMessage("wait")
     expect(sendPrompt).not.toHaveBeenCalled()
-    finish({ ...view.session, metadata: { runtime: { approvalMode: "full_access", workMode: "plan" } } })
+    finish({ ...view.session, metadata: { runtime: { approvalMode: "ask" } } })
     await request
-    expect(useDesktopSessionStore.getState()).toMatchObject({ selectedPermissionMode: "full_access", selectedWorkMode: "plan" })
+    expect(useDesktopSessionStore.getState()).toMatchObject({ selectedPermissionMode: "ask", lastPermissionMode: "ask" })
+    await useDesktopSessionStore.getState().startNewConversation()
+    expect(useDesktopSessionStore.getState().newSessionPermissionMode).toBe("ask")
   } finally { vi.unstubAllGlobals() }
 })
 
 it.each([
-  ["default", "ask", "execute"], ["plan", "ask", "plan"], ["full_auto", "auto_review", "execute"],
-])("restores legacy %s through the shared runtime reader", (legacy, approval, work) => {
+  ["default", "ask"], ["plan", "ask"], ["full_auto", "auto_review"],
+])("restores legacy %s through the shared runtime reader", (legacy, approval) => {
   const session = emptySessionView("legacy").session
   session.metadata = { runtime: { permissionMode: legacy } }
   expect(sessionPermissionMode(session)).toBe(approval)
-  expect(sessionWorkMode(session)).toBe(work)
 })
 
 it("keeps the old mode after a failed save and reports it through toast", async () => {
@@ -73,9 +63,10 @@ it("keeps the old mode after a failed save and reports it through toast", async 
   stubSessionOperationWindow({ desktop: { businessData: businessDataFixture, sessions: { updatePermissionMode: async () => { throw new Error("offline") } } } })
   try {
     useDesktopSessionStore.setState({ activeSessionId: view.session.id, sessionView: view, sessions: [view.session], selectedPermissionMode: "auto_review" })
-    await expect(useDesktopSessionStore.getState().updateSessionWorkMode(view.session.id, "plan")).rejects.toThrow("offline")
-    expect(useDesktopSessionStore.getState()).toMatchObject({ selectedWorkMode: "execute", selectedPermissionMode: "auto_review", pendingModeChanges: { "failed-mode": false } })
-    expect(notification).toHaveBeenCalledWith("模式未能保存", "offline")
+    await expect(useDesktopSessionStore.getState().updateSessionPermissionMode(view.session.id, "ask")).rejects.toThrow("offline")
+    expect(useDesktopSessionStore.getState()).toMatchObject({ selectedPermissionMode: "auto_review", pendingModeChanges: { "failed-mode": false } })
+    expect(notification).toHaveBeenCalledWith("批准方式未能保存", "offline")
+    expect(useDesktopSessionStore.getState().lastPermissionMode).toBeUndefined()
   } finally { notification.mockRestore(); vi.unstubAllGlobals() }
 })
 
@@ -140,7 +131,8 @@ function resetNewConversationState(): void {
     defaultModel: "test-model",
     defaultProvider: null,
     selectedPermissionMode: "ask",
-    selectedWorkMode: "execute",
+    lastPermissionMode: undefined,
+    newSessionPermissionMode: undefined,
     pendingModeChanges: {},
     activeSessionId: null,
     sessionView: null,
@@ -263,6 +255,31 @@ describe("desktop session actions", () => {
     expect(useDesktopSessionStore.getState().sessions).toContainEqual(
       expect.objectContaining({ id: session.id, title: "asset-first.png" })
     )
+  })
+
+  it("starts a regular chat when the first prompt installs a skill and Windows computer actions are enabled", async () => {
+    const session = emptySessionView("session-created").session
+    const getSettings = vi.fn(async () => ({ enabled: true }))
+    const sendPrompt = vi.fn(async () => undefined)
+    stubSessionOperationWindow({ desktop: {
+      computer: { getSettings },
+      sessions: {
+        create: vi.fn(async () => session),
+        openTemporary: vi.fn(async () => emptySessionView(session.id, 1)),
+        sendPrompt,
+      },
+    } })
+    resetNewConversationState()
+    connectSessionCreationFixture()
+    const content = String.raw`安装 D:\Downloads\example.zip`
+
+    await useDesktopSessionStore.getState().startSession(content)
+
+    expect(getSettings).not.toHaveBeenCalled()
+    expect(sendPrompt).toHaveBeenCalledExactlyOnceWith({
+      id: expect.any(String), sessionId: session.id,
+      items: [{ type: "text", text: content }], attachments: [],
+    })
   })
 
   it("starts a session with ordered structured items through the normal prompt API", async () => {
@@ -391,7 +408,7 @@ describe("desktop session actions", () => {
     connectSessionCreationFixture()
     await expect(
       useDesktopSessionStore.getState().startSession("说明", { attachments: [attachment] })
-    ).rejects.toMatchObject({ message: "创建结果待核对。", cause: { message: expect.stringContaining("create failed") } })
+    ).rejects.toMatchObject({ message: "暂时无法开始聊天，草稿已保留，请重试。", cause: { message: expect.stringContaining("create failed") } })
 
     expect(useDesktopSessionStore.getState().composerDraftsByScope["new-conversation"]).toEqual(
       draft
@@ -464,7 +481,7 @@ describe("desktop session actions", () => {
     connectSessionCreationFixture()
     await expect(
       useDesktopSessionStore.getState().startSession("说明", { attachments: [attachment] })
-    ).rejects.toMatchObject({ message: "发送结果待核对。", cause: { message: expect.stringContaining("send failed") } })
+    ).rejects.toMatchObject({ message: "暂时无法确认消息是否送达，请重试。", cause: { message: expect.stringContaining("send failed") } })
 
     expect(useDesktopSessionStore.getState().composerDraftsByScope).toEqual({
       [`session:${session.id}`]: {
@@ -497,7 +514,7 @@ describe("desktop session actions", () => {
 
     connectSessionCreationFixture()
     const starting = useDesktopSessionStore.getState().startSession("start A")
-    const outcome = expect(starting).rejects.toThrow(/原会话选择/)
+    const outcome = expect(starting).rejects.toThrow(/已切换聊天/)
     await vi.waitFor(() => expect(create).toHaveBeenCalledOnce())
     await useDesktopSessionStore.getState().openSession("session-b")
     resolveCreate(sessionA)
@@ -615,7 +632,7 @@ describe("desktop session actions", () => {
 
     connectSessionCreationFixture()
     const oldStarting = useDesktopSessionStore.getState().startSession("old prompt")
-    const oldOutcome = expect(oldStarting).rejects.toThrow(/原会话选择/)
+    const oldOutcome = expect(oldStarting).rejects.toThrow(/已切换聊天/)
     await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(1))
     await useDesktopSessionStore.getState().startNewConversation()
 
@@ -668,7 +685,7 @@ describe("desktop session actions", () => {
 
     connectSessionCreationFixture()
     const starting = useDesktopSessionStore.getState().startSession("background prompt")
-    const outcome = expect(starting).rejects.toThrow(/原会话选择/)
+    const outcome = expect(starting).rejects.toThrow(/已切换聊天/)
     await vi.waitFor(() => expect(create).toHaveBeenCalledOnce())
     await useDesktopSessionStore.getState().startNewConversation()
     resolveCreate(session)
@@ -711,7 +728,7 @@ describe("desktop session actions", () => {
 
     connectSessionCreationFixture()
     const starting = useDesktopSessionStore.getState().startSession("older prompt")
-    const outcome = expect(starting).rejects.toThrow(/原会话选择/)
+    const outcome = expect(starting).rejects.toThrow(/已切换聊天/)
     await vi.waitFor(() => expect(create).toHaveBeenCalledOnce())
     await useDesktopSessionStore.getState().startConversationFrom(source)
 
@@ -719,7 +736,7 @@ describe("desktop session actions", () => {
       activeSessionId: null,
       newConversationRuntime: { operations: {} },
       selectedModel: source.model,
-      newSessionModes: { permissionMode: "auto_review", workMode: "plan" },
+      newSessionPermissionMode: "auto_review",
     })
     expect(selectNewConversationSending(useDesktopSessionStore.getState())).toBe(false)
 
@@ -1122,7 +1139,7 @@ describe("desktop session actions", () => {
     await vi.waitFor(() => expect(create).toHaveBeenCalledOnce())
     resolveCreate(session)
 
-    await expect(starting).rejects.toMatchObject({ message: "发送结果待核对。", cause: { message: expect.stringContaining("first prompt failed") } })
+    await expect(starting).rejects.toMatchObject({ message: "暂时无法确认消息是否送达，请重试。", cause: { message: expect.stringContaining("first prompt failed") } })
 
     const runtime = useDesktopSessionStore.getState().sessionRuntimes[session.id]
     expect(useDesktopSessionStore.getState().sessions).toContainEqual(expect.objectContaining({ id: session.id }))
@@ -1130,7 +1147,7 @@ describe("desktop session actions", () => {
       expect.objectContaining({ kind: "send-prompt", phase: "failed" })
     )
     expect(Object.values(runtime?.pendingPromptSubmissions ?? {})).toContainEqual(
-      expect.objectContaining({ phase: "failed", error: "发送结果待核对。" })
+      expect.objectContaining({ phase: "failed", error: "暂时无法确认消息是否送达，请重试。" })
     )
   })
 
@@ -1728,7 +1745,7 @@ describe("desktop session store outside-project mode", () => {
 
     connectSessionCreationFixture()
     await expect(useDesktopSessionStore.getState().startSession("第一条消息")).rejects.toMatchObject({
-      message: "发送结果待核对。", cause: { message: expect.stringContaining("发送失败") },
+      message: "暂时无法确认消息是否送达，请重试。", cause: { message: expect.stringContaining("发送失败") },
     })
 
     expect(onlyPendingPromptSubmission()).toMatchObject({
@@ -1736,7 +1753,7 @@ describe("desktop session store outside-project mode", () => {
       items: [{ type: "text" as const, text: "第一条消息" }],
       content: "第一条消息",
       phase: "failed",
-      error: "发送结果待核对。",
+      error: "暂时无法确认消息是否送达，请重试。",
     })
   })
 
@@ -1871,7 +1888,7 @@ describe("desktop session store outside-project mode", () => {
 
     connectSessionCreationFixture()
     const starting = useDesktopSessionStore.getState().startSession("start A")
-    const outcome = expect(starting).rejects.toThrow(/原会话选择/)
+    const outcome = expect(starting).rejects.toThrow(/已切换聊天/)
     await vi.waitFor(() => expect(openTemporary).toHaveBeenCalledWith("session-a"))
     await useDesktopSessionStore.getState().openSession("session-b")
     resolveViewA(viewA)

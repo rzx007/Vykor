@@ -3,7 +3,7 @@ const clone = value => structuredClone(value);
 const contents = value => JSON.stringify({ title: value.title, entries: value.entries });
 const editable = value => ({ title: value.title, entries: clone(value.entries) });
 export function isNotAccepted(error) {
-  return error?.data?.notAccepted === true && ['plugin_app_busy', 'plugin_app_hidden'].includes(error.data.code);
+  return error?.data?.notAccepted === true && ['plugin_app_busy', 'plugin_app_hidden', 'plugin_app_cancelled'].includes(error.data.code);
 }
 export function readToolValue(result) {
   if (result?.isError) {
@@ -91,7 +91,8 @@ export function createPlanCoordinator({ call, onChange = () => {}, delay = 650, 
         state.error = '保存时发现新版。当前输入已保留，请对照后手工合并。';
       } else unknown(operation);
     } catch (error) {
-      if (isNotAccepted(error)) { safeRetry = contents(operation) === contents(state.draft) ? operation : undefined; state.error = '页面忙碌或已隐藏，输入尚未送出；可见时继续保存。'; }
+      if (isNotAccepted(error) && error.data.code === 'plugin_app_cancelled') { failed = true; state.error = '保存已取消，草稿已保留。'; }
+      else if (isNotAccepted(error)) { safeRetry = contents(operation) === contents(state.draft) ? operation : undefined; state.error = '页面忙碌或已隐藏，输入尚未送出；可见时继续保存。'; }
       else if (error.toolFailure) { failed = true; state.error = error.message; }
       else unknown(operation);
     } finally { state.pending = undefined; publish(); schedule(); }

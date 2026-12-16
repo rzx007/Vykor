@@ -620,48 +620,9 @@ describe("dispatchSessionCommand", () => {
     expect(outcome).toBe("local_ui");
   });
 
-  it("patches only workMode for /plan while preserving approval mode", async () => {
-    const updateSession = mock(async (_id: string, input: { metadata?: Record<string, unknown> }) => ({
-      id: "s1",
-      cwd: "/tmp",
-      title: "TUI",
-      model: "m",
-      status: "idle",
-      metadata: input.metadata ?? {},
-      createdAt: 1,
-      updatedAt: 2,
-    }));
-    const patches: Array<Record<string, unknown>> = [];
-    const client = fakeClient({ updateSession });
-    const { host: h, emitted } = host({ client });
-    Object.assign(h, {
-      sessionId: "s1",
-      patchStatus: (patch: Record<string, unknown>) => {
-        patches.push(patch);
-      },
-    });
-
-    h.approvalMode = "auto_review";
-    const outcome = await dispatchSessionCommand({ name: "/plan", args: "on" }, h);
-
-    expect(outcome).toBe("handled");
-    expect(updateSession).toHaveBeenCalledWith("s1", {
-      metadata: { runtime: { workMode: "plan" } },
-    });
-    expect(patches).toEqual([{ work_mode: "plan" }]);
-    expect(h.approvalMode).toBe("auto_review");
-    expect(emitted[0]).toBe("Work mode: plan");
-
-    h.workMode = "plan";
-    await dispatchSessionCommand({ name: "/plan", args: "off" }, h);
-    expect(updateSession).toHaveBeenLastCalledWith("s1", {
-      metadata: { runtime: { workMode: "execute" } },
-    });
-    expect(patches[1]).toEqual({ work_mode: "execute" });
-    expect(h.approvalMode).toBe("auto_review");
-
-    await dispatchSessionCommand({ name: "/plan", args: "" }, h);
-    expect(patches[2]).toEqual({ work_mode: "execute" });
+  it("does not treat /plan as a session mode switch", async () => {
+    const { host: h } = host();
+    expect(await dispatchSessionCommand({ name: "/plan", args: "on" }, h)).toBe("unhandled");
   });
 
   it("toggles showReasoning with no argument", async () => {

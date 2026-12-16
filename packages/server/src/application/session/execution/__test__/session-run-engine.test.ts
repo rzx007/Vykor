@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { DaemonOperationGate } from "../../../control/daemon-operation-gate.js";
 import { SessionRunEngine } from "../session-run-engine.js";
 
 function deferred() {
@@ -12,6 +13,7 @@ describe("SessionRunEngine", () => {
   it.each([true, false])("waits for Goal settlement after execution preparation returns %s", async (accepted) => {
     const goalStarted = deferred();
     const releaseGoal = deferred();
+    const gate = new DaemonOperationGate();
     const steps: string[] = [];
     const engine = new SessionRunEngine({
       runExecutor: { execute: async () => { steps.push("execute"); } },
@@ -28,13 +30,23 @@ describe("SessionRunEngine", () => {
     const single = engine.runtimeBridge.waitForRun("model").then(() => { singleFinished = true; });
     const group = engine.runtimeBridge.waitForRuns(["model"]).then(() => { groupFinished = true; });
     await goalStarted.promise;
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(steps).toEqual(accepted ? ["prepare", "publish:7", "execute"] : ["prepare", "publish:7"]);
-    expect([singleFinished, groupFinished]).toEqual([false, false]);
-    releaseGoal.resolve();
+    const enterMaintenance = () => gate.tryEnterBarrier({ kind: "global" }, () => !engine.runtimeBridge.hasWork("s"));
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(steps).toEqual(accepted ? ["prepare", "publish:7", "execute"] : ["prepare", "publish:7"]);
+      expect([singleFinished, groupFinished]).toEqual([false, false]);
+      const unexpected = enterMaintenance();
+      unexpected?.release();
+      expect(unexpected).toBeUndefined();
+    } finally {
+      releaseGoal.resolve();
+    }
     await Promise.all([single, group]);
     expect([singleFinished, groupFinished]).toEqual([true, true]);
     expect(steps.at(-1)).toBe("goal");
+    const maintenance = enterMaintenance();
+    expect(maintenance).toBeDefined();
+    maintenance?.release();
   });
 
   it("cancels queued host work without interrupting the active model or settling a host Goal", async () => {

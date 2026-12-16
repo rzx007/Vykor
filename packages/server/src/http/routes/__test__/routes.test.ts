@@ -133,21 +133,22 @@ describe("Scheduled task routes", () => {
 });
 
 describe("system routes", () => {
-  it("reports execution environments from the daemon settings service", async () => {
+  it("negotiates protocol capabilities without probing execution environments", async () => {
+    const agentEnvironmentCapabilities = vi.fn(async () => ({ native: true as const, wsl: true }));
+    const settingsService = {
+      get: () => ({}),
+      patch: () => ({ settings: {} }),
+      agentEnvironmentCapabilities,
+    };
     const app = createSystemRoutes({
       control: daemonControl(),
-      settingsService: {
-        get: () => ({}),
-        patch: () => ({ settings: {} }),
-        agentEnvironmentCapabilities: async () => ({ native: true, wsl: true }),
-      },
+      settingsService,
     });
 
     const response = await app.request("/capabilities");
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({
-      agentEnvironments: { native: true, wsl: true },
-    });
+    expect(await response.json()).toHaveProperty("protocol.version");
+    expect(agentEnvironmentCapabilities).not.toHaveBeenCalled();
   });
   it("exposes attachment storage scan and explicit safe maintenance actions", async () => {
     const scanAttachments = vi.fn(async () => ({
@@ -316,7 +317,7 @@ describe("system routes", () => {
     expect(resolveRuntimeSettings).toHaveBeenCalledWith("/project");
     expect(await response.json()).toEqual({
       model: "project-model", provider: "provider", modelDisabled: false,
-      approvalMode: "ask", workMode: "plan", maxTurns: 8, showReasoning: true, pluginsEnabled: false,
+      approvalMode: "ask", workMode: "execute", maxTurns: 8, showReasoning: true, pluginsEnabled: false,
     });
   });
 
@@ -524,12 +525,14 @@ describe("service routes", () => {
   });
 
   it("blocks plugin reload while runs are active for the cwd", async () => {
+    const tryWithMaintenance = vi.fn(async () => undefined);
     const app = createServiceRoutes({
       pluginService: {
         list: async () => ({ plugins: [], warnings: [] }),
         setEnabled: async () => ({ message: "ok" }),
       },
-      control: daemonControl({ acquireCwdMutation: () => undefined }),
+      pluginLifecycle: { tryWithMaintenance },
+      control: daemonControl(),
     });
 
     const response = await app.request("/plugins/reload", {
@@ -539,6 +542,7 @@ describe("service routes", () => {
     });
 
     expect(response.status).toBe(409);
+    expect(tryWithMaintenance).toHaveBeenCalledWith({ kind: "cwd", cwd: "/repo" }, expect.any(Function));
   });
 });
 

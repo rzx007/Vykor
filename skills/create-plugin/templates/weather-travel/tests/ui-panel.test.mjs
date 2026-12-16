@@ -9,29 +9,95 @@ const city = (id, name) => ({ id, name, country: 'CN', latitude: 31, longitude: 
 const shanghai = city('shanghai', '上海'), springfield = city('springfield', '同名城市');
 const forecast = place => ({ kind: 'forecast', place, timezone: place.timezone, fetchedAt: '2026-10-23T01:00:00Z', expiresAt: '2026-10-23T01:15:00Z', stale: false, source: { name: 'Open-Meteo', url: 'https://open-meteo.com/' }, current: { time: '2026-10-23T09:00', temperature: 21, weatherCode: 1, windSpeed: 7 }, days: [23,24,25,26,27,28,29].map((day, i) => ({ date: `2026-10-${day}`, min: 14 + i, max: 22 + i, rainProbability: i * 10, weatherCode: 1 })), hours: [23,24].flatMap(day => [0,6,12,18].map((hour, i) => ({ time: `2026-10-${day}T${String(hour).padStart(2,'0')}:00`, temperature: 14 + i * 2, rainProbability: i * 10, windSpeed: 7 }))) });
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
-async function setup(override = {}) {
+const plan = { kind: 'plan', document: { id: 'trip', revision: 0, title: '出行', entries: [] } };
+const favorites = { kind: 'favorites', revision: 0, places: [] };
+const busy = { code: -32600, data: { code: 'plugin_app_busy', notAccepted: true } };
+async function setup(override = {}, { backend = 'native', waitForStart = true, initialResult, hostContext = {} } = {}) {
   const dom = new JSDOM(template, { url: 'https://plugin.invalid/', pretendToBeVisual: true });
-  const calls = [], contexts = [];
+  const calls = [], resources = [], contexts = [];
   const app = {
     getHostCapabilities: () => ({ updateModelContext: {}, availableDisplayModes: ['fullscreen'] }),
-    getHostContext: () => ({}),
+    getHostContext: () => hostContext,
     async callServerTool({ name, arguments: input }) {
       const key = name.replace(/^test_/, ''); calls.push([key, input]);
       if (override[key]) return { structuredContent: await override[key](input) };
       if (key === 'GetForecast') return { structuredContent: forecast(input.place) };
-      const data = { ReadPlan: { kind: 'plan', document: { id: 'trip', revision: 0, title: '出行', entries: [] } }, ReadFavorites: { kind: 'favorites', revision: 0, places: [] }, SearchPlaces: { kind: 'places', places: [shanghai, springfield] } };
+      const data = { ReadPlan: plan, ReadFavorites: favorites, SearchPlaces: { kind: 'places', places: [shanghai, springfield] } };
       if (key === 'SavePlanDraft') return { structuredContent: { kind: 'plan', operationId: input.operationId, saved: true, document: { id: 'trip', revision: input.expectedRevision + 1, title: input.title, entries: input.entries } } };
       return { structuredContent: data[key] };
+    },
+    async request({ method, params: { uri } }) {
+      assert.equal(method, 'resources/read'); resources.push(uri);
+      return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(uri.endsWith('://trip') ? plan : favorites) }] };
     },
     async updateModelContext(value) { contexts.push(value); },
     async requestDisplayMode(value) { return value; },
   };
   const names = Object.fromEntries(['ReadPlan','ReadFavorites','SearchPlaces','GetForecast','SavePlanDraft','GetOperation','SetFavorite','ExportPlan'].map(key => [key, `test_${key}`]));
-  const panel = createPanel({ app, document: dom.window.document, names, config: { displayName: '天气行程', name: 'test', version: '1.0.0' }, applyStyle: () => {} });
-  await panel.start();
-  return { dom, document: dom.window.document, app, panel, calls, contexts, close() { panel.dispose(); dom.window.close(); } };
+  const panel = createPanel({ app, document: dom.window.document, names, config: { backend, displayName: '天气行程', name: 'test', version: '1.0.0' }, applyStyle: () => {} });
+  if (initialResult) panel.receive({ structuredContent: initialResult });
+  const started = panel.start();
+  if (waitForStart) await started;
+  return { dom, document: dom.window.document, app, panel, started, calls, resources, contexts, close() { panel.dispose(); dom.window.close(); } };
 }
 async function search(environment) { environment.document.querySelector('#city-query').value = '同名'; environment.document.querySelector('#search-form').dispatchEvent(new environment.dom.window.Event('submit', { bubbles: true, cancelable: true })); await tick(); }
+
+test('Native initialization recovers from an explicitly rejected busy read', async t => {
+  let attempts = 0;
+  const env = await setup({ ReadPlan() { if (++attempts === 1) throw busy; return plan; } });
+  t.after(() => env.close());
+  assert.equal(attempts, 2);
+  assert.equal(env.document.querySelector('#plan-title').value, '出行');
+});
+
+test('initialization stops on an unstructured error, hiding, or teardown', async t => {
+  const plain = await setup({ ReadPlan() { throw { code: -32600, message: 'Invalid request' }; } });
+  t.after(() => plain.close());
+  assert.deepEqual(plain.calls.map(([key]) => key), ['ReadPlan']);
+  assert.equal(plain.document.querySelector('#refresh-plan').disabled, false);
+  for (const end of [
+    env => env.panel.hostContext({ containerDimensions: { width: 0, height: 0 } }),
+    env => env.panel.dispose(),
+  ]) {
+    const env = await setup({ ReadPlan() { throw busy; } }, { waitForStart: false });
+    t.after(() => env.close());
+    await tick();
+    assert.match(env.document.querySelector('#status').textContent, /等待会话空闲/);
+    end(env);
+    await env.started;
+    assert.deepEqual(env.calls.map(([key]) => key), ['ReadPlan']);
+  }
+});
+
+test('after busy retries are exhausted, a manual read can still load the plan', async t => {
+  let available = false;
+  const env = await setup({ ReadPlan() { if (!available) throw busy; return plan; } });
+  t.after(() => env.close());
+  assert.deepEqual(env.calls.map(([key]) => key), Array(6).fill('ReadPlan'));
+  assert.match(env.document.querySelector('#status').textContent, /读取新版/);
+  available = true;
+  env.document.querySelector('#refresh-plan').click(); await tick();
+  assert.equal(env.document.querySelector('#plan-title').value, '出行');
+});
+
+test('MCP initialization renders an existing result and reads missing data as a resource', async t => {
+  const initialResult = { ...plan, document: { ...plan.document, revision: 2, title: '已有结果' } };
+  const env = await setup({}, { backend: 'mcp', initialResult });
+  t.after(() => env.close());
+  assert.equal(env.document.querySelector('#plan-title').value, '已有结果');
+  assert.deepEqual(env.resources, ['test://favorites']);
+  assert.deepEqual(env.calls, []);
+});
+
+test('pending initialization honors a result received before the panel becomes visible', async t => {
+  const env = await setup({}, { hostContext: { containerDimensions: { width: 0, height: 0 } } });
+  t.after(() => env.close());
+  env.panel.receive({ structuredContent: { ...plan, document: { ...plan.document, revision: 2, title: '已有结果' } } });
+  env.panel.hostContext({ containerDimensions: { width: 300, height: 400 } });
+  await tick();
+  assert.equal(env.document.querySelector('#plan-title').value, '已有结果');
+  assert.deepEqual(env.calls.map(([key]) => key), ['ReadFavorites']);
+});
 
 test('search requires explicit place selection and renders actual seven day and hourly values', async () => {
   const env = await setup();

@@ -33,7 +33,7 @@
 
 # 插件应用（MCP Apps）
 
-根清单保持 schemaVersion 1，唯一新页面入口是 `components.apps: ["./ui/apps.json"]`。复制 `assets/text-inspector/ui/apps.json`：其 schemaVersion 为 1，backend 为 `native-tools`，resources 把精确 `ui://` URI 映射到插件内单文件 HTML，tools 引用实际注册的 `TextInspectorCheck`、`TextInspectorPreview`，surfaces 提供会话打开入口。参数 schema 来自 Native Tool 注册，不能复制、改写或增加工具别名。Native Tools 仍通过原 Tool Host、Guard 和权限执行，不需要额外 MCP 进程。
+根清单通过 `components.desktop` 加载 `ui/desktop.json`。右侧 `tools.panel` 条目提供离线 HTML，并在 `mcpApp.tools` 引用 `TextInspectorCheck` 和 `TextInspectorPreview`。两项都用 `showResult: true` 把模型工具的成功结果关联到此页。安装 1.2.3 版需要 Vykor 1.2.35。工具参数及权限继续由 Native Tool 的注册和执行入口负责。
 
 工具保留普通 content 文字，页面数据写 `metadata.appData: { text, findings, truncated }`；宿主把它转为 MCP `structuredContent`。普通业务工具不生成可信 appId、requestId、版本或执行状态。注册 app-only 可见性不代表获得执行权限。
 

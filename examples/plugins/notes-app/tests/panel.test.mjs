@@ -23,7 +23,7 @@ for (const resourceFirst of [true, false]) test(`newer resource revision survive
   runInNewContext(readFileSync(new URL("../ui/panel.mjs", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, ""), {
     App, createPluginAppClient, noteTools, document: { getElementById: element }, ResourceListChangedNotificationSchema: {}, ReadResourceResultSchema: {}, crypto: { randomUUID },
   });
-  const result = (revision, text) => ({ contents: [{ text: JSON.stringify({ id: "welcome", revision, text }) }] });
+  const result = (revision, text) => ({ contents: [{ uri: "notes://welcome", mimeType: "application/json", text: JSON.stringify({ id: "welcome", revision, text }) }] });
   await tick(); reads.shift()(result(0, "original")); await tick();
   element("draft").value = "my draft"; element("draft").input();
   const saved = element("save").onclick(); notify(); await tick();

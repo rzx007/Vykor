@@ -17,13 +17,15 @@
 | `tool-execution-context.ts` | 为工具组装当前执行环境与可见工具集合 |
 | `tool-permission-request.ts` | 工具内部具体操作的统一权限入口，按当前运行绑定检查并决定是否需要宿主审批 |
 | `checked-tool-execution.ts` | `executeCheckedTools()` 串联准备、授权、分组执行和结果交付 |
-| `shell-completion-check.ts` | 生成收尾验收的内置 Shell 调用，并根据退出码判断是否通过或可返工 |
+| `shell-completion-check.ts` | 生成收尾验收的内置 Shell 调用，判断退出结果并管理返工额度和成功工具证据 |
 | `tool-failure-memory.ts` | 记录失败输入和证据版本，识别未发生变化的重复失败 |
 | `tool-batch-recovery.ts` | 完整批次交付后，计算纠错次数、恢复额度和是否要求模型收尾；额度耗尽时抛出现有错误 |
 | `tool-result-feedback.ts` | 将执行结果、失败提示和文件事实整理成模型可读取的内容 |
 | `__test__/` | 上述规则与引擎中的工具执行集成测试 |
 
 `QueryEngine` 将模型生成的工具调用交给 `executeCheckedTools()`。输入检查通过后才进行授权与执行，输出结果返回引擎写入消息历史，供下一轮模型使用。
+
+带验收命令的运行由 `ShellCompletionCheck` 记录是否进入返工、最多再跑几轮，以及返工期间有没有成功的工具结果。引擎在模型准备正常结束时生成内置 Shell 调用，沿同一条受检路径执行。真实工具结果交付后，引擎刷新轮数限制并处理插话，再决定继续运行还是发布已通过验收的最终回复。
 
 工具内部的 `ToolContext.requestPermission` 及工具可见的 `agent.effects.requestPermission` 也先经过同一个权限检查器，不再直接透传到宿主。当前运行必须包含请求目标，来源和参数定义取自捕获绑定；完全访问在禁止规则检查后直接批准，拒绝直接返回，普通具体操作确认才交给宿主持久审批。外层与内部审批共用 `requestPermissionDecision()` 发布请求和结果事件。具体确认带宿主生成的 `confirmation: once`，不能被工具级会话授权复用或升级为会话授权。输入在检查前复制；执行器在单次工具超时控制器建立后，把两条权限入口绑定到本次调用信号，取消或超时会使等待审批过期，迟到批准不能继续执行。真正的 `askUserPrompt` 保持独立。
 

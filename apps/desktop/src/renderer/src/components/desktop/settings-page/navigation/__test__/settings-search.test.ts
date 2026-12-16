@@ -14,6 +14,11 @@ describe("real settings search", () => {
     expect(searchSettings("回复风格")).not.toContainEqual(expect.objectContaining({ title: "回复风格" }))
     expect(searchSettings("进度通知")).not.toContainEqual(expect.objectContaining({ title: "进度通知" }))
   })
+  it("does not list the default approval setting for plan mode", () => {
+    expect(searchSettings("计划")).not.toContainEqual(
+      expect.objectContaining({ target: "general-permission-mode" })
+    )
+  })
   it("finds implemented fields and passes a field target for direct navigation", () => {
     expect(searchSettings("文件 网络 保护")).toContainEqual(
       expect.objectContaining({ section: "permissions", target: "permission-protection" })

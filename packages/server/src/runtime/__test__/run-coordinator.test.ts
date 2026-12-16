@@ -39,6 +39,7 @@ describe("SessionRunCoordinator", () => {
     if (!promotion.promoted) throw new Error("promotion missing");
     await steerStarted.promise;
     expect(coordinator.queuedRunIds("s1")).toEqual(["queued"]);
+    expect(coordinator.hasWork("s1", new Set(["active", "queued"]))).toBe(true);
     const result = kind === "session" ? coordinator.interrupt("s1") : kind === "queued" ? coordinator.interruptQueuedRun("s1", "queued") : coordinator.interruptRun("s1", "active");
     expect(result.interrupted).toBe(true);
     steerRelease.resolve();
@@ -63,6 +64,7 @@ describe("SessionRunCoordinator", () => {
         order.push("r1:end");
       },
     });
+    expect(coordinator.hasWork("s1", new Set(["r1"]))).toBe(false);
     const second = coordinator.enqueue({
       sessionId: "s1",
       runId: "r2",
@@ -73,6 +75,7 @@ describe("SessionRunCoordinator", () => {
 
     expect(first.state).toBe("running");
     expect(second.state).toBe("queued");
+    expect(coordinator.hasWork("s1", new Set(["r1", "r2"]))).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(order).toEqual(["r1:start"]);
 

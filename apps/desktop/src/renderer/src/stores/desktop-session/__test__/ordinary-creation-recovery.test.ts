@@ -9,6 +9,7 @@ import { attachDesktopSessionEvents, useDesktopSessionStore } from "../store"
 
 const sessionID = "ordinary-11111111-1111-4111-8111-111111111111"
 const inputID = "ordinary-22222222-2222-4222-8222-222222222222"
+const computerInputID = "22222222-2222-4222-8222-222222222222"
 const creation = { libraryID: "fixture-library", sessionID, model: "test-model", location: "current" }
 const recovery = { version: 1, drafts: {}, submissions: [{
   id: inputID, sessionId: sessionID, libraryID: creation.libraryID, creation,
@@ -44,10 +45,11 @@ it.each(["attachment", "computer-plan", "computer-archived"] as const)(
     const creationReceipt = vi.spyOn(connection, "reconcileCreation").mockResolvedValue({ status: "created", session: view.session })
     const promptReceipt = vi.spyOn(connection, "reconcilePrompt").mockResolvedValue({ status: "admitted", sessionID, inputID, runID: "run" })
     detach = attachDesktopSessionEvents()
-    useDesktopSessionStore.setState({ ...decodeComposerRecovery(saved), workspaceMode: "outside_project", composerRecoveryReady: true })
+    useDesktopSessionStore.setState({ ...decodeComposerRecovery(saved), workspaceMode: "outside_project", selectedModel: "test-model", composerRecoveryReady: true })
 
     const result = useDesktopSessionStore.getState().startSession(kind === "attachment" ? "" : "original prompt", {
-      resumeCreationSessionId: sessionID,
+      attachments: kind === "attachment" ? [{ ...file, draftId: "draft-1", taskId: "task", declaredMediaType: "image/png",
+        status: "ready", bytesUploaded: 1, progress: 1 }] : [],
     })
     if (kind === "attachment") {
       expect(await result).toBe(sessionID)
@@ -57,14 +59,35 @@ it.each(["attachment", "computer-plan", "computer-archived"] as const)(
     } else {
       await expect(result).rejects.toThrow("当前会话的电脑操作暂不可用")
       expect(promptReceipt).not.toHaveBeenCalled()
-      expect(lookup).toHaveBeenCalledExactlyOnceWith({ sessionID, inputID }, expect.any(AbortSignal))
-      expect(sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: inputID, requireComputer: true }))
-      expect(useDesktopSessionStore.getState().sessionRuntimes[sessionID]?.pendingPromptSubmissions[inputID])
+      expect(lookup).toHaveBeenCalledExactlyOnceWith({ sessionID, inputID: computerInputID }, expect.any(AbortSignal))
+      expect(sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: computerInputID, requireComputer: true }))
+      expect(useDesktopSessionStore.getState().sessionRuntimes[sessionID]?.pendingPromptSubmissions[computerInputID])
         .toMatchObject({ requireComputer: true, phase: "failed" })
     }
     expect(creationReceipt).toHaveBeenCalledOnce()
   },
 )
+
+it.each([false, true])("retries a saved Computer submission after creation (already admitted: %s)", async admitted => {
+  const scoped = sidebarFixture(undefined, () => emptySessionView(sessionID))
+  const sendPrompt = vi.fn()
+  vi.stubGlobal("window", { desktop: {
+    businessData: businessDataFixture, sessions: { ...scoped, sendPrompt },
+  } })
+  const connection = sidebarQuery.connect(await scoped.connect())
+  const lookup = vi.spyOn(connection, "hasPromptInput")
+    .mockImplementation(async ({ inputID }) => admitted && inputID === computerInputID)
+  detach = attachDesktopSessionEvents()
+  useDesktopSessionStore.setState({ ...decodeComposerRecovery({
+    ...recovery, submissions: [{ ...recovery.submissions[0], creation: undefined, requireComputer: true }],
+  }), workspaceMode: "outside_project", composerRecoveryReady: true })
+
+  await useDesktopSessionStore.getState().openSession(sessionID)
+  await useDesktopSessionStore.getState().retryPromptSubmission(computerInputID, sessionID)
+  expect(lookup).toHaveBeenCalledExactlyOnceWith({ sessionID, inputID: computerInputID }, expect.any(AbortSignal))
+  if (admitted) expect(sendPrompt).not.toHaveBeenCalled()
+  else expect(sendPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: computerInputID, requireComputer: true }))
+})
 
 it.each([
   ["created", "admitted"], ["created", "not_admitted"], ["created", "forbidden"],
@@ -114,15 +137,15 @@ it.each([
       ...decodeComposerRecovery(recovery), workspaceMode: "outside_project", selectedModel: "test-model",
     })
 
-    const result = useDesktopSessionStore.getState().startSession("original prompt", { resumeCreationSessionId: sessionID })
+    const result = useDesktopSessionStore.getState().startSession("original prompt")
     if (status === "created") {
       if (promptStatus === "admitted") expect(await result).toBe(sessionID)
       else await expect(result).rejects.toThrow(promptStatus === "forbidden"
-        ? "发送结果仍待核对" : "当前连接未开放普通会话发送")
+        ? "连接尚未恢复" : "当前连接无法发送消息")
       expect(useDesktopSessionStore.getState().activeSessionId).toBe(sessionID)
       expect(calls).toEqual(["creation.reconcile", "prompt.reconcile"])
     } else {
-      await expect(result).rejects.toThrow("当前连接未开放普通会话创建")
+      await expect(result).rejects.toThrow("当前连接无法新建聊天")
       expect(calls).toEqual(["creation.reconcile"])
       expect(useDesktopSessionStore.getState().sessionRuntimes[sessionID]?.pendingPromptSubmissions[inputID])
         .toMatchObject({ creation, phase: "failed" })
@@ -130,7 +153,34 @@ it.each([
   },
 )
 
-it("uses the project's plan default when choosing the first prompt's route", async () => {
+it("recovers lost creation and first message replies without any second write", async () => {
+  const scoped = sidebarFixture(undefined, id => emptySessionView(id))
+  vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: scoped } })
+  const connection = sidebarQuery.connect(await scoped.connect())
+  vi.spyOn(connection, "writeAccess").mockResolvedValue({
+    libraryID: "fixture-library", operations: ["create", "create.reconcile", "prompt", "prompt.reconcile"],
+  })
+  const create = vi.spyOn(connection, "create").mockRejectedValue(new TypeError("response lost"))
+  const checkCreation = vi.spyOn(connection, "reconcileCreation").mockImplementation(async input => ({
+    status: "created", session: emptySessionView(input.sessionID).session,
+  }))
+  const prompt = vi.spyOn(connection, "prompt").mockRejectedValue(new TypeError("response lost"))
+  const checkPrompt = vi.spyOn(connection, "reconcilePrompt").mockImplementation(async input => ({
+    status: "admitted", inputID: input.inputID!, sessionID: input.sessionID, runID: "run",
+  }))
+  detach = attachDesktopSessionEvents()
+  useDesktopSessionStore.setState({ workspaceMode: "outside_project", selectedModel: "test-model", composerRecoveryReady: true })
+  const id = await useDesktopSessionStore.getState().startSession("hello")
+  expect(create).toHaveBeenCalledOnce()
+  expect(checkCreation).toHaveBeenCalledExactlyOnceWith(create.mock.calls[0][0], expect.anything())
+  expect(prompt).toHaveBeenCalledOnce()
+  expect(checkPrompt).toHaveBeenCalledExactlyOnceWith(prompt.mock.calls[0][0], expect.anything())
+  expect(useDesktopSessionStore.getState().activeSessionId).toBe(id)
+  expect(Object.values(useDesktopSessionStore.getState().sessionRuntimes[id!]!.pendingPromptSubmissions)
+    .some(item => item.phase === "failed")).toBe(false)
+})
+
+it("routes the first prompt from the created session without fetching a model list", async () => {
   const scoped = sidebarFixture(undefined, id => emptySessionView(id))
   const hostSend = vi.fn()
   vi.stubGlobal("window", { desktop: {
@@ -140,7 +190,7 @@ it("uses the project's plan default when choosing the first prompt's route", asy
   } })
   const connection = sidebarQuery.connect(await scoped.connect())
   const prepared = vi.spyOn(connection, "prepare")
-  const catalog = vi.spyOn(connection, "models").mockResolvedValue({ models: [], workMode: "plan" })
+  const catalog = vi.spyOn(connection, "models")
   vi.spyOn(connection, "writeAccess").mockResolvedValue({
     libraryID: "fixture-library", operations: ["create", "create.reconcile", "prompt", "prompt.reconcile"],
     outsideProject: false,
@@ -158,7 +208,7 @@ it("uses the project's plan default when choosing the first prompt's route", asy
   })
   const id = await useDesktopSessionStore.getState().startSession("计划任务")
   expect(id).toBeTruthy()
-  expect(catalog).toHaveBeenCalledWith({ projectId: project.id })
+  expect(catalog).not.toHaveBeenCalled()
   expect(prompt).toHaveBeenCalledOnce()
   for (const [input] of prepared.mock.calls) {
     expect(input).not.toHaveProperty("libraryID")
@@ -182,7 +232,7 @@ it("keeps a restored prompt without original scope pending after switching conne
   const reconcile = vi.spyOn(next, "reconcilePrompt").mockResolvedValue({ status: "not_admitted" })
   const save = vi.fn(() => true)
   const pending = restored.sessionRuntimes[sessionID]!.pendingPromptSubmissions[inputID]!
-  await expect(submitOrdinaryPrompt(next, pending, { retry: true, save })).rejects.toThrow("原会话库")
+  await expect(submitOrdinaryPrompt(next, pending, { retry: true, save })).rejects.toThrow("返回原聊天")
   expect(prepare).not.toHaveBeenCalled()
   expect(prompt).not.toHaveBeenCalled()
   expect(reconcile).not.toHaveBeenCalled()

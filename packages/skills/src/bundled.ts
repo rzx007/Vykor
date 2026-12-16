@@ -241,7 +241,10 @@ export const BUNDLED_SKILLS: SkillDefinition[] = [
   bundled("commit", "Write a clean, conventional, atomic git commit message for the current changes.", COMMIT),
   bundled("review", "Review a diff for correctness bugs first, then reuse and simplification, with severity-graded findings.", REVIEW),
   bundled("test", "Add or run meaningful tests covering happy path, edges, and error paths; verify by running them.", TEST),
-  bundled("plan", "Turn a request into an ordered, verifiable implementation plan with key files and risks.", PLAN),
+  {
+    ...bundled("plan", "Turn a request into an ordered, verifiable implementation plan with key files and risks.", PLAN),
+    userInvocable: false,
+  },
   bundled("debug", "Systematically reproduce, localize, and fix the root cause of a bug, then add a regression test.", DEBUG),
   bundled(
     "create-skill",

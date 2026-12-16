@@ -1,11 +1,11 @@
 import { hostedContextUsageAgent } from "../../context-usage/assemble-session-context-usage.js";
 import type { AutoReviewMode } from "@vykor/domain-contracts/approvals";
 import { INTERACTIVE_UI_REPLY_FORMAT } from "@vykor/domain-contracts/inputs";
-import type { SessionRecord } from "@vykor/domain-contracts/sessions";
-import { readSessionModelRetryState } from "@vykor/domain-contracts/sessions";
+import type { SessionInputRecord, SessionRecord } from "@vykor/domain-contracts/sessions";
+import { isOrdinarySessionReadTarget, readSessionModelRetryState, readSessionRuntimeRevision } from "@vykor/domain-contracts/sessions";
 import { resolveRunPluginSelection } from "../plugins/session-plugin-selection.js";
 import type { ProviderInputCapabilities } from "@vykor/api";
-import { PluginPreparationError } from "@vykor/agent-runtime";
+import { PluginPreparationError, type NodeAgentHost } from "@vykor/agent-runtime";
 import { buildInteractiveUiPrompt } from "@vykor/prompts";
 import {
   createGoalRunContribution,
@@ -14,6 +14,7 @@ import {
 import type { GoalReadSnapshot } from "../../goals/goal-read-tool.js";
 import {
   isAgentExecutionLimitError,
+  ModelRequestFailure,
   type AgentExecutionLimits,
   type AgentRunToolContribution,
   type ToolDefinition,
@@ -34,6 +35,7 @@ import { readStoredOutputSchema } from "./run-admission-work.js";
 import { readCompletionCheckCommand } from "./completion-check-command.js";
 import { readSessionObservationGrant, type SessionObservationGrant } from "./session-observation-grant.js";
 import type { SessionDiscoveryTool } from "./session-discovery-tool.js";
+import { createPersonalMemoryEditTool } from "./personal-memory-tool.js";
 import type { SessionPostRunMaintenance } from "../maintenance/session-post-run-maintenance.js";
 import type { SessionEventPublisher } from "../transcript/session-event-publisher.js";
 import type { SessionTranscriptProjection } from "../transcript/transcript-projection.js";
@@ -47,6 +49,7 @@ import type { SessionAttachmentResources } from "../../attachments/resources/ses
 import {
   applyMaterializedSessionInput,
   materializeSessionInput,
+  capturedSessionSkillCatalog,
   type SessionInputSkillCatalog,
 } from "../interactions/session-input-materializer.js";
 import { conversationContextCatalog } from "../transcript/session-conversation-context.js";
@@ -58,7 +61,7 @@ import {
   settleUnreviewedAutoReview,
 } from "./run-auto-review.js";
 import type { SessionWorkspaceChanges } from "./session-workspace-changes.js";
-import { isRecord } from "../../support.js";
+import type { createSkillInstallCommand } from "../../skills/skill-install-command.js";
 
 const ATTACHMENT_LEASE_TTL_MS = 2 * 60 * 1_000;
 const ATTACHMENT_LEASE_RENEW_INTERVAL_MS = 30 * 1_000;
@@ -86,6 +89,11 @@ export interface SessionRunExecutorContext {
   createSessionDiscoveryTool?(input: ExecuteSessionRunInput & { cwd: string }): SessionDiscoveryTool | undefined;
   createSessionHandoffTool?(input: ExecuteSessionRunInput): ToolDefinition | undefined;
   createComputerTool?(input: ExecuteSessionRunInput): AgentRunToolContribution | undefined;
+  takePersonalMemorySource?(runId: string): (() => void) | undefined;
+  releasePersonalMemorySource?(runId: string): void;
+  createSkillInstallCommand?(input: SessionInputRecord, session: SessionRecord,
+    permitsTool: (tool: ToolDefinition, args: Record<string, unknown>) => Promise<boolean>,
+  ): ReturnType<typeof createSkillInstallCommand>;
   isChannelSession?(sessionId: string): boolean;
   checkGoalExecution?(goalId: string, objectiveVersion: number): void;
   checkGoalRunExecution?(
@@ -108,7 +116,7 @@ export interface SessionRunExecutorContext {
   ): Promise<{ recorded: true }>;
   agentPool: Pick<
     AgentPool,
-    "configured" | "acquireHostedSession" | "close" | "closeIfStale"
+    "configured" | "acquireHostedSessionForRun" | "closeIfStale"
   >;
   events: Pick<SessionEventPublisher, "checkpoint" | "publishSince">;
   transcriptProjection: Pick<
@@ -146,11 +154,13 @@ export interface SessionRunExecutorContext {
   refreshContextUsage?: (
     sessionId: string,
     agent: SessionContextUsageAgent,
+    skills?: Array<{ name: string; description: string }>,
   ) => Promise<void>;
-  /** Re-read the cwd catalog before executing renderer-supplied Skill paths. */
+  /** Read the cwd catalog for hosts that do not provide a captured Run view. */
   resolveSkillCatalog?(
     session: SessionRecord,
   ): Promise<SessionInputSkillCatalog>;
+  resolveStandaloneSkills?(session: SessionRecord): Parameters<NodeAgentHost["plugins"]["createRunCapabilityView"]>[1];
   /** 无进展看门狗：超过该时长没有记录更新且没有运行中的任务或工具时中断 run（默认 10 分钟）。 */
   stallTimeoutMs?: number;
   /** 无进展看门狗检查周期（默认 30 秒）。 */
@@ -176,6 +186,13 @@ export interface ExecuteSessionRunInput {
 export class SessionRunExecutor {
   constructor(private readonly context: SessionRunExecutorContext) {}
 
+  private isInteractiveSession(session: SessionRecord): boolean {
+    return isOrdinarySessionReadTarget(session) &&
+      session.metadata.childId === undefined && session.metadata.origin !== "child_session" &&
+      session.metadata.source !== "channel" && session.metadata.externalConversation === undefined &&
+      session.metadata.scheduledTask === undefined && !this.context.isChannelSession?.(session.id);
+  }
+
   async execute(
     input: ExecuteSessionRunInput,
     workContext: SessionRunWorkContext,
@@ -183,7 +200,8 @@ export class SessionRunExecutor {
     // 测试或未接线的 daemon：store 里可以有 run，但没有可执行的 agent。
     if (!this.context.agentPool.configured) return;
     const { sessionId, inputId, runId } = input;
-    let agentTouched = false;
+    let borrowedAgent: Awaited<ReturnType<AgentPool["acquireHostedSessionForRun"]>> | undefined;
+    let releasePluginView: (() => void) | undefined;
     let watchdog: RunStallWatchdog | undefined;
     let cleanupAttachmentResources: (() => Promise<void>) | undefined;
     let cleanupAttachmentLease: (() => void) | undefined;
@@ -197,6 +215,7 @@ export class SessionRunExecutor {
       // Consume the Desktop grant before preparation can fail. A replay has no matching grant.
       const handoffTool = storedRun.metadata?.sessionHandoffAllowed === true
         ? this.context.createSessionHandoffTool?.(input) : undefined;
+      const personalMemorySource = this.context.takePersonalMemorySource?.(runId);
       const outputSchema = readStoredOutputSchema(admitted.metadata, storedRun.metadata);
       workContext.signal.throwIfAborted();
       const hasStructuredContext = admitted.items.some(
@@ -330,82 +349,90 @@ export class SessionRunExecutor {
       await limits?.check("run");
 
       // 先拿到实际 Agent，路由才能看见 allow/deny 过滤后的工具和真实宿主能力。
-      agentTouched = true;
       const preparationTraceId = this.context.traceIdForRun(runId);
       const recordPreparation = (event: string, started: number) => {
         this.context.log({ level: "info", event, sessionId, runId, traceId: preparationTraceId,
           durationMs: Math.round(performance.now() - started) });
       };
       const acquiringAgent = performance.now();
-      const hosted =
-        await this.context.agentPool.acquireHostedSession(sessionId);
+      const hosted = await this.context.agentPool.acquireHostedSessionForRun(sessionId);
+      borrowedAgent = hosted;
+      const releaseAgent = () => {
+        releasePluginView?.();
+        releasePluginView = undefined;
+        hosted.release();
+        borrowedAgent = undefined;
+      };
       recordPreparation("session.run.agent_acquired", acquiringAgent);
       const { agent, host } = hosted;
+      const skillInstall = storedRun.metadata?.skillArchiveChat === true && !outputSchema && !goalBinding &&
+        !storedRun.metadata.recovery && !storedRun.metadata.recoveredAdmission && isOrdinarySessionReadTarget(session) &&
+        session.metadata.source !== "channel" && session.metadata.externalConversation === undefined &&
+        session.metadata.scheduledTask === undefined && !this.context.isChannelSession?.(sessionId)
+        ? this.context.createSkillInstallCommand?.(admitted, session, async (tool, args) =>
+          await host?.permitsHostRunTool?.(tool, args) === true)
+        : undefined;
+      if (skillInstall && !await host?.permitsHostRunTool?.(skillInstall.tool.definition, skillInstall.args)) {
+        throw new Error("当前会话的权限设置不允许安装技能。");
+      }
       const hadResolvedSelection =
         (storedRun.metadata?.pluginSelection as { status?: string } | undefined)
           ?.status === "resolved";
-      const validatingPlugins = performance.now();
-      let selection = await resolveRunPluginSelection({
-        session,
-        run: storedRun,
-        input: admitted,
-        plugins: host?.plugins,
-        signal: workContext.signal,
-        traceId: this.context.traceIdForRun(runId),
-        limits,
-      });
-      recordPreparation("session.run.plugin_scope_validated", validatingPlugins);
-      this.context.data.runs.updateRun(runId, {
-        metadata: {
-          pluginId: selection.pluginId,
-          pluginSelection: selection,
-        },
-      });
-      const pluginId = selection.pluginId ?? undefined;
-      const requiredPluginIds = pluginId ? [pluginId] : hadResolvedSelection ? selection.pluginIds ?? [] : [];
-      if (requiredPluginIds.length && host?.plugins.waitForPluginMcp) {
-        const waitingForMcp = performance.now();
-        await host.plugins.waitForPluginMcp(requiredPluginIds, workContext.signal);
-        recordPreparation("session.run.required_mcp_wait_finished", waitingForMcp);
-      }
-      const automaticScope =
-        selection.scopeVersion === 2 && selection.source === "auto";
-      const capabilityView = host?.plugins.createRunCapabilityView(
-        automaticScope ? (selection.pluginIds ?? []) : pluginId,
-      );
-      if ((pluginId || selection.pluginIds?.length) && !capabilityView)
-        throw new Error("Plugin capability view is unavailable");
-      if (automaticScope && capabilityView) {
-        const readyIds = (selection.pluginIds ?? []).filter(
-          (id) =>
-            capabilityView.pluginIds?.has(id) ?? capabilityView.pluginId === id,
-        );
-        if (readyIds.length !== selection.pluginIds?.length) {
-          if (hadResolvedSelection)
-            throw new Error(
-              "Saved plugin scope could not be prepared; recovery cannot change its plugin scope",
-            );
-          selection = {
-            ...selection,
-            pluginIds: readyIds,
-            candidates: selection.candidates?.filter((candidate) =>
-              readyIds.includes(candidate.pluginId),
-            ),
-            reason: readyIds.length ? "matched" : "no_candidates",
-          };
-          this.context.data.runs.updateRun(runId, {
-            metadata: { pluginSelection: selection },
-          });
+      let automaticScope: boolean;
+      let capabilityView: ReturnType<NodeAgentHost["plugins"]["createRunCapabilityView"]> | undefined;
+      try {
+        const validatingPlugins = performance.now();
+        const selection = await resolveRunPluginSelection({
+          session, run: storedRun, input: admitted, plugins: host?.plugins, signal: workContext.signal,
+          traceId: this.context.traceIdForRun(runId), limits,
+        });
+        recordPreparation("session.run.plugin_scope_validated", validatingPlugins);
+        this.context.data.runs.updateRun(runId, {
+          metadata: { pluginId: selection.pluginId, pluginSelection: selection },
+        });
+        const pluginId = selection.pluginId ?? undefined;
+        const requiredPluginIds = pluginId ? [pluginId] : hadResolvedSelection ? selection.pluginIds ?? [] : [];
+        if (requiredPluginIds.length && host?.plugins.waitForPluginMcp) {
+          const waitingForMcp = performance.now();
+          await host.plugins.waitForPluginMcp(requiredPluginIds, workContext.signal);
+          recordPreparation("session.run.required_mcp_wait_finished", waitingForMcp);
         }
+        automaticScope = selection.scopeVersion === 2 && selection.source === "auto";
+        const view = host?.plugins.createRunCapabilityView(
+          automaticScope ? (selection.pluginIds ?? []) : pluginId,
+          this.context.resolveStandaloneSkills?.(session),
+        );
+        if ((pluginId || selection.pluginIds?.length) && !view)
+          throw new Error("Plugin capability view is unavailable");
+        if (view) releasePluginView = host?.plugins.retainRunView?.(view);
+        if (automaticScope && view) {
+          const readyIds = (selection.pluginIds ?? []).filter(id => view.pluginIds?.has(id) ?? view.pluginId === id);
+          if (readyIds.length !== selection.pluginIds?.length) {
+            if (hadResolvedSelection)
+              throw new Error("Saved plugin scope could not be prepared; recovery cannot change its plugin scope");
+            this.context.data.runs.updateRun(runId, {
+              metadata: { pluginSelection: {
+                ...selection,
+                pluginIds: readyIds,
+                candidates: selection.candidates?.filter(candidate => readyIds.includes(candidate.pluginId)),
+                reason: readyIds.length ? "matched" : "no_candidates",
+              } },
+            });
+          }
+        }
+        capabilityView = view;
+      } catch (error) {
+        // Scope preparation only borrowed the Agent. No turn has been submitted.
+        releaseAgent();
+        throw error;
       }
       const materialized = hasStructuredContext
         ? materializeSessionInput(
             admitted.items,
             hasExplicitSkills
-              ? await resolveSkillCatalog(
-                  session,
-                  this.context.resolveSkillCatalog,
-                )
+              ? capabilityView
+                ? capturedSessionSkillCatalog(capabilityView)
+                : await resolveSkillCatalog(session, this.context.resolveSkillCatalog)
               : { resolvePath: () => undefined },
             conversationContextCatalog(
               {
@@ -423,7 +450,7 @@ export class SessionRunExecutor {
 
       let submittedContent: string | ContentBlock[] =
         materialized?.text ?? admitted.content;
-      if (admitted.attachments.length > 0) {
+      if (admitted.attachments.length > 0 && !skillInstall) {
         if (
           !this.context.resolveCapabilities ||
           !this.context.routeAttachments
@@ -504,7 +531,7 @@ export class SessionRunExecutor {
       const discoveryTool = storedRun.metadata.sessionLookupAllowed === true
         ? this.context.createSessionDiscoveryTool?.({ ...input, cwd: session.cwd })
         : undefined;
-      const scopedTools: Array<AgentRunToolContribution & { sourceAvailable?(): boolean }> = [];
+      const scopedTools: Array<AgentRunToolContribution & { sourceAvailable?(): boolean; keepCommittedResult?: true }> = [];
       if (handoffTool && !goalBinding && !storedRun.metadata.recovery && !storedRun.metadata.recoveredAdmission)
         scopedTools.push({ definition: handoffTool, permission: "host-internal", reportsNotStarted: true });
       if (observationTool) {
@@ -513,9 +540,52 @@ export class SessionRunExecutor {
       if (discoveryTool) {
         scopedTools.push({ definition: discoveryTool, permission: "runtime-confirm-once", sourceAvailable: discoveryTool.sourceAvailable });
       }
+      if (personalMemorySource && (!goalBinding || storedRun.metadata.goalRunKind === "user") &&
+          !storedRun.metadata.recovery && !storedRun.metadata.recoveredAdmission &&
+          !storedRun.metadata.recoveredFromSteer && admitted.delivery === "queue" && storedRun.metadata.source !== "scheduled_task" &&
+          this.isInteractiveSession(session)) {
+        const revision = readSessionRuntimeRevision(session.metadata);
+        const assertSource = () => {
+          personalMemorySource();
+          workContext.signal.throwIfAborted();
+          const current = this.context.data.sessions.get(sessionId);
+          const run = this.context.data.runs.getRun(runId);
+          if (!current || !this.isInteractiveSession(current) || current.cwd !== session.cwd ||
+            current.createdAt !== session.createdAt || current.projectId !== session.projectId ||
+            current.status === "closing" || current.status === "archived" ||
+            readSessionRuntimeRevision(current.metadata) !== revision ||
+            run?.sessionId !== sessionId || run.inputId !== inputId ||
+            (run.status !== "pending" && run.status !== "running")) {
+            throw new Error("The original conversation is unavailable.");
+          }
+        };
+        scopedTools.push({
+          definition: createPersonalMemoryEditTool(input, assertSource, async (tool, args) =>
+            await host?.permitsHostRunTool?.(tool, args) === true),
+          permission: "runtime-confirm-once",
+          reportsNotStarted: true,
+          keepCommittedResult: true,
+          sourceAvailable: () => {
+            try { assertSource(); return true; } catch { return false; }
+          },
+        });
+      }
       const computerTool = this.context.createComputerTool?.(input);
       if (computerTool) scopedTools.push(computerTool);
-      for (const { definition: tool, sourceAvailable, beforeDispatch, ...policy } of scopedTools) {
+      if (skillInstall) {
+        const name = skillInstall.tool.definition.name;
+        if (preparedCapabilities?.tools.has(name)) {
+          const tools = new Map(preparedCapabilities.tools);
+          tools.delete(name);
+          preparedCapabilities = { ...preparedCapabilities, tools };
+        }
+        contribution = {
+          ...contribution,
+          tools: [skillInstall.tool],
+          command: { toolName: name, input: skillInstall.args },
+        };
+      }
+      for (const { definition: tool, sourceAvailable, beforeDispatch, keepCommittedResult, ...policy } of scopedTools) {
         if (preparedCapabilities?.tools.has(tool.name)) {
           // The host contribution owns this name for the eligible Run.
           const tools = new Map(preparedCapabilities.tools);
@@ -531,10 +601,11 @@ export class SessionRunExecutor {
             async execute(toolInput, toolContext) {
               if (await permitted(toolInput)) {
                 const result = await tool.execute(toolInput, toolContext);
-                if (await permitted(toolInput)) return result;
+                if (keepCommittedResult || await permitted(toolInput)) return result;
               }
               return {
                 isError: true,
+                ...(keepCommittedResult ? { executionState: "not_started" as const } : {}),
                 content: [{ type: "text", text: `${tool.name} is unavailable under the current tool policy.` }],
               };
             },
@@ -555,21 +626,15 @@ export class SessionRunExecutor {
 
       // 把 store 里已有的 inputId/runId/traceId 传进去，投影层才能把流式事件对上这条 durable run。
       // 不要让 agent 自己再生成一套 id，否则 SSE 里的 run 和 HTTP 回的 run 会对不上。
-      const fork = session.metadata.fork;
       const allowsNativeImageGeneration = storedRun.metadata.nativeImageChat === true &&
-        session.storage !== "memory" &&
-        (session.parentId === undefined || (isRecord(fork) && fork.sourceSessionId === session.parentId)) &&
-        session.metadata.childId === undefined && session.metadata.origin !== "child_session" &&
-        session.metadata.source !== "channel" && session.metadata.externalConversation === undefined &&
-        !this.context.isChannelSession?.(sessionId) &&
-        session.metadata.scheduledTask === undefined &&
+        this.isInteractiveSession(session) &&
         admitted.metadata.transcriptVisibility !== "hidden" && admitted.metadata.approvalInstructionSource !== "external" &&
         !outputSchema && !goalBinding;
       const run = agent.submitMessage(submittedContent, {
         ...(outputSchema ? { outputContract: { schema: outputSchema } } : {}),
         ...(allowsNativeImageGeneration ? { allowsNativeImageGeneration: true } : {}),
         ...(preparedCapabilities
-          ? { preparation: host!.plugins.prepareRun(preparedCapabilities) }
+          ? { preparation: host!.plugins.prepareRun(preparedCapabilities, automaticScope && !hadResolvedSelection) }
           : {}),
         ...(contribution ? { contribution } : {}),
         ...(limits ? { limits } : {}),
@@ -677,7 +742,27 @@ export class SessionRunExecutor {
       watchdog.start();
 
       // 模型回合、工具、JobWait 都在这次 result 里。成功时 projector 已经把 run 标成 completed。
-      await run.result;
+      try {
+        await run.result;
+      } catch (error) {
+        const settled = this.context.data.runs.getRun(runId);
+        if (
+          error instanceof ModelRequestFailure && agent.state === "idle" &&
+          settled?.status === "failed" && typeof settled.metadata.terminalFrameworkEventId === "string" &&
+          hosted.restoreHistory
+        ) {
+          try {
+            await hosted.restoreHistory();
+            releaseAgent();
+          } catch (historyError) {
+            this.context.log({
+              level: "warn", event: "session.agent.history_restore_failed", sessionId, runId,
+              error: historyError instanceof Error ? historyError.message : String(historyError),
+            });
+          }
+        }
+        throw error;
+      }
 
       // Auto review runs before memory/personalization maintenance and never overrides
       // the parent Run's completed status on review failure.
@@ -706,6 +791,10 @@ export class SessionRunExecutor {
         await this.context.refreshContextUsage?.(
           sessionId,
           hostedContextUsageAgent(hosted),
+          capabilityView && [...capabilityView.skills.values()]
+            .map(binding => binding.definition)
+            .filter(skill => !skill.disableModelInvocation)
+            .map(skill => ({ name: skill.commandName ?? skill.name, description: skill.description })),
         );
       } catch (error) {
         this.context.log({
@@ -719,17 +808,18 @@ export class SessionRunExecutor {
       }
 
       // Soft settings may have marked this warm agent stale while the run was active.
+      releaseAgent();
       await this.context.agentPool.closeIfStale(sessionId);
     } catch (error) {
-      // 这次 run 把 session agent 弄脏了（或根本没创建成功）：关掉，下次 acquire 会新建。
+      // 关闭本次 Run 取得的实例，下次 acquire 从持久记录重建。
       // close 失败不能盖住原始错误；先记日志，再继续结算 run。
       let cleanupError: unknown;
-      if (agentTouched) {
-        try {
-          await this.context.agentPool.close(sessionId);
-        } catch (closeError) {
-          cleanupError = closeError;
-        }
+      try {
+        await borrowedAgent?.close();
+      } catch (closeError) {
+        cleanupError = closeError;
+      } finally {
+        releasePluginView?.();
       }
       const current = this.context.data.runs.getRun(runId);
       if (cleanupError) {
@@ -842,6 +932,7 @@ export class SessionRunExecutor {
       // Failed / interrupted terminal: drop stale usage; next usage() may reassemble.
       this.context.contextUsageCache?.invalidate(sessionId);
     } finally {
+      this.context.releasePersonalMemorySource?.(runId);
       // Also observe partial effects after a failed/interrupting submit or result.
       // Terminal timestamps were already recorded by the Run owner.
       try {

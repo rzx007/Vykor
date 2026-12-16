@@ -62,6 +62,28 @@ describe("AgentPool", () => {
     await pool.closeAll();
   });
 
+  it("reloads the rewritten transcript for the next Run even if the edit's Run never starts", async () => {
+    const context = createContext();
+    const agent = createAgent();
+    const restoreHistory = vi.fn(async () => {});
+    const loadAgent = vi.fn(async () => ({ agent, restoreHistory }));
+    const pool = new AgentPool({ ...context, loadAgent });
+    expect(await pool.acquireSession(session.id)).toBe(agent);
+
+    pool.invalidateHistory(session.id);
+    const retainedMessages = [{ id: "unmodified-message" }] as any;
+    context.store.listMessages.mockReturnValue(retainedMessages);
+
+    const followUp = await pool.acquireHostedSessionForRun(session.id);
+    expect(followUp.agent).toBe(agent);
+    expect(restoreHistory).toHaveBeenCalledExactlyOnceWith({ session, history: retainedMessages, parts: [] });
+    followUp.release();
+    await pool.acquireSession(session.id);
+    expect(restoreHistory).toHaveBeenCalledTimes(1);
+    expect(loadAgent).toHaveBeenCalledTimes(1);
+    await pool.closeAll();
+  });
+
   it("starts the idle period only after the host reports no remaining work", async () => {
     vi.useFakeTimers();
     let busy = true;
@@ -399,6 +421,134 @@ describe("AgentPool", () => {
     expect(pool.size).toBe(0);
   });
 
+  it("preserves an idle-looking instance borrowed for Run preparation until the next Run", async () => {
+    const oldAgent = createAgent();
+    const newAgent = createAgent();
+    const pool = new AgentPool(createContext(vi.fn()
+      .mockResolvedValueOnce(oldAgent)
+      .mockResolvedValueOnce(newAgent)));
+    await pool.warm(session.id);
+
+    const preparing = pool.acquireHostedSessionForRun(session.id);
+    await pool.invalidateWarmAgents();
+    const first = await preparing;
+    expect(first.agent).toBe(oldAgent);
+    expect((await pool.acquireHostedSession(session.id)).agent).toBe(oldAgent);
+    expect(oldAgent.close).not.toHaveBeenCalled();
+
+    first.release();
+    const next = await pool.acquireHostedSessionForRun(session.id);
+    first.release();
+    expect(next.agent).toBe(newAgent);
+    expect(oldAgent.close).toHaveBeenCalledOnce();
+    expect(pool.hasActiveWorkForSession(session.id)).toBe(true);
+    next.release();
+    await pool.closeAll();
+  });
+
+  it("refreshes installed plugins on the same Agent after the active Run releases it", async () => {
+    const refreshInstalledPlugins = vi.fn(async () => {});
+    const agent = { ...createAgent(), children: { list: () => [{ state: "running" }] }, host: { plugins: { refreshInstalledPlugins } } };
+    const pool = new AgentPool(createContext(vi.fn()
+      .mockResolvedValueOnce(agent)
+      .mockResolvedValueOnce(createAgent())));
+    try {
+      const running = await pool.acquireHostedSessionForRun(session.id);
+      pool.markInstalledPluginsChanged();
+      expect((await pool.acquireHostedSession(session.id)).agent).toBe(agent);
+      expect(refreshInstalledPlugins).not.toHaveBeenCalled();
+      running.release();
+
+      const next = await pool.acquireHostedSessionForRun(session.id);
+      expect(next.agent).toBe(agent);
+      await vi.waitFor(() => expect(refreshInstalledPlugins).toHaveBeenCalledOnce());
+      expect(agent.close).not.toHaveBeenCalled();
+      next.release();
+    } finally {
+      await pool.closeAll();
+    }
+  });
+
+  it("publishes prepared capabilities between turns and picks up a newer install", async () => {
+    const first = Promise.withResolvers<() => void>();
+    const second = deferred();
+    const publish = vi.fn();
+    const refreshInstalledPlugins = vi.fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const agent = { ...createAgent(), host: { plugins: { refreshInstalledPlugins } } };
+    const pool = new AgentPool(createContext(vi.fn(async () => agent)));
+    await pool.warm(session.id);
+    pool.markInstalledPluginsChanged();
+    const hosted = await pool.acquireHostedSessionForRun(session.id);
+    const resumeRefresh = pool.pausePluginRefresh();
+    try {
+      await vi.waitFor(() => expect(refreshInstalledPlugins).toHaveBeenCalledOnce());
+      pool.markInstalledPluginsChanged();
+      first.resolve(publish);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(hosted.agent).toBe(agent);
+      expect(publish).not.toHaveBeenCalled();
+      hosted.release();
+      expect(publish).not.toHaveBeenCalled();
+      expect(refreshInstalledPlugins).toHaveBeenCalledOnce();
+      resumeRefresh();
+      expect(publish).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(refreshInstalledPlugins).toHaveBeenCalledTimes(2));
+      expect(agent.close).not.toHaveBeenCalled();
+    } finally {
+      hosted.release();
+      first.resolve(publish);
+      second.resolve();
+      await pool.closeAll();
+    }
+  });
+
+  it("retries a failed refresh after a normal turn releases the same Agent", async () => {
+    const error = new Error("plugin refresh failed");
+    const onPluginRefreshError = vi.fn();
+    const refreshInstalledPlugins = vi.fn()
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce(undefined);
+    const agent = { ...createAgent(), host: { plugins: { refreshInstalledPlugins } } };
+    const pool = new AgentPool({ ...createContext(vi.fn(async () => agent)), onPluginRefreshError });
+    try {
+      await pool.warm(session.id);
+      pool.markInstalledPluginsChanged();
+      await vi.waitFor(() => expect(onPluginRefreshError).toHaveBeenCalledWith(error, session.id));
+      const hosted = await pool.acquireHostedSessionForRun(session.id);
+      expect(hosted.agent).toBe(agent);
+      hosted.release();
+      await vi.waitFor(() => expect(refreshInstalledPlugins).toHaveBeenCalledTimes(2));
+      expect(agent.close).not.toHaveBeenCalled();
+    } finally {
+      await pool.closeAll();
+    }
+  });
+
+  it("keeps App work on the session Agent across an unrelated failed refresh", async () => {
+    const pending = Promise.withResolvers<void>();
+    const refreshInstalledPlugins = vi.fn()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(undefined);
+    const agent = { ...createAgent(), host: { plugins: { refreshInstalledPlugins } } };
+    const pool = new AgentPool(createContext(vi.fn(async () => agent)));
+    try {
+      await pool.warm(session.id);
+      pool.markInstalledPluginsChanged();
+      await vi.waitFor(() => expect(refreshInstalledPlugins).toHaveBeenCalledOnce());
+      const app = await pool.acquireHostedSessionForRun(session.id, { kind: "app", runId: "app-next" });
+      pending.reject(new Error("refresh failed"));
+      expect(app.agent).toBe(agent);
+      expect(refreshInstalledPlugins).toHaveBeenCalledOnce();
+      app.release();
+      expect((await pool.acquireHostedSession(session.id)).agent).toBe(agent);
+    } finally {
+      pending.resolve();
+      await pool.closeAll();
+    }
+  });
+
   it("waits for every cached agent to close before reporting cleanup failures", async () => {
     const secondSession = { ...session, id: "s2" };
     const delayedClose = deferred();
@@ -418,6 +568,41 @@ describe("AgentPool", () => {
 
     await expect(closing).rejects.toBe(closeError);
     expect(pool.size).toBe(0);
+  });
+
+  it("rebuilds the session while installation still waits for an old backend to exit", async () => {
+    const unconfirmed = new Error("local process exit unconfirmed");
+    const confirmExit = vi.fn(async () => { throw unconfirmed; });
+    const stopInstalledPlugin = vi.fn(async () => { throw unconfirmed; });
+    const old = {
+      ...createAgent(vi.fn(async () => { old.state = "closed"; throw unconfirmed; })),
+      host: { plugins: { stopInstalledPlugin, pendingBackendCleanup: () => confirmExit } },
+    };
+    const next = createAgent();
+    const context = createContext(vi.fn().mockResolvedValueOnce(old).mockResolvedValueOnce(next));
+    const pool = new AgentPool(context as any);
+    await pool.acquireSession(session.id);
+    const firstStop = await pool.prepareInstalledPluginStop("example.plugin");
+    await expect(firstStop!()).rejects.toBe(unconfirmed);
+
+    await expect(pool.invalidateWarmAgents()).rejects.toBe(unconfirmed);
+    expect(pool.size).toBe(0);
+    expect(pool.hasActiveWork()).toBe(false);
+    expect(await pool.acquireSession(session.id)).toBe(next);
+    expect(confirmExit).not.toHaveBeenCalled();
+
+    const unsafeRetry = await pool.prepareInstalledPluginStop("example.plugin");
+    await expect(unsafeRetry!()).rejects.toBe(unconfirmed);
+    expect(pool.size).toBe(1);
+
+    confirmExit.mockResolvedValueOnce(undefined);
+    const confirmedRetry = await pool.prepareInstalledPluginStop("example.plugin");
+    await confirmedRetry!();
+    expect(old.close).toHaveBeenCalledTimes(1);
+    expect(stopInstalledPlugin).toHaveBeenCalledTimes(1);
+    expect(confirmExit).toHaveBeenCalledTimes(2);
+    expect(await pool.acquireSession(session.id)).toBe(next);
+    await pool.closeAll();
   });
 
   it("rejects archived sessions before reading their transcript", async () => {

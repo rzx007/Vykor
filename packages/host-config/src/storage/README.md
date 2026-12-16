@@ -56,7 +56,7 @@
 
 `relocateManagedPath(path,moves)` 复用 `ManagedPathMove`，按最长目录关系匹配，保留相似前缀的兄弟路径和外部路径。Windows 比较大小写和分隔符，POSIX 保留大小写。`assertManagedPathBoundary(path,scope)` 与 `resolveManagedRealPath(path)` 只读检查已存在路径或最近的已存在父目录，不创建缺失目录；映射本身不授予访问权限，也不改写普通文本。
 
-`readManagedPathMap(dataRoot?)` 从规范 `data/migrations/path-map.json` 读取 `{version:1,moves:[{kind,from,to}],excludedRoots?:string[]}`；不存在时返回空映射，损坏时抛错。`ManagedPathMove.kind` 为 `user-root | runtime-data | workspace | channel | worktree`。`getManagedWorkspaceRoots(dataRoot?)`、`isManagedWorkspacePath(path,dataRoot?)` 只识别规范 workspaces/channels 与明确 workspace/channel 映射的 from/to，不把 user-root、runtime-data 或 worktree 当项目外聊天。`isHiddenManagedProjectPath(path,dataRoot?)` 另外识别 excludedRoots，用于隐藏暂存/保留项目。以上识别接口不授予文件访问权限；历史链接须由打开入口重定位到目标，再检查原有访问边界。
+`readManagedPathMap(dataRoot?)` 从规范 `data/migrations/path-map.json` 读取 `{version:1,moves:[{kind,from,to}],excludedRoots?:string[]}`；不存在时返回空映射，损坏时抛错。`ManagedPathMove.kind` 为 `user-root | runtime-data | workspace | channel | worktree`。`getManagedWorkspaceRoots(dataRoot?)`、`isManagedWorkspacePath(path,dataRoot?)` 只识别规范 workspaces/channels 与明确 workspace/channel 映射的 from/to，不把 user-root、runtime-data 或 worktree 当项目外聊天。侧栏和技能管理共用 `isHiddenManagedProjectPath(path,dataRoot?)`，还会隐藏 `excludedRoots` 下的目录，以及用户主目录或 OneDrive 下的旧版 `Documents/Vykor/YYYY-MM-DD/xN` 临时工作目录。以上识别接口不授予文件访问权限；历史链接须由打开入口重定位到目标，再检查原有访问边界。
 
 `resolveManagedHistoryPath(path,dataRoot?)` 读取已保存的 path-map，只对本机绝对路径按最长目录映射重定位；排除目录、相似前缀和普通文字保持原值。它检查旧范围与目标范围没有被链接替换、目标和最近存在父目录没有越界，且映射目标属于当前用户根。返回路径之后，调用者仍执行原有权限检查；此接口不会增加允许根。Desktop 文件打开/工具图片预览和工具环境路径转换复用它，Native 路径先重定位，再转换到 WSL 等执行环境。
 

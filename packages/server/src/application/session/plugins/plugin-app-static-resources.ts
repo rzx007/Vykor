@@ -8,7 +8,7 @@ import { PluginAppValidationError } from "@vykor/plugin-contracts/runtime-data";
 
 /** Offline Native HTML is independently readable with render approval; this never constructs tool authority. */
 export async function verifiedStaticAppResources(session: SessionRecord, app: PluginAppRecord) {
-  if (app.backendKind !== "native-tools") return undefined;
+  if (app.backendKind !== "native-tools" || app.origin.kind !== "surface") return undefined;
   const { winners } = selectPluginInstallationWinners(await discoverInstalledNativePlugins({ cwd: session.cwd }));
   const record = winners.find(item => item.id === app.pluginId);
   if (!record || !record.enabled || !record.approvedPermissions.includes("ui:render")
@@ -18,10 +18,14 @@ export async function verifiedStaticAppResources(session: SessionRecord, app: Pl
   const loaded = await loadNativeAppMetadata(verified.plugin);
   const metadata = loaded.value?.find(item => item.definitionDigest === app.definitionDigest);
   const backend = metadata?.definition.backends.find(item => item.id === app.backendId && item.kind === "native-tools");
-  if (loaded.status !== "loaded" || !metadata || backend?.kind !== "native-tools"
+  const { surfaceId } = app.origin;
+  const surface = metadata?.definition.surfaces.find(item =>
+    item.id === surfaceId && item.backend === app.backendId && item.resourceUri === app.resourceUri);
+  if (loaded.status !== "loaded" || !metadata || !surface || backend?.kind !== "native-tools"
     || !backend.resources.some(resource => resource.uri === app.resourceUri)) return undefined;
   const resources = metadata.resources.filter(resource => backend.resources.some(mapping => mapping.uri === resource.definition.uri));
   return {
+    surface,
     async readResource(uri: string, signal?: AbortSignal): ReturnType<PluginAppBackendPort["readResource"]> {
       signal?.throwIfAborted();
       const resource = resources.find(item => item.definition.uri === uri);

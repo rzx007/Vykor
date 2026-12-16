@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { Composer } from "../composer"
 import { PermissionModeMenu } from "../controls"
-import { emptyComposerDocument } from "@renderer/stores/desktop-session/composer-document"
+import { composerDocument, emptyComposerDocument } from "@renderer/stores/desktop-session/composer-document"
 import { NEW_CONVERSATION_SCOPE } from "@renderer/stores/desktop-session/composer-draft-state"
 
 describe("Composer attach button", () => {
@@ -26,20 +26,24 @@ describe("Composer attach button", () => {
     Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT")
   })
 
-  it("explains before sending that a full-access follow-up with an attachment will queue", async () => {
+  it.each([
+    { draft: emptyComposerDocument, attachments: [{ draftId: "file", taskId: "upload", displayName: "说明.txt",
+      declaredMediaType: "text/plain", sizeBytes: 123, bytesUploaded: 123, progress: 1,
+      status: "ready" as const, assetId: "asset", mediaType: "text/plain" }], reason: "附件需要排队发送" },
+    { draft: composerDocument([{ type: "text", text: String.raw`安装 D:\Downloads\example.zip` }]),
+      attachments: [], reason: "安装技能需要排队发送" },
+  ])("queues a full-access follow-up when $reason", async ({ draft, attachments, reason }) => {
     const onSubmit = vi.fn()
     const props = {
-      id: "attachment-follow-up", draft: emptyComposerDocument, running: true, followUpRunId: "run",
+      id: "queue-only-follow-up", draft, running: true, followUpRunId: "run",
       sending: false, canSubmit: true, models: [], selectedModel: null, selectedProvider: null,
       modelLabel: "模型", permissionMode: "full_access" as const, effort: null,
-      attachments: [{ draftId: "file", taskId: "upload", displayName: "说明.txt",
-        declaredMediaType: "text/plain", sizeBytes: 123, bytesUploaded: 123, progress: 1,
-        status: "ready" as const, assetId: "asset", mediaType: "text/plain" }],
+      attachments,
       onDraftChange: vi.fn(), onSubmit, onSelectModel: vi.fn(), onSelectPermissionMode: vi.fn(), onSelectEffort: vi.fn(),
     }
     await act(async () => root.render(createElement(Composer, props)))
     expect(container.querySelector('[aria-label="本条消息的发送方式"]')).toBeNull()
-    expect(container.textContent).toContain("附件需要排队发送")
+    expect(container.textContent).toContain(reason)
     expect(onSubmit).not.toHaveBeenCalled()
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="发送"]')!.click())
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith("queue")
@@ -166,33 +170,20 @@ describe("Composer attach button", () => {
     expect(onSelect).toHaveBeenCalledExactlyOnceWith("full_access")
   })
 
-  it("enables and removes plan mode independently of full access", async () => {
-    const onWorkModeChange = vi.fn()
+  it("keeps approval controls without work modes in the toolbar or context menu", async () => {
     const onSelectPermissionMode = vi.fn()
     const props = {
       id: "plan-toggle", composerScope: NEW_CONVERSATION_SCOPE, draft: emptyComposerDocument, sending: false, models: [],
       selectedModel: null, selectedProvider: null, modelLabel: "模型",
       permissionMode: "full_access" as const, effort: null,
       onDraftChange: vi.fn(), onSubmit: vi.fn(), onSelectModel: vi.fn(),
-      onSelectPermissionMode, onSelectEffort: vi.fn(), onWorkModeChange,
+      onSelectPermissionMode, onSelectEffort: vi.fn(),
     }
     await act(async () => root.render(createElement(Composer, props)))
-    const useExecute = [...container.querySelectorAll<HTMLButtonElement>("button")]
-      .find((button) => button.textContent?.includes("默认工作模式"))
-    await act(async () => useExecute!.click())
-    expect(onWorkModeChange).toHaveBeenCalledExactlyOnceWith("execute")
+    expect(container.textContent).not.toContain("默认工作模式")
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="添加上下文"]')!.click())
-    const option = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-      .find((button) => button.textContent?.includes("计划模式"))
-    await act(async () => option!.click())
-    expect(onWorkModeChange).toHaveBeenCalledWith("plan")
-    await act(async () => root.render(createElement(Composer, { ...props, workMode: "plan" })))
-    const permissionTrigger = container.querySelector<HTMLButtonElement>('[aria-label="授权模式：完全访问权限"]')
-    const planExit = container.querySelector<HTMLButtonElement>('[aria-label="退出计划模式"]')!
-    expect(permissionTrigger).toBeDefined()
-    expect(permissionTrigger!.compareDocumentPosition(planExit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="退出计划模式"]')!.click())
-    expect(onWorkModeChange).toHaveBeenLastCalledWith("execute")
+    expect(container.textContent).toContain("文件和文件夹")
+    expect(container.textContent).not.toContain("计划模式")
     expect(onSelectPermissionMode).not.toHaveBeenCalled()
     expect(container.textContent).toContain("完全访问权限")
   })

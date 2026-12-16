@@ -9,11 +9,12 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSkillManagementService } from "../skill-management-service.js";
 
 const temporaryDirectories: string[] = [];
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(
     temporaryDirectories
       .splice(0)
@@ -54,6 +55,33 @@ describe("SkillManagementService", () => {
     expect(snapshot.projects).toEqual([{ name: "Valid", path: project }]);
     expect(snapshot.skills.map(item => item.name)).toEqual(["builtin", "valid"]);
     expect(registered).toHaveLength(5);
+  });
+  it("excludes legacy outside-project workspaces from installed skills and their project tabs", async () => {
+    const root = await temp();
+    const oneDrive = join(root, "OneDrive");
+    vi.stubEnv("OneDrive", oneDrive);
+    const legacyRoot = join(oneDrive, "Documents", "Vykor", "2026-09-09");
+    const temporary = join(legacyRoot, "x1");
+    const emptyTemporary = join(legacyRoot, "x2");
+    const project = join(root, "projects", "x1");
+    await skill(join(temporary, ".vykor", "skills", "temporary.md"), "temporary");
+    await mkdir(emptyTemporary);
+    await skill(join(project, ".vykor", "skills", "release.md"), "release");
+    const service = createSkillManagementService({
+      projects: { list: () => [
+        { name: "x1", path: temporary },
+        { name: "x2", path: emptyTemporary },
+        { name: "x1", path: project },
+      ] },
+      configDir: join(root, "config"),
+      standardSkillsDirs: [],
+      bundledSkills: [],
+    });
+
+    const snapshot = await service.list();
+
+    expect(snapshot.projects).toEqual([{ name: "x1", path: project }]);
+    expect(snapshot.skills.map(({ name }) => name)).toEqual(["release"]);
   });
   it("discovers registered project, agent, standard, personal, and bundled skills", async () => {
     const root = await temp();

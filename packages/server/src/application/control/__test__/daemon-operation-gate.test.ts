@@ -35,6 +35,33 @@ describe("DaemonOperationGate", () => {
     mutation.release();
   });
 
+  it("reserves a workspace barrier only after every remaining user can be drained", async () => {
+    const gate = new DaemonOperationGate();
+    const scope = { kind: "cwd", cwd: "/repo" } as const;
+    const app = gate.enter({ sessionId: "app", cwd: "/repo", appRunId: "target" });
+    const blocker = gate.enter({ sessionId: "other", cwd: "/repo", appRunId: "other-action" });
+    const canDrain = (user: { appRunId?: string }) => user.appRunId === "target";
+
+    expect(gate.tryEnterDrainingBarrier(scope, canDrain, () => true)).toBeUndefined();
+    blocker.release();
+    const reserved = gate.tryEnterDrainingBarrier(scope, canDrain, () => true)!;
+    expect(reserved).toBeDefined();
+    expect(() => gate.enter({ sessionId: "new", cwd: "/repo" })).toThrow(DaemonOperationUnavailableError);
+    const outside = gate.enter({ sessionId: "outside", cwd: "/outside" });
+
+    let drained = false;
+    const waiting = reserved.waitForShared().then(() => { drained = true; });
+    await Promise.resolve();
+    expect(drained).toBe(false);
+    app.release();
+    await waiting;
+    expect(drained).toBe(true);
+    expect(() => gate.enter({ sessionId: "new", cwd: "/repo" })).toThrow(DaemonOperationUnavailableError);
+    reserved.release();
+    gate.enter({ sessionId: "new", cwd: "/repo" }).release();
+    outside.release();
+  });
+
   it("linearizes shared runtime access with scoped and global barriers", () => {
     const gate = new DaemonOperationGate();
     const shared = gate.enter({ sessionId: "s1", cwd: "/repo" });

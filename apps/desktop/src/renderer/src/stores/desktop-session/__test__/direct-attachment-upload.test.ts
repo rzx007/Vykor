@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { createStore } from "zustand/vanilla"
 import { CURRENT_PROTOCOL_VERSION } from "@rzx/client"
+import { areDesktopAttachmentsSendable } from "@shared/attachment-types"
 import { createAttachmentActions } from "../attachment-actions"
 import { createInitialState } from "../initial-state"
 import { sidebarQuery } from "../sidebar-query"
@@ -10,6 +11,7 @@ import { getDraftAttachmentRead } from "../attachment-upload"
 import { settlePromptSubmission } from "../prompt-submission"
 import { createApplySessionUpdate } from "../session-view-actions"
 import { emptySessionView } from "../store-test-fixtures"
+import { skillZipFixture } from "../../../../../../../../tests/helpers/skill-zip-fixture"
 
 const asset = { id: "asset-a", displayName: "notes.txt", mediaType: "text/plain", sizeBytes: 3,
   sha256: "a".repeat(64), status: "ready", createdAt: 1, updatedAt: 1 }
@@ -54,6 +56,23 @@ it("uploads browser file bytes with no desktop bridge and marks ready only after
   ready.resolve(Response.json(asset))
   await uploading
   expect(state.getState().composerDraftsByScope["new-conversation"]?.attachments[0]).toMatchObject({ status: "ready", assetId: "asset-a" })
+})
+
+it("stages a dropped skill ZIP as a sendable attachment without submitting a prompt", async () => {
+  const file = new File([new Uint8Array(skillZipFixture)], "example.ZIP")
+  upload = async () => Response.json({ ...asset, displayName: file.name, mediaType: "application/zip", sizeBytes: file.size })
+  const state = store()
+  await state.getState().addDroppedAttachments("session:a", [file])
+
+  const draft = state.getState().composerDraftsByScope["session:a"]!
+  expect(draft.document.items).toEqual([])
+  expect(draft.attachments).toMatchObject([{ displayName: file.name, status: "ready", assetId: "asset-a" }])
+  expect(areDesktopAttachmentsSendable(draft.attachments)).toBe(true)
+  const writes = requests.filter(({ init }) => init.method === "POST")
+  expect(writes).toEqual([expect.objectContaining({
+    path: expect.stringMatching(/^\/attachments\/drafts\//),
+    init: expect.objectContaining({ body: file }),
+  })])
 })
 
 it("reconciles a lost upload receipt without uploading or changing draft identity", async () => {

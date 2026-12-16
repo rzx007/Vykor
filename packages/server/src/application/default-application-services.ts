@@ -1,7 +1,6 @@
 import type { ExecutionRuntimeOwner } from "@vykor/execution-node";
 import type { AgentPersonaService } from "./settings-api.js";
 import type { AgentEnvironmentSettings, Settings } from "@vykor/host-config";
-import { createHash } from "node:crypto";
 import { preflightWsl } from "@vykor/sandbox";
 import {
   createDefaultAuthService,
@@ -87,33 +86,11 @@ export function createDefaultApplicationServices(
 
 function createDefaultAgentEnvironmentService(activeDefault?: AgentEnvironmentSettings) {
   const override = process.env.VYKOR_AGENT_ENVIRONMENT;
-  let cached: { expiresAt: number; wsl: boolean } | undefined;
-  let inFlight: Promise<boolean> | undefined;
-  const probe = async (): Promise<boolean> => {
-    if (process.platform !== "win32") return false;
-    if (cached && cached.expiresAt > Date.now()) return cached.wsl;
-    inFlight ??= preflightWsl().then(
-      () => true,
-      () => false,
-    );
-    const wsl = await inFlight;
-    inFlight = undefined;
-    cached = { expiresAt: Date.now() + 30_000, wsl };
-    return wsl;
-  };
   return {
     active: () => activeDefault,
     kindOverride: () => override === "native" || override === "wsl" ? override : undefined,
-    async capabilities() {
-      return { native: true as const, wsl: await probe(), ...(activeDefault ? { activeDefault: {
-        kind: activeDefault.kind, ...(activeDefault.distribution ? { distribution: activeDefault.distribution } : {}),
-        fingerprint: createHash("sha256").update(JSON.stringify(activeDefault)).digest("hex"),
-      } } : {}) };
-    },
     async validate(kind: "native" | "wsl") {
-      if (kind === "native") return;
-      await preflightWsl();
-      cached = { expiresAt: Date.now() + 30_000, wsl: true };
+      if (kind === "wsl") await preflightWsl();
     },
   };
 }

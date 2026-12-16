@@ -41,7 +41,6 @@ type LocalPendingSubmission = Pick<
   | "dismissed"
   | "browserAnnotationContext"
   | "delivery"
-  | "libraryID"
 > & { attachments?: PendingPromptSubmission["attachments"]; restorable?: boolean }
 
 export function queuedPrompts(
@@ -168,7 +167,7 @@ export function PendingPromptQueue({
                 ? "正在发送"
                 : visibleLocalSubmission.phase === "accepted"
                   ? visibleLocalSubmission.delivery === "steer" ? "等候进入当前回复" : "等待处理"
-                  : visibleLocalSubmission.libraryID ? "待核对" : "发送失败"}
+                  : visibleLocalSubmission.error ? null : "发送中断"}
             </span>
             {visibleLocalSubmission.phase === "failed" ? (
               <>
@@ -189,7 +188,7 @@ export function PendingPromptQueue({
                     size="sm"
                     onClick={() => onRetryLocal(visibleLocalSubmission.id)}
                   >
-                    核对并重试
+                    重试
                   </Button>
                 ) : null}
                 <Button

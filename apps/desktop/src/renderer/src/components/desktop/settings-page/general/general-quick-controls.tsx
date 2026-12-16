@@ -159,11 +159,7 @@ export function DefaultPermissionControl({ disabled = false }: { disabled?: bool
       }
       signal.throwIfAborted()
       setPermission(saved.permission)
-      try {
-        await useDesktopSessionStore.getState().refreshBootstrap()
-      } catch {
-        setError("权限已保存，会话列表刷新失败，请重新打开设置。")
-      }
+      await useDesktopSessionStore.getState().selectPermissionMode(saved.permission.mode, "settings")
     } catch (failure) {
       if (!signal.aborted) setError(errorMessage(failure))
     } finally {
@@ -213,7 +209,7 @@ export function DefaultPermissionControl({ disabled = false }: { disabled?: bool
           <AlertDialogHeader>
             <AlertDialogTitle>启用完全访问权限？</AlertDialogTitle>
             <AlertDialogDescription>
-              新聊天会在执行环境允许的范围内扩大文件、命令与网络访问，普通操作通常不再请求批准。计划限制和强制禁止规则仍然生效。已有聊天保持原设置。
+              新聊天会在执行环境允许的范围内扩大文件、命令与网络访问，普通操作通常不再请求批准。强制禁止规则仍然生效。已有聊天保持原设置。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

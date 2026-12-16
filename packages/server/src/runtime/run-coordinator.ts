@@ -17,6 +17,7 @@ export interface EnqueueRunOptions {
   sessionId: string;
   runId: string;
   work: (context: SessionRunWorkContext) => Promise<void>;
+  hasCapturedCapabilities?(): boolean;
   onSteerRejected?(
     input: AgentSteerInput,
     error: AgentRunNotAcceptingInputError,
@@ -65,6 +66,8 @@ interface RunTask {
   reject: (error: unknown) => void;
   promise: Promise<void>;
   handle?: AgentRunHandle;
+  startup?: "starting" | "captured" | "withoutCapture";
+  hasCapturedCapabilities?: EnqueueRunOptions["hasCapturedCapabilities"];
   pendingSteers: PendingSteerRequest[];
   steerRequests: Set<PendingSteerRequest>;
   controlChain: Promise<void>;
@@ -333,14 +336,20 @@ export class SessionRunCoordinator {
     return this.lanes.get(sessionId)?.active?.runId;
   }
 
+  activeRunStartedWithoutCapture(sessionId: string, runId: string): boolean {
+    const task = this.lanes.get(sessionId)?.active;
+    return task?.runId === runId && task.startup === "withoutCapture" && !task.controller.signal.aborted;
+  }
+
   queuedRunIds(sessionId: string): string[] {
     const lane = this.lanes.get(sessionId);
     return lane ? [...lane.queue.map(task => task.runId), ...lane.promotions.keys()] : [];
   }
 
-  hasWork(sessionId: string): boolean {
+  hasWork(sessionId: string, exceptActiveRuns?: ReadonlySet<string>): boolean {
     const lane = this.lanes.get(sessionId);
-    return !!lane?.active || (lane?.queue.length ?? 0) > 0 || (lane?.promotions.size ?? 0) > 0;
+    return (!!lane?.active && !exceptActiveRuns?.has(lane.active.runId)) ||
+      (lane?.queue.length ?? 0) > 0 || (lane?.promotions.size ?? 0) > 0;
   }
 
   sessionIds(): string[] {
@@ -390,6 +399,7 @@ export class SessionRunCoordinator {
       sessionId: options.sessionId,
       controller,
       work: options.work,
+      hasCapturedCapabilities: options.hasCapturedCapabilities,
       resolve,
       reject,
       promise,
@@ -418,6 +428,21 @@ export class SessionRunCoordinator {
               throw new RunInterruptedError(message);
             }
             task.handle = handle;
+            const hasCapturedCapabilities = task.hasCapturedCapabilities;
+            if (hasCapturedCapabilities) {
+              task.startup = "starting";
+              void handle.started.then(receipt => {
+                if (task.handle === handle && task.startup === "starting" &&
+                  receipt.sessionId === task.sessionId && receipt.runId === task.runId) {
+                  task.startup = hasCapturedCapabilities() ? "captured" : "withoutCapture";
+                }
+              }).catch(() => {});
+              const clearStartup = () => {
+                if (task.handle === handle) task.startup = undefined;
+              };
+              // Older embedded hosts expose completion through result alone.
+              void (handle.settled ?? handle.result).then(clearStartup, clearStartup);
+            }
             this.flushSteers(task);
             await task.controlChain;
           },

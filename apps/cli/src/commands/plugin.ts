@@ -194,6 +194,7 @@ export function createPluginCommand(): Command {
           );
         const requested = requestedPluginPermissions(
           validation.plugin.manifest,
+          validation.plugin.desktop,
         );
         const approved = options.approve as string[];
         const missing = requested.filter(
@@ -289,6 +290,7 @@ export function createPluginCommand(): Command {
           );
         const requested = requestedPluginPermissions(
           validation.plugin.manifest,
+          validation.plugin.desktop,
         );
         const missing = requested.filter(
           (item) =>

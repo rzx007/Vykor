@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { DESKTOP_PERMISSIONS } from "@vykor/plugin-contracts/desktop";
 import { isPluginIconSource } from "@vykor/plugin-contracts/presentation";
-import { PLUGIN_APP_MANIFEST_LIMITS } from "@vykor/plugin-contracts/limits";
 import type { VykorPluginManifestV1 } from "../shared/types.js";
 
 const declaredPathSchema = z
@@ -36,9 +35,6 @@ const componentsSchema = z
     workflows: pathListSchema.optional(),
     channels: pathListSchema.optional(),
     providers: pathListSchema.optional(),
-    apps: pathListSchema
-      .max(PLUGIN_APP_MANIFEST_LIMITS.manifestCount)
-      .optional(),
     desktop: declaredPathSchema.optional(),
     outputStyles: pathListSchema.optional(),
     themes: pathListSchema.optional(),

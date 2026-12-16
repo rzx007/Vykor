@@ -12,7 +12,7 @@ import {
   workflowExecutionClaims,
   workflowRuns,
 } from "./schema.js";
-import { now, type SessionState } from "./persistence/store-state.js";
+import { now } from "./persistence/store-state.js";
 
 export interface RetentionPolicy {
   durableEventMaxAgeMs: number;
@@ -38,10 +38,9 @@ export const DEFAULT_RETENTION_POLICY: RetentionPolicy = {
 
 export function applyRetention(
   database: SessionDatabase["orm"],
-  state: SessionState,
   policy: RetentionPolicy = DEFAULT_RETENTION_POLICY,
   timestamp = Date.now(),
-  temporaryEventIds: ReadonlySet<string> = new Set(),
+  onPruned?: (sessionId: string, through: number) => void,
 ): {
   events: number;
   workflowEvents: number;
@@ -49,6 +48,7 @@ export function applyRetention(
   runAttempts: number;
   settlements: number;
 } {
+  const pruned = new Map<string, number>();
   const result = database.transaction((transaction) => {
     const deletedWorkflowEvents = transaction
       .delete(workflowEvents)
@@ -89,7 +89,7 @@ export function applyRetention(
       ))
       .run().changes;
     const removableEvents = transaction
-      .select({ id: sessionEvents.id })
+      .select({ id: sessionEvents.id, sessionId: sessionEvents.sessionId, seq: sessionEvents.seq })
       .from(sessionEvents)
       .leftJoin(sessions, eq(sessions.id, sessionEvents.sessionId))
       .where(and(
@@ -108,7 +108,9 @@ export function applyRetention(
     if (removableEvents.length > 0) {
       const remove = transaction.delete(sessionEvents).where(eq(sessionEvents.id, placeholder("id"))).prepare();
       for (const event of removableEvents) {
-        if (event.id !== null) remove.run({ id: event.id });
+        if (event.id === null) continue;
+        remove.run({ id: event.id });
+        if (event.sessionId) pruned.set(event.sessionId, Math.max(pruned.get(event.sessionId) ?? 0, event.seq));
       }
     }
     const retentionResult = {
@@ -129,14 +131,7 @@ export function applyRetention(
       .run();
     return retentionResult;
   });
-  if (result.events > 0) {
-    const removed = new Set(
-      database.select({ id: sessionEvents.id }).from(sessionEvents).all().map((row) => row.id),
-    );
-    state.events = state.events.filter((event) =>
-      removed.has(event.id) || temporaryEventIds.has(event.id),
-    );
-  }
+  if (onPruned) for (const [id, through] of pruned) onPruned(id, through);
   return result;
 }
 

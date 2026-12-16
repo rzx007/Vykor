@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { installLocalNativePlugin, requestedPluginPermissions } from "../installer.js";
+import { installLocalNativePlugin } from "../installer.js";
 import { writeNativeAppFixture } from "../../__test__/helpers/native-app.js";
 import { readInstalledPluginStore, updateInstalledPluginStore } from "../store.js";
 
@@ -91,8 +91,7 @@ describe("installLocalNativePlugin", () => {
   });
   it("requires both inferred App permissions and never executes the plugin", async () => {
     const sourcePath = join(root, "source");
-    const plugin = await writeNativeAppFixture(sourcePath);
-    expect(requestedPluginPermissions(plugin.manifest)).toEqual(["ui:invoke-own-tools", "ui:render"]);
+    await writeNativeAppFixture(sourcePath);
     const input = { sourcePath, scope: "user" as const, cwd: root,
       cacheDir: join(root, "cache"), storePath: join(root, "installed.json") };
     expect((await installLocalNativePlugin({ ...input, approvedPermissions: [] })).status).toBe("blocked");
@@ -107,7 +106,9 @@ describe("installLocalNativePlugin", () => {
   it("rejects broken App without publishing an installed record or snapshot", async () => {
     const sourcePath = join(root, "source");
     await writeNativeAppFixture(sourcePath);
-    await writeFile(join(sourcePath, "ui", "apps.json"), "{");
+    await writeFile(join(sourcePath, "ui", "desktop.json"), JSON.stringify({ schemaVersion: 1, slots: {
+      "tools.panel": [{ id: "editor", title: "Editor", mcpApp: { tools: [] } }],
+    } }));
     const input = { sourcePath, scope: "user" as const, cwd: root,
       cacheDir: join(root, "cache"), storePath: join(root, "installed.json"),
       approvedPermissions: ["ui:invoke-own-tools", "ui:render"] };

@@ -4,7 +4,7 @@ import {createApplyPatchTool} from "../editing/apply-patch.js";
 import {executeToolFixture} from "./../../../test-helpers/tool-host-fixture.js";
 import {createFileWriteTool} from "./../write.js";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -18,6 +18,7 @@ import { HostFileOperations } from "../operations.js";
 import { fileReadTool } from "../read.js";
 import { sandboxPathError } from "../access/sandbox-guard.js";
 import { fileWriteTool } from "../write.js";
+import { createSaveAttachmentTool } from "../save-attachment.js";
 
 const secret = "private original body\n";
 const secretHash = createHash("sha256").update(secret).digest("hex");
@@ -42,6 +43,82 @@ async function inNativeEnvironment(run: (context: ToolContext, files: HostFileOp
 }
 
 describe("Native environment file policy", () => {
+  it("identifies managed files through a directory alias in every generic writer", async () => {
+    await inNativeEnvironment(async context => {
+      const config = join(context.cwd, "config");
+      const alias = join(context.cwd, "settings-link");
+      await mkdir(config);
+      await writeFile(join(config, "AGENTS.md"), "original\n");
+      await symlink(config, alias, process.platform === "win32" ? "junction" : "dir");
+      vi.stubEnv("VYKOR_CONFIG_DIR", config);
+      try {
+        const file_path = "settings-link/AGENTS.md";
+        const outcomes = await Promise.all([
+          executeToolFixture(createFileWriteTool, { file_path, content: "new" }, context),
+          executeToolFixture(createFileEditTool, { file_path, old_string: "original", new_string: "new" }, context),
+          executeToolFixture(createApplyPatchTool, {
+            patch: "--- a/settings-link/AGENTS.md\n+++ b/settings-link/AGENTS.md\n@@ -1 +1 @@\n-original\n+new\n",
+          }, context),
+          createSaveAttachmentTool({ settings: context.settings, readAttachment: async () => new Uint8Array([1]) })
+            .execute({ file_path: "settings-link/USER.md", attachment_uri: "attachment://asset/memory.md" }, context),
+        ]);
+        for (const result of outcomes) expect(result).toMatchObject({ isError: true, failureKind: "policy", executionState: "not_started" });
+        expect(await readFile(join(config, "AGENTS.md"), "utf8")).toBe("original\n");
+        await expect(readFile(join(config, "USER.md"))).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+  });
+
+  it.each(["mount", "alias"] as const)("classifies the mapped host file when writing from WSL (%s)", async mode => {
+    await inNativeEnvironment(async context => {
+      const config = join(context.cwd, "config");
+      await mkdir(config);
+      const file = join(config, "USER.md");
+      const physical = "/mnt/c/work/preferences/USER.md";
+      const target = mode === "mount" ? physical : "/workspace/preferences/USER.md";
+      const createTextExclusive = vi.fn(async () => {});
+      vi.stubEnv("VYKOR_CONFIG_DIR", config);
+      try {
+        const environment = {
+          workspace: { kind: "wsl", hostRoot: context.cwd, executionRoot: "/mnt/c/work" },
+          info: { kind: "wsl", pathStyle: "posix" },
+          paths: {
+            resolve: async (path: string) => ({ executionPath: path, hostPath: path === physical ? file : undefined }),
+            canonicalize: async () => physical,
+            toHostPath: (path: string) => path === physical ? file : undefined,
+          },
+          files: { stat: async () => { throw Object.assign(new Error("Missing"), { code: "ENOENT" }); }, createTextExclusive },
+        } as unknown as ToolContext["environment"];
+        const result = await executeToolFixture(createFileWriteTool, { file_path: target, content: "new" }, {
+          ...context, cwd: "/mnt/c/work", environment, settings: { ...context.settings!, sandbox: { enabled: false } },
+        });
+        expect(result).toMatchObject({ isError: true, failureKind: "policy", executionState: "not_started" });
+        expect(createTextExclusive).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+  });
+
+  it("allows an unrelated write when a managed location has no usable directory", async () => {
+    await inNativeEnvironment(async context => {
+      const config = join(context.cwd, "config");
+      await mkdir(join(config, "data"), { recursive: true });
+      await writeFile(join(config, "data", "memory"), "Not a directory.");
+      vi.stubEnv("VYKOR_CONFIG_DIR", config);
+      vi.stubEnv("VYKOR_DATA_DIR", join(config, "data"));
+      try {
+        const result = await executeToolFixture(createFileWriteTool, { file_path: "visible.txt", content: "new" }, context);
+        expect(result).toMatchObject({ executionState: "completed" });
+        expect(await readFile(join(context.cwd, "visible.txt"), "utf8")).toBe("new");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+  });
+
   it("keeps relative sandbox rules anchored at the workspace for a subdirectory caller", async () => {
     await inNativeEnvironment(async context => {
       const subdirectory = join(context.cwd, "sub");

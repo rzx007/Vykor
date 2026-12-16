@@ -36,7 +36,7 @@ npm run pack
 
 `plugin.config.json` 保存 `id`、`name`、`displayName`、`version`、`toolPrefix`、`backend`。`src/identity.mjs` 从这里生成全局工具名、`ui://<name>/panel` 页面 URI 与 `<name>://trip` 文档 URI。创建时同步清单、页面声明、包名与锁文件版本；工具前缀和 MCP 服务名包含插件 ID 的短摘要，并检查宿主加前缀后的完整工具名不超过 64 字符。插件内 Skill 的本名是 `weather`，宿主入口为 `<name>:weather`；Skill 根据所选插件解析工具名称。
 
-初始化后，在 `.vykor-plugin/plugin.json` 改插件介绍、市场示例和权限，在 `ui/apps.json` 改宿主显示的面板标题和入口。页面内标题从 `plugin.config.json` 的 `displayName` 读取。MCP 后台的启动配置在 `mcp.json`。发布新版本时，同步 `plugin.config.json`、根清单、`package.json` 和 `package-lock.json` 的版本，再构建和打包。
+初始化后，在 `.vykor-plugin/plugin.json` 改插件介绍、市场示例和权限，在 `ui/desktop.json` 改面板标题、槽位和页面的 `mcpApp` 声明。页面内标题从 `plugin.config.json` 的 `displayName` 读取。MCP 后台的启动配置在 `mcp.json`。发布新版本时，同步 `plugin.config.json`、根清单、`package.json` 和 `package-lock.json` 的版本，再构建和打包。
 
 业务工具 key 如下，实际名称是 `toolPrefix` 加 key：
 

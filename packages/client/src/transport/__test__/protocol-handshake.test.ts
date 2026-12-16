@@ -32,19 +32,20 @@ describe("mandatory protocol handshake", () => {
     ]);
   });
 
-  it("shares one handshake across concurrent HTTP, event and attachment downloads", async () => {
+  it("shares one handshake across capability reads, HTTP, events and downloads", async () => {
     const calls: Array<{ path: string; headers: Headers }> = [];
     let release!: (response: Response) => void;
     const handshake = new Promise<Response>((resolve) => { release = resolve; });
     const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       const path = new URL(String(url)).pathname;
       calls.push({ path, headers: new Headers(init?.headers) });
-      if (path === "/capabilities") return handshake;
+      if (path === "/capabilities") return (await handshake).clone();
       if (path.endsWith("/stream")) return new Response("");
       return Response.json({ sessions: [] });
     });
     const client = new VykorClient({ baseUrl: "http://daemon", fetch: fetchImpl });
     const requests = [
+      client.protocol.capabilities({ reuseHandshake: true }),
       client.sessions.list(),
       client.events.stream()[Symbol.asyncIterator]().next(),
       client.attachments.download("attachment"),
@@ -52,11 +53,14 @@ describe("mandatory protocol handshake", () => {
     expect(calls.map((call) => call.path)).toEqual(["/capabilities"]);
     release(capabilities());
     await Promise.all(requests);
+    await client.protocol.capabilities({ reuseHandshake: true });
     await client.sessions.list();
     expect(calls.filter((call) => call.path === "/capabilities")).toHaveLength(1);
     for (const call of calls.slice(1)) {
       expect(call.headers.get("x-vykor-protocol-version")).toBe(String(CURRENT_PROTOCOL_VERSION));
     }
+    await client.protocol.capabilities();
+    expect(calls.filter((call) => call.path === "/capabilities")).toHaveLength(2);
   });
 
   it.each([3, CURRENT_PROTOCOL_VERSION + 1])("does not send HTTP or SSE business requests to protocol %s", async (version) => {

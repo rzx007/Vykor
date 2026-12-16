@@ -296,7 +296,7 @@ describe("createDefaultNodeAgent", () => {
 
   it("releases MCP connection leases after a Run settles", async () => {
     const release = vi.fn();
-    const retain = vi.spyOn(McpClientManager.prototype, "retainCurrentConnections").mockReturnValue(release);
+    const retain = vi.spyOn(McpClientManager.prototype, "retainCapturedConnections").mockReturnValue(release);
     expect("retainMcpConnectionsForRun" in QueryEngine.prototype).toBe(false);
     const agent = await createDefaultNodeAgent({
       client: { async *streamMessage() { yield { type: "complete" as const, stopReason: "end_turn" as const }; } },
@@ -309,7 +309,7 @@ describe("createDefaultNodeAgent", () => {
       },
     });
     try {
-      await agent.runMessage("finish");
+      await agent.runMessage("finish", { capabilityView: agent.host.plugins.createRunCapabilityView() });
       expect(retain).toHaveBeenCalledOnce();
       expect(release).toHaveBeenCalledOnce();
     } finally {
@@ -754,6 +754,13 @@ describe("createDefaultNodeAgent", () => {
         ]);
       };
       await agent.compact();
+      const firstRemember = agent.host.memory.remember();
+      expect(() => agent.submitMessage("a rejected prompt during memory maintenance"))
+        .toThrow(AgentOperationConflictError);
+      await expect(firstRemember).resolves.toMatchObject({
+        skipped: true,
+        reason: "main conversation already wrote memory",
+      });
       await expect(agent.host.memory.remember()).resolves.toMatchObject({
         skipped: true,
         reason: "main conversation already wrote memory",

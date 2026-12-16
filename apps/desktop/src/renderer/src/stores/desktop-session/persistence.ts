@@ -1,4 +1,27 @@
+import type { DesktopPermissionMode } from "@shared/session-types"
+
 const persistedActiveSessionKey = "vykor.desktop.active-session.v1"
+
+const approvalKey = (libraryID: string) => "vykor.desktop.last-approval.v1:" + libraryID
+
+export function readLastPermissionMode(libraryID?: string): DesktopPermissionMode | undefined {
+  if (!libraryID) return undefined
+  try {
+    const mode = localStorage.getItem(approvalKey(libraryID))
+    return mode === "ask" || mode === "auto_review" || mode === "full_access" ? mode : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function writeLastPermissionMode(libraryID: string | undefined, mode: DesktopPermissionMode): void {
+  if (!libraryID) return
+  try {
+    localStorage.setItem(approvalKey(libraryID), mode)
+  } catch {
+    // 本机存储不可用时，当前窗口仍沿用用户的选择。
+  }
+}
 
 export function readPersistedActiveSessionId(): string | null {
   try {

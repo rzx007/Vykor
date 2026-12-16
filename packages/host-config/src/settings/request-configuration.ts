@@ -6,9 +6,8 @@ export type AgentRequestConfiguration = {
   apiFormat?: "anthropic" | "openai";
   effort?: string;
   maxTurns?: number;
-  /** A session override takes precedence over settingsPrompt. */
+  /** Explicit full prompt override for the session. */
   systemPrompt?: string;
-  settingsPrompt?: string;
   fastMode?: boolean;
 };
 

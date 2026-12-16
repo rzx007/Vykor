@@ -1,36 +1,15 @@
-import { patchSessionRuntimeMetadata } from "@rzx/client";
 import type { SessionCommandHost, SlashLine } from "./session-commands.js";
 
 type ReadPresentation = (key: string, title: string, load: () => Promise<string>) => Promise<void>;
 
 export async function handleSettingsCommand(
   slash: SlashLine,
-  host: Pick<SessionCommandHost, "client" | "cwd" | "sessionId" | "patchStatus" | "workMode" | "permissionMode">,
+  host: Pick<SessionCommandHost, "client" | "cwd" | "patchStatus">,
   emit: (text: string) => void,
   readPresentation: ReadPresentation,
 ): Promise<"handled"> {
-  const { client, cwd, sessionId } = host;
+  const { client, cwd } = host;
   const patchStatus = (patch: Record<string, unknown>) => host.patchStatus?.(patch);
-
-  if (slash?.name === "/plan") {
-    const current = host.workMode ?? (host.permissionMode === "plan" ? "plan" : "execute");
-    const arg = slash.args.trim();
-    const next = arg === "on" ? "plan"
-      : arg === "off" ? "execute"
-        : arg === "" ? (current === "plan" ? "execute" : "plan") : undefined;
-    if (!next) {
-      emit("Usage: /plan [on|off]");
-      return "handled";
-    }
-    patchStatus({ work_mode: next });
-    if (sessionId) {
-      await client.sessions.update(sessionId, {
-        metadata: patchSessionRuntimeMetadata({}, { workMode: next }),
-      });
-    }
-    emit(`Work mode: ${next}`);
-    return "handled";
-  }
 
   if (slash?.name === "/config") {
     const args = slash.args.trim();

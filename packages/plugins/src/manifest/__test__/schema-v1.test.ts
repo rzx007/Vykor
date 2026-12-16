@@ -10,11 +10,11 @@ const validManifest = {
 };
 
 describe("VykorPluginManifestV1Schema", () => {
-  it("accepts bounded apps declarations and rejects a retired declaration alongside them", () => {
-    const apps = Array.from({ length: 8 }, (_, index) => `./ui/apps-${index}.json`);
-    expect(VykorPluginManifestV1Schema.safeParse({ ...validManifest, components: { apps } }).success).toBe(true);
-    expect(VykorPluginManifestV1Schema.safeParse({ ...validManifest, components: { apps, ui: ["./ui/manifest.json"] } }).success).toBe(false);
-    expect(VykorPluginManifestV1Schema.safeParse({ ...validManifest, components: { apps: [...apps, "./extra.json"] } }).success).toBe(false);
+  it("uses desktop as the page declaration and rejects the retired components", () => {
+    const desktop = "./ui/desktop.json";
+    expect(VykorPluginManifestV1Schema.safeParse({ ...validManifest, components: { desktop } }).success).toBe(true);
+    expect(VykorPluginManifestV1Schema.safeParse({ ...validManifest, components: { desktop, ui: ["./ui/manifest.json"] } }).success).toBe(false);
+    expect(VykorPluginManifestV1Schema.safeParse({ ...validManifest, components: { desktop, apps: ["./ui/apps.json"] } }).success).toBe(false);
   });
   it.each(["https://example.test/icon.png", "data:image/png;base64,aGVsbG8="])("accepts presentation with icon %s", (icon) => {
     const input = { ...validManifest, icon, introduction: "## 能做什么\n整理资料。",

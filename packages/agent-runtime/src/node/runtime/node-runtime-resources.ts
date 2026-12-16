@@ -7,6 +7,7 @@ import type {
   RunToolBinding,
 } from "@vykor/agent-contracts";
 import type { Settings } from "@vykor/host-config";
+import type { SkillDefinition } from "@vykor/skills";
 import type {
   IQueryEngine as QueryEngine,
   QueryEngineOptions,
@@ -45,6 +46,7 @@ export interface RunMcpServerBinding {
   readonly serverId: string;
   readonly serverName: string;
   readonly definition: import("@vykor/host-config").McpServerConfig;
+  readonly resources?: import("@vykor/mcp").CapturedMcpRunResources;
 }
 
 export interface RunCapabilityView {
@@ -85,14 +87,16 @@ export class NodeRuntimeResources {
     typeof import("../tools/default-tool-registry.js").createDefaultToolRegistry
   >[0];
   mcpManager?: import("@vykor/mcp").McpClientManager;
-  mcpAuth?: import("@vykor/tools").McpAuthHost;
+  mcpAuth?: import("../mcp/mcp-auth.js").NodeMcpAuthHost;
   waitForPluginMcp?: (pluginIds: readonly string[], signal: AbortSignal) => Promise<void>;
   private cleanupCallbacks: Array<() => Promise<void> | void> = [];
   private syncCleanupCallbacks: Array<() => void> = [];
+  private readonly unconfirmedBackendCleanups = new Map<() => Promise<void>, unknown>();
   sandboxStatus?: RuntimeSandboxStatus;
   /** Factory installed by the runtime host; never reloads components from disk. */
   createRunCapabilityView?: (
     pluginId?: string | readonly string[],
+    standaloneSkills?: (loaded: readonly SkillDefinition[]) => readonly SkillDefinition[],
   ) => RunCapabilityView;
   resolveRequestConfiguration?: QueryEngineOptions["resolveRequestConfiguration"];
   /** Captured invocation selection, or the latest host selection outside a tool. */
@@ -130,6 +134,37 @@ export class NodeRuntimeResources {
   ): void {
     this.cleanupCallbacks.push(cleanup);
     if (cleanupSync) this.syncCleanupCallbacks.push(cleanupSync);
+  }
+
+  addBackendCleanup(cleanup: () => Promise<void>, cleanupSync?: () => void): void {
+    this.addCleanup(async () => {
+      try {
+        await cleanup();
+      } catch (error) {
+        this.unconfirmedBackendCleanups.set(cleanup, error);
+        throw error;
+      }
+    }, cleanupSync);
+  }
+
+  /** When given a close error, defer it only if every failure belongs to a retryable backend. */
+  pendingBackendCleanup(closeError?: unknown): (() => Promise<void>) | undefined {
+    if (!this.unconfirmedBackendCleanups.size) return undefined;
+    if (closeError !== undefined) {
+      const backendErrors = new Set(this.unconfirmedBackendCleanups.values());
+      const isBackendFailure = (error: unknown): boolean => backendErrors.has(error) ||
+        (error instanceof AggregateError && error.errors.length > 0 && error.errors.every(isBackendFailure));
+      if (!isBackendFailure(closeError)) return undefined;
+    }
+    return async () => {
+      const results = await Promise.allSettled([...this.unconfirmedBackendCleanups.keys()].map(async cleanup => {
+        await cleanup();
+        this.unconfirmedBackendCleanups.delete(cleanup);
+      }));
+      const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+      if (failures.length === 1) throw failures[0];
+      if (failures.length) throw new AggregateError(failures, "Plugin backend cleanup failed");
+    };
   }
 
   async close(): Promise<void> {

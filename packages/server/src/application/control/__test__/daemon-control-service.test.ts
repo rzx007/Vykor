@@ -53,6 +53,10 @@ acquireSession: vi.fn(async () => agent),
     closeAll: vi.fn(async () => {}),
     closeForCwd: vi.fn(async () => {}),
     invalidateWarmAgents: vi.fn(async () => {}),
+    markInstalledPluginsChanged: vi.fn(),
+    pausePluginRefresh: vi.fn(() => vi.fn()),
+    prepareInstalledPluginStop: vi.fn(),
+    scopedPluginMaintenanceState: vi.fn<() => "idle" | "busy" | "unsupported">(() => "unsupported"),
   };
   const operationGate = new DaemonOperationGate();
   const executionObservations = {
@@ -80,6 +84,87 @@ acquireSession: vi.fn(async () => agent),
 }
 
 describe("DaemonControlService", () => {
+  const verifyCurrent = async () => {};
+
+  it("fences only the target plugin while an unrelated turn continues", async () => {
+    const { control, agentPool, operationGate } = createControl();
+    const unrelated = operationGate.enter({ sessionId: "s1", cwd: "/workspace" });
+    agentPool.scopedPluginMaintenanceState.mockReturnValue("idle");
+    const stopped = Promise.withResolvers<void>();
+    const stop = vi.fn(() => stopped.promise);
+    agentPool.prepareInstalledPluginStop.mockResolvedValue(stop);
+    const replacing = control.acquireInstalledPluginReplacement("example.plugin", () => undefined, verifyCurrent);
+    try {
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+      expect(control.isPluginMaintenancePending("example.plugin")).toBe(true);
+      expect(control.isPluginMaintenancePending("other.plugin")).toBe(false);
+      expect(await control.acquireInstalledPluginReplacement("example.plugin", () => undefined, verifyCurrent)).toBeUndefined();
+      operationGate.enter({ sessionId: "s3", cwd: "/other" }).release();
+      stopped.resolve();
+      const lease = await replacing;
+      expect(lease).toBeDefined();
+      lease?.release();
+      expect(control.isPluginMaintenancePending("example.plugin")).toBe(false);
+    } finally {
+      stopped.resolve();
+      unrelated.release();
+      (await replacing)?.release();
+    }
+  });
+
+  it("keeps an unconfirmed plugin fenced after returning the failure", async () => {
+    const { control, agentPool } = createControl();
+    agentPool.scopedPluginMaintenanceState.mockReturnValue("idle");
+    agentPool.prepareInstalledPluginStop.mockResolvedValueOnce(async () => { throw new Error("exit unconfirmed"); });
+    await expect(control.acquireInstalledPluginReplacement("example.plugin", () => undefined, verifyCurrent)).rejects.toThrow("exit unconfirmed");
+    expect(control.isPluginMaintenancePending("example.plugin")).toBe(true);
+    agentPool.prepareInstalledPluginStop.mockResolvedValueOnce(async () => {});
+    (await control.acquireInstalledPluginReplacement("example.plugin", () => undefined, verifyCurrent))?.release();
+    expect(control.isPluginMaintenancePending("example.plugin")).toBe(false);
+  });
+
+  it("checks the installed record under the maintenance gate before disturbing the current backend", async () => {
+    const { control, agentPool } = createControl();
+    const pluginId = "example.plugin";
+    const blockAppAuthority = vi.fn(() => undefined);
+    const stop = vi.fn(async () => {});
+    agentPool.scopedPluginMaintenanceState.mockReturnValue("idle");
+    agentPool.prepareInstalledPluginStop.mockResolvedValue(stop);
+
+    await expect(control.acquireInstalledPluginReplacement(pluginId, blockAppAuthority, async () => {
+      expect(control.isPluginMaintenancePending(pluginId)).toBe(true);
+      throw new Error("Installed plugin changed during preparation");
+    })).rejects.toThrow("Installed plugin changed during preparation");
+    expect(blockAppAuthority).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+    expect(control.isPluginMaintenancePending(pluginId)).toBe(false);
+  });
+
+  it("releases App and daemon admission after a target backend fails to stop", async () => {
+    const { control, runEngine, agentPool, operationGate } = createControl();
+    const scope = { sessionId: "s1", cwd: "/workspace" };
+    const unblockApps = vi.fn();
+    const resumeRefresh = vi.fn();
+    const blockAppAuthority = vi.fn(() => unblockApps);
+    runEngine.hasAnyActiveRuns.mockReturnValue(false);
+    agentPool.pausePluginRefresh.mockReturnValue(resumeRefresh);
+    agentPool.prepareInstalledPluginStop.mockResolvedValue(async () => {
+      expect(blockAppAuthority).toHaveBeenCalledOnce();
+      expect(agentPool.pausePluginRefresh).toHaveBeenCalledOnce();
+      expect(resumeRefresh).not.toHaveBeenCalled();
+      expect(() => operationGate.enter(scope)).toThrow("blocked by maintenance");
+      throw new Error("plugin stop failed");
+    });
+
+    await expect(control.acquireInstalledPluginReplacement("example.plugin", blockAppAuthority, verifyCurrent))
+      .rejects.toThrow("plugin stop failed");
+    expect(agentPool.prepareInstalledPluginStop).toHaveBeenCalledWith("example.plugin", false);
+    expect(unblockApps).toHaveBeenCalledOnce();
+    expect(resumeRefresh).toHaveBeenCalledOnce();
+    expect(agentPool.markInstalledPluginsChanged).not.toHaveBeenCalled();
+    operationGate.enter(scope).release();
+  });
+
   it("serves current health without reading historical runs or message contents", async () => {
     const { control, store, runEngine } = createControl();
     const rejectHistoryRead = () => { throw new Error("Health must not scan history"); };
@@ -119,7 +204,11 @@ describe("DaemonControlService", () => {
     const services = assembleSessionRunServices({
       store, goals: store.goals, agentPool: agentPool as never, events,
       assertReady: () => undefined,
-      materializeSteerInput: async () => { materializing(); return await materialization; },
+      materializeSteerInput: async () => undefined,
+      materializePluginAppContexts: async () => {
+        materializing();
+        return { items: [{ type: "text", text: await materialization }], assertCurrent() {} };
+      },
       settleGoalRun: async () => undefined,
       runExecutor: {
         execute: async (input, context) => {
@@ -145,17 +234,23 @@ describe("DaemonControlService", () => {
     // Observe the actual first drain to reproduce the empty cancellation snapshot deterministically.
     const drain = vi.spyOn(services.control, "stopAndDrain");
     const admission = runner.run(session.id, () => services.admission.preparePrompt(session.id, {
-      id: "late-skill-input", delivery: "steer",
-      items: [{ type: "skill", name: "review", path: join(directory, "SKILL.md") }],
+      id: "late-app-context-input", delivery: "queue",
+      items: [{ type: "text", text: "Use the app context" }],
+      pluginAppContexts: [{
+        source: { sessionId: session.id, appId: "test-app" },
+        lease: { token: "test-token", backendGeneration: "test-generation" },
+        requestId: "context-request", expectedRevision: 1, text: "context", data: null,
+      }],
     }));
     let shutdown: Promise<void> | undefined;
     let storeClosed = false;
     try {
       await materializationStarted;
+      expect(services.engine.runtimeBridge.activeRunId(session.id)).toBeUndefined();
       shutdown = control.shutdown();
       await drain.mock.results[0]!.value;
       expect(operationGate.accepting).toBe(false);
-      finishMaterialization("prepared skill");
+      finishMaterialization("prepared app context");
       const prepared = await admission;
       const admitted = "completion" in prepared ? await prepared.completion : prepared;
       await shutdown;

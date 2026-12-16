@@ -28,8 +28,6 @@ export interface PrintSessionOptions {
   outputFormat?: string;
   dangerouslySkipPermissions?: boolean;
   permissionMode?: string;
-  workMode?: string;
-  plan?: boolean;
   coordinator?: boolean;
   maxTurns?: number;
   systemPrompt?: string;
@@ -50,7 +48,7 @@ export function buildPrintSessionMetadata(
 ): Record<string, unknown> {
   const modes = resolveRuntimeModes(options, settings.permission?.mode);
   const maxTurns = options.maxTurns ?? settings.maxTurns;
-  const systemPrompt = options.systemPrompt ?? settings.systemPrompt;
+  const systemPrompt = options.systemPrompt;
   const effort = options.effort ?? settings.effort;
   const allowedTools = options.allowedTools
     ? options.allowedTools.split(",").map((tool) => tool.trim()).filter(Boolean)

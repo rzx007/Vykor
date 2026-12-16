@@ -26,6 +26,9 @@ const html = `<!doctype html><html><body><input id="draft"><button id="save">Sav
 const realInspector = process.env.VYKOR_APP_BACKEND === "text-inspector"
 const realNotes = process.env.VYKOR_APP_BACKEND === "notes-app"
 const realExcalidraw = process.env.VYKOR_APP_BACKEND === "excalidraw"
+const historySessionId = "app-history-session", busySessionId = "app-busy-session"
+const generic = !realInspector && !realNotes && !realExcalidraw
+const busyModel = Promise.withResolvers<void>()
 setupPhase("before-install")
 const fixture = realExcalidraw ? await (async () => {
   const officialPlugins = process.env.VYKOR_OFFICIAL_PLUGINS_DIR
@@ -47,12 +50,13 @@ const fixture = realExcalidraw ? await (async () => {
     scope: "user", approvedPermissions: ["ui:render", "ui:invoke-own-tools"] })
   if (installed.status !== "installed") throw new Error(JSON.stringify(installed))
   return { pluginId: "example.text-inspector", toolName: "TextInspectorCheck", effectFile: join(root, "effects") }
-})() : await installAppFixture(root, kind, html)
-const settings = { apiFormat: "openai" as const, provider: "fixture", model: "never", maxTurns: realExcalidraw ? 3 : 2,
+})() : await installAppFixture(root, kind, html, true, false, kind === "native-tools" ? "conversation.view" : "tools.panel", true)
+const settings = { apiFormat: "openai" as const, provider: "fixture", model: "never", maxTurns: realExcalidraw || generic ? 3 : 2,
   customProviders: [{ id: "fixture", displayName: "Fixture", apiFormat: "openai" as const, baseUrl: "http://127.0.0.1:1/v1", models: [{ id: "never", displayName: "Injected test model" }] }],
   permission: { mode: "full_access" as const }, sandbox: { enabled: false }, memory: { enabled: false } }
 const store = new SessionStore({ path: join(root, "sessions.db") }), token = randomUUID()
 let modelCalls = 0
+let historyTurns = 0
 const server = new VykorHttpServer({ store, token, settings, logger: () => {},
   services: { plugin: createDefaultPluginService({ current: settings }), settings: createDefaultSettingsService({ current: settings }),
     model: createDefaultModelService({ current: settings }) },
@@ -60,7 +64,17 @@ const server = new VykorHttpServer({ store, token, settings, logger: () => {},
     capabilityOverrides: { ...options.capabilityOverrides, terminal: false, memory: false },
     client: { async *streamMessage(params) {
       modelCalls++;
-      if (realExcalidraw && modelCalls === 1) {
+      if (generic && options.sessionId === historySessionId && ++historyTurns <= (kind === "native-tools" ? 1 : 2)) {
+        const search = kind === "mcp-server" && historyTurns === 1
+        yield { type: "tool_use_start", toolUse: search
+          ? { type: "tool_use", id: "model-history-search", name: "ToolSearch", input: { query: "notes save" } }
+          : { type: "tool_use", id: "model-history-result", name: kind === "native-tools" ? fixture.toolName : "mcp__notes__save", input: { value: "recorded model result" } } }
+        yield { type: "complete", stopReason: "tool_use" }
+      } else if (generic && options.sessionId === busySessionId) {
+        process.send?.("busy-model-running")
+        await busyModel.promise
+        yield { type: "text_delta", delta: "Done" }; yield { type: "complete", stopReason: "end_turn" }
+      } else if (realExcalidraw && modelCalls === 1) {
         yield { type: "tool_use_start", toolUse: { type: "tool_use", id: "model-excalidraw-search", name: "ToolSearch", input: { query: "excalidraw create_diagram" } } }
         yield { type: "complete", stopReason: "tool_use" }
       } else if (realExcalidraw && modelCalls === 2) {
@@ -80,11 +94,17 @@ const server = new VykorHttpServer({ store, token, settings, logger: () => {},
 setupPhase("before-server-ready")
 await server.application.ready()
 setupPhase("server-ready")
-const session = store.sessions.create({ id: "app-session", cwd: root, model: "never", metadata: { runtime: { provider: "fixture", model: "never", approvalMode: "full_access" } } })
+const createSession = (id: string) => store.sessions.create({ id, cwd: root, model: "never", metadata: { runtime: { provider: "fixture", model: "never", approvalMode: "full_access" } } })
+const session = createSession("app-session")
+if (generic) for (const id of [historySessionId, busySessionId]) createSession(id)
 const listening = await server.listen({ port: 0 })
 process.send?.({ baseUrl: listening.url, token, root, sessionId: session.id, pluginId: fixture.pluginId, toolName: fixture.toolName,
+  ...(generic && { historySessionId, busySessionId }),
   effectFile: fixture.effectFile, surfaceId: realExcalidraw ? "excalidraw" : realNotes ? "notes" : realInspector ? "text-inspector" : "editor" })
 process.on("message", async message => {
+  if (message === "release-busy-model" || message === "close") busyModel.resolve()
+  if (generic && message === "check-busy-lane" && !server.application.runControl.hasWork(busySessionId))
+    process.send?.("busy-model-idle")
   if (realNotes && message === "check-notes-lane" && !server.application.runControl.hasWork(session.id))
     process.send?.("notes-lane-idle")
   if (realExcalidraw && message && typeof message === "object" && "testIPC" in message) {

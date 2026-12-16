@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 
-import type { Settings } from "@vykor/host-config";
+import { getProjectMemoryDir, type Settings } from "@vykor/host-config";
+import { MemoryManager } from "@vykor/memory";
 import {
   createWorkflowPlan,
   createWorkflowRunSnapshot,
@@ -344,6 +345,8 @@ describe("programmatic agent SDK", () => {
 
   it("creates managed memory by default without exposing managed paths to the model", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "vykor-sdk-default-memory-"));
+    const memory = new MemoryManager(1000, getProjectMemoryDir(cwd));
+    await memory.add("The deployment region is ap-southeast-1");
     const requests: Array<Parameters<StreamingMessageClient["streamMessage"]>[0]> = [];
     const client: StreamingMessageClient = {
       async *streamMessage(params) {
@@ -365,9 +368,10 @@ describe("programmatic agent SDK", () => {
       });
       expect(agent.host.inspect().tools.map((tool) => tool.name)).toContain("Remember");
 
-      await expect(agent.runMessage("use the managed memory tools")).resolves.toMatchObject({
+      await expect(agent.runMessage("What is the deployment region?")).resolves.toMatchObject({
         output: "memory available",
       });
+      expect(requests[0]?.system).toContain("The deployment region is ap-southeast-1");
       const rememberTool = requests[0]?.tools?.find((tool) => tool.name === "Remember");
       const serializedTool = JSON.stringify(rememberTool);
       expect(rememberTool).toBeDefined();
@@ -378,6 +382,53 @@ describe("programmatic agent SDK", () => {
       await agent.close();
       rmSync(cwd, { recursive: true, force: true });
     }
+  });
+
+  it.each([false, true])("aborts memory extraction on close (automatic=%s)", async (automatic) => {
+    let reportProviderStarted!: () => void;
+    let finishProvider!: () => void;
+    const providerStarted = new Promise<void>((resolve) => { reportProviderStarted = resolve; });
+    const providerMayFinish = new Promise<void>((resolve) => { finishProvider = resolve; });
+    let providerAborted = false;
+    const fact = "Deployment records use UTC.";
+    const client: StreamingMessageClient = {
+      async *streamMessage({ abortSignal }) {
+        const onAbort = () => {
+          providerAborted = true;
+          finishProvider();
+        };
+        abortSignal?.addEventListener("abort", onAbort, { once: true });
+        reportProviderStarted();
+        try {
+          await providerMayFinish;
+          if (!automatic) abortSignal?.throwIfAborted();
+          yield { type: "text_delta", delta: JSON.stringify({ memories: [
+            { title: "Deployment records", body: fact, scope: "project", evidence: fact },
+          ] }) };
+          yield { type: "complete", stopReason: "end_turn" };
+        } finally {
+          abortSignal?.removeEventListener("abort", onAbort);
+        }
+      },
+    };
+
+    await withTemporaryAgent("vykor-memory-close-", (cwd) => createDefaultNodeAgent({
+      cwd, client, settings: testSettingsWithDefaultMemory(),
+    }), async (agent, cwd) => {
+      agent.loadHistory([
+        { type: "user", content: fact },
+        { type: "assistant", content: "Noted." },
+      ]);
+      const result = Promise.allSettled([agent.host.memory.remember(automatic ? { automatic: true } : undefined)]);
+      await providerStarted;
+      const close = agent.close();
+      finishProvider();
+      await close;
+
+      expect(providerAborted).toBe(true);
+      expect(await result).toEqual([{ status: "rejected", reason: "Agent closed" }]);
+      expect(await new MemoryManager(1000, getProjectMemoryDir(cwd)).getAll()).toEqual([]);
+    });
   });
 
   it("gives settings and capability override memory disables identical behavior", async () => {

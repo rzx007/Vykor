@@ -30,7 +30,7 @@ import { createAgentKernel, AgentEventBus } from "@vykor/agent-runtime/kernel";
 import { WorkflowHost } from "@vykor/agent-runtime/node/workflow";
 ```
 
-`src/index.ts` 提供默认 Node 接入，`src/kernel-entry.ts` 提供执行核心，`src/workflow-entry.ts` 提供工作流宿主。跨包调用优先使用这三个入口。构建将实现打包到 `dist/`，并生成对应类型声明。
+`src/index.ts` 优先展示默认 Node 工厂和常用类型。自定义宿主从 `src/kernel-entry.ts` 对应的 `/kernel` 进入，工作流从 `src/workflow-entry.ts` 对应的 `/node/workflow` 进入。根入口继续兼容历史导出，Node 的宿主辅助导出归在 `src/node/host-exports.ts`。构建将实现和类型声明放到 `dist/`。
 
 宿主从同一个 `@vykor/agent-runtime` 实例导入 `isToolResultReader`，识别冻结后的内置补读工具；名称、提示或替换后的执行函数不能取得身份。该身份只用于避免重复存储补读结果。
 

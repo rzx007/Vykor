@@ -1,7 +1,7 @@
-import type { NodeRuntimeResources as RuntimeBundle } from "./node-runtime-resources.js";
+import type { NodeRuntimeResources as RuntimeBundle, RunCapabilityView } from "./node-runtime-resources.js";
+import type { Cleanup } from "./cleanup-stack.js";
 import type { RunToolBinding, ToolDefinition } from "@vykor/agent-contracts";
 import { createHash, randomUUID } from "node:crypto";
-import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ActiveMcpRuntimeHandle, McpRuntimeRegistry } from "@vykor/mcp";
 import type {
@@ -10,12 +10,12 @@ import type {
   Settings,
 } from "@vykor/host-config";
 
-import { loadProjectSettings, loadSettings } from "@vykor/host-config";
+import { loadProjectSettings, loadSettings, readMcpSettingsSource } from "@vykor/host-config";
 import {
   computePluginBehaviorDigest,
   discoverInstalledNativePlugins,
-  loadNativeAppMetadata,
   verifyInstalledNativePlugin,
+  type LoadedNativePlugin,
 } from "@vykor/plugins";
 import {
   createMcpServerIdentity,
@@ -24,47 +24,45 @@ import {
   type CapturedMcpAppResources,
 } from "@vykor/mcp";
 import { McpOAuthCredentialStore } from "@vykor/auth";
-import { appendUserProfileUpdate } from "@vykor/prompts";
 import type { ExecutionEnvironmentHandle } from "@vykor/environment";
 
 import type {
   VykorAgentExtension,
   VykorExtensionDiscovery,
 } from "../plugins/extensions.js";
-import { createExtensionToolRegistry } from "../plugins/extensions.js";
+import { createExtensionToolRegistry, discoverVykorExtensions } from "../plugins/extensions.js";
 import { activateDiscoveredPlugins } from "../plugins/plugin-activation.js";
-import type { AgentMemoryRuntime } from "../memory/memory-runtime.js";
+import { installAgentMemory, type AgentMemoryRuntime } from "../memory/memory-runtime.js";
 import { createMcpAuthHost } from "../mcp/mcp-auth.js";
-import { createRememberTool } from "../memory/remember-tool.js";
 import { getInternalToolRegistry } from "./default-runtime.js";
 import {
   getAppToolRegistry,
   getDelegationToolRegistry,
   getTrustedToolCatalogue,
 } from "../tools/default-runtime-tools.js";
-import {
-  captureNativePluginAppBackend,
-  createNativePluginAppResourceSnapshot,
-  type NativePluginAppResourceSnapshot,
-} from "../plugin-apps/native-plugin-app-backend.js";
-import { captureMcpPluginAppBackend } from "../plugin-apps/mcp-plugin-app-backend.js";
+import { createPluginAppBackendCatalogue } from "../plugin-apps/plugin-app-backend-catalogue.js";
 import type { PluginAppBackendCatalogue } from "../plugin-apps/plugin-app-backends.js";
 import { createRunCapabilityView } from "../plugins/run-capability-view.js";
-import type { PluginSelectionCatalog } from "../plugins/plugin-selection.js";
-import { selectPluginInstallationWinners } from "../plugins/plugin-capability-inventory.js";
+import type { PluginSelectionCandidate, PluginSelectionCatalog } from "../plugins/plugin-selection.js";
+import { selectPluginInstallationWinners, type PluginCapabilityOwner } from "../plugins/plugin-capability-inventory.js";
 
 export interface InstallRuntimeIntegrationsOptions {
   cwd: string;
+  mcpSettingsRoot?: string;
+  projectSkillRoot?: string;
   sessionId: string;
   settings: Settings;
   runtime: RuntimeBundle;
   discovery: VykorExtensionDiscovery;
+  pluginsEnabled?: boolean;
   extensions?: VykorAgentExtension[];
   mcpServers?: Record<string, McpServerConfig>;
   memory?: AgentMemoryRuntime;
   executionEnvironment?: ExecutionEnvironmentHandle;
   /** Host-owned registry used to coordinate OAuth-driven Runtime reconnects. */
   mcpRuntimeRegistry?: McpRuntimeRegistry;
+  initiallyPendingPluginIds?: readonly string[];
+  isPluginMaintenancePending?(pluginId: string): boolean;
 }
 
 /** Only exact host placeholders in an installed plugin's stdio environment are substituted. */
@@ -92,35 +90,52 @@ export async function installRuntimeIntegrations(
 ): Promise<{
   pluginSelection: PluginSelectionCatalog;
   getConnections: () => ReturnType<McpClientManager["getConnections"]>;
-  retainConnectionsForRun: () => () => void;
+  retainConnectionsForRun: (view: RunCapabilityView) => () => void;
   /** Agent-internal catalogue; executable captures must never enter HTTP/Client resources. */
   pluginApps: PluginAppBackendCatalogue;
+  ownedInstalledPluginIds: () => readonly string[];
+  refreshInstalledPlugins: () => Promise<() => void>;
+  supportsScopedMaintenance: (pluginId: string) => boolean;
+  canStopInstalledPlugin: (pluginId: string, isIdle: () => Promise<boolean>) => Promise<boolean>;
+  stopInstalledPlugin: (pluginId: string, scoped?: boolean) => Promise<void>;
 }> {
   const { runtime } = options;
-  const memory = options.memory;
-  const inventory = options.discovery.pluginCapabilityInventory;
+  let discovery = options.discovery;
+  let inventory = discovery.pluginCapabilityInventory;
+  const retiringPlugins = new Set<string>();
+  const deferredInitialPlugins = new Set(options.initiallyPendingPluginIds);
+  const maintenancePending = (id: string) => options.isPluginMaintenancePending?.(id) === true;
+  const availableForRun = (id: string) => !maintenancePending(id) &&
+    !deferredInitialPlugins.has(id) && !retiringPlugins.has(id);
+  function requireSnapshot(candidate: PluginSelectionCandidate) {
+    const current = inventory.plugins.get(candidate.pluginId);
+    if (!current || !availableForRun(candidate.pluginId) || current.version !== candidate.version ||
+        !candidate.behaviorDigest || candidate.behaviorDigest !== current.behaviorDigest)
+      throw new Error(`Plugin changed during selection: ${candidate.pluginId}`);
+    return current;
+  }
   const pluginSelection: PluginSelectionCatalog = {
-    candidates: [...inventory.plugins.values()].map(
-      ({ pluginId, displayName, description, version, behaviorDigest }) =>
-        Object.freeze({
+    get candidates() {
+      return [...inventory.plugins.values()].filter(({ pluginId }) => availableForRun(pluginId)).map(
+        ({ pluginId, displayName, description, version, behaviorDigest }) => Object.freeze({
           pluginId,
           displayName,
           description,
           version,
           behaviorDigest,
         }),
-    ),
+      );
+    },
+    validateSnapshot(candidate) {
+      if (!requireSnapshot(candidate).copiedInstall)
+        throw new Error(`Plugin requires target verification: ${candidate.pluginId}`);
+    },
     validate: async (candidate) => {
-      const current = inventory.plugins.get(candidate.pluginId);
-      const plugin = options.discovery.plugins.find(
+      const current = requireSnapshot(candidate);
+      const plugin = discovery.plugins.find(
         (item) => item.manifest.id === candidate.pluginId,
       );
-      if (
-        !plugin ||
-        current?.version !== candidate.version ||
-        !candidate.behaviorDigest ||
-        current.behaviorDigest !== candidate.behaviorDigest
-      ) {
+      if (!plugin) {
         throw new Error(
           `Plugin changed during selection: ${candidate.pluginId}`,
         );
@@ -149,31 +164,83 @@ export async function installRuntimeIntegrations(
     },
   };
   assertPluginMcpServerNamesAvailable(options);
-  const toolActivations = await activateDiscoveredPlugins({
-    plugins: options.discovery.plugins,
-    cwd: options.cwd,
-    settings: options.settings,
-    environmentKind: options.executionEnvironment?.info.kind,
-    toolRegistry: runtime.toolRegistry,
-    hookExecutor: runtime.hookExecutor,
-    addCleanup: (cleanup, cleanupSync) =>
-      runtime.addCleanup(cleanup, cleanupSync),
-    onLog: (message) => process.stderr.write(`${message}\n`),
-    onDiagnostic: (diagnostic, plugin) => {
-      process.stderr.write(
-        `[plugins] ${plugin.manifest.id}: ${diagnostic.message}\n`,
-      );
-    },
+  const toolActivations = new Map<string, Awaited<ReturnType<typeof activateDiscoveredPlugins>>[number]>();
+  const activationCleanups = new Map<string, {
+    plugin: LoadedNativePlugin;
+    owner: PluginCapabilityOwner | undefined;
+    callbacks: Cleanup[];
+    synchronous: (() => void)[];
+    publishHooks?: () => void;
+  }>();
+  async function stopActivation(callbacks: Cleanup[]): Promise<void> {
+    const failures: unknown[] = [];
+    for (let index = callbacks.length - 1; index >= 0; index--) {
+      try {
+        await callbacks[index]!();
+        callbacks.splice(index, 1);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length) throw new AggregateError(failures, "Plugin cleanup failed");
+  }
+  async function activatePlugin(plugin: LoadedNativePlugin, owner = inventory.plugins.get(plugin.manifest.id), stageHooks = false) {
+    const callbacks: Cleanup[] = [];
+    const synchronous: (() => void)[] = [];
+    const cleanup = { plugin, owner, callbacks, synchronous, publishHooks: undefined as (() => void) | undefined };
+    activationCleanups.set(plugin.manifest.id, cleanup);
+    try {
+      const [activation] = await activateDiscoveredPlugins({
+        plugins: [plugin],
+        cwd: options.cwd,
+        settings: options.settings,
+        environmentKind: options.executionEnvironment?.info.kind,
+        toolRegistry: runtime.toolRegistry,
+        hookExecutor: runtime.hookExecutor,
+        addCleanup: (cleanup, cleanupSync) => {
+          callbacks.push(cleanup);
+          if (cleanupSync) synchronous.push(cleanupSync);
+        },
+        ...(stageHooks && { stageHooks: (register: () => void) => { cleanup.publishHooks = register; } }),
+        onLog: (message) => process.stderr.write(`${message}\n`),
+        onDiagnostic: (diagnostic) => process.stderr.write(`[plugins] ${plugin.manifest.id}: ${diagnostic.message}\n`),
+      });
+      toolActivations.set(plugin.manifest.id, activation!);
+    } catch (error) {
+      await stopActivation(callbacks);
+      activationCleanups.delete(plugin.manifest.id);
+      throw error;
+    }
+  }
+  runtime.addBackendCleanup(async () => {
+    const settled = await Promise.allSettled([...activationCleanups.values()].reverse().map(({ callbacks }) => stopActivation(callbacks)));
+    const failures = settled.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+    if (failures.length === 1) throw failures[0];
+    if (failures.length) throw new AggregateError(failures, "Plugin cleanup failed");
+  }, () => {
+    for (const { synchronous } of [...activationCleanups.values()].reverse())
+      for (const cleanup of [...synchronous].reverse()) cleanup();
   });
+  for (const plugin of discovery.plugins) {
+    const id = plugin.manifest.id;
+    if (deferredInitialPlugins.has(id) || maintenancePending(id)) {
+      deferredInitialPlugins.add(id);
+      continue;
+    }
+    await activatePlugin(plugin);
+  }
   await installProgrammaticExtensions(options);
 
+  const mcpSettingsRoot = options.mcpSettingsRoot ?? Object.values(options.settings.mcpServers ?? {})
+    .map(readMcpSettingsSource).find(source => source?.projectRoot)?.projectRoot ?? options.cwd;
   const credentialStore = new McpOAuthCredentialStore();
   const mcpOAuthRuntime = new McpOAuthRuntime({
     store: credentialStore,
     getConfiguredOAuth: async (name, config) => {
       const latest = await loadSettings(undefined, {
         includeProject: true,
-        projectRoot: options.cwd,
+        projectRoot: mcpSettingsRoot,
       });
       const current = latest.mcpServers?.[name];
       return current?.type === "http" && current.url === config.url
@@ -190,14 +257,14 @@ export async function installRuntimeIntegrations(
   });
   const mcpLifetime = new AbortController();
   const stopMcpStartup = () => mcpLifetime.abort();
-  runtime.addCleanup(() => {
+  runtime.addBackendCleanup(() => {
     stopMcpStartup();
     return mcpManager.disconnectAll();
   }, stopMcpStartup);
-  const mcpServers = selectMcpServersForEnvironment(
+  const mcpServers = { ...selectMcpServersForEnvironment(
     options.mcpServers ?? options.discovery.mcpServers,
     options.executionEnvironment?.info,
-  );
+  ) };
   const serverOwners = new Map(
     [...inventory.mcpServers].map(([id, owner]) => [
       owner.serverName,
@@ -205,37 +272,39 @@ export async function installRuntimeIntegrations(
     ]),
   );
   for (const [name, config] of Object.entries(mcpServers)) {
-    if (serverOwners.has(name) && config.type === "stdio" && config.env) {
+    const owner = serverOwners.get(name);
+    if (owner && !availableForRun(owner.pluginId) && !options.mcpServers?.[name] && !options.settings.mcpServers?.[name]) {
+      delete mcpServers[name];
+    } else if (owner && config.type === "stdio" && config.env) {
       mcpServers[name] = {
         ...config,
         env: resolvePluginMcpEnvironment(config.env, options),
       };
     }
   }
-  const enabledMcpServers = filterEnabledMcpServers(mcpServers);
   const projectDeclaresMcpServers = async (): Promise<boolean> => {
-    const project = await loadProjectSettings(options.cwd);
+    const project = await loadProjectSettings(mcpSettingsRoot);
     return project?.mcpServers !== undefined;
   };
   // Where each configured server came from, recorded at session start and
   // updated as global configuration is reconciled. Only "global" servers
   // participate in global status aggregation and global reconcile.
   const connectionSources = new Map<string, McpConnectionSource>();
-  const sessionProjectOverrides = await projectDeclaresMcpServers();
-  for (const serverName of Object.keys(mcpServers)) {
-    if (options.mcpServers?.[serverName] !== undefined)
+  const defaultSettingsScope = await projectDeclaresMcpServers() ? "project" : "global";
+  for (const [serverName, config] of Object.entries(mcpServers)) {
+    if (options.mcpServers?.[serverName] !== undefined) {
       connectionSources.set(serverName, "host");
-    else if (options.settings.mcpServers?.[serverName] !== undefined)
-      connectionSources.set(
-        serverName,
-        sessionProjectOverrides ? "project" : "global",
-      );
-    else if (serverOwners.has(serverName))
+      // Explicit SDK overrides are authorized by the caller, including copies of file settings.
+      if (readMcpSettingsSource(config)) mcpServers[serverName] = { ...config };
+    } else if (options.settings.mcpServers?.[serverName] !== undefined) {
+      const source = readMcpSettingsSource(options.settings.mcpServers[serverName]);
+      connectionSources.set(serverName, source?.scope ?? defaultSettingsScope);
+    } else if (serverOwners.has(serverName))
       connectionSources.set(serverName, "plugin");
     else connectionSources.set(serverName, "unknown");
   }
   const connectionSource = (name: string): McpConnectionSource =>
-    connectionSources.get(name) ?? "unknown";
+    connectionSources.get(name) ?? (serverOwners.has(name) ? "plugin" : "unknown");
   const setConnectionSource = (
     name: string,
     source: McpConnectionSource,
@@ -264,8 +333,7 @@ export async function installRuntimeIntegrations(
     const config = mcpServers[name];
     return config ? createMcpServerIdentity(name, config) : undefined;
   };
-  const executionFor = (name: string): ToolDefinition["execution"] => {
-    const server = mcpServers[name];
+  const executionFor = (server?: McpServerConfig): ToolDefinition["execution"] => {
     return server?.type === "http" || server?.type === "sse"
       ? {
           domain: "control_plane",
@@ -279,14 +347,17 @@ export async function installRuntimeIntegrations(
     { resources: CapturedMcpAppResources; tools: ToolDefinition[] }
   >();
   const commitMcpTools = (name: string, tools: ToolDefinition[]): void => {
+    const config = mcpManager.getConnection(name)?.config;
+    const execution = executionFor(config);
     const installed = tools.map((tool) => ({
       ...tool,
-      execution: executionFor(name),
+      execution,
     }));
     const resources = mcpManager.captureAppResources(name);
     runtime.toolRegistry.replaceBySource({ kind: "mcp", id: name }, installed);
     if (resources) installedMcpApps.set(name, { resources, tools: installed });
     else installedMcpApps.delete(name);
+    if (config) mcpServers[name] = config;
   };
   const connectionErrors = new Map<string, string>();
 
@@ -298,17 +369,18 @@ export async function installRuntimeIntegrations(
     name: string,
     config: McpServerConfig,
     guard: () => boolean,
+    signal = mcpLifetime.signal,
   ): Promise<void> => {
-    if (!guard()) return;
+    if (signal.aborted || !guard()) return;
     let prepared;
     try {
-      prepared = await mcpManager.prepareConnection(name, config, mcpLifetime.signal);
+      prepared = await mcpManager.prepareConnection(name, config, signal);
     } catch (error) {
       // Connection setup failures are isolated per server and never fatal.
       throw new McpConnectionStageError(error);
     }
-    if (!guard()) {
-      await prepared.client.close().catch(() => undefined);
+    if (signal.aborted || !guard()) {
+      await mcpManager.discardPreparedConnection(prepared);
       return;
     }
     const activation = mcpManager.activatePreparedConnection(
@@ -316,7 +388,7 @@ export async function installRuntimeIntegrations(
       (tools) => commitMcpTools(name, tools),
     );
     if (!activation.committed) {
-      await activation.discardPrepared().catch(() => undefined);
+      await activation.discardPrepared();
       // A tool-commit conflict is a configuration error and stays fatal.
       throw activation.error;
     }
@@ -351,32 +423,20 @@ export async function installRuntimeIntegrations(
     runtime.addCleanup(() => unregister());
   }
 
-  // Capture each server's name generation before the initial connects start. A
-  // reconcile that runs while an initial connect is in flight advances it, which
-  // aborts the stale connect instead of letting it publish tools for old config.
-  const installNamedGenerations = new Map<string, number>();
-  if (runtimeRegistry) {
-    for (const name of Object.keys(enabledMcpServers)) {
-      installNamedGenerations.set(
-        name,
-        runtimeRegistry.currentNamedGeneration(name),
-      );
-    }
-  }
-
-  const startConnection = async (name: string, config: McpServerConfig) => {
+  const startConnection = async (name: string, config: McpServerConfig, signal: AbortSignal) => {
     const previousConnection = mcpManager.getConnection(name);
-    const identity = identityFor(name);
+    const global = connectionSource(name) === "global";
+    const identity = global ? identityFor(name) : undefined;
     const generation = runtimeRegistry && identity
       ? runtimeRegistry.currentGeneration(identity)
       : 0;
-    const namedGeneration = installNamedGenerations.get(name) ?? 0;
-    const guard = () => !mcpLifetime.signal.aborted &&
-      mcpManager.getConnection(name) === previousConnection && (!runtimeRegistry ||
+    const namedGeneration = runtimeRegistry?.currentNamedGeneration(name) ?? 0;
+    const guard = () => !signal.aborted && mcpServers[name] === config &&
+      mcpManager.getConnection(name) === previousConnection && (!global || !runtimeRegistry ||
       (runtimeRegistry.currentNamedGeneration(name) === namedGeneration &&
         (!identity || runtimeRegistry.currentGeneration(identity) === generation)));
     try {
-      await stageAndActivate(name, config, guard);
+      await stageAndActivate(name, config, guard, signal);
     } catch (error) {
       if (!guard()) return;
       if (!(error instanceof McpConnectionStageError) && !runtimeRegistry) throw error;
@@ -385,19 +445,31 @@ export async function installRuntimeIntegrations(
         error instanceof McpConnectionStageError ? error.cause : error);
     }
   };
-  const starting = new Map(
-    Object.entries(enabledMcpServers).map(([name, config]) => [name, startConnection(name, config)] as const),
-  );
-  const initialConnections = Promise.all(starting.values());
-  if (runtimeRegistry && starting.size) {
+  const starting = new Map<string, { abort: AbortController; work: Promise<void> }>();
+  function startServer(name: string, config: McpServerConfig): Promise<void> {
+    const abort = new AbortController();
+    const work = startConnection(name, config, AbortSignal.any([mcpLifetime.signal, abort.signal])).catch((error: unknown) => {
+      if (starting.get(name)?.abort === abort) starting.delete(name);
+      throw error;
+    });
+    starting.set(name, { abort, work });
+    return work;
+  }
+  async function settleConnections(connections: readonly Promise<void>[]): Promise<void> {
+    const work = Promise.all(connections);
     // Only daemon sessions need to return before optional connections finish.
-    await Promise.race([initialConnections, delay(1_000, undefined, { ref: false })]);
+    if (runtimeRegistry && connections.length)
+      await Promise.race([work, delay(1_000, undefined, { ref: false })]);
+    else await work;
+  }
+  await settleConnections(Object.entries(filterEnabledMcpServers(mcpServers)).map(([name, config]) => startServer(name, config)));
+  if (runtimeRegistry) {
     runtime.waitForPluginMcp = async (pluginIds, signal) => {
       signal.throwIfAborted();
       const ids = new Set(pluginIds);
       const connections = [...starting].flatMap(([name, connection]) => {
         const owner = serverOwners.get(name);
-        return owner && ids.has(owner.pluginId) ? [connection] : [];
+        return owner && ids.has(owner.pluginId) ? [connection.work] : [];
       });
       if (!connections.length) return;
       let abort!: () => void;
@@ -411,60 +483,44 @@ export async function installRuntimeIntegrations(
         signal.removeEventListener("abort", abort);
       }
     };
-  } else {
-    await initialConnections;
   }
 
+  const currentMcpConfig = (name: string): McpServerConfig | undefined => {
+    const configured = mcpServers[name];
+    return configured?.enabled === false ? undefined : configured;
+  };
   runtime.mcpManager = mcpManager;
   runtime.mcpAuth = createMcpAuthHost({
-    cwd: options.cwd,
+    cwd: mcpSettingsRoot,
     settings: options.settings,
     mcpManager,
     toolRegistry: getInternalToolRegistry(runtime.toolRegistry),
+    commitTools: commitMcpTools,
+    currentConfig: currentMcpConfig,
   });
 
-  if (memory) {
-    runtime.toolRegistry.register(
-      createRememberTool({
-        appendUserProfile: appendUserProfileUpdate,
-        projectMemory: memory.manager,
-      }),
-      { kind: "runtime", id: "memory" },
-    );
-  }
-  runtime.queryEngine.setMemoryRetriever(
-    memory ? (userInput) => memory.retrieve(userInput) : undefined,
-  );
+  installAgentMemory(options.memory, runtime.toolRegistry, runtime.queryEngine);
 
-  const skills = options.discovery.skillRegistry
-    .getRunCandidates()
-    .map((definition) => {
+  runtime.createRunCapabilityView = (scope, standaloneSkills) => {
+    const candidates = discovery.skillRegistry.getRunCandidates();
+    const skills = (standaloneSkills
+      ? [...standaloneSkills(discovery.skillRegistry.getNonPluginSkills()), ...candidates.filter(skill => skill.source === "plugin")]
+      : candidates).map((definition) => {
       const owner = inventory.skills.get(definition.name);
-      return {
-        definition,
-        path: definition.path,
-        ownerPluginId:
-          definition.source === "plugin" && owner?.path === definition.path
-            ? owner.pluginId
-            : undefined,
-      };
+      return { definition, path: definition.path,
+        ownerPluginId: definition.source === "plugin" && owner?.path === definition.path ? owner.pluginId : undefined };
     });
-  const agents = options.discovery.agentDefinitions.map((definition) => ({
-    definition,
-    ownerPluginId:
-      definition.source === "plugin"
-        ? inventory.agents.get(definition.name)?.pluginId
-        : undefined,
-  }));
-
-  runtime.createRunCapabilityView = (scope) => {
+    const agents = discovery.agentDefinitions.map((definition) => ({
+      definition,
+      ownerPluginId: definition.source === "plugin" ? inventory.agents.get(definition.name)?.pluginId : undefined,
+    }));
     const preparationErrors = new Map<string, string[]>();
     for (const pluginId of typeof scope === "string"
       ? [scope]
       : (scope ?? [])) {
       const errors: string[] = [];
       preparationErrors.set(pluginId, errors);
-      const plugin = options.discovery.plugins.find(
+      const plugin = discovery.plugins.find(
         (item) => item.manifest.id === pluginId,
       );
       errors.push(
@@ -474,9 +530,7 @@ export async function installRuntimeIntegrations(
           )
           .map((item) => item.message) ?? []),
       );
-      const activation = toolActivations.find(
-        (item) => item.pluginId === pluginId,
-      );
+      const activation = toolActivations.get(pluginId);
       if (
         inventory.plugins.get(pluginId)?.nativeToolEntries.length &&
         (!activation ||
@@ -530,164 +584,190 @@ export async function installRuntimeIntegrations(
         delegatableToolRegistry: getDelegationToolRegistry(
           runtime.toolRegistry,
         ),
-        pluginIds: new Set(inventory.plugins.keys()),
+        pluginIds: new Set([...inventory.plugins.keys()].filter(availableForRun)),
         pluginPreparationErrors: preparationErrors,
         skills,
         agents,
-        mcpServers: configuredServers.filter(
-          (server) =>
-            mcpManager.getConnection(server.serverName)?.status === "connected",
-        ),
+        mcpServers: configuredServers.flatMap(server => {
+          const resources = mcpManager.captureRunResources(server.serverName);
+          return resources ? [{ ...server, resources }] : [];
+        }),
         mcpAuthServers: configuredServers,
       },
-      scope,
+      typeof scope === "string" ? scope : scope?.filter(availableForRun),
     );
   };
 
-  const staticAppSnapshots = new Map<string, NativePluginAppResourceSnapshot>();
-  let pluginAppsActive = true;
-  runtime.addCleanup(() => {
-    pluginAppsActive = false;
-    for (const snapshot of staticAppSnapshots.values()) snapshot.revoke();
-    staticAppSnapshots.clear();
-  });
-  const pluginApps: PluginAppBackendCatalogue = Object.freeze({
-    list: () =>
-      Object.freeze(
-        options.settings.plugins?.uiEnabled === false
-          ? []
-          : options.discovery.plugins.flatMap((plugin) => {
-              const pluginDigest = inventory.plugins.get(
-                plugin.manifest.id,
-              )?.behaviorDigest;
-              if (!pluginDigest || plugin.components.apps?.status !== "loaded")
-                return [];
-              return (plugin.components.apps.value ?? []).flatMap((metadata) =>
-                metadata.definition.backends.map((backend) =>
-                  Object.freeze({
-                    pluginId: plugin.manifest.id,
-                    pluginVersion: plugin.manifest.version,
-                    pluginDigest,
-                    definitionDigest: metadata.definitionDigest,
-                    backend,
-                    surfaces: Object.freeze(
-                      metadata.definition.surfaces.filter(
-                        (surface) => surface.backend === backend.id,
-                      ),
-                    ),
-                  }),
-                ),
-              );
-            }),
-      ),
-    capture: async (pluginId: string, backendId: string) => {
-      if (!pluginAppsActive || options.settings.plugins?.uiEnabled === false)
+  const pluginAppBackends = createPluginAppBackendCatalogue({
+    uiEnabled: () => options.settings.plugins?.uiEnabled !== false,
+    getDiscovery: () => discovery,
+    pluginSelection,
+    retiringPlugins,
+    getTrustedTools: () => getTrustedToolCatalogue(runtime.toolRegistry),
+    getNativeHost: (pluginId) => toolActivations.get(pluginId)?.host,
+    getPluginMcpBackend(pluginId, serverName) {
+      const owner = serverOwners.get(serverName);
+      if (owner?.pluginId !== pluginId || connectionSource(serverName) !== "plugin")
         return undefined;
-      const plugin = options.discovery.plugins.find(
-        (item) => item.manifest.id === pluginId,
-      );
-      if (!plugin || plugin.components.apps?.status !== "loaded")
-        return undefined;
-      const metadata = plugin.components.apps.value?.find((app) =>
-        app.definition.backends.some((backend) => backend.id === backendId),
-      );
-      const definition = metadata?.definition.backends.find(
-        (backend) => backend.id === backendId,
-      );
-      const pluginDigest = inventory.plugins.get(pluginId)?.behaviorDigest;
-      if (!metadata || !definition || !pluginDigest) return undefined;
-      if (definition.kind === "mcp-server" &&
-          serverOwners.get(definition.server)?.pluginId === pluginId &&
-          connectionSource(definition.server) === "plugin") {
-        await starting.get(definition.server);
-      }
-      // Re-verify installed approval, winner and bytes without selecting/injecting this plugin into a model Run.
-      const snapshotKey = `${pluginId}:${backendId}`;
-      try {
-        await pluginSelection.validate({
-          pluginId,
-          displayName: plugin.manifest.displayName ?? plugin.manifest.name,
-          description: plugin.manifest.description ?? "",
-          version: plugin.manifest.version,
-          behaviorDigest: pluginDigest,
-        });
-        const checked = await loadNativeAppMetadata({
-          root: plugin.root,
-          manifest: plugin.manifest,
-          manifestPath: join(plugin.root, ".vykor-plugin", "plugin.json"),
-        });
-        if (
-          checked.status !== "loaded" ||
-          !checked.value?.some(
-            (app) =>
-              app.declaredManifest === metadata.declaredManifest &&
-              app.definitionDigest === metadata.definitionDigest,
-          )
-        )
-          throw new Error("plugin_app_definition_changed");
-      } catch (error) {
-        staticAppSnapshots.get(snapshotKey)?.revoke();
-        staticAppSnapshots.delete(snapshotKey);
-        throw error;
-      }
-      // Closing a runtime during asynchronous verification must not mint a new live snapshot.
-      if (!pluginAppsActive) return undefined;
-      const common = {
-        pluginId,
-        pluginVersion: plugin.manifest.version,
-        pluginDigest,
-        metadata,
-        definition,
-        pluginDataWriteApproved:
-          plugin.manifest.permissions?.pluginData?.includes("write") === true,
-        toolRegistry: getTrustedToolCatalogue(runtime.toolRegistry),
-      };
-      if (definition.kind === "native-tools") {
-        if (definition.tools.length === 0) {
-          let resourceSnapshot = staticAppSnapshots.get(snapshotKey);
-          if (!resourceSnapshot) {
-            resourceSnapshot = createNativePluginAppResourceSnapshot();
-            staticAppSnapshots.set(snapshotKey, resourceSnapshot);
-          }
-          return captureNativePluginAppBackend({
-            ...common,
-            root: plugin.root,
-            resourceSnapshot,
-          });
-        }
-        const activation = toolActivations.find(
-          (item) => item.pluginId === pluginId,
-        );
-        if (!activation?.host || activation.host.state !== "active")
-          return undefined;
-        return captureNativePluginAppBackend({
-          ...common,
-          root: plugin.root,
-          host: activation.host,
-        });
-      }
-      const owner = serverOwners.get(definition.server);
-      const installed = installedMcpApps.get(definition.server);
-      if (
-        owner?.pluginId !== pluginId ||
-        connectionSource(definition.server) !== "plugin" ||
-        !installed?.resources.isCurrent()
-      )
-        return undefined;
-      return captureMcpPluginAppBackend({
-        ...common,
+      return {
         serverId: owner.id,
-        resources: installed.resources,
-        installedTools: installed.tools,
-      });
+        starting: starting.get(serverName)?.work,
+        installed: installedMcpApps.get(serverName),
+      };
     },
+  });
+  runtime.addCleanup(pluginAppBackends.close);
+
+  async function reconcilePlugins(): Promise<() => void> {
+    const next = await discoverVykorExtensions(options.cwd, options.settings, {
+      pluginsEnabled: options.pluginsEnabled,
+      projectSkillRoot: options.projectSkillRoot,
+    });
+    mcpLifetime.signal.throwIfAborted();
+    assertPluginMcpServerNamesAvailable({ ...options, discovery: next });
+    const nextInventory = next.pluginCapabilityInventory;
+    const newPlugins = new Set<string>();
+    const nextPlugins = next.plugins.filter(plugin => !maintenancePending(plugin.manifest.id)).map(plugin => {
+      const id = plugin.manifest.id;
+      const existing = activationCleanups.get(id);
+      if (existing) {
+        const before = existing.owner;
+        const after = nextInventory.plugins.get(id);
+        if (existing.plugin.root !== plugin.root || before?.version !== after?.version ||
+            before?.behaviorDigest !== after?.behaviorDigest || before?.scope !== after?.scope)
+          throw new Error(`The previous backend for plugin ${id} must stop before replacement`);
+        return existing.plugin;
+      }
+      newPlugins.add(id);
+      return plugin;
+    });
+    const desiredServers = selectMcpServersForEnvironment(options.mcpServers ?? next.mcpServers, options.executionEnvironment?.info);
+    for (const { serverName } of nextInventory.mcpServers.values()) {
+      if (Object.hasOwn(mcpServers, serverName) && connectionSource(serverName) !== "plugin")
+        throw new Error(`Plugin MCP server '${serverName}' conflicts with a running host server`);
+    }
+    const desiredNames = new Set([...nextInventory.mcpServers.values()].map(owner => owner.serverName));
+    for (const [name, owner] of serverOwners) {
+      if (!desiredNames.has(name) && !activationCleanups.has(owner.pluginId)) {
+        forgetServerConfig(name);
+        serverOwners.delete(name);
+      }
+    }
+    for (const [id, owner] of nextInventory.mcpServers) {
+      if (!newPlugins.has(owner.pluginId)) continue;
+      const existing = serverOwners.get(owner.serverName);
+      if (existing && existing.pluginId !== owner.pluginId && activationCleanups.has(existing.pluginId))
+        throw new Error(`Plugin MCP server '${owner.serverName}' is still owned by another backend`);
+      serverOwners.set(owner.serverName, { id, ...owner });
+      setConnectionSource(owner.serverName, "plugin");
+    }
+    const addedConnections: Promise<void>[] = [];
+    for (const plugin of nextPlugins) {
+      const id = plugin.manifest.id;
+      if (maintenancePending(id)) continue;
+      if (newPlugins.has(id)) {
+        mcpLifetime.signal.throwIfAborted();
+        await activatePlugin(plugin, nextInventory.plugins.get(id), true);
+        deferredInitialPlugins.delete(id);
+      } else if (retiringPlugins.has(id)) continue;
+      for (const owner of nextInventory.mcpServers.values()) {
+        if (owner.pluginId !== id) continue;
+        const name = owner.serverName;
+        if (starting.has(name)) continue;
+        const supplied = desiredServers[name];
+        if (!supplied) continue;
+        const config = supplied.type === "stdio" && supplied.env
+          ? { ...supplied, env: resolvePluginMcpEnvironment(supplied.env, options) }
+          : supplied;
+        mcpServers[name] = config;
+        if (config.enabled !== false) addedConnections.push(startServer(name, config));
+      }
+    }
+    await settleConnections(addedConnections);
+    return () => {
+      for (const plugin of nextPlugins) {
+        const activation = activationCleanups.get(plugin.manifest.id);
+        if (activation?.publishHooks) {
+          activation.publishHooks();
+          activation.publishHooks = undefined;
+        }
+      }
+      const sharedSkills = options.discovery.skillRegistry;
+      for (const skill of sharedSkills.getAll())
+        if (skill.source === "plugin") sharedSkills.unregister(skill.commandName ?? skill.name);
+      for (const skill of next.skillRegistry.getAll())
+        if (skill.source === "plugin") sharedSkills.register(skill);
+      for (const skill of next.skillRegistry.getNonPluginSkills())
+        if (next.skillRegistry.get(skill.name) === skill) sharedSkills.register(skill);
+      const definitions = options.discovery.agentDefinitions;
+      definitions.splice(0, definitions.length, ...next.agentDefinitions);
+      discovery = { ...next, plugins: nextPlugins };
+      inventory = nextInventory;
+      for (const id of newPlugins)
+        if (!stoppingPlugins.has(id) && !maintenancePending(id) && activationCleanups.has(id)) retiringPlugins.delete(id);
+    };
+  }
+
+  let pluginWork = Promise.resolve();
+  function enqueuePluginWork<T>(work: () => Promise<T>): Promise<T> {
+    const next = pluginWork.then(work);
+    pluginWork = next.then(() => {}, () => {});
+    return next;
+  }
+  let refreshWork: Promise<() => void> | undefined;
+  const stoppingPlugins = new Map<string, Promise<void>>();
+  function stopInstalledPlugin(pluginId: string, scoped = false): Promise<void> {
+    const existing = stoppingPlugins.get(pluginId);
+    if (existing) return existing;
+    // A prepared view can still contain the old catalogue even when it skipped activation.
+    retiringPlugins.add(pluginId);
+    if (!activationCleanups.has(pluginId) && !refreshWork) return Promise.resolve();
+    pluginAppBackends.revokeStaticResources(pluginId);
+    const stop = async () => {
+      for (const [name, owner] of serverOwners) {
+        if (owner.pluginId !== pluginId || connectionSource(name) !== "plugin") continue;
+        const start = starting.get(name);
+        start?.abort.abort();
+        // The manager retains any staged process whose shutdown could not be confirmed.
+        await start?.work.catch(() => {});
+        await disconnectServer(name);
+        starting.delete(name);
+        delete mcpServers[name];
+        connectionErrors.delete(name);
+        // Keep this MCP name reserved while the installation is being committed.
+      }
+      const activation = activationCleanups.get(pluginId);
+      if (activation) await stopActivation(activation.callbacks);
+      activationCleanups.delete(pluginId);
+      toolActivations.delete(pluginId);
+    };
+    const stopping = (scoped && !refreshWork ? Promise.resolve().then(stop) : enqueuePluginWork(stop))
+      .finally(() => { stoppingPlugins.delete(pluginId); });
+    stoppingPlugins.set(pluginId, stopping);
+    return stopping;
+  }
+  runtime.addCleanup(async () => {
+    stopMcpStartup();
+    await pluginWork.catch(() => {});
+    await Promise.allSettled(stoppingPlugins.values());
+    await Promise.allSettled([...starting.values()].map(({ work }) => work));
   });
 
   return {
     pluginSelection,
-    pluginApps,
+    pluginApps: pluginAppBackends.catalogue,
+    ownedInstalledPluginIds: () => [...activationCleanups.keys()],
     getConnections: () => mcpManager.getConnections(),
-    retainConnectionsForRun: () => mcpManager.retainCurrentConnections(),
+    retainConnectionsForRun: view => mcpManager.retainCapturedConnections(
+      [...view.mcpServers.values()].flatMap(server => server.resources ? [server.resources] : []),
+    ),
+    refreshInstalledPlugins: () => refreshWork ??= enqueuePluginWork(reconcilePlugins).finally(() => { refreshWork = undefined; }),
+    supportsScopedMaintenance: pluginId => {
+      const plugin = activationCleanups.get(pluginId)?.plugin ?? discovery.plugins.find(item => item.manifest.id === pluginId);
+      return !plugin || Object.keys(plugin.manifest.components).every(component => component === "tools" || component === "skills");
+    },
+    canStopInstalledPlugin: async (pluginId, isIdle) => !activationCleanups.has(pluginId) || await isIdle(),
+    stopInstalledPlugin,
   };
 }
 
@@ -833,7 +913,8 @@ export function createMcpRuntimeHandle(
       const namedGeneration = input.registry.currentNamedGeneration(
         identity.name,
       );
-      const guard = identityGuard(identity, generation, namedGeneration);
+      const generationCurrent = identityGuard(identity, generation, namedGeneration);
+      const guard = () => generationCurrent() && input.connectionSource(identity.name) === "global" && input.mcpServers[identity.name] === config;
       if (!guard()) return;
       if (config.enabled === false) {
         await input.disconnectServer(identity.name);
@@ -853,21 +934,20 @@ export function createMcpRuntimeHandle(
       }
     },
     async reconcileGlobal(name, generation) {
-      const guard = namedGuard(name, generation);
+      const generationCurrent = namedGuard(name, generation);
+      const guard = () => generationCurrent() && !["plugin", "host"].includes(input.connectionSource(name));
       if (!guard()) return;
       // Project settings replace the whole global list; global operations must
       // not touch any connection owned by such a session.
       if (await input.projectOverridesMcpServers()) return;
       // A plugin owns this name in this session. A later global entry with the
       // same name must not replace the plugin's connection or tools.
-      if (
-        input.connectionSource(name) === "plugin" ||
-        input.connectionSource(name) === "host"
-      )
-        return;
-
-      const desired = await input.resolveGlobalServer(name);
       if (!guard()) return;
+
+      const previous = input.mcpServers[name];
+      const isCurrent = (config: McpServerConfig | undefined) => guard() && input.mcpServers[name] === config;
+      const desired = await input.resolveGlobalServer(name);
+      if (!isCurrent(previous)) return;
       const ownsGlobal =
         input.connectionSource(name) === "global" || desired !== undefined;
       if (!ownsGlobal) return;
@@ -875,13 +955,12 @@ export function createMcpRuntimeHandle(
       // Always withdraw the old connection and tools first, then reconnect from
       // the latest config. This covers delete, address change and disable.
       await input.disconnectServer(name);
-      if (!guard()) return;
+      if (!isCurrent(previous)) return;
 
-      if (desired && desired.enabled !== false) {
+      if (desired) {
         input.rememberServerConfig(name, desired);
-        await input.stageAndActivate(name, desired, guard);
-      } else if (desired) {
-        input.rememberServerConfig(name, desired);
+        if (desired.enabled !== false)
+          await input.stageAndActivate(name, desired, () => isCurrent(desired));
       } else {
         input.forgetServerConfig(name);
       }

@@ -30,13 +30,15 @@
 
 ## 公开入口
 
+应用要直接创建并运行默认 Agent，从 [Agent SDK 的 Node 入口](../../docs/agent-sdk.md#最小运行)开始。本包提供查询引擎、工具注册表和上下文预算等底层能力。
+
 ```ts
 import { AgentSession, QueryEngine, ToolRegistry } from "@vykor/core";
 import { RunToolDiscovery, runToolRegistry } from "@vykor/core/engine";
 import { assembleContextUsageSnapshot } from "@vykor/core/context-budget";
 ```
 
-`src/index.ts` 汇总公开 API；`src/engine/index.ts` 补充运行时使用的工具注册表与发现能力。跨包调用优先使用上述入口，避免直接引用内部文件。公共消息、事件和工具契约由 `@vykor/agent-contracts` 提供，本机配置由 `@vykor/host-config` 提供。
+`src/index.ts` 展示直接创建查询引擎和会话的入口。`src/engine/index.ts` 提供执行层使用的引擎和本轮工具绑定。上下文诊断从 `/context-budget` 导入。`src/shared-exports.ts` 保存根入口与 `/engine` 继续支持的共同导出。公共消息、事件和工具契约由 `@vykor/agent-contracts` 提供，本机配置由 `@vykor/host-config` 提供。
 
 ## 测试与维护
 

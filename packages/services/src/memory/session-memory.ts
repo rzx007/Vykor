@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { getDataDir } from "@vykor/host-config";
@@ -15,6 +15,7 @@ import { estimateTokens } from "../token-estimation/index.js";
 
 export const MAX_SESSION_MEMORY_CHARS = 12_000;
 export const MAX_RECENT_LINES = 80;
+const SOURCE_HEADER = /^<!-- transcript source: (\S+) -->\r?\n/;
 
 /** 宽松消息形状（与 personalization 同思路：兼容引擎 Message 联合）。 */
 export interface CheckpointMessageLike {
@@ -25,6 +26,8 @@ export interface CheckpointMessageLike {
 export interface SessionMemoryOptions {
   toolMetadata?: Record<string, unknown>;
   sessionId?: string;
+  /** Durable message anchoring this derived checkpoint to its source transcript. */
+  sourceMessageId?: string;
 }
 
 export function getSessionMemoryDir(cwd: string): string {
@@ -50,11 +53,17 @@ export function prepareSessionMemoryMetadata(
   return path;
 }
 
-export function getSessionMemoryContent(path: string | undefined | null): string {
+export function getSessionMemoryContent(
+  path: string | undefined | null,
+  hasSourceMessage?: (messageId: string) => boolean,
+): string {
   if (!path) return "";
-  if (!existsSync(path)) return "";
   try {
-    return readFileSync(path, "utf-8");
+    const content = readFileSync(path, "utf-8");
+    const source = SOURCE_HEADER.exec(content);
+    if (!source) return hasSourceMessage ? "" : content;
+    if (hasSourceMessage && !hasSourceMessage(decodeURIComponent(source[1]!))) return "";
+    return content.slice(source[0].length);
   } catch {
     return "";
   }
@@ -70,7 +79,10 @@ export function updateSessionMemoryFile(
   const path = prepareSessionMemoryMetadata(cwd, toolMetadata, options?.sessionId);
   const body = buildSessionMemoryDocument(messages, { toolMetadata });
   const tmp = `${path}.tmp`;
-  writeFileSync(tmp, body, "utf-8");
+  const header = options?.sourceMessageId
+    ? `<!-- transcript source: ${encodeURIComponent(options.sourceMessageId)} -->\n`
+    : "";
+  writeFileSync(tmp, header + body, "utf-8");
   renameSync(tmp, path);
   return path;
 }

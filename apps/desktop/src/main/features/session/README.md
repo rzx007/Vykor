@@ -8,6 +8,7 @@
 - `renderer-session-access.ts` 用 daemon 的实例凭据为可信顶层文档登记连接。响应流随文档存活，关闭后 daemon 释放该文档的临时聊天。界面只收到地址和连接标识。Main 仅向这份文档发往当前本机 daemon 的请求补实例鉴权和文档标识。设置 `VYKOR_DESKTOP_SESSION_PROJECTS` 时，daemon 按指定项目限制该连接。
 - 登记流断开或 Main 作废后台连接时，`renderer-session-access.ts` 撤销该窗口的鉴权，并只向该窗口发送失效的连接编号。初次登记临时失败由 IPC 返回可重试错误，界面据此重新登记并读取数据。
 - 界面切换会话时请求 `bindHostSession`，Main 从对应限权连接独立核对会话和事件位置。每个窗口的主绑定由 `window-session-bindings.ts` 保存。`unbindHostSession`、同 ID 重开、断线、撤权及换库会撤销原引用。同一连接下依次看 A、B、A 时，Main 仍用自己在 A 核实过的游标作为下界。
+- Main 通过当前会话的限权事件流发现删除。断线时旧引用失效，重连只查询当前会话的快照。会话已删除或不可访问时，结束该绑定并撤销图片访问。登记桌面窗口时无需读取删除历史。
 - Agent 正文使用界面自己的会话观察。具名 `bindHostAgent` 为 Browser 和 MCP Apps 建立可取消的宿主引用。先固定发起时的主绑定，如果主绑定仍在读取，最多等待五秒。关闭、替换、切换或销毁会取消该次等待。Main 使用 daemon 核实过的 Agent 状态流，拿到会话 ID 和状态后，再核对自己已经读取的父会话任务。MCP Apps 使用这些字段暂停或关闭相应页面。
 - `session-subscription-service.ts` 向应用内的消费者交付主会话 ID、状态、Run ID 和 Run 状态以及同步状态。Computer 用当前 Run 核对预览和中断，Browser 使用 Main 核实过的窗口、会话及原生批准引用。旧会话更新、消费确认和重新同步 IPC 已退役。
 

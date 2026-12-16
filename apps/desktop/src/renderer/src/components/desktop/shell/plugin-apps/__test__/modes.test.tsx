@@ -69,12 +69,14 @@ it("retains frame, window and draft across panel switches and constrains display
   const anchor = Symbol(), rect = new DOMRect(400, 20, 300, 600)
   manager.place(page.id, rect, anchor)
   expect(bridge.contexts.at(-1).displayMode).toBe("inline")
+  expect(bridge.contexts.at(-1).containerDimensions).toEqual({ width: 300, height: 600 })
   await expect(bridge.onrequestdisplaymode({ mode: "fullscreen" })).resolves.toEqual({ mode: "fullscreen" })
   expect(page.element!.style.left).toBe("400px")
   expect(page.element!.style.width).toBe("300px")
   await expect(bridge.onrequestdisplaymode({ mode: "inline" })).resolves.toEqual({ mode: "inline" })
   manager.place(page.id, null, anchor)
   expect(page.element!.style.visibility).toBe("hidden")
+  expect(bridge.contexts.at(-1).containerDimensions).toEqual({ width: 0, height: 0 })
   manager.place(page.id, rect, anchor)
   expect(canUseAppSidebar(page)).toBe(true)
   expect(frame.contentWindow).toBe(peer); expect(peer.document.querySelector("input")!.value).toBe("retained draft")
@@ -317,4 +319,20 @@ it("an explicit open that discovers an already mounted page does not deliver an 
   await manager.presentToolResult("original", "historical-part")
   expect(queueToolResult).not.toHaveBeenCalled()
   expect(manager.panelRequest?.pageId).toBe(page.id)
+})
+
+it.each(["menu", "history"])("drops a superseded %s focus after switching away and back", async (entry) => {
+  const { manager } = fixture()
+  manager.setActiveSession("original")
+  const resident = await manager.mount(mount.state.source, "Editor")
+  resident.modes = ["inline"]
+  const pending = entry === "menu"
+    ? manager.openFromMenu("original", "example", "editor", "Editor")
+    : manager.presentToolResult("original", "historical-part")
+  manager.setActiveSession("another")
+  manager.setActiveSession("original")
+  await pending
+  expect(manager.snapshot()).toEqual([resident])
+  expect(manager.panelRequest).toBeUndefined()
+  expect(manager.conversationRequest).toBeUndefined()
 })

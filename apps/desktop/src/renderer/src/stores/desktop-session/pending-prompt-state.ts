@@ -1,4 +1,5 @@
 import type { DesktopSessionView, SessionUserInputItem } from "@shared/session-types"
+import { readSkillInstallRequest } from "@vykor/protocol"
 import type { DesktopSessionRuntime, PendingPromptSubmission, QueuedPromptAction } from "./types"
 
 export const FOLLOW_UP_TARGET_UNAVAILABLE = "这条补充未送达当前回复。请核对会话状态后重新发送。"
@@ -9,6 +10,7 @@ export function promptQueueOnlyReason(
   flags: { pluginContext?: boolean; observation?: boolean; structuredOutput?: boolean }
 ): string | undefined {
   if (attachmentCount > 0) return "附件需要排队发送"
+  if (readSkillInstallRequest(items)) return "安装技能需要排队发送"
   if (
     flags.pluginContext ||
     items.some((item) => item.type === "capability" || (item.type === "skill" && item.source === "plugin"))

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import type { HttpTransport } from "../http-transport"
 import { SseTransport } from "../sse-transport"
@@ -57,6 +57,29 @@ function keepaliveBody(
 }
 
 describe("SseTransport idle timeout", () => {
+  it("counts network silence only while waiting for data, not time spent consuming an update", async () => {
+    vi.useFakeTimers()
+    const transport = new SseTransport(transportWith(signal => new ReadableStream({
+      start(controller) {
+        signal.addEventListener("abort", () => controller.error(signal.reason), { once: true })
+        controller.enqueue(new TextEncoder().encode('data: {"seq":1}\n\n'))
+        controller.enqueue(new TextEncoder().encode('data: {"seq":2}\n\n'))
+      },
+    })))
+    const stream = transport.stream("http://localhost/events", { idleTimeoutMs: 20 })[Symbol.asyncIterator]()
+    try {
+      expect((await stream.next()).value).toEqual({ seq: 1 })
+      await vi.advanceTimersByTimeAsync(100)
+      expect((await stream.next()).value).toEqual({ seq: 2 })
+      const next = stream.next()
+      await vi.advanceTimersByTimeAsync(30)
+      expect((await next).done).toBe(true)
+    } finally {
+      await stream.return?.()
+      vi.useRealTimers()
+    }
+  })
+
   it("ends the stream when no frame arrives within idleTimeoutMs", async () => {
     const transport = new SseTransport(transportWith(silentBody))
     const received: unknown[] = []

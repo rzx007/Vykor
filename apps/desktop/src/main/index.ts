@@ -89,6 +89,14 @@ async function main(): Promise<void> {
   if (!daemon) (await import("./core/ipc/operation-gate")).setDesktopRootWriter(writer)
   process.argv = [...process.argv.slice(0, hostArgOffset), ...parsed.argv]
   console.info(`[data-root] ${selected.dataRoot} (source: ${selected.source})`)
+  if (daemon) {
+    const { resolveDesktopDaemonMode, runDesktopDaemonEntry } =
+      await import("./features/daemon-autostart/daemon-entry")
+    await app.whenReady()
+    await runDesktopDaemonEntry(resolveDesktopDaemonMode(parsed.argv)!)
+    app.quit()
+    return
+  }
   await import("./application")
 }
 

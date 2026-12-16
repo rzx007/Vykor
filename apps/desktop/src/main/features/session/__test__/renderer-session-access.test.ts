@@ -24,7 +24,7 @@ const windowOwner = (id: number) => Object.assign(new EventEmitter(), {
   isDestroyed: () => false, send: vi.fn(),
 })
 
-function fixture(observe?: Parameters<typeof rendererSessionAccess>[4]) {
+function fixture() {
   const owner = windowOwner(77)
   let primary = owner
   const ctx = { paths: {}, windowManager: { getMain: () => ({ webContents: primary }) } } as never
@@ -38,14 +38,13 @@ function fixture(observe?: Parameters<typeof rendererSessionAccess>[4]) {
     getClient: vi.fn(async () => ({})), onInvalidated: vi.fn(), invalidateIfDaemonReplaced: vi.fn(),
   }
   const connect = rendererSessionAccess(
-    ctx, clients as never, getTransport as never, value => bindings.documentSignal(value), observe
+    ctx, clients as never, getTransport as never, value => bindings.documentSignal(value)
   )
   return { connect, event, owner, request, clients, setPrimary: (next: typeof owner) => { primary = next } }
 }
 
 it("accepts registration with a coalesced heartbeat and releases the trusted window on navigation", async () => {
-  const observe = vi.fn()
-  const f = fixture(observe)
+  const f = fixture()
   const stream = registration()
   f.request.mockResolvedValue(stream.response)
   const first = f.connect(f.event)
@@ -60,7 +59,6 @@ it("accepts registration with a coalesced heartbeat and releases the trusted win
   expect(f.request).toHaveBeenCalledExactlyOnceWith("/session-access/desktop", expect.objectContaining({
     method: "POST", signal: access.signal, redirect: "error",
   }))
-  expect(observe).toHaveBeenCalledExactlyOnceWith(f.owner, access.client, expect.any(AbortSignal))
   f.owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false })
   expect(access.signal.aborted).toBe(true)
   expect(stream.cancel).toHaveBeenCalledOnce()

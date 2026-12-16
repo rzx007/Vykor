@@ -149,8 +149,7 @@ export class PluginAppOperationService {
       expectedRevision: request.expectedRevision,
     });
     const runId = pluginAppRequestId(request.source, request.requestId);
-    return this.options.operations.run(app.sessionId, async () => {
-      this.readSource(request.source);
+    const readExisting = () => {
       const existing = this.options.store.runs.getRun(runId);
       if (existing) {
         if (
@@ -159,6 +158,19 @@ export class PluginAppOperationService {
           throw new ApplicationError(409, "请求 ID 已用于不同操作");
         return this.read(request.source, request.requestId);
       }
+    };
+    const notAccepted = (busy: boolean) => new PluginAppAdmissionError({
+      code: "plugin_app_not_accepted",
+      kind: "tool",
+      source: request.source,
+      requestId: request.requestId,
+      expectedRevision: request.expectedRevision,
+      ...(busy ? { reason: "busy" as const } : {}),
+    });
+    return this.options.operations.run(app.sessionId, async () => {
+      this.readSource(request.source);
+      const prior = readExisting();
+      if (prior) return prior;
       try {
         await this.options.apps.assertCanInvoke(request.source, request.lease);
         const { agent, host } = await this.options.acquireSession(
@@ -208,16 +220,7 @@ export class PluginAppOperationService {
           (error instanceof ApplicationError || isPluginAppBindingError(error)) &&
           !this.options.store.runs.getRun(runId)
         )
-          throw new PluginAppAdmissionError({
-            code: "plugin_app_not_accepted",
-            kind: "tool",
-            source: request.source,
-            requestId: request.requestId,
-            expectedRevision: request.expectedRevision,
-            ...(error instanceof PluginAppBusyError
-              ? { reason: "busy" as const }
-              : {}),
-          });
+          throw notAccepted(error instanceof PluginAppBusyError);
         throw error;
       }
       try {
@@ -230,7 +233,11 @@ export class PluginAppOperationService {
         this.settle(runId, "failed", undefined, "plugin_app_enqueue_failed");
       }
       return this.read(request.source, request.requestId);
-    });
+    }, { onBlocked: () => {
+      const prior = readExisting();
+      if (prior) return prior;
+      throw notAccepted(true);
+    } });
   }
   async prepare(runId: string, request: PluginAppToolRequest) {
     const app = this.readSource(request.source),

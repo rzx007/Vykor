@@ -4,7 +4,6 @@ import { readonlyMap } from "@vykor/agent-contracts";
 import { AgentChildManager } from "../kernel/children/child-agent.js";
 import { AgentEventBus } from "../kernel/event-source.js";
 import { createAgentKernel, createBasicAgentKernelRuntime } from "../kernel/index.js";
-import { createDefaultNodeAgentWithInternals } from "../node/agent/default-agent.js";
 import { deriveChildAgentOptions } from "../node/children/child-agent-options.js";
 const check = () => {};
 const dispatchCheck: ToolDispatchCheckFactory = () => check;

@@ -13,6 +13,7 @@ export interface SessionState {
   inputAttachments: Record<string, SessionInputAttachmentRecord>;
   messages: Record<string, SessionMessageRecord>;
   parts: Record<string, SessionMessagePartRecord>;
+  /** Pending and temporary events in sequence order. Committed durable history stays in SQLite. */
   events: SessionEventRecord[];
   runs: Record<string, SessionRunRecord>;
   attempts: Record<string, SessionRunAttemptRecord>;

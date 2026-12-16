@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react"
-import { desktopExtensionKey, type DesktopExtensionEntry } from "@shared/desktop-extension-types"
+import type { DesktopExtensionEntry } from "@shared/desktop-extension-types"
+import { readStartupAppearance, startupImageKey, startupImageUrl } from "@renderer/components/appearance/startup-appearance"
 
 export function ExtensionImage({
   entry,
@@ -8,6 +9,7 @@ export function ExtensionImage({
   alt,
   fallback = null,
   className,
+  startupPreviewKind,
 }: {
   entry?: DesktopExtensionEntry
   local?: { sourceKey: string; id: string }
@@ -15,18 +17,13 @@ export function ExtensionImage({
   alt: string
   fallback?: ReactNode
   className?: string
+  startupPreviewKind?: "image" | "cover"
 }) {
   const api = window.desktop?.desktopExtensions
   const sourceKey = entry?.sourceKey ?? local?.sourceKey
   const pluginId = entry?.pluginId
   const id = entry?.id ?? local?.id
-  const identity = JSON.stringify([
-    entry && desktopExtensionKey(entry),
-    sourceKey,
-    id,
-    kind,
-    entry?.packageDigest,
-  ])
+  const identity = startupImageKey(entry, local, kind)
   const [loaded, setLoaded] = useState<{ identity: string; url: string | null } | null>(null)
   useEffect(() => {
     let live = true
@@ -45,10 +42,15 @@ export function ExtensionImage({
       live = false
     }
   }, [api, id, identity, kind, pluginId, sourceKey])
-  return loaded?.identity === identity && loaded.url ? (
+  const url = loaded?.identity === identity
+    ? loaded.url
+    : startupPreviewKind && sourceKey
+      ? startupImageUrl(readStartupAppearance(sourceKey), startupImageKey(entry, local, startupPreviewKind))
+      : undefined
+  return url ? (
     <img
       className={className}
-      src={loaded.url}
+      src={url}
       alt={alt}
       draggable={false}
       onError={() => setLoaded({ identity, url: null })}

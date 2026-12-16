@@ -24,7 +24,6 @@ export async function handleDiagnosticCommand(
       `  model:   ${model ?? "(unknown)"}`,
       `  cwd:     ${cwd || "(unknown)"}`,
       `  approval: ${normalizeApprovalMode(host.approvalMode ?? permissionMode) ?? "ask"}`,
-      `  work:     ${host.workMode ?? (permissionMode === "plan" ? "plan" : "execute")}`,
       `  busy:    ${busy || hasActiveRun(clientState, sessionId) ? "yes" : "no"}`,
     ].join("\n"));
     return "handled";

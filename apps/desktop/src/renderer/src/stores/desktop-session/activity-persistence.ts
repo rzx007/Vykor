@@ -4,7 +4,7 @@ const key = "vykor.desktop.activity.v1"
 
 type PersistedActivity = Pick<
   ActivityState,
-  "lastObservedCursor" | "lastNotifiedCursor" | "readSeqBySessionId"
+  "lastObservedCursor" | "readSeqBySessionId"
 >
 
 export function readActivityPersistence(libraryID?: string): Partial<PersistedActivity> {
@@ -20,8 +20,6 @@ export function readActivityPersistence(libraryID?: string): Partial<PersistedAc
 
     return {
       lastObservedCursor: validSeq(data["lastObservedCursor"]),
-
-      lastNotifiedCursor: validSeq(data["lastNotifiedCursor"]),
 
       readSeqBySessionId:
         readSeq && typeof readSeq === "object" && !Array.isArray(readSeq)
@@ -45,8 +43,6 @@ export function saveActivityPersistence(state: ActivityState): void {
       JSON.stringify({
         version: 1,
         lastObservedCursor: state.lastObservedCursor,
-
-        lastNotifiedCursor: state.lastNotifiedCursor,
 
         readSeqBySessionId: Object.fromEntries(
           Object.entries(state.readSeqBySessionId)

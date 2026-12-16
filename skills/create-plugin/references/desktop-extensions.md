@@ -1,6 +1,6 @@
 # 桌面扩展
 
-桌面侧栏工作台、会话标签、输入框按钮和全局外观使用 `components.desktop`。工具结果里的交互面板使用 `components.apps`，按 [MCP Apps](plugin-apps.md) 接入。
+桌面侧栏工作台、会话标签、输入框按钮和全局外观使用 `components.desktop`。会话标签或右侧面板要接收工具结果或调用工具时，在对应页面条目添加 `mcpApp`。[MCP Apps 接入](plugin-apps.md)
 
 以下 SDK 和源码示例以 Vykor `1.2.35` 主线为基准。[市场目录](https://rzx007.github.io/vykor-plugins/marketplace.json)中的狐狸桌面、会话记录和侧栏工作台均声明宿主最低版本为 `1.2.35`。
 

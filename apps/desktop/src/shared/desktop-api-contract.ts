@@ -19,6 +19,7 @@ import type {
   PetState,
   PlatformInfo,
   TrayNotificationOptions,
+  TrayNotificationResult,
 } from "./ipc-channels"
 import { IpcChannels, type IpcInvokeMap } from "./ipc-channels"
 import type { DesktopExtensionsAPI } from "./desktop-extension-types"
@@ -90,6 +91,7 @@ export type DesktopAPI = {
   notificationSettings: NotificationSettingsAPI
   personalizationManagement: PersonalizationManagementAPI
   configurationSettings: ConfigurationSettingsAPI
+  readonly startupAppearanceSourceKey?: string
   desktopExtensions: DesktopExtensionsAPI
   pluginApps: DesktopPluginAppsAPI
   app: {
@@ -137,7 +139,7 @@ export type DesktopAPI = {
     onOpenRequest: (listener: () => void) => () => void
   }
   tray: {
-    notify: (options: TrayNotificationOptions) => Promise<void>
+    notify: (options: TrayNotificationOptions) => Promise<TrayNotificationResult>
     onNotificationClick: (listener: (sessionId: string, libraryID: string) => void) => () => void
   }
   pet: {
@@ -252,6 +254,5 @@ export type DesktopAPI = {
     onDaemonStatusChanged: (listener: (value: DesktopDaemonStatus) => void) => () => void
     onDataDirectoryChanged: (listener: () => void) => () => void
     onConnectionClosed: (listener: (connectionId: string) => void) => () => void
-    onImageAccessRevoked: (listener: (sessionId: string) => void) => () => void
   }
 }

@@ -1,7 +1,8 @@
-import type {
-  InstalledPluginRecord,
-  LoadedNativePlugin,
-  PluginDiagnostic,
+import {
+  isDesktopOnlyPlugin,
+  type InstalledPluginRecord,
+  type LoadedNativePlugin,
+  type PluginDiagnostic,
 } from "@vykor/plugins";
 
 export interface PluginCapabilityOwner {
@@ -12,6 +13,8 @@ export interface PluginCapabilityOwner {
   version: string;
   /** Verified copied-install digest, or the discovery-time digest of an approved mutable root. */
   behaviorDigest?: string;
+  /** The verified content-addressed install can be reused for ordinary Run preparation. */
+  copiedInstall?: true;
   scope: InstalledPluginRecord["scope"];
   origin: InstalledPluginRecord["origin"];
   skillNames: readonly string[];
@@ -104,6 +107,7 @@ export function createPluginCapabilityInventory(
   const agents = new Map<string, { pluginId: string }>();
 
   for (const { record, plugin, behaviorDigest } of active) {
+    if (isDesktopOnlyPlugin(plugin)) continue;
     const pluginId = record.id;
     const skillNames = unique(plugin.components.skills?.value?.map((skill) => skill.name) ?? []);
     const mcpServerIds = Object.keys(plugin.components.mcpServers?.value ?? {})
@@ -119,6 +123,7 @@ export function createPluginCapabilityInventory(
       description: plugin.manifest.description ?? "",
       version: record.currentVersion,
       behaviorDigest: record.scope === "user" && !record.linkedSourcePath ? record.behaviorDigest : behaviorDigest,
+      ...(record.scope === "user" && !record.linkedSourcePath && record.behaviorDigest ? { copiedInstall: true as const } : {}),
       scope: record.scope,
       origin: record.origin,
       skillNames,

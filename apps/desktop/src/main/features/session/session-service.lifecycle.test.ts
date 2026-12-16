@@ -329,7 +329,7 @@ it.each(worktreeEnvironments)("reads a real Desktop Git worktree using the %s se
     })
     expect(session.projectId).toBe(projectId)
     expect(session.cwd).not.toBe(project)
-    expect(session.metadata.runtime).toMatchObject({ approvalMode: "ask", workMode: "plan" })
+    expect(session.metadata.runtime).toMatchObject({ approvalMode: "ask", workMode: "execute" })
     await writeFile(join(session.cwd, "same.txt"), "worktree version")
     await writeFile(join(session.cwd, "worktree-only.txt"), "")
     expect((await workspaceService.listFiles({ rootPath: session.cwd })).entries)

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { assertSupportedOutputSchema } from "@vykor/agent-runtime";
 import { ComputerSessionUnavailableError, SessionApplicationError } from "../session-application-error.js";
 import { readSessionObservationGrant } from "./session-observation-grant.js";
-import { normalizeSessionUserInputItems, sessionUserInputText } from "@vykor/domain-contracts/inputs";
+import { normalizeSessionUserInputItems, readSkillInstallRequest, sessionUserInputText } from "@vykor/domain-contracts/inputs";
 import type { SessionUserInputItem } from "@vykor/domain-contracts/inputs";
 import { AttachmentError, normalizePromptAttachments, promptAttachmentFingerprint } from "@vykor/services";
 import { jsonEqual, normalizeTraceId, withoutTraceId } from "../../support.js";
@@ -53,18 +53,29 @@ export function inputItems(input: {
   return input.items ? [...input.items] : [{ type: "text", text: input.content ?? "" }];
 }
 
+function hasExternalPromptContent(input: AdmitPromptInput): boolean {
+  return !!input.pluginAppContexts?.length ||
+    input.metadata?.transcriptVisibility === "hidden" || input.metadata?.approvalInstructionSource === "external";
+}
+
+export function personalMemorySourceForPrompt(input: AdmitPromptInput, computer?: ComputerPromptAuthorization) {
+  return !hasExternalPromptContent(input) && !input.scheduledRun && input.delivery !== "steer"
+    ? input.assertPersonalMemorySource ?? computer?.assertCurrent : undefined;
+}
+
 export async function admitPromptWork(
   options: RunAdmissionServiceOptions,
   sessionId: string,
   input: AdmitPromptInput,
   prioritizeObservation: () => void,
   computer?: ComputerPromptAuthorization,
+  personalMemory?: { bind(runId: string, source: () => void): void; revoke(runId: string): void },
 ): Promise<AdmitPromptResult | { completion: Promise<AdmitPromptResult> }> {
   const ordinary = input.ordinaryAdmission;
   ordinary?.assertCurrent();
   const targetRunId = input.expectedActiveRunId;
-  const allowsNativeImageChat = input.interactiveChat === true && !computer && !input.pluginAppContexts?.length &&
-    input.metadata?.transcriptVisibility !== "hidden" && input.metadata?.approvalInstructionSource !== "external";
+  const personalMemorySource = personalMemorySourceForPrompt(input, computer);
+  const allowsNativeImageChat = input.interactiveChat === true && !computer && !hasExternalPromptContent(input);
   if (targetRunId !== undefined && (input.attachments?.length || input.pluginAppContexts?.length)) {
     throw new SessionApplicationError(409, "Attachments and app context require a queued Run");
   }
@@ -95,6 +106,7 @@ export async function admitPromptWork(
   if (ordinary) runMetadata.ordinarySessionPrompt = true;
   if (computer) runMetadata.hostPrivate = true;
   if (allowsNativeImageChat) runMetadata.nativeImageChat = true;
+  if (allowsNativeImageChat && readSkillInstallRequest(inputItems(input))) runMetadata.skillArchiveChat = true;
   const existingInput = input.id
     ? options.conversationTransactions.getInput(input.id)
     : undefined;
@@ -192,6 +204,7 @@ export async function admitPromptWork(
         })
       : options.conversationTransactions.admitPromptWithRun(admission);
     computer?.bind({ sessionId, runId: admitted.run.id, inputId: admitted.input.id });
+    if (personalMemorySource) personalMemory?.bind(admitted.run.id, personalMemorySource);
     if (runMetadata.sessionHandoffAllowed === true) ordinary?.bindHandoff?.(admitted.run.id);
     options.events.publishSince(before);
     return {
@@ -202,8 +215,12 @@ export async function admitPromptWork(
   }
 
   const items = inputItems(input);
-  const steerContent = delivery === "steer" && options.runtimeQueue.hasRuntime && items.some(item => item.type === "skill")
-    ? await materializeSteerInput(options, sessionId, items)
+  const hasSkill = items.some(item => item.type === "skill");
+  const skillSteerRunId = delivery === "steer" && options.runtimeQueue.hasRuntime && hasSkill
+    ? targetRunId ?? options.runtimeQueue.activeRunId?.(sessionId)
+    : undefined;
+  const steerContent = skillSteerRunId !== undefined
+    ? await materializeSteerInput(options, sessionId, items, skillSteerRunId)
     : undefined;
   if (targetRunId !== undefined &&
       (!options.runtimeQueue.hasRuntime || options.runtimeQueue.activeRunId?.(sessionId) !== targetRunId ||
@@ -212,6 +229,8 @@ export async function admitPromptWork(
   }
   if (ordinary && targetRunId && options.runOperations.getRun(targetRunId)?.metadata.hostPrivate === true)
     throw new SessionApplicationError(409, "The active Run is controlled by its owning host");
+  if (targetRunId !== undefined && hasSkill && steerContent === undefined)
+    throw new SessionApplicationError(409, "session_input_skill_catalog_unavailable");
   const admission = {
     id: input.id,
     sessionId,
@@ -229,7 +248,9 @@ export async function admitPromptWork(
       })
     : options.conversationTransactions.admitPrompt(admission);
 
-  if (delivery === "steer" && options.runtimeQueue.hasRuntime) {
+  const canSteer = !hasSkill || (steerContent !== undefined &&
+    options.runtimeQueue.activeRunId?.(sessionId) === skillSteerRunId);
+  if (delivery === "steer" && options.runtimeQueue.hasRuntime && canSteer) {
     const steered = options.runtimeQueue.steer(sessionId, {
       id: admitted.id,
       content: steerContent ?? admitted.content,
@@ -240,6 +261,7 @@ export async function admitPromptWork(
       ...(allowsNativeImageChat ? { allowsNativeImageGeneration: true } : {}),
     }, targetRunId === undefined ? undefined : { expectedActiveRunId: targetRunId });
     if (steered.merged && steered.activeRunId) {
+      personalMemory?.revoke(steered.activeRunId);
       options.events.publishSince(before);
       if (targetRunId !== undefined) prioritizeObservation();
       const completion = steered.delivery.then(delivered => {
@@ -292,12 +314,12 @@ async function materializeSteerInput(
   options: RunAdmissionServiceOptions,
   sessionId: string,
   items: readonly SessionUserInputItem[],
-): Promise<string> {
-  if (!items.some((item) => item.type === "skill")) return sessionUserInputText(items);
+  runId: string,
+): Promise<string | undefined> {
   if (!options.materializer?.materializeSteerInput) {
     throw new Error("session_input_skill_catalog_unavailable");
   }
-  return await options.materializer.materializeSteerInput(sessionId, items);
+  return await options.materializer.materializeSteerInput(sessionId, items, runId);
 }
 
 function terminalizeUndeliveredSteer(

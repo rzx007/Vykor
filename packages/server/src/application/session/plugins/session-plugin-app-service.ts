@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { parsePluginAppComposerContexts, parseClosePluginAppInput, parseOpenPluginAppInput, parsePluginAppSource } from "./plugin-app-inputs.js";
 import type { PluginAppAvailability, PluginAppResponse } from "./plugin-app-query-models.js";
 import type { PluginAppBackendKind, PluginAppSurfaceDefinition } from "@vykor/plugin-contracts/manifest";
-import type { PluginAppExecutionState, PluginAppOrigin, PluginAppRecord, PluginAppSource } from "@vykor/domain-contracts/plugin-apps";
+import type { PluginAppExecutionState, PluginAppRecord, PluginAppSource } from "@vykor/domain-contracts/plugin-apps";
 import type { PluginAppRuntimeLease } from "@vykor/plugin-contracts/runtime";
 import type { SessionMessagePartRecord, SessionRecord, SessionRunRecord } from "@vykor/domain-contracts/sessions";
 import type { CreatePluginAppInput, SessionStore } from "@vykor/services";
@@ -41,6 +41,7 @@ export interface PluginAppCurrentFacts {
   resourceAvailable: boolean;
   toolsAvailable: boolean;
   backendGeneration?: string;
+  surface?: PluginAppSurfaceDefinition;
   /** Checks the exact captured backend generation. Does not execute a tool. */
   isCurrent(): boolean;
 }
@@ -48,7 +49,7 @@ export interface SessionPluginAppServiceOptions {
   store: Pick<SessionStore, "sessions" | "conversations" | "runs" | "pluginApps" | "transaction">;
   catalogue: SessionPluginAppCatalogue;
   leaseAuthority: PluginAppLeaseAuthority;
-  resolveCurrent(session: SessionRecord, app: PluginAppRecord): Promise<PluginAppCurrentFacts>;
+  resolveCurrent(session: SessionRecord, app: PluginAppRecord, opening?: boolean): Promise<PluginAppCurrentFacts>;
   /** Must validate trusted Run provenance as well as executionState. Missing/unverifiable => undefined. */
   readExecutionState(run: SessionRunRecord, app: PluginAppRecord): PluginAppExecutionState | undefined;
   listTools?(app: PluginAppRecord, lease: PluginAppRuntimeLease): import("@vykor/plugin-contracts/runtime").PluginAppToolDescriptor[];
@@ -74,7 +75,7 @@ export class SessionPluginAppService {
       ? descriptor.surfaces.filter(surface => surface.id === input.surfaceId && surface.backend === descriptor.backendId).map(surface => ({ descriptor, surface })) : []);
     if (matches.length !== 1) throw new ApplicationError(404, "应用入口不存在");
     const { descriptor, surface } = matches[0]!;
-    return this.openOrigin(sessionId, descriptor, surface.resourceUri, { kind: "surface", surfaceId: surface.id });
+    return this.openPage(sessionId, descriptor, surface);
   }
   async openToolResult(sessionId: string, sourcePartId: string): Promise<PluginAppResponse> {
     const session = this.session(sessionId);
@@ -86,40 +87,58 @@ export class SessionPluginAppService {
     if (!run || run.sessionId !== sessionId) throw new ApplicationError(409, "工具结果所属运行无法验证");
     const current = await this.options.resolveToolResult(session, part);
     if (!current) throw new ApplicationError(409, "工具结果来源无法验证");
-    const surfaces = current.descriptor.surfaces.filter(surface => surface.resourceUri === current.resourceUri && surface.backend === current.descriptor.backendId);
-    return this.openOrigin(sessionId, describeBackend(current.descriptor), current.resourceUri, surfaces.length === 1
-      ? { kind: "surface", surfaceId: surfaces[0]!.id } : { kind: "tool-result", sourcePartId });
+    const descriptor = describeBackend(current.descriptor);
+    const surfaces = descriptor.surfaces.filter(surface => surface.resourceUri === current.resourceUri && surface.backend === descriptor.backendId);
+    if (surfaces.length !== 1) throw new ApplicationError(409, "工具结果未关联到已声明的应用页面");
+    return this.openPage(sessionId, descriptor, surfaces[0]!);
   }
-  private async openOrigin(sessionId: string, descriptor: PluginAppBackendDescriptor, resourceUri: string, origin: PluginAppOrigin): Promise<PluginAppResponse & { openedByRequest: boolean }> {
+  private async openPage(sessionId: string, descriptor: PluginAppBackendDescriptor, surface: PluginAppSurfaceDefinition): Promise<PluginAppResponse & { openedByRequest: boolean }> {
     const session = this.session(sessionId);
     this.assertMutable(session);
     const { surfaces: _surfaces, ...identity } = descriptor;
+    const { resourceUri } = surface;
+    const origin = { kind: "surface", surfaceId: surface.id } as const;
     const logicalKey = createHash("sha256").update(JSON.stringify([identity, resourceUri, origin])).digest("hex");
     const input: CreatePluginAppInput = { ...identity, sessionId, resourceUri, origin, logicalKey };
     const existing = this.options.store.pluginApps.findByLogicalKey(sessionId, logicalKey);
-    const candidate: PluginAppRecord = existing ?? { ...input, id: randomUUID(), status: "open", controlRevision: 0, createdAt: Date.now(), updatedAt: Date.now() };
-    const facts = await this.options.resolveCurrent(session, candidate);
+    if (existing?.status === "revoked") throw new ApplicationError(409, "已撤销的应用不能重新打开");
+    const candidate: PluginAppRecord = existing ? { ...existing, status: "open" }
+      : { ...input, id: randomUUID(), status: "open", controlRevision: 0, createdAt: Date.now(), updatedAt: Date.now() };
+    const facts = await this.options.resolveCurrent(session, candidate, true);
     // Reopening checks current install approval even when an earlier lease still exists.
     if (!facts.enabled || !facts.renderApproved || facts.snapshot !== "valid" || !facts.resourceAvailable)
       throw new ApplicationError(409, "应用来源或页面权限已变化，请检查插件设置");
-    const { app, openedByRequest } = this.options.store.transaction(() => {
-      this.assertMutable(this.session(sessionId));
-      for (const prior of this.options.store.pluginApps.list(sessionId)) {
-        if (prior.pluginId === descriptor.pluginId && prior.logicalKey !== logicalKey
-          && (prior.pluginVersion !== descriptor.pluginVersion || prior.pluginDigest !== descriptor.pluginDigest || (prior.backendId === descriptor.backendId && prior.definitionDigest !== descriptor.definitionDigest) || sameOrigin(prior.origin, origin))) {
-          this.options.store.pluginApps.revoke(prior.id);
-          this.options.leaseAuthority.revoke({ sessionId: prior.sessionId, appId: prior.id });
+    try {
+      const { app, openedByRequest } = this.options.store.transaction(() => {
+        this.assertMutable(this.session(sessionId));
+        for (const prior of this.options.store.pluginApps.list(sessionId)) {
+          if (prior.pluginId === descriptor.pluginId && prior.logicalKey !== logicalKey
+            && (prior.pluginVersion !== descriptor.pluginVersion || prior.pluginDigest !== descriptor.pluginDigest
+              || (prior.backendId === descriptor.backendId && prior.definitionDigest !== descriptor.definitionDigest)
+              || (prior.origin.kind === "surface" && prior.origin.surfaceId === origin.surfaceId))) {
+            this.options.store.pluginApps.revoke(prior.id);
+            this.options.leaseAuthority.revoke({ sessionId: prior.sessionId, appId: prior.id });
+          }
         }
+        const current = this.options.store.pluginApps.findByLogicalKey(sessionId, logicalKey);
+        if (current?.status === "revoked") throw new ApplicationError(409, "已撤销的应用不能重新打开");
+        const openCount = this.options.store.pluginApps.list(sessionId).filter(item => item.status === "open").length;
+        if ((!current || current.status !== "open") && openCount >= MAX_SESSION_PLUGIN_APPS) throw new ApplicationError(409, "当前会话打开的应用过多");
+        // This fact belongs to this exact transaction, not a later renderer lookup.
+        const openedByRequest = !current || current.status === "closed";
+        return { app: current ? this.options.store.pluginApps.reopen(current.id) : this.options.store.pluginApps.create({ ...input, id: candidate.id }), openedByRequest };
+      });
+      if (app.id !== candidate.id) {
+        this.options.leaseAuthority.revoke({ sessionId, appId: candidate.id });
+        return { ...await this.prepare({ sessionId, appId: app.id }), openedByRequest };
       }
-      const current = this.options.store.pluginApps.findByLogicalKey(sessionId, logicalKey);
-      if (current?.status === "revoked") throw new ApplicationError(409, "已撤销的应用不能重新打开");
-      const openCount = this.options.store.pluginApps.list(sessionId).filter(item => item.status === "open").length;
-      if ((!current || current.status !== "open") && openCount >= MAX_SESSION_PLUGIN_APPS) throw new ApplicationError(409, "当前会话打开的应用过多");
-      // This fact belongs to this exact transaction, not a later renderer lookup.
-      const openedByRequest = !current || current.status === "closed";
-      return { app: current ? this.options.store.pluginApps.reopen(current.id) : this.options.store.pluginApps.create({ ...input, id: candidate.id }), openedByRequest };
-    });
-    return { ...this.response(app, facts), openedByRequest };
+      return { ...this.response(app, { ...facts, surface }), openedByRequest };
+    } catch (error) {
+      if (this.options.store.pluginApps.get(candidate.id)?.status !== "open") {
+        this.options.leaseAuthority.revoke({ sessionId, appId: candidate.id });
+      }
+      throw error;
+    }
   }
   close(sourceValue: PluginAppSource, value: unknown): PluginAppRecord {
     const { expectedRevision } = parseClosePluginAppInput(value);
@@ -142,7 +161,10 @@ export class SessionPluginAppService {
   async prepare(source: PluginAppSource): Promise<PluginAppResponse> {
     const before = this.app(source);
     const facts = await this.options.resolveCurrent(this.session(before.sessionId), before);
-    return this.response(this.app(source), facts);
+    const app = this.app(source);
+    if (before.controlRevision !== app.controlRevision && (before.status !== app.status || !isCurrent(facts)))
+      throw new ApplicationError(409, "应用状态已变化，请重试");
+    return this.response(app, facts);
   }
   async prepareForHost(source: PluginAppSource, modelReady: (sessionId: string) => Promise<boolean>): Promise<PluginAppResponse & { modelReady: boolean }> {
     const app = this.app(source);
@@ -201,8 +223,11 @@ export class SessionPluginAppService {
     if (availability.canReadResource && app.status === "open" && facts.backendGeneration && isCurrent(facts)) {
       lease = this.options.leaseAuthority.issue(app, facts.backendGeneration);
       if (lease.backendGeneration !== facts.backendGeneration || !this.validLease(app, facts, lease)) throw new ApplicationError(409, "应用运行凭证已失效");
-    } else this.options.leaseAuthority.revoke({ sessionId: app.sessionId, appId: app.id });
+    }
+    const surface = facts.surface;
     return { source: { sessionId: app.sessionId, appId: app.id }, app, availability, ...(lease ? { lease: { ...lease } } : {}),
+      ...(surface && app.origin.kind === "surface" && app.origin.surfaceId === surface.id
+        && app.backendId === surface.backend && app.resourceUri === surface.resourceUri ? { surface: { ...surface } } : {}),
       tools: availability.canInvokeTools && lease ? this.options.listTools?.(app, lease) ?? [] : [] };
   }
   private validLease(app: PluginAppRecord, facts: PluginAppCurrentFacts, lease: PluginAppRuntimeLease): boolean {
@@ -244,12 +269,10 @@ export class SessionPluginAppService {
   }
 }
 
-function sameOrigin(left: PluginAppOrigin, right: PluginAppOrigin): boolean {
-  return left.kind === right.kind && (left.kind === "surface" ? right.kind === "surface" && left.surfaceId === right.surfaceId : right.kind === "tool-result" && left.sourcePartId === right.sourcePartId);
-}
 function isCurrent(facts: PluginAppCurrentFacts): boolean { try { return facts.isCurrent(); } catch { return false; } }
 function describeBackend(value: PluginAppBackendDescriptor): PluginAppBackendDescriptor {
   return { pluginId: value.pluginId, pluginVersion: value.pluginVersion, pluginDigest: value.pluginDigest, definitionDigest: value.definitionDigest,
     backendId: value.backendId, backendKind: value.backendKind,
-    surfaces: value.surfaces.map(surface => ({ id: surface.id, title: surface.title, backend: surface.backend, resourceUri: surface.resourceUri, availability: surface.availability })) };
+    surfaces: value.surfaces.map(surface => ({ id: surface.id, title: surface.title, backend: surface.backend, resourceUri: surface.resourceUri,
+      availability: surface.availability, placement: surface.placement })) };
 }

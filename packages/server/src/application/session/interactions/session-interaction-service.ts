@@ -147,6 +147,10 @@ export class SessionInteractionService {
         this.context.pluginCapabilities
           ? await this.context.pluginCapabilities.admit(session, items)
           : {};
+      const pluginScope = !capability.pluginId
+        ? await this.context.pluginCapabilities?.captureScope?.(session) ?? emptyPluginScope()
+        : undefined;
+      input.authorize?.();
       if (this.context.control.hasWork(sessionId)) {
         throw new SessionApplicationError(
           409,
@@ -176,11 +180,7 @@ export class SessionInteractionService {
           "The prompt selected for editing is no longer the latest user message",
         );
       }
-      await this.context.agentPool.close(sessionId);
-      const pluginScope = !capability.pluginId
-        ? await this.context.pluginCapabilities?.captureScope?.(session) ?? emptyPluginScope()
-        : undefined;
-      input.authorize?.();
+      this.context.agentPool.invalidateHistory(sessionId);
       return this.context.admission.replaceLatestPrompt(
         sessionId,
         latestUserMessage.id,
@@ -207,6 +207,7 @@ export class SessionInteractionService {
             ? { runMetadata: { pluginId: capability.pluginId } }
             : {}),
           ...(input.interactiveChat ? { interactiveChat: true } : {}),
+          ...(input.assertPersonalMemorySource ? { assertPersonalMemorySource: input.assertPersonalMemorySource } : {}),
         },
       );
     });
@@ -442,7 +443,7 @@ export class SessionInteractionService {
       readCompletionCheckCommand(items, "live-child");
     }
     const live =
-      hasAttachments || capability.pluginId || input.pluginAppContexts?.length || input.ordinaryAdmission
+      hasAttachments || capability.pluginId || input.pluginAppContexts?.length || input.ordinaryAdmission || input.scheduledRun
         ? undefined
         : input.expectedActiveRunId !== undefined ? undefined : await this.context.liveChildren.send(sessionId, {
             id: input.id,

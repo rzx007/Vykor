@@ -1,5 +1,5 @@
 import { pluginAppModelContexts } from "@renderer/components/desktop/shell/plugin-apps/plugin-app-model-context"
-import { desktopPermissionReplyTarget } from "@vykor/protocol"
+import { desktopPermissionReplyTarget, readSkillInstallRequest } from "@vykor/protocol"
 import { isComputerPromptSession } from "@shared/computer-types"
 import {
   formatBrowserAnnotationContext,
@@ -218,7 +218,7 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
           (matching.delivery ?? "queue") !== delivery ||
           matching.expectedActiveRunId !== expectedActiveRunId
         ) {
-          throw new Error("这条消息还有一次发送待核对，请先处理发送记录。")
+          throw new Error("这条消息尚未送达，请在原消息上重试。")
         }
         if (
           matching.phase === "failed" &&
@@ -254,6 +254,7 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
         ordinary &&
         session &&
         isComputerPromptSession(session) &&
+        !readSkillInstallRequest(items) &&
         !appContexts.length &&
         delivery !== "steer" &&
         expectedActiveRunId === undefined &&
@@ -261,7 +262,7 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
       const direct = ordinary && !requireComputer
       let libraryID = ordinary && view?.session.id === sessionId ? view.libraryID : undefined
       const connection = originalAccess?.connection ?? sidebarQuery.connection
-      if (direct && !connection) throw new Error("请连接普通会话以核对原会话库。")
+      if (direct && !connection) throw new Error("连接已断开，请稍后重试。")
       libraryID ??= direct
         ? (originalAccess?.libraryID ?? (await connection?.writeAccess())?.libraryID)
         : undefined
@@ -283,7 +284,7 @@ export function createPromptActions(context: PromptActionsContext): PromptAction
         ...(requireComputer ? { requireComputer } : {}),
         browserAnnotationContext,
         ...(delivery === "steer" ? { delivery, expectedActiveRunId } : {}),
-        id: (libraryID ? "ordinary-" : "") + globalThis.crypto.randomUUID(),
+        id: (direct ? "ordinary-" : "") + globalThis.crypto.randomUUID(),
         sessionId,
         content: prompt,
         ...(appContexts.length

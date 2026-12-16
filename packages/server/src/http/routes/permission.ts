@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { isHostPermissionRun, isOrdinaryPermissionRequest, parseReplyPermissionRequest } from "@vykor/protocol";
+import { isHostPermissionRun, isOrdinaryPermissionRequest, parseReplyPermissionRequest, requiresTrustedPermissionReply } from "@vykor/protocol";
 import { isOrdinarySessionTool } from "@vykor/domain-contracts/sessions";
 
 import type { StorePermissionBroker } from "../../permissions/index.js";
@@ -22,6 +22,7 @@ export interface PermissionRoutesContext {
   traces: Pick<RequestTraceRegistry, "get">;
   scoped?: {
     access: SessionAccess; libraryId: string;
+    trustedManagementAccess(request: Request): Response | undefined;
     getRun(id: string): SessionRunRecord | undefined;
     getRequest: StorePermissionBroker["getRequest"];
     desktopReplyTarget: StorePermissionBroker["desktopReplyTarget"];
@@ -93,13 +94,17 @@ export function createPermissionRoutes(context: PermissionRoutesContext): Hono {
 
       try {
         const scoped = context.scoped;
+        const current = scoped?.getRequest(requestId);
+        if (scoped && current && requiresTrustedPermissionReply(current)) {
+          const denied = scoped.trustedManagementAccess(c.req.raw);
+          if (denied) return denied;
+        }
         if (scoped?.access.isScoped(c.req.raw)) {
           const fields = new Set(["sessionID", "runID", "libraryID", "status", "decision", "answer"]);
           if (Object.keys(body).some(field => !fields.has(field)) ||
               typeof body.sessionID !== "string" || typeof body.runID !== "string" ||
               (input.decision !== undefined && input.decision !== "once") || input.status === "expired")
             return errorResponse(400, "A single-use reply requires the session and Run IDs");
-          const current = scoped.getRequest(requestId);
           if (!current || current.sessionId !== body.sessionID)
             return errorResponse(403, "Permission request is outside the credential scope");
           scoped.access.mutationGuard(c.req.raw, current.sessionId, scoped.libraryId, body.libraryID)?.();

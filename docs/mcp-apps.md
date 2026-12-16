@@ -1,13 +1,13 @@
 ---
 title: Vykor MCP Apps 开发与运行机制
-subtitle: 统一右侧应用面板，保留工具执行、权限校验和操作回执
+subtitle: 桌面插槽、工具执行、权限校验和操作回执
 template: doc
 theme: paper
-source: 当前工作区源码 · 2026-10-23
+source: 当前工作区源码 · 2026-12-04
 ---
 > 状态：当前 MCP Apps 开发与运行机制说明；以当前源码和配套实施方案为准。
 
-MCP Apps 让插件在聊天旁运行一个可交互页面。当前应用统一显示在右侧面板，聊天中只保留具名入口。
+MCP Apps 让插件在会话中运行一个可交互页面。页面按桌面插槽显示为会话标签或右侧面板，聊天消息提供具名历史入口。
 
 插件包、安装和能力加载见 [新插件体系文档](plugin-system.html)。本文单独说明应用协议和运行边界。
 
@@ -29,14 +29,14 @@ MCP 后台 -> 原 MCP Client
 | 角色 | 负责什么 |
 | --- | --- |
 | 页面 | 表单、草稿、问题选择和结果展示 |
-| 桌面宿主 | 固定右侧位置、确认框、可见性和协议通信 |
+| 桌面宿主 | 按插槽挂载页面、确认框、可见性和协议通信 |
 | 主进程 | 窗口归属、有限接口和固定请求 |
 | 会话服务 | 应用身份、授权、操作准入、Run 和回执 |
 | 实际后台 | 用原有工具执行业务逻辑 |
 
 页面使用官方 @modelcontextprotocol/ext-apps 1.1.2。它没有 Node、任意 IPC 或宿主文件访问能力。
 
-旧 Native UI 已退役。新应用使用 components.apps，不再注册旧页面入口。
+桌面插槽决定显示位置。只有带 mcpApp 的页面条目使用 MCP Apps 协议。
 
 ### 两种组合的区别
 
@@ -46,8 +46,8 @@ MCP Apps 是页面与宿主之间的标准交互协议。宿主在这里指 Vyko
 | --- | --- | --- |
 | 后台入口 | Vykor 的 registerTools 和 invoke | MCP 的工具、资源接口 |
 | 谁执行代码 | Vykor 的 Tool Host 子进程 | MCP 服务进程；天气模板使用本地 stdio |
-| 页面从哪里取 | apps.json 将 ui:// 地址映射到包内 HTML | MCP 服务通过资源读取接口返回 HTML |
-| 工具怎样关联页面 | apps.json 中的 tools[].ui.resourceUri | 工具元数据 _meta.ui.resourceUri |
+| 页面从哪里取 | 插槽条目中的 html 指向包内 HTML | MCP 服务通过资源读取接口返回 HTML |
+| 工具怎样关联页面 | mcpApp.tools 按注册名称引用工具，showResult 投递模型结果 | 工具的 _meta.ui.resourceUri 匹配页面条目中的 resourceUri |
 | 页面数据放哪里 | metadata.appData；宿主转为 structuredContent | MCP 工具结果的 structuredContent |
 | 页面怎样调用 | 官方 App SDK，经宿主适配到 Native Tool | 官方 App SDK，经宿主转为 MCP 工具调用 |
 | 跨宿主复用 | 工具入口依赖 Vykor；页面使用标准协议 | 工具与资源使用标准 MCP；目标宿主仍需支持 Apps |
@@ -58,25 +58,24 @@ MCP Apps 是页面与宿主之间的标准交互协议。宿主在这里指 Vyko
 
 Native Tool 的适配发生在 Vykor 内部。页面仍使用官方协议，不需要自定义通信协议，也不需要额外启动 MCP 服务。
 
-这里的 Native Tool 指 Vykor 的工具接口，不指操作系统原生界面。两种组合都在右侧运行 HTML 页面。
+这里的 Native Tool 指 Vykor 的工具接口。两种组合使用相同的桌面插槽和 MCP Apps SDK。
 
 ## B 一个应用需要声明哪些信息
 
-根清单用 components.apps 指向 ui/apps.json。应用清单保留 schemaVersion 1。
+根清单使用 `components.desktop: "./ui/desktop.json"`。桌面声明保持 `schemaVersion: 1`，把页面条目放进 `slots`。选择 `conversation.view` 显示会话标签，或选择 `tools.panel` 显示在右侧。普通页面保留 `id`、`title`、`html` 等插槽字段。
 
 | 字段 | 实际含义 | 约束 |
 | --- | --- | --- |
-| backends | 页面可以使用的原有后台 | kind 为 native-tools 或 mcp-server |
-| resources | Native 后台的页面资源 | 精确 ui:// 地址映射到包内 HTML |
-| tools | Native 后台的工具引用 | 引用真实注册名，不另写参数定义 |
-| visibility | 哪些调用方看得见工具 | model、app 或二者 |
-| surfaces | 用户可直接打开的应用入口 | 指定后台、资源地址和可读标题 |
+| id、title | 页面身份和菜单标题 | 既有插件升级时保持原插件 ID 和页面 ID |
+| html | Native 页面文件 | 离线 HTML，路径相对插件根目录 |
+| mcpApp.tools | Native 工具的页面关联 | 引用真实注册名，visibility 声明来源，showResult 仅用于模型可见工具 |
+| mcpApp.server、resourceUri | MCP 页面的服务和资源 | 同插件已声明的服务及其精确 UI URI |
 
 ### Native Tool 如何适配
 
 作者先实现 registerTools，返回真实工具名、inputSchema 和 invoke。根清单用 components.tools 声明这些入口。
 
-随后在 apps.json 声明 native-tools 后台，引用真实工具名。resources 把页面地址映射到离线 HTML，surfaces 提供具名打开入口。
+随后在同一个页面条目中填写 html 和 mcpApp.tools。工具沿用注册时的参数定义。模型可见工具加 showResult 后，其成功结果关联到该页面。
 
 ```flow
 页面 -> Vykor 宿主: 官方 App SDK 请求
@@ -98,7 +97,7 @@ Tool Host -> 业务代码: 查询天气或保存备忘
 
 作者先实现 MCP 服务，提供工具列表、工具调用和资源读取。根清单用 components.mcpServers 指向服务配置。
 
-apps.json 声明 mcp-server 后台，server 引用配置中的真实服务名。surfaces 指向服务提供的页面资源地址。
+页面条目中的 mcpApp.server 引用配置中的真实服务名，mcpApp.resourceUri 指向服务提供的页面资源地址。
 
 ```flow
 页面 -> Vykor 宿主: 官方 App SDK 请求
@@ -292,11 +291,11 @@ sendMessage 需要宿主确认，并发送到原会话。它不附带主输入�
 
 ### 有限授权与大载荷
 
-后台可在 toolPolicies 中按精确工具声明 authorization: "plugin-data-write" 和 maxArgumentsBytes。只有原安装明确批准 permissions.pluginData: ["write"]、真实工具为 app-only 且原绑定仍有效时，宿主才免除自身保存的重复确认。模型调用、工作区导出、deny、角色限制和 hook 不受此授权放宽。插件 Node 进程依然是受信任代码；工具声明不等于操作系统文件隔离。
+Native 在 mcpApp.tools 的工具项、MCP 在 mcpApp.toolPolicies 的工具项声明 authorization: "plugin-data-write" 和 maxArgumentsBytes。只有原安装明确批准 permissions.pluginData: ["write"]、工具只对应用可见、只写本插件数据且原绑定仍有效时，宿主才免除自身保存的重复确认。工作区导出和模型调用继续执行原权限检查。
 
 普通工具参数仍默认 64 KiB；已声明工具可在应用请求 64 MiB 硬上限内使用更高额度。HTML、单次资源和工具结果保留原额度，大画板通过资源读取，不在保存结果里回传整张图。
 
-会话忙且原操作尚未创建 Run 时，服务端才返回带原身份的 plugin_app_not_accepted / reason: busy。桌面核对后以标准 MCP 错误 data 返回 {code: "plugin_app_busy", notAccepted: true}；调用前隐藏返回 plugin_app_hidden。应用据此保留未提交编辑并等待，其他未知情况不得重新发起操作。
+connect() 成功表示页面已连接。Agent 正在运行时，会话可能暂时无法接受 callServerTool()，只读工具也受影响。页面先显示已有结果，或通过 resources/read 读取获准的只读数据。初始化确实要调用工具时，只在 error.data 同时包含 code: "plugin_app_busy" 和 notAccepted: true 时做有限短暂重试。页面隐藏或关闭就停止，次数用完后提供手动读取。原始 -32600 保留用于诊断。保存或导出的结果未知时，保留输入并查询原 operationId 的回执。
 
 ## G 草稿、冲突与两套版本怎样处理
 

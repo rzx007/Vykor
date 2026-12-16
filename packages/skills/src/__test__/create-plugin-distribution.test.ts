@@ -48,9 +48,16 @@ it("installs author dependencies, builds outside the repository and runs the act
   expect(spawnSync(process.execPath, ["--check", join(plugin, "ui", "panel.mjs")]).status).toBe(0);
   expect(Buffer.byteLength(html)).toBeLessThanOrEqual(16 * 1024 * 1024);
   expect(html).not.toMatch(/<(?:script|link|iframe)\b[^>]*(?:src|href)=/i);
-  const manifest = JSON.parse(await readFile(join(plugin, "ui", "apps.json"), "utf8"));
-  expect(manifest).toMatchObject({ schemaVersion: 1, backends: [{ kind: "native-tools" }], surfaces: [{ availability: "session" }] });
-  expect(JSON.stringify(manifest)).not.toContain("inputSchema");
+  const manifest = JSON.parse(await readFile(join(plugin, ".vykor-plugin", "plugin.json"), "utf8"));
+  expect(manifest.components.desktop).toBe("./ui/desktop.json");
+  const desktop = JSON.parse(await readFile(join(plugin, manifest.components.desktop), "utf8"));
+  expect(desktop).toMatchObject({ schemaVersion: 1, slots: { "tools.panel": [{
+    id: "text-inspector", html: "./ui/panel.html", mcpApp: { tools: [
+      { tool: "TextInspectorCheck", visibility: ["model", "app"], showResult: true },
+      { tool: "TextInspectorPreview", visibility: ["model", "app"], showResult: true },
+    ] },
+  }] } });
+  expect(JSON.stringify(desktop)).not.toContain("inputSchema");
   const { registerTools } = await import(/* @vite-ignore */ pathToFileURL(join(plugin, "tools", "index.mjs")).href);
   const tools = registerTools();
   const check = tools.find(tool => tool.name === "TextInspectorCheck");
@@ -70,7 +77,7 @@ it("installs author dependencies, builds outside the repository and runs the act
 
 it("ships identical official App sources and offline pages in both distributions", async () => {
   const example = fileURLToPath(new URL("../../../../examples/plugins/text-inspector/", import.meta.url));
-  for (const file of ["ui/panel.mjs", "ui/panel.html", "ui/styles.css", "ui/apps.json", "scripts/build-ui.mjs", "package.json", "package-lock.json", "tools/index.mjs"])
+  for (const file of ["ui/panel.mjs", "ui/panel.html", "ui/styles.css", "ui/desktop.json", "scripts/build-ui.mjs", "package.json", "package-lock.json", "tools/index.mjs"])
     expect(await readFile(join(distribution, "assets/text-inspector", file), "utf8")).toBe(await readFile(join(example, file), "utf8"));
   const asset = join(distribution, "assets/text-inspector");
   const metadata = JSON.parse(await readFile(join(asset, "package.json"), "utf8"));

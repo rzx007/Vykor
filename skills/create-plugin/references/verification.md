@@ -14,6 +14,8 @@
 
 默认天气工程的离线测试不会证明 Open-Meteo 当时可访问。真实联网检查与固定响应测试分开报告，并核对实际来源、抓取时间、时区与 stale 状态；无法联网时显示错误或过期缓存，不能用样例数据冒充实时预报。初始化分发测试应覆盖两个新名称和两种后台，确认全局工具名、页面 URI、Skill 声明与宿主命令前缀、清单和包版本一致。还要覆盖 Skill 位于任意父目录（如 dist）时的生成，以及每种生成工程自己的 npm test，不能用源模板同时带着两种适配器的测试代替独立工程测试。
 
+验证 MCP Apps 桌面联动时，在真实 Electron 中分别以 Native Tool 和 MCP 服务走一遍「菜单 → 历史结果」及「历史结果 → 菜单」。核对应用 ID、页面挂载 ID 和未保存内容，确认历史结果加载失败时仍可使用现有页面。从不同会话打开时，应使用各自的状态。让 Agent 占用会话后打开页面，核对已有结果或授权资源可读取，初始化工具在明确未接单时有限重试，关闭或隐藏后停止。普通插槽页面也要走它自己的菜单和页面入口。
+
 ## 安装仅在用户要求时执行
 
 ```sh
@@ -23,7 +25,7 @@ vk plugin list --verbose
 vk plugin details example.my-plugin
 ```
 
-示例批准项适用于只显示 MCP Apps 面板且调用自身工具的插件。桌面显示位置请求 `desktop:render`，会话访问或追加草稿需要各自批准。天气工程还声明插件数据、固定域名网络和工作区导出权限。按实际安装预览批准需要的能力。创建工程本身不包含安装、更新、替换或发布。
+示例批准项适用于只显示 MCP Apps 面板且调用自身工具的插件。普通桌面视图请求 `desktop:render`，读取会话或追加草稿需要各自批准。天气工程还声明插件数据、固定域名网络和工作区导出权限。按实际安装预览批准需要的能力。
 
 link 用于开发，源目录改动后在没有运行任务的会话使用 `/reload-plugins`。它关闭当前 cwd 的旧 Runtime，后续使用重新加载，不是热更新；ID、版本或权限变化要重新 link 并确认。
 
@@ -65,7 +67,7 @@ tar -czf my-plugin.tgz my-plugin
 
 本地官方源码含未提交改动时，构建结果只能标为预览；发布流程必须拒绝预览包。不能因为已经生成 ZIP 就补写某个远端提交，声称它对应本地内容。正式发布从市场 CI 实际检出的提交生成离线包和公开索引，不提交依赖、临时检出目录或用户数据。维护命令、上传和部署流程以[市场贡献说明](https://github.com/rzx007/vykor-plugins/blob/main/CONTRIBUTING.md)为准。
 
-已发布版本的包内容不可覆盖；即使只改图标、简介、示例或许可证，也递增稳定版本，并同步 manifest、package.json 和锁文件中的包版本。保持已有 ID、name 和实际权限声明。
+已发布版本的包内容不可覆盖。递增稳定版本，并同步 manifest、package.json 和锁文件中的包版本。保持已有 ID、name 和实际权限声明。使用页内 `mcpApp` 声明的市场包，应将 `requires.host` 设置为 `>=1.2.35`。
 
 发布前检查实际 ZIP 的唯一清单、入口、许可证、SHA-256 和大小。索引里的版本、来源提交和下载地址必须对应已上传的包。发布后重新读取公开索引，核对图标和示例，再下载包核对摘要与清单；流水线成功不单独作为内容已上线的证据。更新对话应用时保留原安装确认、操作回执和草稿机制，不修改用户快照或数据目录。
 
@@ -78,7 +80,7 @@ tar -czf my-plugin.tgz my-plugin
 | 缺少权限 | 重新导入并确认新增权限，不修改批准记录 |
 | 工具不可用 | entry 路径、Node 24、运行期 import、local 环境、Tool Host 或 MCP 连接详情 |
 | MCP 启动失败 | 已构建的 dist/server.mjs、宿主绑定的 dataDir/session/workspace 完整值、stderr 诊断 |
-| 有文字没有 UI | Native metadata.appData 或 MCP structuredContent、apps.json 工具映射、UI 授权、客户端/后台能力、数据大小 |
+| 有文字没有 UI | Native metadata.appData 与 showResult，或 MCP structuredContent 与匹配的 _meta.ui.resourceUri。再检查页面槽位、UI 授权和数据大小 |
 | UI 操作失败 | 实际注册工具名、真实 inputSchema、当前 availability/controlRevision、会话忙状态 |
 | 保存冲突或结果未知 | 保留本地草稿，读取最新 revision 或原 operationId 的回执，不重放写入 |
 

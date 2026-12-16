@@ -498,6 +498,7 @@ export class DesktopExtensionService {
       )
     const resource = entry.html
     if (
+      entry.mcpApp ||
       entry.packageDigest !== input.expectedPackageDigest ||
       resource?.mimeType !== "text/html" ||
       ![

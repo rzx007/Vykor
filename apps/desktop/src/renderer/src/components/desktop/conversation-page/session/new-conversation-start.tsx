@@ -1,5 +1,5 @@
 import { Box, Folder, GitBranch, Monitor, PanelRight, Plus, Search, X } from "lucide-react"
-import { useRef, useState, type ReactNode } from "react"
+import { useRef, useState } from "react"
 
 import { StartVisual } from "./start-visual"
 import { Popover, PopoverContent, PopoverTrigger } from "@renderer/components/ui/popover"
@@ -13,7 +13,6 @@ import type {
   DesktopModel,
   DesktopPluginCatalogEntry,
   DesktopPermissionMode,
-  DesktopWorkMode,
   DesktopProject,
   DesktopWorkspaceMode,
 } from "@shared/session-types"
@@ -42,7 +41,7 @@ import { resolveModelLabel } from "../shared/utils"
 import { pluginMentionsEnabled as defaultPluginMentionsEnabled } from "../composer/plugin-mentions-feature"
 
 type SetupAction =
-  "loading" | "retry" | "diagnostics" | "providers" | "model" | "project" | "directory"
+  "retry" | "diagnostics" | "providers" | "model" | "project" | "directory"
 const setupActionLabels = {
   retry: "重新加载",
   diagnostics: "检查连接",
@@ -55,6 +54,7 @@ export function NewConversationStart({
   draft,
   sending,
   loadStatus,
+  modelCatalogStatus,
   daemonStatus,
   projects,
   selectedProject,
@@ -66,12 +66,9 @@ export function NewConversationStart({
   selectedModel,
   selectedProvider,
   selectedPermissionMode,
-  workMode,
   modeChangePending,
-  onWorkModeChange,
   effort,
   operationError,
-  creationRecovery,
   skills,
   plugins = [],
   pluginMentionsEnabled = defaultPluginMentionsEnabled,
@@ -115,6 +112,7 @@ export function NewConversationStart({
   draft: ComposerDocument
   sending: boolean
   loadStatus: LoadStatus
+  modelCatalogStatus: LoadStatus
   daemonStatus: DesktopDaemonStatus
   projects: DesktopProject[]
   selectedProject: DesktopProject | null
@@ -126,12 +124,9 @@ export function NewConversationStart({
   selectedModel: string | null
   selectedProvider: string | null
   selectedPermissionMode?: DesktopPermissionMode
-  workMode?: DesktopWorkMode
   modeChangePending?: boolean
-  onWorkModeChange?: (mode: DesktopWorkMode) => void
   effort: string | null
   operationError: string | null
-  creationRecovery?: ReactNode
   skills: readonly ComposerSkill[]
   plugins?: readonly DesktopPluginCatalogEntry[]
   pluginMentionsEnabled?: boolean
@@ -191,6 +186,11 @@ export function NewConversationStart({
     normalizedBranchQuery.length > 0 && !branchItems.some((item) => item === normalizedBranchQuery)
   const isGitProject = selectedProjectGit
   const modelLabel = resolveModelLabel(models, selectedModel, selectedProvider)
+  const preparing =
+    loadStatus !== "ready" ||
+    daemonStatus.phase === "starting" || daemonStatus.phase === "discovering" ||
+    daemonStatus.phase === "connecting" ||
+    (!selectedModel && models.length === 0 && (modelCatalogStatus === "idle" || modelCatalogStatus === "loading"))
 
   const closePicker = (): void => setActivePicker(null)
   const canClearProject =
@@ -205,23 +205,15 @@ export function NewConversationStart({
     setupStep = { message: "工作区加载失败，草稿已保留。", action: "retry" }
   } else if (daemonStatus.phase === "error") {
     setupStep = { message: "后台连接中断，请检查连接。", action: "diagnostics" }
-  } else if (
-    loadStatus !== "ready" ||
-    ["discovering", "connecting", "starting"].includes(daemonStatus.phase)
-  ) {
-    setupStep = { message: "正在加载项目与模型…", action: "loading" }
-  } else if (models.length === 0) {
+  } else if (models.length === 0 && modelCatalogStatus === "error" && !selectedModel) {
+    setupStep = { message: "模型列表加载失败，草稿已保留。", action: "retry" }
+  } else if (preparing) {
+    // 等待后台刷新时不插入提示条，保留输入框的位置。
+    setupStep = null
+  } else if (models.length === 0 && !selectedModel) {
     setupStep = { message: "连接模型服务后即可开始对话。", action: "providers" }
-  } else if (
-    !models.some(
-      (model) =>
-        model.id === selectedModel && (!selectedProvider || model.providerName === selectedProvider)
-    )
-  ) {
-    setupStep = {
-      message: selectedModel ? "当前模型不可用，请重新选择。" : "选择模型后即可开始。",
-      action: "model",
-    }
+  } else if (!selectedModel) {
+    setupStep = { message: "选择模型后即可开始。", action: "model" }
   } else if (workspaceMode === "project" && !selectedProject) {
     setupStep = { message: "选择工作位置后即可开始。", action: "project" }
   } else if (workspaceMode === "project" && !selectedProject?.available) {
@@ -260,7 +252,6 @@ export function NewConversationStart({
         <div className="relative w-full min-w-0">
           <div className="mx-3 mb-2 space-y-2">
             <ScopedOperationError error={operationError} />
-            {creationRecovery}
             <ScopedOperationError error={goalError} onDismiss={onDismissGoalError} />
             {setupStep ? (
               <Alert
@@ -272,7 +263,6 @@ export function NewConversationStart({
                 aria-label="开始前准备"
               >
                 <AlertDescription className="flex flex-wrap items-center gap-2">
-                  {setupStep.action === "loading" ? <Spinner /> : null}
                   <span className="min-w-0 flex-1">{setupStep.message}</span>
                   {setupStep.action === "model" ? (
                     <ModelPicker
@@ -284,7 +274,7 @@ export function NewConversationStart({
                       modelLabel="选择模型"
                       onSelectModel={onSelectModel}
                     />
-                  ) : setupStep.action !== "loading" ? (
+                  ) : (
                     <Button
                       type="button"
                       variant="outline"
@@ -311,7 +301,7 @@ export function NewConversationStart({
                     >
                       {setupActionLabels[setupStep.action]}
                     </Button>
-                  ) : null}
+                  )}
                 </AlertDescription>
               </Alert>
             ) : null}
@@ -346,11 +336,9 @@ export function NewConversationStart({
                       ref={projectPickerTriggerRef}
                       className={canClearProject ? "pl-7.5" : undefined}
                       label={
-                        loadStatus === "loading"
-                          ? "加载项目..."
-                          : workspaceMode === "outside_project"
-                            ? "不在项目中工作"
-                            : (selectedProject?.name ?? "选择项目")
+                        workspaceMode === "outside_project"
+                          ? "不在项目中工作"
+                          : (selectedProject?.name ?? "选择项目")
                       }
                       expanded={activePicker === "project"}
                     >
@@ -569,9 +557,7 @@ export function NewConversationStart({
             selectedProvider={selectedProvider}
             modelLabel={modelLabel}
             permissionMode={selectedPermissionMode}
-            workMode={workMode}
             modeChangePending={modeChangePending}
-            onWorkModeChange={onWorkModeChange}
             effort={effort}
             skills={skills}
             plugins={plugins}
@@ -585,7 +571,7 @@ export function NewConversationStart({
             goalTokenBudget={goalTokenBudget}
             onGoalTokenBudgetChange={onGoalTokenBudgetChange}
             canSubmit={Boolean(
-              !setupStep &&
+              !preparing && !setupStep &&
               (goalMode
                 ? selectGoalObjective(draft)
                 : draft.items.length > 0 || attachments.length > 0 || annotationCount > 0) &&

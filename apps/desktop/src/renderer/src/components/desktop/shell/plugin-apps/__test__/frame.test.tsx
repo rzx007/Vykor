@@ -7,8 +7,8 @@ import { PluginAppController } from "../controller"
 import type { ResidentAppPage } from "../page-manager"
 import { PluginAppPageManager } from "../page-manager"
 import { mount } from "./fixtures.test-support"
-const calls = vi.hoisted(() => ({ connect: vi.fn(async () => {}), close: vi.fn(async () => {}), updateContext: vi.fn(), setDisplayMode: vi.fn() }))
-vi.mock("../transport", () => ({ PluginAppTransport: class { connect = calls.connect; close = calls.close; updateContext = calls.updateContext; setDisplayMode = calls.setDisplayMode } }))
+const calls = vi.hoisted(() => ({ connect: vi.fn(async () => {}), close: vi.fn(async () => {}), updateContext: vi.fn(), setPlacement: vi.fn() }))
+vi.mock("../transport", () => ({ PluginAppTransport: class { connect = calls.connect; close = calls.close; updateContext = calls.updateContext; setPlacement = calls.setPlacement } }))
 it("StrictMode and visibility changes retain the attached iframe and only connect once", async () => {
   const element = document.createElement("div"); document.body.append(element)
   const root = createRoot(element)
@@ -39,7 +39,7 @@ it("a durable-close conflict preserves the resident page and allows an explicit 
   const manager = new PluginAppPageManager(api as never, async () => true)
   const page = await manager.mount(mount.state.source, "editor")
   const close = vi.fn(async () => {})
-  page.transport = { close } as never
+  page.transport = { close, setPlacement: vi.fn() } as never
   await expect(manager.remove(page.id, true)).rejects.toThrow("revision conflict")
   expect(manager.snapshot()[0]).toBe(page)
   expect(close).not.toHaveBeenCalled()

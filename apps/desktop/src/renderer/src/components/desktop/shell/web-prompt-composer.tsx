@@ -127,6 +127,7 @@ export function WebPromptComposer({
     const signal = AbortSignal.any([lifetime.current.signal, viewSignal])
     sending.current = true
     setBusy(true)
+    setStatus("")
     try {
       const reserved = original
         ? { record: original, retry: true }
@@ -187,8 +188,7 @@ export function WebPromptComposer({
       const { record, retry } = reserved
       if (signal.aborted) return
       setPending(readWebComposer(libraryID, sessionId).pending)
-      if (retry && !canRecover) throw new Error("原发送结果待核对，当前连接没有核对权限。")
-      setStatus(retry ? "正在核对…" : "正在提交…")
+      if (retry && !canRecover) throw new Error("当前连接无法重试，请回到原聊天。")
       const receipt = await submitOrdinaryPrompt(connection, record, {
         signal,
         retry,
@@ -211,9 +211,8 @@ export function WebPromptComposer({
       saveWebDraft(libraryID, sessionId, textRef.current, attachmentDraft.current())
       clearWebSubmission(libraryID, sessionId, receipt.inputID)
       setPending((current) => current.filter((item) => item.id !== receipt.inputID))
-      setStatus("消息已受理")
     } catch (error) {
-      if (!signal.aborted) setStatus(error instanceof Error ? error.message : "发送结果待核对。")
+      if (!signal.aborted) setStatus(error instanceof Error ? error.message : "发送中断，请重试。")
     } finally {
       sending.current = false
       if (!signal.aborted) setBusy(false)
@@ -254,10 +253,7 @@ export function WebPromptComposer({
     >
       <PendingPromptQueue
         prompts={[]}
-        localSubmissions={pending.map((record) => ({
-          ...record,
-          phase: busy ? record.phase : "failed",
-        }))}
+        localSubmissions={busy ? [] : pending.map(record => ({ ...record, phase: "failed" }))}
         onPromote={() => {}}
         onCancel={() => {}}
         onRetryLocal={

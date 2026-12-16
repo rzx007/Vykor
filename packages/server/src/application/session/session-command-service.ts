@@ -6,7 +6,7 @@ import { changedSessionRuntimeKeys, readSessionRuntimeConfig } from "./configura
 import { readSessionRuntimeRevision } from "@vykor/domain-contracts/sessions";
 import { isRecord, runtimeSessionMetadataChanged } from "../support.js";
 import { SessionApplicationError } from "./session-application-error.js";
-import type { PluginLifecycle, PluginLifecycleScope } from "./plugins/plugin-lifecycle.js";
+import type { PluginLifecycle } from "./plugins/plugin-lifecycle.js";
 
 export type CreateSessionCommand = CreateSessionInput;
 
@@ -305,11 +305,6 @@ export class SessionCommandService {
     input: UpdateSessionCommand,
     guard?: () => void,
   ): Promise<SessionRecord> {
-    const runtime = input.metadata?.runtime;
-    const affectsPlugins = isRecord(runtime) && Object.hasOwn(runtime, "pluginsEnabled");
-    const session = affectsPlugins && this.options.sessions.getSession(sessionId);
-    if (session && this.options.pluginLifecycle) return this.options.pluginLifecycle.withMutation(
-      { kind: "cwd", cwd: session.cwd, sessionId }, () => this.enqueueUpdateSession(sessionId, input, guard));
     return this.enqueueUpdateSession(sessionId, input, guard);
   }
 
@@ -451,33 +446,12 @@ export class SessionCommandService {
     );
     const liveRequestConfigurationChange = input.agent === undefined
       && isLiveRequestConfigurationChange(existing, metadata);
-    const lease = runtimeConfigurationChanged && !liveRequestConfigurationChange
-      ? this.options.operationGate.tryEnterBarrier(
-          { kind: "session", sessionId: existing.id, cwd: existing.cwd },
-          () =>
-            !this.options.runtimeControl.hasLiveChild(existing.id) &&
-            !this.options.runtimeControl.hasRunWork(existing.id) &&
-            !this.options.runtimeControl.hasActiveWorkForSession(existing.id),
-          {
-            operationId: randomUUID(),
-            operationName: "修改运行时配置",
-            startedAt: Date.now(),
-          },
-        )
-      : undefined;
+    const restartRuntime = runtimeConfigurationChanged && !liveRequestConfigurationChange;
+    const nextRuntime = metadata && readSessionRuntimeConfig({ ...existing, metadata });
 
-    if (runtimeConfigurationChanged && !liveRequestConfigurationChange && !lease) {
-      throw new SessionApplicationError(
-        409,
-        "Cannot update runtime session settings while the session is active",
-      );
-    }
-
-    try {
+    const save = async () => {
       const before = this.options.events.checkpoint();
-      const nextModel = metadata
-        ? readSessionRuntimeConfig({ ...existing, metadata }).model
-        : undefined;
+      const nextModel = nextRuntime?.model;
       const modelChanged = nextModel !== undefined && nextModel !== existing.model;
       const showModelSwitch = modelChanged
         && !this.options.runtimeControl.hasRunWork(sessionId)
@@ -511,7 +485,7 @@ export class SessionCommandService {
         }
         return updated;
       });
-      if (runtimeConfigurationChanged && !liveRequestConfigurationChange) {
+      if (restartRuntime) {
         await this.options.runtimeControl.closeAgent(sessionId);
       }
       if (modelChanged) {
@@ -519,9 +493,33 @@ export class SessionCommandService {
       }
       this.options.events.publishSince(before);
       return session;
-    } finally {
-      lease?.release();
+    };
+
+    if (!restartRuntime) return save();
+    const scope = { kind: "session" as const, sessionId: existing.id, cwd: existing.cwd };
+    if (!this.options.runtimeControl.hasLiveChild(existing.id)) {
+      const pluginSettingsChanged = nextRuntime && nextRuntime.pluginsEnabled !== readSessionRuntimeConfig(existing).pluginsEnabled;
+      if (pluginSettingsChanged && this.options.pluginLifecycle) {
+        const updated = await this.options.pluginLifecycle.tryWithMaintenance(scope, save);
+        if (updated) return updated;
+      } else {
+        const lease = this.options.operationGate.tryEnterBarrier(scope, () =>
+          !this.options.runtimeControl.hasRunWork(existing.id) &&
+          !this.options.runtimeControl.hasActiveWorkForSession(existing.id), {
+          operationId: randomUUID(),
+          operationName: "修改运行时配置",
+          startedAt: Date.now(),
+        });
+        if (lease) {
+          try {
+            return await save();
+          } finally {
+            lease.release();
+          }
+        }
+      }
     }
+    throw new SessionApplicationError(409, "Cannot update runtime session settings while the session is active");
   }
 
   async closeRuntime(sessionId: string): Promise<void> {

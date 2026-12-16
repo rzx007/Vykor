@@ -57,6 +57,29 @@ async function createVersionThreeFixture(store: SessionStore, backup: string) {
 }
 
 describe("application backup notes", () => {
+  it("rejects unsupported event versions before installing a staged backup", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "vk-daemon-backup-events-"));
+    const source = new SessionStore({ path: join(directory, "source", "sessions.db") });
+    try {
+      source.sessions.create({ id: "saved-session", cwd: directory, model: "test" });
+      const backup = join(directory, "backup");
+      const manifest = await createApplicationBackup({ store: source, destination: backup });
+      const staged = new SessionStore({ path: join(backup, manifest.database) });
+      try {
+        Reflect.get(staged, "storage").database.connection.prepare("UPDATE session_event SET schema_version = 999").run();
+      } finally {
+        staged.close();
+      }
+      writeFileSync(join(backup, "checksums.json"), JSON.stringify(checksumFiles(backup, [manifest.database, "manifest.json"])));
+      const storePath = join(directory, "restored", "sessions.db");
+      expect(() => restoreApplicationBackup({ source: backup, storePath })).toThrow(/Unsupported durable event schema version 999/);
+      expect(existsSync(storePath)).toBe(false);
+    } finally {
+      source.close();
+      rmSync(directory, { force: true, recursive: true });
+    }
+  });
+
   it("excludes notes from version 4 while preserving the live database and historical schema", async () => {
     const directory = mkdtempSync(join(tmpdir(), "vk-daemon-backup-"));
     const source = new SessionStore({

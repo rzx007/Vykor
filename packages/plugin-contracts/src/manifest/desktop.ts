@@ -1,3 +1,5 @@
+import type { PluginAppMcpDeclaration, PluginAppNativeDeclaration } from "./manifest.js";
+
 /** Offline desktop contributions. Paths are relative to the package root. */
 export const DESKTOP_COMPOSER_PLACEMENTS = [
   "composer.above",
@@ -89,6 +91,10 @@ interface DesktopPage<C extends DesktopCapability = "render"> extends DesktopSlo
   html: string;
   stateVersion?: number;
 }
+type DesktopSessionPage =
+  | (DesktopPage<DesktopCapability> & { mcpApp?: never })
+  | (DesktopSlot & { html: string; mcpApp: PluginAppNativeDeclaration })
+  | (DesktopSlot & { html?: never; mcpApp: PluginAppMcpDeclaration });
 interface DesktopAction extends DesktopSlot {
   icon: string;
   targetId: string;
@@ -127,8 +133,8 @@ export interface DesktopSlotDeclarations extends Record<DesktopComposerPlacement
   ) & { defaultSize?: { width: number; height: number } };
   "appearance.theme": DesktopSlot & DesktopThemeValues<string>;
   "shell.brand": DesktopSlot & { name?: string; image?: string };
-  "conversation.view": DesktopPage<DesktopCapability>;
-  "tools.panel": DesktopPage<DesktopCapability>;
+  "conversation.view": DesktopSessionPage;
+  "tools.panel": DesktopSessionPage;
   "conversation.header.actions": DesktopAction;
   "settings.extension": DesktopPage;
   "main.page": DesktopPage & { navigation: DesktopSidebarNavigation };
@@ -149,6 +155,7 @@ export interface DesktopContributionDescription extends DesktopThemeValues {
   title: string;
   placement: DesktopPlacement;
   requiredCapabilities: string[];
+  mcpApp?: true;
   html?: DesktopContributionResource;
   component?: DesktopContributionResource;
   image?: DesktopContributionResource;
@@ -201,6 +208,14 @@ function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function hasMcpApp(value: unknown): boolean {
+  return object(value) && Object.hasOwn(value, "mcpApp");
+}
+
+function hasMcpAppSlot(value: unknown): boolean {
+  return Array.isArray(value) ? value.some(hasMcpApp) : hasMcpApp(value);
+}
+
 /** Validate the version and reserve IDs across slots before any files are opened. */
 export function indexDesktopSlots(value: unknown): {
   candidates: DesktopSlotCandidate[];
@@ -209,6 +224,7 @@ export function indexDesktopSlots(value: unknown): {
 } {
   const candidates: DesktopSlotCandidate[] = [];
   const diagnostics: ManifestIssue[] = [];
+  const hasAppPages = () => object(value) && object(value.slots) && Object.values(value.slots).some(hasMcpAppSlot);
   if (
     !object(value) ||
     value.schemaVersion !== 1 ||
@@ -221,7 +237,7 @@ export function indexDesktopSlots(value: unknown): {
       candidates,
       diagnostics: [
         {
-          code: "desktop_manifest_invalid",
+          code: hasAppPages() ? "plugin_app_invalid_definition" : "desktop_manifest_invalid",
           message: "Expected a version 1 desktop manifest with slots.",
         },
       ],
@@ -232,7 +248,7 @@ export function indexDesktopSlots(value: unknown): {
       candidates,
       diagnostics: [
         {
-          code: "desktop_manifest_too_large",
+          code: hasAppPages() ? "plugin_app_invalid_definition" : "desktop_manifest_too_large",
           message: "Too many desktop slots.",
         },
       ],
@@ -256,7 +272,7 @@ export function indexDesktopSlots(value: unknown): {
       candidates,
       diagnostics: [
         {
-          code: "desktop_manifest_too_large",
+          code: hasAppPages() ? "plugin_app_invalid_definition" : "desktop_manifest_too_large",
           message: "Desktop manifests accept at most 256 contributions.",
         },
       ],
@@ -266,7 +282,7 @@ export function indexDesktopSlots(value: unknown): {
     if (!(DESKTOP_PLACEMENTS as readonly string[]).includes(placement)) {
       diagnostics.push({
         ...(/^[a-z][a-z0-9.]{0,79}$/.test(placement) ? { placement } : {}),
-        code: "desktop_slot_unknown",
+        code: hasMcpAppSlot(entries) ? "plugin_app_invalid_definition" : "desktop_slot_unknown",
         message: "Unknown desktop slot.",
       });
       continue;
@@ -274,7 +290,7 @@ export function indexDesktopSlots(value: unknown): {
     if (!Array.isArray(entries) || !entries.length) {
       diagnostics.push({
         placement,
-        code: "desktop_slot_invalid",
+        code: hasMcpAppSlot(entries) ? "plugin_app_invalid_definition" : "desktop_slot_invalid",
         message: "Slot must contain a non-empty list.",
       });
       continue;
@@ -287,14 +303,14 @@ export function indexDesktopSlots(value: unknown): {
       ) {
         diagnostics.push({
           placement,
-          code: "desktop_id_invalid",
+          code: hasMcpApp(declaration) ? "plugin_app_invalid_definition" : "desktop_id_invalid",
           message: "Invalid desktop contribution ID.",
         });
       } else if (counts.get(declaration.id) !== 1) {
         diagnostics.push({
           placement,
           id: declaration.id,
-          code: "desktop_id_duplicate",
+          code: hasMcpApp(declaration) ? "plugin_app_invalid_definition" : "desktop_id_duplicate",
           message: "Desktop contribution ID must be unique in its plugin.",
         });
       } else {

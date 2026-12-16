@@ -1,31 +1,24 @@
-import { eq } from "drizzle-orm";
+import { desc } from "drizzle-orm";
 
 import type { SessionDatabase } from "../session-database.js";
 import {
   sessions, sessionInputs, sessionInputAttachments, sessionMessages,
   sessionMessageParts, sessionRuns, sessionRunAttempts, sessionTasks,
-  permissionRequests, sessionEvents, sessionEventSequence, sessionPluginApps, toolResults,
+  permissionRequests, sessionEvents, sessionPluginApps, toolResults,
 } from "../../session-runtime/schema.js";
 import { normalizeSessionUserInputItems, sessionUserInputText, type SessionUserInputItem } from "@vykor/domain-contracts/inputs";
-import { type PermissionRequestRecord, type SessionEventRecord, type SessionExecutionRecord, type SessionInputRecord, type SessionMessagePartRecord, type SessionMessageRecord, type SessionRecord, type SessionRunAttemptRecord, type SessionRunRecord } from "@vykor/domain-contracts/sessions";
+import { type PermissionRequestRecord, type SessionExecutionRecord, type SessionInputRecord, type SessionMessagePartRecord, type SessionMessageRecord, type SessionRecord, type SessionRunAttemptRecord, type SessionRunRecord } from "@vykor/domain-contracts/sessions";
 import { type SessionInputAttachmentRecord } from "@vykor/domain-contracts/attachments";
 
-import type { DurableEventRegistry } from "../../session-runtime/events/event-registry.js";
 import {
   decode,
   emptyState,
   type SessionState,
 } from "../../session-runtime/persistence/store-state.js";
 
-export interface LoadedSessionReadModel {
-  state: SessionState;
-  reservedEventSeq: number;
-}
-
 export function loadSessionReadModel(
   database: SessionDatabase["orm"],
-  eventRegistry: DurableEventRegistry,
-): LoadedSessionReadModel {
+): SessionState {
   const state = emptyState();
   for (const row of database.select().from(toolResults).all()) state.toolResults[row.id] = row;
   for (const row of database.select().from(sessionPluginApps).all()) {
@@ -39,7 +32,6 @@ export function loadSessionReadModel(
       ...(lastActionRunId === null ? {} : { lastActionRunId }),
     };
   }
-  let reservedEventSeq = 0;
   for (const row of database.select().from(sessions).all()) {
     const session: SessionRecord = {
       id: row.id as string,
@@ -237,36 +229,10 @@ export function loadSessionReadModel(
     };
     state.permissions[request.id] = request;
   }
-  for (const row of database.select().from(sessionEvents).orderBy(sessionEvents.seq).all()) {
-    state.nextEventSeq = Math.max(state.nextEventSeq, row.seq + 1);
-    // Old builds recorded a refresh hint here. Plugin state lives in the installation store.
-    if (row.type === "plugin.desktop.changed" && row.sessionId === null) continue;
-    const schemaVersion = row.schemaVersion as number;
-    const prepared = eventRegistry.prepareRead(
-      row.type as string,
-      schemaVersion,
-      decode(row.payloadJson as string),
-      row.sessionId ? (row.sessionId as string) : undefined,
-    );
-    const event: SessionEventRecord = {
-      id: row.id as string,
-      seq: row.seq as number,
-      type: prepared.type,
-      schemaVersion: prepared.schemaVersion,
-      ...(row.sessionId ? { sessionId: row.sessionId as string } : {}),
-      payload: prepared.payload,
-      createdAt: row.createdAt as number,
-    };
-    state.events.push(event);
-  }
-  const sequence = database.select().from(sessionEventSequence)
-    .where(eq(sessionEventSequence.id, 1)).get();
-  reservedEventSeq = sequence?.reservedThrough ?? 0;
-  state.nextEventSeq = Math.max(
-    state.nextEventSeq,
-    reservedEventSeq + 1,
-  );
-  return { state, reservedEventSeq };
+  const latest = database.select({ seq: sessionEvents.seq }).from(sessionEvents)
+    .orderBy(desc(sessionEvents.seq)).limit(1).get();
+  state.nextEventSeq = (latest?.seq ?? 0) + 1;
+  return state;
 }
 
 function hydrateInput(

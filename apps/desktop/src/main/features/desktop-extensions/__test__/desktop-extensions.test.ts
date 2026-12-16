@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync, renameSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, writeFileSync, renameSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { EventEmitter, on } from "node:events"
@@ -77,6 +77,17 @@ function fixture() {
   const notify = (revision?: number) => { events.emit("revision", revision) }
   return { dir, key, docs, prefs, service, state, mount, serve, activate, request, read, getResource, changed, revoked, notify, subscribe, grant }
 }
+
+it("reads the cached appearance source without registering a different data location", () => {
+  const f = fixture()
+  const sourcesFile = join(f.prefs.directory, "sources.json")
+  const savedSources = readFileSync(sourcesFile, "utf8")
+  expect(f.prefs.sourceKey(f.state.storePath, false)).toBe(f.key.sourceKey)
+  const anotherStore = join(f.dir, "other.db")
+  expect(f.prefs.sourceKey(anotherStore, false)).toBeUndefined()
+  expect(readFileSync(sourcesFile, "utf8")).toBe(savedSources)
+  f.service.dispose()
+})
 
 it("publishes a settings-only change to the catalog even when the installation revision is unchanged", async () => {
   const f = fixture()

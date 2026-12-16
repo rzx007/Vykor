@@ -365,12 +365,7 @@ export class SessionSubscriptionService {
     ) {
       this.bindings.closeOwner(ownerId)
     } else {
-      this.bindings.retireSource(
-        ownerId,
-        slot,
-        source,
-        error instanceof VykorApiError && [404, 410].includes(error.status)
-      )
+      this.bindings.retireSource(ownerId, slot, source)
     }
   }
 
@@ -409,7 +404,7 @@ export class SessionSubscriptionService {
         this.bindings.isCurrent(owner, slot, source),
       onUpdate: (update) => {
         if (update.state.buckets[sessionId]?.session?.id !== sessionId) {
-          this.bindings.retireSource(owner, slot, source, true)
+          this.bindings.retireSource(owner, slot, source)
           return
         }
         this.observeBinding(owner, slot, source, update)

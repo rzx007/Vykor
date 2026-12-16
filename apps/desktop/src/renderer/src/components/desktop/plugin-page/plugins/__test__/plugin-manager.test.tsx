@@ -585,16 +585,42 @@ describe("PluginManager archive import", () => {
 
   it("reports a failed import and allows another import", async () => {
     api().previewArchive
-      .mockRejectedValueOnce(new VykorApiError("压缩包无法安装", 400, { code: "plugin_archive_invalid" }))
+      .mockResolvedValueOnce(archivePreview())
       .mockResolvedValueOnce(archivePreview("Retry Plugin"))
+    api().installArchive.mockRejectedValueOnce(new VykorApiError("插件包已变化", 409, { code: "plugin_archive_changed" }))
     await render()
     await requestImport()
 
-    expect(toastMocks.error).toHaveBeenCalledWith("导入插件包失败，请检查插件包后重试。", "plugin_archive_invalid")
+    expect(toastMocks.error).toHaveBeenCalledWith("请重新选择插件包。", "plugin_archive_changed")
+    expect(toastMocks.info).not.toHaveBeenCalled()
 
     await requestImport()
     expect(api().previewArchive).toHaveBeenCalledTimes(2)
     expect(props.notify).toHaveBeenCalledWith("Retry Plugin 已安装或更新，将在下次对话中生效。")
+  })
+
+  it.each(["archive", "git"] as const)("uses an info toast when a plugin in use blocks an update from %s", async (source) => {
+    const install = source === "archive" ? api().installArchive : api().installGit
+    install.mockRejectedValueOnce(new VykorApiError("插件运行环境正在使用，请等当前任务结束后重试。", 409, {
+      code: "plugin_in_use",
+    }))
+    await render()
+    if (source === "archive") {
+      await requestImport()
+    } else {
+      api().previewGit.mockResolvedValueOnce({
+        identity: { id: "git", name: "Git Plugin", version: "2.0.0" },
+        sourceDigest: "preview-digest", requestedPermissions: [], approvalRequired: false,
+      })
+      await requestGitImport()
+      await typeInto("Git 插件地址", "https://github.com/acme/plugin.git")
+      await click("安装")
+    }
+
+    expect(install).toHaveBeenCalledOnce()
+    expect(toastMocks.info).toHaveBeenCalledExactlyOnceWith("插件正在使用，等当前任务结束后再更新。")
+    expect(toastMocks.error).not.toHaveBeenCalled()
+    expect(props.notify).not.toHaveBeenCalled()
   })
 
   it("treats an unknown result as a refreshable warning rather than installation", async () => {

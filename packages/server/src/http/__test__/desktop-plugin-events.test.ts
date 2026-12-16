@@ -1,10 +1,15 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
+import { createDefaultNodeAgent } from "@vykor/agent-runtime";
+import type { DesktopContributionCatalog } from "@vykor/plugin-contracts/desktop";
 import { CURRENT_PROTOCOL_VERSION, DESKTOP_CATALOG_VERSION, PROTOCOL_VERSION_HEADER } from "@vykor/protocol";
 import { createDefaultPluginService } from "../../application/default-services/extensions/plugin-service.js";
 import { createDefaultSettingsService } from "../../application/default-services/configuration/settings-service.js";
+import { openDesktopDocument } from "./desktop-document-fixture.js";
 import { VykorHttpServer } from "../server.js";
 
 async function readThroughRevision(stream: Response, revision: number): Promise<string> {
@@ -25,6 +30,102 @@ async function readThroughRevision(stream: Response, revision: number): Promise<
     await reader.cancel();
   }
 }
+
+it("disables a static desktop plugin while an ordinary model reply is running", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vykor-desktop-disable-"));
+  const cwd = join(root, "project");
+  const token = "desktop-disable-test";
+  const pluginId = "example.session-records";
+  const sourcePath = fileURLToPath(new URL("../../../../../examples/plugins/session-records", import.meta.url));
+  const provider = "test-gateway";
+  const model = "test-model";
+  const settings = {
+    model, provider, apiFormat: "openai" as const, permission: { mode: "ask" as const }, maxTurns: 1,
+    memory: { enabled: false }, sandbox: { enabled: false },
+    customProviders: [{ id: provider, displayName: "Fixture", baseUrl: "https://gateway.invalid/v1", apiFormat: "openai" as const,
+      models: [{ id: model, displayName: "Test" }] }],
+  };
+  await mkdir(cwd);
+  vi.stubEnv("VYKOR_CONFIG_DIR", join(root, "config"));
+  vi.stubEnv("VYKOR_DISABLE_MODELS_FETCH", "1");
+  const resumeReply = Promise.withResolvers<void>();
+  let replying = false;
+  const server = new VykorHttpServer({
+    storePath: join(root, "sessions.db"), token, settings, logger: () => {}, deferBackgroundActivation: true,
+    services: { plugin: createDefaultPluginService({ current: settings }) },
+    async createAgent({ options }) {
+      const agent = await createDefaultNodeAgent({ ...options, client: { async *streamMessage() {
+        replying = true;
+        await resumeReply.promise;
+        yield { type: "text_delta", delta: "Reply after the desktop plugin is disabled" };
+        yield { type: "complete", stopReason: "end_turn" };
+      } } });
+      return { agent, host: agent.host };
+    },
+  });
+  const call = (path: string, body?: object, credential = token, extraHeaders?: Record<string, string>) => server.app.request(path, {
+    ...(body && { method: "POST", body: JSON.stringify(body) }),
+    headers: { [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), authorization: `Bearer ${credential}`,
+      "content-type": "application/json", ...extraHeaders },
+  });
+  let document: Awaited<ReturnType<typeof openDesktopDocument>> | undefined;
+  try {
+    const { url } = await server.listen();
+    const installed = await call("/plugins/install-local", { cwd, sourcePath, scope: "user", approvedPermissions: [
+      "desktop:render", "desktop:nativeComponent", "desktop:session.readSummary", "desktop:session.readContent",
+      "desktop:navigation.revealMessage", "desktop:composer.insert",
+    ] });
+    expect(installed.status, await installed.text()).toBe(200);
+    const grant = await call("/session-access", { readDesktopExtensions: true });
+    expect(grant.status).toBe(201);
+    const credential = (await grant.json() as { token: string }).token;
+    const catalogPath = `/plugins/desktop?catalogVersion=${DESKTOP_CATALOG_VERSION}`;
+    const before = await (await call(catalogPath, undefined, credential)).json() as DesktopContributionCatalog;
+    const recordView = before.contributions.find(entry => entry.id === "records" && entry.pluginId === pluginId)!;
+    expect(recordView.html).toBeDefined();
+    const html = (revision: number) => `/plugins/${pluginId}/desktop/resources/${encodeURIComponent(recordView.html!.resourceId)}` +
+      `?scope=user&expectedPackageDigest=${recordView.packageDigest}&revision=${revision}`;
+    expect((await call(html(before.revision), undefined, credential)).status).toBe(200);
+
+    const project = await server.application.projects.inspect(cwd);
+    const session = server.store.sessions.create({ id: randomUUID(), projectId: project.id, cwd, model,
+      metadata: { runtime: { provider, model } },
+    });
+    document = await openDesktopDocument(url, token, "vykor-desktop://app", [project.id]);
+    const submitted = await call(`/sessions/${session.id}/prompts`, { libraryID: server.store.libraryId,
+      id: `ordinary-${randomUUID()}`, items: [{ type: "text", text: "Answer an ordinary question" }],
+    }, token, document.headers);
+    const receipt = await submitted.json() as { runID: string };
+    expect(submitted.status, JSON.stringify(receipt)).toBe(202);
+    await vi.waitFor(() => {
+      const state = server.store.runs.getRun(receipt.runID);
+      expect(replying || state?.status === "failed", state?.error).toBe(true);
+    }, { timeout: 10_000 });
+    const activeRun = server.store.runs.getRun(receipt.runID);
+    expect(activeRun?.status, activeRun?.error).toBe("running");
+
+    const disabled = await call(`/plugins/${pluginId}/disable`, { cwd });
+    expect(disabled.status, await disabled.text()).toBe(200);
+    expect(server.store.runs.getRun(receipt.runID)?.status).toBe("running");
+    expect(server.store.runs.getRun(receipt.runID)?.metadata.pluginSelection).toMatchObject({ pluginIds: [] });
+    const after = await (await call(catalogPath, undefined, credential)).json() as DesktopContributionCatalog;
+    expect(after.revision).toBeGreaterThan(before.revision);
+    expect(after.contributions.some(entry => entry.pluginId === pluginId)).toBe(false);
+    for (const revision of [before.revision, after.revision])
+      expect((await call(html(revision), undefined, credential)).status).toBe(409);
+
+    resumeReply.resolve();
+    await expect(server.application.runControl.awaitRun(session.id, receipt.runID, { timeoutMs: 10_000 }))
+      .resolves.toMatchObject({ status: "completed" });
+    expect(server.store.conversations.listMessageParts(session.id)).toContainEqual(expect.objectContaining({
+      type: "text", text: "Reply after the desktop plugin is disabled",
+    }));
+  } finally {
+    resumeReply.resolve();
+    try { await document?.close(); await server.close(); }
+    finally { vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); }
+  }
+}, 30_000);
 
 it("limits desktop reads and sends the current revision even if the change preceded subscription", async () => {
   const root = await mkdtemp(join(tmpdir(), "vykor-scoped-desktop-"));

@@ -4,6 +4,7 @@ import {
 } from "./components/appearance/appearance-preferences"
 import { applyExtensionTheme } from "./components/appearance/extension-theme"
 import { applyAppearanceColors } from "./components/appearance/appearance-colors"
+import { readStartupAppearance } from "./components/appearance/startup-appearance"
 import {
   isGlassWindowMaterial,
   type DesktopWindowMaterialState,
@@ -18,7 +19,7 @@ export function applyStartupTheme(root: HTMLElement = document.documentElement):
       preferences.theme === "system" ? (prefersDark ? "dark" : "light") : preferences.theme
     root.classList.remove("light", "dark")
     root.classList.add(resolved)
-    applyAppearanceColors(root, applyExtensionTheme(preferences, null), resolved)
+    applyAppearanceColors(root, applyExtensionTheme(preferences, readStartupAppearance()?.theme ?? null), resolved)
     root.style.setProperty("--window-glass-strength", `${preferences.glassStrength}%`)
   } catch {
     // Keep the CSS prefers-color-scheme fallback if storage or parsing fails.

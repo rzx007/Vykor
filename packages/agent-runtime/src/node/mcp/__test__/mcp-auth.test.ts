@@ -26,6 +26,7 @@ function fakeStagedManager(options: {
   const closePrevious = vi.fn(async () => undefined);
   const discardPrepared = vi.fn(async () => undefined);
   const manager = {
+    discardPreparedConnection: vi.fn(async (prepared: PreparedMcpConnection) => prepared.client.close()),
     prepareConnection: vi.fn(async (name: string, config: McpServerConfig): Promise<PreparedMcpConnection> => {
       if (options.prepareError) throw options.prepareError;
       await options.onPrepare?.();

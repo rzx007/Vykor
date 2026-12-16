@@ -188,7 +188,7 @@ export function GeneralSettings() {
               to="/settings/$section"
               params={{ section: "personalization" }}
             >
-              自定义指令与记忆
+              全局指令
             </Link>
             <Link
               className="underline underline-offset-4"

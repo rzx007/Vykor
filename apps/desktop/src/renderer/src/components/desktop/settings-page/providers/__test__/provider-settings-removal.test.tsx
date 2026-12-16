@@ -6,10 +6,10 @@ import type { ProviderDefaultsSnapshot } from "@shared/provider-defaults-types"
 import type { DesktopProviderInfo } from "@shared/provider-types"
 import { ProviderSettings } from "../provider-settings"
 
-const mocks = vi.hoisted(() => ({ toastError: vi.fn(), refreshBootstrap: vi.fn() }))
+const mocks = vi.hoisted(() => ({ toastError: vi.fn(), refreshModelCatalog: vi.fn() }))
 vi.mock("@renderer/lib/toast", () => ({ toast: { error: mocks.toastError, success: vi.fn() } }))
 vi.mock("@renderer/stores/desktop-session", () => ({
-  useDesktopSessionStore: { getState: () => ({ refreshBootstrap: mocks.refreshBootstrap }) },
+  useDesktopSessionStore: { getState: () => ({ refreshModelCatalog: mocks.refreshModelCatalog }) },
 }))
 vi.mock("@renderer/stores/desktop-session/sidebar-query", () => ({ useSidebarConnection: () => connection }))
 vi.mock("../provider-settings-service", () => ({ DesktopProviderService: class { snapshot = readProviders; removeCustom = removeCustom } }))
@@ -51,7 +51,7 @@ beforeEach(() => {
   readDefaults.mockReset().mockResolvedValue(defaults)
   removeCustom.mockReset()
   mocks.toastError.mockClear()
-  mocks.refreshBootstrap.mockReset().mockResolvedValue(undefined)
+  mocks.refreshModelCatalog.mockReset().mockResolvedValue(undefined)
   container = document.body.appendChild(document.createElement("div"))
   root = createRoot(container)
 })
@@ -106,6 +106,14 @@ it.each(["provider", "configuredProvider"] as const)(
   }
 )
 
+it("refreshes the shared model list after a confirmed provider change", async () => {
+  removeCustom.mockResolvedValueOnce({ providers: [] })
+  await act(async () => root.render(<ProviderSettings />))
+  await openRemovalDialog()
+  await act(async () => confirmRemoval().click())
+  expect(mocks.refreshModelCatalog).toHaveBeenCalledOnce()
+})
+
 it("displays the original daemon's snapshot after an unknown removal result without replaying it", async () => {
   removeCustom.mockResolvedValueOnce({ providers: [], mutationNotice: "供应商操作结果待核对。" })
   vi.spyOn(console, "error").mockImplementation(() => {})
@@ -119,7 +127,7 @@ it("displays the original daemon's snapshot after an unknown removal result with
   })
   expect(readProviders.mock.calls).toEqual([[]])
   expect(readDefaults).toHaveBeenCalledOnce()
-  expect(mocks.refreshBootstrap).not.toHaveBeenCalled()
+  expect(mocks.refreshModelCatalog).not.toHaveBeenCalled()
   expect(mocks.toastError).toHaveBeenCalledWith("供应商操作结果待核对。")
   expect(container.querySelector('button[aria-label="更多 Office Gateway 操作"]')).toBeNull()
 })

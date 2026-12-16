@@ -33,6 +33,10 @@ export function usePluginAppPanelRequest() {
   const manager = usePluginApps()
   return useSyncExternalStore(manager?.subscribe ?? emptySubscribe, () => manager?.panelRequest ?? null)
 }
+export function usePluginAppConversationRequest() {
+  const manager = usePluginApps()
+  return useSyncExternalStore(manager?.subscribe ?? emptySubscribe, () => manager?.conversationRequest ?? null)
+}
 export function PluginAppsProvider({ children }: { children: React.ReactNode }) {
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
   const current = useRef<Confirmation | null>(null)

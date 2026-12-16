@@ -637,6 +637,36 @@ describe("VykorClient", () => {
     expect(calls).toBe(1);
   });
 
+  it("resets reconnect backoff after the consumer handles an update", async () => {
+    vi.useFakeTimers();
+    const requests: number[] = [];
+    const client = businessClient({
+      baseUrl: "http://daemon.test",
+      fetch: (async (_url, init) => {
+        requests.push(Date.now());
+        if (requests.length === 1 || requests.length === 2 || requests.length === 4)
+          throw new TypeError("stream interrupted");
+        const seq = Number(new Headers(init?.headers).get("last-event-id")) + 1;
+        return new Response(`id: ${seq}\ndata: ${JSON.stringify(event(seq))}\n\n`);
+      }) as typeof fetch,
+    });
+    const received: number[] = [];
+    const run = (async () => {
+      for await (const item of client.events.stream({ cursor: 0, transportReconnect: true })) {
+        received.push(item.seq);
+        if (received.length === 2) break;
+      }
+    })();
+    try {
+      await vi.advanceTimersByTimeAsync(4000);
+      await run;
+      expect(received).toEqual([1, 2]);
+      expect(requests.slice(1).map((at, i) => at - requests[i]!)).toEqual([500, 1000, 250, 500]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("merges replayed and live events while suppressing live duplicates", async () => {
     const controller = new AbortController();
     const stream = async function* (): AsyncIterable<SessionEventRecord> {

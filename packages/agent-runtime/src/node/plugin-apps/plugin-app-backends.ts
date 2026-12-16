@@ -55,6 +55,8 @@ export interface PluginAppBackendCaptureInput {
   /** Trusted host catalogue with the current host/role/deny/environment policy applied. */
   toolRegistry: IToolRegistry;
   pluginDataWriteApproved?: boolean;
+  /** Installation lifetime, captured before asynchronous approval checks. */
+  isInstallationCurrent?: () => boolean;
 }
 
 /** Receiver and identity belong to the installed definition, never a newly generated equivalent wrapper. */
@@ -66,7 +68,7 @@ export function captureAppToolBindings(input: PluginAppBackendCaptureInput, name
     const owned = input.definition.kind === "native-tools"
       ? source?.kind === "plugin" && source.id === input.pluginId
       : source?.kind === "mcp" && source.id === input.definition.server;
-    if (!definition || !owned || (!originOnly && !isToolVisibleTo(definition, "app"))) continue;
+    if (!definition || !owned || !isToolVisibleTo(definition, originOnly ? "model" : "app")) continue;
     bindings.push([name, Object.freeze({ ownerPluginId: input.pluginId, definition: immutableCopy(definition),
       source, ...(serverId ? { serverId } : {}), definitionIdentity: toolDefinitionIdentity(definition),
       invoke: definition.execute.bind(definition) })]);

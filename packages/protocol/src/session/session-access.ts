@@ -79,8 +79,14 @@ export function isHostPermissionRun(run: { metadata: Record<string, unknown> } |
   return !!run && (run.metadata.pluginAppAction !== undefined || run.metadata.hostPrivate === true);
 }
 
+/** These approvals act on host-wide state even when the Run is an ordinary conversation. */
+export function requiresTrustedPermissionReply(request: Pick<PermissionRequestRecord, "toolName">): boolean {
+  return request.toolName === "EditPersonalMemory";
+}
+
 /** The live Run and credential scope are checked separately by the daemon. */
 export function isOrdinaryPermissionRequest(request: Pick<PermissionRequestRecord, "runId" | "toolName" | "payload">): boolean {
   return !!request.runId && request.payload.childSessionId === undefined &&
-    request.payload.computerApproval !== true && isOrdinarySessionTool(request.toolName);
+    request.payload.computerApproval !== true && !requiresTrustedPermissionReply(request) &&
+    isOrdinarySessionTool(request.toolName);
 }

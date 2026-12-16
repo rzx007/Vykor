@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { assembleContextUsageSnapshot } from "@vykor/core";
+import { assembleContextUsageSnapshot } from "@vykor/core/context-budget";
 import { type Settings } from "@vykor/host-config";
 
 import { ContextUsageCache } from "../../../context-usage/context-usage-cache.js";

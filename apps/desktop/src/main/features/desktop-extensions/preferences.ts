@@ -50,8 +50,9 @@ export class ExtensionPreferences {
     readonly directory: string,
     private readonly commit = atomicSave
   ) {}
-  sourceKey(storePath: string): string {
-    mkdirSync(this.directory, { recursive: true })
+  sourceKey(storePath: string): string
+  sourceKey(storePath: string, create: false): string | undefined
+  sourceKey(storePath: string, create = true): string | undefined {
     const path = join(this.directory, "sources.json")
     const sources: Record<string, string> = existsSync(path)
       ? JSON.parse(readFileSync(path, "utf8"))
@@ -59,6 +60,8 @@ export class ExtensionPreferences {
     const identity =
       process.platform === "win32" ? resolve(storePath).toLowerCase() : resolve(storePath)
     if (typeof sources[identity] === "string") return sources[identity]
+    if (!create) return undefined
+    mkdirSync(this.directory, { recursive: true })
     const key = randomUUID()
     this.commit(path, JSON.stringify({ ...sources, [identity]: key }))
     return key

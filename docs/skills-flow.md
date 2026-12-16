@@ -103,7 +103,7 @@ Builtin session command 与 Skill command 重名时，builtin 胜出。例如 `/
 
 ### 服务端执行
 
-daemon 持久化 items，并在 run 执行前用当前 session cwd 的 registry 校验每个 `{ name, path }`。materializer 只生成工具调用要求，不读取正文。模型随后调用：
+daemon 持久化 items。执行器在本轮能力目录中校验每个 `{ name, path }`，旧宿主使用 session cwd 的 registry。materializer 生成工具调用要求，正文由模型随后请求。
 
 ```ts
 Skill({ name: "archify", path: "D:/skills/archify/SKILL.md" })
@@ -119,7 +119,7 @@ Runtime system prompt 只列出允许模型发现的 Skill 名称与描述。模
 Skill({ name: "debug" })
 ```
 
-原生工具在调用时刷新文件系统 registry。没有 `path` 时按名称取得当前赢家；有 `path` 时，该路径必须解析到同一个按名称赢家，否则返回 `Skill not found`。
+原生工具读取本轮捕获的目录。独立调用在现场发现文件目录。省略 `path` 时按名称查找；提供 `path` 时，两种查找须得到同一项，否则返回 `Skill not found`。
 
 成功结果包含：
 
@@ -149,10 +149,10 @@ Skill 引用的 `scripts/`、`references/`、`assets/` 等相对路径以 `Skill
 ## 安全与一致性
 
 - 客户端路径是 catalog 引用，不是文件读取授权；daemon 和 `Skill` 工具都会重新验证。
-- catalog、materializer 和工具使用同一套 registry 发现规则，避免选择与执行解析到不同定义。
+- materializer 和工具使用同一个 Run 范围。客户端目录提供候选路径，本轮范围确认它能否使用。
 - 用户消息保存 `metadata.items` 作为展示依据，但 UI 不显示绝对路径和 Skill 正文。
 - Skill 正文不进入 command catalog、用户 prompt 存储或 system prompt，只存在于原生工具结果。
-- 文件系统 Skill 在工具调用时刷新，因此执行使用当前内容，不承诺选择时的历史快照。
+- 暖 Agent 使用已发现的 Skill 文件内容。重新发现后，新 Run 可以捕获更新的名称、路径和正文。
 
 ## 历史演进
 

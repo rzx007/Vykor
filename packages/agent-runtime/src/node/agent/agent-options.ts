@@ -82,6 +82,10 @@ export interface VykorAgentConfiguration {
     | Promise<void | (() => void | Promise<void>)>;
   /** Host-owned project identity for memory, independent from a task worktree cwd. */
   memoryRoot?: string;
+  /** Owning project directory for MCP settings when a task runs in a separate worktree. */
+  mcpSettingsRoot?: string;
+  /** Registered project root for Skills, checked before a separate workspace's Skill directories. */
+  projectSkillRoot?: string;
   client?: StreamingMessageClient;
   apiKey?: string;
   apiFormat?: Settings["apiFormat"];

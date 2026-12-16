@@ -141,8 +141,8 @@ export class SessionReadResource {
     private readonly sse: SseTransport,
   ) {}
 
-  /** Baseline of permitted sessions, then changes. Reconnects start with a fresh baseline. */
-  async *activity(options: RequestOptions = {}): AsyncIterable<SessionActivityUpdate> {
+  /** Replays permitted notification transitions after resume, then sends a fresh baseline and live changes. */
+  async *activity(options: RequestOptions & { resume?: string } = {}): AsyncIterable<SessionActivityUpdate> {
     const capabilities = await this.transport.ensureProtocol(options.signal);
     if (!capabilities.features[SESSION_ACTIVITY_FEATURE])
       throw new VykorApiError("当前 daemon 版本不支持限权会话活动。", 501, null);
@@ -150,13 +150,13 @@ export class SessionReadResource {
     let cursor = -1;
     for await (const update of this.sse.stream<SessionActivityUpdate>(
       this.transport.resolveUrl("/session-sidebar/activity"),
-      { signal: options.signal, reconnect: true, idleTimeoutMs: 35_000 },
+      { signal: options.signal, lastEventId: options.resume, reconnect: true, idleTimeoutMs: 35_000 },
     )) {
       options.signal?.throwIfAborted();
       if (!update || typeof update.libraryID !== "string" || !update.libraryID ||
         !Number.isSafeInteger(update.cursor) || update.cursor < 0 || !Array.isArray(update.sessions) ||
-        (update.delivery !== "baseline" && update.delivery !== "live") ||
-        (libraryID === undefined && update.delivery !== "baseline"))
+        (update.delivery !== "baseline" && update.delivery !== "live" && update.delivery !== "catchup") ||
+        (libraryID === undefined && update.delivery === "live"))
         throw new Error("会话活动数据无效。");
       if (libraryID !== undefined && update.libraryID !== libraryID)
         throw new VykorApiError("会话库已变化，请重新连接。", 409, null);
@@ -215,7 +215,7 @@ export class SessionReadResource {
 
   async composerCatalog({ projectId, sessionID }: WorkspaceTarget, options: RequestOptions = {}) {
     await this.requireOrdinaryFeature(ORDINARY_SESSION_OPERATIONS_FEATURE, options.signal);
-    return this.transport.request<{ commands: CommandCatalogEntry[]; plugins: PluginCatalogEntry[]; contextUsage?: unknown }>(
+    return this.transport.request<{ commands: CommandCatalogEntry[]; plugins: PluginCatalogEntry[]; approvalMode?: ApprovalMode; contextUsage?: unknown }>(
       "/session-sidebar/composer-catalog", { ...options, query: { projectId, sessionId: sessionID } },
     );
   }
@@ -504,7 +504,6 @@ export class SessionReadResource {
     if (!sessionID.trim()) throw new Error("sessionID is required");
     if (agent) await this.requireOrdinaryFeature(AUXILIARY_SESSION_FEATURE, signal);
     let libraryID: string | undefined;
-    let cursor = 0;
     const query = agentQuery(agent);
     const client: SyncEventsClient = {
       sessions: { getState: async (id, options) => {
@@ -514,9 +513,8 @@ export class SessionReadResource {
         }
         libraryID = current;
         const snapshot = await this.sessions.getState(id, { ...options, ...query });
-        // A reducer can retain an old view. Only the raw reply can verify recovery.
-        if (snapshot.session.id !== sessionID || !Number.isSafeInteger(snapshot.cursor) || snapshot.cursor < cursor)
-          throw new Error("后台快照与当前会话不同步。");
+        if (snapshot.libraryID !== undefined && snapshot.libraryID !== current)
+          throw new VykorApiError("会话库已变化，请重新连接。", 409, null);
         return snapshot;
       } },
       events: {
@@ -528,13 +526,12 @@ export class SessionReadResource {
       const bucket = update.state.buckets[sessionID];
       if (signal?.aborted || libraryID === undefined) return;
       if (!bucket?.session) throw new VykorApiError("会话已删除或不可用，请选择其他会话。", 404, null);
-      cursor = update.state.lastSeq;
       yield {
         bucket,
         libraryID,
         session: bucket.session,
         status: update.source === "reconnecting" ? "reconnecting" : "connected",
-        cursor,
+        cursor: update.state.lastSeq,
         event: update.event,
       } as const;
     }

@@ -1,16 +1,6 @@
 import { expect, it } from "vitest";
-import { validatePluginAppManifest, validatePluginAppResourceContents } from "../validation.js";
+import { validatePluginAppResourceContents } from "../validation.js";
 import { copyPluginAppJson } from "../../runtime/runtime-data.js";
-
-it("validates authoring data independently of installation and trims surface titles", () => {
-  const value = { schemaVersion: 1, backends: [{ id: "b", kind: "native-tools", resources: [{ uri: "ui://p/page", entry: "./page.html" }], tools: [] }],
-    surfaces: [{ id: "p", title: " Page ", backend: "b", resourceUri: "ui://p/page", availability: "session" }] };
-  const result = validatePluginAppManifest(value);
-  expect(result.ok && result.value.surfaces[0]?.title).toBe("Page");
-  expect(value.surfaces[0]?.title).toBe(" Page ");
-  expect(validatePluginAppManifest({ ...value, runtimeAuthority: true }).ok).toBe(false);
-  expect(validatePluginAppManifest({ ...value, backends: [{ ...value.backends[0], toolPolicies: [{ tool: "save", maxArgumentsBytes: 0 }] }] }).ok).toBe(false);
-});
 
 it("preserves canonical base64 padding bits and aggregate decoded-byte limits", () => {
   const uri = "ui://p/page", limits = { htmlBytes: 10, resourceBytes: 4 };

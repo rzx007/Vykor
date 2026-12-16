@@ -30,7 +30,7 @@ export const permissionModeOptions: PermissionModeOption[] = [
   {
     value: "full_access",
     label: "完全访问权限",
-    description: "扩大当前环境的访问权限，仍遵守计划限制和强制禁止规则。",
+    description: "扩大当前环境的访问权限，仍遵守强制禁止规则。",
   },
 ]
 
@@ -153,7 +153,7 @@ export function PermissionModeMenu({
             要开启完全访问权限吗？
           </AlertDialogTitle>
           <AlertDialogDescription className="text-left leading-6">
-            Vykor 可以在当前执行环境允许的范围内，无需逐次批准地进行以下操作：
+            当前聊天和之后的新聊天都将沿用此选择。Vykor 可以在当前执行环境内进行以下操作，无需逐次批准。
           </AlertDialogDescription>
         </AlertDialogHeader>
         <ul className="divide-y divide-border/60 rounded-2xl bg-muted/70 px-4">
@@ -185,7 +185,7 @@ export function PermissionModeMenu({
             <span className="shrink-0 text-primary">了解更多</span>
           </summary>
           <p className="mt-2 text-xs leading-5">
-            此设置仅作用于当前聊天，不会提升系统权限。计划模式、明确禁止的操作和外部应用自己的登录授权仍然适用。
+            不会提升系统权限，明确禁止的操作和外部应用自己的登录授权仍然适用。
           </p>
         </details>
         <AlertDialogFooter className="m-0 flex-row justify-end gap-3 rounded-none border-0 bg-transparent p-0">

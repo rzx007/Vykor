@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import type { OrdinarySessionCreateInput, OrdinarySessionModels } from "@rzx/client"
 import { Button } from "@renderer/components/ui/button"
 import { Textarea } from "@renderer/components/ui/textarea"
-import { createOrdinarySession } from "@renderer/stores/desktop-session/ordinary-creation"
+import { createOrdinarySession, SessionModelError } from "@renderer/stores/desktop-session/ordinary-creation"
 import type { SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import { ordinarySessionCreationSchema } from "@shared/business-data-schema"
 import type { DesktopProject, DesktopSessionRecord } from "@shared/session-types"
@@ -35,7 +35,6 @@ export function WebSessionCreation({
   const [location, setLocation] = useState<OrdinarySessionCreateInput["location"]>("current")
   const [modelIndex, setModelIndex] = useState("")
   const [models, setModels] = useState<OrdinarySessionModels>()
-  const [pending, setPending] = useState<OrdinarySessionCreateInput[]>([])
   const [status, setStatus] = useState("")
   const [busy, setBusy] = useState(false)
   const [text, setText] = useState("")
@@ -84,27 +83,12 @@ export function WebSessionCreation({
     }
     return recovered
   }
+  const catalogProjectId = access.outsideProject ? undefined : projects[0]?.id
   useEffect(() => {
-    const refresh = () => {
-      try {
-        setPending(readPending())
-      } catch {
-        setStatus("无法读取本机创建记录。")
-      }
-    }
-    refresh()
-    window.addEventListener("storage", refresh)
-    return () => window.removeEventListener("storage", refresh)
-  }, [libraryID, prefix])
-  useEffect(() => {
-    if (!canCreate || (!projectId && !access.outsideProject)) return
+    if (!canCreate || (!catalogProjectId && !access.outsideProject)) return
     const controller = new AbortController()
-    // 切换授权项目后立即清掉旧模型选择，再读取该项目的模型。
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setModelIndex("")
-    setModels(undefined)
     void connection
-      .models({ projectId: projectId || undefined }, { signal: controller.signal })
+      .models({ projectId: catalogProjectId }, { signal: controller.signal })
       .then(
         (result) => {
           if (!controller.signal.aborted) setModels(result)
@@ -115,75 +99,81 @@ export function WebSessionCreation({
         }
       )
     return () => controller.abort()
-  }, [connection, projectId, canCreate, access.outsideProject])
+  }, [connection, catalogProjectId, canCreate, access.outsideProject])
 
-  async function create(original?: OrdinarySessionCreateInput): Promise<void> {
+  async function create(): Promise<void> {
     if (creating.current) return
     creating.current = true
     setBusy(true)
+    setStatus("")
     const ownerRevision = getNavigationRevision()
+    let pendingId: string | undefined
     try {
-      const reserved = original
-        ? { input: original, retry: true }
-        : await withWebRecoveryLock(prefix, async () => {
-            if (connection.signal.aborted) throw connection.signal.reason
-            const model = modelIndex ? models?.models[Number(modelIndex)] : undefined
-            const workspace = projectId ? location : "current"
-            const previous = readPending().find(
-              (input) =>
-                input.projectId === (projectId || undefined) &&
-                input.location === workspace &&
-                input.model === model?.id &&
-                input.provider === model?.provider
-            )
-            if (previous) return { input: previous, retry: true }
-            const input: OrdinarySessionCreateInput = await connection.prepare({
-              sessionID: "ordinary-" + globalThis.crypto.randomUUID(),
-              location: workspace,
-              projectId: projectId || undefined,
-              model: model?.id,
-              provider: model?.provider,
-            })
-            const attachments = attachmentDraft.current()
-            const first: (PendingPromptSubmission & { libraryID: string }) | undefined =
-              text.trim() || attachments.length
-                ? {
-                    libraryID,
-                    recovery: input.recovery,
-                    sessionId: input.sessionID,
-                    id: "ordinary-" + crypto.randomUUID(),
-                    content: text,
-                    items: text ? [{ type: "text", text }] : [],
-                    attachments: attachments.map((item) => ({
-                      assetId: item.assetId!,
-                      intent: "auto",
-                      displayName: item.displayName,
-                      mediaType: item.mediaType ?? item.declaredMediaType,
-                      sizeBytes: item.sizeBytes,
-                    })),
-                    draftAttachmentIds: attachments.map((item) => item.draftId),
-                    createdAt: Date.now(),
-                    phase: "submitting",
-                    placement: "transcript",
-                  }
-                : undefined
-            if (first && !saveWebSubmission(first))
-              throw new Error("无法保存首条消息，本次未创建。")
-            try {
-              saveWebDraft(libraryID, input.sessionID, text, attachments)
-              localStorage.setItem(prefix + input.sessionID, JSON.stringify(input))
-            } catch {
-              if (first) clearWebSubmission(libraryID, input.sessionID, first.id)
-              throw new Error("无法保存创建记录，本次未提交。")
-            }
-            return { input, retry: false }
-          })
-      const { input, retry } = reserved
+      const model = modelIndex ? models?.models[Number(modelIndex)] : undefined
+      const modelId = model?.id ?? models?.model
+      const provider = model?.provider ?? models?.provider
+      const workspace = projectId ? location : "current"
+      const attachments = attachmentDraft.current()
+      const previousRequest = () => readPending().find(input => {
+        if (input.projectId !== (projectId || undefined) || input.location !== workspace) return false
+        // 旧版选择默认模型时没有保存型号，恢复时仍要复用原请求。
+        const implicitDefault = !modelIndex && !input.model && !input.provider
+        if (!implicitDefault && (input.model !== modelId || input.provider !== provider)) return false
+        const first = readWebComposer(libraryID, input.sessionID).pending[0]
+        return (first?.content ?? "") === text && (first?.attachments.length ?? 0) === attachments.length &&
+          attachments.every((file, index) => file.assetId === first?.attachments[index]?.assetId)
+      })
+      const reserve = async () => {
+        if (connection.signal.aborted) throw connection.signal.reason
+        const previous = previousRequest()
+        if (previous) return { input: previous, retry: true }
+        if (!navigator.locks) throw new Error("当前浏览器无法安全协调多页发送，请使用新版浏览器。")
+        const input: OrdinarySessionCreateInput = await connection.prepare({
+          sessionID: "ordinary-" + globalThis.crypto.randomUUID(),
+          location: workspace,
+          projectId: projectId || undefined,
+          model: modelId,
+          provider,
+        })
+        const first: (PendingPromptSubmission & { libraryID: string }) | undefined =
+          text.trim() || attachments.length
+            ? {
+                libraryID,
+                recovery: input.recovery,
+                sessionId: input.sessionID,
+                id: "ordinary-" + crypto.randomUUID(),
+                content: text,
+                items: text ? [{ type: "text", text }] : [],
+                attachments: attachments.map((item) => ({
+                  assetId: item.assetId!,
+                  intent: "auto",
+                  displayName: item.displayName,
+                  mediaType: item.mediaType ?? item.declaredMediaType,
+                  sizeBytes: item.sizeBytes,
+                })),
+                draftAttachmentIds: attachments.map((item) => item.draftId),
+                createdAt: Date.now(),
+                phase: "submitting",
+                placement: "transcript",
+              }
+            : undefined
+        if (first && !saveWebSubmission(first))
+          throw new Error("无法保存首条消息，本次未创建。")
+        try {
+          saveWebDraft(libraryID, input.sessionID, text, attachments)
+          localStorage.setItem(prefix + input.sessionID, JSON.stringify(input))
+        } catch {
+          if (first) clearWebSubmission(libraryID, input.sessionID, first.id)
+          throw new Error("无法保存草稿，请检查本机存储空间。")
+        }
+        return { input, retry: false }
+      }
+      // 不支持跨页锁时，只允许恢复已有请求。
+      const { input, retry } = navigator.locks ? await withWebRecoveryLock(prefix, reserve) : await reserve()
       if (connection.signal.aborted) return
+      pendingId = input.sessionID
       const storageKey = prefix + input.sessionID
-      setPending(readPending())
-      if (retry && !canRecover) throw new Error("原创建结果待核对，当前连接没有核对权限。")
-      setStatus(retry ? "正在核对…" : "正在创建…")
+      if (retry && !canRecover) throw new Error("请恢复原连接后重试。")
       const result = await createOrdinarySession(connection, input, {
         retry,
         save: () => {
@@ -192,17 +182,12 @@ export function WebSessionCreation({
           } catch {
             return false
           }
-          setPending((current) => [
-            ...current.filter((item) => item.sessionID !== input.sessionID),
-            input,
-          ])
           return true
         },
       })
       if (connection.signal.aborted) return
       const first = readWebComposer(libraryID, input.sessionID).pending[0]
       if (first) {
-        setStatus(retry ? "正在核对首条消息…" : "正在发送首条消息…")
         const receipt = await submitOrdinaryPrompt(connection, first, {
           retry,
           signal: connection.signal,
@@ -219,10 +204,14 @@ export function WebSessionCreation({
         saveWebDraft(libraryID, input.sessionID, "", [])
       }
       localStorage.removeItem(storageKey)
-      setPending((current) => current.filter((item) => item.sessionID !== input.sessionID))
       onCreated(desktopSessionRecord(result.session), ownerRevision)
       setStatus("")
     } catch (error) {
+      if (error instanceof SessionModelError && pendingId && !connection.signal.aborted) {
+        localStorage.removeItem(prefix + pendingId)
+        for (const item of readWebComposer(libraryID, pendingId).pending) clearWebSubmission(libraryID, pendingId, item.id)
+        saveWebDraft(libraryID, pendingId, "", [])
+      }
       if (!connection.signal.aborted)
         setStatus(error instanceof Error ? error.message : String(error))
     } finally {
@@ -234,19 +223,6 @@ export function WebSessionCreation({
   return (
     <details className="mt-3">
       <summary className="cursor-pointer px-2 py-1 text-sm">新建会话</summary>
-      {pending.map((input) => (
-        <div key={input.sessionID} className="py-1">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={busy || !canRecover}
-            onClick={() => void create(input)}
-          >
-            核对原创建请求
-          </Button>
-        </div>
-      ))}
       <form
         className="grid gap-2 p-2 text-sm"
         onDrop={(event) => {

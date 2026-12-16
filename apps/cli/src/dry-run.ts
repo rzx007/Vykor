@@ -65,8 +65,6 @@ export interface DryRunOptions {
   model?: string;
   provider?: string;
   permissionMode?: string;
-  workMode?: string;
-  plan?: boolean;
   dangerouslySkipPermissions?: boolean;
   baseUrl?: string;
   apiFormat?: string;
@@ -87,7 +85,6 @@ export interface DryRunReport {
   apiFormat: string;
   permissionMode: string;
   approvalMode: string;
-  workMode: string;
   toolCount: number;
   mcpServers: McpServerSummary[];
   skillCount: number;
@@ -193,7 +190,6 @@ export async function runDryRun(settings: Settings, options: DryRunOptions): Pro
   console.log(`${label("baseURL")}${chalk.white(report.baseURL)}`);
   console.log(`${label("apiFormat")}${chalk.white(report.apiFormat)}`);
   console.log(`${label("approval")}${chalk.white(report.approvalMode)}`);
-  console.log(`${label("work mode")}${chalk.white(report.workMode)}`);
   console.log(`${label("tools")}${chalk.white(String(report.toolCount))}`);
   console.log(`${label("skills")}${chalk.white(String(report.skillCount))}`);
   console.log(`${label("plugins")}${chalk.white(report.pluginsEnabled ? "enabled" : "disabled")}`);

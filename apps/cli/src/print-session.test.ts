@@ -467,7 +467,7 @@ describe("runPrintSession", () => {
     stderrSpy.mockRestore();
   });
 
-  it("writes independent approval/work modes and maxTurns into createSession metadata", async () => {
+  it("writes approval mode and maxTurns into createSession metadata", async () => {
     const createSession = vi.fn(async () => ({
       id: "s1",
       cwd: "/tmp",
@@ -527,7 +527,7 @@ describe("runPrintSession", () => {
       {
         model: "m",
         cwd: "/tmp",
-        permissionMode: "plan",
+        permissionMode: "auto_review",
         coordinator: true,
         maxTurns: 7,
         systemPrompt: "be brief",
@@ -544,8 +544,7 @@ describe("runPrintSession", () => {
       metadata: {
         runtime: {
           model: "m",
-          approvalMode: "ask",
-          workMode: "plan",
+          approvalMode: "auto_review",
           maxTurns: 7,
           systemPrompt: "be brief",
           allowedTools: ["Read", "Glob"],

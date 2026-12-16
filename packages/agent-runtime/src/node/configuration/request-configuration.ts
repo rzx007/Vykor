@@ -90,10 +90,8 @@ function assertValidRequestConfiguration(configuration: AgentRequestConfiguratio
   if (configuration.fastMode !== undefined && typeof configuration.fastMode !== "boolean") {
     throw new Error("fastMode must be a boolean");
   }
-  for (const field of ["systemPrompt", "settingsPrompt"] as const) {
-    if (configuration[field] !== undefined && typeof configuration[field] !== "string") {
-      throw new Error(`${field} must be a string`);
-    }
+  if (configuration.systemPrompt !== undefined && typeof configuration.systemPrompt !== "string") {
+    throw new Error("systemPrompt must be a string");
   }
 }
 

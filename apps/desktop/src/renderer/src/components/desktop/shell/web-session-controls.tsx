@@ -80,7 +80,7 @@ export function WebSessionControls({
       try {
         refreshRecords()
       } catch {
-        setStatus("无法读取原请求记录，请核对历史结果。")
+        setStatus("无法恢复上次操作，请重新打开聊天。")
       }
     }
     refresh()
@@ -158,7 +158,7 @@ export function WebSessionControls({
   async function runOperation(record: WebSessionOperation, retry: boolean): Promise<string> {
     signal.throwIfAborted()
     if (retry && !record.input.recovery && !("libraryID" in record.input && record.input.libraryID))
-      throw new Error("原请求缺少原会话库，请保留记录并核对结果。")
+      throw new Error("无法恢复这次操作，请回到原聊天重试。")
     if (record.kind === "fork") {
       const fork = await write("session.fork", (client, _target, options) =>
         client.fork(record.input, options)
@@ -166,7 +166,7 @@ export function WebSessionControls({
       signal.throwIfAborted()
       await confirm(record)
       if (!signal.aborted) onCreated?.(desktopSessionRecord(fork))
-      return "分支已核实"
+      return "已创建分支"
     }
     if (record.kind === "edit") {
       if (!view.inputs.some((input) => input.id === record.input.id))
@@ -175,7 +175,7 @@ export function WebSessionControls({
       await confirm(record)
       if (!signal.aborted && editing && editing.libraryID === record.libraryID && sameWebOperationIntent(editing, record))
         clearEditing(editing)
-      return "编辑已受理"
+      return "已提交修改"
     }
     if (retry) {
       const receipt = await connection.goalRequest(
@@ -192,12 +192,12 @@ export function WebSessionControls({
         setGoal(latest)
         await confirm(record)
         return receipt.status === "completed"
-          ? "目标请求已核实"
-          : "原目标请求已核实失败，已读取最新目标，可修正后重新提交。"
+          ? "目标已更新"
+          : "目标已变化，请根据最新内容重新提交。"
       }
       // Pending may mean dispatch-retry; only the daemon can resume it safely under the original ID.
       if (receipt && receipt.status !== "pending")
-        throw new Error("原目标请求状态未知，请稍后核对。")
+        throw new Error("目标暂未更新，请稍后重试。")
     }
     const next =
       record.kind === "goal.create"
@@ -208,7 +208,7 @@ export function WebSessionControls({
     signal.throwIfAborted()
     setGoal(next)
     await confirm(record)
-    return "目标请求已核实"
+    return "目标已更新"
   }
   const submitOperation = (build: () => WebSessionOperation) =>
     action(async () => {
@@ -410,23 +410,6 @@ export function WebSessionControls({
                     </option>
                     <option value="ask">每次询问</option>
                     <option value="full_access">完全访问</option>
-                  </select>
-                </label>
-                <label>
-                  工作模式{" "}
-                  <select
-                    aria-label="工作模式"
-                    disabled={busy}
-                    defaultValue=""
-                    onChange={(event) =>
-                      void configuration({ workMode: event.target.value as "plan" | "execute" })
-                    }
-                  >
-                    <option value="" disabled>
-                      选择工作方式
-                    </option>
-                    <option value="plan">规划</option>
-                    <option value="execute">执行</option>
                   </select>
                 </label>
                 <label>
@@ -682,7 +665,7 @@ export function WebSessionControls({
           {usage && <p>{usage}</p>}
         </div>
       </details>
-      {records.map((record) => (
+      {!busy && records.map((record) => (
         <div
           key={record.kind + webOperationID(record)}
           data-operation-id={webOperationID(record)}
@@ -692,7 +675,7 @@ export function WebSessionControls({
             {record.kind === "edit"
               ? selectComposerDocumentText(composerDocument(record.input.items))
               : record.kind === "fork"
-                ? "分支结果待核对"
+                ? "聊天分支"
                 : record.kind === "goal.action"
                   ? record.input.action
                   : record.input.objective}
@@ -700,14 +683,13 @@ export function WebSessionControls({
           <Button
             size="sm"
             variant="outline"
-            disabled={busy}
             onClick={() => void action(() => runOperation(record, true))}
           >
             {record.kind === "edit"
-              ? "核对原编辑"
+              ? "重试编辑"
               : record.kind === "fork"
-                ? "核对原分支"
-                : "核对原目标请求"}
+                ? "重试创建分支"
+                : "重试目标操作"}
           </Button>
         </div>
       ))}

@@ -374,6 +374,7 @@ function validateStagedRestore(
     : undefined;
   const database = new SessionStore({ path: databaseTarget.stagePath });
   try {
+    database.conversations.validateDurableHistory();
     if (notesPath) {
       const noteTarget = targets.find(target => target.finalPath === notesPath);
       if (!noteTarget) throw new Error("Note restore is incomplete");

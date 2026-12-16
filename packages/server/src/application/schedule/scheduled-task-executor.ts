@@ -115,8 +115,7 @@ export class ScheduledTaskExecutor {
       const admission = await this.options.sessionInteractions.admitPrompt(session!.id, {
         id: `scheduled-input:${scheduledRun.id}`,
         items: [{ type: "text", text: scheduledPrompt(task) }], delivery: "queue",
-        metadata: { source: "scheduled_task", scheduledTaskId: task.id, scheduledRunId: scheduledRun.id, scheduledFor: scheduledRun.scheduledFor },
-        runMetadata: { source: "scheduled_task", scheduledTaskId: task.id, scheduledRunId: scheduledRun.id },
+        scheduledRun,
       });
       if (!admission.run) throw new Error("Scheduled task Agent runtime is unavailable");
       const result = await this.options.runControl.awaitRun(session!.id, admission.run.id);

@@ -1,123 +1,99 @@
 // @vitest-environment jsdom
 
+import { VykorApiError } from "@rzx/client"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 vi.mock("@renderer/stores/desktop-session/sidebar-query", () => ({ useSidebarConnection: () => connection }))
 let connection: { signal: AbortSignal; platform: unknown }
-import { PersonalizationSettings } from "../personalization-settings"
-vi.mock("@renderer/stores/desktop-session", () => ({
-  useDesktopSessionStore: (select: (state: unknown) => unknown) => select({ projects: [] }),
-}))
-const memoryConfiguration = {
-  managementAvailable: true,
-  effective: {
-    enabled: true,
-    autoExtractEnabled: true,
-    sessionMemoryEnabled: true,
-    autoDreamEnabled: false,
-    autoDreamMinHours: 24,
-    autoDreamMinSessions: 5,
-  },
-  configured: {
-    enabled: true,
-    autoExtractEnabled: true,
-    sessionMemoryEnabled: true,
-    autoDreamEnabled: false,
-    autoDreamMinHours: 24,
-    autoDreamMinSessions: 5,
-  },
-  sources: {
-    enabled: "用户默认",
-    autoExtractEnabled: "用户默认",
-    sessionMemoryEnabled: "用户默认",
-    autoDreamEnabled: "用户默认",
-  },
-  rules: [],
-  entries: [],
-  consolidation: { lastConsolidatedAt: null, status: "unknown" },
+import { GlobalInstructionsSettings } from "../personalization-settings"
+import { PersonalTextEditor } from "../personal-text-editor"
+
+let container: HTMLDivElement
+let root: Root
+
+beforeEach(() => {
+  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  container = document.createElement("div")
+  document.body.append(container)
+  root = createRoot(container)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  container.remove()
+})
+
+function configure(system: Record<string, unknown>) {
+  connection = { signal: new AbortController().signal, platform: { system } }
 }
 
-const snapshot = {
-  notificationMode: "when_unfocused",
-  agentEnvironment: "native",
-  showReasoning: true,
-  browserDeveloperMode: false,
-  restartRequired: false,
-  defaultOpenerId: null,
-  defaultTerminalShellId: null,
-  systemPrompt: "原来的指令",
-  memoryEnabled: true,
-  autoExtractEnabled: true,
-  wslSupported: false,
-} as const
+function button(label: string) {
+  return [...container.querySelectorAll("button")].find(element => element.textContent?.trim() === label)!
+}
 
-describe("PersonalizationSettings", () => {
-  let container: HTMLDivElement
-  let root: Root
-  const updateCustomInstructions = vi.fn(async ({ systemPrompt }: { systemPrompt: string }) => ({
-    ...snapshot,
-    systemPrompt,
-  }))
-  const updateMemorySettings = vi.fn(
-    async ({ value }: { value: typeof memoryConfiguration.effective }) => ({
-      ...memoryConfiguration,
-      effective: value,
-      configured: value,
-    })
+function textarea(name: string) {
+  return container.querySelector<HTMLTextAreaElement>(`[aria-label="${name}"]`)!
+}
+
+function typeInto(element: HTMLTextAreaElement, value: string) {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(element, value)
+  element.dispatchEvent(new Event("input", { bubbles: true }))
+}
+
+it("previews SOUL and old workbench instructions and saves an unchanged SOUL into AGENTS", async () => {
+  const path = "/config/AGENTS.md"
+  const saveGlobalInstructions = vi.fn(async () => ({ path, source: "global", content: "旧人格", revision: "r2", legacy: null }))
+  configure({
+    preferences: async () => ({ systemPrompt: "旧工作台指令" }),
+    globalInstructions: async () => ({ path, source: "legacy", content: "旧人格", revision: "r1", legacy: null }),
+    saveGlobalInstructions,
+  })
+  await act(async () => root.render(<GlobalInstructionsSettings />))
+  expect(textarea("全局指令内容").value).toBe("旧人格")
+  expect(textarea("旧工作台自定义指令").value).toBe("旧工作台指令")
+  await act(async () => button("保存到 AGENTS.md").click())
+  expect(saveGlobalInstructions).toHaveBeenCalledWith(
+    { content: "旧人格", expectedRevision: "r1" }, { signal: expect.any(AbortSignal) },
   )
+  expect(container.textContent).toContain("已保存")
+})
 
-  beforeEach(() => {
-    ;(
-      globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
-    ).IS_REACT_ACT_ENVIRONMENT = true
-    container = document.createElement("div")
-    document.body.append(container)
-    root = createRoot(container)
-    connection = {
-      signal: new AbortController().signal,
-      platform: { system: { personalization: async () => memoryConfiguration, updatePersonalization: updateMemorySettings,
-        preferences: async () => snapshot, updatePreferences: updateCustomInstructions,
-      } },
-    }
+it("preserves a conflicting memory draft and rereads the version before saving", async () => {
+  const path = "/config/USER.md"
+  let stored = { path, content: "旧记忆", revision: "r1" }
+  const savePersonalMemory = vi.fn(async ({ content, expectedRevision }: { content: string; expectedRevision: string }) => {
+    if (expectedRevision !== stored.revision) throw new VykorApiError("Conflict", 409, null)
+    return stored = { ...stored, content, revision: "r3" }
   })
+  configure({ personalMemory: async () => stored, savePersonalMemory })
+  await act(async () => root.render(<PersonalTextEditor kind="memory" />))
+  await act(async () => typeInto(textarea("个人记忆内容"), "我的草稿"))
+  stored = { ...stored, content: "并发写入的记忆", revision: "r2" }
+  await act(async () => button("保存").click())
+  expect(textarea("个人记忆内容").value).toBe("我的草稿")
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("请重新读取")
+  expect(button("保存").disabled).toBe(true)
+  await act(async () => button("重新读取").click())
+  expect(textarea("个人记忆内容").value).toBe("我的草稿")
+  expect(textarea("当前已保存内容").value).toBe("并发写入的记忆")
+  await act(async () => button("清空个人记忆").click())
+  await act(async () => button("保存").click())
+  expect(savePersonalMemory).toHaveBeenLastCalledWith({ content: "", expectedRevision: "r2" }, { signal: expect.any(AbortSignal) })
+})
 
-  afterEach(() => {
-    act(() => root.unmount())
-    container.remove()
-    vi.clearAllMocks()
-  })
-
-  it("loads the memory switches and persists an explicit change", async () => {
-    await act(async () => root.render(<PersonalizationSettings />))
-    const toggle = container.querySelector<HTMLElement>('[aria-label="项目长期记忆"]')!
-    expect(toggle.getAttribute("aria-checked")).toBe("true")
-    await act(async () => toggle.click())
-    expect(updateMemorySettings).toHaveBeenCalledWith({
-      projectId: undefined,
-      value: { ...memoryConfiguration.effective, enabled: false },
-      expected: memoryConfiguration.configured,
-    }, { signal: connection.signal })
-  })
-
-  it("opens the current custom instructions and saves the edited text", async () => {
-    await act(async () => root.render(<PersonalizationSettings />))
-    await act(async () =>
-      container.querySelector<HTMLButtonElement>('[aria-label="编辑自定义指令"]')!.click()
-    )
-    const textarea = container.querySelector<HTMLTextAreaElement>('[aria-label="自定义指令内容"]')!
-    expect(textarea.value).toBe("原来的指令")
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set
-      setter?.call(textarea, "先说结论")
-      textarea.dispatchEvent(new Event("input", { bubbles: true }))
-    })
-    await act(async () => {
-      Array.from(container.querySelectorAll("button"))
-        .find((button) => button.textContent === "保存")!
-        .click()
-    })
-    expect(updateCustomInstructions).toHaveBeenCalledWith({ systemPrompt: "先说结论" }, { signal: connection.signal })
-  })
+it("drops the old draft and ignores results after a backend change", async () => {
+  const oldSave = vi.fn(async () => ({ path: "/old/USER.md", content: "旧草稿", revision: "r2" }))
+  const newSave = vi.fn()
+  configure({ personalMemory: async () => ({ path: "/old/USER.md", content: "旧后台", revision: "r1" }), savePersonalMemory: oldSave })
+  await act(async () => root.render(<PersonalTextEditor kind="memory" />))
+  await act(async () => typeInto(textarea("个人记忆内容"), "旧草稿"))
+  const next = { path: "/new/USER.md", content: "新后台", revision: "r1" }
+  configure({ personalMemory: async () => next, savePersonalMemory: newSave })
+  await act(async () => root.render(<PersonalTextEditor kind="memory" />))
+  expect(textarea("个人记忆内容").value).toBe("新后台")
+  expect(button("保存").disabled).toBe(true)
+  expect(oldSave).not.toHaveBeenCalled()
+  expect(newSave).not.toHaveBeenCalled()
 })

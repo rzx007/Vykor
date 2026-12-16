@@ -1,5 +1,5 @@
 import type {HostedAgent} from "@vykor/agent-runtime";
-import { assembleContextUsageSnapshot, createTip, messagesToLedgerSegments, toolSchemasToLedgerSegments, type ContextUsageSnapshot, type ToolSchemaInput } from "@vykor/core";
+import { assembleContextUsageSnapshot, createTip, messagesToLedgerSegments, toolSchemasToLedgerSegments, type ContextUsageSnapshot, type ToolSchemaInput } from "@vykor/core/context-budget";
 import { type ToolRegistrationSource } from "@vykor/agent-contracts";
 import { type ContextLedgerSegment, type Message } from "@vykor/agent-contracts";
 import { type Settings } from "@vykor/host-config";
@@ -164,7 +164,6 @@ export async function assembleSessionContextUsage(
   input: AssembleSessionContextUsageInput,
 ): Promise<ContextUsageSnapshot> {
   const rebuiltPromptSegments = await buildPromptLedgerSegments({
-    customPrompt: input.settings.systemPrompt,
     cwd: input.cwd,
     permissionMode: input.settings.permission.mode,
     fastMode: input.settings.fastMode,

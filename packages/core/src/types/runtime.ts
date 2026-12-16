@@ -74,8 +74,6 @@ export interface QueryEngineOptions {
     /** Serialized deferred definitions (name, description, schema). Default: 32 KiB. */
     minSchemaBytes?: number;
   };
-  /** Current runtime permission owner; omitted when mode tools are unsupported. */
-  setPlanMode?: import("@vykor/agent-contracts").ToolContext["setPlanMode"];
   /** Exact tool definitions validated by the host as trusted builtin replacements. */
   trustedToolOverrides?: ReadonlyMap<string, import("@vykor/agent-contracts").ToolDefinition>;
   /** Host-provided Run prompt. With a View, takes precedence over systemPrompt/setSystemPrompt(). */

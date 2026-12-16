@@ -26,7 +26,7 @@ async function withKnowledge(run: (tool: ToolDefinition, cwd: string, registry: 
   try {
     const validation = await validateNativePlugin(pluginRoot);
     expect(validation.status, JSON.stringify(validation.diagnostics)).toBe("valid");
-    expect(requestedPluginPermissions(validation.plugin!.manifest)).toEqual(expect.arrayContaining([
+    expect(requestedPluginPermissions(validation.plugin!.manifest, validation.plugin!.desktop)).toEqual(expect.arrayContaining([
       "filesystem:read", "network:api.openalex.org", "tool:filesystem:read", "tool:network:api.openalex.org",
     ]));
     const plugin = await loadNativePlugin(validation.plugin!);

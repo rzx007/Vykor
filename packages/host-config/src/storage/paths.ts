@@ -27,6 +27,7 @@ export interface UserDataPaths {
   frecencyFilePath: string;
   runtimeEnvironmentSecretsFilePath: string;
   soulFilePath: string;
+  globalInstructionsFilePath: string;
   userProfileFilePath: string;
   sessionRuntimeDir: string;
   sessionsDatabasePath: string;
@@ -104,6 +105,7 @@ function buildUserDataPaths(dataRoot: string, dataDir: string): UserDataPaths {
     frecencyFilePath: join(dataRoot, "frecency.json"),
     runtimeEnvironmentSecretsFilePath: join(dataRoot, "runtime-environment-secrets.json"),
     soulFilePath: join(dataRoot, "SOUL.md"),
+    globalInstructionsFilePath: join(dataRoot, "AGENTS.md"),
     userProfileFilePath: join(dataRoot, "USER.md"),
     sessionRuntimeDir,
     sessionsDatabasePath: join(sessionRuntimeDir, "sessions.db"),
@@ -323,6 +325,10 @@ export function getRuntimeEnvironmentSecretsFilePath(): string {
 
 export function getSoulFilePath(): string {
   return resolvePaths().soulFilePath;
+}
+
+export function getGlobalInstructionsFilePath(): string {
+  return resolvePaths().globalInstructionsFilePath;
 }
 
 export function getUserProfileFilePath(): string {

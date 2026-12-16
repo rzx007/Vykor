@@ -1,8 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { homedir } from "node:os";
 import { clearTimeout, setTimeout } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { isAbsolute, relative, sep } from "node:path";
 import { isHiddenManagedProjectPath } from "@vykor/host-config/paths";
 import {
   DESKTOP_SESSION_ORIGIN,
@@ -88,16 +87,6 @@ export function isSessionReadPath(path: string): boolean {
 
 export function sessionWriteOperation(path: string): SessionWriteOperation | undefined {
   return sessionWritePaths.find(([pattern]) => pattern.test(path))?.[1];
-}
-
-export function isHiddenSidebarProject(path: string): boolean {
-  if (isHiddenManagedProjectPath(path)) return true;
-  const homes = [homedir(), process.env.OneDrive, process.env.OneDriveCommercial];
-  return homes.some(home => {
-    if (!home || !isAbsolute(home)) return false;
-    const [day = "", slot = "", extra] = relative(join(home, "Documents", "Vykor"), path).split(sep);
-    return extra === undefined && /^\d{4}-\d{2}-\d{2}$/.test(day) && /^x[1-9]\d*$/.test(slot);
-  });
 }
 
 function digest(token: string): string {
@@ -435,7 +424,7 @@ export class SessionAccess {
 
   private projectForCreation(scope: Scope, projectId: string): ProjectRecord | undefined {
     return this.projectsInScope(scope).find(project => project.id === projectId && !project.archivedAt &&
-      !isHiddenSidebarProject(project.path));
+      !isHiddenManagedProjectPath(project.path));
   }
 
   canCreateOutsideProject(request: Request): boolean {
@@ -515,7 +504,7 @@ export class SessionAccess {
 
   permitsDesktopProjectPath(request: Request, cwd: string): boolean {
     return this.scopedProjects(request).some(project =>
-      !project.archivedAt && !isHiddenSidebarProject(project.path) &&
+      !project.archivedAt && !isHiddenManagedProjectPath(project.path) &&
       isAbsolute(cwd) && relative(project.path, cwd) === "");
   }
 

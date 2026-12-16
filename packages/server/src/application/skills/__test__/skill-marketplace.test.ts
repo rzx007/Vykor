@@ -70,6 +70,31 @@ async function setup(options: { corrupt?: boolean } = {}) {
   };
 }
 
+it("installs a root-layout local ZIP and preserves a different same-name skill", async () => {
+  const { service, configDir, projectPath, name } = await setup();
+  const personal = { scope: "personal" } as const;
+  const path = join(configDir, "skills", name, "SKILL.md");
+
+  await expect(service.installArchive(zip, personal)).resolves.toMatchObject({
+    name, scope: "personal", status: "installed", path,
+  });
+  await expect(service.installArchive(zip, personal)).resolves.toMatchObject({ status: "already-installed" });
+
+  const guide = join(configDir, "skills", name, "references", "guide.md");
+  await writeFile(guide, "local edit");
+  await expect(service.installArchive(zip, personal)).rejects.toThrow(/同名技能.*内容/);
+  expect(await readFile(guide, "utf8")).toBe("local edit");
+
+  const project = { scope: "project", projectPath } as const;
+  const alternate = join(projectPath, ".vykor", "skills", "manual.md");
+  const content = `---\nname: ${name}\n---\nExisting skill.\n`;
+  await mkdir(join(projectPath, ".vykor", "skills"), { recursive: true });
+  await writeFile(alternate, content);
+  await expect(service.installArchive(zip, project)).rejects.toThrow(/同名技能/);
+  expect(await readFile(alternate, "utf8")).toBe(content);
+  expect((await service.list()).skills.map((skill) => skill.path)).toEqual([alternate, path]);
+});
+
 it("installs complete skills into either scope, updates and uninstalls copies independently", async () => {
   const { service, install, projectPath, configDir, name, selection, updateCatalog } = await setup();
   expect(await service.listMarketplace()).toMatchObject([{ id: name, version: "1.0.0" }]);

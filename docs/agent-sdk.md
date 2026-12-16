@@ -58,7 +58,7 @@ import { createAgentKernel, createBasicAgentKernelRuntime } from "@vykor/agent-r
 import type { StreamingMessageClient, ToolDefinition } from "@vykor/agent-contracts";
 
 async function createEmbeddedAgent(client: StreamingMessageClient, tools: readonly ToolDefinition[]) {
-  const engine = createBasicAgentKernelRuntime({ client, model: "chosen-model", tools });
+  const engine = createBasicAgentKernelRuntime({ client, model: "chosen-model" });
   return createAgentKernel({
     cwd: "/workspace", engine,
     effects: { requestPermission: async () => ({ status: "denied" }) },
@@ -70,7 +70,9 @@ async function createEmbeddedAgent(client: StreamingMessageClient, tools: readon
 }
 ```
 
-默认 Node 工厂仍直接返回可执行 Agent；宿主功能通过独立的 `agent.host` 使用：
+工具只需登记在 `prepare()` 返回的本次运行绑定中。运行时先核实这份工具绑定，再把消息交给查询引擎。 [生产调用顺序](./agent-runtime-framework-architecture.md#一次-submitmessage)
+
+默认 Node 工厂直接返回可执行 Agent。宿主功能通过 `agent.host` 使用。
 
 | 入口 | 职责 |
 | --- | --- |

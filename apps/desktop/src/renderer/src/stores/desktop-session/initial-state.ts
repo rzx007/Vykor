@@ -54,6 +54,7 @@ export function createInitialState(): Omit<
 > {
   return {
     loadStatus: "idle" as const,
+    modelCatalogStatus: "idle" as const,
     composerRecoveryReady: false,
     sidebarScope: undefined,
     goalsBySession: {},
@@ -69,9 +70,10 @@ export function createInitialState(): Omit<
     defaultPermissionMode: "ask" as const,
     selectedModel: null,
     selectedProvider: null,
+    newSessionModelSelection: null,
     selectedPermissionMode: "ask" as const,
-    selectedWorkMode: "execute" as const,
-    newSessionModes: {},
+    lastPermissionMode: undefined,
+    newSessionPermissionMode: undefined,
     pendingModeChanges: {},
     selectedEffort: null,
     workspaceMode: "project" as const,

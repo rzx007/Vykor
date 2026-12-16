@@ -199,16 +199,6 @@ function AppInner({ config }: { config: FrontendConfig }) {
         return true;
       }
 
-      // /plan — toggle plan mode
-      if (line.trim() === "/plan") {
-        const isPlan = session.status.work_mode === "plan";
-        session.sendRequest({
-          type: "submit_line",
-          line: isPlan ? "/plan off" : "/plan on",
-        });
-        return true;
-      }
-
       const coordinatorMatch = line.trim().match(/^\/coordinator(?:\s+(on|off|status))?$/);
       if (coordinatorMatch) {
         const currentMode = String(session.status.session_mode ?? "direct");

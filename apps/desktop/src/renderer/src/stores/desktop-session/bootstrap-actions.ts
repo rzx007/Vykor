@@ -7,7 +7,7 @@ import {
   type DesktopSessionHostInfo,
   type DesktopWorkspaceMode,
 } from "@shared/session-types"
-import { normalizeDesktopAttachmentSupport, resolveDesktopAttachmentSupport } from "@shared/attachment-types"
+import { disabledDesktopAttachmentSupport, normalizeDesktopAttachmentSupport, resolveDesktopAttachmentSupport } from "@shared/attachment-types"
 
 import {
   beginScopedOperation,
@@ -15,8 +15,9 @@ import {
   failScopedOperation,
   removeScopedOperation,
 } from "./error-state"
-import { resolveInitialProject, sessionProvider, sortSessions } from "./helpers"
-import { clearPersistedActiveSessionId, readPersistedActiveSessionId } from "./persistence"
+import { resolveInitialProject, sortSessions } from "./helpers"
+import { createModelCatalog, mostRecentSessionSelection } from "./model-catalog"
+import { clearPersistedActiveSessionId, readPersistedActiveSessionId, readLastPermissionMode, writeLastPermissionMode } from "./persistence"
 import type { BootstrapActions, DesktopSessionState, DesktopStoreContext } from "./types"
 import { createInitialState } from "./initial-state"
 import { clearComposerRecovery, readComposerRecovery } from "./composer-recovery"
@@ -31,6 +32,7 @@ import { selectActiveSessionRecord } from "./selectors"
 const emptySidebarScope = { sessions: new Set<string>(), projects: new Set<string>() }
 export function createBootstrapActions(context: DesktopStoreContext): BootstrapActions {
   const { get, set } = context
+  const modelCatalog = createModelCatalog(context)
   let generation = 0
   let runtimeGeneration = 0
   let storageGeneration = 0
@@ -84,7 +86,6 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
 
   const refresh = async (initial = false, initialHost?: DesktopSessionHostInfo, sidebarOnly = false): Promise<void> => {
     const revision = ++generation
-    const runtimeRevision = sidebarOnly ? undefined : ++runtimeGeneration
     const dataRootGeneration = storageGeneration
     const restoredSessionId = initial ? readPersistedActiveSessionId() : null
     const operationId = globalThis.crypto.randomUUID()
@@ -109,42 +110,46 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
       if (revision !== generation || dataRootGeneration !== storageGeneration) return
       if ("retryableError" in descriptor) throw new TypeError(descriptor.retryableError)
       if (closed.has(descriptor.connectionId)) throw new TypeError("后台窗口连接已关闭。")
+      const previousConnection = sidebarQuery.connection
       const connection = sidebarQuery.connect(descriptor)
       const directoryCursor = get().activity.cursor
       const listsReady = connection.list(host)
-      const runtimeReady = sidebarOnly ? undefined : listsReady.then(async lists => {
-        const stateAtSelection = get()
-        const selected = stateAtSelection.selectedProject
-        const project = stateAtSelection.workspaceMode === "project" && !stateAtSelection.selectedProject?.localOnly
-          ? lists.projects.find(item => item.id === selected?.id) : undefined
-        const access = await connection.writeAccess()
-        const fallback = project ?? (!access.outsideProject ? lists.projects[0] : undefined)
-        const [catalog, capabilities] = await Promise.all([
-          connection.models(fallback ? { projectId: fallback.id } : {}),
-          connection.capabilities(),
-        ])
-        if (connection.signal.aborted || runtimeRevision !== runtimeGeneration || dataRootGeneration !== storageGeneration) return
-        const models = catalog.models.map(({ provider, providerLabel, ...model }) => ({
-          ...model, provider: providerLabel ?? provider, providerName: provider,
-        }))
-        const defaultModel = catalog.model ?? null
-        const defaultProvider = catalog.provider ?? null
-        const defaultPermissionMode = normalizeApprovalMode(catalog.approvalMode) ?? "ask"
-        const state = get()
-        const recent = mostRecentSessionSelection({ models, sessions: state.sessions })
-        set({
-          models,
-          attachmentSupport: resolveDesktopAttachmentSupport(capabilities, { isPackaged: false, forceDisable: host.attachmentsDisabled === true }),
-          defaultModel,
-          defaultProvider,
-          defaultPermissionMode,
-          ...(!state.activeSessionId ? {
-            selectedModel: recent.model ?? defaultModel,
-            selectedProvider: recent.provider ?? defaultProvider,
-            selectedPermissionMode: state.newSessionModes.permissionMode ?? defaultPermissionMode,
-          } : {}),
+      let runtimeReady: Promise<unknown> | undefined
+      if (!sidebarOnly || connection !== previousConnection) {
+        const runtimeRevision = ++runtimeGeneration
+        const isCurrent = () => !connection.signal.aborted &&
+          runtimeRevision === runtimeGeneration && dataRootGeneration === storageGeneration
+        if (connection !== previousConnection) {
+          set({ lastPermissionMode: undefined, newSessionPermissionMode: undefined })
+          modelCatalog.reset("loading")
+        } else if (get().modelCatalogStatus === "error") modelCatalog.reset("loading")
+        const modelsReady = Promise.all([listsReady, connection.writeAccess()]).then(([, access]) => {
+          if (!isCurrent()) return
+          if (connection !== previousConnection) {
+            const choice = get().lastPermissionMode
+            if (choice) writeLastPermissionMode(access.libraryID, choice)
+            else {
+              const lastPermissionMode = readLastPermissionMode(access.libraryID)
+              if (lastPermissionMode) set(state => ({
+                lastPermissionMode,
+                newSessionPermissionMode: state.newSessionPermissionMode ?? lastPermissionMode,
+                ...(!state.activeSessionId && !state.newSessionPermissionMode && { selectedPermissionMode: lastPermissionMode }),
+              }))
+            }
+          }
+          return modelCatalog.useVerifiedAccess(connection, access, host.outsideProjectWorkspaceRoot)
+        }).catch(error => {
+          if (isCurrent() && (!isRetryableSessionConnectionError(error) || get().modelCatalogStatus !== "ready"))
+            modelCatalog.reset("error")
         })
-      }).catch(() => undefined)
+        const attachmentsReady = connection.capabilities({ reuseHandshake: true }).then(capabilities => {
+          if (!isCurrent()) return
+          set({
+            attachmentSupport: resolveDesktopAttachmentSupport(capabilities, { isPackaged: false, forceDisable: host.attachmentsDisabled === true }),
+          })
+        }).catch(() => undefined)
+        runtimeReady = Promise.all([modelsReady, attachmentsReady])
+      }
       const received = await listsReady
       if (revision !== generation || dataRootGeneration !== storageGeneration || connection.signal.aborted) return
       set(state => {
@@ -160,8 +165,9 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
           defaultPermissionMode: state.defaultPermissionMode,
           outsideProjectWorkspaceRoot: host.outsideProjectWorkspaceRoot,
         }
+        const explicit = state.newSessionModelSelection
         const next = sidebarOnly ? { ...lists, loadStatus: "ready" as const }
-          : applyBootstrapData(data, state.selectedProject, state.workspaceMode, null, null)
+          : applyBootstrapData(data, state.selectedProject, state.workspaceMode, explicit?.model ?? null, explicit?.provider ?? null)
         return {
           ...next,
           sidebarScope: {
@@ -172,9 +178,10 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
             selectedModel: state.selectedModel,
             selectedProvider: state.selectedProvider,
             selectedPermissionMode: state.selectedPermissionMode,
-          } : {}),
+          } : state.newSessionPermissionMode ? { selectedPermissionMode: state.newSessionPermissionMode } : {}),
         }
       })
+      if (!runtimeReady) void modelCatalog.refresh()
       const lists = received
       if (lists.projects.length) {
         void (async () => {
@@ -217,6 +224,7 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
       if (revision !== generation || dataRootGeneration !== storageGeneration) return
       const message = errorMessage(error)
       sidebarQuery.disconnect(message)
+      modelCatalog.reset("idle")
       set(state => ({
         loadStatus: "error",
         sidebarScope: emptySidebarScope,
@@ -272,9 +280,13 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
     }
 
     requestRecovery = scheduleReconnect
-    const clearLists = (): void => set({
-      sidebarScope: emptySidebarScope, projects: [], sessions: [], archivedSessions: [],
-    })
+    const clearLists = (): void => {
+      modelCatalog.reset("idle")
+      set({
+        sidebarScope: emptySidebarScope, projects: [], sessions: [], archivedSessions: [],
+        attachmentSupport: disabledDesktopAttachmentSupport,
+      })
+    }
 
     const detachSidebar = sidebarQuery.subscribe(() => {
       const connection = sidebarQuery.connection
@@ -348,8 +360,10 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
         const host = await api.hostInfo()
         if (dataRootGeneration !== storageGeneration) return
         set({ outsideProjectWorkspaceRoot: host.outsideProjectWorkspaceRoot })
+        const statusBeforeRead = get().daemonStatus
         void api.daemonStatus().then(daemonStatus => {
-          if (dataRootGeneration === storageGeneration) set({ daemonStatus })
+          if (dataRootGeneration === storageGeneration && get().daemonStatus === statusBeforeRead)
+            set({ daemonStatus })
         }).catch(() => undefined)
         void restoreComposerRecovery()
         void refresh(true, host).catch(() => undefined)
@@ -365,6 +379,7 @@ export function createBootstrapActions(context: DesktopStoreContext): BootstrapA
     restoreComposerRecovery,
     refreshBootstrap: () => refresh(),
     refreshSidebar: () => refresh(false, undefined, true),
+    refreshModelCatalog: () => modelCatalog.refresh(true),
   }
 }
 
@@ -407,21 +422,4 @@ export function applyBootstrapData(
     outsideProjectWorkspaceRoot: data.outsideProjectWorkspaceRoot,
     selectedProject,
   }
-}
-
-function mostRecentSessionSelection(data: Pick<DesktopBootstrapData, "sessions" | "models">): {
-  model: string | null
-  provider: string | null
-} {
-  const latest = data.sessions.reduce<DesktopBootstrapData["sessions"][number] | null>(
-    (current, candidate) =>
-      !current || candidate.updatedAt > current.updatedAt ? candidate : current,
-    null
-  )
-  if (!latest) return { model: null, provider: null }
-  const provider = sessionProvider(latest, null)
-  if (!data.models.some((item) => item.id === latest.model && item.providerName === provider)) {
-    return { model: null, provider: null }
-  }
-  return { model: latest.model, provider }
 }

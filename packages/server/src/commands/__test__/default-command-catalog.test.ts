@@ -28,8 +28,9 @@ describe("createDefaultCommandCatalog", () => {
       const catalog = createDefaultCommandCatalog(minimalSettings());
       const commands = await catalog.list({ cwd: dir });
       expect(commands.map((command) => command.name)).toEqual(
-        expect.arrayContaining(["/commit", "/review", "/plan"]),
+        expect.arrayContaining(["/commit", "/review"]),
       );
+      expect(commands.some((command) => command.name === "/plan")).toBe(false);
       expect(commands.every((command) => command.kind === "template")).toBe(true);
       expect(commands.find((command) => command.name === "/commit")?.source).toBe(
         "bundled",

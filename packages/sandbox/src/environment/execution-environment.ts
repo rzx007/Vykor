@@ -207,6 +207,7 @@ function adaptChildProcess(child: ChildProcess): EnvironmentProcess {
   });
   // Consumers may subscribe to output before starting to wait for completion.
   void result.catch(() => {});
+  const closed = new Promise<void>(resolve => { child.once("close", () => resolve()); });
   return {
     ...(child.pid ? { pid: child.pid } : {}), write: (data) => { child.stdin?.write(data); },
     end: () => { child.stdin?.end(); }, onOutput(listener) {
@@ -219,7 +220,9 @@ function adaptChildProcess(child: ChildProcess): EnvironmentProcess {
       for (const chunk of pendingErrors.splice(0)) listener(chunk);
       return () => errorListeners.delete(listener);
     },
-    wait: () => result, async signal(signal) { signalProcessTree(child, signal === "interrupt" ? "SIGINT" : "SIGKILL"); },
+    wait: () => result,
+    waitForClose: () => closed,
+    async signal(signal) { signalProcessTree(child, signal === "interrupt" ? "SIGINT" : "SIGKILL"); },
   };
 }
 

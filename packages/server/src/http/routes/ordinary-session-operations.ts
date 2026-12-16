@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { isWorkMode, normalizeApprovalMode } from "@vykor/host-config";
 import { isOrdinarySessionReadTarget, type JobReadResult, type SessionRecord } from "@vykor/protocol";
+import type { SkillDefinition } from "@vykor/skills";
 import type { ContextService, ModelService } from "../../application/settings-api.js";
 import type { DaemonControlService } from "../../application/control/index.js";
 import type { SessionCommandService, UpdateSessionCommand } from "../../application/session/session-command-service.js";
@@ -10,12 +11,16 @@ import { sessionSettingsRoot } from "../../runtime/session-settings-root.js";
 import { sessionSidebarRecord, SessionAccessDenied, type SessionAccess } from "../control/session-access.js";
 import { applicationErrorResponse, errorResponse, jsonResponse, readJson } from "../support.js";
 
+const approvalLevels = ["ask", "auto_review", "full_access"];
+
 export function createOrdinarySessionOperationsRoutes(context: {
   access: SessionAccess;
   libraryId: string;
   commands: SessionCommandService;
   sessionHandoff?: SessionHandoffService;
   getSession(id: string): SessionRecord | undefined;
+  projectSkillRoot?(sessionId: string, cwd: string): string | undefined;
+  resolveStandaloneSkills?(cwd: string, projectRoot?: string): readonly SkillDefinition[] | undefined;
   forkReceipt(id: string): string | undefined;
   recordForkReceipt(session: SessionRecord, fingerprint: string): void;
   children(id: string): SessionRecord[];
@@ -124,7 +129,12 @@ export function createOrdinarySessionOperationsRoutes(context: {
       if (!context.contextService?.composerCatalog) return { commands: [], plugins: [], contextUsage: null };
       const lease = sessionId ? context.control.acquireComposerCatalogUsage(sessionId, cwd) : undefined;
       try {
-        const catalog = await context.contextService.composerCatalog({ cwd, ...(lease && sessionId ? { sessionId } : {}) });
+        const projectSkillRoot = sessionId ? context.projectSkillRoot?.(sessionId, cwd) : undefined;
+        const standaloneSkills = context.resolveStandaloneSkills?.(cwd, projectSkillRoot);
+        const catalog = await context.contextService.composerCatalog({ cwd,
+          ...(lease && sessionId ? { sessionId } : {}), ...(projectSkillRoot ? { projectSkillRoot } : {}),
+          ...(standaloneSkills ? { standaloneSkills } : {}),
+        });
         return sessionId && !lease ? { ...catalog, contextUsage: null } : catalog;
       } finally { lease?.release(); }
     }))
@@ -172,14 +182,14 @@ export function createOrdinarySessionOperationsRoutes(context: {
           [pluginAutoSelectionEnabled, clearActivePlugin].some(value => value !== undefined && typeof value !== "boolean") ||
           clearActivePlugin === false && Object.keys(body).length === 2)
           return errorResponse(400, "Invalid ordinary session configuration");
-        const session = context.getSession(id)!;
-        const settings = permissionMode !== undefined || workMode !== undefined
-          ? await context.resolveSettings(sessionSettingsRoot(session)) : undefined;
+        const desktopCanChooseApproval = access.isDesktopPlatformRequest(c.req.raw) &&
+          !access.restrictsDesktopProjects(c.req.raw);
+        const settings = permissionMode !== undefined && !desktopCanChooseApproval
+          ? await context.resolveSettings(sessionSettingsRoot(context.getSession(id)!)) : undefined;
         const mode = (settings?.permission as { mode?: unknown } | undefined)?.mode;
-        const ceiling = normalizeApprovalMode(mode) ?? "ask";
-        const levels = ["ask", "auto_review", "full_access"];
-        if (permissionMode !== undefined && levels.indexOf(permissionMode as string) > levels.indexOf(ceiling) ||
-          workMode === "execute" && mode === "plan")
+        const approvalCeiling = desktopCanChooseApproval ? "full_access" : normalizeApprovalMode(mode) ?? "ask";
+        if (permissionMode !== undefined &&
+          approvalLevels.indexOf(permissionMode as string) > approvalLevels.indexOf(approvalCeiling))
           return errorResponse(403, "That configuration exceeds the current workspace policy");
         const runtime: Record<string, unknown> = {};
         if (typeof model === "string") {
@@ -193,7 +203,7 @@ export function createOrdinarySessionOperationsRoutes(context: {
         if (permissionMode !== undefined) runtime.approvalMode = permissionMode;
         if (workMode !== undefined) runtime.workMode = workMode;
         if (pluginAutoSelectionEnabled !== undefined || clearActivePlugin === true)
-          runtime.pluginAutoSelectionEnabled = clearActivePlugin === true || pluginAutoSelectionEnabled;
+          runtime.pluginAutoSelectionEnabled = pluginAutoSelectionEnabled ?? true;
         const input: UpdateSessionCommand = { metadata: {
           ...(clearActivePlugin === true ? { activePluginId: null } : {}), runtime,
         } };

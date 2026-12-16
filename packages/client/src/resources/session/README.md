@@ -34,7 +34,9 @@ Session、Input、Run、Message、Goal、附件和事件游标由 daemon 保存�
 
 `session-read-resource.ts` 提供 `client.session.list(input, { signal })`、`client.session.search(input, { signal })` 和 `client.session.projects({ signal })`。列表和搜索委托同目录的原资源。普通凭据请求先探测限权能力，项目元数据只返回获准范围。
 
-`client.session.subscribe({ sessionID, signal })` 用已鉴权的库 ID 跟踪同一会话库，委托 [sync.ts](../../state/sync.ts) 核对原始快照、合并实时事件和处理断流。错误会话或游标落后的恢复快照会维持 `reconnecting`，收到有效快照才报告 `connected`。返回视图包含消息、片段、输入、执行和审批状态。片段详情和已提交生成图片的原文通过 `client.session.messagePart({ sessionID, messageID, partID }, { signal })` 按需读取。
+`client.session.subscribe({ sessionID, signal })` 每次读取快照前核对已鉴权的库 ID，快照自带的 `libraryID` 也必须与之相符。它委托 [sync.ts](../../state/sync.ts) 核对原始快照、合并实时事件和处理断流。返回视图包含消息、片段、输入、执行和审批状态。片段详情和已提交生成图片的原文通过 `client.session.messagePart({ sessionID, messageID, partID }, { signal })` 按需读取。
+
+只有单会话状态同步请求携带 `recovery=snapshot-v1`。服务端用不带事件 ID 的 `resync_required` 通知客户端补取快照。恢复成功后在原流继续接收事件。错误会话或游标落后的恢复快照会进入 `reconnecting`，收到有效快照才报告 `connected`。直接调用 `client.events.stream()` 仍只接收事件记录。
 
 `client.session.waitForRun({ sessionID, runID }, { signal })` 复用同一限权订阅。它返回指定 Run 的终态和该 Run 的可见消息与摘要片段。需要片段详情时，用 `messagePart` 读取。取消信号会结束等待并以取消原因拒绝 Promise。需要停止后台执行时，调用 `interrupt({ sessionID, expectedRunId: runID })`。
 

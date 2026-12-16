@@ -20,6 +20,19 @@ it.each(["edit", "resume"])("forwards explicit schema through %s and rejects hid
   expect(mutation).toHaveBeenCalledTimes(1);
 });
 
+it.each([["Agent could not close", 500], ["Session is archived: s", 409]] as const)("reports edit failure %s as %s", async (message, status) => {
+  const editLatestPrompt = vi.fn(async () => { throw new Error(message); });
+  const app = createRunExecutionRoutes({
+    application: { editLatestPrompt } as RunExecutionRoutesContext["application"],
+    traces: { get: () => "trace" },
+  });
+  const response = await app.request("/s/prompts/latest/edit", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: "edit", sourceMessageId: "message", content: "replacement" }),
+  });
+  expect(response.status).toBe(status);
+});
+
 it.each([undefined, "user", "system"] as const)("forwards an explicit interruption source (%s)", async source => {
   const interruptSession = vi.fn(async () => ({ interrupted: true, queuedRunIds: [] }));
   const app = createRunExecutionRoutes({

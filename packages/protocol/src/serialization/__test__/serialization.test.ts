@@ -9,6 +9,7 @@ import {
   decodeJobTarget,
   decodeJobInputReceipt,
   decodeJobListResult,
+  decodeAgentSessionStateSnapshot,
   decodeSessionStateSnapshot,
   decodeTerminalEvent,
   decodeTerminalSessionInfo,
@@ -62,6 +63,11 @@ const event: SessionEventRecord = {
 };
 
 describe("protocol serialization", () => {
+  it("preserves a session snapshot's library identity and supports older peers", () => {
+    expect(decodeAgentSessionStateSnapshot({ ...snapshot, libraryID: "one" }).libraryID).toBe("one");
+    expect(decodeAgentSessionStateSnapshot(snapshot)).toEqual(snapshot);
+    expect(() => decodeAgentSessionStateSnapshot({ ...snapshot, libraryID: 2 })).toThrow(ProtocolDataError);
+  });
   it("keeps temporary storage in snapshots and rejects unknown storage", () => {
     expect(decodeSessionStateSnapshot({ ...snapshot, session: { ...snapshot.session, storage: "memory" } }).session)
       .toMatchObject({ storage: "memory" });

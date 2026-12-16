@@ -18,7 +18,7 @@
 
 请求进入会话服务后，服务端按这些字段构造快照和事件；客户端引用相同定义完成解析和展示。
 
-`AgentSessionStateSnapshot` 只包含会话生命周期数据，公开 SDK 将它导出为 `SessionStateSnapshot`。服务端和内部应用使用扩展后的 `SessionStateSnapshot`，保留插件应用附加数据；线上响应格式不变。
+`AgentSessionStateSnapshot` 包含会话生命周期数据和可选的库标识 `libraryID`，公开 SDK 将它导出为 `SessionStateSnapshot`。恢复时核对库标识、目标会话和快照游标。旧版后台可以省略库标识。服务端和内部应用使用扩展后的 `SessionStateSnapshot`，保留插件应用附加数据。
 
 ## 状态放在哪里
 

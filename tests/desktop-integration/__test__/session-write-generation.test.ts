@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import type { ComponentType } from "react"
-import { QueryEngine, ToolRegistry, AgentSession } from "@vykor/core"
+import { QueryEngine, ToolRegistry } from "@vykor/core"
 import { CURRENT_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "@vykor/protocol"
 import { VykorHttpServer } from "../../../packages/server/src/http/server"
 import { SidebarQuery } from "../../../apps/desktop/src/renderer/src/stores/desktop-session/sidebar-query"
@@ -100,11 +100,12 @@ describe("Write generation through runtime, projection and desktop", () => {
       const engine = new QueryEngine(client, registry,
         { checkTool: async () => ({ action: "allow" as const }) },
         { execute: async () => ({ blocked: false }) },
-        { cwd: directory, model: "test", trajectoryTrackerFactory: false })
+        { cwd: directory, sessionId: session.id, model: "test", trajectoryTrackerFactory: false })
       const actualEvents: string[] = []
       run = new FrameworkAgentRun({
         agentId: "agent", ids: { inputId: "input", runId: "run", traceId: "trace" },
-        content: "Create the file", delivery: "queue", session: new AgentSession({ queryEngine: engine, sessionId: session.id }),
+        content: "Create the file", delivery: "queue", sessionId: session.id,
+        getHistory: () => engine.getHistory(),
         engine, preparation: { prepare: async () => ({ run: { tools: new Map(registry.getAll().map(tool => [tool.name, { definition: tool, invoke: tool.execute.bind(tool) }])) }, release() {} }) },
         eventBus: new AgentEventBus(async event => { actualEvents.push(event.type); await projector.apply(event) }),
         effects: {} as never, children: { cwd: directory, createController: () => ({}) } as never,

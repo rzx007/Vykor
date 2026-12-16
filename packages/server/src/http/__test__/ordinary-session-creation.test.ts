@@ -51,22 +51,38 @@ it("allocates separate managed directories for concurrent projectless sessions a
   }
 });
 
-it("persists an offered reasoning effort and independent session modes without expanding workspace policy", async () => {
+it("persists an offered reasoning effort and independent session modes regardless of the workspace default", async () => {
   const root = mkdtempSync(join(tmpdir(), "vykor-ordinary-modes-"));
+  let connected = true;
+  const providers = [{ name: "provider", displayName: "Provider", models: [{
+    id: "test", label: "Test", provider: "Provider", providerName: "provider", reasoningEfforts: ["high"],
+  }] }];
   const server = new VykorHttpServer({ storePath: join(root, "sessions.db"), token: "instance", logger: () => {},
     getSettingsForCwd: async () => ({ model: "test", provider: "provider", permission: { mode: "auto_review" } }) as never,
-    services: { model: { list: () => [{ name: "provider", displayName: "Provider", models: [{
-      id: "test", label: "Test", provider: "Provider", providerName: "provider", reasoningEfforts: ["high"],
-    }] }] } },
+    services: { model: { list: options => options?.preferLocal || !connected ? [] : providers } },
   });
   await server.listen();
   const { call, grant } = requests(() => server);
   try {
     const project = await server.application.projects.inspect(root);
     const token = await grant([project.id]);
+    const catalog = await server.app.request(`/session-sidebar/models?projectId=${project.id}`, {
+      headers: { [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION), authorization: `Bearer ${token}` },
+    });
+    expect(catalog.status).toBe(200);
+    expect(await catalog.json()).toMatchObject({ model: "test", models: [{ id: "test", provider: "provider" }] });
     const input = { id: "ordinary-" + randomUUID(), libraryID: server.store.libraryId, projectId: project.id,
       model: "test", provider: "provider", effort: "high", permissionMode: "ask", workMode: "plan" };
-    expect((await call("/sessions", token, { ...input, permissionMode: "full_access" })).status).toBe(403);
+    const elevated = { ...input, id: "ordinary-" + randomUUID(), permissionMode: "full_access" };
+    expect((await call("/sessions", token, elevated)).status).toBe(201);
+    expect(server.store.sessions.get(elevated.id)?.metadata.runtime).toMatchObject({ approvalMode: "full_access" });
+    connected = false;
+    const unavailable = await call("/sessions", token, input);
+    connected = true;
+    expect(unavailable.status).toBe(400);
+    expect(await unavailable.json()).toMatchObject({ details: { field: "model", reason: "unavailable" } });
+    expect(server.store.sessions.getOrdinaryCreation(input.id)).toBeUndefined();
+    expect((await call("/sessions", token, { ...input, provider: "disconnected" })).status).toBe(400);
     expect((await call("/sessions", token, { ...input, effort: "unsupported" })).status).toBe(400);
     expect((await call("/sessions", token, input)).status).toBe(201);
     expect(server.store.sessions.get(input.id)?.metadata.runtime).toMatchObject({
@@ -79,7 +95,7 @@ it("persists an offered reasoning effort and independent session modes without e
   }
 });
 
-it("retains the project's plan mode through interrupted creation and loads it into the Agent", async () => {
+it("ignores a retired workspace plan default and retains a session's explicit plan mode on retry", async () => {
   const root = mkdtempSync(join(tmpdir(), "vykor-ordinary-plan-"));
   let permissionMode = "plan";
   const settings = async () => ({ model: "test", permission: { mode: permissionMode } }) as never;
@@ -91,12 +107,17 @@ it("retains the project's plan mode through interrupted creation and loads it in
     const project = await server.application.projects.inspect(root);
     const token = await grant([project.id]);
     const input = { id: "ordinary-" + randomUUID(), libraryID: server.store.libraryId, projectId: project.id };
+    const executing = await call("/sessions", token, { ...input, workMode: "execute" });
+    expect(executing.status).toBe(201);
+    expect(server.store.sessions.get(input.id)?.metadata.runtime).toMatchObject({ approvalMode: "ask", workMode: "execute" });
+
+    const planned = { ...input, id: "ordinary-" + randomUUID(), workMode: "plan" };
     vi.spyOn(server.application.commands, "createSession").mockImplementationOnce(() => { throw new Error("Fixture interrupted commit"); });
-    expect((await call("/sessions", token, input)).status).toBe(409);
+    expect((await call("/sessions", token, planned)).status).toBe(409);
     permissionMode = "full_access";
-    const response = await call("/sessions", token, input);
+    const response = await call("/sessions", token, planned);
     expect(response.status).toBe(201);
-    const session = server.store.sessions.get(input.id)!;
+    const session = server.store.sessions.get(planned.id)!;
     const createAgent = vi.fn(async (_context: { options: Record<string, unknown> }) => ({ loadHistory: vi.fn(), close: vi.fn() }));
     const loader = createDaemonAgentLoader({ getSettingsForCwd: settings, createAgent: hostedAgentFactory(createAgent) })!;
     await loader({ session, history: [], parts: [] });
@@ -177,7 +198,8 @@ it("resumes its branch-only Git failure after restart and refuses a pre-existing
   const git = (...args: string[]) => execFileSync("git", ["-C", projectPath, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const start = async () => {
     const instance = new VykorHttpServer({ storePath: join(root, "sessions.db"), token: "instance",
-      getSettingsForCwd: async () => ({ model: "test" }) as never, logger: () => {} });
+      getSettingsForCwd: async () => ({ model: "test" }) as never,
+      services: { model: { list: () => [] } }, logger: () => {} });
     await instance.listen();
     return instance;
   };

@@ -1,3 +1,5 @@
+export const PLUGIN_UPDATE_BUSY_MESSAGE = "插件正在使用，等当前任务结束后再更新。"
+
 /** Electron preserves only the error message across IPC, including API error names. */
 export function pluginErrorMessage(error: unknown): string {
   let message =

@@ -178,7 +178,8 @@ async function checkAuxiliaryWeb(page, { project, webUrl, daemonUrl, registryPat
     await tab.evaluate(`{const section=document.querySelector('aside[aria-label="${label}"]'); const input=section.querySelector('textarea[aria-label="消息"]');
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,${JSON.stringify(text)});input.dispatchEvent(new Event('input',{bubbles:true}));}`)
     await tab.evaluate(`document.querySelector('aside[aria-label="${label}"] form[aria-label="消息草稿"]').requestSubmit()`)
-    await see(tab, "消息已受理")
+    await until(() => tab.evaluate(`document.querySelector('aside[aria-label="${label}"] textarea[aria-label="消息"]')?.value === ""`),
+      "The accepted message did not clear its draft")
   }
   const closeEntry = (tab, id) => tab.evaluate(`document.querySelector('[data-temporary-id="${id}"] button:last-of-type').click()`)
   const readState = async id => {
@@ -191,9 +192,9 @@ async function checkAuxiliaryWeb(page, { project, webUrl, daemonUrl, registryPat
   await connectGrant(page, grant)
   await page.evaluate("window.fixtureAuxDrop='/sessions/temporary'")
   await clickText(page, "临时聊天")
-  await see(page, "创建结果待核对")
+  await see(page, "临时聊天暂未打开")
   const first = await latestCreate(page)
-  await clickText(page, "核对临时创建")
+  await clickText(page, "重试打开")
   await panelReady(page, "临时聊天")
   assert.equal(await page.evaluate("window.fixtureAuxRequests.filter(r=>r.path==='/sessions/temporary').length"), 1)
   await write(page, "临时聊天", "auxiliary-first-input")
@@ -218,7 +219,7 @@ async function checkAuxiliaryWeb(page, { project, webUrl, daemonUrl, registryPat
       if ((await readState(first.id)).inputs.some(input => input.content === "auxiliary-edited-input")) return true
       // The terminal event can precede the runtime releasing its active lane.
       if (await page.evaluate("document.body.innerText.includes('Wait for the active session run')"))
-        await clickText(page, "核对原编辑")
+        await clickText(page, "重试编辑")
       return false
     }, "Web transcript edit never reached the real ordinary edit route", 20000)
   } catch (error) {
@@ -242,7 +243,7 @@ async function checkAuxiliaryWeb(page, { project, webUrl, daemonUrl, registryPat
   await panelReady(page, "临时聊天")
   await page.evaluate(`window.fixtureAuxDrop='/sessions/${first.id}/temporary/destroy'`)
   await closeEntry(page, first.id)
-  await see(page, "关闭结果待核对")
+  await see(page, "临时聊天暂未关闭")
   await closeEntry(page, first.id)
   await until(() => page.evaluate(`!document.querySelector('[data-temporary-id="${first.id}"]')`), "Closed temporary entry was not removed")
   assert.equal(await page.evaluate(`window.fixtureAuxRequests.filter(r=>r.path==='/sessions/${first.id}/temporary/destroy').length`), 1)
@@ -263,12 +264,12 @@ async function checkAuxiliaryWeb(page, { project, webUrl, daemonUrl, registryPat
   await until(async () => (await readState(persistentFork)).session.title === "Auxiliary fork renamed", "Web rename was not persisted")
   await clickText(page, "置顶会话")
   await until(async () => (await readState(persistentFork)).session.metadata.desktop?.pinnedAt > 0, "Web pin was not persisted")
-  await page.evaluate(`document.querySelector('section[data-session-id="${persistentFork}"] select[aria-label="工作模式"]').closest('details').querySelector('summary').click()`)
+  await page.evaluate(`document.querySelector('section[data-session-id="${persistentFork}"] select[aria-label="审批模式"]').closest('details').querySelector('summary').click()`)
   await page.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
-  await until(() => page.evaluate(`Boolean(document.querySelector('section[data-session-id="${persistentFork}"] select[aria-label="工作模式"]:enabled'))`),
+  await until(() => page.evaluate(`Boolean(document.querySelector('section[data-session-id="${persistentFork}"] select[aria-label="审批模式"]:enabled'))`),
     "Execution settings were not ready", 20000)
-  await page.evaluate(`{const select=document.querySelector('section[data-session-id="${persistentFork}"] select[aria-label="工作模式"]');select.value='plan';select.dispatchEvent(new Event('change',{bubbles:true}));}`)
-  await until(async () => (await readState(persistentFork)).session.metadata.runtime?.workMode === "plan", "Web configuration was not persisted")
+  await page.evaluate(`{const select=document.querySelector('section[data-session-id="${persistentFork}"] select[aria-label="审批模式"]');select.value='ask';select.dispatchEvent(new Event('change',{bubbles:true}));}`)
+  await until(async () => (await readState(persistentFork)).session.metadata.runtime?.approvalMode === "ask", "Web configuration was not persisted")
   await clickText(page, "归档会话")
   await until(async () => (await readState(persistentFork)).session.status === "archived", "Web archive was not persisted")
   await clickText(page, "删除会话")
@@ -291,12 +292,12 @@ async function checkAuxiliaryWeb(page, { project, webUrl, daemonUrl, registryPat
 
   await page.evaluate("window.fixtureAuxDrop='/sessions/temporary'")
   await clickText(page, "临时聊天")
-  await see(page, "创建结果待核对")
+  await see(page, "临时聊天暂未打开")
   const old = await latestCreate(page)
   const other = await issue()
   await connectGrant(page, other)
   const count = await page.evaluate("window.fixtureAuxRequests.filter(r=>r.path==='/sessions/temporary').length")
-  await clickText(page, "核对临时创建")
+  await clickText(page, "重试打开")
   await see(page, "客户端身份已变化")
   assert.equal(await page.evaluate("window.fixtureAuxRequests.filter(r=>r.path==='/sessions/temporary').length"), count)
   assert.equal((await readState(old.id)).session.id, old.id)
@@ -327,7 +328,7 @@ async function checkAuxiliaryWeb(page, { project, webUrl, daemonUrl, registryPat
   await connectGrant(page, grant)
   await page.evaluate("window.fixtureAuxDrop='/sessions/temporary'")
   await clickText(page, "临时聊天")
-  await see(page, "创建结果待核对")
+  await see(page, "临时聊天暂未打开")
   const beforeRestart = await latestCreate(page)
   const previous = daemonProcess
   previous.kill()
@@ -638,7 +639,12 @@ async function checkOrdinaryWeb(page, { project, webUrl, daemonUrl, registryPath
     const original=window.fetch.bind(window);
     window.fetch=async (url, options) => {
       const response=await original(url, options);
+      if (window.fixtureLoseReceipt && new URL(String(url)).pathname.endsWith('/reconcile')) {
+        window.fixtureLoseReceipt=false;
+        throw new TypeError('Fixture also lost the automatic status check');
+      }
       if (response.ok && options?.method==='POST' && new URL(String(url)).pathname === window.fixtureDropPath) {
+        window.fixtureLoseReceipt=true;
         window.fixtureDropPath=undefined;
         throw new TypeError('Fixture lost the success response');
       }
@@ -652,7 +658,7 @@ async function checkOrdinaryWeb(page, { project, webUrl, daemonUrl, registryPath
     "Project model defaults never appeared", 15000)
   await page.evaluate("window.fixtureDropPath='/sessions'")
   await clickText(page, "创建")
-  await see("创建结果待核对")
+  await see("暂时无法开始聊天，草稿已保留")
   const createdID = await page.evaluate(`JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k => k.startsWith('vykor.web.creation.v1:')))).sessionID`)
   const previous = daemonProcess
   previous.kill()
@@ -662,7 +668,8 @@ async function checkOrdinaryWeb(page, { project, webUrl, daemonUrl, registryPath
   await page.evaluate(drop)
   await connectGrant(await credential())
   await page.evaluate("document.querySelector('summary').click()")
-  await clickText(page, "核对原创建请求")
+  await until(() => page.evaluate("document.querySelector('details form button[type=submit]')?.disabled === false"), "The draft was not ready")
+  await clickText(page, "创建")
   await until(() => page.evaluate("Boolean(document.querySelector('textarea[aria-label=消息]'))"), "Created session was not recovered")
 
   await page.evaluate(`{
@@ -686,15 +693,15 @@ async function checkOrdinaryWeb(page, { project, webUrl, daemonUrl, registryPath
   await page.evaluate("window.fixtureDropPath=" + JSON.stringify(promptPath))
   await page.evaluate(setMessage("web-first"))
   await clickText(page, "发送")
-  await see("发送结果待核对")
+  await see("暂时无法确认消息是否送达")
   await see("浏览器发送后的回复")
   await reload()
   await connectGrant(await credential())
   await clickText(page, "web-first")
-  await see("核对并重试")
+  await see("上次发送中断")
   await page.evaluate(setMessage("edited-draft"))
-  await clickText(page, "核对并重试")
-  await see("消息已受理")
+  await clickText(page, "重试")
+  await until(() => page.evaluate("!document.body.innerText.includes('上次发送中断')"), "The recovered message still shows a retry")
   assert.equal(await page.evaluate("document.querySelector('textarea[aria-label=消息]').value"), "edited-draft")
   await page.evaluate(setMessage("web-hold"))
   await clickText(page, "发送")
@@ -872,10 +879,12 @@ async function checkAttachmentWeb(page, { project, webUrl, daemonUrl, registryPa
   assert.equal(page.calls.filter(call => call.method === "POST" && /\/attachments\/drafts\/[^/]+$/.test(new URL(call.url).pathname)).length, uploads.length);
   await page.evaluate(`{const original=window.fetch.bind(window);window.fetch=async(input,options)=>{
     const response=await original(input,options);if(response.ok&&options?.method==='POST'&&/\\/sessions\\/[^/]+\\/prompts$/.test(new URL(String(input)).pathname)&&!window.fixtureLostPrompt){
-      window.fixtureLostPrompt=true;throw new TypeError('lost first attachment prompt response');}return response;};}`);
+      window.fixtureLostPrompt=true;throw new TypeError('lost first attachment prompt response');}
+    if(window.fixtureLostPrompt&&new URL(String(input)).pathname.endsWith('/reconcile'))throw new TypeError('lost automatic status check');
+    return response;};}`);
   const before = (await (await admin("/sessions")).json()).sessions.map(session => session.id);
   await page.evaluate("document.querySelector('details form').requestSubmit()");
-  await until(() => page.evaluate("window.fixtureLostPrompt === true && [...document.querySelectorAll('button')].some(button => button.textContent.trim()==='核对原创建请求' && !button.disabled)"), "Lost attachment-only creation did not retain its original request");
+  await until(() => page.evaluate("window.fixtureLostPrompt === true && document.body.innerText.includes('暂时无法确认消息是否送达')"), "Lost attachment-only creation did not retain its original request");
   const admitted = (await (await admin("/sessions")).json()).sessions.filter(session => !before.includes(session.id));
   assert.equal(admitted.length, 1);
   await until(async () => {
@@ -895,8 +904,8 @@ async function checkAttachmentWeb(page, { project, webUrl, daemonUrl, registryPa
   await page.evaluate("document.querySelector('form').requestSubmit()");
   await until(() => page.evaluate("document.body.innerText.includes('Alpha visible')"), "New credential did not connect after restart");
   await page.evaluate("document.querySelector('details').open=true");
-  await until(() => page.evaluate("[...document.querySelectorAll('button')].some(button => button.textContent.trim()==='核对原创建请求' && !button.disabled)"), "Original creation was not recoverable after restart");
-  await clickText(page, "核对原创建请求");
+  await until(() => page.evaluate("document.querySelector('details').innerText.includes('selected-text.txt') && document.querySelector('details form button[type=submit]')?.disabled===false"), "Original creation was not recoverable after restart");
+  await clickText(page, "创建");
   await until(() => page.evaluate("document.body.innerText.includes('浏览器发送后的回复')"), "Attachment-only first prompt did not recover");
   const created = (await (await admin("/sessions")).json()).sessions.filter(session => !before.includes(session.id));
   assert.equal(created.length, 1);

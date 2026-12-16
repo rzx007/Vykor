@@ -7,6 +7,7 @@ import type {
 import { desktopExtensionKey } from "@shared/desktop-extension-types"
 import { entryKey } from "../desktop/shell/desktop-extensions/context"
 import { ExtensionImage } from "../desktop/shell/desktop-extensions/image"
+import type { StartupAppearance } from "./startup-appearance"
 
 export type BrandOption = {
   value: DesktopBrandChoice
@@ -61,18 +62,30 @@ export function selectedBrand(snapshot?: DesktopExtensionSnapshot | null): Brand
   return plugin ? pluginBrandOption(plugin) : builtinBrand
 }
 
-export function BrandLabel({ brand }: { brand: BrandOption }) {
+export function BrandLabel({
+  brand,
+  preview,
+  useStartupImage,
+}: {
+  brand: BrandOption
+  preview?: StartupAppearance["brand"]
+  useStartupImage?: boolean
+}) {
+  const imageClass = "size-5 shrink-0 object-contain"
   return (
     <>
-      {(brand.local || brand.entry) && (
+      {preview ? (
+        preview.image?.url && <img src={preview.image.url} alt="" className={imageClass} draggable={false} />
+      ) : (brand.local || brand.entry) && (
         <ExtensionImage
           local={brand.local}
           entry={brand.entry}
           alt=""
-          className="size-5 shrink-0 object-contain"
+          className={imageClass}
+          startupPreviewKind={useStartupImage ? "image" : undefined}
         />
       )}
-      <span className="truncate">{brand.name}</span>
+      <span className="truncate">{preview?.name ?? brand.name}</span>
     </>
   )
 }

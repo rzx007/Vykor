@@ -24,7 +24,8 @@ export async function runMigrationValidationEntry(): Promise<void> {
     storePath: resolveUserDataPaths(context.targetRoot).sessionsDatabasePath, storeFileMustExist: true,
     outsideProjectWorkspaceRoot: resolveUserDataPaths(context.targetRoot).workspacesDir,
     channelsWorkspaceRoot: resolveUserDataPaths(context.targetRoot).channelsDir,
-    deferBackgroundActivation: true, logger: () => {} });
+    // The coordinator verifies the database schema and surrounding files after this probe.
+    deferBackgroundActivation: true, prepareEventStorage: false, logger: () => {} });
   close = () => runtime.server.close();
   if (stopping) { await stop(); return; }
   process.send!({ type: "validation-ready", pid: process.pid, url: runtime.listen.url, token, storePath: runtime.server.store.path });

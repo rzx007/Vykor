@@ -215,13 +215,13 @@ export function protocolValidationErrorResponse(error: unknown): Response {
   return jsonResponse(validationError.toProtocolError() satisfies ProtocolError, 400);
 }
 
-export function sessionMutationErrorStatus(error: unknown): number {
+export function sessionMutationErrorStatus(error: unknown, fallbackStatus = 404): number {
   const message = error instanceof Error ? error.message : String(error);
   return message.startsWith("Session is archived:") ||
     message.startsWith("Session is closing:") ||
     message.startsWith("Prompt id is already used:")
     ? 409
-    : 404;
+    : fallbackStatus;
 }
 
 export async function readJson(c: Context, tooLargeError = new ProtocolValidationError("Request body too large"), maxBytes = MAX_JSON_BODY_BYTES): Promise<JsonRecord> {

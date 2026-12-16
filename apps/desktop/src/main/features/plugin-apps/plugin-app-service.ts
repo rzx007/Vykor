@@ -17,11 +17,13 @@ import {
   type PluginAppActionResponse,
 } from "@vykor/protocol"
 import type {
+  PluginAppBusyResult,
   PluginAppHostState,
   PluginAppMount,
   PluginAppPreparedTool,
   PluginAppPreparedMessage,
   PluginAppModelContext,
+  PluginAppToolInvocationResult,
 } from "../../../shared/plugin-app-types"
 import { pluginAppText, pluginAppContextData } from "../../../shared/plugin-app-content"
 import type { DesktopSessionView } from "../../../shared/session-types"
@@ -66,12 +68,6 @@ interface MessageOperation {
   request: PluginAppConversationRequest
   phase: "prepared" | "sent" | "settled"
   cancelled: boolean
-}
-/** Main-only proof: this request received an identity-verified non-admission response. */
-export class PluginAppBusyError extends Error {
-  constructor(readonly requestId: string) {
-    super("plugin_app_busy")
-  }
 }
 interface Dependencies {
   documents: PluginAppDocumentStore
@@ -476,7 +472,7 @@ export class DesktopPluginAppService {
     if (!operation || operation.mount !== mount) throw new Error("plugin_app_request_unavailable")
     return operation
   }
-  async submitMessage(ownerId: number, value: unknown): Promise<PluginAppSubmissionReceipt> {
+  async submitMessage(ownerId: number, value: unknown): Promise<PluginAppSubmissionReceipt | PluginAppBusyResult> {
     const operation = this.message(ownerId, value),
       { mount, request } = operation
     if (operation.cancelled) throw new Error("plugin_app_request_unavailable")
@@ -499,12 +495,17 @@ export class DesktopPluginAppService {
       if (operation.cancelled) throw new Error("plugin_app_request_cancelled")
       return result
     } catch (error) {
-      if (
-        operation.phase === "prepared" ||
-        (error instanceof VykorApiError &&
-          error.status === 409 &&
-          isPluginAppAdmissionRejection(error.body, "message", request))
-      ) {
+      const rejection = (
+        operation.phase === "sent" &&
+        error instanceof VykorApiError &&
+        error.status === 409 &&
+        isPluginAppAdmissionRejection(error.body, "message", request)
+      ) ? error.body : undefined
+      if (rejection?.reason === "busy") {
+        operation.phase = "prepared"
+        return { code: "plugin_app_busy", notAccepted: true, requestId: request.requestId }
+      }
+      if (operation.phase === "prepared" || rejection) {
         operation.phase = "settled"
         operation.cancelled = true
         this.trimToolHistory(operation.mount)
@@ -693,7 +694,7 @@ export class DesktopPluginAppService {
     if (!operation || operation.mount !== mount) throw new Error("plugin_app_request_unavailable")
     return operation
   }
-  async invokeTool(ownerId: number, value: unknown): Promise<PluginAppActionResponse> {
+  async invokeTool(ownerId: number, value: unknown): Promise<PluginAppToolInvocationResult> {
     const operation = this.operation(ownerId, value),
       { mount, request } = operation
     if (operation.cancelled || operation.phase !== "prepared" || !mount.online || mount.closing)
@@ -713,12 +714,14 @@ export class DesktopPluginAppService {
         error.status === 409 &&
         isPluginAppAdmissionRejection(error.body, "tool", request)
       ) {
+        // This request did not reach the Daemon's admission transaction. Keep the original confirmation.
+        if (error.body.reason === "busy") {
+          operation.phase = "prepared"
+          return { code: "plugin_app_busy", notAccepted: true, requestId: request.requestId }
+        }
         operation.phase = "settled"
         operation.cancelled = true
         this.trimToolHistory(operation.mount)
-        // A proven busy response means nothing was admitted. Keep the original page online
-        // so it can retain its draft and schedule a fresh request after the session is free.
-        if (error.body.reason === "busy") throw new PluginAppBusyError(request.requestId)
       }
       mount.online = false
       throw error

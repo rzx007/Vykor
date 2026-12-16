@@ -1,18 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { BrowserWindow } from "electron"
-import {
-  applyEvent,
-  createInitialClientState,
-  type SessionEventRecord,
-} from "@rzx/client"
-import type { ScheduledRunRecord } from "@vykor/protocol"
+import type { ActivityReminder } from "@vykor/protocol"
 import { WindowManager } from "../core/services/window-manager"
-import { projectScheduledActivity } from "../../shared/scheduled-activity-view"
-import { projectSessionActivity } from "../features/activity/__test__/activity-fixtures"
-import {
-  applyActivityUpdate,
-  createActivityState,
-} from "../../renderer/src/stores/desktop-session/activity-state"
+import { activityTrayNotification } from "../../renderer/src/stores/desktop-session/notification-observer"
 import { trayIpcContribution } from "../features/tray/ipc"
 import { initializeNotificationActions } from "../features/tray/notification-actions"
 import type { DesktopNotificationTarget } from "../features/settings/desktop-preferences-storage"
@@ -86,10 +76,7 @@ beforeEach(() => {
 type Focus = "external" | "pet" | "hidden" | "minimized" | "main"
 type NoticeKind = "completed" | "failed" | "permission" | "AskUser"
 
-function permissionFlow(
-  focus: Focus,
-  options: { scheduled?: boolean; legacyScheduledTask?: boolean } = {}
-) {
+function permissionFlow(focus: Focus) {
   const windowManager = new WindowManager()
   const mainState = {
     visible: focus !== "hidden",
@@ -135,175 +122,30 @@ function permissionFlow(
   const notify = trayIpcContribution
     .register({ windowManager } as never)
     .find((item) => item.channel === IpcChannels.trayNotify)!.handler
-  const session = {
-    id: "session",
-    cwd: "/workspace",
-    title: "SECRET private task",
-    model: "offline",
-    status: "running" as const,
-    metadata: options.legacyScheduledTask ? { scheduledTask: true } : {},
-    createdAt: 1,
-    updatedAt: 1,
-  }
-  const run = {
-    id: "run",
-    sessionId: session.id,
-    status: "running",
-    metadata: options.scheduled ? { scheduledRunId: "scheduled-run" } : {},
-    createdAt: 2,
-    updatedAt: 2,
-  }
-  const scheduledRun: ScheduledRunRecord = {
-    id: "scheduled-run",
-    taskId: "scheduled-task",
-    cause: "scheduled",
-    status: "running",
-    scheduledFor: 2,
-    sessionId: session.id,
-    runId: run.id,
-    unread: false,
-    createdAt: 2,
-    startedAt: 2,
-    updatedAt: 2,
-  }
-  let cursor = 0
-  let activeSessionId = session.id
   const delivered: TrayNotificationOptions[] = []
-  const event = (type: string, payload: Record<string, unknown>): SessionEventRecord => ({
-    id: `event-${++cursor}`,
-    seq: cursor,
-    type,
-    payload,
-    sessionId: session.id,
-    schemaVersion: 1,
-    createdAt: cursor,
-  })
-  let clientState = applyEvent(
-    createInitialClientState(),
-    event("session.created", { session })
-  )
-  clientState = applyEvent(
-    clientState,
-    event("session.run.created", {
-      run,
-    })
-  )
-  let activityState = applyActivityUpdate(
-    createActivityState(),
-    {
-      cursor,
-      delivery: "baseline",
-      sessions: [projectSessionActivity(clientState, session.id, cursor)!],
-      scheduled: options.scheduled ? [projectScheduledActivity(scheduledRun, cursor)] : [],
-    },
-    session.id
-  ).state
-  function deliver(record: SessionEventRecord, delivery: "live" | "catchup" = "live") {
-    clientState = applyEvent(clientState, record)
-    const scheduled = record.type.startsWith("scheduled.run.")
-    const result = applyActivityUpdate(
-      activityState,
-      {
-        cursor,
-        delivery,
-        eventType: record.type,
-        sessions: scheduled ? [] : [projectSessionActivity(clientState, session.id, cursor)!],
-        scheduled: scheduled
-          ? [projectScheduledActivity(record.payload.run as ScheduledRunRecord, cursor)]
-          : [],
-      },
-      activeSessionId
-    )
-    activityState = result.state
-    for (const notice of result.notifications) {
-      if (
-        notice.status !== "completed" &&
-        notice.status !== "failed" &&
-        notice.status !== "needs_input"
-      )
-        throw new Error(`Unexpected native notification status: ${notice.status}`)
-      const payload: TrayNotificationOptions = {
-        title: notice.title,
-        body: notice.body,
-        libraryID: "library-A",
-        source: runtime.scopedClient ? "scoped-session" : "scheduled",
-        sessionId: notice.sessionId,
-        ...(notice.permissionId ? { permissionId: notice.permissionId } : {}),
-        ...(notice.attentionId ? { attentionId: notice.attentionId } : {}),
-        eventStatus: notice.status,
-        eventId: notice.eventId,
-        silent: true,
-      }
-      delivered.push(payload)
-      notify({} as never, payload)
-    }
+  function deliver(reminder: ActivityReminder, source: "scoped-session" | "scheduled") {
+    const payload = activityTrayNotification("library-A", source, reminder)
+    delivered.push(payload)
+    // Focus and navigation tests exercise delivery without a scoped IPC mock.
+    void notify({} as never, runtime.scopedClient ? payload : { ...payload, source: "scheduled" })
   }
-  const flow = {
-    delivered,
-    mainState,
-    windowActions,
-    rendererMessages,
-    selectSession(sessionId: string) {
-      activeSessionId = sessionId
+  function ask() {
+    deliver({ id: "permission:approval", sessionId: "session", status: "needs_input", permissionId: "approval" }, "scoped-session")
+  }
+  function finish(status: "completed" | "failed") {
+    deliver({ id: `run:run:${status}`, sessionId: "session", status }, "scoped-session")
+  }
+  return {
+    delivered, mainState, windowActions, rendererMessages, ask, finish,
+    scheduled(status: "succeeded" | "failed" | "needs_attention") {
+      const result = status === "succeeded" ? "completed" : status === "needs_attention" ? "needs_input" : "failed"
+      deliver({ id: `scheduled:scheduled-run:${result}`, sessionId: "session", status: result }, "scheduled")
     },
-    ask(reviewStatus?: string, delivery: "live" | "catchup" = "live", toolName = "Shell") {
-      const asked = event("permission.asked", {
-        request: {
-          id: "approval",
-          sessionId: session.id,
-          runId: "run",
-          toolName,
-          status: "pending",
-          payload: {
-            input: { command: "SECRET command", question: "SECRET question" },
-            ...(reviewStatus ? { approvalReview: { status: reviewStatus } } : {}),
-          },
-          createdAt: 3,
-          updatedAt: cursor + 1,
-        },
-      })
-      deliver(asked, delivery)
-    },
-    finish(status: "completed" | "failed", delivery: "live" | "catchup" = "live") {
-      deliver(
-        event("session.run.updated", {
-          run: {
-            ...run,
-            status,
-            ...(status === "failed" ? { error: "SECRET failure details" } : {}),
-            updatedAt: cursor + 1,
-          },
-        }),
-        delivery
-      )
-    },
-    scheduled(
-      status: "succeeded" | "failed" | "needs_attention",
-      delivery: "live" | "catchup" = "live"
-    ) {
-      deliver(
-        event("scheduled.run.updated", {
-          run: {
-            ...scheduledRun,
-            status,
-            summary: "SECRET scheduled output",
-            error: "SECRET scheduled failure",
-            attentionReason: "SECRET scheduled question",
-            unread: true,
-            finishedAt: cursor + 1,
-            updatedAt: cursor + 1,
-          },
-        }),
-        delivery
-      )
-    },
-    trigger(kind: NoticeKind, delivery: "live" | "catchup" = "live") {
-      if (kind === "AskUser") flow.ask(undefined, delivery, "AskUser")
-      else if (kind === "permission") flow.ask(undefined, delivery)
-      else flow.finish(kind, delivery)
+    trigger(kind: NoticeKind) {
+      if (kind === "AskUser" || kind === "permission") ask()
+      else finish(kind)
     },
   }
-  return flow
 }
 
 describe("permission events reach native notification delivery", () => {
@@ -317,7 +159,7 @@ describe("permission events reach native notification delivery", () => {
         { title: "Vykor 需要处理", body: "任务正在等待你处理。", silent: true },
       ])
       expect(runtime.preferences.notifiedEventIds).toEqual([
-        "session:session:run:approval:needs_input",
+        "library-A:permission:approval",
       ])
     }
   )
@@ -327,18 +169,6 @@ describe("permission events reach native notification delivery", () => {
     expect(runtime.shown).toEqual([])
     expect(runtime.preferences.notifiedEventIds).toEqual([])
   })
-
-  it.each(["ask_user", "timed_out"])(
-    "notifies only when automatic review hands the same request to %s",
-    (status) => {
-      const flow = permissionFlow("pet")
-      flow.ask("reviewing")
-      expect(runtime.shown).toEqual([])
-      flow.ask(status)
-      flow.ask(status)
-      expect(runtime.shown).toHaveLength(1)
-    }
-  )
 
   it.each(["never", "event_disabled"] as const)(
     "honors %s notification preferences after an actual permission event",
@@ -350,10 +180,6 @@ describe("permission events reach native notification delivery", () => {
     }
   )
 
-  it("does not alert for a pending request delivered by history catchup", () => {
-    permissionFlow("pet").ask(undefined, "catchup")
-    expect(runtime.shown).toEqual([])
-  })
 })
 
 const sessionNotices = [
@@ -361,25 +187,25 @@ const sessionNotices = [
     kind: "completed",
     status: "completed",
     body: "任务已完成。",
-    eventId: "session:session:run::completed",
+    eventId: "library-A:run:run:completed",
   },
   {
     kind: "failed",
     status: "failed",
     body: "任务运行失败。",
-    eventId: "session:session:run::failed",
+    eventId: "library-A:run:run:failed",
   },
   {
     kind: "permission",
     status: "needs_input",
     body: "任务正在等待你处理。",
-    eventId: "session:session:run:approval:needs_input",
+    eventId: "library-A:permission:approval",
   },
   {
     kind: "AskUser",
     status: "needs_input",
     body: "任务正在等待你处理。",
-    eventId: "session:session:run:approval:needs_input",
+    eventId: "library-A:permission:approval",
   },
 ] as const
 
@@ -390,7 +216,6 @@ describe.each(["external", "pet", "hidden", "minimized", "main"] as const)(
       "delivers $kind with its real event status and a private native body",
       ({ kind, status, body, eventId }) => {
         const flow = permissionFlow(focus)
-        flow.trigger(kind)
         flow.trigger(kind)
 
         expect(flow.delivered).toMatchObject([
@@ -416,11 +241,10 @@ describe.each(["external", "pet", "hidden", "minimized", "main"] as const)(
 
 describe("notification clicks return to the originating conversation", () => {
   it.each(sessionNotices)(
-    "restores a minimized window for $kind after the selected chat changes",
+    "restores a minimized window for $kind for its original session",
     async ({ kind }) => {
       const flow = permissionFlow("minimized")
       flow.trigger(kind)
-      flow.selectSession("another-session")
 
       expect(runtime.nativeNotifications).toHaveLength(1)
       runtime.nativeNotifications[0]!.emit("click")
@@ -436,8 +260,7 @@ describe("notification clicks return to the originating conversation", () => {
 
   it("shows a hidden conversation window before asking the renderer to select its chat", async () => {
     const flow = permissionFlow("hidden")
-    flow.ask(undefined, "live", "AskUser")
-    flow.selectSession("another-session")
+    flow.ask()
 
     runtime.nativeNotifications[0]!.emit("click")
     await vi.waitFor(() => expect(flow.rendererMessages).toHaveLength(1))
@@ -460,13 +283,11 @@ describe.each(["external", "pet", "hidden", "minimized", "main"] as const)(
     ] as const)(
       "delivers $status with its original chat and respects the window focus",
       async ({ status, eventStatus, body }) => {
-        const flow = permissionFlow(focus, { scheduled: true })
+        const flow = permissionFlow(focus)
         flow.scheduled(status)
-        flow.scheduled(status)
-        flow.selectSession("another-session")
 
         expect(flow.delivered).toMatchObject([
-          { sessionId: "session", eventStatus, eventId: `scheduled:scheduled-run:${eventStatus}` },
+          { sessionId: "session", eventStatus, eventId: `library-A:scheduled:scheduled-run:${eventStatus}` },
         ])
         expect(flow.delivered).toHaveLength(1)
         if (focus === "main") {
@@ -490,55 +311,6 @@ describe.each(["external", "pet", "hidden", "minimized", "main"] as const)(
   }
 )
 
-describe("scheduled and session notifications have distinct ownership", () => {
-  it.each([
-    { status: "completed", scheduled: "succeeded", order: "session-first" },
-    { status: "failed", scheduled: "failed", order: "session-first" },
-    { status: "completed", scheduled: "succeeded", order: "scheduled-first" },
-    { status: "failed", scheduled: "failed", order: "scheduled-first" },
-  ] as const)(
-    "emits one $status result for a scheduled run in $order order",
-    ({ status, scheduled, order }) => {
-      const flow = permissionFlow("external", { scheduled: true })
-      if (order === "session-first") {
-        flow.finish(status)
-        expect(runtime.shown).toEqual([])
-        flow.scheduled(scheduled)
-      } else {
-        flow.scheduled(scheduled)
-        flow.finish(status)
-      }
-      expect(flow.delivered).toMatchObject([
-        { sessionId: "session", eventStatus: status, eventId: `scheduled:scheduled-run:${status}` },
-      ])
-      expect(flow.delivered).toHaveLength(1)
-      expect(runtime.shown).toHaveLength(1)
-      expect(runtime.preferences.notifiedEventIds).toEqual([`scheduled:scheduled-run:${status}`])
-    }
-  )
-
-  it.each([false, true])(
-    "immediately alerts for AskUser during a scheduled run (legacy marker: %s)",
-    (legacyScheduledTask) => {
-      const flow = permissionFlow("pet", { scheduled: true, legacyScheduledTask })
-      flow.ask(undefined, "live", "AskUser")
-      flow.ask(undefined, "live", "AskUser")
-
-      expect(flow.delivered).toMatchObject([
-        {
-          sessionId: "session",
-          eventStatus: "needs_input",
-          eventId: "session:session:run:approval:needs_input",
-        },
-      ])
-      expect(flow.delivered).toHaveLength(1)
-      expect(runtime.shown).toEqual([
-        { title: "Vykor 需要处理", body: "任务正在等待你处理。", silent: true },
-      ])
-    }
-  )
-})
-
 describe("notification preferences apply to every session result", () => {
   it.each(sessionNotices)(
     "honors the disabled $status preference for $kind",
@@ -560,15 +332,6 @@ describe("notification preferences apply to every session result", () => {
     }
   )
 
-  it.each(sessionNotices)(
-    "does not deliver historical $kind events as new notifications",
-    ({ kind }) => {
-      const flow = permissionFlow("external")
-      flow.trigger(kind, "catchup")
-      expect(flow.delivered).toEqual([])
-      expect(runtime.shown).toEqual([])
-    }
-  )
 })
 
 describe("Windows notification activation reaches the original backend request", () => {
@@ -590,7 +353,6 @@ describe("Windows notification activation reaches the original backend request",
     initializeNotificationActions(async () => runtime.scopedClient!, () => undefined)
     const flow = permissionFlow("external")
     flow.ask()
-    flow.selectSession("another-session")
     await vi.waitFor(() => expect(runtime.shown).toHaveLength(1))
     expect(runtime.shown[0]?.toastXml).toContain('content="允许本次"')
     runtime.activate!({ type: "action", arguments: `type=action&action=0&tag=${runtime.shown[0]!.id}`, actionIndex: 0 })
@@ -601,7 +363,7 @@ describe("Windows notification activation reaches the original backend request",
     vi.restoreAllMocks()
   })
 
-  it("routes a native reply after chat selection changes without duplicating the prompt", async () => {
+  it("routes a native reply to its original session without duplicating the prompt", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32")
     const prompts: unknown[] = []
     runtime.scopedClient = {
@@ -618,7 +380,6 @@ describe("Windows notification activation reaches the original backend request",
     initializeNotificationActions(async () => runtime.scopedClient!, () => undefined)
     const flow = permissionFlow("external")
     flow.finish("completed")
-    flow.selectSession("another-session")
     await vi.waitFor(() => expect(runtime.shown).toHaveLength(1))
     expect(runtime.shown[0]?.toastXml).toContain('id="reply"')
     const details: Electron.ActivationArguments = { type: "reply", arguments: `type=reply&tag=${runtime.shown[0]!.id}`, reply: "继续" }

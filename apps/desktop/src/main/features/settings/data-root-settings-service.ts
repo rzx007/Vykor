@@ -108,7 +108,6 @@ async function pauseDesktopConnections(): Promise<void> {
   restartRequired = true
   if (maintenanceOnly) return
   const { desktopSessionService } = await import("../session/session-service")
-  desktopSessionService.activitySubscriptions.clearAll()
   await desktopSessionService.connection.freezeForDataRootMigration()
 }
 export function relaunchDesktopAtRoot(root: string): void {

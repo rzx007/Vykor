@@ -6,6 +6,8 @@ import {
   DESKTOP_SIDEBAR_ICONS,
   DESKTOP_UI_FONTS,
 } from "@vykor/plugin-contracts/desktop";
+import { PLUGIN_APP_DATA_LIMITS } from "@vykor/plugin-contracts/limits";
+import { isPluginAppResourceUri } from "@vykor/plugin-contracts/validation";
 
 const path = z.string().startsWith("./").max(1024);
 const title = z.string().trim().min(1).max(160);
@@ -26,7 +28,28 @@ const sessionCapabilities = z
   )
   .optional();
 const page = common.extend({ html: path, stateVersion });
-const sessionView = page.extend({ capabilities: sessionCapabilities });
+const toolPolicy = z.strictObject({
+  tool: z.string().min(1).max(256),
+  authorization: z.literal("plugin-data-write").optional(),
+  maxArgumentsBytes: z.number().int().positive().max(PLUGIN_APP_DATA_LIMITS.maxArgsBytes).optional(),
+});
+const nativeAppTool = toolPolicy.extend({
+  visibility: z.array(z.enum(["model", "app"])).min(1).max(2),
+  showResult: z.boolean().optional(),
+}).refine(({ visibility, showResult, authorization, maxArgumentsBytes }) =>
+  new Set(visibility).size === visibility.length &&
+  (!showResult || visibility.includes("model")) &&
+  (!authorization || (visibility.includes("app") && !visibility.includes("model"))) &&
+  (maxArgumentsBytes === undefined || visibility.includes("app")));
+const sessionView = z.union([
+  page.extend({ capabilities: sessionCapabilities, mcpApp: z.never().optional() }),
+  common.extend({ html: path, mcpApp: z.strictObject({ tools: z.array(nativeAppTool).max(256) }) }),
+  common.extend({ html: z.never().optional(), mcpApp: z.strictObject({
+    server: z.string().min(1).max(256),
+    resourceUri: z.string().refine(isPluginAppResourceUri),
+    toolPolicies: z.array(toolPolicy).max(256).optional(),
+  }) }),
+]);
 const action = common.extend({
   icon: z.string().regex(/^[A-Za-z][A-Za-z0-9-]{0,63}$/),
   targetId: z.string().regex(DESKTOP_ID),

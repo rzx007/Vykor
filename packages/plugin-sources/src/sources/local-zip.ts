@@ -94,11 +94,8 @@ function validateEntries(entries: yauzl.Entry[]): PlannedEntry[] {
   const directories = new Set<string>();
   const planned: PlannedEntry[] = [];
   let totalBytes = 0;
-  let entryCount = 0;
 
   for (const entry of entries) {
-    entryCount += 1;
-    if (entryCount > MAX_ENTRIES) throw archiveError(`archive contains more than ${MAX_ENTRIES.toLocaleString("en-US")} entries`);
     if ((entry.generalPurposeBitFlag & 1) !== 0) throw archiveError(`encrypted entry is not allowed: ${entry.fileName}`);
     const { directory, path } = entryType(entry);
     const segments = validatePath(path);
@@ -179,6 +176,10 @@ function readCentralDirectory(path: string): Promise<yauzl.Entry[]> {
       closeQuietly(zip);
       if (error) reject(error); else resolveEntries(entries);
     };
+    if (zip.entryCount > MAX_ENTRIES) {
+      finish(archiveError(`archive contains more than ${MAX_ENTRIES.toLocaleString("en-US")} entries`));
+      return;
+    }
     zip.on("error", finish);
     zip.on("end", () => finish());
     zip.on("entry", (entry) => {

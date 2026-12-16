@@ -5,7 +5,6 @@ import type {
   UpdateSessionGoalInput,
   GoalActionInput,
   ApprovalMode,
-  WorkMode,
 } from "@rzx/client"
 import { VykorApiError } from "@rzx/client"
 import type { PluginCatalogEntry } from "@vykor/protocol"
@@ -210,7 +209,6 @@ export interface DesktopPermissionRequest {
 }
 
 export type DesktopPermissionMode = ApprovalMode
-export type DesktopWorkMode = WorkMode
 
 export type DesktopWorkspaceMode = "project" | "outside_project"
 
@@ -303,6 +301,7 @@ export type DesktopCommandCatalogEntry =
   DesktopSessionCommandCatalogEntry | DesktopTemplateCommandCatalogEntry
 
 export interface DesktopComposerCatalog {
+  approvalMode?: DesktopPermissionMode
   commands: DesktopCommandCatalogEntry[]
   plugins: PluginCatalogEntry[]
   contextUsage?: DesktopContextUsageSnapshot | null
@@ -348,7 +347,6 @@ interface CreateDesktopSessionBaseInput {
   model: string
   provider?: string
   permissionMode?: DesktopPermissionMode
-  workMode?: DesktopWorkMode
   effort?: string
   taskLocation?: "current" | "worktree"
 }
@@ -422,12 +420,6 @@ export interface UpdateDesktopSessionModelInput {
   sessionId: string
   model: string
   provider?: string
-}
-
-export interface UpdateDesktopSessionPermissionModeInput {
-  sessionId: string
-  permissionMode?: DesktopPermissionMode
-  workMode?: DesktopWorkMode
 }
 
 export interface UpdateDesktopSessionEffortInput {

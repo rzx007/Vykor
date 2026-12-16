@@ -6,7 +6,7 @@ import { expect, it, vi } from "vitest";
 import { initializeDataRoot, getSkillsDir, getProjectMemoryDir, readDataRootLockState } from "@vykor/host-config/paths";
 import { CredentialStorage } from "@vykor/auth";
 import { saveFacts, loadFacts, loadLocalRules, saveLocalRules } from "@vykor/personalization";
-import { initializePersonalPromptFiles, loadSoulMd, loadUserProfile, queueUserProfileUpdate, listPendingUserProfileUpdates } from "@vykor/prompts";
+import { initializePersonalPromptFiles, loadGlobalInstructions, loadUserProfile, queueUserProfileUpdate, listPendingUserProfileUpdates } from "@vykor/prompts";
 import { createSkillRegistrySnapshot, findProjectSkillDirs } from "@vykor/skills";
 import { loadNodeAgentDefinitions } from "@vykor/agent-runtime";
 import { ModelCatalogService } from "@vykor/api";
@@ -46,7 +46,7 @@ it("persists and reopens all user business files in the initialized root, leavin
     const update = await queueUserProfileUpdate({ content: "Prefer concise answers.", source: "test" });
     expect(await listPendingUserProfileUpdates()).toContainEqual(update);
     expect(JSON.parse(await readFile(join(root, "user_profile_pending", `${update.id}.json`), "utf8")).content).toBe("Prefer concise answers.");
-    expect(await loadSoulMd()).toContain("careful local coding agent"); expect(await loadUserProfile()).toContain("Communication preferences");
+    expect(await loadGlobalInstructions()).toContain("careful local coding agent"); expect(await loadUserProfile()).toContain("Communication preferences");
     await saveRuntimeSecrets("test", { TEMP_SECRET: "temporary-value" });
     expect(await loadRuntimeSecrets("test", ["TEMP_SECRET"])).toEqual({ TEMP_SECRET: "temporary-value" });
     expect(JSON.parse(await readFile(join(root, "runtime-environment-secrets.json"), "utf8")).test.TEMP_SECRET).toBe("temporary-value");

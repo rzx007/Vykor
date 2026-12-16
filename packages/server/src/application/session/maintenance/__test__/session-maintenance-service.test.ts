@@ -166,6 +166,19 @@ acquireSession: async () => ({ compact, loadHistory() {} }),
     ]);
   });
 
+  it("reports durable compaction as completed when the warm agent cannot reload it", async () => {
+    const { maintenance, store, agentPool, broadcastSince, replaced } = createMaintenance({
+      compact: async () => ({ history: [], beforeMessageCount: 3, afterMessageCount: 0 }),
+      loadHistory() { throw new Error("warm history reload failed"); },
+    });
+
+    await expect(maintenance.compact("s1")).resolves.toEqual({ messageCount: 0, ...replaced });
+    expect(store.replaceTranscript).toHaveBeenCalledOnce();
+    expect(agentPool.close).toHaveBeenCalledWith("s1");
+    expect(store.upsertMessagePart.mock.calls.map(([part]) => part.text)).toEqual(["正在压缩上下文"]);
+    expect(broadcastSince).toHaveBeenCalledWith(7);
+  });
+
   it("replaces a rewound transcript and closes its stale runtime", async () => {
     const { maintenance, store, agentPool, broadcastSince } = createMaintenance({});
     store.listMessages.mockReturnValue([{
@@ -191,6 +204,22 @@ acquireSession: async () => ({ compact, loadHistory() {} }),
     expect(result).toMatchObject({ turns: 1, removed: 1 });
     expect(store.replaceTranscript).toHaveBeenCalledWith({ sessionId: "s1", messages: [] });
     expect(agentPool.close).toHaveBeenCalledWith("s1");
+    expect(broadcastSince).toHaveBeenCalledWith(7);
+  });
+
+  it("publishes a durable rewind even when the stale agent fails to close", async () => {
+    const { maintenance, store, agentPool, broadcastSince } = createMaintenance({});
+    store.listMessages.mockReturnValue([{
+      id: "message-1", seq: 1, sessionId: "s1", role: "user", metadata: {},
+    }] as any);
+    store.listMessageParts.mockReturnValue([{
+      id: "part-1", seq: 1, sessionId: "s1", messageId: "message-1",
+      type: "text", status: "completed", text: "hello", metadata: {},
+    }] as any);
+    agentPool.close.mockRejectedValueOnce(new Error("agent cleanup failed"));
+
+    await expect(maintenance.rewind("s1", 1)).resolves.toMatchObject({ turns: 1, removed: 1 });
+    expect(store.replaceTranscript).toHaveBeenCalledOnce();
     expect(broadcastSince).toHaveBeenCalledWith(7);
   });
 

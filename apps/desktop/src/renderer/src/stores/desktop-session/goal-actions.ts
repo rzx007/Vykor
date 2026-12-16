@@ -16,7 +16,7 @@ import { resolveProjectForSession, samePath, upsertSession } from "./helpers"
 import type { DesktopStoreContext, GoalActions, GoalComposerState } from "./types"
 import { sidebarQuery } from "./sidebar-query"
 import { ordinarySessionWrite } from "./ordinary-operation"
-import { createOrdinarySession } from "./ordinary-creation"
+import { createOrdinarySession, SessionModelError } from "./ordinary-creation"
 import { isTransientComposerSession, saveComposerRecovery } from "./composer-recovery"
 import { desktopSessionRecord } from "@shared/session-view"
 
@@ -218,7 +218,7 @@ export function createGoalActions({
           (state.workspaceMode === "project" && !registered) ||
           registered?.id !== composer.creation.projectId
         ) {
-          updateComposer(scope, { error: "请切回原工作区，核对上次目标请求。" })
+          updateComposer(scope, { error: "请回到原项目继续这个目标。" })
           return
         }
       }
@@ -283,7 +283,7 @@ export function createGoalActions({
             !currentView.signal.aborted &&
             currentView === get().sessionReadAccess)
       const assertCurrent = () => {
-        if (!verifySelection()) throw new Error("原会话选择已切换，请核对后重试。")
+        if (!verifySelection()) throw new Error("已切换聊天，请回到原聊天重试。")
       }
       updateComposer(scope, { busy: true, error: null, request })
       let sessionId = scope.startsWith("session:") ? scope.slice(8) : composer.createdSessionId
@@ -295,7 +295,7 @@ export function createGoalActions({
         assertCurrent()
         if (!access.operations.includes("goal.write")) throw new Error("目标需要写权限。")
         if (previous && !previous.recovery && !previous.libraryID)
-          throw new Error("原目标请求缺少原会话库，请保留记录并核对结果。")
+          throw new Error("无法恢复上次操作，请回到原聊天重试。")
         request.recovery = (
           await connection!.prepare(previous ?? { recovery: currentView?.recovery }, {
             signal: currentView?.signal,
@@ -318,7 +318,7 @@ export function createGoalActions({
               location: "current" as const,
               model: state.selectedModel,
               provider: state.selectedProvider ?? undefined,
-              ...state.newSessionModes,
+              permissionMode: state.newSessionPermissionMode,
               effort: state.selectedEffort ?? undefined,
             }))
           updateComposer(scope, { creation })
@@ -334,7 +334,7 @@ export function createGoalActions({
         }
         assertCurrent()
         if (!isTransientComposerSession(get(), sessionId) && !(await saveComposerRecovery(get())))
-          throw new Error("目标请求记录未保存，本次未提交。")
+          throw new Error("无法保存目标，请检查本机存储空间。")
         assertCurrent()
         invalidateRead(sessionId)
         const goal = await ordinarySessionWrite(
@@ -412,7 +412,8 @@ export function createGoalActions({
         )
           await get().openSession(sessionId)
       } catch (error) {
-        updateComposer(scope, { error: goalErrorMessage(error) })
+        updateComposer(scope, { error: goalErrorMessage(error),
+          ...(error instanceof SessionModelError && { creation: undefined, request: undefined }) })
         if (sessionId) void get().refreshGoal(sessionId)
       } finally {
         updateComposer(scope, { busy: false })
@@ -453,7 +454,7 @@ export function createGoalActions({
         const connection = state.sessionReadAccess?.connection ?? sidebarQuery.connection
         if (!connection) throw new Error("请重新连接原会话。")
         if (pending && !pending.recovery && !pending.libraryID)
-          throw new Error("原目标请求缺少原会话库，请保留记录并核对结果。")
+          throw new Error("无法恢复上次操作，请回到原聊天重试。")
         const prepared = await connection.prepare(
           pending ?? { recovery: state.sessionReadAccess?.recovery },
           { temporary: state.sessionView?.session.storage === "memory" }

@@ -21,7 +21,6 @@ export interface ToolExecutionContextOptions {
   signal?: AbortSignal;
   execution?: AgentExecutionContext;
   requestConfiguration?: ToolContext["requestConfiguration"];
-  setPlanMode?: ToolContext["setPlanMode"];
   toolRegistry: ToolRegistry;
   permissionChecker: PermissionChecker;
   toolDiscovery?: ToolDiscovery;
@@ -56,7 +55,6 @@ export function createToolExecutionContext(
     toolCallId: options.toolUse.id,
     toolAttemptId: options.toolAttemptId,
     runAbortSignal: options.signal,
-    setPlanMode: options.setPlanMode,
     ...(options.requestConfiguration
       ? { requestConfiguration: options.requestConfiguration }
       : {}),

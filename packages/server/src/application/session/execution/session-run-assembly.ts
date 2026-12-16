@@ -20,7 +20,8 @@ export interface SessionRunAssemblyOptions {
   runExecutor: Pick<SessionRunExecutor, "execute">;
   events: Pick<SessionEventPublisher, "checkpoint" | "publishSince">;
   attachmentLimits?: AttachmentLimits;
-  materializeSteerInput(sessionId: string, items: readonly SessionUserInputItem[]): Promise<string>;
+  materializeSteerInput(sessionId: string, items: readonly SessionUserInputItem[], runId: string): Promise<string | undefined>;
+  hasCapturedCapabilities?(sessionId: string, runId: string): boolean;
   assertReady(): void;
   settleGoalRun(sessionId: string, runId: string): Promise<void>;
   releaseComputerRun?(runId: string): void;
@@ -40,6 +41,7 @@ export function assembleSessionRunServices(options: SessionRunAssemblyOptions): 
     events: options.events,
     settleGoalRun: options.settleGoalRun,
     releaseComputerRun: options.releaseComputerRun,
+    hasCapturedCapabilities: options.hasCapturedCapabilities,
     execution: {
       prepareRunExecution: (runId) => admission.prepareRunExecution(runId),
       recoverRejectedSteer: (sessionId, input) => admission.recoverRejectedSteer(sessionId, input),

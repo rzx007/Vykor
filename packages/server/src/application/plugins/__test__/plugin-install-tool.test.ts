@@ -26,7 +26,7 @@ describe("PluginInstall", () => {
   it("installs with a standard permission host and no user-question host", async () => {
     const plugins = service();
     const requestPermission = vi.fn(async (_request: AgentPermissionRequest): Promise<AgentPermissionDecision> => ({ status: "approved" }));
-    const result = await createPluginInstallTool(plugins, async () => {}).execute(
+    const result = await createPluginInstallTool(plugins, {}).execute(
       { source: "archive", path: "C:/plugin.zip" }, { cwd: "C:/work", requestPermission },
     );
     expect(result.isError).toBeUndefined();
@@ -41,25 +41,26 @@ describe("PluginInstall", () => {
   });
   it("previews before permission and pins the approved archive and permissions", async () => {
     const plugins = service();
-    const invalidate = vi.fn(async () => {});
+    const onAdded = vi.fn(async () => {});
     const requestPermission = vi.fn(async (): Promise<AgentPermissionDecision> => {
       expect(plugins.previewArchive).toHaveBeenCalledOnce();
       expect(plugins.installArchive).not.toHaveBeenCalled();
       return { status: "approved" };
     });
-    const tool = createPluginInstallTool(plugins, invalidate);
+    const tool = createPluginInstallTool(plugins, { onAdded });
     const result = await tool.execute!({ source: "archive", path: "C:/plugin.zip" }, { cwd: "C:/work", requestPermission });
     expect(plugins.installArchive).toHaveBeenCalledWith({
       cwd: "C:/work", archivePath: "C:/plugin.zip", expectedArchiveDigest: "digest",
       approvedPermissions: ["filesystem:workspace:read"],
+      validateBeforeCommit: expect.any(Function),
     });
-    expect(invalidate).toHaveBeenCalledOnce();
-    expect(result.content[0]).toMatchObject({ text: expect.stringContaining("下一次对话生效") });
+    expect(onAdded).toHaveBeenCalledOnce();
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining("能力就绪后可在后续对话中使用") });
   });
 
   it.each(["denied", "expired"] as const)("does not install when permission is %s", async (status) => {
     const plugins = service();
-    const tool = createPluginInstallTool(plugins, vi.fn());
+    const tool = createPluginInstallTool(plugins, {});
     const result = await tool.execute!({ source: "archive", path: "C:/plugin.zip" }, {
       cwd: "C:/work", requestPermission: async () => ({ status }),
     });
@@ -70,7 +71,7 @@ describe("PluginInstall", () => {
   it("fails closed without a permission host even when a user-question host exists", async () => {
     const plugins = service();
     const askUserPrompt = vi.fn(async () => "确认安装");
-    const result = await createPluginInstallTool(plugins, vi.fn()).execute(
+    const result = await createPluginInstallTool(plugins, {}).execute(
       { source: "archive", path: "C:/plugin.zip" }, { cwd: "C:/work", askUserPrompt },
     );
     expect(result.isError).toBe(true);
@@ -82,7 +83,7 @@ describe("PluginInstall", () => {
     const plugins = service();
     const controller = new AbortController();
     const requestPermission = vi.fn(async (): Promise<AgentPermissionDecision> => { controller.abort(); return { status: "approved" }; });
-    const result = await createPluginInstallTool(plugins, vi.fn()).execute(
+    const result = await createPluginInstallTool(plugins, {}).execute(
       { source: "archive", path: "C:/plugin.zip" }, {
         cwd: "C:/work", runAbortSignal: controller.signal,
         requestPermission,
@@ -95,7 +96,7 @@ describe("PluginInstall", () => {
 
   it("pins Git installation to the preview digest", async () => {
     const plugins = service();
-    const tool = createPluginInstallTool(plugins, vi.fn(async () => {}));
+    const tool = createPluginInstallTool(plugins, {});
     await tool.execute!({ source: "git", url: "https://example.com/plugin.git", ref: "main" }, {
       cwd: "C:/work", requestPermission: async request => {
         expect(request.input).toEqual({
@@ -107,13 +108,13 @@ describe("PluginInstall", () => {
     });
     expect(plugins.installGit).toHaveBeenCalledWith({
       cwd: "C:/work", url: "https://example.com/plugin.git", ref: "main",
-      expectedSourceDigest: "git-digest", approvedPermissions: [],
+      expectedSourceDigest: "git-digest", approvedPermissions: [], validateBeforeCommit: expect.any(Function),
     });
   });
 
-  it("reports installation success even if runtime invalidation fails", async () => {
+  it("reports installation success even if the capability notification fails", async () => {
     const plugins = service();
-    const tool = createPluginInstallTool(plugins, async () => { throw new Error("refresh failed"); });
+    const tool = createPluginInstallTool(plugins, { onAdded: async () => { throw new Error("refresh failed"); } });
     const result = await tool.execute!({ source: "archive", path: "C:/plugin.zip" }, {
       cwd: "C:/work", requestPermission: async () => ({ status: "approved" }),
     });

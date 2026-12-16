@@ -232,7 +232,7 @@ export function stubSessionOperationWindow(
           ? "updateModel"
           : input.effort !== undefined
             ? "updateEffort"
-            : input.permissionMode !== undefined || input.workMode !== undefined
+            : input.permissionMode !== undefined
               ? "updatePermissionMode"
               : "updatePluginSelection"
       return (await call(

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { parseCreateScheduledTaskRequest, parseUpdateScheduledTaskRequest, ProtocolValidationError, stringifyCanonicalJson } from "@vykor/protocol";
-import type { ScheduledActivityUpdate, ScheduledPermissionProfile, ScheduledRunRecord, ScheduledRunRequestResult, ScheduledTaskCreateRequestResult, ScheduledTaskRecord, SessionEventRecord } from "@vykor/protocol";
+import type { ActivityReminder, ScheduledActivityUpdate, ScheduledPermissionProfile, ScheduledRunRecord, ScheduledRunRequestResult, ScheduledTaskCreateRequestResult, ScheduledTaskRecord, SessionEventRecord } from "@vykor/protocol";
 import { ScheduleConflictError, type ScheduledRunTarget, type ScheduledTaskCreationReceipt } from "@vykor/services";
 import { Hono } from "hono";
 
@@ -383,5 +383,16 @@ export function scheduleActivity(
     };
   };
   return hub.sessionActivity(request, access, event =>
-    event.type.startsWith("scheduled.") || event.type === "session.deleted", baseline, change);
+    event.type.startsWith("scheduled.") || event.type === "session.deleted", baseline, change, {
+    empty: { runs: [] },
+    reminder(event): ActivityReminder | undefined {
+      if (event.type !== "scheduled.run.created" && event.type !== "scheduled.run.updated") return;
+      const run = event.payload.run as ScheduledRunRecord | undefined;
+      if (!run?.unread || event.payload.previousStatus === run.status || !canReadRun(run)) return;
+      const status = run.status === "succeeded" ? "completed" : run.status === "needs_attention" ? "needs_input" : run.status;
+      if (status !== "completed" && status !== "failed" && status !== "needs_input") return;
+      const sessionId = scope ? publicRun(run, scope).sessionId : run.sessionId;
+      return { id: `scheduled:${run.id}:${status}`, status, sessionId };
+    },
+  });
 }

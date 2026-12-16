@@ -102,6 +102,10 @@ import {
 
 const defaultEntry = await import("@vykor/agent-runtime");
 const kernelEntry = await import("@vykor/agent-runtime/kernel");
+const workflowEntry = await import("@vykor/agent-runtime/node/workflow");
+if (typeof workflowEntry.WorkflowHost !== "function") {
+  throw new Error("packed Workflow entry is unavailable");
+}
 for (const [name, args] of [
   ["AgentOperationConflictError", ["agent", "running", "compact"]],
   ["AgentChildBudgetExceededError", ["depth", 1, 2]],
@@ -201,9 +205,10 @@ const defaultClient = {
     const opened = toolResultPayload(params.messages, "packed-terminal-open");
     const jobId = opened.terminal?.id;
     if (typeof jobId !== "string") throw new Error("packed TerminalOpen returned no id");
+    const target = { kind: "terminal", jobId };
     if (!hasToolResult(params.messages, "packed-terminal-cancel")) {
       yield toolUse("packed-terminal-cancel", "JobCancel", {
-        jobId,
+        target,
         reason: "packed default Agent verification complete",
       });
       yield { type: "complete", stopReason: "tool_use" };
@@ -211,7 +216,7 @@ const defaultClient = {
     }
     if (!hasToolResult(params.messages, "packed-terminal-wait")) {
       yield toolUse("packed-terminal-wait", "JobWait", {
-        jobIds: [jobId],
+        targets: [{ target }],
         timeoutSeconds: 5,
       });
       yield { type: "complete", stopReason: "tool_use" };

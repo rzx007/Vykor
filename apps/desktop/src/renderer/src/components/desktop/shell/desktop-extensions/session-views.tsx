@@ -17,6 +17,9 @@ import {
 import { useDesktopExtensions } from "./context"
 import { ExtensionFrame } from "./frame"
 import { useSessionActions, type SessionActionHost } from "./session-actions"
+import type { ResidentAppPage } from "../plugin-apps/page-manager"
+import { PluginAppPanel } from "../plugin-apps/panel"
+import { usePluginAppConversationRequest, usePluginAppPages, usePluginApps } from "../plugin-apps/provider"
 
 type ResidentView = { id: string; entry: DesktopExtensionEntry; sessionId: string }
 type SessionViewHost = SessionActionHost & {
@@ -25,6 +28,8 @@ type SessionViewHost = SessionActionHost & {
   sessionRouteReady: boolean
   views: ResidentView[]
   selected: string | null
+  selectedApp?: ResidentAppPage
+  openError?: { placement: DesktopExtensionEntry["placement"]; message: string }
   panelRequest: { id: string; sessionId: string } | null
   open(key: DesktopExtensionKey): void
   close(id: string): void
@@ -44,6 +49,10 @@ export function SessionViewsProvider({
   children: ReactNode
 }) {
   const host = useDesktopExtensions()!
+  const apps = usePluginApps()
+  const appPages = usePluginAppPages()
+  const appRequest = usePluginAppConversationRequest()
+  const handledAppRequest = useRef<typeof appRequest>(null)
   const snapshot = host.snapshot
   const readAccess = useDesktopSessionStore((s) => s.sessionReadAccess)
   const confirmed = useDesktopSessionStore((s) => s.sessionView?.session.id === s.activeSessionId ? s.activeSessionId : null)
@@ -56,10 +65,17 @@ export function SessionViewsProvider({
   const sessionId = sessionRouteReady ? currentSession : null
   const [views, setViews] = useState<ResidentView[]>([])
   const [selection, setSelection] = useState<Record<string, string | undefined>>({})
+  const [openError, setOpenError] = useState<{ sessionId: string; placement: DesktopExtensionEntry["placement"]; message: string }>()
   const [panelRequest, setPanelRequest] = useState<SessionViewHost["panelRequest"]>(null)
   const [anchors, setAnchors] = useState<Record<string, HTMLElement | null>>({})
-  const selected =
-    views.find((v) => v.sessionId === sessionId && v.id === selection[v.sessionId])?.id ?? null
+  const selectedId = sessionId ? selection[sessionId] : undefined
+  const selectedApp = appPages.find((page) => page.id === selectedId && page.controller.state.source.sessionId === sessionId)
+  const selected = selectedApp?.id ?? views.find((v) => v.sessionId === sessionId && v.id === selectedId)?.id ?? null
+  useEffect(() => {
+    if (!appRequest || appRequest === handledAppRequest.current || appRequest.sessionId !== sessionId) return
+    handledAppRequest.current = appRequest
+    setSelection((previous) => ({ ...previous, [sessionId]: appRequest.pageId }))
+  }, [appRequest, sessionId])
   const selectChat = () => {
     if (sessionId) setSelection((s) => ({ ...s, [sessionId]: undefined }))
   }
@@ -110,6 +126,14 @@ export function SessionViewsProvider({
       snapshot.entries.find((e) => desktopExtensionKey(e) === desktopExtensionKey(key))
     if (!sessionId || !entry || !["conversation.view", "tools.panel"].includes(entry.placement))
       throw new Error("会话视图已不可用")
+    setOpenError(undefined)
+    if (entry.mcpApp) {
+      if (!apps) throw new Error("插件应用入口不可用")
+      void apps.openFromMenu(sessionId, entry.pluginId, entry.id, entry.title).catch((error) => {
+        setOpenError({ sessionId, placement: entry.placement, message: error instanceof Error ? error.message : String(error) })
+      })
+      return
+    }
     const id = viewId(entry, sessionId)
     setViews((previous) =>
       previous.some((v) => v.id === id) ? previous : [...previous, { id, sessionId, entry }]
@@ -134,6 +158,8 @@ export function SessionViewsProvider({
         sessionRouteReady,
         views,
         selected,
+        selectedApp,
+        openError: openError?.sessionId === sessionId ? openError : undefined,
         panelRequest,
         open,
         close,
@@ -155,13 +181,16 @@ export function SessionViewsProvider({
 }
 
 export function SessionViewAnchor({ id }: { id: string }) {
-  const place = useSessionViews()?.place
+  const session = useSessionViews()
+  const place = session?.place
   const attach = useCallback(
     (node: HTMLDivElement | null) => {
       place?.(id, node)
     },
     [place, id]
   )
+  if (session?.selectedApp?.id === id)
+    return <PluginAppPanel key={id} page={session.selectedApp} visible closable />
   return <div ref={attach} className="size-full min-h-0" />
 }
 

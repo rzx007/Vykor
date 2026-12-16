@@ -5,6 +5,7 @@ import type {
   VykorPluginManifestV1,
 } from "../shared/types.js";
 import { validateNativePlugin } from "../manifest/validate.js";
+import { isDesktopOnlyPlugin, loadNativePlugin } from "../loading/load-native-plugin.js";
 import {
   assertRegularPluginCacheSnapshot,
   computePluginBehaviorDigest,
@@ -25,6 +26,7 @@ export type InstalledNativePluginVerification =
 interface InvalidInstallation {
   status: "invalid";
   rootManifest?: VykorPluginManifestV1;
+  requestedPermissions?: string[];
   diagnostics: PluginDiagnostic[];
 }
 
@@ -108,14 +110,14 @@ async function verifyInstalledPackage(
       `actual plugin identity ${manifest.id}@${manifest.version} differs from installed identity ${record.id}@${record.currentVersion}; reinstall the plugin`,
     );
   }
-  const actualPermissions = requestedPluginPermissions(manifest);
+  const actualPermissions = requestedPluginPermissions(manifest, plugin.desktop);
   if (!samePermissions(actualPermissions, record.requestedPermissions)) {
-    return invalid(
+    return { ...invalid(
       record,
       manifest,
       "plugin_installation_permissions_mismatch",
       `actual plugin permissions [${actualPermissions.join(", ")}] differ from the installed permission request [${record.requestedPermissions.join(", ")}]; reinstall the plugin`,
-    );
+    ), requestedPermissions: actualPermissions };
   }
   let packageDigest: string | undefined;
   if (copiedUserInstallation) {
@@ -164,6 +166,13 @@ export async function verifyInstalledPluginSnapshot(
     );
   }
   return { ...verified, packageDigest };
+}
+
+export async function isVerifiedDesktopOnlyInstallation(record: InstalledPluginRecord): Promise<boolean> {
+  if (record.scope !== "user" || record.linkedSourcePath || !record.behaviorDigest) return false;
+  const verified = await verifyInstalledPluginSnapshot(record);
+  return verified.status === "valid" && verified.plugin.manifest.components.desktop !== undefined &&
+    isDesktopOnlyPlugin(await loadNativePlugin(verified.plugin));
 }
 
 /** Native activation also requires every mandatory permission declared by this package. */

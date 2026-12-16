@@ -2,7 +2,6 @@ import { readSessionRuntimeConfig, type VykorClient } from "@rzx/client"
 import type {
   DesktopBootstrapData,
   DesktopPermissionMode,
-  DesktopWorkMode,
   DesktopProject,
   DesktopSessionRecord,
   DesktopWorkspaceMode,
@@ -153,10 +152,6 @@ export function latestSessionRecord(
   return stored && (!viewed || stored.updatedAt >= viewed.updatedAt) ? stored : viewed
 }
 
-export function sessionWorkMode(session: DesktopSessionRecord): DesktopWorkMode {
-  return sessionModes(session, "ask").workMode ?? "execute"
-}
-
 function sessionModes(session: DesktopSessionRecord, approvalMode: DesktopPermissionMode) {
   const value = session.metadata["runtime"]
   const runtime = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -164,7 +159,7 @@ function sessionModes(session: DesktopSessionRecord, approvalMode: DesktopPermis
   return readSessionRuntimeConfig({
     ...session,
     metadata: { ...session.metadata, runtime: { ...runtime, model } },
-  }, { approvalMode, workMode: "execute" })
+  }, { approvalMode })
 }
 
 export function sessionEffort(session: DesktopSessionRecord): string | null {

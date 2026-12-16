@@ -109,8 +109,22 @@ describe("update / read / compact text", () => {
     expect(meta.session_memory_path).toBe(path);
     expect(readFileSync(path, "utf-8")).toContain("hello world");
     expect(getSessionMemoryContent(path)).toContain("hello world");
+    expect(getSessionMemoryContent(path, () => true)).toBe("");
     expect(getSessionMemoryContent(undefined)).toBe("");
     expect(getSessionMemoryContent(join(projDir, "nope.md"))).toBe("");
+  });
+
+  it("uses a checkpoint only when its durable source is still valid", () => {
+    const sourceMessageId = "message id:1";
+    const path = updateSessionMemoryFile(projDir, [{ role: "user", content: "saved context" }], {
+      sessionId: "s1",
+      sourceMessageId,
+    });
+
+    const content = getSessionMemoryContent(path, id => id === sourceMessageId);
+    expect(content).toContain("saved context");
+    expect(content).not.toContain("<!-- transcript source:");
+    expect(getSessionMemoryContent(path, () => false)).toBe("");
   });
 
   it("sessionMemoryToCompactText wraps non-empty content with the header", () => {

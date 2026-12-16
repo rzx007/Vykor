@@ -39,7 +39,7 @@ export interface SessionInteractionServiceContext {
     & Partial<Pick<RunAdmissionService, "withUserInputPreparation">>;
   control: Pick<RunControlService, "activeRunId" | "hasWork" | "interruptRun" | "interruptSession" | "interruptQueuedRun" | "prepareQueuedRunPromotion">;
   operationRunner: Pick<SessionOperationRunner, "run">;
-  agentPool: Pick<AgentPool, "close" | "configured" | "warm">;
+  agentPool: Pick<AgentPool, "invalidateHistory" | "configured" | "warm">;
   liveChildren: Pick<LiveChildAgentDirectory, "has" | "send" | "interrupt">;
   operationGate: Pick<DaemonOperationGate, "enter">;
   resolveSkillCatalog?: SessionRunExecutorContext["resolveSkillCatalog"];
@@ -49,6 +49,7 @@ export interface SessionInteractionServiceContext {
 
 export interface EditLatestPromptInput {
   authorize?: () => void;
+  assertPersonalMemorySource?(): void;
   interactiveChat?: true;
   outputSchema?: Record<string, unknown>;
   id: string;

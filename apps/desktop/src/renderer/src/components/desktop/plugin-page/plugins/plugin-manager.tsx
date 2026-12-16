@@ -42,7 +42,7 @@ import { Spinner } from "@renderer/components/ui/spinner"
 import { Switch } from "@renderer/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@renderer/components/motion/tabs"
 import { toast } from "@renderer/lib/toast"
-import { pluginErrorMessage as errorText } from "@renderer/lib/plugin-error"
+import { PLUGIN_UPDATE_BUSY_MESSAGE, pluginErrorMessage as errorText } from "@renderer/lib/plugin-error"
 import { sidebarQuery, useSidebarConnection, type SidebarConnection } from "@renderer/stores/desktop-session/sidebar-query"
 import type {
   DesktopPluginArchiveConfirmResult,
@@ -264,6 +264,10 @@ function InstalledPluginManager({
     }
     if (result.status === "unknown") {
       reportFeedback(result.message, { details: result.details })
+      return
+    }
+    if (result.details[0]?.code === "plugin_in_use") {
+      toast.info(PLUGIN_UPDATE_BUSY_MESSAGE)
       return
     }
     reportFeedback(result.message || "导入插件失败，请重试。", {

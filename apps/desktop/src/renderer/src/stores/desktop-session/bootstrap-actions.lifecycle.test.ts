@@ -9,7 +9,7 @@ import { emptySessionView, refreshedBootstrap, resetDesktopSessionStore, sidebar
 import { clearPersistedActiveSessionId, writePersistedActiveSessionId } from "./persistence"
 
 afterEach(() => { resetDesktopSessionStore(); vi.unstubAllGlobals() })
-function attach() {
+function attach(readDaemonStatus?: () => Promise<DesktopDaemonStatus>) {
   const callbacks: {
     status?: (status: DesktopDaemonStatus) => void
     data?: () => void
@@ -23,6 +23,7 @@ function attach() {
   const sessions = { ...fixture, connect: vi.fn<() => Promise<DesktopSessionConnectResult>>(fixture.connect) }
   vi.stubGlobal("window", { desktop: { businessData: businessDataFixture, sessions: {
     ...sessions,
+    ...(readDaemonStatus && { daemonStatus: readDaemonStatus }),
     onDaemonStatusChanged: (cb: (status: DesktopDaemonStatus) => void) => { callbacks.status = cb; return detach },
     onDataDirectoryChanged: (cb: () => void) => { callbacks.data = cb; return detach },
     onConnectionClosed: (cb: (id: string) => void) => { callbacks.connectionClosed = cb; return detach },
@@ -31,6 +32,18 @@ function attach() {
   return { callbacks, detach, sessions, close: attachDesktopSessionEvents() }
 }
 describe("backend settings lifecycle", () => {
+  it("keeps a live ready status when the initial startup snapshot arrives late", async () => {
+    const initial = Promise.withResolvers<DesktopDaemonStatus>()
+    const { callbacks, close } = attach(() => initial.promise)
+    try {
+      await useDesktopSessionStore.getState().initialize()
+      callbacks.status!({ phase: "ready", message: "", updatedAt: 2 })
+      initial.resolve({ phase: "starting", message: "", updatedAt: 1 })
+      await vi.waitFor(() => expect(useDesktopSessionStore.getState().loadStatus).toBe("ready"))
+      expect(useDesktopSessionStore.getState().daemonStatus.phase).toBe("ready")
+    } finally { close() }
+  })
+
   it("backs off a transient initial registration failure and restores the previous selection", async () => {
     vi.useFakeTimers()
     const { sessions, close } = attach()

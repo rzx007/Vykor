@@ -21,7 +21,6 @@ import type { ComputerInteraction } from "../computer/interaction"
 import { ComputerPromptNotSubmittedError } from "../computer/computer-bridge"
 import type { DesktopComputerControl } from "../../../shared/computer-types"
 import { SessionSubscriptionService } from "./session-subscription-service"
-import { SessionDeletionSubscriptionService } from "../activity/session-deletion-subscription-service"
 import {
   requireString,
   SessionOperations,
@@ -63,10 +62,6 @@ export class DesktopSessionService {
   readonly connection: DesktopSessionConnection
   readonly subscriptions = new SessionSubscriptionService()
   readonly bindings = this.subscriptions.bindings
-  readonly activitySubscriptions = new SessionDeletionSubscriptionService(
-    undefined,
-    (ownerId, sessionIds) => this.bindings.closeDeletedSessions(ownerId, sessionIds)
-  )
   readonly operations = new SessionOperations()
   private readonly pendingComputerPrompts = new Map<
     string,
@@ -86,7 +81,6 @@ export class DesktopSessionService {
             getOwnerSessionToken: (ownerId, sessionId) =>
               this.bindings.getOwnerSessionToken(ownerId, sessionId),
           }),
-        onDaemonRestarted: (client) => this.activitySubscriptions.replaceClient(client),
       })
     this.connection.onInvalidated(() => this.subscriptions.clearAll())
   }
@@ -317,7 +311,6 @@ export class DesktopSessionService {
 
   async dispose(): Promise<void> {
     this.subscriptions.clearAll()
-    this.activitySubscriptions.clearAll()
     await this.connection.dispose()
     await browserAgentService.dispose()
   }
@@ -340,14 +333,11 @@ export class DesktopSessionService {
 
   async refreshAgentClient(): Promise<VykorClient> {
     this.subscriptions.clearAll()
-    const client = await this.connection.refreshClient()
-    await this.activitySubscriptions.replaceClient(client)
-    return client
+    return this.connection.refreshClient()
   }
 
   async restartDaemon(options: Parameters<DaemonConnectionService["restart"]>[0] = {}): Promise<void> {
-    const client = await this.connection.restart(options)
-    await this.activitySubscriptions.replaceClient(client)
+    await this.connection.restart(options)
   }
 
   agentClient(): Promise<VykorClient> {
