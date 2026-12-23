@@ -23,12 +23,23 @@ export function readSessionHandoff(value: unknown): HandoffReference | undefined
   return { sessionId, inputId, runId }
 }
 
-const runLabels: Record<DesktopSessionRun["status"], string> = {
+const runLabels: Record<DesktopSessionRun["status"] | "approval" | "question" | "unavailable", string> = {
   pending: "已排队",
   running: "处理中",
   completed: "已完成",
   failed: "执行失败",
   interrupted: "已中断",
+  approval: "等待批准",
+  question: "等待用户回答",
+  unavailable: "会话不可用",
+}
+
+function readProgress(value: unknown, runId?: string) {
+  if (!runId || !value || typeof value !== "object") return
+  const { runId: id, title, summary, status } = value as Record<string, unknown>
+  if (id !== runId || typeof title !== "string" || typeof summary !== "string" ||
+      typeof status !== "string" || !Object.hasOwn(runLabels, status)) return
+  return { title, summary, status: runLabels[status as keyof typeof runLabels] }
 }
 
 export function SessionHandoffCard({ part, access, onOpenSession }: {
@@ -41,6 +52,8 @@ export function SessionHandoffCard({ part, access, onOpenSession }: {
   const targetId = handoff?.sessionId
   const runId = handoff?.runId
   const dispatchUnknown = part.metadata.executionState === "unknown"
+  const progress = readProgress(part.metadata.sessionHandoffProgress, runId)
+  const tracked = Boolean(progress)
   const [observation, setObservation] = useState<{
     access: SessionReadAccess; targetId: string; runId: string; title?: string; status: string
   }>()
@@ -49,7 +62,8 @@ export function SessionHandoffCard({ part, access, onOpenSession }: {
   const retry = retryState?.access === access ? retryState.status : undefined
 
   useEffect(() => {
-    if (!targetId || !runId) return
+    // Older receipts predate daemon tracking. New cards use only the source session stream.
+    if (tracked || !targetId || !runId) return
     const target = { targetId, runId }
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, access.signal])
@@ -75,7 +89,7 @@ export function SessionHandoffCard({ part, access, onOpenSession }: {
     }
     void observe()
     return () => controller.abort()
-  }, [access, dispatchUnknown, runId, targetId])
+  }, [access, dispatchUnknown, runId, targetId, tracked])
 
   if (!handoff || access.sessionID !== part.sessionId || access.signal.aborted) return null
 
@@ -99,18 +113,19 @@ export function SessionHandoffCard({ part, access, onOpenSession }: {
   }
 
   const status = retry === "busy" ? "正在核对" : retry === "unavailable" ? "会话已不存在"
-    : current?.status ?? (!runId && part.metadata.executionState === "not_started" ? "提交失败" : "待核对")
-  const canOpen = Boolean(current?.title != null && status !== "会话不可用" && status !== "会话已不存在")
+    : progress?.status === "已排队" && dispatchUnknown ? "待核对"
+    : progress?.status ?? current?.status ?? (!runId && part.metadata.executionState === "not_started" ? "提交失败" : "待核对")
+  const canOpen = Boolean((tracked || current?.title != null) && status !== "会话不可用" && status !== "会话已不存在")
   const canRetry = (!canOpen || status === "待核对" || retry === "busy") &&
     status !== "会话已不存在" && status !== "会话不可用" &&
     (part.status === "failed" || part.status === "interrupted" || part.status === "completed")
   const instructionTitle = part.type === "tool" && typeof part.input?.title === "string" ? part.input.title : undefined
-  const title = current?.title || instructionTitle || "新会话交接"
-  const statusColor = status === "等待批准" ? "text-status-warning"
+  const title = progress?.title || current?.title || instructionTitle || "新会话交接"
+  const statusColor = status === "等待批准" || status === "等待用户回答" ? "text-status-warning"
     : status === "提交失败" || status === "执行失败" ? "text-destructive" : "text-ui-muted"
 
   return (
-    <section aria-label="会话交接" className="min-w-0 rounded-lg border border-border/80 bg-muted/18 px-3 py-2.5">
+    <section aria-label="会话交接" className="relative min-w-0 rounded-lg border border-border/80 bg-muted/18 px-3 py-2.5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="flex min-w-0 flex-[1_1_12rem] items-center gap-2.5">
           <span className="grid size-8 shrink-0 place-items-center rounded-md bg-muted text-ui-muted">
@@ -119,19 +134,22 @@ export function SessionHandoffCard({ part, access, onOpenSession }: {
           <div className="min-w-0">
             <p className="truncate text-ui-small font-medium text-foreground" title={title}>{title}</p>
             <p role="status" className={cn("text-xs", statusColor)}>{status}</p>
+            {progress?.summary ? (
+              <p className="mt-1 line-clamp-2 text-xs break-words text-ui-muted" title={progress.summary}>{progress.summary}</p>
+            ) : null}
           </div>
         </div>
         <div className="ml-auto flex flex-wrap justify-end gap-1">
           {canRetry ? (
             <Button type="button" variant="ghost" size="sm" shape="pill"
-              className="motion-reduce:transition-none" disabled={retry === "busy"} onClick={() => void retryHandoff()}>
+              className="relative z-10 motion-reduce:transition-none" disabled={retry === "busy"} onClick={() => void retryHandoff()}>
               <RotateCcw aria-hidden="true" data-icon="inline-start" />
               核对并重试
             </Button>
           ) : null}
           {canOpen ? (
             <Button type="button" variant="ghost" size="sm" shape="pill"
-              className="motion-reduce:transition-none" onClick={() => void onOpenSession(handoff.sessionId)}>
+              className="static after:absolute after:inset-0 after:rounded-lg motion-reduce:transition-none" onClick={() => void onOpenSession(handoff.sessionId)}>
               打开会话
               <ChevronRight aria-hidden="true" data-icon="inline-end" />
             </Button>

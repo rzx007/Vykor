@@ -74,6 +74,27 @@ function fixture() {
   return { part, access, onOpenSession, emit, observe, controller }
 }
 
+it("renders live source updates without opening a separate target subscription", async () => {
+  const props = fixture()
+  const render = (status: string, summary: string) => act(async () => {
+    const part = { ...props.part, metadata: { ...props.part.metadata,
+      sessionHandoffProgress: { title: "发布审查", runId: "run", status, summary },
+    } } as Props["part"]
+    root.render(<SessionHandoffCard {...props} part={part} />)
+  })
+  await render("running", "子代理完成 1/2")
+  expect(container.textContent).toContain("子代理完成 1/2")
+  await render("approval", "等待写入")
+  expect(container.textContent).toContain("等待批准")
+  expect(container.textContent).not.toContain("子代理完成")
+  await render("completed", "发现两个遗漏")
+  expect(container.textContent).toContain("发布审查")
+  expect(container.textContent).toContain("发现两个遗漏")
+  expect(props.observe).not.toHaveBeenCalled()
+  await act(async () => container.querySelector("button")!.click())
+  expect(props.onOpenSession).toHaveBeenCalledWith("target")
+})
+
 it("shows the persisted first-run state and opens the target only when clicked", async () => {
   const { emit, ...props } = fixture()
   await act(async () => root.render(<SessionHandoffCard {...props} />))

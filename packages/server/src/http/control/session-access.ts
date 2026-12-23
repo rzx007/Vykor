@@ -414,12 +414,13 @@ export class SessionAccess {
     return scope && this.projectForCreation(scope, projectId);
   }
 
-  handoffProject(request: Request, sessionId: string): ProjectRecord | undefined {
+  handoffProjects(request: Request, sessionId: string): ProjectRecord[] {
     const scope = this.authorized.get(request);
     if (scope?.client.kind !== "desktop" || scope.client.closed ||
-      !this.mayWrite(scope, "create") || !this.mayWrite(scope, "prompt") || this.checkScopeTarget(scope, sessionId)) return;
+      !this.mayWrite(scope, "create") || !this.mayWrite(scope, "prompt") || this.checkScopeTarget(scope, sessionId)) return [];
     const projectId = this.getSession(sessionId)?.projectId;
-    return projectId ? this.projectForCreation(scope, projectId) : undefined;
+    const projects = this.projectsInScope(scope).filter(project => !project.archivedAt && !isHiddenManagedProjectPath(project.path));
+    return projects.some(project => project.id === projectId) ? projects : [];
   }
 
   private projectForCreation(scope: Scope, projectId: string): ProjectRecord | undefined {

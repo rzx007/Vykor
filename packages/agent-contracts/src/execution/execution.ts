@@ -71,6 +71,8 @@ export interface AgentRunToolContribution {
 
 export interface AgentRunContribution {
   readonly systemGuidance?: string;
+  /** Ephemeral public observations, presented as assistant data before the current user input. */
+  readonly referenceText?: string;
   readonly tools?: readonly AgentRunToolContribution[];
   /** A user command bound by the host to a contributed tool. Its checked result is the reply. */
   readonly command?: { toolName: string; input: Record<string, unknown> };

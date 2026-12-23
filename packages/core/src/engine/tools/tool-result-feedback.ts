@@ -83,6 +83,7 @@ export function externalToolMetadata(
     "pluginAppAction",
     "pluginAppSubmission",
     "sessionHandoff",
+    "sessionHandoffProgress",
     "appId",
     "backendId",
     "backendGeneration",

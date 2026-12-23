@@ -271,7 +271,8 @@ export class AgentPool {
         return await this.acquire(sessionId, acquisition);
       }
       if (acquisition.kind !== "read") existing.runBorrows.add(acquisition);
-      if (existing.historyInvalidation) {
+      // An asynchronous handoff can append a message while the source is still streaming.
+      if (existing.historyInvalidation && existing.agent.state === "idle") {
         try {
           await this.restoreEditedHistory(sessionId, existing);
         } catch (error) {

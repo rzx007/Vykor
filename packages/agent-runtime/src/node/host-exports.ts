@@ -104,3 +104,4 @@ export {
   type NodeJobBindings,
   type NodeJobBindingsOptions,
 } from "./jobs/node-job-bindings.js";
+export { redactApprovalText as redactCredentialText } from "./review/approval-secrets.js";

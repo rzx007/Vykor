@@ -108,9 +108,9 @@ export function ordinaryPromptRoute(
         ...(body.interactiveUiEnabled === true ? { metadata: { replyPresentation: INTERACTIVE_UI_REPLY_FORMAT } } : {}),
         ordinaryAdmission: {
           fingerprint,
-          ...(input.delivery !== "steer" && facts.bindHandoff && access.handoffProject(request, sessionId) ? {
+          ...(input.delivery !== "steer" && facts.bindHandoff && access.handoffProjects(request, sessionId).length ? {
             bindHandoff: (runId: string) => facts.bindHandoff?.({ sessionId, inputId: id, runId },
-              () => access.handoffProject(request, sessionId), access.scopeSignal(request)),
+              () => access.handoffProjects(request, sessionId), access.scopeSignal(request)),
           } : {}),
           assertCurrent() {
             const rejected = verifyTargets() ?? findReceipt();

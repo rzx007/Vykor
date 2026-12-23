@@ -165,9 +165,9 @@ export function createSessionObservationTool(
   };
 }
 
-function needsPerson(request: PermissionRequestRecord): boolean {
+export function needsPerson(request: PermissionRequestRecord, verifiedChild = false): boolean {
   const { childSessionId, childRunId, reusedApprovalRequestId, approvalReview } = request.payload;
-  if (childSessionId || childRunId || reusedApprovalRequestId) return false;
+  if ((!verifiedChild && (childSessionId || childRunId)) || reusedApprovalRequestId) return false;
   const reviewStatus = isRecord(approvalReview) ? approvalReview.status : undefined;
   return reviewStatus !== "reviewing" && reviewStatus !== "approved" && reviewStatus !== "denied";
 }

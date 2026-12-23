@@ -343,6 +343,22 @@ export class ConversationRepository {
     return this.storage.state.messages[messageId]?.sessionId === sessionId;
   }
 
+  /** Only original host receipts, never copied tool calls from a fork or transcript replacement. */
+  listHandoffParts(): SessionMessagePartRecord[] {
+    const { parts, messages } = this.storage.state;
+    return clone(Object.values(parts).filter(part => {
+      if (part.type !== "tool" || part.toolName !== "SessionHandoff" ||
+        part.toolUseId !== part.id || !part.metadata.sessionHandoffProgress) return false;
+      const message = messages[part.messageId];
+      return message?.sessionId === part.sessionId && message.role === "assistant" && !!message.runId;
+    }));
+  }
+
+  getMessagePart(sessionId: string, partId: string): SessionMessagePartRecord | undefined {
+    const part = this.storage.state.parts[partId];
+    return part?.sessionId === sessionId ? clone(part) : undefined;
+  }
+
   listMessages(
     sessionId: string,
     options: ListMessagesOptions = {},

@@ -67,9 +67,11 @@ export function ordinarySessionCreation(options: {
     const runtime = source ? readSessionRuntimeConfig(source) : undefined;
     if (!plan) {
       const { settings, providers, defaults } = current!;
-      const explicitModel = runtime?.model ?? input.model;
-      const provider = runtime?.provider ?? input.provider;
-      const effort = runtime?.effort ?? input.effort;
+      // 跨项目沿用目标项目的模型配置，权限和计划模式仍受来源约束。
+      const sameProjectRuntime = source?.projectId === project?.id ? runtime : undefined;
+      const explicitModel = sameProjectRuntime?.model ?? input.model;
+      const provider = sameProjectRuntime?.provider ?? input.provider;
+      const effort = sameProjectRuntime?.effort ?? input.effort;
       const model = explicitModel ?? defaults.model;
       if (!model) throw new ApplicationError(409, "No enabled model is configured");
       if (settings.modelDisabled === true)
@@ -127,8 +129,10 @@ export function ordinarySessionCreation(options: {
           ...(settings.workMode ? { workMode: runtime?.workMode === "plan" ? "plan" : settings.workMode } : {}),
           ...(runtime?.allowedTools ? { allowedTools: runtime.allowedTools } : {}),
           ...(runtime?.disallowedTools ? { disallowedTools: runtime.disallowedTools } : {}),
-          ...(runtime?.pluginsEnabled !== undefined ? { pluginsEnabled: runtime.pluginsEnabled } : {}),
-          ...(runtime?.pluginAutoSelectionEnabled !== undefined ? { pluginAutoSelectionEnabled: runtime.pluginAutoSelectionEnabled } : {}) },
+          ...(runtime?.pluginsEnabled !== undefined && (source?.projectId === project?.id || !runtime.pluginsEnabled)
+            ? { pluginsEnabled: runtime.pluginsEnabled } : {}),
+          ...(runtime?.pluginAutoSelectionEnabled !== undefined && (source?.projectId === project?.id || !runtime.pluginAutoSelectionEnabled)
+            ? { pluginAutoSelectionEnabled: runtime.pluginAutoSelectionEnabled } : {}) },
       },
     };
   }

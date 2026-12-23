@@ -33,7 +33,7 @@ const JWT = /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{8,}\b/g;
 const USERINFO_URL = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi;
 
 /** Credentials in history are replaced in place; the rest of the instruction stays intact. */
-function redactApprovalText(value: string): string | undefined {
+export function redactApprovalText(value: string): string | undefined {
   let ambiguousCookie = false;
   let ambiguousCredential = false;
   let text = value.replace(PRIVATE_KEY_BLOCK, REMOVED);

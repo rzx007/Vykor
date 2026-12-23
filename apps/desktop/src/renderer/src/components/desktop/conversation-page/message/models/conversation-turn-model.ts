@@ -132,6 +132,14 @@ export function buildConversationEntries(
       continue
     }
 
+    // A handoff can arrive in the middle of an unrelated reply. Keep that turn's grouping intact.
+    if (message.metadata.sessionHandoffResult) {
+      const result = createTurn(undefined, [], undefined, message.id, message.createdAt)
+      result.assistantMessages.push(message)
+      result.assistantParts.push(...messageParts)
+      entries.push({ type: "turn", turn: result })
+      continue
+    }
     let turn = message.inputId ? turnsByInputId.get(message.inputId) : undefined
     if (!turn && !message.inputId && message.runId) turn = turnsByRunId.get(message.runId)
     if (!turn && inputId) turn = turnsByInputId.get(inputId)

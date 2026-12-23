@@ -88,6 +88,7 @@ export interface SessionRunExecutorContext {
   createSessionObservationTool?(input: ExecuteSessionRunInput, grant: SessionObservationGrant): ToolDefinition;
   createSessionDiscoveryTool?(input: ExecuteSessionRunInput & { cwd: string }): SessionDiscoveryTool | undefined;
   createSessionHandoffTool?(input: ExecuteSessionRunInput): ToolDefinition | undefined;
+  handoffProgress?(sessionId: string): string | undefined;
   createComputerTool?(input: ExecuteSessionRunInput): AgentRunToolContribution | undefined;
   takePersonalMemorySource?(runId: string): (() => void) | undefined;
   releasePersonalMemorySource?(runId: string): void;
@@ -624,6 +625,10 @@ export class SessionRunExecutor {
         }
       }
 
+      if (handoffTool && !goalBinding) {
+        const referenceText = this.context.handoffProgress?.(sessionId);
+        if (referenceText) contribution = { ...contribution, referenceText };
+      }
       // 把 store 里已有的 inputId/runId/traceId 传进去，投影层才能把流式事件对上这条 durable run。
       // 不要让 agent 自己再生成一套 id，否则 SSE 里的 run 和 HTTP 回的 run 会对不上。
       const allowsNativeImageGeneration = storedRun.metadata.nativeImageChat === true &&

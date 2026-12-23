@@ -6,7 +6,9 @@
 
 命令服务创建或修改会话，查询服务读取快照；`SessionOperationRunner` 按会话串行执行变更，并协调就绪检查、操作许可和事件发布；各子目录完成具体职责。
 
-桌面项目会话的普通排队消息可以触发 `SessionHandoff`。后台在来源工具记录里保留目标会话和首条输入编号，按普通新建会话流程准备目录，再用同一个事务保存目标、首条输入及首轮运行。重试使用原编号核对已有记录。提交后才交给普通执行队列，进度从目标首轮读取。
+桌面项目会话的普通排队消息可以触发 `SessionHandoff`。模型根据用户指定的项目，从当前桌面授权范围选择 `projectId`，省略时沿用当前项目。首条指令可以附上已有研究、约束和待办，不复制整段历史。后台按普通新建会话流程准备目录，用同一个事务保存目标、首条输入、首轮运行和来源工具回执，再交给普通执行队列。重试会重新核对项目权限和原编号。
+
+交接提交后，后台订阅目标会话事件。每次按回执中的会话、输入和运行编号核实进展，仅取公开回复、工具名、子代理统计和待处理状态。原工具片段的 `sessionHandoffProgress` 供桌面卡片和下一轮模型请求读取。结束时，后台在同一事务写入卡片终态和独立的助手消息，再通知原会话下次加载最新历史。这个过程不发起新的模型请求。后台启动时先恢复运行状态，再检查尚未回传的回执。中断的运行按中断处理，不重复执行。
 
 `archiveSessionTree` 和删除入口先保留会话的关闭位置，核验授权及实际后代后发布 closing，再中断运行、等待已有读取或初始化释放占用，最后复核关系并完成归档或删除。显式临时删除与客户端到期清理共用这条释放链。已有排他维护冲突仍返回 409，尚未开始关闭时不改变状态；已经受理的关闭若删除失败则保留 closing，供原请求核对和重试，不把已停止的运行伪装成仍可继续。
 
@@ -27,6 +29,7 @@
 | [session-application-error.ts](./session-application-error.ts) | `SessionApplicationError` |
 | [session-command-service.ts](./session-command-service.ts) | `CreateSessionCommand`、`ForkSessionCommand`、`UpdateSessionCommand`、`SessionCommandStoreOperations` 等 |
 | [session-handoff.ts](./session-handoff.ts) | 交接工具、创建与首发事务，以及原交接重试 |
+| [session-handoff-tracker.ts](./session-handoff-tracker.ts) | 订阅交接首轮事件、更新进展、回传结论和重启核对 |
 | [session-operation-runner.ts](./session-operation-runner.ts) | `SessionOperationRunnerContext`、`SessionOperationRunner` |
 | [session-query-service.ts](./session-query-service.ts) | `ListSessionsQuery`、`ListMessagesQuery`、`ListMessagePartsQuery`、`SessionQueryStore` 等 |
 

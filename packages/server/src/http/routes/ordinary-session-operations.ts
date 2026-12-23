@@ -154,8 +154,8 @@ export function createOrdinarySessionOperationsRoutes(context: {
     .post("/sessions/:sessionId/handoff-retry", c => mutation(c, ["partId"], async ({ partId }, id, guard) => {
       if (typeof partId !== "string" || !partId || partId.length > 256)
         return errorResponse(400, "A valid handoff tool part ID is required");
-      const project = () => access.handoffProject(c.req.raw, id);
-      if (!project()) return errorResponse(403, "Session credential does not allow this handoff");
+      const project = () => access.handoffProjects(c.req.raw, id);
+      if (!project().length) return errorResponse(403, "Session credential does not allow this handoff");
       if (!context.sessionHandoff) return errorResponse(503, "Session handoff is unavailable");
       try {
         const handoff = await context.sessionHandoff.retry(id, partId, project, guard);

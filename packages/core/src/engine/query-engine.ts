@@ -556,7 +556,20 @@ export class QueryEngine implements IQueryEngine {
       const continuedDraft: Message | undefined = continuingOutput && unverifiedOutput
         ? { type: "assistant", phase: "final_answer", content: unverifiedOutput }
         : undefined;
-      const requestHistory = () => continuedDraft ? [...this.messages, continuedDraft] : this.messages;
+      // Keep live observations out of reusable history and out of the system instructions.
+      const reference: Message | undefined = contribution?.referenceText
+        ? { type: "assistant", content: contribution.referenceText } : undefined;
+      const requestHistory = () => {
+        if (!reference && !continuedDraft) return this.messages;
+        const history = [...this.messages];
+        if (reference) {
+          let index = history.length - 1;
+          while (index >= 0 && history[index]?.type !== "user") index--;
+          if (index >= 0) history.splice(index, 0, reference);
+        }
+        if (continuedDraft) history.push(continuedDraft);
+        return history;
+      };
       const toolImage = nextToolImage;
       nextToolImage = undefined;
       const modelHistory = (includeImage: boolean): Message[] => {
@@ -578,6 +591,7 @@ export class QueryEngine implements IQueryEngine {
           name: tool.name, description: tool.description, inputSchema: tool.inputSchema,
         }))) : "" },
         ...(continuedDraft ? [continuedDraft] : []),
+        ...(reference ? [reference] : []),
       ]);
       const buildRequest = (includeImage = false) => createTurnRequest({
         model: requestConfiguration.model,

@@ -95,6 +95,7 @@ import { LiveChildAgentDirectory } from "./agent/live-child-agent-directory.js";
 import { SessionInteractionService } from "./session/interactions/session-interaction-service.js";
 import { SessionOperationRunner } from "./session/session-operation-runner.js";
 import { SessionHandoffService } from "./session/session-handoff.js";
+import { SessionHandoffTracker } from "./session/session-handoff-tracker.js";
 import { SessionCommandService } from "./session/session-command-service.js";
 import { SessionGoalService } from "./session/goals/session-goal-service.js";
 import { GoalWaitVerifier } from "./session/goals/goal-wait-verifier.js";
@@ -294,6 +295,7 @@ export class DaemonApplication implements DurableAgentApplication {
   readonly queries: SessionQueryService;
   readonly commands: SessionCommandService;
   readonly sessionHandoff: SessionHandoffService;
+  private readonly handoffTracker: SessionHandoffTracker;
   readonly control: DaemonControlService;
   readonly schedules: ScheduledTaskService;
   readonly jobs: DaemonJobService;
@@ -1014,6 +1016,7 @@ export class DaemonApplication implements DurableAgentApplication {
           activeRunId: (sessionId) => runServices.engine.runtimeBridge.activeRunId(sessionId),
         }, input),
         createSessionHandoffTool: (input) => this.sessionHandoff.tool(input),
+        handoffProgress: (sessionId) => this.handoffTracker.context(sessionId),
         takePersonalMemorySource: (runId) => {
           const assertSource = this.runAdmission.takePersonalMemorySource(runId);
           if (!assertSource) return;
@@ -1053,7 +1056,14 @@ export class DaemonApplication implements DurableAgentApplication {
         checkGoalExecution: (goalId, version) => this.goals.checkExecution(goalId, version),
       });
       this.runAdmission = runServices.admission;
-      this.sessionHandoff = new SessionHandoffService({ store, operations: this.operationRunner, admission: this.runAdmission });
+      this.handoffTracker = new SessionHandoffTracker({
+        store, operations: this.operationRunner, events: this.events, assertApplicationOwner,
+        invalidateHistory: id => this.agentPool.invalidateHistory(id),
+        logError: runId => options.log({ level: "warn", event: "session.handoff.reconnecting", runId }),
+      });
+      this.sessionHandoff = new SessionHandoffService({
+        store, operations: this.operationRunner, admission: this.runAdmission, tracker: this.handoffTracker,
+      });
       this.runControl = runServices.control;
       this.runEngine = runServices.engine;
       this.pluginApps = assemblePluginApps({ store, operations: this.operationRunner, engine: this.runEngine,
@@ -1400,6 +1410,8 @@ export class DaemonApplication implements DurableAgentApplication {
         this.startupRecovery = recover(); await this.startupRecovery;
       }
       if (this.readyState !== "ready") return;
+      await this.handoffTracker.recover();
+      if (this.readyState !== "ready") return;
       this.schedules.start();
       void this.channelRuntime?.startEnabled();
       if (relative(getDefaultSessionStorePath(), this.store.path) === "") {
@@ -1431,6 +1443,7 @@ export class DaemonApplication implements DurableAgentApplication {
    * 最后放掉主人锁、关 store。中途失败都攒着，尽量拆干净再一起报。
    */
   private async closeWork(): Promise<void> {
+    this.handoffTracker.close();
     this.standaloneSkillCatalog.close();
     this.releasePluginChanges?.();
     this.releaseContextUsageLiveAssembler?.();

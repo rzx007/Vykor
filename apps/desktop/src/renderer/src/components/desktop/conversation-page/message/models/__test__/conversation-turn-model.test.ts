@@ -9,6 +9,16 @@ import type {
 import { buildConversationEntries } from "../conversation-turn-model"
 
 describe("conversation turn model", () => {
+  it("keeps a returned handoff separate when another reply is still streaming", () => {
+    const entries = buildConversationEntries([
+      message("user", 1), message("assistant", 2),
+      { ...message("assistant", 3), metadata: { sessionHandoffResult: { sessionId: "target", runId: "first" } } },
+      message("assistant", 4),
+    ], [], [])
+    expect(entries.map(entry => entry.type === "turn" && entry.turn.assistantMessages.map(item => item.seq)))
+      .toEqual([[2, 4], [3]])
+  })
+
   it("combines all assistant messages from the same input into one turn", () => {
     const messages = [
       message("user", 1, { inputId: "input-1" }),
