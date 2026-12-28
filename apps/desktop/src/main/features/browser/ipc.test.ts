@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest"
 const state = vi.hoisted(() => ({ window: vi.fn(), read: vi.fn(), mode: vi.fn(), add: vi.fn(), focus: vi.fn(), remove: vi.fn() }))
+vi.mock("../session/session-service", () => ({ desktopSessionService: {} }))
 vi.mock("electron", () => ({ BrowserWindow: { fromWebContents: state.window } }))
 vi.mock("./browser-agent-service", () => ({ browserAgentService: {
   readAnnotations: state.read, setAnnotationMode: state.mode, addAnnotation: state.add,

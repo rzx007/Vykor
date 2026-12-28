@@ -42,6 +42,8 @@
     "@vykor/memory": "workspace:*",
     "better-sqlite3": "^13.0.2",
     "drizzle-orm": "^0.45.2",
+    "@napi-rs/canvas": "0.1.100",
+    "pdfjs-dist": "5.4.624",
     "sharp": "0.34.4",
     "@vykor/agent-contracts": "workspace:*",
     "@vykor/host-config": "workspace:*",

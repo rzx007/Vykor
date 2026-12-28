@@ -78,10 +78,7 @@ import {
   destroyOwnedTemporary,
   ordinarySessionWrite,
 } from "@renderer/stores/desktop-session/ordinary-operation"
-import {
-  createOwnedTemporary,
-  type TemporarySessionRequest,
-} from "@renderer/stores/desktop-session/ordinary-temporary"
+import { createOwnedTemporary } from "@renderer/stores/desktop-session/ordinary-temporary"
 import { desktopSessionRecord, desktopSessionView } from "@shared/session-view"
 import type {
   DesktopSessionView,
@@ -90,12 +87,10 @@ import type {
   DesktopPermissionMode,
 } from "@shared/session-types"
 
-export const sideChatTargets = new Map<string, string>()
-const pendingForks = new Map<string, Promise<DesktopSessionRecord>>()
-const forkRequests = new Map<string, TemporarySessionRequest>()
-const closingSources = new Set<string>()
-// Each renderer keeps the association currently displayed in its own panel.
-const boundTargets = new Map<string, string | null>()
+import { boundTargets, closingSources, forkRequests, pendingForks, sideChatTargets } from "./side-chat-state"
+
+export { sideChatTargets }
+
 export function sideChatDraftScope(sourceId: string): string {
   const targetId = boundTargets.get(sourceId)
   const prefork = `linked-chat:${sourceId}`

@@ -287,7 +287,7 @@ void (async () => {
             .annotations.length === 1
       )
       const observe = {
-        sessionId: "annotation-qa",
+        sessionId: "qa-browser",
         cwd: join(process.env.VYKOR_ANNOTATION_ROOT!, "../.."),
         includeScreenshot: false,
         approve: async () => true,

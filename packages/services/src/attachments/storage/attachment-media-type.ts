@@ -121,7 +121,9 @@ export function sniffOfficePackage(input: Uint8Array): string | undefined {
       return undefined;
     total += b.readUInt32LE(p + 24);
     if (total > 256 * 1024 * 1024) return undefined;
-    const name = b.subarray(p + 46, p + 46 + n).toString("utf8");
+    let name = b.subarray(p + 46, p + 46 + n).toString("utf8");
+    // Some generators write "word\\theme/" for folder entries. They carry no content.
+    if (name.endsWith("/") && b.readUInt32LE(p + 24) === 0) name = name.replaceAll("\\", "/");
     if (
       name.includes("\\") ||
       name.startsWith("/") ||

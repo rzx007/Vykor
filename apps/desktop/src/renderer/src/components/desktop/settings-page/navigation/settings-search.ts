@@ -31,6 +31,7 @@ const entries: Array<[string, string, string, string?]> = [
     "开发者模式 页面结构 DOM 控制台 网络诊断",
     "browser-developer-mode",
   ],
+  ["permissions", "清除浏览数据", "内置浏览器 网站 登录状态 缓存 Cookie", "clear-browser-data"],
   ["permissions", "已保存授权", "管理 撤销 站点 工具批准", "permission-approvals-heading"],
   ["computer", "本机控制", "本机状态 电脑操作 电脑操控 computer use CUA Windows 驱动", "computer-local-status"],
   ["computer", "允许电脑控制", "启动 启用 禁用 停用 开关", "computer-enabled"],

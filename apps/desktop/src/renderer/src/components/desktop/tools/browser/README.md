@@ -38,3 +38,9 @@
 ## 维护约定
 
 新增独立子功能时同步补充 README 和父级导航。移动文件时更新导入、动态导入与测试 mock，不保留旧路径转发文件。完整规则见 [Desktop 协作约定](../../AGENTS.md)。
+
+## 后台操作
+
+[浏览器页面层](browser-page-layer.tsx) 由主窗口持有，工具面板只提供当前标签的显示位置。页面和所属会话由 [browser-pages.ts](../../../../stores/browser-pages.ts) 记录。隐藏的网页保留上次尺寸，不接收用户点击。后台优先保留正在运行或等待确认的会话，超过六个后台网页时先回收最久未用的空闲页。
+
+[browser-agent-activity.ts](browser-agent-activity.ts) 检查本轮尚未结束的浏览器工具调用，在工具标签上和可见网页中提示操作状态。

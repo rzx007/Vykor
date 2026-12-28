@@ -1,4 +1,4 @@
-import { CirclePlus, Minimize2, PanelRightClose, X } from "lucide-react"
+import { CirclePlus, Minimize2, MousePointer2, PanelRightClose, X } from "lucide-react"
 import { useState } from "react"
 import { createPortal } from "react-dom"
 
@@ -30,6 +30,7 @@ type UtilityPanelTabStripProps = {
   scopeId: string
   tabs: UtilityTab[]
   browserTabs: BrowserToolTab[]
+  agentTabId?: string
   activeTab?: UtilityTab
   availableTools: UtilityTool[]
   maximized: boolean
@@ -47,6 +48,7 @@ export function UtilityPanelTabStrip({
   scopeId,
   tabs,
   browserTabs,
+  agentTabId,
   activeTab,
   availableTools,
   maximized,
@@ -89,6 +91,7 @@ export function UtilityPanelTabStrip({
               tab={tab}
               scopeId={scopeId}
               active={tab.id === activeTab?.id}
+              agentOperating={tab.id === agentTabId}
               loading={browserTabs.find((item) => item.id === tab.id)?.loading}
               showSeparator={index < tabs.length - 1}
               tabCount={tabs.length}
@@ -211,6 +214,7 @@ function UtilityTabButton({
   scopeId,
   active,
   loading,
+  agentOperating,
   showSeparator,
   tabCount,
   rightCount,
@@ -223,6 +227,7 @@ function UtilityTabButton({
   scopeId: string
   active: boolean
   loading?: boolean
+  agentOperating: boolean
   showSeparator: boolean
   tabCount: number
   rightCount: number
@@ -256,7 +261,9 @@ function UtilityTabButton({
           className="flex h-full min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-xl px-2.5 pr-1 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           title={tab.title}
         >
-          {tab.filePath ? (
+          {agentOperating ? (
+            <MousePointer2 role="img" aria-label="Agent 正在操作" className="size-3.5 shrink-0 animate-pulse text-primary motion-reduce:animate-none" strokeWidth={1.75} />
+          ) : tab.filePath ? (
             <TreeFileIcon path={tab.filePath} className="size-3.5 shrink-0" />
           ) : (
             <TabIcon

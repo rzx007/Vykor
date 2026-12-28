@@ -1,3 +1,4 @@
+import { officeFormat } from "@vykor/protocol"
 import type {
   DesktopAttachmentDraft,
   DesktopAttachmentUploadEvent,
@@ -19,6 +20,14 @@ import type { AttachmentActions, DesktopStoreContext } from "./types"
 import { emptyComposerDocument, composerDocument, type ComposerDocument } from "./composer-document"
 import { createAttachmentUploads, pickBrowserAttachmentFiles } from "./attachment-upload"
 import { sidebarQuery } from "./sidebar-query"
+
+const MEBIBYTE = 1024 * 1024
+const MAX_DOCUMENT_BYTES = 64 * MEBIBYTE
+
+function fileLimitMessage(bytes: number): string {
+  const size = bytes % MEBIBYTE === 0 ? `${bytes / MEBIBYTE} MB` : `${bytes} B`
+  return `单个文件超过 ${size} 上限，请压缩或拆分。`
+}
 
 export function createAttachmentActions(context: DesktopStoreContext): AttachmentActions {
   const { get, set } = context
@@ -70,17 +79,21 @@ export function createAttachmentActions(context: DesktopStoreContext): Attachmen
       }
     })
   }
-  function withinLimits(scope: string, files: readonly Blob[]): boolean {
+  function withinLimits(scope: string, files: readonly (Blob & { name?: string })[]): boolean {
     const limits = get().attachmentSupport?.limits
     const current = selectDraftAttachments(get(), scope)
-    if (
-      !limits ||
-      (current.length + files.length <= limits.maxFilesPerPrompt &&
-        files.every((file) => file.size <= limits.maxBytesPerFile) &&
-        current.reduce((sum, file) => sum + file.sizeBytes, 0) +
-          files.reduce((sum, file) => sum + file.size, 0) <=
-          limits.maxBytesPerPrompt)
-    ) {
+    const maxBytes = limits?.maxBytesPerFile ?? Infinity
+    const documentLimit = Math.min(maxBytes, MAX_DOCUMENT_BYTES)
+    const oversizedDocument = files.some(({ name, size }) =>
+      name && (officeFormat(name) || /\.pdf$/i.test(name)) && size > documentLimit
+    )
+    const exceeded = oversizedDocument ? documentLimit : files.some((file) => file.size > maxBytes) ? maxBytes : null
+    const withinPromptLimit = !limits || (
+      current.length + files.length <= limits.maxFilesPerPrompt &&
+      current.reduce((sum, file) => sum + file.sizeBytes, 0) +
+        files.reduce((sum, file) => sum + file.size, 0) <= limits.maxBytesPerPrompt
+    )
+    if (exceeded === null && withinPromptLimit) {
       set((state) => {
         const draft = state.composerDraftsByScope[scope]
         if (!draft?.attachmentPreparation?.error) return state
@@ -108,7 +121,9 @@ export function createAttachmentActions(context: DesktopStoreContext): Attachmen
             ...draft,
             attachmentPreparation: {
               pending: draft.attachmentPreparation?.pending ?? [],
-              error: "附件超过当前聊天的数量或大小限制。",
+              error: exceeded === null
+                ? "附件超过当前聊天的数量或大小限制。"
+                : fileLimitMessage(exceeded),
             },
           },
         },

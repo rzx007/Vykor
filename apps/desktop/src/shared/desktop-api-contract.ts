@@ -136,7 +136,7 @@ export type DesktopAPI = {
     addAnnotation: (input: AddAnnotationInput) => Promise<BrowserAnnotationSnapshot>
     focusAnnotation: (input: AnnotationIdInput) => Promise<BrowserAnnotationSnapshot>
     removeAnnotation: (input: AnnotationIdInput) => Promise<BrowserAnnotationSnapshot>
-    onOpenRequest: (listener: () => void) => () => void
+    onOpenRequest: (listener: (sessionId: string) => void) => () => void
   }
   tray: {
     notify: (options: TrayNotificationOptions) => Promise<TrayNotificationResult>
@@ -194,6 +194,7 @@ export type DesktopAPI = {
     updateNotificationSounds: (
       input: UpdateDesktopNotificationSoundsInput
     ) => Promise<DesktopSettingsSnapshot>
+    clearBrowserData: () => Promise<void>
     updateBrowserDeveloperMode: (
       input: UpdateDesktopBrowserDeveloperModeInput
     ) => Promise<DesktopSettingsSnapshot>

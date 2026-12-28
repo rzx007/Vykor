@@ -99,6 +99,7 @@ describe("desktop attachment compatibility", () => {
     ["index.ts", "application/octet-stream"],
     ["payload.json", "application/json"],
     ["photo.png", "image/png"],
+    ["report.PDF", "application/pdf"],
     ["proposal.docx", "application/zip"],
     ["table.xlsx", "application/octet-stream"],
     ["slides.pptx", "application/zip"],
@@ -113,7 +114,7 @@ describe("desktop attachment compatibility", () => {
   })
 
   it.each([
-    ["report.pdf", "application/pdf", "暂不支持此文档格式（支持 DOCX、XLSX、PPTX）"],
+    ["report.pdf", "application/octet-stream", "暂不支持此文档格式（支持 PDF、DOCX、XLSX、PPTX）"],
     ["source.7z", "application/x-7z-compressed", "暂不支持压缩包"],
     ["program.exe", "application/octet-stream", "暂不支持这种二进制文件"],
   ])("blocks %s", (displayName, mediaType, reason) => {
@@ -126,7 +127,7 @@ describe("desktop attachment compatibility", () => {
 
   it("requires every draft to be ready and supported before sending", () => {
     expect(areDesktopAttachmentsSendable([{
-      draftId: "d", taskId: "t", displayName: "report.pdf",
+      draftId: "d", taskId: "t", displayName: "report.doc",
       declaredMediaType: "application/pdf", mediaType: "application/pdf",
       sizeBytes: 4, status: "ready", bytesUploaded: 4, progress: 1, assetId: "a",
     }])).toBe(false)

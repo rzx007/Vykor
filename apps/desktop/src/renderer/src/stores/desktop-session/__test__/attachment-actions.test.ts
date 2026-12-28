@@ -1,3 +1,4 @@
+import { VykorApiError } from "@rzx/client"
 import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixture"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { resetDesktopSessionStore } from "../store-test-fixtures"
@@ -13,6 +14,21 @@ describe("desktop attachment actions", () => {
     } })
   })
   afterEach(() => vi.restoreAllMocks())
+
+  it("checks the document limit before uploading and keeps server rejections distinct from connection loss", async () => {
+    const { uploadDraft, draftStatus } = attachmentConnectionFixture()
+    const scope = "session:a"
+    const state = useDesktopSessionStore.getState
+    await state().addDroppedAttachments(scope, [{ name: "scan.PDF", size: 64 * 1024 * 1024 + 1 } as File])
+    expect(uploadDraft).not.toHaveBeenCalled()
+    expect(state().composerDraftsByScope[scope]?.attachmentPreparation?.error).toContain("64 MB")
+    uploadDraft.mockRejectedValueOnce(new VykorApiError("attachment_document_invalid: invalid", 400, {}))
+    await state().addDroppedAttachments(scope, [new File(["invalid"], "report.docx")])
+    expect(draftStatus).not.toHaveBeenCalled()
+    expect(state().composerDraftsByScope[scope]?.attachments[0]).toMatchObject({
+      status: "failed", error: { code: "attachment_document_invalid", retryable: false },
+    })
+  })
   it("adds numbered image feedback to its captured composer without losing references or sending", async () => {
     const scope = "session:a"
     const reference = {

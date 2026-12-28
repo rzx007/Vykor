@@ -12,10 +12,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { SessionViewAnchor, useSessionViews } from "../../../shell/desktop-extensions/session-views"
 import { useDesktopExtensions } from "../../../shell/desktop-extensions/context"
 
-import {
-  BrowserTool,
-  type BrowserToolTab,
-} from "@renderer/components/desktop/tools/browser/browser-tool"
+import type { BrowserToolTab } from "@renderer/components/desktop/tools/browser/browser-tool"
+import { BrowserPageSlot, useRetainBrowserPages } from "@renderer/components/desktop/tools/browser/browser-page-layer"
+import { patchUtilityPanelBrowserTab } from "./utility-panel-repository"
 import type { UtilityToolRequest } from "./utility-panel-tabs"
 import { FilesTool } from "@renderer/components/desktop/tools/files/files-tool"
 import { SessionFiles } from "@renderer/components/desktop/tools/files/session-files"
@@ -55,7 +54,7 @@ import {
   selectActiveWorkspaceProject,
   useDesktopSessionStore,
 } from "@renderer/stores/desktop-session"
-import { NEW_CONVERSATION_SCOPE } from "@renderer/stores/desktop-session/composer-draft-state"
+import { isAgentUsingBrowser, useAgentBrowserTab } from "@renderer/components/desktop/tools/browser/browser-agent-activity"
 import { parseAttachmentDocumentPath, prepareFileOpenRequest, sessionFileOpenPath } from "./file-open-request"
 import {
   readPersistedUtilityFileTabs,
@@ -160,6 +159,7 @@ export function UtilityPanel({
     setHandledTerminalRequestId,
     setHandledAppRequestId,
   } = useUtilityPanelRuntime(scopeId)
+  useRetainBrowserPages(scopeId, browserTabs.map((tab) => tab.id), isConversationBusy)
   const [terminalCommands, setTerminalCommands] = useState<TerminalPanelCommand[]>([])
   const imageNavigationGuardRef = useRef<
     ((keyboard?: boolean) => boolean | Promise<boolean>) | null
@@ -335,6 +335,8 @@ export function UtilityPanel({
       : null
   // Background results may add a tab; a panel request selects the frame to show.
   const activeTab = visibleTabs.find((tab) => tab.id === activeTabId) ?? storedVisibleTabs[0]
+  const agentUsingBrowser = useDesktopSessionStore((state) => isAgentUsingBrowser(state.sessionView, state.activeSessionId))
+  const agentTabId = useAgentBrowserTab(agentUsingBrowser, activeTab?.tool === "browser" ? activeTab.id : undefined)
   const panelRequest = extensions?.panelRequest
   const handledExtensionRequest = useRef<typeof panelRequest>(null)
   useEffect(() => {
@@ -900,6 +902,7 @@ export function UtilityPanel({
           scopeId={scopeId}
           tabs={visibleTabs}
           browserTabs={browserTabs}
+          agentTabId={agentTabId}
           activeTab={activeTab}
           availableTools={availableTools}
           maximized={maximized}
@@ -955,13 +958,15 @@ export function UtilityPanel({
             />
           )}
           {browserTabs.map((tab) => (
-            <BrowserTool
+            <BrowserPageSlot
               key={tab.id}
               tab={tab}
-              composerScope={scopeId.startsWith("session:") ? scopeId : NEW_CONVERSATION_SCOPE}
+              scopeId={scopeId}
+              agentOperating={tab.id === agentTabId}
               active={activeTab?.id === tab.id}
               visible={open && activeTab?.id === tab.id}
               onUpdate={(patch) => updateBrowserTab(tab.id, patch)}
+              onDetachedUpdate={(patch) => patchUtilityPanelBrowserTab(scopeId, tab.id, patch)}
             />
           ))}
           {open && activeTab?.tool === "attachment" && activeTab.attachment && (
@@ -1120,4 +1125,10 @@ function terminalTabId(terminalId: string): string {
 
 function fileNameFromPath(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path
+}
+
+function isConversationBusy(scopeId: string): boolean {
+  const sessionId = scopeId.replace(/^session:/, "")
+  const state = useDesktopSessionStore.getState().activity.sessions[sessionId]?.executionState
+  return state === "running" || state === "needs_input"
 }

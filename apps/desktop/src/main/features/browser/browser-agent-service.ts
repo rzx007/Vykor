@@ -2,7 +2,7 @@ import { webContents, type WebContents } from "electron"
 import { isAbsolute, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import type {
-  BrowserAction,
+  BrowserStep,
   BrowserDeveloperExecuteInput,
   BrowserDeveloperResult,
   BrowserHost,
@@ -21,6 +21,9 @@ import {
 import {
   ELEMENT_INSPECT_SCRIPT,
   fingerprintPage,
+  pinTargetsScript,
+  targetProbeScript,
+  type TargetProbe,
   waitForPageUpdate,
   type InspectedPage,
 } from "./browser-page-inspection"
@@ -70,9 +73,25 @@ type ElementTarget = {
   requiresConfirmation: boolean
 }
 
+const RESTORE_FOCUS_SCRIPT = `(async () => {
+  const element = window.__vykorFocus;
+  window.__vykorFocus = null;
+  if (!element) return;
+  if (element.tagName === 'WEBVIEW') {
+    element.blur();
+    const tabIndex = document.body.getAttribute('tabindex');
+    document.body.tabIndex = -1;
+    document.body.focus();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    if (tabIndex === null) document.body.removeAttribute('tabindex');
+    else document.body.setAttribute('tabindex', tabIndex);
+  }
+  element.focus();
+})()`
+
 export class BrowserAgentService implements BrowserHost {
   private readonly guestsByWindow = new Map<number, Set<number>>()
-  private readonly tabs = new Map<string, { ownerId: number; webContentsId: number }>()
+  private readonly tabs = new Map<string, { ownerId: number; webContentsId: number; sessionId: string }>()
   private readonly targets = new Map<string, ElementTarget>()
   private readonly annotations = new BrowserAnnotationController()
   private readonly annotationPageRevisions = new Map<number, number>()
@@ -83,10 +102,11 @@ export class BrowserAgentService implements BrowserHost {
   private developerGeneration = 0
   private activeDeveloperRequestSessionId: string | null = null
   private readonly queuedDeveloperRequests = new Set<{ sessionId: string; cancelled: boolean }>()
-  private activeTabId: string | null = null
+  // Switching conversations only hides a page. Changing the selected tab in its own session invalidates pending work.
+  private readonly selections = new Map<string, { tabId: string }>()
+  private focusHold?: { count: number; saved: Promise<unknown> }
   private targetSequence = 0
-  private activeTabRevision = 0
-  private openTabRequestHandler?: { request: () => void; ownerId?: number }
+  private openTabRequestHandler?: { request: (sessionId: string) => void; ownerId?: number }
 
   listOriginApprovals(): Array<{ sessionId: string; origin: string }> {
     return [...this.approvedOrigins].flatMap(([sessionId, origins]) =>
@@ -100,8 +120,7 @@ export class BrowserAgentService implements BrowserHost {
     this.stopDeveloperDiagnostics()
   }
   private readonly activeTabWaiters = new Set<(tabId: string) => void>()
-  // ponytail: serialize browser operations globally; use per-tab queues only if throughput becomes a measured bottleneck.
-  private operationQueue: Promise<void> = Promise.resolve()
+  private readonly operationQueues = new Map<string, Promise<void>>()
 
   constructor(private readonly options: { isDeveloperModeEnabled?: () => boolean } = {}) {}
 
@@ -147,8 +166,7 @@ export class BrowserAgentService implements BrowserHost {
       this.guestsByWindow.get(ownerId)?.delete(guest.id)
       for (const [tabId, tab] of this.tabs) {
         if (tab.webContentsId === guest.id) {
-          this.tabs.delete(tabId)
-          if (this.activeTabId === tabId) this.updateActiveTab(null)
+          this.unbindTab(ownerId, tabId)
         }
       }
       this.annotations.release(guest.id)
@@ -160,61 +178,82 @@ export class BrowserAgentService implements BrowserHost {
     })
   }
 
-  setOpenTabRequestHandler(handler?: () => void, ownerId?: number): void {
+  setOpenTabRequestHandler(handler?: (sessionId: string) => void, ownerId?: number): void {
     this.openTabRequestHandler = handler ? { request: handler, ownerId } : undefined
   }
 
-  private updateActiveTab(tabId: string | null): void {
-    if (this.activeTabId !== tabId) this.activeTabRevision += 1
-    this.activeTabId = tabId
+  private selectedTab(sessionId: string): string | null {
+    return this.selections.get(sessionId)?.tabId ?? null
   }
 
-  bindTab(ownerId: number, tabId: string, webContentsId: number): void {
-    if (!this.guestsByWindow.get(ownerId)?.has(webContentsId)) {
+  private isSelected(tabId: string): boolean {
+    const tab = this.tabs.get(tabId)
+    return !!tab && this.selectedTab(tab.sessionId) === tabId
+  }
+
+  bindTab(ownerId: number, tabId: string, webContentsId: number, sessionId = ""): void {
+    if (!this.guestsByWindow.get(ownerId)?.has(webContentsId))
       throw new Error("Browser tab is not attached to this application window.")
-    }
-    if (!/^[\w-]{1,100}$/.test(tabId)) throw new Error("Invalid browser tab ID.")
+    if (!/^[\w-]{1,100}$/.test(tabId) || typeof sessionId !== "string")
+      throw new Error("Invalid browser tab ID.")
     const previous = this.tabs.get(tabId)
-    if (previous?.ownerId === ownerId && previous.webContentsId === webContentsId) return
     if (previous) {
+      if (previous.ownerId !== ownerId || previous.sessionId !== sessionId)
+        throw new Error("Browser tab belongs to another session.")
+      if (previous.webContentsId === webContentsId) return
+      this.unbindTab(ownerId, tabId)
       this.annotations.release(previous.webContentsId)
-      this.developerGeneration += 1
-      if (this.developerInspector.summary()?.tabId === tabId) {
-        this.developerInspector.stopDiagnostics("tab rebound")
-      }
     }
-    this.tabs.set(tabId, { ownerId, webContentsId })
+    this.tabs.set(tabId, { ownerId, webContentsId, sessionId })
   }
 
   setActiveTab(ownerId: number, tabId: string | null): void {
     if (tabId === null) {
-      if (this.activeTabId && this.tabs.get(this.activeTabId)?.ownerId === ownerId) {
-        const previous = this.tabs.get(this.activeTabId)!
-        this.annotations.suspend(previous.webContentsId)
-        this.stopDeveloperDiagnostics()
-        this.updateActiveTab(null)
+      for (const { tabId: selected } of this.selections.values()) {
+        if (this.tabs.get(selected)?.ownerId === ownerId) this.deselect(selected)
       }
       return
     }
     const tab = this.tabs.get(tabId)
     if (!tab || tab.ownerId !== ownerId) throw new Error("Unknown browser tab.")
-    if (this.activeTabId !== tabId && this.activeTabId) {
-      const previous = this.tabs.get(this.activeTabId)
-      if (previous) this.annotations.suspend(previous.webContentsId)
-    }
-    if (this.activeTabId !== tabId) this.stopDeveloperDiagnostics()
-    this.updateActiveTab(tabId)
+    const previous = this.selectedTab(tab.sessionId)
+    if (previous === tabId) return
+    if (previous) this.deselect(previous)
+    this.selections.set(tab.sessionId, { tabId })
     for (const resolve of this.activeTabWaiters) resolve(tabId)
   }
 
-  unbindTab(ownerId: number, tabId: string): void {
-    if (this.tabs.get(tabId)?.ownerId !== ownerId) return
-    this.annotations.suspend(this.tabs.get(tabId)!.webContentsId)
-    if (this.activeTabId === tabId || this.developerInspector.summary()?.tabId === tabId) {
-      this.stopDeveloperDiagnostics()
+  private deselect(tabId: string): void {
+    const tab = this.tabs.get(tabId)
+    if (!tab || !this.isSelected(tabId)) return
+    this.selections.delete(tab.sessionId)
+    this.annotations.suspend(tab.webContentsId)
+    for (const request of this.queuedDeveloperRequests) {
+      if (request.sessionId === tab.sessionId) request.cancelled = true
     }
+    if (this.activeDeveloperRequestSessionId === tab.sessionId ||
+        this.developerInspector.summary()?.tabId === tabId) {
+      this.developerGeneration += 1
+      if (this.developerInspector.summary()?.tabId === tabId)
+        this.developerInspector.stopDiagnostics("tab changed")
+    }
+    for (const [id, target] of this.targets) {
+      if (target.webContentsId === tab.webContentsId) this.targets.delete(id)
+    }
+  }
+
+  unbindTab(ownerId: number, tabId: string): void {
+    const tab = this.tabs.get(tabId)
+    if (tab?.ownerId !== ownerId) return
+    this.deselect(tabId)
     this.tabs.delete(tabId)
-    if (this.activeTabId === tabId) this.updateActiveTab(null)
+  }
+
+  releaseSession(ownerId: number, sessionId: string): void {
+    for (const [id, tab] of this.tabs) {
+      if (tab.ownerId === ownerId && tab.sessionId === sessionId) this.unbindTab(ownerId, id)
+    }
+    this.approvedOrigins.delete(sessionId)
   }
 
   /** Immediately stop any active developer capture. Safe to call synchronously. */
@@ -228,7 +267,7 @@ export class BrowserAgentService implements BrowserHost {
     const tab = this.tabs.get(tabId)
     const contents =
       tab && tab.ownerId === ownerId ? webContents.fromId(tab.webContentsId) : undefined
-    if (!contents || contents.isDestroyed() || this.activeTabId !== tabId)
+    if (!contents || contents.isDestroyed() || !this.isSelected(tabId))
       throw new Error("浏览器标签页已变化，请重新选择")
     const pageRevision = this.annotationPageRevisions.get(contents.id) ?? 0
     const pageUrl = contents.getURL()
@@ -243,7 +282,7 @@ export class BrowserAgentService implements BrowserHost {
       assertCurrent: () => {
         const actual = this.tabs.get(tabId)
         if (
-          this.activeTabId !== tabId ||
+          !this.isSelected(tabId) ||
           actual?.ownerId !== ownerId ||
           actual.webContentsId !== contents.id ||
           contents.isDestroyed() ||
@@ -285,7 +324,7 @@ export class BrowserAgentService implements BrowserHost {
   }
 
   private requestGuard(sessionId: string, scope: BrowserRequestScope): BrowserRequestGuard {
-    let tabId = this.activeTabId
+    let tabId = this.selectedTab(sessionId)
     let tab = tabId ? this.tabs.get(tabId) : undefined
     const opener = this.openTabRequestHandler
     const ownerId = tab?.ownerId ?? opener?.ownerId
@@ -296,7 +335,7 @@ export class BrowserAgentService implements BrowserHost {
     const signal = AbortSignal.any([scope.signal, token])
     scope.onBinding?.(token)
 
-    let tabRevision = this.activeTabRevision
+    let selection = this.selections.get(sessionId)
     let pageRevision = 0
     let pageUrl: string | undefined
     const refreshPage = (): void => {
@@ -313,8 +352,8 @@ export class BrowserAgentService implements BrowserHost {
     const assertCurrent = (checkPage = true): void => {
       assertOwner()
       if (
-        this.activeTabRevision !== tabRevision ||
-        this.activeTabId !== tabId ||
+        this.selections.get(sessionId) !== selection ||
+        this.selectedTab(sessionId) !== tabId ||
         (tabId ? this.tabs.get(tabId) !== tab : this.openTabRequestHandler !== opener)
       ) {
         throw new Error(
@@ -354,7 +393,7 @@ export class BrowserAgentService implements BrowserHost {
         tab = this.tabs.get(openedTabId)
         if (tab?.ownerId !== ownerId) throw new Error("The browser opened in a different window.")
         tabId = openedTabId
-        tabRevision = this.activeTabRevision
+        selection = this.selections.get(sessionId)
         refreshPage()
         assertCurrent()
       },
@@ -378,9 +417,9 @@ export class BrowserAgentService implements BrowserHost {
     input: Parameters<BrowserHost["execute"]>[0],
     scope?: BrowserRequestScope
   ): Promise<BrowserObservation> {
-    const requestedTabId = this.activeTabId
+    const requestedTabId = this.selectedTab(input.sessionId)
     const guard = scope && this.requestGuard(input.sessionId, scope)
-    return this.enqueue(() =>
+    return this.enqueue(input.sessionId, () =>
       this.executeOnTab(
         { ...input, approve: this.guardApproval(input.approve, guard) },
         requestedTabId,
@@ -402,9 +441,11 @@ export class BrowserAgentService implements BrowserHost {
     }
     const request = { sessionId: input.sessionId, cancelled: false }
     this.queuedDeveloperRequests.add(request)
-    return this.enqueue(async () => {
+    return this.enqueue(input.sessionId, async () => {
       this.queuedDeveloperRequests.delete(request)
       if (request.cancelled) throw new Error("Browser developer request was cancelled.")
+      if (this.activeDeveloperRequestSessionId)
+        throw new Error("Another session is using browser developer tools.")
       this.activeDeveloperRequestSessionId = input.sessionId
       try {
         return await this.executeDeveloperOnTab(input, guard)
@@ -414,12 +455,13 @@ export class BrowserAgentService implements BrowserHost {
     })
   }
 
-  private enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const operation = this.operationQueue.then(task)
-    this.operationQueue = operation.then(
-      () => undefined,
-      () => undefined
-    )
+  private enqueue<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+    const operation = (this.operationQueues.get(sessionId) ?? Promise.resolve()).then(task)
+    const release = (): void => {
+      if (this.operationQueues.get(sessionId) === tail) this.operationQueues.delete(sessionId)
+    }
+    const tail = operation.then(release, release)
+    this.operationQueues.set(sessionId, tail)
     return operation
   }
 
@@ -438,7 +480,7 @@ export class BrowserAgentService implements BrowserHost {
       await guard?.yieldComputerInput()
     }
     guard?.assertCurrent()
-    const tabId = requestedTabId ?? (await this.openBrowserTab(guard?.signal))
+    const tabId = requestedTabId ?? (await this.openBrowserTab(input.sessionId, guard?.signal))
     if (openingTab) guard?.attachOpenedTab(tabId)
     const tab = this.tabs.get(tabId)
     const contents = tab ? webContents.fromId(tab.webContentsId) : undefined
@@ -453,30 +495,44 @@ export class BrowserAgentService implements BrowserHost {
     guard?.assertCurrent()
     this.assertActiveTab(tabId, contents)
 
-    if (input.action.action === "click") {
-      const target = this.getElementTarget(
-        contents,
-        input.sessionId,
-        input.action.elementId,
-        guard?.binding
-      )
-      if (target.href) {
+    const assertApprovedPage = () => {
+      guard?.assertCurrent()
+      this.assertActiveTab(tabId, contents)
+      if (!this.isApprovedDestination(contents.getURL(), input.sessionId, input.cwd))
+        throw new Error("The browser left the approved site or access was revoked. Inspect the page again.")
+    }
+    if (input.action.action !== "navigate") assertApprovedPage()
+    const runStep = async (step: BrowserStep, pinned: boolean) => {
+      assertApprovedPage()
+      const target = this.getElementTarget(contents, input.sessionId, step.elementId, guard?.binding)
+      if (target.href && (step.action === "click" || (step.action === "press" && step.key === "Enter"))) {
         const link = new URL(target.href, contents.getURL())
-        if (link.protocol === "http:" || link.protocol === "https:" || link.protocol === "file:") {
-          await this.requireOrigin(link.href, input.sessionId, input.cwd, input.approve)
-          guard?.assertCurrent()
-          this.assertActiveTab(tabId, contents)
-        }
+        await this.requireOrigin(link.href, input.sessionId, input.cwd, input.approve)
+        assertApprovedPage()
+      }
+      let releaseFocus: (() => Promise<void>) | undefined
+      try {
+        await this.withNavigationGuard(contents, input.sessionId, input.cwd, () =>
+          this.applyElementAction(contents, step, target, pinned, input.approve, () => {
+            assertApprovedPage()
+            this.getElementTarget(contents, input.sessionId, step.elementId, guard?.binding)
+          }, async () => {
+            await guard?.yieldComputerInput()
+            releaseFocus = await this.holdApplicationFocus(contents)
+          }, guard), guard)
+      } finally {
+        await releaseFocus?.().catch(() => undefined)
       }
     }
 
-    if (!openingTab && input.action.action !== "click" && input.action.action !== "type") {
+    if (!openingTab && (input.action.action === "navigate" || input.action.action === "scroll" || input.action.action === "inspect"))
       await guard?.yieldComputerInput()
-    }
     if (input.action.action === "navigate" || input.action.action === "scroll") {
       await this.annotations.pauseForBrowserAction(contents)
       guard?.assertCurrent()
       this.assertActiveTab(tabId, contents)
+      if (!this.isApprovedDestination(destination, input.sessionId, input.cwd))
+        throw new Error("Browser access was revoked before the action.")
     }
     if (input.action.action === "navigate") {
       await this.withNavigationGuard(
@@ -499,15 +555,21 @@ export class BrowserAgentService implements BrowserHost {
         },
         guard
       )
-    } else if (input.action.action === "click" || input.action.action === "type") {
-      const action = input.action
-      await this.withNavigationGuard(
-        contents,
-        input.sessionId,
-        input.cwd,
-        async () => await this.applyElementAction(contents, action, input, tabId, guard),
-        guard
-      )
+    } else if (input.action.action === "click" || input.action.action === "type" || input.action.action === "press") {
+      await runStep(input.action, false)
+    } else if (input.action.action === "steps") {
+      const { steps } = input.action
+      const selectors = steps.map((step) =>
+        this.getElementTarget(contents, input.sessionId, step.elementId, guard?.binding).selector)
+      await waitForBrowserRead(contents.executeJavaScript(pinTargetsScript(selectors)), guard?.signal)
+      for (const [index, step] of steps.entries()) {
+        try {
+          await runStep(step, true)
+        } catch (error) {
+          guard?.signal.throwIfAborted()
+          throw new Error(`Step ${index + 1} of ${steps.length} (${step.action}) failed: ${error instanceof Error ? error.message : String(error)} ${index} earlier step(s) dispatched. Inspect the page before continuing.`)
+        }
+      }
     } else if (input.action.action === "scroll") {
       const amount = Math.max(100, Math.min(input.action.amount ?? 600, 1_200))
       guard?.dispatched()
@@ -516,28 +578,24 @@ export class BrowserAgentService implements BrowserHost {
       )
     }
 
-    if (input.action.action === "navigate" || input.action.action === "click") {
+    if (input.action.action !== "inspect" && input.action.action !== "scroll") {
       // These operations may intentionally replace the page. Read the new page only
       // while the originating window, session and tab still match.
       guard?.assertCurrent(false)
-      if (guard && !this.isApprovedDestination(contents.getURL(), input.sessionId, input.cwd)) {
-        throw new Error("The browser left the approved site. Inspect the page again.")
-      }
       guard?.refreshPage()
     }
-    guard?.assertCurrent()
+    assertApprovedPage()
     const page = (await waitForBrowserRead(
       contents.executeJavaScript(ELEMENT_INSPECT_SCRIPT),
       guard?.signal
     )) as InspectedPage
-    guard?.assertCurrent()
-    this.assertActiveTab(tabId, contents)
+    assertApprovedPage()
     const screenshotBytes =
       input.action.action === "inspect" && input.includeScreenshot
         ? await waitForBrowserRead(this.capture(contents), guard?.signal)
         : undefined
-    guard?.assertCurrent()
-    this.assertActiveTab(tabId, contents)
+    assertApprovedPage()
+    if (page.url !== contents.getURL()) throw new Error("The browser page changed during inspection.")
     const elements = this.rememberTargets(contents, input.sessionId, page.elements, guard?.binding)
     this.pageFingerprints.set(contents.id, fingerprintPage(page))
     return {
@@ -558,6 +616,7 @@ export class BrowserAgentService implements BrowserHost {
     this.developerInspector.stopDiagnostics("disposed")
     this.guestsByWindow.clear()
     this.tabs.clear()
+    this.selections.clear()
     this.targets.clear()
     for (const id of this.annotationPageRevisions.keys()) this.annotations.release(id)
     this.annotationPageRevisions.clear()
@@ -576,8 +635,8 @@ export class BrowserAgentService implements BrowserHost {
     }
   }
 
-  private activeDeveloperGuest(): { tabId: string; contents: WebContents } | null {
-    const tabId = this.activeTabId
+  private activeDeveloperGuest(sessionId: string): { tabId: string; contents: WebContents } | null {
+    const tabId = this.selectedTab(sessionId)
     if (!tabId) return null
     const tab = this.tabs.get(tabId)
     const contents = tab ? webContents.fromId(tab.webContentsId) : undefined
@@ -617,7 +676,10 @@ export class BrowserAgentService implements BrowserHost {
       throw new Error("Browser developer mode is off in Desktop settings.")
     }
 
-    const active = this.activeDeveloperGuest()
+    if (this.developerInspector.active && !this.developerInspector.ownsSession(input.sessionId)) {
+      throw new Error("Another session is already capturing browser diagnostics.")
+    }
+    const active = this.activeDeveloperGuest(input.sessionId)
     if (!active) throw new Error("Open a page in the desktop browser first.")
     const { tabId, contents } = active
     const url = contents.getURL()
@@ -654,10 +716,6 @@ export class BrowserAgentService implements BrowserHost {
         data: page,
         ...(page.truncated ? { truncated: true } : {}),
       })
-    }
-
-    if (this.developerInspector.active && !this.developerInspector.ownsSession(input.sessionId)) {
-      throw new Error("Another session is already capturing browser diagnostics.")
     }
 
     const snapshot = {
@@ -779,7 +837,7 @@ export class BrowserAgentService implements BrowserHost {
     if (!this.developerModeEnabled()) {
       throw new Error("Browser developer mode was turned off in Desktop settings.")
     }
-    if (this.activeTabId !== snapshot.tabId) {
+    if (!this.isSelected(snapshot.tabId)) {
       throw new Error(
         "The active browser tab changed while the tool was waiting. Inspect the page again."
       )
@@ -817,7 +875,7 @@ export class BrowserAgentService implements BrowserHost {
     cwd: string
   ): void {
     if (
-      this.activeTabId !== tabId ||
+      !this.isSelected(tabId) ||
       this.tabs.get(tabId)?.webContentsId !== contents.id ||
       contents.isDestroyed()
     ) {
@@ -848,11 +906,11 @@ export class BrowserAgentService implements BrowserHost {
     }
   }
 
-  private async openBrowserTab(signal?: AbortSignal): Promise<string> {
+  private async openBrowserTab(sessionId: string, signal?: AbortSignal): Promise<string> {
     signal?.throwIfAborted()
     const opener = this.openTabRequestHandler
     if (!opener) throw new Error("Open a page in the desktop browser first.")
-    const activeTab = this.activeTabId && this.tabs.has(this.activeTabId) ? this.activeTabId : null
+    const activeTab = this.selectedTab(sessionId)
     if (activeTab) return activeTab
 
     return await new Promise<string>((resolve, reject) => {
@@ -866,6 +924,7 @@ export class BrowserAgentService implements BrowserHost {
         reject(signal?.reason)
       }
       const onReady = (tabId: string): void => {
+        if (this.selectedTab(sessionId) !== tabId) return
         if (opener.ownerId !== undefined && this.tabs.get(tabId)?.ownerId !== opener.ownerId) {
           return
         }
@@ -879,7 +938,7 @@ export class BrowserAgentService implements BrowserHost {
       this.activeTabWaiters.add(onReady)
       signal?.addEventListener("abort", onAbort, { once: true })
       try {
-        opener.request()
+        opener.request(sessionId)
       } catch (error) {
         cleanup()
         reject(error)
@@ -1051,51 +1110,103 @@ export class BrowserAgentService implements BrowserHost {
 
   private async applyElementAction(
     contents: WebContents,
-    action: Extract<BrowserAction, { action: "click" | "type" }>,
-    input: Pick<Parameters<BrowserHost["execute"]>[0], "sessionId" | "approve">,
-    tabId: string,
+    action: BrowserStep,
+    target: ElementTarget,
+    pinned: boolean,
+    approve: (question: string) => Promise<boolean>,
+    assertCurrent: () => void,
+    beforeInteraction: () => Promise<void>,
     guard?: BrowserRequestGuard
   ): Promise<void> {
-    const target = this.getElementTarget(
-      contents,
-      input.sessionId,
-      action.elementId,
-      guard?.binding
-    )
-    if (target.requiresConfirmation) {
-      const allowed = await input.approve(
+    // 回车可能直接提交表单或发送消息，按键前一律确认；空格只在高风险目标上确认。
+    const confirm = action.action === "press"
+      ? action.key === "Enter" || (action.key === "Space" && target.requiresConfirmation)
+      : target.requiresConfirmation
+    if (confirm) {
+      const label = target.name || target.role
+      const allowed = await approve(
         action.action === "click"
-          ? `Confirm clicking “${target.name || target.role}” on ${contents.getURL()}? This action may submit or change data.`
-          : `Confirm entering sensitive information in “${target.name || target.role}” on ${contents.getURL()}?`
+          ? `Confirm clicking “${label}” on ${contents.getURL()}? This action may submit or change data.`
+          : action.action === "press"
+            ? `Confirm pressing ${action.key} on “${label}” on ${contents.getURL()}? This may submit or send data.`
+            : `Confirm entering sensitive information in “${label}” on ${contents.getURL()}?`
       )
       if (!allowed) throw new Error("The browser action was not approved.")
     }
-    await guard?.yieldComputerInput()
-    this.assertActiveTab(tabId, contents)
-    const selector = JSON.stringify(target.selector)
+    assertCurrent()
+    await beforeInteraction()
     await this.annotations.pauseForBrowserAction(contents)
-    guard?.assertCurrent()
-    this.assertActiveTab(tabId, contents)
-    this.getElementTarget(contents, input.sessionId, action.elementId, guard?.binding)
-    const role = JSON.stringify(target.role)
-    const name = JSON.stringify(target.name)
-    const text =
-      action.action === "type"
-        ? JSON.stringify(action.text.slice(0, BROWSER_MAX_TYPED_TEXT_LENGTH))
-        : '""'
-    const operation =
-      action.action === "click"
-        ? "const target = el; setTimeout(() => { if (!target.isConnected) return; try { target.click(); } catch { /* Navigation may destroy this execution context. */ } }, 0); return 'click queued';"
-        : "if (!('value' in el) && !el.isContentEditable) throw new Error('Target is not editable'); if (el.isContentEditable) el.textContent = text; else { const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')?.set; if (setter) setter.call(el, text); else el.value = text; } el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text })); el.dispatchEvent(new Event('change', { bubbles: true })); return 'typed';"
-    guard?.dispatched()
-    const result = await contents.executeJavaScript(
-      `(() => { const el = document.querySelector(${selector}); if (!el) throw new Error('Target is no longer present'); const actualRole = el.getAttribute('role') || ({ BUTTON: 'button', A: 'link', INPUT: el.type === 'checkbox' ? 'checkbox' : 'textbox', TEXTAREA: 'textbox', SELECT: 'combobox' }[el.tagName] || 'control'); const actualName = (el.getAttribute('aria-label') || el.getAttribute('title') || [...(el.labels || [])].map((label) => label.innerText).join(' ') || el.innerText || el.getAttribute('placeholder') || '').trim().replace(/\\s+/g, ' ').slice(0, 180); if (actualRole !== ${role} || actualName !== ${name}) throw new Error('Page changed; inspect it again before acting'); const text = ${text}; ${operation} })()`,
+    assertCurrent()
+    const text = action.action === "type" ? action.text.slice(0, BROWSER_MAX_TYPED_TEXT_LENGTH) : ""
+    const { selector, role, name, href } = target
+    // 下拉框和清空输入框会在网页内直接赋值。
+    if (action.action === "type") guard?.dispatched()
+    const probe = (await contents.executeJavaScript(
+      targetProbeScript({ selector, role, name, href, pinned }, action.action, text),
       true
-    )
-    if (typeof result !== "string") throw new Error("The browser action did not complete.")
-    if (action.action === "click") {
-      await waitForPageUpdate(contents, this.pageFingerprints.get(contents.id) ?? "", guard?.signal)
+    )) as TargetProbe
+    if (probe.error) throw new Error(probe.error)
+    assertCurrent()
+
+    // 页面跳转会清空事件记录。其他情况下必须核实网页收到了输入。
+    const assertDelivered = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      const delivered = await contents.executeJavaScript("window.__vykorInput").catch(() => undefined)
+      if (delivered !== true && target.pageUrl === contents.getURL() && target.pageRevision === this.annotationPageRevisions.get(contents.id)) {
+        throw new Error("The page did not receive the input. Inspect the page again and retry.")
+      }
     }
+
+    // 用 Electron 的原生输入发给这个网页本身：网页收到的是真实事件，按键也不会落到应用界面上。
+    if (action.action === "click") {
+      guard?.dispatched()
+      const zoom = contents.getZoomFactor()
+      const point = { x: Math.round(probe.x! * zoom), y: Math.round(probe.y! * zoom) }
+      contents.sendInputEvent({ type: "mouseMove", ...point })
+      contents.sendInputEvent({ type: "mouseDown", button: "left", clickCount: 1, ...point })
+      contents.sendInputEvent({ type: "mouseUp", button: "left", clickCount: 1, ...point })
+    } else if (action.action === "press") {
+      guard?.dispatched()
+      const keyCode = action.key.replace(/^Arrow/, "")
+      const char = action.key === "Enter" ? "\r" : action.key === "Space" ? " " : undefined
+      contents.sendInputEvent({ type: "keyDown", keyCode })
+      if (char) contents.sendInputEvent({ type: "char", keyCode: char })
+      contents.sendInputEvent({ type: "keyUp", keyCode })
+    } else {
+      // change 事件交给网页按焦点移动或回车自己触发，补发会让它触发两次。
+      if (probe.done) return
+      await contents.insertText(text)
+      if (text) await assertDelivered()
+      return
+    }
+    await assertDelivered()
+    await waitForPageUpdate(contents, this.pageFingerprints.get(contents.id) ?? "", guard?.signal)
+  }
+
+  /** 原生点击和聚焦会把键盘焦点带进网页；记下用户原来的位置，操作后还回去。 */
+  private async holdApplicationFocus(contents: WebContents): Promise<() => Promise<void>> {
+    const host = contents.hostWebContents
+    if (!host) return async () => {}
+    const hold = (this.focusHold ??= {
+      count: 0,
+      saved: host.executeJavaScript("window.__vykorFocus = document.activeElement; 0"),
+    })
+    hold.count++
+    const release = async () => {
+      if (--hold.count > 0) return
+      if (this.focusHold === hold) this.focusHold = undefined
+      if (host.isDestroyed?.()) return
+      host.focus()
+      // 原来在另一个网页里时，直接 focus() 带不回键盘焦点：实测要先让应用页面自己接住焦点。
+      await host.executeJavaScript(RESTORE_FOCUS_SCRIPT)
+    }
+    try {
+      await hold.saved
+    } catch (error) {
+      await release().catch(() => {})
+      throw error
+    }
+    return release
   }
 
   private async capture(contents: WebContents): Promise<Uint8Array> {
@@ -1107,7 +1218,7 @@ export class BrowserAgentService implements BrowserHost {
   }
 
   private assertActiveTab(tabId: string, contents: WebContents): void {
-    if (this.activeTabId !== tabId || contents.isDestroyed()) {
+    if (!this.isSelected(tabId) || this.tabs.get(tabId)?.webContentsId !== contents.id || contents.isDestroyed()) {
       throw new Error(
         "The active browser tab changed while the tool was waiting. Inspect the page again."
       )

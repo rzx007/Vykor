@@ -315,3 +315,14 @@ it("does not let a deferred split overwrite a later session or a manual resize",
     utility: 38,
   })
 })
+
+it("opens an agent browser in its own conversation without changing the visible panel", () => {
+  const workspace = mount(false, { conversation: 100, utility: 0 })
+  workspace.switchSession("viewing")
+  act(() => workspace.controller().openAgentBrowser("other-chat", true))
+  expect(workspace.controller().open).toBe(false)
+  expect(workspace.controller().toolOpenRequest).toBeNull()
+  expect(readUtilityPanelViewStates()["session:other-chat"]?.open).toBe(true)
+  workspace.switchSession("other-chat")
+  expect(workspace.controller().open).toBe(true)
+})

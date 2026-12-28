@@ -8,7 +8,7 @@
 
 每个附件都保留稳定的 `attachment://` 地址，供 Read 重读及 ImageGeneration 使用。单个附件丢失、权限不符或当前能力不支持时，保留明确的资源状态并继续恢复其他附件；不复用数据库中保存的本地路径。
 
-`SessionAttachmentResources` 管理运行期间的临时只读文本文件；`buildCompactAttachmentSection()` 生成压缩上下文中的附件目录，图片和 Office 文件也保留按需读取入口。
+`SessionAttachmentResources` 管理运行期间的临时只读文本文件；`buildCompactAttachmentSection()` 生成压缩上下文中的附件目录，图片、PDF 和 Office 文件也保留按需读取入口。
 
 `preserveCompactedAttachments()` 在手动压缩保存前复用授权判定，保留生成图引用和最小调用凭据；仍在近期消息中的附件留在原生成调用旁，已摘要的引用归入现有压缩完成记录。模型只接收有界 URI 目录，原参数、结果和图片字节不会被复制进归档凭据。重复压缩按资产去重；载体消息或会话删除后，既有授权查询会撤销读取权限。
 

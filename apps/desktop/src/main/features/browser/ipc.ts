@@ -7,6 +7,7 @@ import type {
   SetAnnotationModeInput,
 } from "../../../shared/browser-annotation"
 import { browserAgentService } from "./browser-agent-service"
+import { desktopSessionService } from "../session/session-service"
 
 function annotationHandler(
   fields: string[],
@@ -59,8 +60,11 @@ export const browserIpcContribution: IpcContribution = {
           if (!owner || owner.webContents !== event.sender)
             throw new Error("Untrusted browser IPC sender.")
           const value = input as IpcInvokeMap[typeof IpcChannels.browserTabUpdate]["args"][0]
-          if (value.action === "bind")
-            browserAgentService.bindTab(owner.webContents.id, value.tabId, value.webContentsId)
+          if (value.action === "release") {
+            desktopSessionService.bindings.releaseBrowserSession(owner.webContents.id, value.sessionId)
+            browserAgentService.releaseSession(owner.webContents.id, value.sessionId)
+          } else if (value.action === "bind")
+            browserAgentService.bindTab(owner.webContents.id, value.tabId, value.webContentsId, value.sessionId)
           else if (value.action === "active")
             browserAgentService.setActiveTab(owner.webContents.id, value.tabId)
           else browserAgentService.unbindTab(owner.webContents.id, value.tabId)

@@ -37,6 +37,7 @@ pnpm --filter @vykor/services test
 | [src/goals/](./src/goals/README.md) | 保存会话目标、版本、执行请求、等待与模型尝试用量。 |
 | [src/memory/](./src/memory/README.md) | 从会话中提取长期记忆，并维护压缩后继续对话所需的会话记忆文件。 |
 | [src/notes/](./src/notes/README.md) | 保存笔记索引，并协调 Markdown 文件与记录修订。 |
+| [src/pdf/](./src/pdf/README.md) | 提取 PDF 文字，按需把扫描页交给本地文字识别。 |
 | [src/office/](./src/office/README.md) | 提供文档字节、文件读取、文字提取和内置引擎定位。 |
 | [src/permissions/](./src/permissions/README.md) | 保存权限请求、处理结果和决策作用范围。 |
 | [src/plugin-apps/](./src/plugin-apps/README.md) | 保存插件应用的身份、状态、修订及操作归属。 |

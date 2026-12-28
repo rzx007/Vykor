@@ -1,3 +1,4 @@
+import { BrowserPageLayer } from "@renderer/components/desktop/tools/browser/browser-page-layer"
 import type { AttachmentSource } from "@renderer/components/desktop/image-viewer/image-source"
 import type { ImageLeaveGuard } from "./utility-panel/use-image-leave-guard"
 import type { ConversationSearchTarget } from "../../conversation-page/transcript/conversation-find-model"
@@ -182,8 +183,10 @@ export function MainLayout(): React.JSX.Element {
   }, [appPanelRequest, activeSessionId, utilityPanel.restore])
 
   useEffect(
-    () => window.desktop.browser.onOpenRequest(() => openUtilityTool("browser")),
-    [openUtilityTool]
+    () => window.desktop.browser.onOpenRequest((sessionId) =>
+      utilityPanel.openAgentBrowser(sessionId, Boolean(innerGroupElementRef.current))
+    ),
+    [utilityPanel.openAgentBrowser, innerGroupElementRef]
   )
 
   useEffect(
@@ -413,91 +416,93 @@ export function MainLayout(): React.JSX.Element {
 
   const renderConversationWorkspace = useCallback(
     (): React.JSX.Element => (
-      <Group
-        id="desktop-workspace"
-        groupRef={workspaceGroupRef}
-        elementRef={innerGroupElementRef}
-        orientation="horizontal"
-        className="relative h-full min-h-0 w-full"
-        resizeTargetMinimumSize={resizeTargetMinimumSize}
-        defaultLayout={
-          utilityMaximized
-            ? { conversation: 0, utility: 100 }
-            : panelOpen
-              ? visiblePanelLayout
-              : collapsedWorkspaceLayout
-        }
-        onLayoutChanged={handleUtilityLayoutChanged}
-      >
-        <Panel
-          id="conversation"
-          panelRef={conversationPanelRef}
-          defaultSize="100%"
-          minSize={utilityMaximized ? 0 : conversationMinimumWidth}
-          collapsedSize={0}
-          collapsible
-          className="h-full min-h-0 overflow-hidden"
+      <div className="relative h-full min-h-0 w-full">
+        <Group
+          id="desktop-workspace"
+          groupRef={workspaceGroupRef}
+          elementRef={innerGroupElementRef}
+          orientation="horizontal"
+          className="relative isolate h-full min-h-0 w-full"
+          resizeTargetMinimumSize={resizeTargetMinimumSize}
+          defaultLayout={
+            utilityMaximized
+              ? { conversation: 0, utility: 100 }
+              : panelOpen
+                ? visiblePanelLayout
+                : collapsedWorkspaceLayout
+          }
+          onLayoutChanged={handleUtilityLayoutChanged}
         >
-          <ConversationPane
-            searchTarget={messageSearchTarget}
-            onSearchTargetConsumed={consumeMessageSearchTarget}
-            panelOpen={panelOpen}
-            onTogglePanel={togglePanel}
-            onOpenFile={openMessageFile}
-            canOpenReview={activeWorkspaceIsGit === true}
-            onOpenReview={requestOpenReview}
-            onOpenTerminal={openTerminal}
-            onOpenApps={() => openUtilityTool("plugin-app")}
-            onOpenAgents={(taskId) => openUtilityTool("agents", taskId)}
-          />
-        </Panel>
-        {!utilityMaximized && (
-          <PanelResizeHandle
-            key={utilityPanelScopeId}
-            label="调整工具面板宽度"
-            groupRef={workspaceGroupRef}
-            onReset={utilityPanel.restore}
-          />
-        )}
-        <Panel
-          id="utility"
-          panelRef={utilityPanelRef}
-          defaultSize={panelOpen ? `${visiblePanelLayout.utility ?? 50}%` : 0}
-          minSize={utilityMinimumWidth}
-          maxSize={utilityMaximized ? "100%" : "70%"}
-          collapsedSize={0}
-          collapsible
-          disabled={!panelOpen}
-          groupResizeBehavior="preserve-pixel-size"
-          className="h-full min-h-0 overflow-hidden"
-          onResize={(size) => {
-            handleUtilityPanelResize(size.inPixels)
-          }}
-        >
-          <UtilityPanel
-            onOpenAgents={(taskId) => openUtilityTool("agents", taskId)}
-            key={utilityPanelInstanceKey}
-            scopeId={utilityPanelScopeId}
-            open={panelOpen}
-            maximized={utilityMaximized}
-            onToggleMaximized={toggleUtilityMaximized}
-            onClose={collapseUtilityPanel}
-            beforeCollapseRef={beforeUtilityCollapseRef}
-            fileOpenRequest={fileOpenRequest}
-            reviewOpenRequest={reviewOpenRequest}
-            terminalOpenRequest={terminalOpenRequest}
-            toolOpenRequest={toolOpenRequest}
-            imageOpenRequest={imageOpenRequest}
-            onOpenFile={openWorkspaceFile}
-            onOpenReview={requestOpenReview}
-            onOpenTerminal={openTerminal}
-          />
-        </Panel>
+          <Panel
+            id="conversation"
+            panelRef={conversationPanelRef}
+            defaultSize="100%"
+            minSize={utilityMaximized ? 0 : conversationMinimumWidth}
+            collapsedSize={0}
+            collapsible
+            className="h-full min-h-0 overflow-hidden"
+          >
+            <ConversationPane
+              searchTarget={messageSearchTarget}
+              onSearchTargetConsumed={consumeMessageSearchTarget}
+              panelOpen={panelOpen}
+              onTogglePanel={togglePanel}
+              onOpenFile={openMessageFile}
+              canOpenReview={activeWorkspaceIsGit === true}
+              onOpenReview={requestOpenReview}
+              onOpenTerminal={openTerminal}
+              onOpenApps={() => openUtilityTool("plugin-app")}
+              onOpenAgents={(taskId) => openUtilityTool("agents", taskId)}
+            />
+          </Panel>
+          {!utilityMaximized && (
+            <PanelResizeHandle
+              key={utilityPanelScopeId}
+              label="调整工具面板宽度"
+              groupRef={workspaceGroupRef}
+              onReset={utilityPanel.restore}
+            />
+          )}
+          <Panel
+            id="utility"
+            panelRef={utilityPanelRef}
+            defaultSize={panelOpen ? `${visiblePanelLayout.utility ?? 50}%` : 0}
+            minSize={utilityMinimumWidth}
+            maxSize={utilityMaximized ? "100%" : "70%"}
+            collapsedSize={0}
+            collapsible
+            disabled={!panelOpen}
+            groupResizeBehavior="preserve-pixel-size"
+            className="h-full min-h-0 overflow-hidden"
+            onResize={(size) => {
+              handleUtilityPanelResize(size.inPixels)
+            }}
+          >
+            <UtilityPanel
+              onOpenAgents={(taskId) => openUtilityTool("agents", taskId)}
+              key={utilityPanelInstanceKey}
+              scopeId={utilityPanelScopeId}
+              open={panelOpen}
+              maximized={utilityMaximized}
+              onToggleMaximized={toggleUtilityMaximized}
+              onClose={collapseUtilityPanel}
+              beforeCollapseRef={beforeUtilityCollapseRef}
+              fileOpenRequest={fileOpenRequest}
+              reviewOpenRequest={reviewOpenRequest}
+              terminalOpenRequest={terminalOpenRequest}
+              toolOpenRequest={toolOpenRequest}
+              imageOpenRequest={imageOpenRequest}
+              onOpenFile={openWorkspaceFile}
+              onOpenReview={requestOpenReview}
+              onOpenTerminal={openTerminal}
+            />
+          </Panel>
+        </Group>
         <ConversationStatus
           visible={panelOpen && utilityMaximized}
           onRestore={toggleUtilityMaximized}
         />
-      </Group>
+      </div>
     ),
     [
       messageSearchTarget,
@@ -614,6 +619,7 @@ export function MainLayout(): React.JSX.Element {
                   }
                 />
               )}
+              <BrowserPageLayer />
             </MainLayoutContext.Provider>
             <DesktopSearchDialog
               open={searchOpen}

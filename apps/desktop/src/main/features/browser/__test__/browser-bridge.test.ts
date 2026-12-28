@@ -76,7 +76,7 @@ function createBrowser() {
   electron.fromId.mockReturnValue(page)
   const browser = new BrowserAgentService({ isDeveloperModeEnabled: () => true })
   browser.trackGuest(42, page as never)
-  browser.bindTab(42, "tab", page.id)
+  browser.bindTab(42, "tab", page.id, "session-1")
   browser.setActiveTab(42, "tab")
   return { browser, page }
 }

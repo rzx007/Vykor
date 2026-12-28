@@ -1,4 +1,5 @@
 import { BrowserWindow } from "electron"
+import { clearBrowserData } from "../browser/browser-data"
 import { IpcChannels, IpcEvents } from "../../../shared/ipc-channels"
 import type {
   UpdateDesktopBrowserDeveloperModeInput,
@@ -16,6 +17,7 @@ export const settingsIpcContribution: IpcContribution = {
   id: "settings",
   register() {
     return [
+      { channel: IpcChannels.settingsClearBrowserData, handler: () => clearBrowserData() },
       { channel: IpcChannels.browserPermissionSettings, handler: () => readBrowserPermissionSettings() },
       {
         channel: IpcChannels.browserRevokeApproval,

@@ -93,6 +93,7 @@ it("does not unbind a live webview when only the application theme changes", asy
     await act(async () => {
       webview.dispatchEvent(new Event("dom-ready"))
     })
+    expect(updateTab).toHaveBeenCalledWith({ action: "bind", tabId: "tab-1", webContentsId: 42, sessionId: "a" })
     updateTab.mockClear()
     appearance.theme = "dark"
     await act(async () => {

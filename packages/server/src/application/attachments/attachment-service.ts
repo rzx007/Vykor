@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { officeFormat, OFFICE_MEDIA_TYPES } from "@vykor/domain-contracts/attachments";
-import { readOfficeFile } from "@vykor/services";
+import { officeFormat, OFFICE_MEDIA_TYPES, readableDocumentFormat } from "@vykor/domain-contracts/attachments";
+import { readOfficeFile, readPdfBytes, MAX_PDF_BYTES, type RecognizePageImage } from "@vykor/services";
 
 import { DEFAULT_ATTACHMENT_LIMITS } from "@vykor/services";
 import { parseAttachmentLimits } from "@vykor/domain-contracts/attachments";
@@ -30,6 +30,7 @@ export interface AttachmentServiceOptions {
   now?: () => number;
   id?: () => string;
   operationGate?: AttachmentStorageOperationGate;
+  recognizePdfPage?: RecognizePageImage;
 }
 
 export interface ImportAttachmentInput {
@@ -75,9 +76,11 @@ export class AttachmentService {
   private readonly blobs: AttachmentBlobStore;
   private readonly now: () => number;
   private readonly id: () => string;
+  private readonly recognizePdfPage?: RecognizePageImage;
 
   constructor(options: AttachmentServiceOptions) {
     this.store = options.store;
+    this.recognizePdfPage = options.recognizePdfPage;
     this.blobs = options.blobs;
     this.now = options.now ?? Date.now;
     this.id = options.id ?? (() => `att_${randomUUID()}`);
@@ -199,8 +202,16 @@ export class AttachmentService {
       const {text}=await readOfficeFile(source.path,{signal:options.signal,formatName:asset.displayName});
       return {assetId:id,displayName:asset.displayName,mediaType:source.mediaType,encoding:"utf-8",text};
     }
+    const pdf = readableDocumentFormat(asset.displayName, asset.mediaType ?? "") === "pdf";
+    if (pdf && (asset.sizeBytes ?? 0) > MAX_PDF_BYTES) {
+      throw new Error("PDF 文件超过 64 MB，请拆分后重试。");
+    }
     const opened = await this.openContent(id);
     const bytes = await readAllBytes(opened.content, options.signal);
+    if (pdf) {
+      const text = await readPdfBytes(bytes, { signal: options.signal, recognize: this.recognizePdfPage });
+      return { assetId: id, displayName: asset.displayName, mediaType: opened.mediaType, encoding: "utf-8", text };
+    }
     const decoded = decodeAttachmentText(bytes);
     return {
       assetId: opened.asset.id,

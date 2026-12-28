@@ -1,3 +1,4 @@
+import { useBrowserPageStore } from "../browser-pages"
 import { withProjectClient } from "./helpers"
 import { toast } from "@renderer/lib/toast"
 import { forgetSessionActivity } from "./activity-state"
@@ -545,6 +546,7 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
         "session.archive",
         (connection, input, options) => connection.archive(input, options)
       )
+      releaseSessionBrowser(sessionId)
       const isActive = get().activeSessionId === sessionId
       set((state) => ({
         ...(isActive ? resolveSessionWorkspace(state.projects, existing) : {}),
@@ -597,6 +599,7 @@ export function createSessionActions(context: SessionActionsContext): SessionAct
               (connection, input, options) => connection.delete(input, options)
             )
       const deleted = new Set(deletedSessionIds)
+      for (const id of deleted) releaseSessionBrowser(id)
       const activeSessionId = get().activeSessionId
       const isActive = activeSessionId !== null && deleted.has(activeSessionId)
       set((state) => ({
@@ -724,4 +727,9 @@ function releaseActiveSessionAcknowledgements(
       state.sessionRuntimes[sessionId] ?? createEmptySessionRuntime()
     ),
   }
+}
+
+function releaseSessionBrowser(sessionId: string): void {
+  useBrowserPageStore.getState().removeScope("session:" + sessionId)
+  void globalThis.window?.desktop?.browser?.updateTab?.({ action: "release", sessionId }).catch(() => undefined)
 }

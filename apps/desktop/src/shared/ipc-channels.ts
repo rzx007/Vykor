@@ -209,6 +209,7 @@ export const IpcChannels = {
   browserRevokeApproval: "settings:browser-permissions:revoke",
   settingsUpdateNotificationMode: "settings:update-notification-mode",
   settingsUpdateNotificationSounds: "settings:update-notification-sounds",
+  settingsClearBrowserData: "settings:clear-browser-data",
   settingsUpdateBrowserDeveloperMode: "settings:update-browser-developer-mode",
   settingsGetLinkOpeningMode: "settings:get-link-opening-mode",
   settingsUpdateLinkOpeningMode: "settings:update-link-opening-mode",
@@ -344,8 +345,9 @@ export interface IpcInvokeMap
   [IpcChannels.browserTabUpdate]: {
     args: [
       input:
-        | { action: "bind"; tabId: string; webContentsId: number }
+        | { action: "bind"; tabId: string; webContentsId: number; sessionId?: string }
         | { action: "active"; tabId: string | null }
+        | { action: "release"; sessionId: string }
         | { action: "unbind"; tabId: string },
     ]
     result: void
@@ -392,6 +394,7 @@ export interface IpcInvokeMap
     args: [input: UpdateDesktopNotificationSoundsInput]
     result: DesktopSettingsSnapshot
   }
+  [IpcChannels.settingsClearBrowserData]: { args: []; result: void }
   [IpcChannels.settingsUpdateBrowserDeveloperMode]: {
     args: [input: UpdateDesktopBrowserDeveloperModeInput]
     result: DesktopSettingsSnapshot

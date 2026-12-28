@@ -37,7 +37,7 @@ export function createAttachmentReadTool(options: {
       domain: "environment",
       supportedEnvironments: ["local", "wsl"],
     },
-    description: `${options.defaultTool.description} Also reads authorized attachment:// image and text resources, including images from earlier conversation turns. Extracts .docx/.xlsx/.pptx as plain text; long Office paragraphs wrap into display lines of up to 2000 characters. Use offset/limit to continue through these lines. Attachment originals are not modified.`,
+    description: `${options.defaultTool.description} Also reads authorized attachment:// image and text resources, including images from earlier conversation turns. Extracts .docx/.xlsx/.pptx and PDF attachments as plain text with local OCR for scanned PDF pages; long document paragraphs wrap into display lines of up to 2000 characters. Use offset/limit to continue through these lines. Attachment originals are not modified.`,
     async execute(input, context) {
       const path = typeof input.file_path === "string" ? input.file_path : "";
       if (isAttachmentUri(path) && input.info_only === true) {

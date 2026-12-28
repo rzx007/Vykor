@@ -4,7 +4,7 @@
 
 ## 入口与流程
 
-`createAttachmentReadTool()` 接收工具请求，解析 `attachment://` 地址，并按当前会话的持久附件引用验证访问范围。图片通过 `createAttachmentImageReader()` 重新读取原始字节，校验大小、SHA-256 和引用状态；支持图片的模型收到原生图片，否则只返回本地 OCR 识别的文字或明确的能力错误。文本及 Office 文件继续由文本读取器分段返回。
+`createAttachmentReadTool()` 接收工具请求，解析 `attachment://` 地址，并按当前会话的持久附件引用验证访问范围。图片通过 `createAttachmentImageReader()` 重新读取原始字节，校验大小、SHA-256 和引用状态；支持图片的模型收到原生图片，否则只返回本地 OCR 识别的文字或明确的能力错误。文本、Office 和 PDF 附件由文本读取器分段返回。PDF 先提取文字层，没有文字的页面由本机识别，返回页码并标出识别结果。
 
 成功的图片 Read 将经授权读取确认的 `assetId` 和 `displayName` 保存为结果的 `metadata.attachmentReadImage`，随工具结果进入持久片段和普通详情。输入 URI 的文件名不作为核实名称，内部 Blob 路径只用于 daemon 读取。页面据此显示名称；旧记录另按原会话范围核实已有元信息，不足时使用中性名称。
 

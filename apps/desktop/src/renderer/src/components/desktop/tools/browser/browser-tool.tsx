@@ -67,6 +67,7 @@ type BrowserToolProps = {
   composerScope: string
   active: boolean
   visible: boolean
+  agentOperating?: boolean
   onUpdate: (patch: Partial<BrowserToolTab>) => void
 }
 
@@ -98,6 +99,7 @@ export function BrowserTool({
   composerScope,
   active,
   visible,
+  agentOperating = false,
   onUpdate,
 }: BrowserToolProps): React.JSX.Element {
   const [composerGeneration, setComposerGeneration] = useState(0)
@@ -367,9 +369,12 @@ export function BrowserTool({
         const webContentsId = webview.getWebContentsId?.()
         if (webContentsId !== undefined) {
           void window.desktop.browser
-            .updateTab({ action: "bind", tabId: tab.id, webContentsId })
+            .updateTab({
+              action: "bind", tabId: tab.id, webContentsId,
+              ...(composerScope.startsWith("session:") ? { sessionId: composerScope.slice("session:".length) } : {}),
+            })
             .then(async () => {
-              if (activeRef.current) {
+              if (webviewRef.current === webview && activeRef.current) {
                 await window.desktop.browser.updateTab({ action: "active", tabId: tab.id })
               }
             })
@@ -443,7 +448,7 @@ export function BrowserTool({
         if (title && !failureRef.current) onUpdateRef.current({ title })
       })
     },
-    [tab.id, setPageFailure, updateNavigationState]
+    [tab.id, composerScope, setPageFailure, updateNavigationState]
   )
 
   useEffect(() => {
@@ -616,6 +621,12 @@ export function BrowserTool({
       </div>
 
       <div ref={pageContainer} className="relative min-h-0 flex-1 bg-background">
+        {agentOperating && (
+          <div role="status" className="text-ui-caption pointer-events-none absolute bottom-3 left-1/2 z-10 flex max-w-[90%] -translate-x-1/2 items-center gap-2 rounded-full border bg-popover px-3 py-1.5 text-popover-foreground shadow-md">
+            <MousePointer2 aria-hidden className="size-3.5 shrink-0 animate-pulse text-primary motion-reduce:animate-none" />
+            Agent 正在操作这个页面
+          </div>
+        )}
         <webview
           {...{
             ref: bindWebview,

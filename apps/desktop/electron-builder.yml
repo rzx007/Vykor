@@ -36,6 +36,7 @@ asarUnpack:
   - node_modules/@arcships/light-ocr-darwin-*/**
   - node_modules/@img/**
   - node_modules/sharp/**
+  - node_modules/@napi-rs/canvas*/**
 win:
   icon: resources/icon.ico
   executableName: Vykor

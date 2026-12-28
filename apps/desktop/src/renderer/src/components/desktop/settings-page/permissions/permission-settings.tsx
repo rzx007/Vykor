@@ -122,6 +122,18 @@ export function PermissionSettings() {
     })
   }
 
+  function confirmClearBrowserData() {
+    setConfirmation({
+      title: "清除内置浏览器的数据？",
+      description: "会退出内置浏览器里登录过的网站，无法撤销。对话和项目文件不受影响。",
+      action: "确认清除",
+      apply: async () => {
+        await window.desktop.settings.clearBrowserData()
+        if (mounted.current) toast.success("浏览数据已清除。")
+      },
+    })
+  }
+
   function revoke(input: RevokeDesktopApprovalInput) {
     if (!platform || !signal) return
     setConfirmation({
@@ -233,6 +245,17 @@ export function PermissionSettings() {
                     })
                   }
                 />
+              }
+            />
+          </SettingsGroup>
+          <SettingsGroup title="内置浏览器" separated>
+            <SettingsRow
+              title="浏览数据"
+              description="内置浏览器里的登录状态、网站数据和缓存。"
+              control={
+                <Button id="clear-browser-data" variant="outline" disabled={busy} onClick={confirmClearBrowserData}>
+                  清除浏览数据
+                </Button>
               }
             />
           </SettingsGroup>

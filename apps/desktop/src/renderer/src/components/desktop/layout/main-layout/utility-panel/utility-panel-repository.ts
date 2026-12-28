@@ -1,3 +1,5 @@
+import type { BrowserToolTab } from "@renderer/components/desktop/tools/browser/browser-tool"
+import { useBrowserPageStore } from "@renderer/stores/browser-pages"
 import {
   defaultUtilityPanelViewState,
   parsePersistedFileTabs,
@@ -78,11 +80,28 @@ export function writeUtilityPanelRuntimeState(
   // 先删后插，把该 scope 挪到 Map 的队尾，即「最近使用」。
   runtimeStates.delete(scopeId)
   runtimeStates.set(scopeId, state)
+  // 优先回收没有常驻网页的面板，仍保留含图片等大对象的缓存上限。
+  if (runtimeStates.size > maxRetainedRuntimeStates) {
+    const live = new Set(Object.values(useBrowserPageStore.getState().pages).map((page) => page.scopeId))
+    const inactive = [...runtimeStates.keys()].find((key) => key !== scopeId && !live.has(key))
+    if (inactive) runtimeStates.delete(inactive)
+  }
   while (runtimeStates.size > maxRetainedRuntimeStates) {
     const oldest = runtimeStates.keys().next()
     if (oldest.done) break
     runtimeStates.delete(oldest.value)
   }
+}
+
+export function patchUtilityPanelBrowserTab(scopeId: string, tabId: string, patch: Partial<BrowserToolTab>): void {
+  const state = runtimeStates.get(scopeId)
+  if (!state) return
+  const title = patch.title
+  runtimeStates.set(scopeId, {
+    ...state,
+    browserTabs: state.browserTabs.map((tab) => tab.id === tabId ? { ...tab, ...patch } : tab),
+    tabs: title ? state.tabs.map((tab) => tab.id === tabId ? { ...tab, title } : tab) : state.tabs,
+  })
 }
 
 /** 仅供测试：清空模块级缓存，避免用例之间互相干扰。 */

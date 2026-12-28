@@ -1,3 +1,4 @@
+import { VykorApiError } from "@rzx/client"
 import type { DesktopAttachmentDraft, DesktopAttachmentError } from "@shared/attachment-types"
 import type { SidebarConnection } from "./sidebar-query"
 
@@ -155,13 +156,22 @@ export function createAttachmentUploads(
       )
       success(draftId, taskId, asset)
       if (asset.status !== "ready") failed(draftId, taskId)
-    } catch {
+    } catch (error) {
       if (
         task.abort.signal.aborted ||
         task.connection.signal.aborted ||
         find(draftId)?.taskId !== taskId
       )
         return
+      if (error instanceof VykorApiError && error.status === 400 && error.message.startsWith("attachment_document_invalid:")) {
+        failed(draftId, taskId, {
+          code: "attachment_document_invalid",
+          message: "文档校验未通过，请另存后重新添加。",
+          retryable: false,
+        })
+        forget(draftId)
+        return
+      }
       if ((await reconcile(draftId, taskId)) === "retry") failed(draftId, taskId)
     }
   }

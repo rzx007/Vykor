@@ -25,3 +25,5 @@
 会话宿主操作放在 `session-operations.ts` 或现有辅助文件。界面直接用 `client.projects` 登记项目、查看和修改分支，由 daemon 在项目所在环境核实目录和 Git。Computer 发送需要 Main 核对现场窗口，恢复时由页面通过原会话读取核对输入回执。跨窗口状态由绑定模块负责，请求内的取消信号随具体业务入口传递。
 
 新测试放在 `__test__/`。`agent-host-binding.test.ts` 覆盖辅助绑定等待时的切换、关闭和销毁，也检查 A→B→A 的低快照拒绝。`session-subscription-service.opening.test.ts` 覆盖主绑定刷新、窗口隔离和断线恢复。
+
+[window-session-bindings.ts](./window-session-bindings.ts) 在读取主会话快照并核实 ID 后，单独保留浏览器所需的会话授权。它只在同一窗口文档和后台连接内有效，切换聊天不会中断原网页的操作。撤销、归档、删除、连接失效或窗口重新加载时，原授权失效。其他工具仍检查当前会话。

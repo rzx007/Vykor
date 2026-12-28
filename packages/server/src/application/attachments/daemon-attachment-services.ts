@@ -27,17 +27,19 @@ export function createDaemonAttachmentServices(input: {
   const attachmentBlobs = new AttachmentBlobStore({
     root: input.attachmentRoot ?? join(dirname(store.path), "attachments"),
   });
-  const attachments = input.attachments ?? new AttachmentService({
+  const attachments: AttachmentService = input.attachments ?? new AttachmentService({
     store: store.attachments,
     blobs: attachmentBlobs,
     limits: input.attachmentLimits,
+    recognizePdfPage: async (bytes, signal) =>
+      (await localOcr.recognizeImageBytes({ bytes, mediaType: "image/png", ...(signal ? { signal } : {}) })).text,
   });
   const resources = new SessionAttachmentResources({
     deferActivation: input.deferActivation,
     root: join(dirname(store.path), "attachment-session-resources"),
     attachments,
   });
-  const localOcr = new LocalOcrService({
+  const localOcr: LocalOcrService = new LocalOcrService({
     engine: new LightOcrEngine(),
     resolveAsset: async (assetId, signal) => {
       signal?.throwIfAborted();

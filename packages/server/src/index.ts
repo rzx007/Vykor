@@ -11,6 +11,7 @@ export { localGitReviewService } from "./application/default-services/projects/g
 export { detectGit, readGitIdentity, writeGitIdentity } from "./application/projects/git-identity.js";
 export type {
   BrowserAction,
+  BrowserStep,
   BrowserDeveloperAction,
   BrowserDeveloperExecuteInput,
   BrowserDeveloperResult,

@@ -79,7 +79,7 @@ export class DesktopSessionService {
             releaseComputerInput: (sessionId) =>
               this.connection.yieldComputerInputToBrowser?.(sessionId),
             getOwnerSessionToken: (ownerId, sessionId) =>
-              this.bindings.getOwnerSessionToken(ownerId, sessionId),
+              this.bindings.getBrowserSessionToken(ownerId, sessionId),
           }),
       })
     this.connection.onInvalidated(() => this.subscriptions.clearAll())

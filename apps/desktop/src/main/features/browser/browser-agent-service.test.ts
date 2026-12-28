@@ -21,7 +21,7 @@ type FakeElement = {
 }
 
 class FakeWebContents extends EventEmitter {
-  readonly id = 42
+  constructor(readonly id = 42) { super() }
   url = "http://127.0.0.1:8080/index.html"
   title = "Browser fixture"
   pageText = "before click"
@@ -49,6 +49,15 @@ class FakeWebContents extends EventEmitter {
     return Promise.resolve({ toPNG: () => Buffer.from("screenshot") })
   }
 
+  getZoomFactor() { return 1 }
+  insertText = vi.fn(async (_text: string) => {})
+  sendInputEvent = vi.fn((event: { type: string }) => {
+    if (event.type === "mouseUp") {
+      if (this.dispatchClickBeforeScriptResult) this.clickBehavior?.(this)
+      else setTimeout(() => this.clickBehavior?.(this), 0)
+    }
+  })
+
   async loadURL(url: string): Promise<void> {
     navigate(this, url, "navigated by agent")
   }
@@ -64,15 +73,9 @@ class FakeWebContents extends EventEmitter {
         elements: [this.element()],
       } as T
     }
-    if (script.includes("el.click()") || script.includes("target.click()")) {
-      if (!script.includes("setTimeout")) {
-        // Simulate Electron losing the execution context when click navigates.
-        throw new Error("Script failed to execute. This normally means an error was thrown.")
-      }
-      if (this.dispatchClickBeforeScriptResult) this.clickBehavior?.(this)
-      else setTimeout(() => this.clickBehavior?.(this), 0)
-      return "click queued" as T
-    }
+    if (script.includes("const __vykorTarget")) return { x: 30, y: 40 } as T
+    if (script.includes("__vykorPinned")) return undefined as T
+    if (script === "window.__vykorInput") return true as T
     if (script.includes("window.scrollBy")) return undefined as T
     throw new Error(`Unexpected browser script: ${script.slice(0, 80)}`)
   }
@@ -166,8 +169,83 @@ describe("BrowserAgentService click actions", () => {
     page = new FakeWebContents()
     electronState.fromId.mockImplementation((id: number) => (id === page.id ? page : undefined))
     service.trackGuest(7, page as never)
-    service.bindTab(7, "browser-tab-1", page.id)
+    service.bindTab(7, "browser-tab-1", page.id, "session-1")
     service.setActiveTab(7, "browser-tab-1")
+  })
+
+  it("keeps each conversation on its own page while another waits for approval", async () => {
+    const other = new FakeWebContents(43)
+    other.title = "Other"
+    electronState.fromId.mockImplementation((id: number) => id === other.id ? other : page)
+    service.trackGuest(7, other as never)
+    const approval = Promise.withResolvers<boolean>()
+    const requested = Promise.withResolvers<void>()
+    const input = { action: { action: "inspect" as const }, cwd: ".", includeScreenshot: false }
+    const pending = service.execute({ ...input, sessionId: "session-1", approve: () => {
+      requested.resolve()
+      return approval.promise
+    } })
+    await requested.promise
+    service.bindTab(7, "other", other.id, "session-2")
+    service.setActiveTab(7, "other")
+    const second = await service.execute({ ...input, sessionId: "session-2", approve: async () => true })
+    expect(second.title).toBe("Other")
+    approval.resolve(true)
+    expect((await pending).title).toBe(page.title)
+    await expect(service.execute({ ...input, sessionId: "session-3", approve: async () => true })).rejects.toThrow(/navigate/)
+  })
+
+  it("runs steps in order, confirms Enter and stops on denial without repeating earlier input", async () => {
+    const result = await inspect(service)
+    const elementId = result.elements![0].id
+    const approve = vi.fn(async () => false)
+    await expect(service.execute({
+      action: { action: "steps", steps: [
+        { action: "type", elementId, text: "query" },
+        { action: "press", elementId, key: "Enter" },
+        { action: "click", elementId },
+      ] },
+      sessionId: "session-1", cwd: ".", includeScreenshot: false, approve,
+    })).rejects.toThrow(/Step 2 of 3.*not approved/)
+    expect(approve).toHaveBeenCalledOnce()
+    expect(page.insertText).toHaveBeenCalledExactlyOnceWith("query")
+    expect(page.sendInputEvent).not.toHaveBeenCalled()
+  })
+
+  it("does not continue a batch on a new page", async () => {
+    const result = await inspect(service)
+    const elementId = result.elements![0].id
+    page.clickBehavior = (current) => navigate(current, "http://127.0.0.1:8080/other", "new page")
+    await expect(service.execute({
+      action: { action: "steps", steps: [
+        { action: "click", elementId },
+        { action: "type", elementId, text: "private" },
+      ] },
+      sessionId: "session-1", cwd: ".", includeScreenshot: false, approve: async () => true,
+    })).rejects.toThrow(/Step 2 of 2/)
+    expect(page.insertText).not.toHaveBeenCalled()
+  })
+
+  it("stops before dispatch if a site grant is revoked while waiting for Enter", async () => {
+    const result = await inspect(service)
+    const elementId = result.elements![0].id
+    await expect(service.execute({
+      action: { action: "press", elementId, key: "Enter" },
+      sessionId: "session-1", cwd: ".", includeScreenshot: false,
+      approve: async () => {
+        service.revokeOriginApproval("session-1", new URL(page.url).origin)
+        return true
+      },
+    })).rejects.toThrow(/revoked/)
+    expect(page.sendInputEvent).not.toHaveBeenCalled()
+    expect(service.listOriginApprovals()).toEqual([])
+  })
+
+  it("drops the page, site approval and element references when the session is released", async () => {
+    await inspect(service)
+    service.releaseSession(7, "session-1")
+    expect(service.listOriginApprovals()).toEqual([])
+    await expect(inspect(service)).rejects.toThrow(/navigate/)
   })
 
   it("discards an approval when the window switches away from the subscribed session", async () => {
@@ -337,7 +415,7 @@ describe("Browser annotation ownership and lifecycle", () => {
     service = new BrowserAgentService()
     electronState.fromId.mockImplementation((id: number) => (id === page.id ? page : undefined))
     service.trackGuest(7, page as never)
-    service.bindTab(7, "tab-1", page.id)
+    service.bindTab(7, "tab-1", page.id, "session-1")
     service.setActiveTab(7, "tab-1")
   })
   async function save() {
@@ -364,7 +442,7 @@ describe("Browser annotation ownership and lifecycle", () => {
   it("preserves records on same-guest rebind and ignores child-frame navigation", async () => {
     await save()
     service.unbindTab(7, "tab-1")
-    service.bindTab(7, "tab-1", page.id)
+    service.bindTab(7, "tab-1", page.id, "session-1")
     service.setActiveTab(7, "tab-1")
     page.emit("did-navigate-in-page", {}, "http://child/", false)
     expect((await service.readAnnotations(7, "tab-1")).annotations).toHaveLength(1)
@@ -392,7 +470,7 @@ describe("BrowserAgentService screenshot capability", () => {
     const page = new FakeWebContents()
     electronState.fromId.mockImplementation((id: number) => (id === page.id ? page : undefined))
     service.trackGuest(7, page as never)
-    service.bindTab(7, "browser-tab-1", page.id)
+    service.bindTab(7, "browser-tab-1", page.id, "session-1")
     service.setActiveTab(7, "browser-tab-1")
 
     const result = await service.execute({
@@ -412,7 +490,7 @@ describe("BrowserAgentService screenshot capability", () => {
     const page = new FakeWebContents()
     electronState.fromId.mockImplementation((id: number) => (id === page.id ? page : undefined))
     service.trackGuest(7, page as never)
-    service.bindTab(7, "browser-tab-1", page.id)
+    service.bindTab(7, "browser-tab-1", page.id, "session-1")
     service.setActiveTab(7, "browser-tab-1")
 
     const result = await service.execute({
@@ -437,7 +515,7 @@ describe("BrowserAgentService cold start", () => {
     service.setOpenTabRequestHandler(() => {
       tabRequestSent = true
       service.trackGuest(7, page as never)
-      service.bindTab(7, "browser-tab-cold", page.id)
+      service.bindTab(7, "browser-tab-cold", page.id, "session-cold")
       service.setActiveTab(7, "browser-tab-cold")
     })
     const approve = vi.fn(async () => {

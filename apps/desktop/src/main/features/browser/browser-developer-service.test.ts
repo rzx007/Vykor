@@ -91,7 +91,7 @@ function createHarness(mode: () => boolean) {
   const page = new FakePage()
   electronState.fromId.mockImplementation((id: number) => (id === page.id ? page : undefined))
   service.trackGuest(1, page as never)
-  service.bindTab(1, "tab-1", page.id)
+  service.bindTab(1, "tab-1", page.id, "session-1")
   service.setActiveTab(1, "tab-1")
   return { service, page }
 }
@@ -279,7 +279,7 @@ describe("BrowserAgentService developer mode gate", () => {
     const input = developerInput(
       { action: "inspect_dom" },
       { approveDeveloper: vi.fn(async () => {
-        service.bindTab(1, "tab-1", replacement.id)
+        service.bindTab(1, "tab-1", replacement.id, "session-1")
         return true
       }) }
     )
@@ -632,7 +632,7 @@ describe("BrowserAgentService developer diagnostics", () => {
     Object.defineProperty(replacement, "id", { value: 8 })
     service.trackGuest(1, replacement as never)
 
-    service.bindTab(1, "tab-1", replacement.id)
+    service.bindTab(1, "tab-1", replacement.id, "session-1")
 
     expect(page.debugger.attached).toBe(false)
   })

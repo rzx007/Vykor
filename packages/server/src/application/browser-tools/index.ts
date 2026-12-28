@@ -2,6 +2,7 @@ export { createBrowserTool, type BrowserScreenshotStore } from "./browser-tool.j
 export { createBrowserDeveloperTool } from "./browser-developer-tool.js";
 export type {
   BrowserAction,
+  BrowserStep,
   BrowserDeveloperAction,
   BrowserDeveloperExecuteInput,
   BrowserDeveloperResult,

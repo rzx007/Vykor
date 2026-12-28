@@ -363,6 +363,7 @@ export class SessionSubscriptionService {
       (error.status === 401 || error.status === 403) &&
       this.bindings.isCurrent(ownerId, slot, source)
     ) {
+      this.bindings.releaseBrowserSession(ownerId, source.sessionId)
       this.bindings.closeOwner(ownerId)
     } else {
       this.bindings.retireSource(ownerId, slot, source)

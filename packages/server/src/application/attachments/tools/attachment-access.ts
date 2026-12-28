@@ -1,7 +1,7 @@
 import type { AttachmentAssetRecord, SessionInputAttachmentRecord } from "@vykor/domain-contracts/attachments";
 import { createHash } from "node:crypto";
 import { isCommittedModelPart, type SessionMessagePartRecord, type SessionRecord } from "@vykor/domain-contracts/sessions";
-import { officeFormat, OFFICE_MEDIA_TYPES } from "@vykor/domain-contracts/attachments";
+import { readableDocumentFormat } from "@vykor/domain-contracts/attachments";
 import {
   classifyAttachmentCandidate,
   type LocalOcrResult,
@@ -158,10 +158,10 @@ export function createAttachmentTextReader(options: {
         input.assetId,
       );
       validateRange(input.offset, input.limit);
-      const format = officeFormat(reference.displayName);
+      const format = readableDocumentFormat(reference.displayName, reference.mediaType);
       if (
         classifyAttachmentCandidate(reference) !== "text" &&
-        !(format && reference.mediaType === OFFICE_MEDIA_TYPES[format])
+        !format
       )
         throw resourceDenied();
       const asset = options.attachments.get(input.assetId);

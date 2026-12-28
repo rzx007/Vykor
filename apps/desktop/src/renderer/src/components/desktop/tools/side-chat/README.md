@@ -16,7 +16,8 @@
 
 ## 主要文件
 
-- [side-chat-panel.tsx](side-chat-panel.tsx)
+- [side-chat-panel.tsx](side-chat-panel.tsx) 负责打开、核对和关闭临时侧聊。
+- [side-chat-state.ts](side-chat-state.ts) 在当前窗口保留目标会话、创建凭据与关闭状态，面板热更新后继续使用原记录。
 - [side-chat-selection-actions.tsx](side-chat-selection-actions.tsx)
 
 ## 维护约定

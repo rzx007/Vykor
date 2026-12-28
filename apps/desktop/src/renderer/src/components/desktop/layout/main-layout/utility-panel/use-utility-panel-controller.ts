@@ -1,3 +1,4 @@
+import { openBackgroundBrowserTab } from "./background-browser-tab"
 import type { ImageLeaveGuard } from "./use-image-leave-guard"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react"
 import type { GroupImperativeHandle, Layout, PanelImperativeHandle } from "react-resizable-panels"
@@ -88,6 +89,7 @@ export type UtilityPanelController = {
   openImage: (source: ImageSource, gallery?: ImageGallery, expectedPanelScopeId?: string) => void
   openReview: (path?: string, scope?: DesktopGitDiffScope, rootPath?: string) => void
   openTerminal: (terminalId: string) => void
+  openAgentBrowser: (sessionId: string, mounted: boolean) => void
   openTool: (tool: UtilityToolRequest, taskId?: string) => void
   handleLayoutChanged: (layout: Layout) => void
   handlePanelResize: (sizeInPixels: number) => void
@@ -487,6 +489,18 @@ export function useUtilityPanelController({
     workspaceGroupRef,
   ])
 
+  const openAgentBrowser = useCallback((sessionId: string, mounted: boolean) => {
+    const target = utilityPanelScopeId(sessionId, null)
+    if (mounted && target === activeScopeIdRef.current) {
+      openTool("browser")
+      return
+    }
+    openBackgroundBrowserTab(sessionId)
+    const states = patchUtilityPanelViewState(panelStatesRef.current, target, { open: true })
+    panelStatesRef.current = states
+    writeUtilityPanelViewStates(states)
+  }, [openTool])
+
   const handleLayoutChanged = useCallback(
     (nextLayout: Layout): void => {
       if (maximized || !isOpenLayout(nextLayout)) return
@@ -561,6 +575,7 @@ export function useUtilityPanelController({
     openReview,
     openTerminal,
     openTool,
+    openAgentBrowser,
     handleLayoutChanged,
     handlePanelResize,
   }

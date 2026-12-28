@@ -42,6 +42,13 @@ interface AgentBinding {
   token: AbortSignal
 }
 export class WindowSessionBindings {
+  // Only browsers may keep working after a conversation switch. Never extend the primary token
+  // used by the file picker, desktop input, plugin views or message reads.
+  private readonly browserSessions = new Map<number, {
+    grant: AbortSignal
+    lifetime: AbortController
+    sessions: Map<string, { token: AbortSignal; lifetime: AbortController }>
+  }>()
   private readonly sources = new SessionSubscriptionRegistry()
   private readonly selections = new Map<number, Selection>()
   private readonly agents = new WeakMap<SessionSubscription, AgentBinding>()
@@ -75,6 +82,38 @@ export class WindowSessionBindings {
     const primary = this.primarySession(ownerId)
     const permission = primary?.state.buckets[primary.sessionId]?.permissions[permissionId]
     if (permission && permission.sessionId === primary?.sessionId) return permission
+  }
+
+  getBrowserSessionToken(ownerId: number, sessionId: string): AbortSignal | undefined {
+    const token = this.browserSessions.get(ownerId)?.sessions.get(sessionId)?.token
+    if (token && !token.aborted) return token
+    const primary = this.selections.get(ownerId)
+    if (primary?.sessionId === sessionId && primary.access.scopedSignal) return undefined
+    return this.getOwnerSessionToken(ownerId, sessionId)
+  }
+
+  private rememberBrowserSession(ownerId: number, sessionId: string, grant: AbortSignal) {
+    let group = this.browserSessions.get(ownerId)
+    if (!group || group.grant !== grant) {
+      group?.lifetime.abort()
+      group = { grant, lifetime: new AbortController(), sessions: new Map() }
+      this.browserSessions.set(ownerId, group)
+    }
+    if (!group.sessions.has(sessionId)) {
+      const lifetime = new AbortController()
+      group.sessions.set(sessionId, { lifetime, token: AbortSignal.any([grant, group.lifetime.signal, lifetime.signal]) })
+    }
+  }
+
+  releaseBrowserSession(ownerId: number, sessionId: string) {
+    const sessions = this.browserSessions.get(ownerId)?.sessions
+    sessions?.get(sessionId)?.lifetime.abort()
+    sessions?.delete(sessionId)
+  }
+
+  private forgetBrowserSessions(ownerId: number) {
+    this.browserSessions.get(ownerId)?.lifetime.abort()
+    this.browserSessions.delete(ownerId)
   }
 
   getOwnerSessionToken(ownerId: number, sessionId: string): AbortSignal | undefined {
@@ -171,6 +210,7 @@ export class WindowSessionBindings {
   observe(ownerId: number, slot: string, source: SessionSubscription, state?: VykorClientState) {
     if (!this.sources.isCurrent(ownerId, slot, source) || source.controller.signal.aborted) return
     if (!state) {
+      this.releaseBrowserSession(ownerId, source.sessionId)
       this.suspendPrimary(ownerId)
       return
     }
@@ -179,7 +219,9 @@ export class WindowSessionBindings {
     else {
       const lifetime = new AbortController()
       const signal = AbortSignal.any([lifetime.signal, source.controller.signal])
-      const { client, getMessagePart } = selection.access
+      const { client, getMessagePart, scopedSignal } = selection.access
+      if (scopedSignal && state.buckets[source.sessionId]?.session?.id === source.sessionId)
+        this.rememberBrowserSession(ownerId, source.sessionId, scopedSignal)
       selection.binding = {
         client,
         getMessagePart,
@@ -209,6 +251,7 @@ export class WindowSessionBindings {
   retireSource(ownerId: number, slot: string, source: SessionSubscription) {
     if (!this.sources.isCurrent(ownerId, slot, source)) return
     if (slot === primarySubscriptionSlot) {
+      this.releaseBrowserSession(ownerId, source.sessionId)
       this.suspendPrimary(ownerId)
       this.selections.delete(ownerId)
     }
@@ -222,6 +265,7 @@ export class WindowSessionBindings {
   }
 
   clearAll() {
+    for (const ownerId of this.browserSessions.keys()) this.forgetBrowserSessions(ownerId)
     for (const ownerId of this.selections.keys()) this.suspendPrimary(ownerId)
     this.selections.clear()
     this.sources.clearAll()
@@ -236,6 +280,7 @@ export class WindowSessionBindings {
     this.documents.set(owner, document)
     const close = () => {
       document.abort()
+      this.forgetBrowserSessions(id)
       this.closeOwner(id)
     }
     const committed = () => {

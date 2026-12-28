@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { decodeAttachmentFilename } from "../attachment-filename.js";
-import { sniffAttachmentMediaType } from "../attachment-media-type.js";
+import { sniffAttachmentMediaType, sniffOfficePackage } from "../attachment-media-type.js";
 
 describe("sniffAttachmentMediaType", () => {
   it.each([
@@ -109,3 +109,32 @@ describe("decodeAttachmentFilename", () => {
     );
   });
 });
+
+describe("sniffOfficePackage", () => {
+  const parts = ["[Content_Types].xml", "word/document.xml"];
+  const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+  it("accepts directory entries written with a backslash", () => {
+    expect(sniffOfficePackage(zipOf([...parts, "word\\theme/", "word\\_rels/"]))).toBe(docx);
+  });
+
+  it.each(["word\\extra.xml", "word\\..\\..\\out/", "\\root/"])("still rejects %s", (name) => {
+    expect(sniffOfficePackage(zipOf([...parts, name]))).toBeUndefined();
+  });
+});
+
+// Only the central directory is inspected, so empty entries are enough.
+function zipOf(names: string[]): Uint8Array {
+  const entries = names.map((name) => {
+    const header = Buffer.alloc(46);
+    header.writeUInt32LE(0x02014b50, 0);
+    header.writeUInt16LE(Buffer.byteLength(name), 28);
+    return Buffer.concat([header, Buffer.from(name)]);
+  });
+  const directory = Buffer.concat(entries);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(names.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  return Buffer.concat([directory, end]);
+}

@@ -734,7 +734,12 @@ export class DaemonApplication implements DurableAgentApplication {
                 }),
               })
               return (await this.attachments.resolveReadyContentPath(asset.id)).path
-            }, () => this.modelCatalog.load())] : []),
+            }, () => this.modelCatalog.load(), async sessionId => {
+              const session = store.sessions.get(sessionId);
+              return session && options.getSettingsForCwd
+                ? await options.getSettingsForCwd(sessionSettingsRoot(session))
+                : options.getSettings?.() ?? options.settings;
+            })] : []),
             ...(enableBrowserDeveloper ? [createBrowserDeveloperTool(browserHost)] : []),
           ]
         },

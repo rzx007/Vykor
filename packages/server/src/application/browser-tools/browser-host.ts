@@ -1,8 +1,21 @@
+export const BROWSER_KEYS = [
+  "Enter", "Escape", "Tab", "Space", "Backspace", "Delete",
+  "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown",
+] as const;
+export type BrowserKey = (typeof BROWSER_KEYS)[number];
+
+/** 一次观察里可以连续执行的页面动作。 */
+export type BrowserStep =
+  | { action: "click"; elementId: string }
+  | { action: "type"; elementId: string; text: string }
+  | { action: "press"; elementId: string; key: BrowserKey };
+export const MAX_BROWSER_STEPS = 10;
+
 export type BrowserAction =
   | { action: "inspect" }
   | { action: "navigate"; url: string }
-  | { action: "click"; elementId: string }
-  | { action: "type"; elementId: string; text: string }
+  | BrowserStep
+  | { action: "steps"; steps: BrowserStep[] }
   | { action: "scroll"; direction: "up" | "down"; amount?: number };
 
 export interface BrowserObservation {

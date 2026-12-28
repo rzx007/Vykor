@@ -1,6 +1,6 @@
 import type { CompactContextSection } from "@vykor/core";
 import type { AttachmentAssetRecord, AttachmentRepresentationRecord, SessionInputAttachmentRecord } from "@vykor/domain-contracts/attachments";
-import { officeFormat, OFFICE_MEDIA_TYPES } from "@vykor/domain-contracts/attachments";
+import { readableDocumentFormat } from "@vykor/domain-contracts/attachments";
 import { attachmentResourceUri } from "../tools/attachment-uri.js";
 import type { SessionMessagePartRecord } from "@vykor/domain-contracts/sessions";
 import { allowsGeneratedImageModelAccess, generatedImageReferences } from "../tools/attachment-access.js";
@@ -111,9 +111,8 @@ function formatReference(
 }
 
 function isReadableText(reference: CatalogReference): boolean {
-  const format = officeFormat(reference.displayName);
   return reference.mediaType.startsWith("text/") ||
-    (format !== undefined && reference.mediaType === OFFICE_MEDIA_TYPES[format]) ||
+    readableDocumentFormat(reference.displayName, reference.mediaType) !== undefined ||
     reference.intent === "tool_resource" ||
     ["application/json", "application/xml", "application/yaml", "application/toml"]
       .includes(reference.mediaType);

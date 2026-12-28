@@ -117,3 +117,24 @@ it("preserves the Main cursor for A after binding B and verifies a new grant ind
     expect(h.service.bindings.getOwnerSessionToken(h.owner.id, "A")?.aborted).toBe(false)
   } finally { h.service.clearAll() }
 })
+
+it("retains only verified browser sessions on the same document and grant", async () => {
+  const h = fixture()
+  try {
+    const bindings = h.service.bindings
+    await h.bind("A")
+    const token = bindings.getBrowserSessionToken(77, "A")!
+    await h.bind("B")
+    expect(bindings.getOwnerSessionToken(77, "A")).toBeUndefined()
+    expect(bindings.getBrowserSessionToken(77, "A")).toBe(token)
+    expect(bindings.getBrowserSessionToken(77, "unknown")).toBeUndefined()
+    expect(bindings.getBrowserSessionToken(78, "A")).toBeUndefined()
+    const current = bindings.getBrowserSessionToken(77, "B")!
+    bindings.releaseBrowserSession(77, "A")
+    expect(token.aborted).toBe(true)
+    expect(current.aborted).toBe(false)
+    h.grant.abort()
+    expect(current.aborted).toBe(true)
+    expect(bindings.getBrowserSessionToken(77, "A")).toBeUndefined()
+  } finally { h.service.clearAll() }
+})

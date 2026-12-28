@@ -1,5 +1,5 @@
 import type { ContentBlock } from "@vykor/agent-contracts";
-import { officeFormat, OFFICE_MEDIA_TYPES } from "@vykor/domain-contracts/attachments";
+import { readableDocumentFormat } from "@vykor/domain-contracts/attachments";
 import {
   classifyAttachmentCandidate,
   AttachmentTextDecodingError,
@@ -65,8 +65,7 @@ export class AttachmentCapabilityRouter {
         mediaType: attachment.mediaType,
       };
       const kind = classifyAttachmentCandidate(attachment);
-      const format=officeFormat(attachment.displayName);
-      if(format && attachment.mediaType===OFFICE_MEDIA_TYPES[format]) {
+      if (readableDocumentFormat(attachment.displayName, attachment.mediaType)) {
         if(!availableTools.has("Read"))return {...common,route:"blocked",reason:"attachment_document_unsupported"};
         return {...common,route:"text_resource",complete:false,resourceUri:attachmentResourceUri(attachment.assetId,attachment.displayName)};
       }
@@ -128,7 +127,7 @@ export class AttachmentCapabilityRouter {
           continue;
         }
         if(decision.route==="text_resource") {
-          content.push({type:"text",text:textResourceBlock(attachment,"此 Office 文件尚未解析，按需调用 Read 分段读取；不要把整个文件一次性加入上下文。",decision.resourceUri!)});
+          content.push({type:"text",text:textResourceBlock(attachment,"此文档尚未解析，按需调用 Read 分段读取；不要把整个文件一次性加入上下文。",decision.resourceUri!)});
           continue;
         }
         if (decision.route === "image_to_text_tool") {

@@ -53,6 +53,7 @@ describe("PermissionSettings", () => {
     ...saved,
     sandbox: input.sandbox,
   }))
+  const clearBrowserData = vi.fn(async () => {})
   const updateBrowserDeveloperMode = vi.fn(async () => ({ browserDeveloperMode: true }))
   const revoke = vi.fn(async (_id: string) => saved)
   beforeEach(() => {
@@ -88,7 +89,7 @@ describe("PermissionSettings", () => {
           const next = await read()
           return { browserDeveloperMode: next.browserDeveloperMode, browserApprovals: next.browserApprovals }
         } },
-        settings: { updateBrowserDeveloperMode },
+        settings: { updateBrowserDeveloperMode, clearBrowserData },
       },
     })
   })
@@ -159,6 +160,14 @@ describe("PermissionSettings", () => {
     expect(protectionSwitch().checked).toBe(false)
     expect(container.textContent).toContain("访问规则已被其他窗口修改")
   })
+  it("requires confirmation before clearing browser site data", async () => {
+    await act(async () => root.render(<PermissionSettings />))
+    await clickButton("清除浏览数据")
+    expect(clearBrowserData).not.toHaveBeenCalled()
+    await clickButton("确认清除")
+    expect(clearBrowserData).toHaveBeenCalledOnce()
+  })
+
   it("changes browser diagnostics without writing unrelated permission rules", async () => {
     await act(async () => root.render(<PermissionSettings />))
     await act(async () =>

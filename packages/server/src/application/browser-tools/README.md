@@ -14,7 +14,9 @@
 
 浏览器通过 Node 的 `options.tools` 注册，实际来源为 `agent`。帮我批准模式按这个宿主捕获的来源进入自动审查，不会因它不是 `builtin` 就直接要求人工确认；同一会话相关运行内已保存的浏览器结果也作为风险参考提供给审查器。来源身份与页面内容都不会直接批准操作，敏感操作仍按具体用户指令和审查结果处理。
 
-`Browser` 工厂通过 Runtime 的可信身份登记能力，只把实际 `inspect` 动作登记为只读查询。Daemon 通过 Node 的 `options.tools` 接入它，实际来源为 `agent`。Server 在保存操作前核对本轮捕获的定义、执行函数、宿主来源和实际输入，因此未知写入后仍可观察页面状态；`navigate`、`click`、`type`、`scroll` 以及同名替换工具仍受到写入保护。查询成功不会改变旧操作的未知结果。
+`Browser` 工厂通过 Runtime 的可信身份登记能力，只把实际 `inspect` 动作登记为只读查询。Daemon 通过 Node 的 `options.tools` 接入它，实际来源为 `agent`。Server 在保存操作前核对本轮捕获的定义、执行函数、宿主来源和实际输入，因此未知写入后仍可观察页面状态；`navigate`、`click`、`type`、`press`、`steps`、`scroll` 以及同名替换工具仍受到写入保护。查询成功不会改变旧操作的未知结果。
+
+普通工具入口和桌面通信层共用 [browser-bridge-protocol.ts](./browser-bridge-protocol.ts) 校验动作。`steps` 最多接受 10 个点击、输入或按键动作，返回一次新观察。站点与敏感操作仍逐步确认。是否返回截图按当前会话的服务商设置和模型目录判断。
 
 ## 状态归属
 

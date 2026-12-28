@@ -257,8 +257,8 @@ export const desktopAPI = {
     ) => invoke(IpcChannels.browserRemoveAnnotation, input),
     addAnnotation: (input: IpcInvokeMap[typeof IpcChannels.browserAddAnnotation]["args"][0]) =>
       invoke(IpcChannels.browserAddAnnotation, input),
-    onOpenRequest: (listener: () => void): (() => void) => {
-      const wrapped = (): void => listener()
+    onOpenRequest: (listener: (sessionId: string) => void): (() => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, sessionId: string): void => listener(sessionId)
       ipcRenderer.on(IpcEvents.browserOpenRequest, wrapped)
       return () => ipcRenderer.removeListener(IpcEvents.browserOpenRequest, wrapped)
     },
@@ -348,6 +348,7 @@ export const desktopAPI = {
     updateNotificationSounds: (
       input: IpcInvokeMap[typeof IpcChannels.settingsUpdateNotificationSounds]["args"][0]
     ) => invoke(IpcChannels.settingsUpdateNotificationSounds, input),
+    clearBrowserData: () => invoke(IpcChannels.settingsClearBrowserData),
     updateBrowserDeveloperMode: (
       input: IpcInvokeMap[typeof IpcChannels.settingsUpdateBrowserDeveloperMode]["args"][0]
     ) => invoke(IpcChannels.settingsUpdateBrowserDeveloperMode, input),

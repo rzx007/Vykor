@@ -152,7 +152,7 @@ export class SessionHandoffTracker {
   }
 
   context(sessionId: string): string | undefined {
-    const rows = [];
+    const rows: Array<{ sessionId: string; runId: string; title: string; status: string; progress: string }> = [];
     for (const { link } of this.watches.values()) {
       if (link.sourceId !== sessionId) continue;
       const part = this.options.store.conversations.getMessagePart(sessionId, link.partId);

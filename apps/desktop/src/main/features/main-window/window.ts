@@ -215,9 +215,8 @@ function attachMainWindowBehavior(ctx: AppContext, win: BrowserWindow): void {
   trackBusinessDataWindow(win.webContents)
   let closing: Promise<void> | null = null
   attachWebviewPolicy(win)
-  browserAgentService.setOpenTabRequestHandler(() => {
-    showMainWindow(win)
-    win.webContents.send(IpcEvents.browserOpenRequest)
+  browserAgentService.setOpenTabRequestHandler((sessionId) => {
+    win.webContents.send(IpcEvents.browserOpenRequest, sessionId)
   }, win.webContents.id)
   win.once("closed", () => browserAgentService.setOpenTabRequestHandler(undefined))
   const clearUnreadAttention = (): void => clearAttention(() => win)

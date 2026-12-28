@@ -49,7 +49,7 @@ it("returns saved annotation selectors as data without adding tool actions", asy
   });
   const block = result.content.find(item => item.type === "text")!;
   expect(JSON.parse(block.text).annotations).toEqual([{ target: "button: 提交", comment: "增加留白", selector: "#target" }]);
-  expect(tool.inputSchema).toMatchObject({ properties: { action: { enum: ["inspect", "navigate", "click", "type", "scroll"] } } });
+  expect(tool.inputSchema).toMatchObject({ properties: { action: { enum: ["inspect", "navigate", "click", "type", "press", "steps", "scroll"] } } });
 });
 
 describe("Browser screenshot capability", () => {
@@ -136,4 +136,49 @@ describe("Browser screenshot capability", () => {
     expect(storeScreenshot).toHaveBeenCalledOnce();
     expect(result.content.map((block) => block.type)).toEqual(["text", "image"]);
   });
+});
+
+describe("Browser steps", () => {
+  const run = async (steps: unknown) => {
+    const execute = vi.fn(async (_input: { action: unknown }) => ({ url: "http://localhost", title: "t", pageText: "" }));
+    const tool = createBrowserTool({ execute }, async () => "unused.png", async () => ({}));
+    const result = await tool.execute({ action: "steps", steps }, {
+      cwd: ".", sessionId: "s1", requestPermission: async () => ({ status: "approved" }),
+    });
+    return { result, execute };
+  };
+
+  it("passes click, type and press steps to the host", async () => {
+    const steps = [
+      { action: "type", elementId: "e1-0", text: "a" },
+      { action: "click", elementId: "e1-1" },
+      { action: "press", elementId: "e1-0", key: "Enter" },
+    ];
+    const { execute } = await run(steps);
+    expect(execute.mock.calls[0]![0].action).toEqual({ action: "steps", steps });
+  });
+
+  it.each([
+    [[]],
+    [[{ action: "navigate", url: "http://localhost" }]],
+    [[{ action: "click" }]],
+    [Array.from({ length: 11 }, () => ({ action: "click", elementId: "e1-0" }))],
+  ])("rejects invalid steps without touching the browser", async (steps) => {
+    const { result, execute } = await run(steps);
+    expect(result.isError).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+it("takes a custom provider's image support from the session settings", async () => {
+  const execute = vi.fn(async (_input: { includeScreenshot: boolean }) => ({ url: "http://localhost", title: "t", pageText: "" }));
+  const settings = { provider: "gateway", customProviders: [{ id: "gateway", models: [{ id: "vision", imageInputSupport: "native" }] }] };
+  const loadSettings = vi.fn(async () => settings as never);
+  const tool = createBrowserTool({ execute }, async () => "unused.png", async () => ({}), loadSettings);
+  await tool.execute({ action: "inspect" }, {
+    cwd: ".", sessionId: "s1", requestConfiguration: { provider: "gateway", model: "vision" } as never,
+    requestPermission: async () => ({ status: "approved" }),
+  });
+  expect(loadSettings).toHaveBeenCalledWith("s1");
+  expect(execute.mock.calls[0]![0].includeScreenshot).toBe(true);
 });

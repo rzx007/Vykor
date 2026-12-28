@@ -375,4 +375,19 @@ describe("AttachmentCapabilityRouter", () => {
     ).rejects.toMatchObject({ code: "attachment_routing_aborted" });
     expect(resolveReadyContentPath).not.toHaveBeenCalled();
   });
+
+  it("keeps PDF uploads lazy and reads them on demand", async () => {
+    const { router, readReadyText } = harness();
+    const result = await router.route({
+      text: "read",
+      attachments: [attachment("paper", 0, { displayName: "paper.pdf", mediaType: "application/pdf" })],
+      modelCapabilities: { image: "unsupported" },
+      providerCapabilities: { image: "unsupported", imageMediaTypes: [] },
+      availableTools: ["Read"],
+    });
+
+    expect(result.decisions).toEqual([expect.objectContaining({ route: "text_resource", complete: false })]);
+    expect(JSON.stringify(result.content)).toContain("attachment://paper/paper.pdf");
+    expect(readReadyText).not.toHaveBeenCalled();
+  });
 });

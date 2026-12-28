@@ -60,11 +60,14 @@ it("checks Office reference ownership before parsing and keeps reads bounded",as
   expect(result.content.length).toBeLessThan(50000);expect(result.hasMore).toBe(true);
 });
 
-it("allows every part of a long Office paragraph to be read across pages", async () => {
+it.each([
+  ["report.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  ["scan.PDF", "application/pdf"],
+])("allows every part of a long paragraph in %s to be read across pages", async (displayName, mediaType) => {
   const text = "甲😀".repeat(20000) + "TAIL_MARK";
   const reader = createAttachmentTextReader({
-    store: { listSessionInputAttachments: () => [{ assetId: "office", displayName: "report.docx", mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" } as any] },
-    attachments: { get: () => ({ status: "ready" }), readReadyText: async () => ({ displayName: "report.docx", mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", encoding: "utf-8", text }) } as any,
+    store: { listSessionInputAttachments: () => [{ assetId: "office", displayName, mediaType } as any] },
+    attachments: { get: () => ({ status: "ready" }), readReadyText: async () => ({ displayName, mediaType, encoding: "utf-8", text }) } as any,
   });
   let offset = 1;
   let recovered = "";

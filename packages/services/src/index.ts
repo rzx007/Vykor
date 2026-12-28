@@ -78,6 +78,7 @@ export type { GoalOperations } from "./goals/index.js";
 export { goalBudgetStopCode } from "./goals/index.js";
 export type { GoalAttemptStart, GoalAttemptReport, GoalBudgetStopCode } from "./goals/index.js";
 export * from "./office/index.js";
+export * from "./pdf/index.js";
 
 export type * from "./sessions/commands.js";
 
