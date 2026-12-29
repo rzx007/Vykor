@@ -135,6 +135,7 @@ export function Sidebar({
   const archivedSessions = useDesktopSessionStore(selectArchivedSessions)
   const imGroups = useMemo(() => groupImSessions(sessions), [sessions])
   const activeSessionId = useDesktopSessionStore(selectActiveSessionId)
+  const selectedChatId = notesSelected || pluginsSelected || scheduledSelected ? null : activeSessionId
   const loadStatus = useDesktopSessionStore(selectLoadStatus)
   const refreshSidebar = useDesktopSessionStore(state => state.refreshSidebar)
   const hasScopedSidebar = useDesktopSessionStore(state => Boolean(state.sidebarScope))
@@ -388,7 +389,7 @@ export function Sidebar({
           {archiveMode ? (
             <ArchivedSessionList
               sessions={archivedSessions}
-              activeSessionId={activeSessionId}
+              activeSessionId={selectedChatId}
               actions={sessionActions}
             />
           ) : (
@@ -435,7 +436,7 @@ export function Sidebar({
                               running={projectSessions.some((session) =>
                                 runningSessionIds.has(session.id)
                               )}
-                              activeSessionId={activeSessionId}
+                              activeSessionId={selectedChatId}
                               expanded={expanded}
                               onToggle={() =>
                                 setProjectExpansion((current) => ({
@@ -481,7 +482,7 @@ export function Sidebar({
                             <ImSessionGroup
                               key={group.connector}
                               group={group}
-                              activeSessionId={activeSessionId}
+                              activeSessionId={selectedChatId}
                               actions={sessionActions}
                             />
                           ))}
@@ -522,7 +523,7 @@ export function Sidebar({
                           <div key={session.id}>
                             <SessionRow
                               session={session}
-                              active={activeSessionId === session.id}
+                              active={selectedChatId === session.id}
                               actions={sessionActions}
                               nested={false}
                             />

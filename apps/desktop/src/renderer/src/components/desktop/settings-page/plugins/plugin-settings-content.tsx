@@ -86,9 +86,7 @@ export function PluginRow({
           </ItemTitle>
           <ItemDescription>
             {plugin.identity.id} · v{plugin.identity.version} ·{" "}
-            {plugin.origin === "converted"
-              ? `转换自 ${plugin.sourceFormat ?? "外部插件"}`
-              : "原生插件"}
+            原生插件
           </ItemDescription>
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <span>{plugin.runtimeStatus.message}</span>
@@ -172,9 +170,7 @@ export function PluginDetailsDialog({
             <DetailRow
               label="来源"
               value={
-                plugin.origin === "converted"
-                  ? `转换自 ${plugin.sourceFormat ?? "外部格式"}`
-                  : "Vykor 原生"
+                "Vykor 原生"
               }
             />
             <DetailRow label="安装" value={plugin.installation} />

@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
+import { installPluginBridge } from "../../../../apps/desktop/src/main/features/desktop-extensions/plugin-bridge.ts"
 import { buildDesktopPage } from "../../build-desktop-page.mjs"
 
 const desktop = createRequire(new URL("../../../../apps/desktop/package.json", import.meta.url))
@@ -21,11 +22,11 @@ async function startTrajectory(handleRequest) {
   const { window } = dom
   const find = (selector) => window.document.querySelector(selector)
   const context = { theme: "dark", reducedMotion: true, page: "conversation", session: { active: true } }
-  const port = {
+  const port = Object.assign(new window.EventTarget(), {
     postMessage(request) {
       const { id, method } = request
       const reply = (result) => {
-        const data = { version: 1, id, result: structuredClone(result) }
+        const data = { version: 2, id, result: structuredClone(result) }
         queueMicrotask(() => port.onmessage?.({ data }))
       }
       if (method === "host.describe") return reply({ capabilities: ["desktop:session.readContent", "desktop:navigation.revealMessage"] })
@@ -33,23 +34,26 @@ async function startTrajectory(handleRequest) {
       if (method === "session.subscribe") return reply({ cursor: 12 })
       handleRequest(method, request.params, reply)
     },
-    start() {},
     close() {},
-  }
+  })
   const parent = { postMessage(message) {
-    if (message.type !== "vykor.desktop.ready") return
+    if (message.type !== "vykor.plugin-view.ready") return
     const event = new window.MessageEvent("message", {
-      data: { type: "vykor.desktop.connect", version: 1 },
+      data: { type: "vykor.plugin-view.connect", version: 2 },
     })
     Object.defineProperties(event, { source: { value: parent }, ports: { value: [port] } })
-    queueMicrotask(() => window.dispatchEvent(event))
+    queueMicrotask(() => {
+      window.dispatchEvent(event)
+      port.onmessage({ data: { version: 2, event: "connected", desktop: true } })
+    })
   } }
   Object.defineProperty(window, "parent", { value: parent })
   window.HTMLElement.prototype.scrollIntoView = () => {}
+  window.eval(`(${installPluginBridge.toString()})()`)
   window.eval(find("script").textContent)
   return {
     window, find, context,
-    notify: (event, value) => port.onmessage({ data: { version: 1, event, value } }),
+    notify: (event, value) => port.onmessage({ data: { version: 2, event, value } }),
     close: async () => {
       window.dispatchEvent(new window.Event("pagehide"))
       await delay(0)

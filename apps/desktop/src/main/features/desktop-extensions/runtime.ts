@@ -1,3 +1,4 @@
+import { readDaemonRegistry } from "@vykor/server/daemon-host"
 import { app, BrowserWindow, dialog, type WebContents } from "electron"
 import { join } from "node:path"
 import { getDataRoot, resolveUserDataPaths } from "@vykor/host-config/paths"
@@ -53,6 +54,9 @@ export function createDesktopExtensions(ctx: AppContext) {
         isCurrentOwner(id)
           ? contents.mainFrame.framesInSubtree.map((frame) => frame.frameTreeNodeId)
           : [],
+      pageEvent(bindingId, data) {
+        if (isCurrentOwner(contents.id)) contents.send(DesktopExtensionEvents.page, { bindingId, data })
+      },
       async getConnection(owner) {
         if (!isCurrentOwner(owner)) throw new Error("desktop_extension_owner_unavailable")
         const grant = await claim({ sender: contents, senderFrame: contents.mainFrame })
@@ -60,6 +64,19 @@ export function createDesktopExtensions(ctx: AppContext) {
         if (!storePath || grant.signal.aborted) throw new Error("桌面扩展无法核对当前数据位置。")
         return {
           client: grant.client,
+          async pluginHost() {
+            const { baseUrl, token } = await desktopSessionService.daemonTransport(grant.client)
+            const registry = readDaemonRegistry()
+            const assertCurrent = () => {
+              if (grant.signal.aborted || !isCurrentOwner(owner)) throw new Error("插件页面连接已失效")
+            }
+            assertCurrent()
+            if (!registry?.hostToken || !token || registry.token !== token || registry.storePath !== storePath ||
+                new URL(baseUrl).origin !== new URL(registry.url).origin)
+              throw new Error("请重启本机后台后再使用插件服务。")
+            return { url: baseUrl, token, hostToken: registry.hostToken, dataScopeId: grant.connection.connectionId,
+              signal: grant.signal, assertCurrent }
+          },
           signal: grant.signal,
           readAccessId: grant.connection.connectionId,
           storePath,

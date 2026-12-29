@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 3,
+  "id": "dev.vykor.minimal-skill",
+  "name": "minimal-skill",
+  "version": "1.0.0",
+  "components": {
+    "skills": [
+      "./skills"
+    ]
+  }
+}

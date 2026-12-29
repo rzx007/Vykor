@@ -52,3 +52,5 @@ export * from "./node/host-exports.js";
 
 // Hosts must use the same bundle's identity maps as Node capability capture.
 export { isToolResultReader } from "@vykor/core";
+
+export { resolveApiClient } from "./node/configuration/default-runtime-provider.js";

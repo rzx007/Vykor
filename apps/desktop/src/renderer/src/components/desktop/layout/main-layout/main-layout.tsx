@@ -142,6 +142,8 @@ export function MainLayout(): React.JSX.Element {
   })
   const {
     collapse: collapseUtilityPanel,
+    conversationSelected,
+    selectConversation,
     fileOpenRequest,
     handleLayoutChanged: handleUtilityLayoutChanged,
     handlePanelResize: handleUtilityPanelResize,
@@ -422,84 +424,90 @@ export function MainLayout(): React.JSX.Element {
           groupRef={workspaceGroupRef}
           elementRef={innerGroupElementRef}
           orientation="horizontal"
-          className="relative isolate h-full min-h-0 w-full"
+          className="relative isolate h-full min-h-0 w-full [container-type:inline-size]"
           resizeTargetMinimumSize={resizeTargetMinimumSize}
-          defaultLayout={
-            utilityMaximized
-              ? { conversation: 0, utility: 100 }
-              : panelOpen
-                ? visiblePanelLayout
-                : collapsedWorkspaceLayout
-          }
+          defaultLayout={panelOpen ? visiblePanelLayout : collapsedWorkspaceLayout}
           onLayoutChanged={handleUtilityLayoutChanged}
         >
           <Panel
             id="conversation"
             panelRef={conversationPanelRef}
             defaultSize="100%"
-            minSize={utilityMaximized ? 0 : conversationMinimumWidth}
+            minSize={conversationMinimumWidth}
             collapsedSize={0}
             collapsible
-            className="h-full min-h-0 overflow-hidden"
+            className="relative h-full min-h-0"
+            style={{ overflow: "visible" }}
           >
-            <ConversationPane
-              searchTarget={messageSearchTarget}
-              onSearchTargetConsumed={consumeMessageSearchTarget}
-              panelOpen={panelOpen}
-              onTogglePanel={togglePanel}
-              onOpenFile={openMessageFile}
-              canOpenReview={activeWorkspaceIsGit === true}
-              onOpenReview={requestOpenReview}
-              onOpenTerminal={openTerminal}
-              onOpenApps={() => openUtilityTool("plugin-app")}
-              onOpenAgents={(taskId) => openUtilityTool("agents", taskId)}
-            />
+            <div
+              className={conversationSelected
+                ? "absolute bottom-0 left-0 top-14 z-30 w-[100cqw] overflow-hidden bg-conversation"
+                : "h-full overflow-hidden"}
+              inert={utilityMaximized && !conversationSelected}
+            >
+              <ConversationPane
+                searchTarget={messageSearchTarget}
+                onSearchTargetConsumed={consumeMessageSearchTarget}
+                panelOpen={panelOpen}
+                onTogglePanel={togglePanel}
+                onOpenFile={openMessageFile}
+                canOpenReview={activeWorkspaceIsGit === true}
+                onOpenReview={requestOpenReview}
+                onOpenTerminal={openTerminal}
+                onOpenApps={() => openUtilityTool("plugin-app")}
+                onOpenAgents={(taskId) => openUtilityTool("agents", taskId)}
+              />
+            </div>
           </Panel>
-          {!utilityMaximized && (
-            <PanelResizeHandle
-              key={utilityPanelScopeId}
-              label="调整工具面板宽度"
-              groupRef={workspaceGroupRef}
-              onReset={utilityPanel.restore}
-            />
-          )}
+          <PanelResizeHandle
+            key={utilityPanelScopeId}
+            label="调整工具面板宽度"
+            groupRef={workspaceGroupRef}
+            disabled={utilityMaximized}
+            onReset={utilityPanel.restore}
+          />
           <Panel
             id="utility"
             panelRef={utilityPanelRef}
             defaultSize={panelOpen ? `${visiblePanelLayout.utility ?? 50}%` : 0}
             minSize={utilityMinimumWidth}
-            maxSize={utilityMaximized ? "100%" : "70%"}
+            maxSize="70%"
             collapsedSize={0}
             collapsible
             disabled={!panelOpen}
             groupResizeBehavior="preserve-pixel-size"
-            className="h-full min-h-0 overflow-hidden"
+            className="relative h-full min-h-0"
+            style={{ overflow: "visible" }}
             onResize={(size) => {
               handleUtilityPanelResize(size.inPixels)
             }}
           >
-            <UtilityPanel
-              onOpenAgents={(taskId) => openUtilityTool("agents", taskId)}
-              key={utilityPanelInstanceKey}
-              scopeId={utilityPanelScopeId}
-              open={panelOpen}
-              maximized={utilityMaximized}
-              onToggleMaximized={toggleUtilityMaximized}
-              onClose={collapseUtilityPanel}
-              beforeCollapseRef={beforeUtilityCollapseRef}
-              fileOpenRequest={fileOpenRequest}
-              reviewOpenRequest={reviewOpenRequest}
-              terminalOpenRequest={terminalOpenRequest}
-              toolOpenRequest={toolOpenRequest}
-              imageOpenRequest={imageOpenRequest}
-              onOpenFile={openWorkspaceFile}
-              onOpenReview={requestOpenReview}
-              onOpenTerminal={openTerminal}
-            />
+            <div className="utility-layer" data-expanded={utilityMaximized}>
+              <UtilityPanel
+                conversationSelected={conversationSelected}
+                onSelectConversation={selectConversation}
+                onOpenAgents={(taskId) => openUtilityTool("agents", taskId)}
+                key={utilityPanelInstanceKey}
+                scopeId={utilityPanelScopeId}
+                open={panelOpen}
+                maximized={utilityMaximized}
+                onToggleMaximized={toggleUtilityMaximized}
+                onClose={collapseUtilityPanel}
+                beforeCollapseRef={beforeUtilityCollapseRef}
+                fileOpenRequest={fileOpenRequest}
+                reviewOpenRequest={reviewOpenRequest}
+                terminalOpenRequest={terminalOpenRequest}
+                toolOpenRequest={toolOpenRequest}
+                imageOpenRequest={imageOpenRequest}
+                onOpenFile={openWorkspaceFile}
+                onOpenReview={requestOpenReview}
+                onOpenTerminal={openTerminal}
+              />
+            </div>
           </Panel>
         </Group>
         <ConversationStatus
-          visible={panelOpen && utilityMaximized}
+          visible={panelOpen && utilityMaximized && !conversationSelected}
           onRestore={toggleUtilityMaximized}
         />
       </div>
@@ -518,6 +526,8 @@ export function MainLayout(): React.JSX.Element {
       requestOpenReview,
       togglePanel,
       utilityMaximized,
+      conversationSelected,
+      selectConversation,
       collapseUtilityPanel,
       fileOpenRequest,
       handleUtilityLayoutChanged,

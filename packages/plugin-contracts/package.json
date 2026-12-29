@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "type": "module",
   "exports": {
+    "./appearance-image": {
+      "types": "./src/manifest/appearance-image.ts",
+      "import": "./src/manifest/appearance-image.ts"
+    },
     "./desktop": {
       "types": "./src/manifest/desktop.ts",
       "import": "./src/manifest/desktop.ts"

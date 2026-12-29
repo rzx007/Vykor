@@ -64,7 +64,7 @@ skill 经 command catalog 以 template 形式出现。
 | `/mcp`            | MCP 服务器连接状态                                                                                       |
 | `/hooks`          | 已配置 hooks                                                                                             |
 
-外部 Claude Code 插件不由斜杠命令直接解析；使用 `vk plugin convert` 或 `vk plugin install --from claude-code` 先生成、审阅并安装 Native Plugin。
+插件命令从原生插件清单加载。按[作者指南](./native-plugin-authoring.md)声明技能并安装插件。
 
 ### Agent / Jobs
 

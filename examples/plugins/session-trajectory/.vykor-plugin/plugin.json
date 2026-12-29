@@ -1,12 +1,18 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 3,
   "id": "example.session-trajectory",
-  "name": "session-trajectory",
-  "displayName": "会话轨迹",
+  "name": "会话轨迹",
   "version": "1.0.0",
   "license": "MIT",
-  "components": { "desktop": "./ui/desktop.json" },
-  "permissions": {
-    "desktop": ["render", "session.readContent", "navigation.revealMessage"]
+  "views": {
+    "trajectory": {
+      "slot": "conversation.view",
+      "entry": "./ui/trajectory.html",
+      "title": "轨迹",
+      "permissions": [
+        "session.readContent",
+        "navigation.revealMessage"
+      ]
+    }
   }
 }

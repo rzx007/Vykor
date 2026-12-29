@@ -164,7 +164,9 @@ function scroll(top: number) {
   element.dispatchEvent(new Event("scroll"))
 }
 
+const rangeBounds = Range.prototype.getBoundingClientRect
 beforeEach(() => {
+  if (!rangeBounds) Range.prototype.getBoundingClientRect = () => new DOMRect()
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   vi.useFakeTimers()
   vi.stubGlobal("ResizeObserver", LayoutObserver)
@@ -222,6 +224,7 @@ beforeEach(() => {
   root = createRoot(container)
 })
 afterEach(() => {
+  if (!rangeBounds) Reflect.deleteProperty(Range.prototype, "getBoundingClientRect")
   act(() => root.unmount())
   container.remove()
   observers.clear()
@@ -275,6 +278,26 @@ it("follows appended turns and streaming height changes only while at the end", 
   await settle()
   expect(viewport().scrollTop).toBe(before + 300)
   expect(scroller.getSnapshot().atEnd).toBe(true)
+})
+
+it("stays at the end of one tall reply when maximizing and restoring the window", async () => {
+  heights.set("turn-0", 1500)
+  act(() => render(rows(1)))
+  await settle()
+  const end = () => viewport().scrollHeight - viewport().clientHeight
+  expect(viewport().scrollTop).toBe(end())
+  viewportHeight = 1100
+  // Chromium constrains scrollTop before reporting the viewport resize.
+  act(() => scroll(end()))
+  await settle()
+  expect(scroller.getSnapshot().following).toBe(true)
+  viewportHeight = 480
+  await settle()
+  expect(viewport().scrollTop).toBe(end())
+  act(() => scroll(300))
+  viewportHeight = 680
+  await settle()
+  expect(viewport().scrollTop).toBe(300)
 })
 
 it("smoothly follows measured growth and settles without a final jump", async () => {

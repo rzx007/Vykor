@@ -37,7 +37,7 @@ it("builds both composer catalogs from one verified discovery and checks current
     const manifestDir = join(sourcePath, ".vykor-plugin");
     await mkdir(manifestDir, { recursive: true });
     await writeFile(join(manifestDir, "plugin.json"), JSON.stringify({
-      schemaVersion: 1, id: "dev.composer.notes", name: "notes", displayName: "Notes", version: "1.0.0",
+      schemaVersion: 3, id: "dev.composer.notes", name: "notes", version: "1.0.0",
       components: { skills: ["./outline.md"] },
     }));
     await writeFile(join(sourcePath, "outline.md"), "---\nname: outline\ndescription: Outline a note\n---\nWrite an outline.\n");
@@ -75,8 +75,8 @@ it("builds both composer catalogs from one verified discovery and checks current
       expect.objectContaining({ name: "/notes:outline", kind: "template", source: "plugin" }),
     ]));
     expect(catalog.plugins).toEqual([{
-      pluginId: "dev.composer.notes", displayName: "Notes", description: "", version: "1.0.0",
-      scope: "user", origin: "native", capabilities: ["skills"],
+      pluginId: "dev.composer.notes", displayName: "notes", description: "", version: "1.0.0",
+      scope: "user", capabilities: ["skills"],
     }]);
     expect(vi.mocked(readFile).mock.calls.filter(([path]) => path === projectSkill)).toHaveLength(1);
     expect(vi.mocked(readFile).mock.calls.filter(([path]) => path === digestOnlyFile)).toHaveLength(1);

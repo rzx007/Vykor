@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>纸鹤速览</title>
+<style>body{font:15px system-ui;margin:24px;color-scheme:light dark;color:CanvasText;background:Canvas}h1{font-size:18px}</style>
+<h1>纸鹤速览</h1>
+<output aria-live="polite"></output>
+<script type="module">
+  const output = document.querySelector("output")
+  const clear = () => { output.textContent = "" }
+  const unavailable = () => { output.textContent = "暂时无法查询" }
+  try {
+    const ctx = await window.vykor.connect()
+    const unsubscribe = ctx.activation.subscribe(async ({ actionId, message, signal }) => {
+      if (actionId !== "inspect-bookmark" || signal.aborted) return
+      clear()
+      signal.addEventListener("abort", clear, { once: true })
+      const service = ctx.deps.bookmarks
+      if (!service) return unavailable()
+      output.textContent = "正在查询…"
+      try {
+        const saved = await service.has({ message }, { signal })
+        if (!signal.aborted) output.textContent = saved === true ? "已收藏" : saved === false ? "未收藏" : "暂时无法查询"
+      } catch {
+        if (!signal.aborted) unavailable()
+      }
+    })
+    ctx.onDispose(unsubscribe)
+  } catch { unavailable() }
+</script>

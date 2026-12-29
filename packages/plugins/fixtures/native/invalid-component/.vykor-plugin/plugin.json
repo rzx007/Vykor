@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 3,
+  "id": "dev.vykor.invalid-component",
+  "name": "invalid-component",
+  "version": "1.0.0",
+  "components": {
+    "skills": [
+      "./skills"
+    ],
+    "hooks": [
+      "./hooks/broken.json"
+    ]
+  }
+}

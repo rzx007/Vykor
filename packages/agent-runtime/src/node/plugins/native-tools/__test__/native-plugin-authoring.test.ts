@@ -18,7 +18,7 @@ describe("native plugin authoring installation (real Tool Host)", () => {
       expect(installed.status, JSON.stringify(installed.diagnostics)).toBe("installed");
       if (installed.status !== "installed") throw new Error("Expected installation");
       expect(installed.record).toMatchObject({
-        id: pluginId, origin: "native", scope: "user", enabled: true,
+        id: pluginId, scope: "user", enabled: true,
         requestedPermissions: ["ui:invoke-own-tools", "ui:render"], approvedPermissions: ["ui:invoke-own-tools", "ui:render"], behaviorDigest: expect.any(String),
       });
       expect(installed.record.behaviorDigest).toMatch(/^[a-f0-9]{64}$/);

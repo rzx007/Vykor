@@ -2,11 +2,11 @@
 
 Vykor Native Plugin 的校验、组件加载、安装状态、版本 cache 与激活基础设施。
 
-Runtime 只接受插件根目录中的 `.vykor-plugin/plugin.json`。Claude Code、Codex 等外部格式不在本包解析，必须先由 `@vykor/plugin-converters` 转为 Native Plugin。
+Runtime 只接受插件根目录中的 `.vykor-plugin/plugin.json`。开发和安装都使用版本 3 的原生清单。
 
-当前 manifest 是严格的 Native v1 schema，只接受当前字段。安装 scope 只有 `user` 与 `managed`：用户可以管理 `user` 插件；`managed` 插件不可由普通安装、覆盖或卸载流程修改。旧记录和旧 manifest 字段不会被读取或转换。
+当前 manifest 是严格的版本 3 格式，只接受当前字段。安装 scope 只有 `user` 与 `managed`：用户可以管理 `user` 插件；`managed` 插件不可由普通安装、覆盖或卸载流程修改。旧记录和旧 manifest 字段不会被读取或转换。
 
-当前 Native v1 可加载 Skills、Agents、Hooks、MCP、Node Tool，以及由 `components.desktop` 声明的桌面内容。桌面内容可以单独成包，预览时请求 `desktop:render`。会话摘要、正文、定位和草稿插入分别声明和批准。记录在案的授权与各视图的声明共同决定它能读取什么。预览和安装都会读取清单、核对资源并计算摘要。Tool 模块只会在独立子进程中加载；插件元数据加载阶段不会 import 第三方代码。Wasm Tool 目前只校验和提示，不会激活。
+当前版本 可加载 Skills、Agents、Hooks、MCP、Node Tool，以及由 `views` 声明的桌面内容。桌面内容可以单独成包，预览时请求 `desktop:render`。会话摘要、正文、定位和草稿插入分别声明和批准。记录在案的授权与各视图的声明共同决定它能读取什么。预览和安装都会读取清单、核对资源并计算摘要。Tool 模块只会在独立子进程中加载；插件元数据加载阶段不会 import 第三方代码。Wasm Tool 目前只校验和提示，不会激活。
 
 Node Tool 入口必须导出 `registerTools(context)`，并返回 Tool 定义数组。每个定义包含 `name`、`description`、`inputSchema` 和 `invoke(input, context)`；`invoke` 返回标准的 `{ content: [...] }` Tool 结果。一个插件版本共用一个 Tool Host 子进程，Agent Runtime 关闭或 Host 崩溃时会注销该插件注册的全部 Tool。
 
@@ -44,6 +44,7 @@ pnpm --filter @vykor/plugins check-types
 | [src/activation/](./src/activation/README.md) | 将已加载的插件组件转换成运行时可注册的能力。 |
 | [src/components/](./src/components/README.md) | 读取插件声明的 Agent、Skill、Hook、MCP、Tool 和应用资源。 |
 | [src/installation/](./src/installation/README.md) | 维护安装路径、版本缓存、安装记录、完整性检查和安装执行。 |
+| [src/kernel/](./src/kernel/README.md) | 在独立进程中运行可信服务，检查依赖授权并管理调用。 |
 | [src/loading/](./src/loading/README.md) | 组织原生插件 manifest 校验及组件读取。 |
 | [src/manifest/](./src/manifest/README.md) | 检查原生插件 manifest 的结构和字段。 |
 | [src/shared/](./src/shared/README.md) | 提供加载、安装和激活共同使用的数据类型与诊断结构。 |

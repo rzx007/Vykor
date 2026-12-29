@@ -2,6 +2,7 @@ import { cpSync, rmSync } from "node:fs"
 import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 
+import { build as bundle } from "esbuild"
 import { defineConfig } from "electron-vite"
 import react from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
@@ -17,6 +18,13 @@ function copyRuntimeResources(): Plugin {
       const outputDirectory = resolve(options.dir ?? "out/main")
       const { prepareOfficeEngine } = await import(pathToFileURL(resolve("../../scripts/prepare-office-engine.mjs")).href)
       await prepareOfficeEngine(resolve(outputDirectory, "../office-engine"))
+      await bundle({
+        entryPoints: [resolve("../../packages/plugins/src/kernel/worker-entry.mjs")],
+        outfile: resolve(outputDirectory, "plugin-worker.mjs"),
+        bundle: true,
+        platform: "node",
+        format: "esm",
+      })
       const migrationsDirectory = resolve(outputDirectory, "../session-runtime/migrations")
       rmSync(migrationsDirectory, { recursive: true, force: true })
       cpSync(

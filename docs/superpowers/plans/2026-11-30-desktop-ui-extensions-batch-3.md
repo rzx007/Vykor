@@ -72,7 +72,7 @@ git diff --check
 
 ## 实施与验收记录
 
-[创作工作台的声明](../../../examples/plugins/sidebar-workbench/ui/desktop.json)只包含一个 `main.page`。宿主从已安装且获准的目录生成入口，点侧栏时才读取 HTML。侧栏和 SDK 使用同一条路由，页面内部自行管理「便笺」和「显示设置」。从已有会话打开时，工作台取得窗口上下文与自己的私有存储。[示例和打包方法](../../../examples/plugins/sidebar-workbench/README.md)
+[创作工作台的声明](../../../examples/plugins/sidebar-workbench/.vykor-plugin/plugin.json)只包含一个 `main.page`。宿主从已安装且获准的目录生成入口，点侧栏时才读取 HTML。侧栏和 SDK 使用同一条路由，页面内部自行管理「便笺」和「显示设置」。从已有会话打开时，工作台取得窗口上下文与自己的私有存储。[示例和打包方法](../../../examples/plugins/sidebar-workbench/README.md)
 
 | Windows 桌面操作 | 实际结果 |
 | --- | --- |

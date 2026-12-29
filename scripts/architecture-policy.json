@@ -212,7 +212,6 @@
         "@vykor/services",
         "@vykor/protocol",
         "@vykor/plugins",
-        "@vykor/plugin-converters",
         "@vykor/plugin-sources",
         "@vykor/prompts",
         "@vykor/skills",
@@ -279,14 +278,6 @@
       ],
       "removeByPhase": "P9",
       "migrationId": "M34"
-    },
-    "@vykor/plugin-converters": {
-      "directory": "packages/plugin-converters",
-      "allowed": [
-        "@vykor/plugins"
-      ],
-      "removeByPhase": "P6",
-      "migrationId": "M30"
     },
     "@vykor/plugin-sources": {
       "directory": "packages/plugin-sources",
@@ -620,7 +611,6 @@
         "packages/protocol/src/",
         "packages/client/src/",
         "packages/plugins/src/",
-        "packages/plugin-converters/src/",
         "packages/plugin-sources/src/",
         "packages/prompts/src/",
         "packages/skills/src/",

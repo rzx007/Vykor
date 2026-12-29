@@ -122,12 +122,12 @@ export function ContextPicker({
       ref={pickerRef}
       role="listbox"
       aria-label={observing ? "观察进度" : "添加上下文"}
-      className="absolute right-0 bottom-[calc(100%+10px)] left-0 z-40 overflow-hidden rounded-2xl bg-background/95 py-2 shadow-composer ring-1 ring-black/7 backdrop-blur dark:bg-card/95 dark:ring-white/12"
+      className="absolute right-0 bottom-[calc(100%+10px)] left-0 z-40 overflow-hidden rounded-2xl bg-background/95 py-2 shadow-floating ring-1 ring-black/7 backdrop-blur dark:bg-card/95 dark:ring-white/12"
     >
       <div className="px-5 pt-1 pb-2 text-sm text-muted-foreground">
         {observing ? "观察进度" : "添加"}
       </div>
-      <div className="max-h-80 scrollbar-thin overflow-y-auto overscroll-contain px-3 pb-2">
+      <div className="max-h-[min(20rem,45vh)] scrollbar-thin overflow-y-auto overscroll-contain px-3 pb-2">
         {options.length === (modeItem ? 1 : 0) ? (
           <p className="px-2 py-3 text-sm text-muted-foreground">
             {observing ? "没有匹配的会话" : "没有匹配的上下文"}

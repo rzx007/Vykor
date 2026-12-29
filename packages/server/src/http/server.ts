@@ -94,6 +94,8 @@ import { createProjectGitSettingsRoutes } from "./routes/project-git-settings.js
 import { ApplicationError } from "../shared/application-error.js";
 import { createTaskWorktreeRoutes } from "./routes/task-worktrees.js";
 import { admitComputerPrompt, createRunExecutionRoutes } from "./routes/run-execution.js";
+import { pluginPageRoutes } from "./plugin-pages.js";
+import type { DaemonApplicationOptions } from "../application/daemon-application.js";
 import { createServiceRoutes } from "./routes/service.js";
 import { createSessionRoutes } from "./routes/session.js";
 import { createSessionGoalRoutes } from "./routes/session-goal.js";
@@ -134,6 +136,7 @@ export interface VykorServerOptions {
   host?: string;
   port?: number;
   token?: string;
+  hostToken?: string;
   /** Exact browser origins permitted to call this daemon. Empty means native/same-origin clients only. */
   allowedOrigins?: string[];
   store?: SessionStore;
@@ -146,6 +149,7 @@ export interface VykorServerOptions {
   application?: DurableAgentApplication;
   /** 仅在传入 application 时生效；明确让 HTTP Server 随自身一起关闭应用。 */
   closeApplication?: boolean;
+  pluginKernel?: DaemonApplicationOptions["pluginKernel"];
   settings?: Settings;
   getSettings?: () => Settings;
   getSettingsForCwd?: (cwd: string) => Promise<Settings>;
@@ -201,6 +205,9 @@ export class VykorHttpServer {
   private readonly jobs: DaemonJobService;
   private readonly terminalEvents: TerminalHttpEventHub;
   private readonly requestTraces = new RequestTraceRegistry();
+  private readonly hostToken?: string;
+  private localListener = false;
+  private readonly pageLifetime = new AbortController();
   private readonly browserBridge?: DesktopBrowserBridge;
   private readonly computerBridge?: DesktopComputerBridge;
   private browserBridgeListening = false;
@@ -216,6 +223,7 @@ export class VykorHttpServer {
     if (options.token && SESSION_ACCESS_TOKEN_PATTERN.test(options.token))
       throw new Error("This instance token uses the reserved ordinary session credential format");
     this.token = options.token;
+    if (options.hostToken !== this.token) this.hostToken = options.hostToken;
     if (options.enableDesktopBrowser && this.token && !options.application && !options.browserHost) {
       this.browserBridge = new DesktopBrowserBridge();
     }
@@ -243,6 +251,7 @@ export class VykorHttpServer {
         attachmentLimits: options.attachmentLimits,
         attachments: options.attachments,
         ownsStore: true,
+        pluginKernel: options.pluginKernel,
         settings: options.settings,
         getSettings: options.getSettings,
         getSettingsForCwd: options.getSettingsForCwd,
@@ -294,6 +303,7 @@ export class VykorHttpServer {
         (info) => {
           this.listener = listener;
           const loopback = info.address === "127.0.0.1" || info.address === "::1";
+          this.localListener = loopback;
           this.browserBridgeListening = Boolean(this.browserBridge) && loopback;
           this.computerBridgeListening = Boolean(this.computerBridge) && loopback;
           this.listenResult = {
@@ -492,6 +502,19 @@ export class VykorHttpServer {
       }
       return access.checkLifetime(request);
     };
+    // Only the local host can bind a document. Window and ordinary SDK credentials cannot claim a page.
+    if (this.token && this.application.pluginKernel) {
+      this.app.use("/internal/plugin-pages/*", async (c, next) => {
+        const request = c.req.raw;
+        if (!this.localListener || !this.hostToken || request.headers.get("x-vykor-host-token") !== this.hostToken ||
+            access.isScoped(request) || request.headers.has("origin") || request.headers.has("sec-fetch-site") ||
+            request.headers.has(DESKTOP_DOCUMENT_HEADER) || !this.authorized(c) ||
+            !this.application.diagnosticState?.accepting)
+          return errorResponse(403, "host_authentication_required");
+        await next();
+      });
+      this.app.route("/internal/plugin-pages", pluginPageRoutes(this.application.pluginKernel, this.pageLifetime.signal));
+    }
     const trustedPersonalMemorySource = (request: Request, sessionId: string, operation: "prompt" | "prompt.edit") => {
       const available = () => !trustedManagementAccess(request) &&
         (!access.isScoped(request) || (!access.checkTarget(request, sessionId) && access.writeOperations(request).includes(operation)));
@@ -774,6 +797,7 @@ export class VykorHttpServer {
         outputStyleService: this.services.outputStyle,
         projectInitService: this.services.projectInit,
         pluginService: this.services.plugin,
+        pluginKernel: this.application.pluginKernel,
         pluginLifecycle: this.application.pluginLifecycle ?? createExclusivePluginLifecycle(this.application.control),
         skillService:
           this.services.skill ??
@@ -1032,6 +1056,7 @@ export class VykorHttpServer {
   }
 
   private closeDesktopBridges(): void {
+    this.pageLifetime.abort();
     this.browserBridgeListening = false;
     this.computerBridgeListening = false;
     this.browserBridge?.close();

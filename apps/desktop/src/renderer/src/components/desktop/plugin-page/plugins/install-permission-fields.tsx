@@ -1,4 +1,4 @@
-import { isOptionalDesktopPermission } from "@vykor/protocol"
+import { isOptionalPluginPermission } from "@vykor/protocol"
 import { Switch } from "@renderer/components/ui/switch"
 import { groupPermissions, uiPermissionLabels } from "./plugin-permissions"
 
@@ -7,10 +7,10 @@ export function InstallPermissionFields({ requested, selected, select }: {
   selected: string[]
   select: (permissions: string[]) => void
 }) {
-  const optional = requested.filter(isOptionalDesktopPermission)
+  const optional = requested.filter(isOptionalPluginPermission)
   return (
     <div className="flex flex-col gap-3 text-sm">
-      {groupPermissions(requested.filter(permission => !isOptionalDesktopPermission(permission))).map(group => (
+      {groupPermissions(requested.filter(permission => !isOptionalPluginPermission(permission))).map(group => (
         <div key={group.label}>
           <p className="font-medium">{group.label}</p>
           <ul className="list-disc pl-5 text-muted-foreground">
@@ -19,7 +19,7 @@ export function InstallPermissionFields({ requested, selected, select }: {
         </div>
       ))}
       {optional.length > 0 && <fieldset className="flex flex-col">
-        <legend className="mb-1 font-medium">可选的会话权限</legend>
+        <legend className="mb-1 font-medium">可选权限</legend>
         {optional.map(permission => <label key={permission} className="flex min-h-9 cursor-pointer items-center justify-between gap-4 py-1">
           <span>{uiPermissionLabels[permission]}</span>
           <Switch

@@ -19,7 +19,7 @@ source: 当前工作区源码 · 2026-12-04
 | Native Tool | 在 Node 子进程内执行插件工具 | 一种工具实现方式，保留 |
 | MCP Server | 通过 MCP 协议提供工具和资源 | 另一种能力接入方式，保留 |
 | MCP Apps | 让页面通过标准协议使用宿主能力 | 统一的插件页面机制 |
-| 桌面插槽 | 页面、按钮和外观的显示位置 | components.desktop 指向插槽声明，工具交互页在条目中加 mcpApp |
+| 桌面插槽 | 页面、按钮和外观的显示位置 | views 按 ID 声明页面和显示位置，工具交互页在条目中加 mcpApp |
 
 ```callout info 核心关系
 插件可以只提供技能或工具，也可以附带应用页面。
@@ -72,7 +72,7 @@ plugin/
 
 ```json title="原生插件清单 · 示意"
 {
-  "schemaVersion": 1,
+  "schemaVersion": 3,
   "id": "demo.text-helper",
   "name": "text-helper",
   "version": "1.0.0",
@@ -82,8 +82,10 @@ plugin/
       "entry": "./tools/index.mjs",
       "runtime": "node",
       "permissions": []
-    }],
-    "desktop": "./ui/desktop.json"
+    }]
+  },
+  "views": {
+    "workspace": { "slot": "tools.panel", "entry": "./ui/index.html", "title": "工作台" }
   },
   "runtime": { "engine": "node", "isolation": "process" }
 }
@@ -197,7 +199,7 @@ dataDir 的约定位置是 dataRoot/plugins/data/插件ID，默认 ~/.vykor/plug
 
 新插件优先从 [天气与出行模板](../skills/create-plugin/templates/weather-travel/README.md) 生成。初始化时选择 --backend native 或 --backend mcp，两版共用页面与业务逻辑，可分别构建、校验和打包。
 
-Native 版生成 components.tools，页面引用实际工具和离线 HTML。MCP 版生成 components.mcpServers 与 stdio 服务配置，页面通过服务读取 HTML。两版的 components.desktop 都指向插槽声明，并在页面条目内填写 mcpApp。
+Native 版生成 components.tools，页面引用实际工具和离线 HTML。MCP 版生成 components.mcpServers 与 stdio 服务配置，页面通过服务读取 HTML。两版都在根清单的 views 条目内填写 mcpApp。
 
 天气模板覆盖真实天气查询、收藏、会话出行备忘、有限自动保存、选区引用和确认导出。初始化命令及安装步骤见 [原生插件开发指南](native-plugin-authoring.md)。
 
@@ -225,7 +227,7 @@ Notes 的远端更新保留本地草稿。采用远端正文需要确认，保�
 
 | 想了解什么 | 仓库内入口 |
 | --- | --- |
-| 根清单字段 | packages/plugins/src/manifest/schema-v1.ts |
+| 根清单字段 | packages/plugins/src/manifest/schema.ts |
 | 文件与旧 UI 校验 | packages/plugins/src/manifest/validate.ts |
 | 当前可激活组件 | packages/plugins/src/loading/load-native-plugin.ts |
 | 安装权限汇总 | packages/plugins/src/installation/installer.ts |

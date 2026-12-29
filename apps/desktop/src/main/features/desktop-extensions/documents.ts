@@ -1,3 +1,4 @@
+import { installPluginBridge } from "./plugin-bridge"
 import {
   DESKTOP_EXTENSION_SCHEME,
   IsolatedDocumentStore,
@@ -13,6 +14,6 @@ export class DesktopExtensionDocumentStore extends IsolatedDocumentStore {
   }
   protected override renderHtml(html: string): string {
     // Keep standards mode while installing the failure signal before the first author script.
-    return html.replace(/^(\s*<!doctype\s+html\s*>)?/i, (doctype) => doctype + errorRelay)
+    return html.replace(/^(\s*<!doctype\s+html\s*>)?/i, (doctype) => doctype + errorRelay + `<script>(${installPluginBridge.toString()})()</script>`)
   }
 }

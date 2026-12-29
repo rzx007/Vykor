@@ -102,4 +102,5 @@ for (const output of frontendResult.outputs) {
 rmSync("dist/migrations", { recursive: true, force: true });
 cpSync("../../packages/services/src/session-runtime/migrations", "dist/migrations", { recursive: true });
 
+await import(new URL("./scripts/build-plugin-worker.mjs", import.meta.url).href);
 console.log(`Build complete: ${cliResult.outputs.length + frontendResult.outputs.length} files`);

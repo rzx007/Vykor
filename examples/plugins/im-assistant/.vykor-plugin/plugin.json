@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 3,
+  "id": "example.im-assistant",
+  "name": "聊天辅助台",
+  "version": "1.0.0",
+  "description": "在独立侧栏中分析当前输入并润色草稿，不会代替用户发送消息。",
+  "views": {
+    "assistant": {
+      "slot": "main.page",
+      "entry": "./ui/assistant.html",
+      "navigation": {
+        "position": "sidebar",
+        "icon": "book-open"
+      },
+      "inject": {
+        "model": "vykor.model@1?",
+        "assistant": "vykor.assistant@1?"
+      }
+    }
+  }
+}

@@ -9,7 +9,7 @@ import {
   computePluginBehaviorDigest,
   readDesktopContributionBytes,
   readInstalledPluginStore,
-  verifyInstalledPluginSnapshot,
+  verifyInstalledPluginSnapshot, verifyInstalledKernelPlugin,
   type InstalledPluginRecord,
   type InstalledPluginStoreV1,
 } from "@vykor/plugins";
@@ -20,12 +20,18 @@ export function installedWinners(store: InstalledPluginStoreV1) {
   );
 }
 
-async function loadWinner(record: InstalledPluginRecord) {
+type PageAI = import("../../plugin-kernel/catalog.js").DaemonPluginKernel["pageAI"];
+async function loadWinner(record: InstalledPluginRecord, pageBridge?: () => boolean, pageAI?: PageAI) {
+  if (record.kernel && !pageBridge?.()) return {};
   const renderPermissions = ["desktop:render", "ui:render"].filter(permission => record.requestedPermissions.includes(permission));
   if (!renderPermissions.length) return {};
   if (!renderPermissions.some(permission => record.approvedPermissions.includes(permission)))
     return { failure: "plugin_permissions_not_approved" };
-  const verification = await verifyInstalledPluginSnapshot(record);
+  const kernel = record.kernel && await verifyInstalledKernelPlugin(record);
+  if (record.kernel && !kernel) return { failure: "desktop_installation_invalid" };
+  const verification = kernel
+    ? { status: "valid" as const, plugin: kernel, packageDigest: kernel.digest }
+    : await verifyInstalledPluginSnapshot(record);
   if (verification.status === "invalid") {
     return {
       failure:
@@ -49,7 +55,13 @@ async function loadWinner(record: InstalledPluginRecord) {
       contributions.push({
         ...entry,
         pluginId: record.id,
-        pluginDisplayName: plugin.manifest.displayName ?? plugin.manifest.name,
+        pluginDisplayName: plugin.manifest.name,
+        ...(kernel && Object.hasOwn(kernel.views, entry.id) ? {
+          installation: { installedAt: record.installedAt },
+          pageAI: pageAI?.(record.id, packageDigest, entry.id),
+          pageServices: Object.fromEntries(Object.entries(kernel.views[entry.id]!.provides)
+            .map(([name, contract]) => [name, Object.keys(contract.methods)])),
+        } : {}),
         scope: record.scope,
         version: record.currentVersion,
         packageDigest,
@@ -70,7 +82,7 @@ async function assertCurrent(path: string, revision: number): Promise<void> {
 }
 
 export async function desktopCatalog(
-  enabled: () => boolean,
+  enabled: () => boolean, pageBridge?: () => boolean, pageAI?: PageAI,
 ): Promise<DesktopContributionCatalog> {
   const path = getInstalledPluginStorePath();
   const store = await readInstalledPluginStore(path);
@@ -88,7 +100,7 @@ export async function desktopCatalog(
     })),
   };
   for (const record of winners.winners) {
-    const verified = await loadWinner(record).catch(
+    const verified = await loadWinner(record, pageBridge, pageAI).catch(
       () => ({ failure: "desktop_snapshot_unavailable" }) as const,
     );
     if ("failure" in verified && verified.failure) {
@@ -113,7 +125,7 @@ export async function desktopCatalog(
 
 export async function desktopResource(
   input: DesktopResourceRequest & { revision?: number },
-  enabled: () => boolean,
+  enabled: () => boolean, pageBridge?: () => boolean,
 ) {
   if (!enabled()) throw new Error("desktop_resource_unavailable");
   const path = getInstalledPluginStorePath();
@@ -124,7 +136,7 @@ export async function desktopResource(
     (r) => r.id === input.pluginId && r.scope === input.scope,
   );
   if (!record) throw new Error("desktop_resource_unavailable");
-  const verified = await loadWinner(record);
+  const verified = await loadWinner(record, pageBridge);
   if (
     verified.packageDigest !== input.expectedPackageDigest ||
     !verified.plugin?.desktop ||

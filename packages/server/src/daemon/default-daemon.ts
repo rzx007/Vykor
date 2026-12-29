@@ -12,6 +12,8 @@ import {
   type VykorServerOptions,
 } from "../http/server.js";
 
+import { pluginHostOptions } from "./plugin-host.js";
+
 export type VykorDaemonOptions = Pick<
   VykorServerOptions,
   | "allowedOrigins"
@@ -25,6 +27,7 @@ export type VykorDaemonOptions = Pick<
   | "storePath"
   | "storeFileMustExist"
   | "token"
+  | "hostToken"
   | "version"
   | "executionSurface"
   | "browserHost"
@@ -33,7 +36,8 @@ export type VykorDaemonOptions = Pick<
   | "desktopComputerToken"
   | "deferBackgroundActivation"
   | "prepareEventStorage"
->;
+  | "pluginKernel"
+> & { pluginWorker?: string | URL };
 
 /** Starts the opinionated daemon application with all standard resource services installed. */
 export async function startVykorDaemon(
@@ -44,6 +48,11 @@ export async function startVykorDaemon(
     async reload() {
       return await loadSettings({});
     },
+  };
+  const { pluginKernel: host } = await pluginHostOptions(options);
+  const pluginKernel = {
+    ...host,
+    pageBridge: () => settingsRef.current.plugins?.uiEnabled !== false && host.pageBridge(),
   };
   const startupAgentEnvironment = settingsRef.current.agentEnvironment;
   const kindOverride = process.env.VYKOR_AGENT_ENVIRONMENT === "native" || process.env.VYKOR_AGENT_ENVIRONMENT === "wsl" ? process.env.VYKOR_AGENT_ENVIRONMENT : undefined;
@@ -61,6 +70,7 @@ export async function startVykorDaemon(
     return await startVykorServer({
       executionOwner,
       ...options,
+      pluginKernel,
       executionSurface: options.executionSurface ?? "desktop_managed",
       channelConfigStore: options.channelConfigStore ?? new ChannelConfigStore(),
       settings: settingsRef.current,
@@ -68,7 +78,7 @@ export async function startVykorDaemon(
       getSettingsForCwd,
       services: {
         commandCatalog: createDefaultCommandCatalog(getSettingsForCwd),
-        ...createDefaultApplicationServices(settingsRef, startupAgentEnvironment, executionOwner, options.version, getSettingsForCwd),
+        ...createDefaultApplicationServices(settingsRef, startupAgentEnvironment, executionOwner, options.version, getSettingsForCwd, pluginKernel.pageBridge),
       },
     });
   } catch (error) {

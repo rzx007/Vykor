@@ -16,13 +16,13 @@
 
 ## 创建完整工程
 
-要从左侧栏打开独立页面，在桌面声明的 `slots["main.page"]` 中指定 `id`、`title`、`html` 和 `navigation`。例如 `"navigation": { "position": "sidebar", "icon": "layout-dashboard" }`。侧栏使用声明的标题，点击才读取页面。页面内的标签、设置和布局由插件负责，保存页面私有数据用 `state.write`。[侧栏工作台示例](../examples/plugins/sidebar-workbench/README.md)
+要从左侧栏打开独立页面，在根清单 `views` 中以页面 ID 为键，指定 `"slot": "main.page"`、`title`、`entry` 和 `navigation`。例如 `"navigation": { "position": "sidebar", "icon": "layout-dashboard" }`。侧栏使用声明的标题，点击才读取页面。页面内的标签、设置和布局由插件负责，保存页面私有数据用 `state.write`。[侧栏工作台示例](../examples/plugins/sidebar-workbench/README.md)
 
 要读取当前会话，可参考[会话记录助手](../examples/plugins/session-records/README.md)。它用同一页离线 HTML 提供会话标签和右侧面板。安装时分别批准摘要、分页正文与工具详情、定位原消息和追加草稿。头部和输入区的按钮通过同插件的 `targetId` 打开视图。
 
 隔离视图使用 `@rzx/plugin-view` 的 `connectDesktopHost()`，并把 SDK 与页面脚本一起打进 HTML。连接后可用 `host.host.describe()` 查看当前视图获准使用的动作。独立作者的 SDK 获取、离线构建步骤和宿主版本基线见[桌面扩展](../skills/create-plugin/references/desktop-extensions.md)。
 
-要给主窗口增加起始页造型、浮窗、主题或应用内品牌，可以直接复制[狐狸桌面模板](../skills/create-plugin/templates/desktop-visuals/README.md)。根清单的 `components.desktop` 指向一份按显示位置组织的 `slots` 声明。模板可离线打包，导入后可从「插件 → 已安装」查看各个位置并打开浮窗，从「设置 → 外观」选择全局造型、主题和品牌。
+要给主窗口增加起始页造型、浮窗、主题或应用内品牌，可以直接复制[狐狸桌面模板](../skills/create-plugin/templates/desktop-visuals/README.md)。根清单的 `views` 声明每个视图的显示位置。模板可离线打包，导入后可从「插件 → 已安装」查看各个位置并打开浮窗，从「设置 → 外观」选择全局造型、主题和品牌。
 
 持有本仓库时，在仓库根目录执行以下命令，将工程生成到相邻独立插件仓库的 `plugins/my-weather` 子目录；申请市场收录时，`source.path` 就是 `plugins/my-weather`。工程子目录不能已经存在；需要 Node.js 24。独立安装 Skill 的作者使用 Skill 绝对路径调用同一脚本：
 
@@ -109,15 +109,17 @@ Desktop 插件页右上角“添加”菜单目前支持两个入口：
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 3,
   "id": "example.text-inspector",
   "name": "text-inspector",
   "version": "1.1.0",
   "components": {
     "agents": ["./agents/reviewer.md"],
     "skills": ["./skills/check-text/SKILL.md"],
-    "tools": [{ "entry": "./tools/index.mjs", "runtime": "node" }],
-    "desktop": "./ui/desktop.json"
+    "tools": [{ "entry": "./tools/index.mjs", "runtime": "node" }]
+  },
+  "views": {
+    "workspace": { "slot": "tools.panel", "entry": "./ui/index.html", "title": "工作台" }
   },
   "runtime": { "engine": "node", "isolation": "process" }
 }
@@ -127,15 +129,35 @@ ID 使用稳定的点分名称；name 使用小写连字符名称。版本用于
 
 manifest 描述插件包，不保存启用状态、批准记录、用户配置或进程状态。不要修改已安装快照；更新时重新安装一个经过校验的源目录。
 
+## 插件 AI 服务
+
+[聊天辅助台](../examples/plugins/im-assistant/README.md) 展示了如何在页面的 `inject` 中声明可选依赖。`vykor.model@1?` 负责单次生成，`vykor.assistant@1?` 支持分线程交谈和重置。末尾问号表示未获授权时页面仍能运行。依赖的别名由插件作者指定。
+
+```js
+const { deps, signal } = await window.vykor.connect()
+if (deps.model) {
+  const text = await deps.model.generate({ instruction: "整理成要点", input: draft }, { signal })
+  showPreview(text)
+}
+```
+
+用 `vykor plugin validate ./examples/plugins/im-assistant` 校验，再用 `vykor plugin install-local ./examples/plugins/im-assistant --approve desktop:render` 安装。在桌面插件详情中选择允许的服务、模型和用量上限。助手可以单独授权项目资料、技能、工具和 MCP 方法。保存后重新打开页面以获得新连接。撤权会中止旧调用。模型密钥由宿主持有。
+
+## 后台服务和跨插件协作
+
+`service` 指定后台入口。通过 `provides` 公开服务和方法，`inject` 声明依赖，宿主核对提供方和调用权限后才允许连接。页面可用 `provide` 注册已声明的方法，通过 `activation.subscribe` 接收用户在消息上触发的操作。参考[消息操作示例](../examples/plugins/message-actions/README.md)和[服务内核](../packages/plugins/src/kernel/README.md)。
+
+带服务依赖的插件只支持从可信本地目录复制安装。安装前会预览权限和源码摘要，后台入口还需要 `--approve kernel:activate`。后台进程使用本机权限，只安装你信任的代码。配置目录的 `plugin-host.json` 可将 `services`、`collaboration` 或 `pageBridge` 设为 false，重启后台后生效。授权和生命周期见[服务端说明](../packages/server/src/application/plugin-kernel/README.md)。
+
 ## 插件应用（MCP Apps）
 
-根清单保持 `schemaVersion: 1`，通过 `components.desktop: "./ui/desktop.json"` 提供桌面插槽。需要与工具交互时，在 `conversation.view` 或 `tools.panel` 的页面条目内填写 `mcpApp`。旧包升级时保持原插件 ID、提高包版本并重新导入，插件数据随原 ID 保留。
+根清单使用 `schemaVersion: 3`，通过 `views` 提供桌面插槽。需要与工具交互时，在 `conversation.view` 或 `tools.panel` 的页面条目内填写 `mcpApp`。旧包升级时保持原插件 ID、提高包版本并重新导入，插件数据随原 ID 保留。
 
 | 作者步骤 | Native Tool＋MCP Apps | MCP 服务＋MCP Apps |
 | --- | --- | --- |
 | 注册后台 | 根清单 components.tools；入口导出 registerTools | 根清单 components.mcpServers；配置实际 MCP 服务 |
 | 关联 Apps | mcpApp.tools 引用真实注册名 | mcpApp.server 引用同插件服务名 |
-| 提供页面 | 页面项的 html 指向包内离线 HTML | MCP 服务按 mcpApp.resourceUri 从 resources/read 返回 text/html;profile=mcp-app |
+| 提供页面 | 页面项的 entry 指向包内离线 HTML | MCP 服务按 mcpApp.resourceUri 从 resources/read 返回 text/html;profile=mcp-app |
 | 关联模型工具 | 工具项声明 visibility 和 showResult | MCP 工具的 _meta.ui.resourceUri 与页面匹配，并声明 visibility |
 | 返回页面数据 | metadata.appData；宿主转换为 structuredContent | MCP 工具结果直接带 structuredContent |
 | 页面调用的执行路径 | 宿主校验 → Native 适配 → Tool Host／Guard → invoke | 宿主校验 → MCP Client → 服务工具处理函数 |
@@ -429,6 +451,6 @@ pnpm --filter @vykor/server exec vitest run src/application/default-services/plu
 
 测试使用临时用户安装记录和真实 Tool Host，不写入开发者日常插件安装状态。样例目录参与相关测试和类型检查的 Turbo 缓存输入，修改样例后会重新验证。
 
-Output Styles、Themes、Monitors、Workflows、Channels、Providers、LSP、Wasm 和受管理二进制仍以当前 Loader 诊断为准。工具交互页在 `components.desktop` 指向的桌面插槽中声明 `mcpApp`，并使用官方 MCP Apps SDK。普通桌面页面使用桌面 SDK。使用旧页面声明的插件需要按同一插件 ID 升级。其他 Native 能力见 [开发设计](./superpowers/specs/2026-09-09-native-plugin-authoring-v1-design.md)与[实施计划](./superpowers/plans/2026-09-09-native-plugin-authoring-v1.md)。
+Output Styles、Themes、Monitors、Workflows、Channels、Providers、LSP、Wasm 和受管理二进制仍以当前 Loader 诊断为准。工具交互页在 `views` 的对应页面中声明 `mcpApp`，并使用官方 MCP Apps SDK。普通桌面页面使用桌面 SDK。使用旧页面声明的插件需要按同一插件 ID 升级。其他 Native 能力见 [开发设计](./superpowers/specs/2026-09-09-native-plugin-authoring-v1-design.md)与[实施计划](./superpowers/plans/2026-09-09-native-plugin-authoring-v1.md)。
 
 页面通过官方 `App` 构造函数的 `availableDisplayModes` 声明支持的显示模式。宿主读取 SDK 1.1.2 的 `AppBridge.getAppCapabilities()` 握手结果；省略声明按 inline-only 处理，只有确认支持 fullscreen 的页面进入侧栏。工具结果的 inline-only 页面保留内联显示位置；菜单没有内联位置，因此会拒绝内联页面。对于本次新打开、没有其他查看器且控制版本未变的空闲应用，宿主会关闭其持久占位并释放查看器；已有、共享或出现操作变化时不自动关闭，在应用目录保留明确的关闭入口。位置切换同步 hostContext，保留同一 iframe 和草稿。

@@ -26,7 +26,7 @@ it("shares discovery reads while applying each caller's plugin and MCP settings"
     const manifestDir = join(sourcePath, ".vykor-plugin");
     await mkdir(manifestDir, { recursive: true });
     await writeFile(join(manifestDir, "plugin.json"), JSON.stringify({
-      schemaVersion: 1, id: "dev.discovery.notes", name: "notes", version: "1.0.0",
+      schemaVersion: 3, id: "dev.discovery.notes", name: "notes", version: "1.0.0",
       components: { skills: ["./commit.md", "./draft-note.md"], mcpServers: ["./mcp.json"] },
     }));
     await writeFile(join(sourcePath, "commit.md"), "Plugin commit instructions");

@@ -1,7 +1,19 @@
-import { CirclePlus, Minimize2, MousePointer2, PanelRightClose, X } from "lucide-react"
-import { useState } from "react"
-import { createPortal } from "react-dom"
+import { CirclePlus, Maximize2, MessageCircle, Minimize2, MousePointer2, PanelRightClose, X } from "lucide-react"
+import { useLayoutEffect, useRef, useSyncExternalStore } from "react"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@renderer/components/ui/dropdown-menu"
 
+import {
+  getShortcut,
+  getShortcutRevision,
+  shortcutLabel,
+  subscribeShortcutChanges,
+  type DesktopShortcutId,
+} from "../../../shell/desktop-shortcuts"
 import type { BrowserToolTab } from "@renderer/components/desktop/tools/browser/browser-tool"
 import { Button } from "@renderer/components/ui/button"
 import { ButtonGroup } from "@renderer/components/ui/button-group"
@@ -25,6 +37,16 @@ import { utilityToolMeta, type UtilityTab, type UtilityTool } from "./utility-pa
 import { useCodePreviewDrafts } from "@renderer/components/desktop/tools/editor/code-preview-drafts"
 import { TreeFileIcon } from "@renderer/components/desktop/tools/files/tree-file-icon"
 
+function ToolShortcut({ id }: { id: DesktopShortcutId }): React.JSX.Element | null {
+  useSyncExternalStore(subscribeShortcutChanges, getShortcutRevision)
+  if (!getShortcut(id).bindings.length) return null
+  return (
+    <Kbd className="text-ui-caption ml-auto bg-code text-muted-foreground">
+      {shortcutLabel(id, navigator.platform.toLowerCase().includes("mac"))}
+    </Kbd>
+  )
+}
+
 type UtilityPanelTabStripProps = {
   extensions?: ExtensionToolOption[]
   scopeId: string
@@ -34,6 +56,9 @@ type UtilityPanelTabStripProps = {
   activeTab?: UtilityTab
   availableTools: UtilityTool[]
   maximized: boolean
+  conversationTitle?: string
+  conversationSelected?: boolean
+  onConversation?: () => void
   onAdd: (tool: UtilityTool) => void
   onSelect: (tab: UtilityTab) => void
   onCloseTab: (tabId: string) => void
@@ -52,6 +77,9 @@ export function UtilityPanelTabStrip({
   activeTab,
   availableTools,
   maximized,
+  conversationTitle,
+  conversationSelected,
+  onConversation,
   onAdd,
   onSelect,
   onCloseTab,
@@ -60,107 +88,143 @@ export function UtilityPanelTabStrip({
   onToggleMaximized,
   onClosePanel,
 }: UtilityPanelTabStripProps): React.JSX.Element {
-  const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null)
-
-  const toggleAddMenu = (event: React.MouseEvent<HTMLButtonElement>): void => {
-    if (menuPosition) {
-      setMenuPosition(null)
-      return
-    }
-
-    const rect = event.currentTarget.getBoundingClientRect()
-    const menuWidth = 320
-    setMenuPosition({
-      left: Math.max(12, Math.min(rect.left, window.innerWidth - menuWidth - 12)),
-      top: rect.bottom + 4,
-    })
-  }
-
-  const addTool = (tool: UtilityTool): void => {
-    setMenuPosition(null)
-    onAdd(tool)
-  }
+  const header = useRef<HTMLElement>(null)
+  const selectedId = conversationSelected ? null : activeTab?.id
+  useLayoutEffect(() => {
+    const selected = header.current?.querySelector<HTMLElement>('[data-tab][aria-pressed="true"]')
+    selected?.scrollIntoView?.({ block: "nearest", inline: "nearest" })
+  }, [selectedId, maximized])
 
   return (
-    <>
-      <header className="flex h-14 shrink-0 items-center gap-2 bg-conversation px-3">
-        <div className="utility-tab-strip flex min-w-0 flex-1 items-center overflow-x-auto">
-          {tabs.map((tab, index) => (
-            <UtilityTabButton
-              key={tab.id}
-              tab={tab}
-              scopeId={scopeId}
-              active={tab.id === activeTab?.id}
-              agentOperating={tab.id === agentTabId}
-              loading={browserTabs.find((item) => item.id === tab.id)?.loading}
-              showSeparator={index < tabs.length - 1}
-              tabCount={tabs.length}
-              rightCount={tabs.length - index - 1}
-              onSelect={() => onSelect(tab)}
-              onClose={() => onCloseTab(tab.id)}
-              onCloseOthers={() => onCloseOtherTabs(tab)}
-              onCloseRight={() => onCloseTabsToRight(tab)}
-            />
-          ))}
-          {tabs.length > 0 && (
-            <div className="relative ml-1 shrink-0">
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                shape="circle"
-                title="新建工具标签"
-                aria-label="新建工具标签"
-                onClick={toggleAddMenu}
-                className="text-muted-foreground"
-              >
-                <CirclePlus />
-              </Button>
-            </div>
-          )}
-        </div>
-
-        <ButtonGroup variant="toolbar" aria-label="工具面板操作">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            shape="circle"
-            title={maximized ? "恢复面板" : "最大化面板"}
-            aria-label={maximized ? "恢复面板" : "最大化面板"}
-            aria-pressed={maximized}
-            onClick={onToggleMaximized}
-            className="text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
+    <header
+      ref={header}
+      className="flex h-14 shrink-0 items-center gap-1.5 bg-conversation px-3"
+      onKeyDown={(event) => {
+        if (!(event.target instanceof Element) || !event.target.matches("[data-tab]")) return
+        const buttons = Array.from(
+          event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-tab]")
+        )
+        const index = buttons.findIndex((button) => button === event.target)
+        const next = {
+          ArrowLeft: (index + buttons.length - 1) % buttons.length,
+          ArrowRight: (index + 1) % buttons.length,
+          Home: 0,
+          End: buttons.length - 1,
+        }[event.key]
+        if (next === undefined) return
+        event.preventDefault()
+        buttons[next].focus()
+        buttons[next].click()
+      }}
+    >
+      {maximized && (
+        <Button
+          type="button"
+          data-tab
+          variant="ghost"
+          aria-pressed={!!conversationSelected}
+          title={conversationTitle || "当前对话"}
+          aria-label={"当前对话 " + (conversationTitle || "新对话")}
+          onClick={onConversation}
+          className="h-8 max-w-[28%] min-w-0 shrink-0 gap-2 rounded-xl px-2.5 font-normal text-ui-muted aria-pressed:bg-muted aria-pressed:text-foreground"
+        >
+          <MessageCircle className="size-4 shrink-0" />
+          <span className="truncate">当前对话</span>
+        </Button>
+      )}
+      <div
+        className="utility-tab-strip flex min-w-0 flex-1 items-center overflow-x-auto overscroll-x-contain p-0.5"
+        onWheel={(event) => {
+          const strip = event.currentTarget
+          if (!event.deltaX && !event.ctrlKey && strip.scrollWidth > strip.clientWidth) {
+            strip.scrollLeft += event.deltaY
+          }
+        }}
+      >
+        {tabs.map((tab, index) => (
+          <UtilityTabButton
+            key={tab.id}
+            tab={tab}
+            scopeId={scopeId}
+            active={tab.id === selectedId}
+            agentOperating={tab.id === agentTabId}
+            loading={browserTabs.find((item) => item.id === tab.id)?.loading}
+            showSeparator={index < tabs.length - 1}
+            tabCount={tabs.length}
+            rightCount={tabs.length - index - 1}
+            onSelect={() => onSelect(tab)}
+            onClose={() => onCloseTab(tab.id)}
+            onCloseOthers={() => onCloseOtherTabs(tab)}
+            onCloseRight={() => onCloseTabsToRight(tab)}
+          />
+        ))}
+      </div>
+      {(tabs.length > 0 || maximized) && (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={<Button type="button" variant="ghost" size="icon-sm" shape="circle" />}
+            title="新建工具标签"
+            aria-label="新建工具标签"
+            className="text-muted-foreground"
           >
-            <Minimize2 className={cn(!maximized && "rotate-180", "size-3.5")} />
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            shape="circle"
-            title="关闭面板"
-            aria-label="关闭面板"
-            onClick={onClosePanel}
-          >
-            <PanelRightClose className="size-3.5" />
-          </Button>
-        </ButtonGroup>
-      </header>
+            <CirclePlus />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-64">
+            {availableTools.map((tool) => {
+              const { icon: Icon, label, shortcut } = utilityToolMeta[tool]
+              return (
+                <DropdownMenuItem
+                  key={tool}
+                  disabled={
+                    !conversationSelected &&
+                    tool !== "browser" &&
+                    tool !== "terminal" &&
+                    activeTab?.tool === tool
+                  }
+                  onClick={() => onAdd(tool)}
+                >
+                  <Icon />
+                  <span>{label}</span>
+                  {shortcut && <ToolShortcut id={shortcut} />}
+                </DropdownMenuItem>
+              )
+            })}
+            {extensions.map((option) => (
+              <DropdownMenuItem key={option.id} onClick={option.open}>
+                {option.title}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
 
-      {menuPosition &&
-        createPortal(
-          <AddTabMenu
-            extensions={extensions}
-            dismiss={() => setMenuPosition(null)}
-            activeTab={activeTab}
-            availableTools={availableTools}
-            position={menuPosition}
-            onAdd={addTool}
-          />,
-          document.body
-        )}
-    </>
+      <ButtonGroup variant="toolbar" aria-label="工具面板操作">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          shape="circle"
+          title={maximized ? "恢复面板" : "最大化面板"}
+          aria-label={maximized ? "恢复面板" : "最大化面板"}
+          aria-pressed={maximized}
+          onClick={onToggleMaximized}
+          className="text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
+        >
+          {maximized ? <Minimize2 /> : <Maximize2 />}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          shape="circle"
+          title="关闭面板"
+          aria-label="关闭面板"
+          onClick={onClosePanel}
+        >
+          <PanelRightClose className="size-3.5" />
+        </Button>
+      </ButtonGroup>
+    </header>
   )
 }
 
@@ -178,7 +242,7 @@ export function EmptyUtilityPanelState({
       <ItemGroup className="w-full max-w-130 gap-0!">
         <ExtensionOptions options={extensions} />
         {availableTools.map((tool) => {
-          const Icon = utilityToolMeta[tool].icon
+          const { icon: Icon, shortcut } = utilityToolMeta[tool]
           return (
             <Item
               key={tool}
@@ -195,11 +259,7 @@ export function EmptyUtilityPanelState({
                 </ItemTitle>
               </ItemContent>
               <ItemActions className="min-w-28 justify-end">
-                {utilityToolMeta[tool].shortcut ? (
-                  <Kbd className="text-ui-caption bg-code text-muted-foreground">
-                    {utilityToolMeta[tool].shortcut}
-                  </Kbd>
-                ) : null}
+                {shortcut && <ToolShortcut id={shortcut} />}
               </ItemActions>
             </Item>
           )
@@ -246,6 +306,14 @@ function UtilityTabButton({
   return (
     <ContextMenu>
       <ContextMenuTrigger
+        onMouseDown={(event) => {
+          if (event.button === 1) event.preventDefault()
+        }}
+        onAuxClick={(event) => {
+          if (event.button !== 1) return
+          event.preventDefault()
+          onClose()
+        }}
         className={cn(
           "text-ui-small group relative flex h-8 max-w-42 min-w-28 flex-[1_1_10.5rem] items-center rounded-xl transition-colors",
           active
@@ -257,6 +325,8 @@ function UtilityTabButton({
       >
         <button
           type="button"
+          data-tab
+          aria-pressed={active}
           onClick={onSelect}
           className="flex h-full min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-xl px-2.5 pr-1 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           title={tab.title}
@@ -271,9 +341,7 @@ function UtilityTabButton({
               strokeWidth={1.75}
             />
           )}
-          <span className="utility-tab-title relative min-w-0 flex-1 overflow-hidden text-xs whitespace-nowrap">
-            {tab.title}
-          </span>
+          <span className="text-ui-small min-w-0 flex-1 truncate">{tab.title}</span>
         </button>
         <button
           type="button"
@@ -281,7 +349,7 @@ function UtilityTabButton({
           title="关闭标签"
           onClick={onClose}
           className={cn(
-            "mr-1 grid size-6 shrink-0 place-items-center rounded-full text-ui-muted transition-opacity group-hover:opacity-100 hover:bg-background hover:text-ui-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+            "mr-1 grid size-6 shrink-0 place-items-center rounded-full text-ui-muted transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-background hover:text-ui-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(hover:none)]:opacity-100",
             active || dirty ? "opacity-75" : "opacity-0"
           )}
         >
@@ -311,58 +379,18 @@ function UtilityTabButton({
   )
 }
 
-function AddTabMenu({
-  extensions,
-  dismiss,
-  activeTab,
-  availableTools,
-  position,
-  onAdd,
-}: {
-  extensions: ExtensionToolOption[]
-  dismiss: () => void
-  activeTab?: UtilityTab
-  availableTools: UtilityTool[]
-  position: { left: number; top: number }
-  onAdd: (tool: UtilityTool) => void
-}): React.JSX.Element {
-  return (
-    <div
-      className="fixed z-80 w-80 rounded-xl border bg-popover p-2 text-popover-foreground shadow-lg"
-      style={{ left: position.left, top: position.top }}
-    >
-      {availableTools.map((tool) => {
-        const Icon = utilityToolMeta[tool].icon
-        const disabled = tool !== "browser" && tool !== "terminal" && activeTab?.tool === tool
-        return (
-          <Button
-            key={tool}
-            type="button"
-            variant="ghost"
-            disabled={disabled}
-            onClick={() => onAdd(tool)}
-            className="h-10 w-full justify-start gap-2 px-2.5 text-sm font-normal"
-          >
-            <Icon className="text-muted-foreground" strokeWidth={1.8} />
-            <span>{utilityToolMeta[tool].label}</span>
-            {utilityToolMeta[tool].shortcut && (
-              <Kbd className="text-ui-caption ml-auto bg-code text-muted-foreground">
-                {utilityToolMeta[tool].shortcut}
-              </Kbd>
-            )}
-          </Button>
-        )
-      })}
-      <ExtensionOptions options={extensions} dismiss={dismiss} />
-    </div>
-  )
-}
-
 type ExtensionToolOption = { id: string; title: string; open: () => void }
-function ExtensionOptions({ options, dismiss }: { options: ExtensionToolOption[]; dismiss?: () => void }) {
+function ExtensionOptions({ options }: { options: ExtensionToolOption[] }) {
   const Icon = utilityToolMeta["desktop-extension"].icon
-  return options.map(option => (
-    <Button key={option.id} variant="ghost" className="h-10 w-full justify-start gap-2 px-2.5 font-normal"
-      onClick={() => { dismiss?.(); option.open() }}><Icon />{option.title}</Button>
+  return options.map((option) => (
+    <Button
+      key={option.id}
+      variant="ghost"
+      className="h-10 w-full justify-start gap-2 px-2.5 font-normal"
+      onClick={option.open}
+    >
+      <Icon />
+      {option.title}
+    </Button>
   ))
 }

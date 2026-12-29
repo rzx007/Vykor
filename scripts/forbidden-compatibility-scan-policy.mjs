@@ -12,7 +12,7 @@ export const forbiddenScanDefaultAllow = Object.freeze([
   "tests/client-public-api/consumer.ts",
   "apps/cli/src/index.test.ts",
   "packages/plugins/src/installation/__test__/store.test.ts",
-  "packages/plugins/src/manifest/__test__/schema-v1.test.ts",
+  "packages/plugins/src/manifest/__test__/schema.test.ts",
   "packages/protocol/src/runtime/__test__/terminal.type-test.ts",
   "packages/server/src/http/routes/__test__/terminal.test.ts",
   "packages/skills/src/__test__/index.test.ts",

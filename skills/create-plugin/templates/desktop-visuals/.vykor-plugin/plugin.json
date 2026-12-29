@@ -1,11 +1,45 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 3,
   "id": "example.desktop-visuals",
-  "name": "desktop-visuals",
-  "displayName": "狐狸桌面",
+  "name": "狐狸桌面",
   "version": "1.0.0",
   "license": "MIT",
-  "components": {
-    "desktop": "./ui/desktop.json"
+  "views": {
+    "portrait": {
+      "slot": "start.visual",
+      "title": "狐狸画像",
+      "image": "./ui/fox.png"
+    },
+    "fox": {
+      "slot": "start.visual",
+      "entry": "./ui/fox.html",
+      "title": "像素狐狸",
+      "cover": "./ui/fox.png"
+    },
+    "timer": {
+      "slot": "shell.floating",
+      "entry": "./ui/timer.html",
+      "title": "计时器"
+    },
+    "clay": {
+      "slot": "appearance.theme",
+      "title": "陶土",
+      "colors": {
+        "light": {
+          "background": "#f8f2ea",
+          "foreground": "#352820"
+        },
+        "dark": {
+          "background": "#292321",
+          "foreground": "#f5e8df"
+        }
+      }
+    },
+    "studio": {
+      "slot": "shell.brand",
+      "title": "狐狸工作室",
+      "name": "狐狸工作室",
+      "image": "./ui/fox.png"
+    }
   }
 }

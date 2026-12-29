@@ -1,5 +1,10 @@
 export const desktopExtensionMethodParameters = {
   "host.describe": {},
+  "ai.call": { alias: "dependency", method: "method", input: "input" },
+  call: { message: "reference", method: "method", input: "input" },
+  provide: { alias: "service", methods: "methods" },
+  reply: { callId: "call", result: "result", failed: "failed" },
+  cancel: {},
   "context.read": {},
   "context.subscribe": {},
   "surface.read": {},

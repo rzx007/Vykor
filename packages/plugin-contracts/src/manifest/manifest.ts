@@ -1,3 +1,7 @@
+export type { BackgroundService, PluginEntry, ServiceDeclaration, ServiceDependency, ServiceField, ServiceMethod } from "./services.js";
+export { BUILTIN_PLUGIN_IDS, PLATFORM_SERVICE_CONTRACTS, platformAIService, type PlatformServiceContract } from "./platform-services.js";
+
+/** Plugin packaging declarations. Runtime identities and execution authority are host-owned. */
 /** Page-local packaging declaration. Runtime identities and execution authority are host-owned. */
 export type PluginAppPlacement = "conversation.view" | "tools.panel";
 

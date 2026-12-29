@@ -18,6 +18,7 @@ function isEmptySessionCursor(value: unknown): boolean {
 }
 export interface FrameInputs {
   catalog?: CatalogAuthority | null
+  pageAI?: Record<string, string[]>
   scope?: string | null
   sessionSignal?: AbortSignal
   emptySessionRoute?: boolean
@@ -42,6 +43,7 @@ export function bindFramePort(
   let readyPeer: Window | null = null
   let connecting = false
   let handshaken = false
+  let version = 1
   let port: MessagePort | undefined
   let nextId = 0
   let frameTick = 0
@@ -58,8 +60,16 @@ export function bindFramePort(
   const draftRequests = new Set<string>()
   const topics = new Map<Topic, { sent: string; sequence: number }>()
   const send = (data: object) => {
-    if (live) port?.postMessage({ version: 1, ...data })
+    if (live) port?.postMessage({ version, ...data })
   }
+  // Main may finish activating a message while the first visibility acknowledgment is in flight.
+  let pendingActivation: object | undefined
+  const offPage = api.onPageEvent?.(({ bindingId: target, data }) => {
+    if (target !== bindingId || !live) return
+    if (port) send(data)
+    else if ("event" in data && data.event === "activation") pendingActivation = data
+    else pendingActivation = undefined
+  })
   const sessionChanged = async () => {
     if (!live || !visible || !subscribed) return
     const epoch = deliveryGeneration,
@@ -158,6 +168,7 @@ export function bindFramePort(
     if (availability !== lastAvailability) {
       lastAvailability = availability
       deliveryGeneration++
+      pendingActivation = undefined
       actionScope.abort()
       for (const id of draftRequests) send({ id, error: "草稿请求已取消" })
       draftRequests.clear()
@@ -179,13 +190,18 @@ export function bindFramePort(
     const id = data?.id
     if (
       !live ||
-      data?.version !== 1 ||
+      data?.version !== version ||
       typeof id !== "string" ||
       !id ||
       id.length > 128 ||
-      pending.has(id)
+      (pending.has(id) && data.method !== "cancel")
     )
       return
+    if (data.method === "cancel") {
+      const { context, surface } = read()
+      if (pending.has(id)) void api.request({ bindingId, request: { version: 1, id, method: "cancel" }, context, surface }).catch(() => {})
+      return
+    }
     if (pending.size >= 16 || !isDesktopExtensionMethod(data.method)) {
       send({ id, error: "无效的桌面请求" })
       return
@@ -335,7 +351,12 @@ export function bindFramePort(
       port.onmessage = (event) => {
         void handle(event)
       }
-      peer.postMessage({ type: "vykor.desktop.connect", version: 1 }, "*", [channel.port2])
+      peer.postMessage({ type: version === 2 ? "vykor.plugin-view.connect" : "vykor.desktop.connect", version }, "*", [channel.port2])
+      if (version === 2) {
+        send({ event: "connected", desktop: true, pageAI: read().pageAI })
+        if (pendingActivation) send(pendingActivation)
+        pendingActivation = undefined
+      }
     } catch {
       if (live && read().connected && epoch === deliveryGeneration) {
         readyPeer = null
@@ -349,14 +370,16 @@ export function bindFramePort(
   const handshake = (event: MessageEvent) => {
     const peer = frame.contentWindow
     if (
-      !live || !peer || event.source !== peer || event.origin !== "null" || event.data?.version !== 1
+      !live || !peer || event.source !== peer || event.origin !== "null" || ![1, 2].includes(event.data?.version)
     )
       return
     if (event.data?.type === "vykor.desktop.error") {
       fail("插件页面运行失败")
       return
     }
-    if (readyPeer || event.data?.type !== "vykor.desktop.ready") return
+    if (readyPeer) return
+    if (event.data?.version === 2 && event.data.type === "vykor.plugin-view.ready") version = 2
+    else if (event.data?.version !== 1 || event.data.type !== "vykor.desktop.ready") return
     readyPeer = peer
     void connect()
   }
@@ -373,6 +396,8 @@ export function bindFramePort(
       live = false
       actionScope.abort()
       offSession?.()
+      offPage?.()
+      if (version === 2) port?.postMessage({ version, event: "disconnect" })
       offCatalog?.()
       window.removeEventListener("message", handshake)
       if (frameTick) cancelAnimationFrame(frameTick)

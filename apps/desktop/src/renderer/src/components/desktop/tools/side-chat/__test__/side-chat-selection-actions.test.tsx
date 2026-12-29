@@ -3,6 +3,7 @@ import { businessDataFixture } from "@renderer/lib/__test__/business-data-fixtur
 import { act, useRef } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { AppendPromptContext, appendPrompt } from "../../../conversation-page/composer/composer-history"
 import { MainLayoutContext } from "../../../layout/main-layout/main-layout-context"
 import { SideChatSelectionActions } from "../side-chat-selection-actions"
 import { setToastDispatcher } from "@renderer/lib/toast"
@@ -96,8 +97,10 @@ function Workspace() {
     </MainLayoutContext.Provider>
   )
 }
-async function mountSelection() {
-  await act(async () => root.render(<Workspace />))
+async function mountSelection(append: React.ContextType<typeof AppendPromptContext> = null) {
+  await act(async () => root.render(
+    <AppendPromptContext.Provider value={append}><Workspace /></AppendPromptContext.Provider>
+  ))
   await act(async () => {
     const range = document.createRange()
     range.selectNodeContents(container.querySelector("p")!)
@@ -198,4 +201,23 @@ it("dismisses the floating actions when opening a native context menu", async ()
   )
   expect(copyButton()).toBeNull()
   expect(window.getSelection()?.toString()).toBe("  中文选区\nsecond line  ")
+})
+
+it("quotes every selected line after a structured draft without opening side chat", async () => {
+  const items = [
+    { type: "skill" as const, name: "plan", path: "skills/plan/SKILL.md" },
+    { type: "context" as const, kind: "conversation" as const, id: "s", displayName: "讨论" },
+  ]
+  const append = vi.fn((prompt) => appendPrompt({ version: 1, items }, prompt))
+  await mountSelection(append)
+  const quote = [...document.querySelectorAll("button")].find(
+    (button) => button.textContent === "引用到输入框"
+  )!
+  await act(async () => quote.click())
+  expect(append.mock.results[0]?.value.items).toEqual([
+    ...items,
+    { type: "text", text: "\n>   中文选区\n> second line  \n\n" },
+  ])
+  expect(opened).toEqual([])
+  expect(copyButton()).toBeNull()
 })

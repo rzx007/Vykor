@@ -18,13 +18,11 @@ it.each(["native", "mcp"])("packages the %s backend with author edits from an in
       const root = join(temporary, `${backend}-journey`);
       await createPlugin({ dir: root, id: `test.${backend}-journey`, name: `${backend}-journey`, displayName: "我的天气行程", backend });
       const manifestPath = ".vykor-plugin/plugin.json";
-      const desktopPath = "ui/desktop.json";
       const authoredManifest = JSON.parse(await readFile(join(root, manifestPath), "utf8"));
       authoredManifest.introduction = "由作者维护的行程说明。";
-      const authoredDesktop = JSON.parse(await readFile(join(root, desktopPath), "utf8"));
-      const page = authoredDesktop.slots["tools.panel"][0];
+      const page = authoredManifest.views[`${backend}-journey`];
       page.title = "我的行程工作台";
-      const authorEdits = new Map([[manifestPath, authoredManifest], [desktopPath, authoredDesktop]]);
+      const authorEdits = new Map([[manifestPath, authoredManifest]]);
       if (backend === "mcp") {
         const mcpPath = "mcp.json";
         const authoredMcp = JSON.parse(await readFile(join(root, mcpPath), "utf8"));
@@ -46,7 +44,7 @@ it.each(["native", "mcp"])("packages the %s backend with author edits from an in
       expect(validation.status, JSON.stringify(validation.diagnostics)).toBe("valid");
       const manifest = JSON.parse(await readFile(join(root, ".vykor-plugin/plugin.json"), "utf8"));
       expect(manifest.id).toBe(`test.${backend}-journey`);
-      expect(manifest.displayName).toBe("我的天气行程");
+      expect(manifest.name).toBe("我的天气行程");
       const html = await readFile(join(root, "dist/ui/panel.html"), "utf8");
       expect(html).not.toMatch(/<(?:script|link|iframe)\b[^>]*(?:src|href)\s*=/i);
       const { default: JSZip } = await import(/* @vite-ignore */ pathToFileURL(join(root, "node_modules/jszip/lib/index.js")).href);

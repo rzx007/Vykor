@@ -61,6 +61,7 @@ export function createDefaultApplicationServices(
   executionOwner: ExecutionRuntimeOwner,
   hostVersion: string | undefined,
   getSettingsForCwd: (cwd: string) => Promise<Settings>,
+  pageBridge?: () => boolean,
 ) {
   const provider = createDefaultProviderService(ref);
   return {
@@ -77,7 +78,7 @@ export function createDefaultApplicationServices(
     profile: createDefaultProfileService(),
     outputStyle: createDefaultOutputStyleService(),
     projectInit: createDefaultProjectInitService(),
-    plugin: createDefaultPluginService(ref, { hostVersion }),
+    plugin: createDefaultPluginService(ref, { hostVersion, pageBridge }),
     agentPersona: createDefaultAgentPersonaService(),
     hooks: createDefaultHooksService(ref),
     git: createDefaultGitService(),

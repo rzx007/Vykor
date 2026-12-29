@@ -8,7 +8,6 @@ import {
   type DesktopSettingField,
 } from "@vykor/plugin-contracts/desktop";
 import {
-  PLUGIN_APP_MANIFEST_LIMITS,
   PLUGIN_APP_RESOURCE_LIMITS,
 } from "@vykor/plugin-contracts/limits";
 import type { ValidatedNativePlugin } from "../shared/types.js";
@@ -152,23 +151,7 @@ export async function loadDesktopContributions(
     resources: new Map(),
     diagnostics: [],
   };
-  if (!manifest.components.desktop) return result;
-  let parsed;
-  try {
-    const file = await readPluginFileBytes(
-      root,
-      manifest.components.desktop,
-      PLUGIN_APP_MANIFEST_LIMITS.manifestBytes,
-    );
-    parsed = indexDesktopSlots(JSON.parse(file.bytes.toString("utf8")));
-  } catch {
-    result.diagnostics.push({
-      pluginId: manifest.id,
-      code: "desktop_manifest_unreadable",
-      message: "Desktop manifest is unavailable or invalid JSON.",
-    });
-    return result;
-  }
+  const parsed = indexDesktopSlots(manifest);
   result.diagnostics.push(
     ...parsed.diagnostics.map((issue) => ({ ...issue, pluginId: manifest.id })),
   );
@@ -186,18 +169,7 @@ export async function loadDesktopContributions(
     }
     const entry = checked.data;
     const mcpApp = "mcpApp" in entry ? entry.mcpApp : undefined;
-    const capabilities = "component" in entry
-      ? ["nativeComponent" as const, ...(manifest.permissions?.desktop ?? []).filter(cap => cap === "composer.insert")]
-      : entry.capabilities ?? [];
-    if (capabilities.some((cap) => !manifest.permissions?.desktop?.includes(cap))) {
-      result.diagnostics.push({
-        ...location,
-        code: mcpApp ? "plugin_app_invalid_definition" : "desktop_capability_undeclared",
-        message:
-          "Declare explicit contribution capabilities in permissions.desktop.",
-      });
-      continue;
-    }
+    const capabilities = "component" in entry ? ["nativeComponent"] : entry.capabilities ?? [];
     const requiredCapabilities = [
       ...new Set([
         "desktop:render",

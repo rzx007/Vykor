@@ -19,7 +19,7 @@ describe("installed plugin store", () => {
     await updateInstalledPluginStore(file, (store) => {
       store.plugins["user:dev.example.plugin"] = {
         id: "dev.example.plugin", scope: "user", enabled: true, currentVersion: "1",
-        cachePath: "cache", origin: "native", requestedPermissions: [], approvedPermissions: [],
+        cachePath: "cache", requestedPermissions: [], approvedPermissions: [],
         installedAt: "now", updatedAt: "now",
       };
     });
@@ -39,7 +39,7 @@ describe("installed plugin store", () => {
       plugins: {
         legacy: {
           id: "dev.example.legacy", scope, enabled: true, currentVersion: "1", cachePath: "cache",
-          origin: "native", requestedPermissions: [], approvedPermissions: [], installedAt: "now", updatedAt: "now",
+          requestedPermissions: [], approvedPermissions: [], installedAt: "now", updatedAt: "now",
         },
       },
     })));
@@ -50,7 +50,7 @@ describe("installed plugin store", () => {
   it("discovers enabled user and managed installations", async () => {
     await updateInstalledPluginStore(file, (store) => {
       const common = {
-        enabled: true, currentVersion: "1", cachePath: "cache", origin: "native" as const,
+        enabled: true, currentVersion: "1", cachePath: "cache" as const,
         requestedPermissions: [], approvedPermissions: [], installedAt: "now", updatedAt: "now",
       };
       store.plugins["user::dev.example.user"] = { id: "dev.example.user", scope: "user", ...common };

@@ -30,6 +30,10 @@ export function DesktopExtensionsProvider({
   const connection = useSidebarConnection()
   const [hostSnapshot, setHostSnapshot] = useState<DesktopExtensionHostSnapshot | null>(null)
   const [refresh, setRefresh] = useState(0)
+  const [messageActions, setMessageActions] = useState<import("@shared/desktop-extension-types").PluginMessageAction[]>([])
+  useEffect(() => api?.onPageEvent?.(({ bindingId, data }) => {
+    if (!bindingId && "actions" in data && Array.isArray(data.actions)) setMessageActions(data.actions)
+  }), [api])
   const [hostError, setHostError] = useState(false)
   const catalogEpoch = hostSnapshot?.catalogEpoch ?? 0
   const direct = useScopedDesktopCatalog(connection, refresh, catalogEpoch)
@@ -201,6 +205,7 @@ export function DesktopExtensionsProvider({
     <ExtensionContext.Provider
       value={{
         snapshot,
+        messageActions,
         appearanceSnapshot,
         startupAppearance,
         observeCatalog,

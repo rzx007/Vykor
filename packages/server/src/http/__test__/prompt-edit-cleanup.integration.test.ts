@@ -83,7 +83,7 @@ it.each(["earlier retirement", "edit"] as const)("edits after switching models w
     await mkdir(join(sourcePath, "tools"));
     await writeFile(join(sourcePath, "tools", "main.mjs"), "export function registerTools() { return []; }");
     const writeManifest = (version: string) => writeFile(join(sourcePath, ".vykor-plugin", "plugin.json"), JSON.stringify({
-      schemaVersion: 1, id: pluginId, name: "fixture-plugin", version, components: { tools: ["./tools/main.mjs"] },
+      schemaVersion: 3, id: pluginId, name: "fixture-plugin", version, components: { tools: ["./tools/main.mjs"] },
     }));
     const pluginRequest = (path: string, method: string, body: object) => server.app.request(path, {
       method, body: JSON.stringify({ cwd, ...body }), headers: {
@@ -202,7 +202,7 @@ it("keeps the same Agent through failed plugin refreshes, normal replies and an 
   await mkdir(join(sourcePath, ".vykor-plugin"), { recursive: true });
   await mkdir(join(sourcePath, "skills", "optional"), { recursive: true });
   await writeFile(join(sourcePath, ".vykor-plugin", "plugin.json"), JSON.stringify({
-    schemaVersion: 1, id: "fixture.optional", name: "optional", version: "1.0.0", components: { skills: ["./skills/optional"] },
+    schemaVersion: 3, id: "fixture.optional", name: "optional", version: "1.0.0", components: { skills: ["./skills/optional"] },
   }));
   await writeFile(join(sourcePath, "skills", "optional", "SKILL.md"), "---\nname: optional\ndescription: Optional fixture skill\n---\nOptional.\n");
   vi.stubEnv("VYKOR_CONFIG_DIR", join(root, "config"));
@@ -291,7 +291,7 @@ it("keeps the same Agent through failed plugin refreshes, normal replies and an 
     await ordinaryReplyStarted.promise;
     expect(server.store.runs.getRun(ordinary)?.status).toBe("running");
     await writeFile(join(sourcePath, ".vykor-plugin", "plugin.json"), JSON.stringify({
-      schemaVersion: 1, id: "fixture.optional", name: "optional", version: "2.0.0", components: { skills: ["./skills/optional"] },
+      schemaVersion: 3, id: "fixture.optional", name: "optional", version: "2.0.0", components: { skills: ["./skills/optional"] },
     }));
     refresh.mockImplementationOnce(async () => {
       refreshStarted.resolve();

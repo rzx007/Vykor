@@ -159,11 +159,7 @@ it("limits desktop reads and sends the current revision even if the change prece
     await server.application.ready();
     await mkdir(join(source, ".vykor-plugin"), { recursive: true });
     await writeFile(join(source, ".vykor-plugin/plugin.json"), JSON.stringify({
-      schemaVersion: 1, id: pluginId, name: "scoped", version: "1", components: { desktop: "./desktop.json" },
-    }));
-    await writeFile(join(source, "desktop.json"), JSON.stringify({ schemaVersion: 1, slots: {
-      "shell.floating": [{ id: "clock", title: "Clock", html: "./clock.html" }],
-    } }));
+      schemaVersion: 3, id: pluginId, name: "scoped", version: "1", views: { clock: { slot: "shell.floating", title: "Clock", entry: "./clock.html" } } }));
     await writeFile(join(source, "clock.html"), "<!doctype html><title>时钟</title>");
     const installed = await call("/plugins/install-local", instance, { method: "POST", body: JSON.stringify({
       cwd: root, sourcePath: source, scope: "user", approvedPermissions: ["desktop:render"],
@@ -295,12 +291,7 @@ it("reads an approved native composer component through the scoped resource rout
     await server.application.ready();
     await mkdir(join(sourcePath, ".vykor-plugin"), { recursive: true });
     await writeFile(join(sourcePath, ".vykor-plugin/plugin.json"), JSON.stringify({
-      schemaVersion: 1, id: "test.component", name: "component", version: "1", components: { desktop: "./desktop.json" },
-      permissions: { desktop: ["nativeComponent"] },
-    }));
-    await writeFile(join(sourcePath, "desktop.json"), JSON.stringify({ schemaVersion: 1, slots: {
-      "composer.toolbar.right": [{ id: "timer", title: "Timer", component: "./timer.js" }],
-    } }));
+      schemaVersion: 3, id: "test.component", name: "component", version: "1", views: { timer: { slot: "composer.toolbar.right", title: "Timer", component: "./timer.js" } } }));
     const code = "export default function Timer() { return '时钟' }";
     await writeFile(join(sourcePath, "timer.js"), code);
     const install = { cwd: root, sourcePath, scope: "user", approvedPermissions: ["desktop:render"] };
@@ -338,10 +329,7 @@ it("refreshes the desktop catalog on plugin changes and reconnect without record
   try {
     await server.application.ready();
     await mkdir(join(sourcePath, ".vykor-plugin"), { recursive: true });
-    await writeFile(join(sourcePath, ".vykor-plugin/plugin.json"), JSON.stringify({ schemaVersion: 1, id: "test.events", name: "events", version: "1", components: { desktop: "./desktop.json" } }));
-    await writeFile(join(sourcePath, "desktop.json"), JSON.stringify({ schemaVersion: 1, slots: {
-      "appearance.theme": [{ id: "inter", title: "Inter", uiFont: "inter" }],
-    } }));
+    await writeFile(join(sourcePath, ".vykor-plugin/plugin.json"), JSON.stringify({ schemaVersion: 3, id: "test.events", name: "events", version: "1", views: { inter: { slot: "appearance.theme", title: "Inter", uiFont: "inter" } } }));
     const headers = { [PROTOCOL_VERSION_HEADER]: String(CURRENT_PROTOCOL_VERSION),
       "content-type": "application/json", authorization: "Bearer instance" };
     const grant = await server.app.request("/session-access", {

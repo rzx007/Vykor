@@ -93,6 +93,28 @@
     transition: flex-grow 200ms ease-out;
   }
 
+  /* 只移动工具面板的左边缘。100cqw 是整个工作区宽度，100% 是原始分栏宽度。 */
+  .utility-layer {
+    position: absolute;
+    inset-block: 0;
+    right: 0;
+    z-index: 20;
+    width: 100%;
+    overflow: hidden;
+    transition: width 200ms ease-out;
+  }
+
+  .utility-layer[data-expanded="true"] {
+    width: 100cqw;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .utility-layer,
+    [data-panel-animating] > [data-panel] {
+      transition: none;
+    }
+  }
+
   .utility-tab-strip {
     scrollbar-width: none;
   }
@@ -101,10 +123,6 @@
     display: none;
   }
 
-  .utility-tab-title {
-    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 18px), transparent);
-    mask-image: linear-gradient(90deg, #000 calc(100% - 18px), transparent);
-  }
 }
 
 .desktop-terminal .xterm {

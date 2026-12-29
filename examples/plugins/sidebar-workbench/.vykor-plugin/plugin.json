@@ -1,9 +1,18 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 3,
   "id": "example.sidebar-workbench",
-  "name": "sidebar-workbench",
-  "displayName": "创作工作台",
+  "name": "创作工作台",
   "version": "1.0.0",
   "license": "MIT",
-  "components": { "desktop": "./ui/desktop.json" }
+  "views": {
+    "workbench": {
+      "slot": "main.page",
+      "entry": "./ui/workbench.html",
+      "title": "创作工作台",
+      "navigation": {
+        "position": "sidebar",
+        "icon": "layout-dashboard"
+      }
+    }
+  }
 }

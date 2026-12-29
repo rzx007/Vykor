@@ -45,6 +45,7 @@ export function pageCategory(path: string): string {
 }
 
 export type ExtensionHost = {
+  messageActions?: import("@shared/desktop-extension-types").PluginMessageAction[]
   snapshot: DesktopExtensionSnapshot | null
   appearanceSnapshot?: DesktopExtensionSnapshot | null
   startupAppearance?: StartupAppearance | null

@@ -10,7 +10,7 @@
 | [app-resources.ts](./app-resources.ts) | `PluginAppResourceMetadata`、`loadPluginAppResource`、`readPluginAppResource` |
 | [apps.ts](./apps.ts) | 将页面的 `mcpApp` 声明转换为工具后端和资源，核对工具映射、资源归属和安装时声明的权限。 |
 | [desktop-slot-schemas.ts](./desktop-slot-schemas.ts) | 校验各个桌面位置允许的字段、能力组合和取值范围，并统一主题颜色格式。 |
-| [desktop.ts](./desktop.ts) | 读取 `components.desktop` 的位置、字段和包内资源，保留每个文件的 SHA-256。交付前再次核对文件身份和字节。会话标签和工具面板分别声明能力。头部和输入区按钮只能打开同插件已经通过校验的会话标签或工具面板。 |
+| [desktop.ts](./desktop.ts) | 读取 `views` 的位置、字段和包内资源，保留每个文件的 SHA-256。交付前再次核对文件身份和字节。会话标签和工具面板分别声明能力。头部和输入区按钮只能打开同插件已经通过校验的会话标签或工具面板。 |
 | [hooks.ts](./hooks.ts) | `loadNativeHooks` |
 | [mcp.ts](./mcp.ts) | `loadNativeMcpServers` |
 | [safe-files.ts](./safe-files.ts) | `PluginFileReadError`、`readPluginFileBytes` |

@@ -49,7 +49,7 @@ function writeProjectAgentPlugin(cwd: string, suffix: string, model: string): vo
   mkdirSync(agentsDir, { recursive: true });
   writeFileSync(
     join(pluginDir, ".vykor-plugin", "plugin.json"),
-    JSON.stringify({ schemaVersion: 1, id: `dev.vykor.${suffix}`, name: suffix, version: "1.0.0", components: { agents: ["./agents"] } }),
+    JSON.stringify({ schemaVersion: 3, id: `dev.vykor.${suffix}`, name: suffix, version: "1.0.0", components: { agents: ["./agents"] } }),
   );
   writeFileSync(
     join(agentsDir, "reviewer.md"),
@@ -61,7 +61,7 @@ function writeProjectAgentPlugin(cwd: string, suffix: string, model: string): vo
   try { store = JSON.parse(readFileSync(storePath, "utf8")); } catch {}
   store.plugins[`project:${cwd}:dev.vykor.${suffix}`] = {
     id: `dev.vykor.${suffix}`, scope: "user", enabled: true,
-    currentVersion: "1.0.0", cachePath: pluginDir, origin: "native", requestedPermissions: [],
+    currentVersion: "1.0.0", cachePath: pluginDir, requestedPermissions: [],
     approvedPermissions: [], linkedSourcePath: pluginDir, installedAt: "now", updatedAt: "now",
   };
   writeFileSync(storePath, JSON.stringify(store));
@@ -72,7 +72,7 @@ function writeProjectToolPlugin(cwd: string): void {
   mkdirSync(join(pluginDir, ".vykor-plugin"), { recursive: true });
   mkdirSync(join(pluginDir, "tools"), { recursive: true });
   writeFileSync(join(pluginDir, ".vykor-plugin", "plugin.json"), JSON.stringify({
-    schemaVersion: 1,
+    schemaVersion: 3,
     id: "dev.vykor.runtime-tool",
     name: "runtime-tool",
     version: "1.0.0",
@@ -98,7 +98,6 @@ function writeProjectToolPlugin(cwd: string): void {
         enabled: true,
         currentVersion: "1.0.0",
         cachePath: pluginDir,
-        origin: "native",
         requestedPermissions: [],
         approvedPermissions: [],
         linkedSourcePath: pluginDir,
@@ -114,7 +113,7 @@ function writeProjectMcpPlugin(cwd: string): void {
   mkdirSync(join(pluginDir, ".vykor-plugin"), { recursive: true });
   mkdirSync(join(pluginDir, "mcp"), { recursive: true });
   writeFileSync(join(pluginDir, ".vykor-plugin", "plugin.json"), JSON.stringify({
-    schemaVersion: 1,
+    schemaVersion: 3,
     id: "dev.vykor.runtime-mcp",
     name: "runtime-mcp",
     version: "1.0.0",
@@ -135,7 +134,6 @@ function writeProjectMcpPlugin(cwd: string): void {
         enabled: true,
         currentVersion: "1.0.0",
         cachePath: pluginDir,
-        origin: "native",
         requestedPermissions: [],
         approvedPermissions: [],
         linkedSourcePath: pluginDir,
@@ -339,7 +337,6 @@ describe("installed Native Tool activation", () => {
       scope: "user",
       enabled: true,
       currentVersion: "1.0.0",
-      origin: "native",
       requestedPermissions: [],
       approvedPermissions: [],
       installedAt: "now",
@@ -439,7 +436,7 @@ describe("installed Native Tool activation", () => {
     mkdirSync(join(source, ".vykor-plugin"), { recursive: true });
     mkdirSync(join(source, "skills", "digest-skill"), { recursive: true });
     writeFileSync(join(source, ".vykor-plugin", "plugin.json"), JSON.stringify({
-      schemaVersion: 1,
+      schemaVersion: 3,
       id: "dev.vykor.digest-check",
       name: "digest-check",
       version: "1.0.0",
@@ -508,7 +505,7 @@ describe("installed Native Tool activation", () => {
     mkdirSync(join(source, ".vykor-plugin"), { recursive: true });
     mkdirSync(join(source, "skills", "linked-snapshot-skill"), { recursive: true });
     writeFileSync(join(source, ".vykor-plugin", "plugin.json"), JSON.stringify({
-      schemaVersion: 1,
+      schemaVersion: 3,
       id: "dev.vykor.linked-snapshot",
       name: "linked-snapshot",
       version: "1.0.0",
@@ -579,7 +576,6 @@ describe("installed Native Tool activation", () => {
         version: "1.0.0",
         behaviorDigest: await computePluginBehaviorDigest(join(tempRoot, "cache", "runtime-tool")),
         scope: "user",
-        origin: "native",
         nativeToolEntries: ["plugin:dev.vykor.runtime-tool:tool:./tools/index.mjs"],
       });
     expect(discovery.pluginCapabilityInventory.nativeToolEntries.get(

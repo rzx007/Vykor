@@ -23,7 +23,6 @@ const plugin = {
   description: "检查代码质量",
   version: "1.0.0",
   scope: "user" as const,
-  origin: "native" as const,
   capabilities: ["skills" as const],
   icon: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF9sAAAAASUVORK5CYII=",
 }

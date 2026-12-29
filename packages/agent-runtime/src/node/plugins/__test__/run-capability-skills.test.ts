@@ -34,7 +34,7 @@ it("keeps baseline Skills and selects only the current Run's plugin summaries", 
       discovery: { skillRegistry, plugins: [], agentDefinitions: [], warnings: [], mcpServers: {},
         pluginCapabilityInventory: {
           plugins: new Map(["one", "two"].map((pluginId) => [pluginId, {
-            pluginId, displayName: pluginId, description: "", version: "1.0.0", scope: "user", origin: "native",
+            pluginId, displayName: pluginId, description: "", version: "1.0.0", scope: "user",
             skillNames: [], agentNames: [], mcpServerIds: [], nativeToolEntries: [],
           }])),
           skills: new Map([["overlap", { pluginId: "one", path: "/plugin/overlap/SKILL.md" }], ["foreign", { pluginId: "two", path: "/plugin/foreign/SKILL.md" }]]),

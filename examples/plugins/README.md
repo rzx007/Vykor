@@ -10,3 +10,5 @@
 | [Text Inspector](text-inspector/README.md) | 右侧应用菜单或文本检查工具结果 | 传入工具的文本和该次结果 |
 
 每个示例有独立的插件根清单和使用说明。新增示例放在单独目录。
+
+[聊天辅助台](./im-assistant/README.md) 演示按需使用模型和助手。[消息操作](./message-actions/README.md) 演示页面与后台服务如何共享一条消息的临时引用。这两类示例需要从可信本地目录安装。

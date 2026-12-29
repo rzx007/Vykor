@@ -1,0 +1,10 @@
+{
+  "methods": {
+    "has": {
+      "input": {
+        "message": "visibleMessage"
+      },
+      "output": "boolean"
+    }
+  }
+}

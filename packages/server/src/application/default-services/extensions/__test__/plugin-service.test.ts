@@ -84,9 +84,8 @@ function crc32(bytes: Buffer): number {
 
 it("previews, approves and publishes desktop-only ZIPs through the archive service", async () => {
   const archivePath = await writeArchive("desktop.zip", {
-    ".vykor-plugin/plugin.json": JSON.stringify({ schemaVersion: 1, id: "example.desktop", name: "desktop",
-      version: "1", components: { desktop: "./desktop.json" } }),
-    "desktop.json": JSON.stringify({ schemaVersion: 1, slots: { "shell.floating": [{ id: "clock", title: "Clock", html: "./clock.html" }] } }),
+    ".vykor-plugin/plugin.json": JSON.stringify({ schemaVersion: 3, id: "example.desktop", name: "desktop",
+      version: "1", views: { clock: { slot: "shell.floating", title: "Clock", entry: "./clock.html" } } }),
     "clock.html": "<p>Clock</p>",
   });
   const plugins = service();
@@ -103,11 +102,8 @@ it("previews, approves and publishes desktop-only ZIPs through the archive servi
 it("lets a desktop ZIP keep its summary while withdrawing content on reimport", async () => {
   const capabilities = ["session.readSummary", "session.readContent"];
   const archivePath = await writeArchive("records.zip", {
-    ".vykor-plugin/plugin.json": JSON.stringify({ schemaVersion: 1, id: "example.records", name: "records", version: "1",
-      components: { desktop: "./desktop.json" }, permissions: { desktop: capabilities } }),
-    "desktop.json": JSON.stringify({ schemaVersion: 1, slots: {
-      "conversation.view": [{ id: "view", title: "记录", html: "./records.html", capabilities }],
-    } }),
+    ".vykor-plugin/plugin.json": JSON.stringify({ schemaVersion: 3, id: "example.records", name: "records", version: "1",
+      views: { view: { slot: "conversation.view", title: "记录", entry: "./records.html", permissions: capabilities } } }),
     "records.html": "<p>记录</p>",
   });
   const plugins = service();
@@ -165,7 +161,7 @@ async function writeArchive(name: string, files: Record<string, string>): Promis
 async function writeNativeArchive(name = "plugin.zip", overrides: Record<string, string> = {}): Promise<string> {
   return await writeArchive(name, {
     ".vykor-plugin/plugin.json": JSON.stringify({
-      schemaVersion: 1,
+      schemaVersion: 3,
       id: "dev.vykor.archive",
       name: "archive",
       version: "1.0.0",
@@ -211,7 +207,7 @@ async function writeTarArchive(
 async function writeNativeTarArchive(name: string, gzip = false): Promise<string> {
   return await writeTarArchive(name, {
     ".vykor-plugin/plugin.json": JSON.stringify({
-      schemaVersion: 1,
+      schemaVersion: 3,
       id: "dev.vykor.archive",
       name: "archive",
       version: "1.0.0",
@@ -223,7 +219,7 @@ async function writeNativeTarArchive(name: string, gzip = false): Promise<string
 
 function permissionManifest(version: string, includeNetwork = false): string {
   return JSON.stringify({
-    schemaVersion: 1,
+    schemaVersion: 3,
     id: "dev.vykor.archive",
     name: "archive",
     version,
@@ -265,7 +261,7 @@ describe("default plugin service user scope", () => {
       author: { name: "Example" }, homepage: "https://example.test",
     };
     const archive = await writeNativeArchive("presentation.zip", {
-      ".vykor-plugin/plugin.json": JSON.stringify({ schemaVersion: 1, id: "dev.vykor.archive", name: "archive", version: "1.0.0",
+      ".vykor-plugin/plugin.json": JSON.stringify({ schemaVersion: 3, id: "dev.vykor.archive", name: "archive", version: "1.0.0",
         ...presentation, metadata: { privateSetting: "must-not-leak" }, components: { tools: ["./tools/not-executed.js"] } }),
     });
     await installPreviewedArchive(archive);
@@ -278,7 +274,7 @@ describe("default plugin service user scope", () => {
     await mkdir(join(pluginDir, ".vykor-plugin"), { recursive: true });
     await mkdir(join(pluginDir, "skills", "unverifiable"), { recursive: true });
     await writeFile(join(pluginDir, ".vykor-plugin", "plugin.json"), JSON.stringify({
-      schemaVersion: 1,
+      schemaVersion: 3,
       id: "dev.example.unverifiable",
       name: "unverifiable",
       version: "1.0.0",
@@ -292,7 +288,6 @@ describe("default plugin service user scope", () => {
         enabled: true,
         currentVersion: "1.0.0",
         cachePath: pluginDir,
-        origin: "native",
         requestedPermissions: [],
         approvedPermissions: [],
         installedAt: "now",
@@ -361,7 +356,7 @@ describe("default plugin service user scope", () => {
   it("marks unsupported component warnings as degraded", async () => {
     await installPreviewedArchive(await writeNativeArchive("warning-list.zip", {
       ".vykor-plugin/plugin.json": JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 3,
         id: "dev.vykor.archive",
         name: "archive",
         version: "1.0.0",
@@ -423,13 +418,11 @@ describe("default plugin service user scope", () => {
 describe("default plugin service archive imports", () => {
   it("preserves App approval through immutable archive installation", async () => {
     const archivePath = await writeNativeArchive("apps.zip", {
-      ".vykor-plugin/plugin.json": JSON.stringify({ schemaVersion: 1,
+      ".vykor-plugin/plugin.json": JSON.stringify({ schemaVersion: 3,
         id: "dev.vykor.archive", name: "archive", version: "1.0.0",
-        components: { tools: ["./tools/not-executed.js"], desktop: "./ui/desktop.json" } }),
-      "ui/desktop.json": JSON.stringify({ schemaVersion: 1, slots: {
-        "conversation.view": [{ id: "panel", title: "Archive", html: "./ui/app.html",
-          mcpApp: { tools: [{ tool: "ArchiveTool", visibility: ["app"] }] } }],
-      } }),
+        components: { tools: ["./tools/not-executed.js"] },
+        views: { panel: { slot: "conversation.view", title: "Archive", entry: "./ui/app.html",
+          mcpApp: { tools: [{ tool: "ArchiveTool", visibility: ["app"] }] } } } }),
       "ui/app.html": "<!doctype html><script>throw new Error('not executed')</script>",
     });
     const plugins = service();
@@ -459,7 +452,7 @@ describe("default plugin service archive imports", () => {
 
   it("rejects retired UI archives before reading their definition or asking for approval", async () => {
     const archivePath = await writeNativeArchive("broken-ui.zip", {
-      ".vykor-plugin/plugin.json": JSON.stringify({ schemaVersion: 1,
+      ".vykor-plugin/plugin.json": JSON.stringify({ schemaVersion: 3,
         id: "dev.vykor.archive", name: "archive", version: "1.0.0",
         components: { ui: ["./ui/manifest.json"] } }),
       "ui/manifest.json": "{",
@@ -475,7 +468,7 @@ describe("default plugin service archive imports", () => {
     const cachePath = join(root, "retired");
     await mkdir(join(cachePath, ".vykor-plugin"), { recursive: true });
     await writeFile(join(cachePath, ".vykor-plugin", "plugin.json"), JSON.stringify({
-      schemaVersion: 1, id, name: "retired", version: "1", components: { ui: ["./ui.json"], tools: ["./tool.js"] },
+      schemaVersion: 3, id, name: "retired", version: "1", components: { ui: ["./ui.json"], tools: ["./tool.js"] },
     }));
     await writeFile(join(cachePath, "ui.json"), "{}");
     await writeFile(join(cachePath, "tool.js"), "throw new Error('retired tool ran')");
@@ -484,7 +477,7 @@ describe("default plugin service archive imports", () => {
     const storePath = getInstalledPluginStorePath();
     await updateInstalledPluginStore(storePath, (store) => {
       store.plugins[`user::${id}`] = {
-        id, currentVersion: "1", scope: "user", enabled: true, origin: "native",
+        id, currentVersion: "1", scope: "user", enabled: true,
         installedAt: "original", updatedAt: "original", cachePath, behaviorDigest,
         requestedPermissions: permissions, approvedPermissions: permissions,
       };
@@ -562,7 +555,7 @@ describe("default plugin service archive imports", () => {
   it("rejects missing and unknown permission approvals before store mutation", async () => {
     const archive = await writeNativeArchive("permissions.zip", {
       ".vykor-plugin/plugin.json": JSON.stringify({
-        schemaVersion: 1, id: "dev.vykor.archive", name: "archive", version: "1.0.0",
+        schemaVersion: 3, id: "dev.vykor.archive", name: "archive", version: "1.0.0",
         permissions: { process: ["spawn"] },
         components: { tools: [{ entry: "./tools/not-executed.js", permissions: ["process.spawn"] }] },
       }),
@@ -706,7 +699,7 @@ describe("default plugin service archive imports", () => {
     await updateInstalledPluginStore(getInstalledPluginStorePath(), (store) => {
       store.plugins["managed::dev.vykor.archive"] = {
         id: "dev.vykor.archive", scope: "managed", enabled: true, currentVersion: "1.0.0",
-        cachePath: join(root, "managed-cache"), origin: "native", requestedPermissions: [], approvedPermissions: [],
+        cachePath: join(root, "managed-cache"), requestedPermissions: [], approvedPermissions: [],
         installedAt: "now", updatedAt: "now",
       };
     });
@@ -721,7 +714,7 @@ describe("default plugin service archive imports", () => {
     const before = await resolverRoots();
     const archive = await writeNativeArchive("invalid.zip", {
       ".vykor-plugin/plugin.json": JSON.stringify({
-        schemaVersion: 1, id: "dev.vykor.archive", name: "archive", version: "1.0.0",
+        schemaVersion: 3, id: "dev.vykor.archive", name: "archive", version: "1.0.0",
         components: { skills: ["./missing"] },
       }),
     });
@@ -742,7 +735,7 @@ describe("default plugin service archive imports", () => {
   it("keeps warning-level unsupported diagnostics visible while allowing installation", async () => {
     const archive = await writeNativeArchive("warning.zip", {
       ".vykor-plugin/plugin.json": JSON.stringify({
-        schemaVersion: 1, id: "dev.vykor.archive", name: "archive", version: "1.0.0",
+        schemaVersion: 3, id: "dev.vykor.archive", name: "archive", version: "1.0.0",
         components: { workflows: ["./workflows/workflow.yml"] },
       }),
       "workflows/workflow.yml": "name: unsupported-but-safe\n",

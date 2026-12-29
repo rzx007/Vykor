@@ -89,9 +89,6 @@
       "@vykor/personalization": [
         "../../packages/personalization/src/index.ts"
       ],
-      "@vykor/plugin-converters": [
-        "../../packages/plugin-converters/src/index.ts"
-      ],
       "@vykor/plugin-sources": [
         "../../packages/plugin-sources/src/index.ts"
       ],

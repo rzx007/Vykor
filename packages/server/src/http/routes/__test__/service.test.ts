@@ -14,7 +14,7 @@ function archiveUpload(metadata: Record<string, unknown>, filename = "plugin.zip
 
 const previousPlugin: InstalledPluginRecord = {
   id: "dev.example.plugin", scope: "user", enabled: true, currentVersion: "1.0.0",
-  cachePath: "C:/plugin-cache", origin: "native", requestedPermissions: [], approvedPermissions: [],
+  cachePath: "C:/plugin-cache", requestedPermissions: [], approvedPermissions: [],
   installedAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
 };
 

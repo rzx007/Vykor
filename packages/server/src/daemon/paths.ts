@@ -10,6 +10,7 @@ export interface DaemonRegistry {
   url: string;
   pid: number;
   token: string;
+  hostToken?: string;
   storePath: string;
   startedAt: number;
   version: string;
@@ -22,6 +23,7 @@ export function createDaemonRegistryEntry(input: {
   url: string;
   pid: number;
   token: string;
+  hostToken?: string;
   storePath: string;
   version: string;
   executionSurface: DaemonExecutionSurface;
@@ -33,6 +35,7 @@ export function createDaemonRegistryEntry(input: {
     url: input.url,
     pid: input.pid,
     token: input.token,
+    ...(input.hostToken && { hostToken: input.hostToken }),
     storePath: input.storePath,
     startedAt: input.startedAt ?? Date.now(),
     version: input.version,

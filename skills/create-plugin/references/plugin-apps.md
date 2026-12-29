@@ -2,15 +2,15 @@
 
 MCP Apps 是页面与宿主之间的标准交互协议。页面使用官方 App SDK 请求工具、接收结果和引用选区，宿主按插槽展示页面、核对授权并转交请求。
 
-根清单保持 `schemaVersion: 1`，通过 `components.desktop: "./ui/desktop.json"` 指向桌面声明。桌面声明也用版本 1。把页面放在 `slots["conversation.view"]` 或 `slots["tools.panel"]`，并在需要调用工具或接收结果的条目中添加 `mcpApp`。默认工程通过 `scripts/create-plugin.mjs --backend native|mcp` 选择后台，两版共用业务代码与页面。
+根清单使用 `schemaVersion: 3`。页面 ID 是 `views` 的键，条目的 `slot` 使用 `conversation.view` 或 `tools.panel`，并在需要调用工具或接收结果的条目中添加 `mcpApp`。默认工程通过 `scripts/create-plugin.mjs --backend native|mcp` 选择后台，两版共用业务代码与页面。
 
 ## 两种后台的制作与运行流程
 
 | 项目 | Native Tool＋MCP Apps | MCP 服务＋MCP Apps |
 | --- | --- | --- |
 | 后台接口 | Vykor 的 registerTools / invoke | 标准 MCP 的工具和资源接口 |
-| 根清单组件 | components.tools 和 components.desktop | components.mcpServers 和 components.desktop |
-| 页面来源 | 页面条目的 html 指向包内离线 HTML | mcpApp.server 的 resources/read 返回 HTML |
+| 根清单组件 | components.tools 和 views | components.mcpServers 和 views |
+| 页面来源 | 页面条目的 entry 指向包内离线 HTML | mcpApp.server 的 resources/read 返回 HTML |
 | 工具关联 | mcpApp.tools 中的 tool、visibility 和 showResult | MCP 工具的 _meta.ui.resourceUri 与页面声明匹配 |
 | 页面数据 | metadata.appData，由宿主转换 | MCP 结果 structuredContent |
 | 执行进程 | 原 Tool Host 子进程 | MCP 服务进程；模板通过 stdio 启动 |
@@ -18,7 +18,7 @@ MCP Apps 是页面与宿主之间的标准交互协议。页面使用官方 App 
 ### Native Tool＋MCP Apps
 
 1. 实现 `registerTools`，返回真实工具名、inputSchema 和 invoke。根清单声明工具入口。
-2. 在插槽条目中声明 `id`、`title`、包内 `html` 和 `mcpApp.tools`。工具项用注册名 `tool` 和来源 `visibility`。给模型可见工具添加 `showResult: true`，让页面收到 Agent 的成功结果。参数来自真实注册。
+2. 在插槽条目中声明 `slot`、`title`、包内 `entry` 和 `mcpApp.tools`。工具项用注册名 `tool` 和来源 `visibility`。给模型可见工具添加 `showResult: true`，让页面收到 Agent 的成功结果。参数来自真实注册。
 3. 构建离线页面和 Native 工具，安装时批准页面及实际工具所需权限。
 4. 宿主读取包内 HTML，在右侧沙箱运行；页面使用官方 App SDK。
 5. 页面调用路径为页面 → 宿主校验 → Native 适配 → Tool Host／Guard → invoke → 业务代码。

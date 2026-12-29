@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type RefObject } from "react"
-import { Copy, MessageCirclePlus, StickyNote } from "lucide-react"
+import { AppendPromptContext } from "../../conversation-page/composer/composer-history"
+import { composerDocument } from "@renderer/stores/desktop-session/composer-document"
+import { useContext, useEffect, useRef, useState, type RefObject } from "react"
+import { Copy, Quote, MessageCirclePlus, StickyNote } from "lucide-react"
 import { toast } from "@renderer/lib/toast"
 import { Button } from "@renderer/components/ui/button"
 import { Popover, PopoverContent } from "@renderer/components/ui/popover"
@@ -16,13 +18,14 @@ export function SideChatSelectionActions({
   sourceId: string | null
   viewportRef: RefObject<HTMLDivElement | null>
 }): React.JSX.Element | null {
+  const append = useContext(AppendPromptContext)
   const { openSideChat } = useMainLayout()
   const [savingNote, setSavingNote] = useState(false)
   const noteSavePending = useRef(false)
   const [selection, setSelection] = useState<{
     sourceId: string
     text: string
-    rect: DOMRect
+    range: Range
   } | null>(null)
   // Keep the drag through transcript rerenders; the release's click is part of it.
   const gesture = useRef({ dragging: false, releaseClick: false })
@@ -38,7 +41,7 @@ export function SideChatSelectionActions({
       setSelection({
         sourceId,
         text: selected.text,
-        rect: selected.range.getBoundingClientRect(),
+        range: selected.range.cloneRange(),
       })
     }
     const down = (event: MouseEvent): void => {
@@ -86,12 +89,16 @@ export function SideChatSelectionActions({
       }}
     >
       <PopoverContent
-        anchor={{ getBoundingClientRect: () => selection.rect }}
-        side="top"
+        anchor={{
+          contextElement: viewportRef.current ?? undefined,
+          getBoundingClientRect: () => selection.range.getBoundingClientRect(),
+        }}
+        side="bottom"
+        sideOffset={6}
         align="start"
         initialFocus={false}
         finalFocus={false}
-        className="w-auto max-w-[calc(100vw-24px)] flex-row flex-wrap items-center gap-0.5 rounded-2xl bg-popover/60 p-1.5 backdrop-blur-xl"
+        className="w-auto max-w-[calc(100vw-24px)] flex-row flex-wrap items-center gap-0.5 rounded-2xl bg-popover p-1"
       >
         <Button
           type="button"
@@ -109,6 +116,24 @@ export function SideChatSelectionActions({
           <Copy />
           复制内容
         </Button>
+        {append && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            shape="pill"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              const text = selection.text.split(/\r?\n/).map((line) => "> " + line).join("\n")
+              append(composerDocument([{ type: "text", text: text + "\n\n" }]))
+              window.getSelection()?.removeAllRanges()
+              setSelection(null)
+            }}
+          >
+            <Quote data-icon="inline-start" />
+            引用到输入框
+          </Button>
+        )}
         {window.desktop?.notes?.create && <Button
           type="button"
           variant="ghost"

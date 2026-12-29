@@ -422,7 +422,7 @@ export async function dispatchSessionCommand(
           ...listed.plugins.map(
             (plugin) =>
               `- ${plugin.identity.id} (${plugin.identity.name}@${plugin.identity.version}) ` +
-              `[${plugin.origin}/${plugin.scope}/${plugin.enabled ? "enabled" : "disabled"}/${plugin.activation}] ` +
+              `[${plugin.scope}/${plugin.enabled ? "enabled" : "disabled"}/${plugin.activation}] ` +
               Object.entries(plugin.inventory).map(([kind, count]) => `${kind}=${count}`).join(" ") +
               plugin.diagnostics.map((item) => `\n  ! ${item.code}: ${item.message}`).join(""),
           ),

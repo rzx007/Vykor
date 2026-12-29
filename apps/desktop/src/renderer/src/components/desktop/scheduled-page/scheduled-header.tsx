@@ -52,20 +52,17 @@ export function ScheduledHeader({
       >
         <div className={cn("min-w-0", !compact && "w-full max-w-136")}>
           <h1
-            className={cn(
-              "leading-tight font-normal tracking-[-0.015em] text-foreground",
-              compact ? "text-[1.25rem]" : "mt-6 text-[1.75rem]"
-            )}
+            className="text-xl leading-tight font-semibold text-foreground"
           >
             已安排的任务
           </h1>
           <p
             className={cn(
               "text-muted-foreground",
-              compact ? "text-ui-small mt-0.5" : "mt-2 text-base leading-6"
+              compact ? "text-ui-small mt-0.5" : "mt-2 text-sm leading-5"
             )}
           >
-            让 ChatGPT 安排任务、设置提醒或监测更新。
+            让 Vykor 安排任务、设置提醒或监测更新。
           </p>
         </div>
 

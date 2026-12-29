@@ -17,7 +17,7 @@ node examples/plugins/session-records/build.mjs
 
 ## 声明和授权
 
-根清单的 `components.desktop` 指向 [ui/desktop.json](./ui/desktop.json)。按钮的 `targetId` 引用同插件的视图。每个视图能做的事取决于自身 `capabilities` 和安装时批准的能力。
+[根清单](./.vykor-plugin/plugin.json) 的 `views` 按 ID 声明视图和按钮。按钮的 `targetId` 引用同插件的视图。每个视图能做的事取决于自身 `capabilities` 和安装时批准的能力。
 
 示例保留了 `component` 模块声明、[模板选择](./ui/templates.js)和[计时器](./ui/timer.js)，供后续隔离执行方案使用。当前桌面隐藏这些入口并拒绝挂载，不在主页面运行插件 JavaScript。输入框上方的按钮和原有隔离记录页可继续使用；`nativeComponent` 授权不会解除这项限制。
 

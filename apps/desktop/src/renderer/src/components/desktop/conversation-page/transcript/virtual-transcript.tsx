@@ -9,6 +9,7 @@ import {
 import {
   defaultRangeExtractor,
   elementScroll,
+  observeElementRect,
   useVirtualizer,
   type Range,
   type Virtualizer,
@@ -46,7 +47,7 @@ export function VirtualTranscript(props: Props) {
     return (
       <div className="flex min-w-0 flex-col gap-6 pt-7 pb-5">
         {props.rows.map((row, index) => (
-          <div key={row.id} className="flex min-w-0 flex-col gap-6">
+          <div key={row.id} className="flex min-w-0 flex-col gap-3">
             {props.renderRow(index)}
           </div>
         ))}
@@ -168,11 +169,20 @@ function VirtualTranscriptViewport({
     },
     [state, rows, scheduleFollow]
   )
+  // 长回复可能独占整个视口。窗口变矮时可见行不变，虚拟列表不会通知 onChange。
+  const observeViewport = useCallback<
+    Virtualizer<HTMLDivElement, HTMLDivElement>["options"]["observeElementRect"]
+  >((instance, notify) => observeElementRect(instance, (rect) => {
+    const previousHeight = instance.scrollRect?.height
+    notify(rect)
+    if (initialized.current && rect.height !== previousHeight) scheduleFollow(instance)
+  }), [scheduleFollow])
   // 此组件已用 use no memo 退出自动缓存，实例只在此组件及其回调中使用。
   // eslint-disable-next-line react-hooks/incompatible-library -- TanStack 的可变实例需要读取当前测量结果。
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: rows.length,
     getScrollElement: () => state.viewportRef.current,
+    observeElementRect: observeViewport,
     scrollToFn,
     getItemKey,
     estimateSize,
@@ -250,7 +260,7 @@ function VirtualTranscriptViewport({
           data-index={item.index}
           data-transcript-row={rows[item.index]!.id}
           ref={virtualizer.measureElement}
-          className="absolute top-0 left-0 flex w-full min-w-0 flex-col gap-6"
+          className="absolute top-0 left-0 flex w-full min-w-0 flex-col gap-3"
         >
           <TranscriptRowContext value={rows[item.index]!.id}>
             {renderRow(item.index)}

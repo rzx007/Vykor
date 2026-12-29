@@ -102,6 +102,7 @@
   --shadow-composer: var(--composer-shadow);
   --shadow-workspace: var(--workspace-shadow);
   --shadow-control: var(--control-shadow);
+  --shadow-floating: var(--floating-shadow);
 
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
@@ -113,7 +114,8 @@
 :root {
   color-scheme: light;
   --annotation: oklch(0.56 0.17 42);
-  --control-shadow: 0 2px 8px oklch(0.145 0 0 / 4%);
+  --control-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+  --floating-shadow: 0 2px 5px rgb(0 0 0 / 4%), 0 8px 24px rgb(0 0 0 / 8%);
   --ui-font-size: 14px;
   /* 中文辅助文字保留 12px 下限，缩小界面字号时也不继续压缩笔画。 */
   --ui-font-size-caption: max(12px, calc(var(--ui-font-size) - 3px));
@@ -125,7 +127,8 @@
   --ui-font-size-2xl: calc(var(--ui-font-size) + 10px);
   --ui-font-size-display: calc(var(--ui-font-size) + 12px);
   /* 对话正文是阅读主体：字号与行高比控件更舒展，长篇中文更容易连续阅读。 */
-  --chat-font-size: calc(var(--ui-font-size) + 2px);
+  --chat-font-size: var(--ui-font-size-lg);
+  --sidebar-row-height: max(34px, calc(var(--ui-font-size-lg) + 16px));
   --chat-line-height: 1.7;
   --chat-paragraph-gap: 0.8em;
   --chat-content-width: 48rem;
@@ -182,9 +185,9 @@
   --user-message: var(--muted);
   --user-message-bubble: color-mix(in oklab, var(--primary) 10%, var(--background));
   --file-link: var(--primary);
-  --composer-shadow: 0 -8px 22px oklch(0.145 0 0 / 3.5%), 0 4px 12px oklch(0.145 0 0 / 5%);
+  --composer-shadow: 0 1px 3px rgb(0 0 0 / 4%);
   --workspace-shadow: -4px -2px 18px oklch(0.145 0 0 / 3%), -0px 0 10px oklch(0.145 0 0 / 2%);
-  --workspace-top-shadow: -4px -4px 14px oklch(0.145 0 0 / 10%), 0 -1px 4px oklch(0.145 0 0 / 8%);
+  --workspace-top-shadow: 0 -2px 8px rgb(0 0 0 / 4%);
   /* 玻璃层的细颗粒：只叠在外壳上，避免大面积半透明看起来是一块纯色。 */
   --glass-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23g)' opacity='0.05'/%3E%3C/svg%3E");
 
@@ -212,7 +215,8 @@
 
 .dark {
   --annotation: oklch(0.77 0.13 48);
-  --control-shadow: 0 2px 8px oklch(0 0 0 / 16%);
+  --control-shadow: 0 1px 3px rgb(0 0 0 / 12%);
+  --floating-shadow: 0 2px 6px rgb(0 0 0 / 18%), 0 10px 28px rgb(0 0 0 / 22%);
   color-scheme: dark;
   --background: #1a202a;
   --foreground: #f2f2f2;

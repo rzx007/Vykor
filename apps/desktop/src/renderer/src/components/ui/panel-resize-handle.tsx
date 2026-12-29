@@ -5,6 +5,7 @@ import { cn } from "@renderer/lib/utils"
 
 type PanelResizeHandleProps = {
   label: string
+  disabled?: boolean
   className?: string
   onPointerDown?: React.PointerEventHandler<HTMLDivElement>
   groupRef?: RefObject<GroupImperativeHandle | null>
@@ -13,6 +14,7 @@ type PanelResizeHandleProps = {
 
 export function PanelResizeHandle({
   label,
+  disabled,
   className,
   onPointerDown,
   groupRef,
@@ -22,7 +24,7 @@ export function PanelResizeHandle({
   const previousLayoutRef = useRef<Layout | null>(null)
 
   useEffect(() => {
-    if (!groupRef) return
+    if (disabled || !groupRef) return
     const element = elementRef.current
     if (!element) return
     const doc = element.ownerDocument
@@ -84,10 +86,11 @@ export function PanelResizeHandle({
       doc.removeEventListener("keydown", cancel, true)
       doc.removeEventListener("dblclick", resetFromHitTarget)
     }
-  }, [groupRef, onReset])
+  }, [disabled, groupRef, onReset])
 
   return (
     <Separator
+      disabled={disabled}
       elementRef={elementRef}
       aria-label={label}
       onPointerDown={onPointerDown}
@@ -97,6 +100,7 @@ export function PanelResizeHandle({
         "relative z-40 w-px bg-transparent outline-none after:pointer-events-none after:absolute after:inset-y-0 after:left-1/2 after:w-px after:-translate-x-1/2 after:content-['']",
         "after:bg-linear-to-b after:from-transparent after:via-border after:to-transparent",
         "hover:after:via-primary focus-visible:after:via-primary data-[separator=active]:after:via-primary",
+        disabled && "invisible",
         className
       )}
     />

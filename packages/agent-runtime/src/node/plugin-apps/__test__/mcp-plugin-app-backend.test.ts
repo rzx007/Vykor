@@ -13,7 +13,7 @@ const roots: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
 const definition = { id: "notes", kind: "mcp-server" as const, server: "notes" };
-const metadata: NativeAppMetadata = { declaredManifest: "./ui/desktop.json", definitionDigest: "definition-digest", resources: [],
+const metadata: NativeAppMetadata = { declaredManifest: "./.vykor-plugin/plugin.json", definitionDigest: "definition-digest", resources: [],
   definition: { schemaVersion: 1, backends: [definition], surfaces: [
     { id: "notes", title: "Notes", backend: "notes", resourceUri: "ui://notes/panel.html", availability: "session" },
   ] } };

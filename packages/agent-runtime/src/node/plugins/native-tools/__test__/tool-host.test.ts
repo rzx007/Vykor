@@ -37,7 +37,7 @@ function writePlugin(moduleSource: string, id = "dev.vykor.runtime-tool") {
   mkdirSync(join(root, ".vykor-plugin"), { recursive: true });
   mkdirSync(join(root, "tools"), { recursive: true });
   writeFileSync(join(root, ".vykor-plugin", "plugin.json"), JSON.stringify({
-    schemaVersion: 1,
+    schemaVersion: 3,
     id,
     name: id.split(".").at(-1),
     version: "1.0.0",

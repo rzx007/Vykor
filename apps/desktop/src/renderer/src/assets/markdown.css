@@ -50,7 +50,7 @@
     --markdown-quote-margin: 0.8em 0;
     --markdown-quote-padding: 0.15rem;
     --markdown-quote-style: normal;
-    --markdown-quote-border: 1px;
+    --markdown-quote-border: 2px;
     --markdown-paragraph-gap: var(--chat-paragraph-gap);
     --markdown-prose-width: min(100%, var(--chat-prose-width));
     --markdown-inline-size: 0.9em;
@@ -233,11 +233,25 @@
     padding-inline-start: 1.4em;
   }
 
+  .desktop-streamdown [data-streamdown="ordered-list"] {
+    list-style-type: decimal;
+    padding-inline-start: 1.8em;
+  }
+
+  .desktop-streamdown [data-streamdown="unordered-list"] {
+    list-style-type: disc;
+  }
+
+  .desktop-streamdown [data-streamdown="list-item"]::marker {
+    color: var(--ui-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
   .desktop-streamdown [data-streamdown="list-item"] {
     display: list-item;
     margin-block: var(--markdown-list-item-margin);
     padding-block: var(--markdown-list-item-padding);
-    padding-inline-start: 0.3em;
+    padding-inline-start: 0.15em;
   }
 
   .desktop-streamdown [data-streamdown="list-item"] > p {
@@ -301,15 +315,38 @@
 
   .desktop-streamdown [data-streamdown="table-wrapper"] > div:first-child:not(:last-child) {
     position: absolute;
-    top: -0.25rem;
+    top: 0;
     right: 0;
     z-index: 1;
     gap: 0.125rem;
-    transform: translateY(-100%);
+    transform: translateY(-85%);
+    padding: 0.125rem;
+    border-radius: 0.625rem;
+    background: var(--popover);
+    box-shadow: var(--floating-shadow);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .desktop-streamdown [data-streamdown="table-wrapper"]:not(:hover, :focus-within)
+      > div:first-child:not(:last-child) {
+      pointer-events: none;
+      opacity: 0;
+    }
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    .desktop-streamdown [data-streamdown="table-wrapper"] > div:first-child:not(:last-child) {
+      position: static;
+      transform: none;
+      box-shadow: none;
+      background: transparent;
+    }
   }
 
   .desktop-streamdown [data-streamdown="table-wrapper"] > div:last-child {
     max-width: 100%;
+    max-height: none !important; /* 覆盖 Streamdown 的内联高度，长表格随对话滚动。 */
+    overscroll-behavior-x: contain;
     overflow-x: auto;
     overflow-y: hidden;
     border: 0;
@@ -319,7 +356,7 @@
 
   .desktop-streamdown [data-streamdown="table-wrapper"] table {
     width: 100%;
-    min-width: 34rem;
+    border: 0;
     border-collapse: collapse;
     color: var(--content-foreground);
     font-size: var(--markdown-table-size);
@@ -327,13 +364,27 @@
   }
 
   .desktop-streamdown [data-streamdown="table-wrapper"] thead {
-    border-bottom: 1px solid color-mix(in oklab, var(--border) 86%, transparent);
+    background: transparent;
+    border-bottom: 1px solid var(--workspace-border);
+  }
+
+  .desktop-streamdown [data-streamdown="table-wrapper"] :is(tr, tbody, td, th) {
+    border: 0;
+    background: transparent;
+  }
+
+  .desktop-streamdown [data-streamdown="table-wrapper"] :is(th, td):first-child {
+    padding-inline-start: 0;
+  }
+
+  .desktop-streamdown [data-streamdown="table-wrapper"] :is(th, td):last-child {
+    padding-inline-end: 0;
   }
 
   .desktop-streamdown [data-streamdown="table-wrapper"] th {
     padding: 0.35rem 0.75rem 0.55rem;
     color: var(--ui-foreground);
-    font-weight: 650;
+    font-weight: 600;
     text-align: left;
     white-space: nowrap;
     background: transparent;
@@ -341,7 +392,7 @@
 
   .desktop-streamdown [data-streamdown="table-wrapper"] td {
     padding: 0.55rem 0.75rem;
-    border-bottom: 1px solid color-mix(in oklab, var(--border) 46%, transparent);
+    border-bottom: 1px solid var(--border);
     text-align: left;
     vertical-align: top;
     overflow-wrap: anywhere;
@@ -363,6 +414,14 @@
   .desktop-streamdown [data-streamdown="table-wrapper"] button:hover {
     color: var(--ui-foreground);
     background: color-mix(in oklab, var(--muted) 54%, transparent);
+  }
+
+  .desktop-streamdown > :first-child {
+    margin-block-start: 0;
+  }
+
+  .desktop-streamdown > :last-child {
+    margin-block-end: 0;
   }
 
   .assistant-file-link {

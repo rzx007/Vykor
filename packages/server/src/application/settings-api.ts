@@ -179,12 +179,13 @@ export interface PluginArchiveError {
 type PluginInstallChecks = Pick<InstallLocalNativePluginInput, "beforePublish" | "validateBeforeCommit">;
 
 export interface PluginService {
-  desktopCatalog?(): Promise<import("@vykor/plugin-contracts/desktop").DesktopContributionCatalog>;
+  desktopCatalog?(pageAI?: import("./plugin-kernel/catalog.js").DaemonPluginKernel["pageAI"]): Promise<import("@vykor/plugin-contracts/desktop").DesktopContributionCatalog>;
   desktopResource?(input: import("@vykor/plugin-contracts/desktop").DesktopResourceRequest & { revision?: number }):
     Promise<import("@vykor/plugin-contracts/desktop").DesktopResourceResponse>;
   marketplace?: import("./default-services/extensions/marketplace-service.js").PluginMarketplaceService;
   list(input: {
     cwd: string;
+    installationState?: import("./plugin-kernel/catalog.js").DaemonPluginKernel["installationState"];
   }):
     | Promise<{ plugins: PluginInfo[]; warnings: string[] }>
     | { plugins: PluginInfo[]; warnings: string[] };
@@ -196,7 +197,11 @@ export interface PluginService {
   }):
     | Promise<{ message: string }>
     | { message: string };
+  previewLocal?(input: { cwd: string; sourcePath: string }): Promise<{
+    identity: PluginArchivePreview["identity"]; sourceDigest: string; requestedPermissions: string[]; replacementRequired?: boolean;
+  }>;
   installLocal?(input: {
+    expectedSourceDigest?: string;
     allowSourceChange?: boolean;
     cwd: string;
     sourcePath: string;

@@ -29,6 +29,7 @@ vi.mock("../../../composer/rich-prompt-input", () => ({
 vi.mock("../../../transcript/virtual-transcript-row", () => ({ useRetainTranscriptRow: () => {} }))
 vi.mock("../user-message-bubble", () => ({ UserMessageBubble: () => <div>原消息</div> }))
 
+import { AppendPromptContext, appendPrompt } from "../../../composer/composer-history"
 import { UserMessage } from "../user-message"
 
 it("opening input recovery only opens the original editor; execution needs explicit submission", () => {
@@ -36,6 +37,9 @@ it("opening input recovery only opens the original editor; execution needs expli
   const container = document.createElement("div")
   document.body.append(container)
   const root = createRoot(container)
+  const append = vi.fn((prompt: ComposerDocument) =>
+    appendPrompt({ version: 1, items: [{ type: "text", text: "草稿" }] }, prompt)
+  )
   const onEdit = vi.fn()
   const onEditingChange = vi.fn()
   const message: DesktopSessionMessage = {
@@ -65,24 +69,36 @@ it("opening input recovery only opens the original editor; execution needs expli
   const render = (editing: boolean) =>
     act(() =>
       root.render(
-        <UserMessage
-          message={message}
-          parts={parts}
-          inputItems={[{ type: "text", text: "original" }]}
-          userActions={{ canEdit: true, editing, onEdit, onEditingChange }}
-        />
+        <AppendPromptContext.Provider value={append}>
+          <UserMessage
+            message={message}
+            parts={parts}
+            inputItems={[{ type: "text", text: "original" }]}
+            userActions={{ canEdit: true, editing, onEdit, onEditingChange }}
+          />
+        </AppendPromptContext.Provider>
       )
     )
   try {
     render(false)
     expect(container.querySelector("textarea")).toBeNull()
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="添加到输入框"]')!.click())
+    expect(append.mock.results[0]?.value.items).toEqual([{ type: "text", text: "草稿\noriginal" }])
     render(true)
     expect(container.querySelector("textarea")?.value).toBe("original")
     expect(onEdit).not.toHaveBeenCalled()
     act(() => editor.change!({ version: 1, items: [{ type: "text", text: "unsaved revision" }] }))
     render(true)
     expect(container.querySelector("textarea")?.value).toBe("unsaved revision")
-    act(() => container.querySelector<HTMLButtonElement>('[aria-label="取消编辑"]')!.click())
+    act(() => {
+      container.querySelector("textarea")!.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    })
     expect(onEditingChange).toHaveBeenCalledWith(false)
     render(false)
     expect(onEdit).not.toHaveBeenCalled()

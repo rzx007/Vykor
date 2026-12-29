@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>聊天辅助台</title>
+  <style>
+    :root { color-scheme: light dark; font: 14px/1.55 system-ui, "Segoe UI", sans-serif; --surface: #fff; --soft: #f2f5f8; --ink: #17212b; --muted: #647381; --line: #d9e0e5; --accent: #146a73; --accent-soft: #e5f4f3; }
+    @media (prefers-color-scheme: dark) { :root { --surface: #1c252b; --soft: #252f36; --ink: #edf4f5; --muted: #a7b4bd; --line: #3c4a52; --accent: #78d5d0; --accent-soft: #254247; } }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-width: 680px; min-height: 100vh; background: var(--soft); color: var(--ink); }
+    button, textarea { font: inherit; color: inherit; }
+    button { border: 1px solid var(--line); background: var(--surface); border-radius: 9px; padding: 8px 11px; cursor: pointer; }
+    button:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button:disabled { opacity: .48; cursor: not-allowed; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 17px 22px; border-bottom: 1px solid var(--line); background: var(--surface); }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); font-weight: 750; }
+    h1 { margin: 0; font-size: 17px; line-height: 1.2; }
+    .subtitle { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+    .service-state { display: flex; gap: 7px; }
+    .pill { border-radius: 999px; padding: 4px 9px; background: var(--soft); color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .layout { display: grid; grid-template-columns: 205px minmax(280px, 1fr) 290px; gap: 14px; padding: 14px; min-height: calc(100vh - 69px); }
+    .panel { min-width: 0; border: 1px solid var(--line); border-radius: 13px; background: var(--surface); }
+    .sidebar { padding: 12px; }
+    .section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+    h2 { margin: 0; font-size: 13px; }
+    .chat-list { display: grid; gap: 6px; }
+    .chat { width: 100%; text-align: left; border-color: transparent; background: transparent; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chat:hover, .chat.active { background: var(--accent-soft); border-color: transparent; color: var(--ink); }
+    .conversation { display: flex; flex-direction: column; min-height: 670px; }
+    .conversation-head { padding: 15px 17px; border-bottom: 1px solid var(--line); }
+    .messages { display: flex; flex: 1; flex-direction: column; gap: 11px; overflow: auto; padding: 17px; }
+    .empty { max-width: 34em; margin: auto; color: var(--muted); text-align: center; }
+    .message { max-width: 88%; padding: 11px 13px; border-radius: 12px; background: var(--soft); }
+    .message-user { align-self: flex-end; background: var(--accent-soft); }
+    .message strong { font-size: 11px; color: var(--muted); }
+    .message p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .composer { display: grid; gap: 8px; padding: 13px; border-top: 1px solid var(--line); }
+    textarea { width: 100%; resize: vertical; min-height: 86px; border: 1px solid var(--line); border-radius: 9px; padding: 10px; background: var(--surface); }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 650; }
+    @media (prefers-color-scheme: dark) { .primary { color: #102326; } }
+    .quiet { color: var(--muted); }
+    .side-tools { display: grid; align-content: start; gap: 12px; padding: 14px; }
+    .tool-copy { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
+    .suggestion { min-height: 152px; }
+    .status { grid-column: 1 / -1; min-height: 22px; color: var(--muted); font-size: 12px; padding: 0 3px; }
+    @media (max-width: 940px) { .layout { grid-template-columns: 175px minmax(260px, 1fr); } .side-tools { grid-column: 2; } }
+    @media (max-width: 700px) { body { min-width: 0; } .layout { grid-template-columns: 1fr; } .sidebar, .side-tools { grid-column: 1; } .conversation { min-height: 520px; } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="mark" aria-hidden="true">聊</span><div><h1>聊天辅助台</h1><p class="subtitle">请求将发送给已配置的模型。助手在本机保留最近 12 轮，可在关闭页面前清空。</p></div></div>
+    <div class="service-state" aria-label="可选 AI 服务状态"><span class="pill" id="assistant-status">助手连接中</span><span class="pill" id="model-status">模型连接中</span></div>
+  </header>
+  <main class="layout">
+    <aside class="panel sidebar" aria-label="聊天列表">
+      <div class="section-head"><h2>我的聊天</h2><button id="new-chat" type="button" disabled>新聊天</button></div>
+      <nav id="chat-list" class="chat-list" aria-label="切换聊天"></nav>
+    </aside>
+    <section class="panel conversation" aria-label="助手分析">
+      <div class="conversation-head"><div class="section-head"><h2>分析与建议</h2><button id="clear-assistant" class="quiet" type="button" disabled>清空助手</button></div></div>
+      <div id="messages" class="messages" aria-live="polite"></div>
+      <form id="composer" class="composer">
+        <label for="excerpt"><strong>新增的聊天片段（可选）</strong></label>
+        <textarea id="excerpt" maxlength="4000" placeholder="仅在向助手请求建议时附上此片段。"></textarea>
+        <label for="input"><strong>问题或回复草稿</strong></label>
+        <textarea id="input" maxlength="10000" placeholder="例如，帮我看看对方还在等我确认哪些事。"></textarea>
+        <div class="row"><button id="ask" class="primary" type="submit" disabled>向助手请求建议</button><button id="cancel" type="button" disabled>取消当前请求</button><span class="quiet">Ctrl/⌘ + Enter</span></div>
+      </form>
+    </section>
+    <aside class="panel side-tools" aria-label="草稿润色">
+      <div><div class="section-head"><h2>草稿润色</h2><span class="pill">手动采纳</span></div><p class="tool-copy">只润色输入框中的文字。结果先留在这里，采用后也不会自动提交。</p></div>
+      <button id="polish" type="button" disabled>生成润色建议</button>
+      <label for="suggestion"><strong>建议草稿</strong></label>
+      <textarea id="suggestion" class="suggestion" readonly placeholder="润色建议会显示在这里"></textarea>
+      <button id="apply-suggestion" type="button" disabled>采用到输入框</button>
+    </aside>
+    <p id="status" class="status" role="status" aria-live="polite">正在连接宿主…</p>
+  </main>
+  <script type="module">
+    /*__INLINE_PLUGIN_CODE__*/
+  </script>
+</body>
+</html>

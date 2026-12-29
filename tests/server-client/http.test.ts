@@ -3678,7 +3678,6 @@ describe("VykorHttpServer", () => {
           plugins: [
             {
               identity: { id: "demo", name: "demo", version: "1.0.0" },
-              origin: "native",
               scope: "user",
               enabled: true,
               installation: "installed",
@@ -3831,7 +3830,6 @@ describe("VykorHttpServer", () => {
               plugins: [
                 {
                   identity: { id: "demo", name: "demo", version: "1.0.0" },
-                  origin: "native",
                   scope: "user",
                   enabled: true,
                   installation: "installed",
@@ -3933,7 +3931,6 @@ describe("VykorHttpServer", () => {
               plugins: [
                 {
                   identity: { id: "demo", name: "demo", version: "1.0.0" },
-                  origin: "native",
                   scope: "user",
                   installation: "installed",
                   activation: "active",

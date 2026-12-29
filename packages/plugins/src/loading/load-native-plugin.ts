@@ -34,7 +34,7 @@ function unsupported(
         severity: "warning",
         phase: "load",
         code: `native_${kind}_not_supported`,
-        message: `Native component ${kind} is recognized but not supported in v1 activation yet`,
+        message: `Native component ${kind} is recognized but not supported in activation yet`,
         pluginId: plugin.manifest.id,
         component: kind,
       },
@@ -44,7 +44,7 @@ function unsupported(
 
 export function isDesktopOnlyPlugin(plugin: LoadedNativePlugin): boolean {
   return plugin.components.desktop?.status === "loaded" &&
-    !plugin.components.apps && Object.keys(plugin.manifest.components).length === 1;
+    !plugin.components.apps && Object.keys(plugin.manifest.components).length === 0;
 }
 
 export async function loadNativePlugin(
@@ -62,7 +62,7 @@ export async function loadNativePlugin(
   if (plugin.manifest.components.tools) {
     components.tools = await loadNativeToolMetadata(plugin);
   }
-  if (plugin.manifest.components.desktop) {
+  if (plugin.manifest.views) {
     const value = plugin.desktop ?? (await loadDesktopContributions(plugin));
     if (value.appPages.length || value.diagnostics.some(issue => issue.code === "plugin_app_invalid_definition")) {
       components.apps = await loadNativeAppMetadata({ ...plugin, desktop: value });

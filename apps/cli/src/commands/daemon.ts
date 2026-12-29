@@ -1,3 +1,4 @@
+import { resolveCliPluginWorkerPath } from "./plugin-worker-path.js";
 import { dirname } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { statSync } from "node:fs";
@@ -69,6 +70,7 @@ async function runServe(options: ServeOptions): Promise<void> {
     ? isWindowsDaemonServiceEnabled : undefined;
   if (options.register && isLoopbackHost(options.host) && !options.storePath) {
     await runRegisteredDaemon({
+      pluginWorker: resolveCliPluginWorkerPath(),
       launcher: "cli", version: VERSION, supervised: options.supervised,
       host: options.host, port: options.port, allowedOrigins: options.allowOrigin,
       initialToken: options.token,
@@ -89,6 +91,7 @@ async function runServe(options: ServeOptions): Promise<void> {
     if (shouldStart && !await shouldStart()) return;
     const token = options.token ?? createBearerToken();
     const { server, listen } = await startVykorDaemon({
+      pluginWorker: resolveCliPluginWorkerPath(),
       host: options.host, port: options.port, token,
       allowedOrigins: options.allowOrigin, storePath: options.storePath, version: VERSION,
     });

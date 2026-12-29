@@ -39,15 +39,10 @@ function plugin(name: string, toolName: string, version = "1.0.0") {
   const uri = `ui://${id}/panel.html`;
   const archive = zipPluginFixture({
     ".vykor-plugin/plugin.json": JSON.stringify({
-      schemaVersion: 1, id, name, version,
-      components: { desktop: "./ui/desktop.json", tools: ["./tools/index.mjs"] },
-    }),
-    "ui/desktop.json": JSON.stringify({
-      schemaVersion: 1,
-      slots: { "tools.panel": [{
-        id: "panel", title: name, html: "./ui/index.html",
-        mcpApp: { tools: [{ tool: toolName, visibility: ["model", "app"], showResult: true }] },
-      }] },
+      schemaVersion: 3, id, name, version,
+      components: { tools: ["./tools/index.mjs"] },
+      views: { panel: { slot: "tools.panel", title: name, entry: "./ui/index.html",
+        mcpApp: { tools: [{ tool: toolName, visibility: ["model", "app"], showResult: true }] } } },
     }),
     "ui/index.html": "<!doctype html><p>" + id + "</p>",
     "tools/index.mjs": [

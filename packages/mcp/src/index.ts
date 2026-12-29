@@ -60,6 +60,11 @@ export interface CapturedMcpRunResources {
   retain(): () => void;
 }
 
+// Apply the same redirect policy to discovery, SSE and tool requests.
+function noRedirect(url: string | URL | Request, init?: RequestInit) {
+  return fetch(url, { ...init, redirect: "error" });
+}
+
 export class McpClientManager {
   private connections = new Map<string, McpConnection>();
   private clients = new Map<string, Client>();
@@ -84,7 +89,7 @@ export class McpClientManager {
     } = {},
   ) {}
 
-  async connect(name: string, config: McpServerConfig): Promise<McpConnection> {
+  async connect(name: string, config: McpServerConfig, options?: { signal?: AbortSignal; protectCredentials?: boolean }): Promise<McpConnection> {
     const kind = resolveTransportKind(config);
     const transportKind: McpTransportKind =
       typeof kind === "string" ? kind : "stdio";
@@ -112,7 +117,7 @@ export class McpClientManager {
     }
 
     try {
-      const prepared = await this.prepareConnection(name, config);
+      const prepared = await this.prepareConnection(name, config, options?.signal, options?.protectCredentials);
       this.connections.set(name, prepared.connection);
       this.clients.set(name, prepared.client);
       this.transports.set(name, prepared.transport);
@@ -136,6 +141,7 @@ export class McpClientManager {
     name: string,
     config: McpServerConfig,
     signal?: AbortSignal,
+    protectCredentials = false,
   ): Promise<PreparedMcpConnection> {
     signal?.throwIfAborted();
     const kind = resolveTransportKind(config);
@@ -165,7 +171,7 @@ export class McpClientManager {
       resources: [],
     };
 
-    const transport = this.createTransport(name, kind, config);
+    const transport = this.createTransport(name, kind, config, protectCredentials);
     const client = new ManagedMcpClient(
       { name: "vykor", version: "0.1.0" },
       { capabilities: {} },
@@ -389,6 +395,7 @@ export class McpClientManager {
     name: string,
     kind: McpTransportKind,
     config: McpServerConfig,
+    protectCredentials: boolean,
   ): Transport {
     switch (kind) {
       case "http": {
@@ -398,7 +405,7 @@ export class McpClientManager {
         );
         return new StreamableHTTPClientTransport(new URL(config.url!), {
           requestInit: { headers: config.headers },
-          fetch:
+          fetch: protectCredentials ? noRedirect :
             !hasExplicitAuthorization && this.options.oauthRuntime
               ? this.options.oauthRuntime.createFetch(name, remote)
               : undefined,
@@ -406,6 +413,7 @@ export class McpClientManager {
       }
       case "sse":
         return new SSEClientTransport(new URL(config.url!), {
+          ...(protectCredentials && { fetch: noRedirect }),
           requestInit: { headers: config.headers },
         });
       case "stdio":

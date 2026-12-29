@@ -15,7 +15,6 @@ export interface PluginCatalogEntry {
   displayName: string
   version: string
   scope: "user" | "managed" | "project" | "local"
-  origin: "native" | "converted"
   description: string
   capabilities: ("skills" | "tools" | "agents")[]
 }

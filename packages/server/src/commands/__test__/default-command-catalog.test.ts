@@ -77,7 +77,7 @@ describe("createDefaultCommandCatalog", () => {
       mkdirSync(join(pluginDir, "skills", command), { recursive: true });
       writeFileSync(
         join(pluginDir, ".vykor-plugin", "plugin.json"),
-        JSON.stringify({ schemaVersion: 1, id: `dev.vykor.${suffix}`, name: "scoped", version: "1.0.0", components: { agents: ["./agents"], skills: ["./skills"] } }),
+        JSON.stringify({ schemaVersion: 3, id: `dev.vykor.${suffix}`, name: "scoped", version: "1.0.0", components: { agents: ["./agents"], skills: ["./skills"] } }),
       );
       writeFileSync(
         join(pluginDir, "agents", "reviewer.md"),
@@ -91,7 +91,7 @@ describe("createDefaultCommandCatalog", () => {
       mkdirSync(join(storePath, ".."), { recursive: true });
       let store: { schemaVersion: 1; revision: number; plugins: Record<string, unknown> } = { schemaVersion: 1, revision: 0, plugins: {} };
       try { store = JSON.parse(readFileSync(storePath, "utf8")); } catch {}
-      store.plugins[`user::dev.vykor.${suffix}`] = { id: `dev.vykor.${suffix}`, scope: "user", enabled: true, currentVersion: "1.0.0", cachePath: pluginDir, linkedSourcePath: pluginDir, origin: "native", requestedPermissions: [], approvedPermissions: [], installedAt: "now", updatedAt: "now" };
+      store.plugins[`user::dev.vykor.${suffix}`] = { id: `dev.vykor.${suffix}`, scope: "user", enabled: true, currentVersion: "1.0.0", cachePath: pluginDir, linkedSourcePath: pluginDir, requestedPermissions: [], approvedPermissions: [], installedAt: "now", updatedAt: "now" };
       writeFileSync(storePath, JSON.stringify(store));
     }
 

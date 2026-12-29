@@ -67,3 +67,5 @@
 `__test__/durable-agent-application.test.ts` 的后台 Shell 回归通过离线模型调用真实 `BackgroundShellCreate`，启动临时目录中的本机进程，再用 `application.jobs` 检查 Shell 归属、输出、取消及 SQLite 终态。它使用真实 Node Agent 和现有 `target`、`{ jobs, errors }` 接口；不从底层能力覆盖中读取旧的 `.value/.jobs`，也不用不会执行工具的 Echo Agent 代替这条链路。
 
 普通权限与审批通过后，执行入口调用当前 Run 的 `checkToolDispatch`，核对 owner、会话、Run、输入归属、cwd、最终工具绑定和运行修订。检查失败终止本 Run；工具普通错误与 unknown 只反馈本次调用，不限制其他新调用，也不自动重试。实际调用 Promise 一直跟踪到工具真正结束。
+
+[插件后台](./plugin-kernel/README.md) 在应用恢复时从安装记录重建服务目录。安装、更新和卸载由 [plugin-publication.ts](./plugins/plugin-publication.ts) 协调。退出或丢失数据库所有权时停止插件进程并撤销服务调用。[插件 AI](./plugin-ai/README.md) 核对模型授权、用量和助手可见的资源。

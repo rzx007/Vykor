@@ -49,7 +49,7 @@ async function fixture(options: {
     const source = join(root, id);
     mkdirSync(join(source, ".vykor-plugin"), { recursive: true });
     writeFileSync(join(source, ".vykor-plugin/plugin.json"), JSON.stringify({
-      schemaVersion: 1, id, name: id.split(".").at(-1), version: "1.0.0",
+      schemaVersion: 3, id, name: id.split(".").at(-1), version: "1.0.0",
       components: { tools: ["./tools.mjs"], ...(id === pluginId ? { mcpServers: ["./mcp.json"] } : {}) },
     }));
     writeFileSync(join(source, "tools.mjs"), `

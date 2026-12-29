@@ -11,6 +11,15 @@ import { getInstalledPluginStorePath } from "@vykor/host-config";
 
 export type NativePluginInstallScope = "user" | "managed";
 export interface InstalledPluginRecord {
+  kernel?: {
+    source: string;
+    installation: string;
+    ai?: {
+      binding: string;
+      settings: import("@vykor/plugin-contracts/desktop").PluginAISettings;
+      endpoints: Record<string, string>;
+    };
+  };
   provenance?: MarketplaceProvenance;
   id: string;
   scope: NativePluginInstallScope;
@@ -19,8 +28,7 @@ export interface InstalledPluginRecord {
   cachePath: string;
   behaviorDigest?: string;
   linkedSourcePath?: string;
-  origin: "native" | "converted";
-  sourceFormat?: string;
+
   requestedPermissions: string[];
   approvedPermissions: string[];
   installedAt: string;
@@ -146,9 +154,10 @@ export async function readInstalledPluginStore(
 export async function updateInstalledPluginStore(
   path: string,
   mutate: (store: InstalledPluginStoreV1) => void | Promise<void>,
+  beforeCommit?: () => Promise<void>,
 ): Promise<InstalledPluginStoreV1> {
   return queued(writeQueues, path, () =>
-    writeInstalledPluginStore(path, mutate),
+    writeInstalledPluginStore(path, mutate, false, beforeCommit),
   );
 }
 /** Desktop visibility also depends on the daemon's persisted plugin settings. */
@@ -162,6 +171,7 @@ async function writeInstalledPluginStore(
   path: string,
   mutate: (store: InstalledPluginStoreV1) => void | Promise<void>,
   desktopSettingsChanged = false,
+  beforeCommit?: () => Promise<void>,
 ): Promise<InstalledPluginStoreV1> {
   const current = await readInstalledPluginStore(path);
   const next = structuredClone(current);
@@ -173,6 +183,7 @@ async function writeInstalledPluginStore(
     await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, {
       flag: "wx",
     });
+    await beforeCommit?.();
     await rename(temporary, path);
   } catch (error) {
     await rm(temporary, { force: true });
@@ -193,5 +204,5 @@ export async function discoverInstalledNativePlugins(input: {
   const store = await readInstalledPluginStore(
     input.storePath ?? getInstalledPluginStorePath(),
   );
-  return Object.values(store.plugins).filter((record) => record.enabled);
+  return Object.values(store.plugins).filter((record) => !record.kernel && record.enabled);
 }

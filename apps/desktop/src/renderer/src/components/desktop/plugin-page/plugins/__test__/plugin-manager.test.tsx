@@ -60,7 +60,6 @@ function archivePreview(
 }
 const plugin = (overrides: Partial<DesktopPluginInfo> = {}): DesktopPluginInfo => ({
   identity: { id: "alpha", name: "alpha", version: "1.0.0", displayName: "Alpha" },
-  origin: "native",
   scope: "user",
   enabled: true,
   installation: "installed",

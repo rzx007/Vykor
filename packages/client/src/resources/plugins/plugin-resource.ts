@@ -45,9 +45,16 @@ export class PluginResource {
     );
   }
 
+  /** Preview a trusted local directory on the daemon before granting permissions. */
+  async previewLocal(input: { cwd: string; sourcePath: string }, options: { signal?: AbortSignal } = {}) {
+    return await this.transport.request<{
+      identity: PluginArchivePreview["identity"]; sourceDigest: string; requestedPermissions: string[]; replacementRequired?: boolean;
+    }>("/plugins/preview-local", { method: "POST", body: input, signal: options.signal });
+  }
+
   /** `POST /plugins/install-local` 或 `/plugins/link-local` */
   async installLocal(
-    input: { cwd: string; sourcePath: string; scope: "user"; approvedPermissions: string[]; link?: boolean },
+    input: { cwd: string; sourcePath: string; scope: "user"; approvedPermissions: string[]; expectedSourceDigest?: string; allowSourceChange?: boolean; link?: boolean },
     options: { signal?: AbortSignal } = {},
   ): Promise<{ message: string }> {
     return await this.transport.request<{ message: string }>(

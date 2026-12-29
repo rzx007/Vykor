@@ -20,7 +20,7 @@ export async function loadNativeSkills(
       for (const skill of loaded) {
         skills.push({
           ...skill,
-          commandName: `${plugin.manifest.name}:${skill.commandName ?? skill.name}`,
+          commandName: `${plugin.manifest.id.split(".").at(-1)}:${skill.commandName ?? skill.name}`,
           metadata: { ...skill.metadata, pluginId: plugin.manifest.id, pluginRoot: plugin.root },
         });
       }

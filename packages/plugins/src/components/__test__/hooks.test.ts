@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { validateNativePlugin } from "../../manifest/validate.js";
 import { loadNativeHooks } from "../hooks.js";
 
-const fixture = fileURLToPath(new URL("../../../fixtures/native-v1/agents-hooks-mcp", import.meta.url));
+const fixture = fileURLToPath(new URL("../../../fixtures/native/agents-hooks-mcp", import.meta.url));
 
 describe("loadNativeHooks", () => {
   it("loads Vykor event names", async () => {
@@ -22,7 +22,7 @@ describe("loadNativeHooks", () => {
       await mkdir(join(root, ".vykor-plugin"));
       await mkdir(join(root, "hooks"));
       await writeFile(join(root, ".vykor-plugin", "plugin.json"), JSON.stringify({
-        schemaVersion: 1, id: "dev.vykor.claude-event", name: "claude-event", version: "1",
+        schemaVersion: 3, id: "dev.vykor.claude-event", name: "claude-event", version: "1",
         components: { hooks: ["./hooks/hooks.json"] },
       }));
       await writeFile(join(root, "hooks", "hooks.json"), JSON.stringify({

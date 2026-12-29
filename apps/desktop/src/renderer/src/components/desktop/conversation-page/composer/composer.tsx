@@ -45,6 +45,7 @@ const observationStatusLabels: Record<DesktopExecutionState, string> = {
 
 export function Composer({
   id,
+  onRecall,
   composerScope,
   imageCanFeedback,
   draft,
@@ -104,6 +105,7 @@ export function Composer({
   toolbarRight,
 }: {
   id: string
+  onRecall?: () => boolean
   composerScope?: string
   imageCanFeedback?: () => boolean
   draft: ComposerDocument
@@ -197,6 +199,11 @@ export function Composer({
   }
   const permissionLabel = permissionMode ? resolvePermissionModeLabel(permissionMode) : "默认审批"
   const PermissionIcon = permissionMode ? permissionModeIcons[permissionMode] : ShieldCheck
+  const restoreFocus = useRef<(() => void) | null>(null)
+  const returnToInput = (): false => {
+    restoreFocus.current?.()
+    return false
+  }
   const closePicker = (): void => setActivePicker(null)
   const attachDisabled = attachmentReadOnly || sending
   const canObserve = observationEnabled && !goalMode
@@ -330,7 +337,7 @@ export function Composer({
     <form
       noValidate
       className={cn(
-        "@container/composer relative min-w-0 overflow-visible rounded-2xl bg-background shadow-composer ring-1 ring-black/7 dark:bg-card dark:ring-white/12",
+        "@container/composer relative min-w-0 overflow-visible rounded-2xl bg-background shadow-composer ring-1 ring-border focus-within:ring-foreground/20 dark:bg-card dark:focus-within:ring-foreground/30",
         className
       )}
       onSubmit={(event) => {
@@ -434,6 +441,9 @@ export function Composer({
         key={id}
         id={id}
         value={draft}
+        restoreFocusRef={restoreFocus}
+        onRecall={!hasContent && !preparingAttachments && !sharingWindow && !activePicker &&
+          !contextPickerOpen && !contextContent && !goalMode && !modeChangePending ? onRecall : undefined}
         placeholder={
           goalEditing
             ? "编辑目标内容"
@@ -462,7 +472,7 @@ export function Composer({
         contextPickerOpen={contextPickerOpen}
         onContextPickerOpenChange={changeContextPickerOpen}
         onContextAction={(item) => {
-          if (item.action.kind === "files" && !attachDisabled) void attachmentAction(() => onPickFiles?.(), "添加附件")
+          if (item.action.kind === "files" && !attachDisabled) void attachmentAction(() => onPickFiles?.(), "添加附件").then(returnToInput)
           if (item.action.kind === "window-picture") void shareWindow()
           if (item.action.kind === "goal") onGoalModeChange?.(true)
         }}
@@ -601,10 +611,11 @@ export function Composer({
             <ChevronDown data-icon="inline-end" className="@max-[36rem]/composer:hidden" />
           </PopoverTrigger>
           <PopoverContent
+            finalFocus={returnToInput}
             side="top"
             align="start"
             sideOffset={8}
-            className="w-max max-w-[20rem] min-w-56 gap-0 rounded-xl p-1.5 shadow-lg ring-1 ring-black/10"
+            className="w-max max-w-[20rem] min-w-56 gap-0 rounded-xl p-1.5 shadow-floating ring-1 ring-border"
           >
             <PermissionModeMenu
               selected={permissionMode}
@@ -617,6 +628,7 @@ export function Composer({
           </PopoverContent>
         </Popover>
         <EffortPicker
+          finalFocus={returnToInput}
           open={activePicker === "effort"}
           onOpenChange={(open) => setActivePicker(open ? "effort" : null)}
           triggerClassName="shrink-0 rounded-full @max-[36rem]/composer:size-8 @max-[36rem]/composer:p-0 @max-[36rem]/composer:[&_[data-slot=effort-label]]:sr-only @max-[36rem]/composer:[&_[data-slot=effort-chevron]]:hidden"
@@ -631,6 +643,7 @@ export function Composer({
         <div className="ml-auto flex min-w-0 max-w-full basis-40 grow shrink-0 items-center justify-end gap-0.5">
           {toolbarRight}
           <ModelPicker
+            finalFocus={returnToInput}
             open={activePicker === "model"}
             onOpenChange={(open) => setActivePicker(open ? "model" : null)}
             models={models}

@@ -7,7 +7,7 @@ import { installLocalNativePlugin } from "../installer.js";
 import { writeNativeAppFixture } from "../../__test__/helpers/native-app.js";
 import { readInstalledPluginStore, updateInstalledPluginStore } from "../store.js";
 
-const fixture = fileURLToPath(new URL("../../../fixtures/native-v1/minimal-skill", import.meta.url));
+const fixture = fileURLToPath(new URL("../../../fixtures/native/minimal-skill", import.meta.url));
 let root: string;
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), "vk-plugin-install-")); });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
@@ -105,10 +105,9 @@ describe("installLocalNativePlugin", () => {
 
   it("rejects broken App without publishing an installed record or snapshot", async () => {
     const sourcePath = join(root, "source");
-    await writeNativeAppFixture(sourcePath);
-    await writeFile(join(sourcePath, "ui", "desktop.json"), JSON.stringify({ schemaVersion: 1, slots: {
-      "tools.panel": [{ id: "editor", title: "Editor", mcpApp: { tools: [] } }],
-    } }));
+    const broken = await writeNativeAppFixture(sourcePath);
+    delete broken.manifest.views!.editor!.entry;
+    await writeFile(broken.manifestPath, JSON.stringify(broken.manifest));
     const input = { sourcePath, scope: "user" as const, cwd: root,
       cacheDir: join(root, "cache"), storePath: join(root, "installed.json"),
       approvedPermissions: ["ui:invoke-own-tools", "ui:render"] };
@@ -191,43 +190,4 @@ describe("installLocalNativePlugin", () => {
     expect((await readInstalledPluginStore(join(root, "installed.json"))).plugins).toEqual({});
   });
 
-  it("records converted origin from Native manifest metadata without conversion side files", async () => {
-    const source = join(root, "converted-native");
-    await mkdir(join(source, ".vykor-plugin"), { recursive: true });
-    await mkdir(join(source, "skills", "metadata-only"), { recursive: true });
-    await writeFile(join(source, "skills", "metadata-only", "SKILL.md"), [
-      "---",
-      "name: metadata-only",
-      "description: Metadata-only converted plugin fixture",
-      "---",
-      "Use the fixture.",
-    ].join("\n"));
-    await writeFile(join(source, ".vykor-plugin", "plugin.json"), JSON.stringify({
-      schemaVersion: 1,
-      id: "converted.claude.metadata-only",
-      name: "metadata-only",
-      version: "1.0.0",
-      metadata: {
-        origin: "converted",
-        sourceFormat: "claude-code",
-        converterId: "claude-code",
-        converterVersion: "1.0.0",
-      },
-      components: { skills: ["./skills"] },
-    }));
-
-    const result = await installLocalNativePlugin({
-      sourcePath: source,
-      scope: "user",
-      cwd: root,
-      approvedPermissions: [],
-      cacheDir: join(root, "cache"),
-      storePath: join(root, "installed.json"),
-    });
-
-    expect(result.status).toBe("installed");
-    if (result.status !== "installed") return;
-    expect(result.record.origin).toBe("converted");
-    expect(result.record.sourceFormat).toBe("claude-code");
-  });
 });

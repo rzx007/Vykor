@@ -28,7 +28,7 @@ it("shares one Notes revision and its MCP resource watch across an unrelated mar
   const unrelated = { id: "example.extra-skill", name: "extra-skill", version: "1.0.0" };
   const feedUrl = "https://plugins.example/marketplace.json", zipUrl = "https://plugins.example/extra.zip";
   const zip = zipPluginFixture({
-    ".vykor-plugin/plugin.json": JSON.stringify({ schemaVersion: 1, ...unrelated, components: { skills: ["./skills/extra"] } }),
+    ".vykor-plugin/plugin.json": JSON.stringify({ schemaVersion: 3, ...unrelated, components: { skills: ["./skills/extra"] } }),
     "skills/extra/SKILL.md": "---\nname: extra\ndescription: Additional fixture skill\n---\nA note.\n",
   });
   const feed = JSON.stringify({ schemaVersion: 1, id: "fixture", name: "Fixture", owner: { name: "Fixture" }, plugins: [{

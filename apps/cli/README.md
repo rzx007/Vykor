@@ -103,7 +103,7 @@ vk mcp status linear --json
 vk mcp logout linear
 # 无浏览器时打印授权地址，粘贴完整 callback URL
 vk mcp login linear --scopes read --no-browser
-vk plugin list|install|uninstall|enable|disable
+vk plugin list|details|validate|install-local|link|uninstall|enable|disable
 vk sandbox enable|disable|status|check
 vk daemon start|status|stop|install|uninstall
 vk config show
@@ -142,3 +142,5 @@ vk config set daemon.autoStart true
 已登记的本机后台可由 CLI 或 Desktop 启动。CLI 会验证协议和 token 后复用兼容实例。默认按需启动和常驻服务使用同一个后台实现，详细流程见 [daemon 系统常驻](../../docs/daemon-system-service.md)。
 
 普通启动在导入业务模块前检查旧独立目录覆盖：`VYKOR_DATA_DIR`、`VYKOR_CHANNELS_DIR` 和 `VYKOR_IMAGE_ATTACHMENT_CACHE_DIR` 指向规范目标时可接受，冲突时列出来源、原值与目标后停止。聊天图片写入所选用户根的 `data/attachments/images/`；旧独立图片目录只作为迁移来源，不再静默覆盖目标。
+
+插件后台的打包入口见[构建脚本](./scripts/README.md)。使用 `vk plugin validate <目录>` 检查版本 3 清单，再用 `vk plugin install-local <目录>` 安装。授权参数与本地目录限制见[插件作者指南](../../docs/native-plugin-authoring.md)。

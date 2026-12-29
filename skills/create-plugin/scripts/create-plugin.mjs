@@ -21,7 +21,7 @@ export async function createPlugin(options) {
   await mkdir(dirname(root), { recursive: true });
   await mkdir(root);
   const filter = source => !relative(template, source).split(/[\\/]/).some(part => ["node_modules", "dist", ".git"].includes(part));
-  for (const item of ["src", "ui", "scripts", "tests", "skills", "README.md", "LICENSE", "package.json", "package-lock.json"])
+  for (const item of ["src", "ui", "scripts", "tests", "skills", "README.md", "LICENSE", "icon.png", "package.json", "package-lock.json"])
     await cp(join(template, item), join(root, item), { recursive: true, filter, errorOnExist: true, force: false });
   await cp(join(template, "adapters", backend), join(root, "adapters", backend), { recursive: true, filter });
   const toolPrefix = name.split("-").map(part => part[0].toUpperCase() + part.slice(1)).join("").slice(0, 20) + createHash("sha256").update(id).digest("hex").slice(0, 8);

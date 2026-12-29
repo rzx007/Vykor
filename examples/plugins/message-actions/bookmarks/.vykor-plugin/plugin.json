@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 3,
+  "name": "bookmarks",
+  "version": "2.0.0",
+  "id": "example.local-bookmarks",
+  "service": {
+    "entry": "./service.mjs",
+    "activation": "lazy",
+    "provides": {
+      "bookmarks": {
+        "contract": "example.bookmarks@1",
+        "schema": "./contract.json"
+      }
+    },
+    "inject": {
+      "storage": "vykor.storage@1"
+    }
+  }
+}

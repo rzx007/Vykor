@@ -30,7 +30,7 @@ describe("Native static apps without a Tool Host", () => {
     const definition = nativeAppDefinition();
     definition.slots["tools.panel"][0]!.mcpApp.tools = [];
     const fixture = await writeNativeAppFixture(join(root, "source"), definition);
-    fixture.manifest.components = { desktop: "./ui/desktop.json" };
+    fixture.manifest.components = {};
     await writeFile(fixture.manifestPath, JSON.stringify(fixture.manifest));
 
     const startHost = vi.spyOn(NativeToolHost.prototype, "start");

@@ -62,7 +62,7 @@ Native Tool 的适配发生在 Vykor 内部。页面仍使用官方协议，不�
 
 ## B 一个应用需要声明哪些信息
 
-根清单使用 `components.desktop: "./ui/desktop.json"`。桌面声明保持 `schemaVersion: 1`，把页面条目放进 `slots`。选择 `conversation.view` 显示会话标签，或选择 `tools.panel` 显示在右侧。普通页面保留 `id`、`title`、`html` 等插槽字段。
+根清单使用版本 3。把每个页面放入 `views`，以页面 ID 为键。条目的 `slot` 选择 `conversation.view` 或 `tools.panel`，分别显示在会话标签或右侧面板。离线页面通过 `entry` 指定 HTML 文件。
 
 | 字段 | 实际含义 | 约束 |
 | --- | --- | --- |

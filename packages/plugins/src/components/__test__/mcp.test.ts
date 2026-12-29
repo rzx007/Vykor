@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getPluginDataDir } from "@vykor/host-config";
 
-const fixture = fileURLToPath(new URL("../../../fixtures/native-v1/agents-hooks-mcp", import.meta.url));
+const fixture = fileURLToPath(new URL("../../../fixtures/native/agents-hooks-mcp", import.meta.url));
 
 describe("loadNativeMcpServers", () => {
   it("requires and loads explicit Native transports", async () => {

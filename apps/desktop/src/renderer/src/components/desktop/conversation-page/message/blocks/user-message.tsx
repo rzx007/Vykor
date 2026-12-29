@@ -1,7 +1,8 @@
 import { useConversationSearchMatch } from "../../transcript/conversation-scroll-context"
 import { writeConversationText } from "../../shared/conversation-text-actions"
-import { PencilLine } from "lucide-react"
-import { useEffect, useState } from "react"
+import { AppendPromptContext, historicalPrompt } from "../../composer/composer-history"
+import { MessageCirclePlus, PencilLine } from "lucide-react"
+import { useContext, useEffect, useRef, useState } from "react"
 import { AttachmentGroup } from "@renderer/components/ui/attachment"
 import { Button } from "@renderer/components/ui/button"
 import { Message, MessageContent } from "@renderer/components/ui/message"
@@ -11,7 +12,6 @@ import {
   type BrowserAnnotationContextRecord,
 } from "@renderer/components/desktop/tools/browser/browser-annotation-context"
 import {
-  composerDocument,
   selectComposerDocumentText,
   type ComposerDocument,
 } from "@renderer/stores/desktop-session/composer-document"
@@ -53,18 +53,7 @@ export function UserMessage({
   const annotationContext = readBrowserAnnotationContext(sourceContent)
   const content = annotationContext?.text ?? sourceContent
   const items = readUserItems(parts)
-  const documentItems =
-    inputItems ??
-    parts.flatMap((part) =>
-      part.type === "text" && Array.isArray(part.metadata.items)
-        ? (part.metadata.items as SessionUserInputItem[])
-        : []
-    )
-  const document = composerDocument(
-    stripBrowserAnnotationContext(
-      documentItems.length ? documentItems : [{ type: "text", text: sourceContent }]
-    )
-  )
+  const document = historicalPrompt(parts, inputItems)
   const attachmentParts = parts
     .filter((part): part is DesktopAttachmentSessionPart => part.type === "attachment")
     .sort((left, right) => left.seq - right.seq)
@@ -107,6 +96,8 @@ function UserMessageBlock({
   timestamp: number
   userActions?: UserMessageActions
 }): React.JSX.Element {
+  const append = useContext(AppendPromptContext)
+  const editButton = useRef<HTMLButtonElement>(null)
   const [localEditing, setLocalEditing] = useState(false)
   const editing = userActions?.editing ?? localEditing
   const setEditing = userActions?.onEditingChange ?? setLocalEditing
@@ -125,6 +116,12 @@ function UserMessageBlock({
     return () => window.clearTimeout(timer)
   }, [document, editing])
 
+  const cancelEdit = (): void => {
+    setDraft(document)
+    setEditing(false)
+    requestAnimationFrame(() => editButton.current?.focus({ preventScroll: true }))
+  }
+
   if (editing && userActions) {
     const canSubmitEdit = Boolean(
       selectComposerDocumentText(draft).trim() ||
@@ -136,6 +133,13 @@ function UserMessageBlock({
         <MessageContent className="items-end">
           <form
             className="flex min-h-36 w-full min-w-0 flex-col gap-2 rounded-2xl bg-muted pb-3"
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || event.defaultPrevented ||
+                  event.nativeEvent.isComposing || event.keyCode === 229) return
+              event.preventDefault()
+              event.stopPropagation()
+              cancelEdit()
+            }}
             onSubmit={(event) => {
               event.preventDefault()
               if (!canSubmitEdit) return
@@ -168,6 +172,7 @@ function UserMessageBlock({
               </AttachmentGroup>
             ) : null}
             <RichPromptInput
+              autoFocusEnd
               id="latest-message-editor"
               value={draft}
               rows={Math.max(2, Math.min(8, selectComposerDocumentText(draft).split("\n").length))}
@@ -188,10 +193,7 @@ function UserMessageBlock({
                 size="sm"
                 shape="pill"
                 aria-label="取消编辑"
-                onClick={() => {
-                  setDraft(document)
-                  setEditing(false)
-                }}
+                onClick={cancelEdit}
               >
                 取消
               </Button>
@@ -247,8 +249,14 @@ function UserMessageBlock({
               onCopy={() => writeConversationText(content)}
             />
           ) : null}
+          {append && document.items.length > 0 && (
+            <MessageActionButton label="添加到输入框" onClick={() => append(document)}>
+              <MessageCirclePlus />
+            </MessageActionButton>
+          )}
           {canEdit ? (
             <MessageActionButton
+              buttonRef={editButton}
               label="重新编辑"
               onClick={() => {
                 setDraft(document)

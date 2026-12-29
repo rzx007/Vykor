@@ -1,5 +1,18 @@
 import type { PluginAppMcpDeclaration, PluginAppNativeDeclaration } from "./manifest.js";
 
+export interface PluginAISettings {
+  modelEnabled: boolean;
+  assistantEnabled: boolean;
+  model?: string;
+  dailyTokens?: number;
+  background?: boolean;
+  profile?: boolean;
+  projects?: { projectId: string; facts?: boolean; memory?: boolean }[];
+  skills?: string[];
+  tools?: "CurrentTime"[];
+  mcp?: { server: string; methods: string[] }[];
+}
+
 /** Offline desktop contributions. Paths are relative to the package root. */
 export const DESKTOP_COMPOSER_PLACEMENTS = [
   "composer.above",
@@ -42,7 +55,8 @@ export const DESKTOP_PERMISSIONS = [...DESKTOP_CAPABILITIES, "nativeComponent"] 
 export type DesktopPermission = (typeof DESKTOP_PERMISSIONS)[number];
 
 /** Rendering is required; the user can independently decline each data or action grant. */
-export function isOptionalDesktopPermission(permission: string): boolean {
+export function isOptionalPluginPermission(permission: string): boolean {
+  if (permission === "ai:model?" || permission === "ai:assistant?") return true;
   return DESKTOP_CAPABILITIES.some(
     (capability) =>
       capability !== "render" && permission === "desktop:" + capability,
@@ -139,11 +153,8 @@ export interface DesktopSlotDeclarations extends Record<DesktopComposerPlacement
   "settings.extension": DesktopPage;
   "main.page": DesktopPage & { navigation: DesktopSidebarNavigation };
 }
-export interface DesktopContributionManifest {
-  schemaVersion: 1;
-  slots: { [P in DesktopPlacement]?: DesktopSlotDeclarations[P][] };
-  settings?: DesktopSettingField[];
-}
+/** Desktop declarations grouped by the host after indexing the root manifest views. */
+export type DesktopSlots = { [P in DesktopPlacement]?: DesktopSlotDeclarations[P][] };
 
 export interface DesktopContributionResource {
   resourceId: string;
@@ -176,6 +187,11 @@ export interface DesktopContributionEntry extends DesktopContributionDescription
   version: string;
   packageDigest: string;
   approvedCapabilities: string[];
+  /** Present even when a kernel service page only consumes services. Absent for ordinary desktop slots. */
+  pageServices?: Record<string, string[]>;
+  /** Approved platform AI dependencies, keyed by the local page's declared alias. */
+  pageAI?: Record<string, string[]>;
+  installation?: { installedAt: string; source?: string };
 }
 export interface DesktopContributionDiagnostic {
   pluginId: string;
@@ -208,125 +224,25 @@ function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function hasMcpApp(value: unknown): boolean {
-  return object(value) && Object.hasOwn(value, "mcpApp");
-}
-
-function hasMcpAppSlot(value: unknown): boolean {
-  return Array.isArray(value) ? value.some(hasMcpApp) : hasMcpApp(value);
-}
-
-/** Validate the version and reserve IDs across slots before any files are opened. */
-export function indexDesktopSlots(value: unknown): {
+/** Group a plugin's named views for slot validation. IDs come exclusively from the record keys. */
+export function indexDesktopSlots(value: {
+  name: string;
+  views?: Record<string, { slot: DesktopPlacement; entry?: string; permissions?: DesktopCapability[]; title?: string; inject?: unknown; provides?: unknown }>;
+  settings?: unknown[];
+}): {
   candidates: DesktopSlotCandidate[];
   diagnostics: ManifestIssue[];
   settings?: DesktopSettingField[];
 } {
   const candidates: DesktopSlotCandidate[] = [];
   const diagnostics: ManifestIssue[] = [];
-  const hasAppPages = () => object(value) && object(value.slots) && Object.values(value.slots).some(hasMcpAppSlot);
-  if (
-    !object(value) ||
-    value.schemaVersion !== 1 ||
-    !object(value.slots) ||
-    Object.keys(value).some(
-      (key) => key !== "schemaVersion" && key !== "slots" && key !== "settings",
-    )
-  ) {
-    return {
-      candidates,
-      diagnostics: [
-        {
-          code: hasAppPages() ? "plugin_app_invalid_definition" : "desktop_manifest_invalid",
-          message: "Expected a version 1 desktop manifest with slots.",
-        },
-      ],
-    };
+  for (const [id, view] of Object.entries(value.views ?? {})) {
+    const { slot: placement, entry, permissions, inject, provides, ...fields } = view;
+    const declaration: Record<string, unknown> = { ...fields, id, title: view.title ?? value.name };
+    if (entry) declaration.html = entry;
+    if (permissions) declaration.capabilities = permissions;
+    candidates.push({ placement, id, declaration });
   }
-  if (Object.keys(value.slots).length > 64)
-    return {
-      candidates,
-      diagnostics: [
-        {
-          code: hasAppPages() ? "plugin_app_invalid_definition" : "desktop_manifest_too_large",
-          message: "Too many desktop slots.",
-        },
-      ],
-    };
-  const counts = new Map<string, number>();
-  for (const declarations of Object.values(value.slots)) {
-    if (!Array.isArray(declarations)) continue;
-    for (const entry of declarations) {
-      if (object(entry) && typeof entry.id === "string")
-        counts.set(entry.id, (counts.get(entry.id) ?? 0) + 1);
-    }
-  }
-  if (
-    counts.size > 256 ||
-    Object.values(value.slots).reduce<number>(
-      (n, slot) => n + (Array.isArray(slot) ? slot.length : 0),
-      0,
-    ) > 256
-  ) {
-    return {
-      candidates,
-      diagnostics: [
-        {
-          code: hasAppPages() ? "plugin_app_invalid_definition" : "desktop_manifest_too_large",
-          message: "Desktop manifests accept at most 256 contributions.",
-        },
-      ],
-    };
-  }
-  for (const [placement, entries] of Object.entries(value.slots)) {
-    if (!(DESKTOP_PLACEMENTS as readonly string[]).includes(placement)) {
-      diagnostics.push({
-        ...(/^[a-z][a-z0-9.]{0,79}$/.test(placement) ? { placement } : {}),
-        code: hasMcpAppSlot(entries) ? "plugin_app_invalid_definition" : "desktop_slot_unknown",
-        message: "Unknown desktop slot.",
-      });
-      continue;
-    }
-    if (!Array.isArray(entries) || !entries.length) {
-      diagnostics.push({
-        placement,
-        code: hasMcpAppSlot(entries) ? "plugin_app_invalid_definition" : "desktop_slot_invalid",
-        message: "Slot must contain a non-empty list.",
-      });
-      continue;
-    }
-    for (const declaration of entries) {
-      if (
-        !object(declaration) ||
-        typeof declaration.id !== "string" ||
-        !DESKTOP_ID.test(declaration.id)
-      ) {
-        diagnostics.push({
-          placement,
-          code: hasMcpApp(declaration) ? "plugin_app_invalid_definition" : "desktop_id_invalid",
-          message: "Invalid desktop contribution ID.",
-        });
-      } else if (counts.get(declaration.id) !== 1) {
-        diagnostics.push({
-          placement,
-          id: declaration.id,
-          code: hasMcpApp(declaration) ? "plugin_app_invalid_definition" : "desktop_id_duplicate",
-          message: "Desktop contribution ID must be unique in its plugin.",
-        });
-      } else {
-        candidates.push({
-          placement: placement as DesktopPlacement,
-          id: declaration.id,
-          declaration,
-        });
-      }
-    }
-  }
-  if (!diagnostics.length && !candidates.length)
-    diagnostics.push({
-      code: "desktop_manifest_empty",
-      message: "Desktop manifest contains no contributions.",
-    });
   if (value.settings !== undefined) {
     const settings = parseSettings(value.settings);
     if (settings) return { candidates, diagnostics, settings };
@@ -380,3 +296,41 @@ function parseSettings(input: unknown): DesktopSettingField[] | undefined {
 export interface DesktopResourceResponse extends DesktopContributionResource {
   bytesBase64: string;
 }
+
+/** Workbench actions authorized for one ordinary plugin document. */
+export function desktopSlotMethods(entry: DesktopContributionEntry, bound: boolean) {
+  const methods = new Set(["settings.read", "state.read", "state.write"]);
+  if (entry.placement !== "start.visual") methods.add("view.open");
+  if (entry.placement === "settings.extension") methods.add("settings.write");
+  if (entry.placement === "conversation.view" || entry.placement === "tools.panel" ||
+      (entry.placement === "shell.floating" && entry.followSession)) {
+    const has = (name: string) => entry.approvedCapabilities.includes("desktop:" + name);
+    if (has("session.readSummary") || has("session.readContent")) methods.add("session.subscribe");
+    if (has("session.readSummary")) methods.add("session.readSummary");
+    if (has("session.readContent")) {
+      methods.add("session.readMessages");
+      methods.add("session.readTool");
+      if (has("navigation.revealMessage")) methods.add("navigation.revealMessage");
+    }
+    if (bound && has("composer.insert")) methods.add("composer.insert");
+  }
+  return methods;
+}
+
+// Only the trusted desktop host can edit an installed plugin's grants.
+export interface PluginAIEditor {
+  revision: string;
+  version: string;
+  settings: PluginAISettings;
+  capabilities: { model: boolean; assistant: boolean; background: boolean };
+  models: string[];
+  projects: { projectId: string; name: string }[];
+  skills: string[];
+  tools: "CurrentTime"[];
+  mcp: { server: string; methods: string[] }[];
+}
+
+export type PluginAIRequest =
+  | { pluginId: string }
+  | { pluginId: string; revision: string; settings: PluginAISettings }
+  | { pluginId: string; revision: string; discover: string };

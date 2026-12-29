@@ -30,14 +30,13 @@ afterEach(async () => { stop(); vi.unstubAllEnvs(); await rm(root, { recursive: 
 async function install(version = "1", includeTool = false, approved?: string[], pluginId = id) {
   const sourcePath = join(root, pluginId);
   await mkdir(join(sourcePath, ".vykor-plugin"), { recursive: true });
-  await writeFile(join(sourcePath, ".vykor-plugin/plugin.json"), JSON.stringify({ schemaVersion: 1, id: pluginId, name: "desktop", version,
-    components: { desktop: "./desktop.json", ...(includeTool ? { tools: ["./tool.mjs"] } : {}) },
-    ...(includeTool ? { permissions: { filesystem: ["read"] } } : approved ? { permissions: { desktop: ["session.readSummary", "session.readContent"] } } : {}) }));
+  await writeFile(join(sourcePath, ".vykor-plugin/plugin.json"), JSON.stringify({ schemaVersion: 3, id: pluginId, name: "desktop", version,
+    ...(includeTool ? { components: { tools: ["./tool.mjs"] }, permissions: { filesystem: ["read"] } } : {}),
+    settings: fields, views: {
+      clock: { slot: "shell.floating", title: "Clock", entry: "./clock.html", ...(approved ? { followSession: true, permissions: ["session.readSummary", "session.readContent"] } : {}) },
+      workbench: { slot: "main.page", title: "Studio", entry: "./clock.html", navigation: { position: "sidebar", icon: "layout-dashboard" } },
+    } }));
   if (includeTool) await writeFile(join(sourcePath, "tool.mjs"), "throw new Error('offline desktop must never import this tool')");
-  await writeFile(join(sourcePath, "desktop.json"), JSON.stringify({ schemaVersion: 1, settings: fields, slots: {
-    "shell.floating": [{ id: "clock", title: "Clock", html: "./clock.html", ...(approved ? { followSession: true, capabilities: ["session.readSummary", "session.readContent"] } : {}) }],
-    "main.page": [{ id: "workbench", title: "Studio", html: "./clock.html", navigation: { position: "sidebar", icon: "layout-dashboard" } }],
-  } }));
   await writeFile(join(sourcePath, "clock.html"), html);
   await service.installLocal!({ cwd: root, sourcePath, scope: "user", approvedPermissions: approved ?? (includeTool ? ["desktop:render", "filesystem:read"] : ["desktop:render"]) });
   const catalog = await service.desktopCatalog!();
@@ -56,12 +55,8 @@ it("requires approval before a package update can deliver native renderer code",
   const sourcePath = join(root, id);
   const input = { cwd: root, sourcePath, scope: "user" as const };
   await writeFile(join(sourcePath, ".vykor-plugin/plugin.json"), JSON.stringify({
-    schemaVersion: 1, id, name: "desktop", version: "2",
-    components: { desktop: "./desktop.json" }, permissions: { desktop: ["nativeComponent", "composer.insert"] },
-  }));
-  await writeFile(join(sourcePath, "desktop.json"), JSON.stringify({ schemaVersion: 1, slots: {
-    "composer.toolbar.right": [{ id: "timer", title: "Timer", component: "./timer.js" }],
-  } }));
+    schemaVersion: 3, id, name: "desktop", version: "2",
+    views: { timer: { slot: "composer.toolbar.right", title: "Timer", component: "./timer.js" } } }));
   const code = "export default function Timer() { return 'Timer' }";
   await writeFile(join(sourcePath, "timer.js"), code);
   await expect(service.installLocal!({ ...input, approvedPermissions: ["desktop:render"] }))
@@ -154,11 +149,7 @@ it("keeps app rendering independent from desktop settings approval", async () =>
   const sourcePath = join(root, id);
   await mkdir(join(sourcePath, ".vykor-plugin"), { recursive: true });
   await writeFile(join(sourcePath, ".vykor-plugin/plugin.json"), JSON.stringify({
-    schemaVersion: 1, id, name: "desktop", version: "1", components: { desktop: "./desktop.json" },
-  }));
-  await writeFile(join(sourcePath, "desktop.json"), JSON.stringify({ schemaVersion: 1, settings: fields, slots: {
-    "conversation.view": [{ id: "app", title: "App", html: "./app.html", mcpApp: { tools: [] } }],
-  } }));
+    schemaVersion: 3, id, name: "desktop", version: "1", settings: fields, views: { app: { slot: "conversation.view", title: "App", entry: "./app.html", mcpApp: { tools: [] } } } }));
   await writeFile(join(sourcePath, "app.html"), html);
   await service.installLocal!({ cwd: root, sourcePath, scope: "user",
     approvedPermissions: ["desktop:render", "ui:render", "ui:invoke-own-tools"] });

@@ -17,7 +17,6 @@ function record(
     enabled: true,
     currentVersion: "1.2.3",
     cachePath: `/plugins/${scope}/${id}`,
-    origin: "converted",
     requestedPermissions: [],
     approvedPermissions: [],
     installedAt: "now",
@@ -36,10 +35,9 @@ function loaded(
     record: installation,
     plugin: {
       manifest: {
-        schemaVersion: 1,
+        schemaVersion: 3,
         id: installation.id,
-        name,
-        displayName: "Quality Suite",
+        name: "Quality Suite",
         description: "Checks a workspace",
         version: installation.currentVersion,
         components: { skills: ["./skills"] },
@@ -144,7 +142,6 @@ describe("plugin capability inventory", () => {
       description: "Checks a workspace",
       version: "1.2.3",
       scope: "user",
-      origin: "converted",
       skillNames: ["workspace-review"],
       mcpServerIds: ["plugin:dev.vykor.quality:mcp:github"],
       nativeToolEntries: ["plugin:dev.vykor.quality:tool:./tools/index.mjs"],
@@ -191,8 +188,8 @@ describe("plugin capability inventory", () => {
   });
 
   it("excludes every plugin involved in a bare component name collision", () => {
-    const firstRecord = record("dev.vykor.first", "user", { origin: "native" });
-    const secondRecord = record("dev.vykor.second", "user", { origin: "native" });
+    const firstRecord = record("dev.vykor.first", "user");
+    const secondRecord = record("dev.vykor.second", "user");
     const skill = (pluginId: string, path: string) => ({
       status: "loaded" as const,
       value: [{
@@ -230,8 +227,8 @@ describe("plugin capability inventory", () => {
   });
 
   it("keeps identical plugin-relative Native Tool entries under distinct owner identities", () => {
-    const firstRecord = record("dev.vykor.first", "user", { origin: "native" });
-    const secondRecord = record("dev.vykor.second", "user", { origin: "native" });
+    const firstRecord = record("dev.vykor.first", "user");
+    const secondRecord = record("dev.vykor.second", "user");
     const tools = {
       status: "loaded" as const,
       value: [{

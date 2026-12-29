@@ -4,7 +4,8 @@ import { ContentEditable } from "@lexical/react/LexicalContentEditable"
 import { LexicalErrorBoundary } from "@lexical/react/LexicalErrorBoundary"
 import { HistoryPlugin } from "@lexical/react/LexicalHistoryPlugin"
 import { RichTextPlugin } from "@lexical/react/LexicalRichTextPlugin"
-import { useEffect, useMemo, useState } from "react"
+import { $getRoot, $getSelection, $isRangeSelection, $setSelection, type RangeSelection } from "lexical"
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react"
 
 import { cn } from "@renderer/lib/utils"
 import type { ComposerDocument } from "@renderer/stores/desktop-session/composer-document"
@@ -30,6 +31,9 @@ export {
 
 export function RichPromptInput({
   id,
+  autoFocusEnd = false,
+  restoreFocusRef,
+  onRecall,
   value,
   rows,
   placeholder,
@@ -49,6 +53,9 @@ export function RichPromptInput({
   onContextPickerOpenChange,
 }: {
   id: string
+  autoFocusEnd?: boolean
+  restoreFocusRef?: Ref<() => void>
+  onRecall?: () => boolean
   value: ComposerDocument
   rows: number
   placeholder: string
@@ -69,7 +76,7 @@ export function RichPromptInput({
 }): React.JSX.Element {
   const [isComposing, setIsComposing] = useState(false)
   const [commandError, setCommandError] = useState<string | null>(null)
-  const minHeight = `${Math.max(rows, 1) * 24 + 24}px`
+  const minHeight = "min(11rem, calc(" + Math.max(rows, 1) + "lh + 1.5rem))"
   const initialConfig = useMemo(
     () => ({
       namespace: `DesktopComposer:${id}`,
@@ -107,7 +114,18 @@ export function RichPromptInput({
             contentEditable={
               <ContentEditable
                 id={id}
-                aria-label="输入对话内容"
+                aria-label={autoFocusEnd ? placeholder : "输入对话内容"}
+                onKeyDownCapture={(event) => {
+                  if (event.key !== "ArrowUp" || event.defaultPrevented || !onRecall ||
+                    event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.repeat ||
+                    event.nativeEvent.isComposing || isComposing || event.keyCode === 229 ||
+                    disabled || contextPickerOpen || value.items.length || event.currentTarget.textContent) return
+                  if (onRecall()) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                  }
+                }}
+                data-prompt-input=""
                 aria-multiline="true"
                 onContextMenu={(event) => void openComposerTextMenu(event, disabled)}
                 onCompositionStart={() => setIsComposing(true)}
@@ -135,6 +153,7 @@ export function RichPromptInput({
             skills={skills}
           />
           <SyncDraftPlugin value={value} onChange={onChange} />
+          <ComposerFocus autoFocusEnd={autoFocusEnd} restoreFocusRef={restoreFocusRef} />
           <ComposerPickerPlugin
             disabled={disabled}
             skills={skills}
@@ -157,6 +176,41 @@ export function RichPromptInput({
       </LexicalComposer>
     </PluginMentionIcons.Provider>
   )
+}
+
+function ComposerFocus({ autoFocusEnd, restoreFocusRef }: {
+  autoFocusEnd: boolean
+  restoreFocusRef?: Ref<() => void>
+}): null {
+  const [editor] = useLexicalComposerContext()
+  const saved = useRef<RangeSelection | null>(null)
+  useEffect(() => editor.registerUpdateListener(({ editorState }) => {
+    editorState.read(() => {
+      const selection = $getSelection()
+      if ($isRangeSelection(selection)) saved.current = selection.clone()
+    })
+  }), [editor])
+
+  useImperativeHandle(restoreFocusRef, () => () => {
+    const element = editor.getRootElement()
+    if (!element?.isConnected || !editor.isEditable() || element.closest("[inert], [hidden]")) return
+    const selection = saved.current
+    editor.focus(() => {
+      if (selection) editor.update(() => $setSelection(selection.clone()))
+    }, { defaultSelection: "rootEnd" })
+  }, [editor])
+
+  useEffect(() => {
+    if (!autoFocusEnd) return
+    const frame = requestAnimationFrame(() => {
+      editor.focus(() => {
+        editor.update(() => $getRoot().selectEnd())
+        editor.getRootElement()?.scrollIntoView?.({ block: "nearest" })
+      }, { defaultSelection: "rootEnd" })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [editor, autoFocusEnd])
+  return null
 }
 
 function ComposerEditablePlugin({ disabled }: { disabled: boolean }): null {

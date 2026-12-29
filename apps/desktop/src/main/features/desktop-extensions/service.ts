@@ -1,3 +1,4 @@
+import { createPageActivation, observeMessageActions, requestPluginAI, type InstanceHostTransport } from "./plugin-page-activation"
 import { randomUUID } from "node:crypto"
 import type { VykorClient } from "@rzx/client"
 import type { ApprovedDesktopCatalog, DesktopContributionResource } from "@vykor/protocol"
@@ -59,11 +60,13 @@ export interface ExtensionConnection {
   // The trusted top document's ordinary credential lifetime.
   signal: AbortSignal
   readAccessId?: string
+  pluginHost?(): Promise<InstanceHostTransport>
   storePath: string
   resources: Pick<VykorClient["desktopExtensions"], "catalog" | "readResource" | "subscribe">
   checkDaemonReplacement?(): void
 }
 interface Dependencies extends SessionDependencies {
+  pageEvent?(bindingId: string, data: object): void
   getConnection(owner: number): Promise<ExtensionConnection>
   defaultStorePath: string
   preferences: ExtensionPreferences
@@ -86,6 +89,9 @@ interface Binding extends SessionBinding {
   epoch: number
   mountedCapabilities: string[]
   handshaken: boolean
+  lifetime?: AbortController
+  activation?: ReturnType<typeof createPageActivation>
+  calls?: Map<string, AbortController>
 }
 class CatalogOfflineError extends Error {
   constructor(cause: unknown) {
@@ -108,6 +114,9 @@ function keyOf(entry: DesktopExtensionKey): DesktopExtensionKey {
 }
 
 export class DesktopExtensionService {
+  private readonly windowId = randomUUID()
+  private menu?: AbortController
+  private selection?: Input<"selectMessage"> & { token: unknown; expires: number }
   private readonly bindings = new Map<string, Binding>()
   private readonly sessions: WindowSessions
   private disposed = false
@@ -294,6 +303,7 @@ export class DesktopExtensionService {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.menu?.abort()
     this.generation++
     if (this.retry) clearTimeout(this.retry)
     this.retry = undefined
@@ -304,6 +314,7 @@ export class DesktopExtensionService {
     this.pendingRead = undefined
     for (const binding of this.bindings.values()) {
       abortSessionReads(binding)
+      binding.lifetime?.abort()
       this.deps.documents.revoke(binding.id, false)
     }
     this.bindings.clear()
@@ -332,6 +343,7 @@ export class DesktopExtensionService {
     this.generation++
     this.revision = this.minRevision = -1
     this.connection = connection
+    this.startActions(connection)
   }
   private isCurrentConnection(connection: ExtensionConnection): boolean {
     return (
@@ -419,10 +431,13 @@ export class DesktopExtensionService {
       } else if (binding.replaced || !sameExtensionDocument(binding.entry, current)) {
         // A replaced frame cannot rebuild with fewer grants. Remove any private content it rendered.
         if (
-          binding.mountedCapabilities.some((cap) => !current.approvedCapabilities.includes(cap))
+          binding.mountedCapabilities.some((cap) => !current.approvedCapabilities.includes(cap)) ||
+          Object.entries(binding.entry.pageAI ?? {}).some(([alias, methods]) =>
+            methods.some(method => !current.pageAI?.[alias]?.includes(method)))
         ) {
           this.retire(binding)
         } else {
+          binding.lifetime?.abort()
           binding.replaced = true
           abortSessionReads(binding)
         }
@@ -442,6 +457,7 @@ export class DesktopExtensionService {
   }
   private retire(binding: Binding): void {
     abortSessionReads(binding)
+    binding.lifetime?.abort()
     this.bindings.delete(binding.id)
     this.deps.documents.revoke(binding.id)
     this.sessions.refresh()
@@ -577,12 +593,86 @@ export class DesktopExtensionService {
       return denied()
     return binding
   }
+  async pluginAI(owner: number, input: Input<"pluginAI">) {
+    const epoch = this.ownerEpoch(owner)
+    const connection = await this.deps.getConnection(owner)
+    const host = await connection.pluginHost?.()
+    if (!host) return denied()
+    this.assertOwner(owner, epoch)
+    const result = await requestPluginAI(host, input, connection.signal)
+    this.assertOwner(owner, epoch)
+    return result
+  }
+
+  private startActions(connection: ExtensionConnection) {
+    this.menu?.abort()
+    this.selection = undefined
+    if (!connection.pluginHost) return
+    const controller = new AbortController()
+    this.menu = controller
+    const signal = AbortSignal.any([controller.signal, connection.signal])
+    const send = (data: object) => {
+      if (!signal.aborted) this.deps.pageEvent?.("", data)
+    }
+    void connection.pluginHost().then(host =>
+      observeMessageActions(host, signal, send, this.windowId)
+    ).catch(() => send({ event: "actions", actions: [] }))
+  }
+
+  async selectMessage(owner: number, input: Input<"selectMessage">) {
+    const auth = await this.fresh(owner, this.ownerEpoch(owner))
+    const session = this.sessions.primary(owner, auth.connection.client)
+    if (!session || session.sessionId !== input.sessionId || input.connectionGeneration !== auth.generation) return denied()
+    requireSessionMessage(session, input.messageId)
+    const target = auth.entries.find(e => e.pluginId === input.pluginId && e.id === input.targetId &&
+      e.packageDigest === input.packageDigest && e.pageServices && sessionPlacement(e.placement))
+    if (!target) return denied()
+    this.selection = { ...input, token: session.token, expires: Date.now() + 15000 }
+    for (const binding of this.bindings.values()) {
+      binding.activation?.clear()
+      this.activateSelection(binding)
+    }
+  }
+
+  private activateSelection(binding: Binding) {
+    const next = this.selection
+    if (!next || !binding.activation || !binding.visible || binding.replaced ||
+        next.sessionId !== binding.sessionId || next.pluginId !== binding.entry.pluginId ||
+        next.targetId !== binding.entry.id || next.packageDigest !== binding.entry.packageDigest) return
+    this.selection = undefined
+    const session = this.sessions.primary(binding.owner, binding.client)
+    if (next.expires < Date.now() || !session || session.token !== next.token ||
+        next.connectionGeneration !== this.generation || !this.connection?.readAccessId) return
+    void binding.activation.select({ ...next, dataScopeId: this.connection.readAccessId }).catch(() => {})
+  }
+
+  private async attachPage(binding: Binding, connection: ExtensionConnection) {
+    if (!binding.entry.pageServices || !connection.pluginHost) return
+    const host = await connection.pluginHost()
+    if (this.binding(binding.owner, binding.id) !== binding || !this.isCurrentConnection(connection)) return denied()
+    const controller = new AbortController()
+    const lifetime = AbortSignal.any([controller.signal, connection.signal])
+    binding.lifetime = controller
+    binding.activation = createPageActivation(host, binding.entry, lifetime, {
+      ready: Promise.resolve(),
+      isVisible: () => binding.visible && !binding.replaced && this.online && !lifetime.aborted,
+      send: data => {
+        if (!lifetime.aborted) this.deps.pageEvent?.(binding.id, data)
+      },
+    }, async (id, signal) => {
+      signal.throwIfAborted()
+      const session = this.sessions.capture(binding).session
+      return !!session && !!requireSessionMessage(session, id)
+    }, this.windowId)
+  }
+
   async handshake(owner: number, { bindingId }: Input<"handshake">): Promise<"ready" | "offline"> {
     const binding = this.binding(owner, bindingId)
     if (binding.handshaken) return denied()
     try {
       const auth = await this.fresh(owner, binding.epoch)
       this.assertAuthority(owner, binding.epoch, auth)
+      await this.attachPage(binding, auth.connection)
     } catch (error) {
       if (error instanceof CatalogOfflineError && this.binding(owner, bindingId) === binding)
         return "offline"
@@ -601,6 +691,8 @@ export class DesktopExtensionService {
 
   setSessionRoute(owner: number, input: Input<"setSessionRoute">) {
     this.ownerEpoch(owner)
+    if (this.selection?.sessionId !== input.sessionId) this.selection = undefined
+    for (const binding of this.bindings.values()) if (binding.sessionId !== input.sessionId) binding.activation?.clear()
     this.sessions.route(owner, input.sessionId)
   }
   setFrameVisible(owner: number, input: Input<"setFrameVisible">) {
@@ -608,6 +700,8 @@ export class DesktopExtensionService {
     if (!binding) return
     if (binding.owner !== owner || binding.epoch !== this.ownerEpoch(owner)) return denied()
     this.sessions.visible(binding, input.visible)
+    if (input.visible) this.activateSelection(binding)
+    else binding.activation?.clear()
   }
   private granted(binding: Binding, capability: string) {
     const cap = "desktop:" + capability
@@ -747,6 +841,10 @@ export class DesktopExtensionService {
     if (!params || typeof params !== "object" || Array.isArray(params)) return denied()
     const allowed = Object.keys(desktopExtensionMethodParameters[method])
     if (Object.keys(params).some((key) => !allowed.includes(key))) return denied()
+    if (method === "cancel") {
+      binding.calls?.get(request.id)?.abort()
+      return
+    }
     const scope = this.sessions.capture(binding)
     const generation = this.generation,
       revision = this.revision,
@@ -768,6 +866,26 @@ export class DesktopExtensionService {
     }
     const session = checkRequest()
     switch (method) {
+      case "ai.call":
+      case "provide":
+      case "reply":
+      case "call": {
+        const page = binding.activation
+        if (!page || binding.lifetime?.signal.aborted || !binding.visible) return denied()
+        const pending = binding.calls ??= new Map()
+        if (pending.has(request.id) || pending.size >= 16) return denied()
+        const controller = new AbortController()
+        pending.set(request.id, controller)
+        try {
+          const signal = AbortSignal.any([controller.signal, authority, binding.lifetime!.signal])
+          const result = method === "ai.call" ? await page.callAI(params, signal)
+            : method === "call" ? await page.call(params, signal)
+            : method === "provide" ? await page.provide(params) : await page.reply(params)
+          signal.throwIfAborted()
+          checkRequest()
+          return result
+        } finally { pending.delete(request.id) }
+      }
       case "session.readSummary":
         if (!acceptsSession(binding.entry) || !this.granted(binding, "session.readSummary"))
           return sessionDenied()
@@ -819,6 +937,7 @@ export class DesktopExtensionService {
         return null
       case "host.describe": {
         const available = Object.entries(desktopExtensionMethodParameters).filter(([method]) => {
+          if (["ai.call", "call", "provide", "reply", "cancel"].includes(method)) return false
           if (method === "session.readSummary" || method === "composer.insert")
             return acceptsSession(binding.entry) && this.granted(binding, method)
           if (method === "session.readMessages" || method === "session.readTool")

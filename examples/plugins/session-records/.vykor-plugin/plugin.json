@@ -1,12 +1,97 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 3,
   "id": "example.session-records",
-  "name": "session-records",
-  "displayName": "会话记录助手",
+  "name": "会话记录助手",
   "version": "1.1.0",
   "license": "MIT",
-  "components": { "desktop": "./ui/desktop.json" },
-  "permissions": {
-    "desktop": ["render", "nativeComponent", "session.readSummary", "session.readContent", "navigation.revealMessage", "composer.insert"]
-  }
+  "views": {
+    "records": {
+      "slot": "conversation.view",
+      "entry": "./ui/records.html",
+      "title": "会话记录",
+      "permissions": [
+        "session.readSummary",
+        "session.readContent",
+        "navigation.revealMessage",
+        "composer.insert"
+      ]
+    },
+    "inspector": {
+      "slot": "tools.panel",
+      "entry": "./ui/records.html",
+      "title": "记录面板",
+      "permissions": [
+        "session.readSummary",
+        "session.readContent",
+        "navigation.revealMessage",
+        "composer.insert"
+      ]
+    },
+    "header-records": {
+      "slot": "conversation.header.actions",
+      "title": "打开会话记录",
+      "icon": "list",
+      "targetId": "records"
+    },
+    "composer-panel": {
+      "slot": "composer.above",
+      "title": "打开记录面板",
+      "icon": "panel-right",
+      "targetId": "inspector"
+    },
+    "templates": {
+      "slot": "composer.toolbar.left",
+      "title": "选择记录模板",
+      "component": "./ui/templates.js"
+    },
+    "focus-timer": {
+      "slot": "composer.toolbar.right",
+      "title": "专注计时",
+      "component": "./ui/timer.js"
+    },
+    "following": {
+      "slot": "shell.floating",
+      "entry": "./ui/records.html",
+      "title": "当前会话摘要",
+      "followSession": true,
+      "permissions": [
+        "session.readSummary"
+      ]
+    },
+    "preferences": {
+      "slot": "settings.extension",
+      "entry": "./ui/records.html",
+      "title": "记录显示偏好"
+    }
+  },
+  "settings": [
+    {
+      "id": "showRole",
+      "title": "显示发言者",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "quotePrefix",
+      "title": "草稿引用前缀",
+      "type": "text",
+      "default": "摘录："
+    },
+    {
+      "id": "pageSize",
+      "title": "每页记录数",
+      "type": "number",
+      "default": 50
+    },
+    {
+      "id": "density",
+      "title": "行间距",
+      "type": "enum",
+      "options": [
+        "标准",
+        "紧凑"
+      ],
+      "default": "标准"
+    }
+  ]
 }

@@ -1,9 +1,8 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 3,
   "id": "example.weather-travel",
-  "name": "weather-travel",
+  "name": "天气与出行助手",
   "version": "1.0.0",
-  "displayName": "天气与出行助手",
   "license": "MIT",
   "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PGNpcmNsZSBjeD0iMjUiIGN5PSIyNSIgcj0iMTMiIGZpbGw9IiNkN2U4ZjUiLz48cGF0aCBkPSJNMjUgNXY1TTI1IDQwdjVNNSAyNWg1TTQwIDI1aDVNMTEgMTFsNCA0TTM1IDM1bDQgNE0xMSAzOWw0LTRNMzUgMTVsNC00IiBzdHJva2U9IiMzNTZiOGUiIHN0cm9rZS13aWR0aD0iMyIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PHBhdGggZD0iTTIxIDUxaDI5YTkgOSAwIDAgMCAwLTE4IDEzIDEzIDAgMCAwLTI1LTEgMTAgMTAgMCAwIDAtNCAxOVoiIGZpbGw9IiNlZGYzZjYiIHN0cm9rZT0iIzM1NmI4ZSIgc3Ryb2tlLXdpZHRoPSIzIi8+PC9zdmc+",
   "description": "查询真实天气、比较城市，在右侧协作编辑出行备忘并确认导出。",
@@ -31,7 +30,6 @@
     ]
   },
   "components": {
-    "desktop": "./ui/desktop.json",
     "skills": [
       "./skills/weather/SKILL.md"
     ],
@@ -61,5 +59,86 @@
   "runtime": {
     "engine": "node",
     "isolation": "process"
+  },
+  "views": {
+    "weather-travel": {
+      "slot": "tools.panel",
+      "entry": "./dist/ui/panel.html",
+      "title": "天气与出行助手",
+      "mcpApp": {
+        "tools": [
+          {
+            "tool": "WeatherTravelSearchPlaces",
+            "visibility": [
+              "model",
+              "app"
+            ],
+            "showResult": true
+          },
+          {
+            "tool": "WeatherTravelGetForecast",
+            "visibility": [
+              "model",
+              "app"
+            ],
+            "showResult": true
+          },
+          {
+            "tool": "WeatherTravelReadPlan",
+            "visibility": [
+              "model",
+              "app"
+            ],
+            "showResult": true
+          },
+          {
+            "tool": "WeatherTravelApplyPlanOperations",
+            "visibility": [
+              "model",
+              "app"
+            ],
+            "showResult": true
+          },
+          {
+            "tool": "WeatherTravelSavePlanDraft",
+            "visibility": [
+              "app"
+            ],
+            "authorization": "plugin-data-write"
+          },
+          {
+            "tool": "WeatherTravelReadFavorites",
+            "visibility": [
+              "model",
+              "app"
+            ],
+            "showResult": true
+          },
+          {
+            "tool": "WeatherTravelSetFavorite",
+            "visibility": [
+              "app"
+            ],
+            "authorization": "plugin-data-write"
+          },
+          {
+            "tool": "WeatherTravelExportPlan",
+            "visibility": [
+              "model",
+              "app"
+            ],
+            "showResult": true
+          },
+          {
+            "tool": "WeatherTravelGetOperation",
+            "visibility": [
+              "model",
+              "app"
+            ],
+            "showResult": true
+          }
+        ]
+      }
+    }
   }
 }

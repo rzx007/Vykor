@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>聊天辅助台</title>
+  <style>
+    :root { color-scheme: light dark; font: 14px/1.55 system-ui, "Segoe UI", sans-serif; --surface: #fff; --soft: #f2f5f8; --ink: #17212b; --muted: #647381; --line: #d9e0e5; --accent: #146a73; --accent-soft: #e5f4f3; }
+    @media (prefers-color-scheme: dark) { :root { --surface: #1c252b; --soft: #252f36; --ink: #edf4f5; --muted: #a7b4bd; --line: #3c4a52; --accent: #78d5d0; --accent-soft: #254247; } }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-width: 680px; min-height: 100vh; background: var(--soft); color: var(--ink); }
+    button, textarea { font: inherit; color: inherit; }
+    button { border: 1px solid var(--line); background: var(--surface); border-radius: 9px; padding: 8px 11px; cursor: pointer; }
+    button:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button:disabled { opacity: .48; cursor: not-allowed; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 17px 22px; border-bottom: 1px solid var(--line); background: var(--surface); }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); font-weight: 750; }
+    h1 { margin: 0; font-size: 17px; line-height: 1.2; }
+    .subtitle { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+    .service-state { display: flex; gap: 7px; }
+    .pill { border-radius: 999px; padding: 4px 9px; background: var(--soft); color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .layout { display: grid; grid-template-columns: 205px minmax(280px, 1fr) 290px; gap: 14px; padding: 14px; min-height: calc(100vh - 69px); }
+    .panel { min-width: 0; border: 1px solid var(--line); border-radius: 13px; background: var(--surface); }
+    .sidebar { padding: 12px; }
+    .section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+    h2 { margin: 0; font-size: 13px; }
+    .chat-list { display: grid; gap: 6px; }
+    .chat { width: 100%; text-align: left; border-color: transparent; background: transparent; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chat:hover, .chat.active { background: var(--accent-soft); border-color: transparent; color: var(--ink); }
+    .conversation { display: flex; flex-direction: column; min-height: 670px; }
+    .conversation-head { padding: 15px 17px; border-bottom: 1px solid var(--line); }
+    .messages { display: flex; flex: 1; flex-direction: column; gap: 11px; overflow: auto; padding: 17px; }
+    .empty { max-width: 34em; margin: auto; color: var(--muted); text-align: center; }
+    .message { max-width: 88%; padding: 11px 13px; border-radius: 12px; background: var(--soft); }
+    .message-user { align-self: flex-end; background: var(--accent-soft); }
+    .message strong { font-size: 11px; color: var(--muted); }
+    .message p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .composer { display: grid; gap: 8px; padding: 13px; border-top: 1px solid var(--line); }
+    textarea { width: 100%; resize: vertical; min-height: 86px; border: 1px solid var(--line); border-radius: 9px; padding: 10px; background: var(--surface); }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 650; }
+    @media (prefers-color-scheme: dark) { .primary { color: #102326; } }
+    .quiet { color: var(--muted); }
+    .side-tools { display: grid; align-content: start; gap: 12px; padding: 14px; }
+    .tool-copy { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
+    .suggestion { min-height: 152px; }
+    .status { grid-column: 1 / -1; min-height: 22px; color: var(--muted); font-size: 12px; padding: 0 3px; }
+    @media (max-width: 940px) { .layout { grid-template-columns: 175px minmax(260px, 1fr); } .side-tools { grid-column: 2; } }
+    @media (max-width: 700px) { body { min-width: 0; } .layout { grid-template-columns: 1fr; } .sidebar, .side-tools { grid-column: 1; } .conversation { min-height: 520px; } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="mark" aria-hidden="true">聊</span><div><h1>聊天辅助台</h1><p class="subtitle">请求将发送给已配置的模型。助手在本机保留最近 12 轮，可在关闭页面前清空。</p></div></div>
+    <div class="service-state" aria-label="可选 AI 服务状态"><span class="pill" id="assistant-status">助手连接中</span><span class="pill" id="model-status">模型连接中</span></div>
+  </header>
+  <main class="layout">
+    <aside class="panel sidebar" aria-label="聊天列表">
+      <div class="section-head"><h2>我的聊天</h2><button id="new-chat" type="button" disabled>新聊天</button></div>
+      <nav id="chat-list" class="chat-list" aria-label="切换聊天"></nav>
+    </aside>
+    <section class="panel conversation" aria-label="助手分析">
+      <div class="conversation-head"><div class="section-head"><h2>分析与建议</h2><button id="clear-assistant" class="quiet" type="button" disabled>清空助手</button></div></div>
+      <div id="messages" class="messages" aria-live="polite"></div>
+      <form id="composer" class="composer">
+        <label for="excerpt"><strong>新增的聊天片段（可选）</strong></label>
+        <textarea id="excerpt" maxlength="4000" placeholder="仅在向助手请求建议时附上此片段。"></textarea>
+        <label for="input"><strong>问题或回复草稿</strong></label>
+        <textarea id="input" maxlength="10000" placeholder="例如，帮我看看对方还在等我确认哪些事。"></textarea>
+        <div class="row"><button id="ask" class="primary" type="submit" disabled>向助手请求建议</button><button id="cancel" type="button" disabled>取消当前请求</button><span class="quiet">Ctrl/⌘ + Enter</span></div>
+      </form>
+    </section>
+    <aside class="panel side-tools" aria-label="草稿润色">
+      <div><div class="section-head"><h2>草稿润色</h2><span class="pill">手动采纳</span></div><p class="tool-copy">只润色输入框中的文字。结果先留在这里，采用后也不会自动提交。</p></div>
+      <button id="polish" type="button" disabled>生成润色建议</button>
+      <label for="suggestion"><strong>建议草稿</strong></label>
+      <textarea id="suggestion" class="suggestion" readonly placeholder="润色建议会显示在这里"></textarea>
+      <button id="apply-suggestion" type="button" disabled>采用到输入框</button>
+    </aside>
+    <p id="status" class="status" role="status" aria-live="polite">正在连接宿主…</p>
+  </main>
+  <script type="module">
+    function newThread(number) {
+  const id = globalThis.crypto?.randomUUID?.() ?? `thread-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return { id, title: `聊天 ${number}`, messages: [] };
+}
+
+function copyThread(thread) {
+  return { id: thread.id, title: thread.title, messages: thread.messages.map(message => ({ ...message })) };
+}
+
+/** Keep in-page chats local and discard any service result made stale by user action. */
+function createConversationController(deps, onChange = () => {}) {
+  const threads = [newThread(1)];
+  let activeId = threads[0].id;
+  let operation;
+  let clearing = false;
+
+  function activeThread() {
+    return threads.find(thread => thread.id === activeId);
+  }
+
+  function snapshot() {
+    return { activeId, threads: threads.map(copyThread), busy: clearing || !!operation, canCancel: !!operation };
+  }
+
+  function publish() {
+    onChange(snapshot());
+  }
+
+  function cancel() {
+    operation?.abort();
+    operation = undefined;
+    publish();
+  }
+
+  function begin() {
+    operation?.abort();
+    operation = new AbortController();
+    return operation;
+  }
+
+  function finish(current) {
+    if (operation !== current) return;
+    operation = undefined;
+    publish();
+  }
+
+  function addThread() {
+    cancel();
+    const thread = newThread(threads.length + 1);
+    threads.push(thread);
+    activeId = thread.id;
+    publish();
+    return thread.id;
+  }
+
+  function switchThread(id) {
+    if (!threads.some(thread => thread.id === id) || activeId === id) return;
+    cancel();
+    activeId = id;
+    publish();
+  }
+
+  async function ask(input, context = "") {
+    const thread = activeThread();
+    const text = input.trim();
+    if (clearing) return { status: "busy" };
+    if (!text) return { status: "empty" };
+    if (typeof deps?.assistant?.ask !== "function") return { status: "unavailable" };
+
+    const current = begin();
+    publish();
+    try {
+      const reply = await deps.assistant.ask(
+        { thread: thread.id, context, input: text },
+        { signal: current.signal },
+      );
+      if (operation !== current) return { status: "cancelled" };
+      if (typeof reply !== "string") return { status: "failed", error: new Error("助手返回了无效结果") };
+      if (!thread.messages.length) thread.title = [...text].slice(0, 24).join("");
+      thread.messages.push({ role: "user", content: text }, { role: "assistant", content: reply });
+      return { status: "done" };
+    } catch (error) {
+      return operation === current ? { status: "failed", error } : { status: "cancelled" };
+    } finally {
+      finish(current);
+    }
+  }
+
+  async function polish(input) {
+    if (clearing) return { status: "busy" };
+    if (typeof deps?.model?.generate !== "function") return { status: "unavailable" };
+    const current = begin();
+    publish();
+    try {
+      const text = await deps.model.generate(
+        { instruction: "润色用户提供的草稿，保留原意、事实和语气，只返回可供用户检查的草稿。", input },
+        { signal: current.signal },
+      );
+      return operation === current && typeof text === "string"
+        ? { status: "done", text }
+        : { status: operation === current ? "failed" : "cancelled" };
+    } catch (error) {
+      return operation === current ? { status: "failed", error } : { status: "cancelled" };
+    } finally {
+      finish(current);
+    }
+  }
+
+  async function clearAssistant() {
+    if (clearing) return { status: "busy" };
+    if (typeof deps?.assistant?.reset !== "function") return { status: "unavailable" };
+    const thread = activeThread();
+    // Once requested, finish the reset on this thread even if the user switches chats.
+    clearing = true;
+    cancel();
+    try {
+      if (!await deps.assistant.reset({ thread: thread.id })) throw new Error("助手没有确认清空，请重试。");
+      thread.messages = [];
+      thread.title = `聊天 ${threads.indexOf(thread) + 1}`;
+      return { status: "done" };
+    } catch (error) {
+      return { status: "failed", error };
+    } finally {
+      clearing = false;
+      publish();
+    }
+  }
+
+  publish();
+  return { addThread, ask, cancel, clearAssistant, getSnapshot: snapshot, polish, switchThread };
+}
+
+const statusElement = document.querySelector("#status");
+const excerpt = document.querySelector("#excerpt");
+const drafts = new Map();
+let currentThread;
+const chatList = document.querySelector("#chat-list");
+const messages = document.querySelector("#messages");
+const input = document.querySelector("#input");
+const suggestion = document.querySelector("#suggestion");
+const applySuggestion = document.querySelector("#apply-suggestion");
+const askButton = document.querySelector("#ask");
+const polishButton = document.querySelector("#polish");
+const cancelButton = document.querySelector("#cancel");
+const clearButton = document.querySelector("#clear-assistant");
+const assistantStatus = document.querySelector("#assistant-status");
+const modelStatus = document.querySelector("#model-status");
+let controller;
+let deps;
+
+function showStatus(message) {
+  statusElement.textContent = message;
+}
+
+function appendMessage(role, content) {
+  const item = document.createElement("article");
+  item.className = `message message-${role}`;
+  const label = document.createElement("strong");
+  label.textContent = role === "user" ? "你" : "助手建议";
+  const text = document.createElement("p");
+  text.textContent = content;
+  item.append(label, text);
+  messages.append(item);
+}
+
+function render(snapshot) {
+  if (currentThread !== snapshot.activeId) {
+    if (currentThread) drafts.set(currentThread, { input: input.value, excerpt: excerpt.value });
+    currentThread = snapshot.activeId;
+    const draft = drafts.get(currentThread);
+    input.value = draft?.input ?? "";
+    excerpt.value = draft?.excerpt ?? "";
+  }
+  chatList.replaceChildren();
+  for (const thread of snapshot.threads) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = thread.id === snapshot.activeId ? "chat active" : "chat";
+    button.textContent = thread.title;
+    button.setAttribute("aria-current", thread.id === snapshot.activeId ? "page" : "false");
+    button.addEventListener("click", () => {
+      controller.switchThread(thread.id);
+      suggestion.value = "";
+      applySuggestion.disabled = true;
+      showStatus("已切换聊天。正在进行的请求不会写回旧聊天。");
+    });
+    chatList.append(button);
+  }
+
+  const thread = snapshot.threads.find(item => item.id === snapshot.activeId);
+  messages.replaceChildren();
+  for (const message of thread?.messages ?? []) appendMessage(message.role, message.content);
+  if (!thread?.messages.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "输入一段背景或问题，助手只会在这里提供分析建议。";
+    messages.append(empty);
+  }
+  messages.scrollTop = messages.scrollHeight;
+  document.querySelector("#new-chat").disabled = false;
+  askButton.disabled = !deps?.assistant?.ask || snapshot.busy;
+  polishButton.disabled = !deps?.model?.generate || snapshot.busy || !input.value.trim();
+  cancelButton.disabled = !snapshot.canCancel;
+  clearButton.disabled = !deps?.assistant?.reset || snapshot.busy;
+}
+
+function errorMessage(error) {
+  return error instanceof Error && error.message ? error.message : "请求没有完成，请检查宿主连接后重试。";
+}
+
+document.querySelector("#new-chat").addEventListener("click", () => {
+  if (!controller) return;
+  controller.addThread();
+  input.value = "";
+  suggestion.value = "";
+  applySuggestion.disabled = true;
+  showStatus("已新建聊天。助手会独立记住当前聊天的最近 12 轮。");
+});
+
+document.querySelector("#composer").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (!controller || askButton.disabled) return;
+  const text = input.value.trim();
+  if (!text) return;
+  const originalInput = input.value;
+  const activeId = controller.getSnapshot().activeId;
+  showStatus("正在请求助手建议…");
+  const originalExcerpt = excerpt.value;
+  const result = await controller.ask(text, originalExcerpt.trim());
+  if (controller.getSnapshot().activeId !== activeId) return;
+  if (result.status === "done") {
+    if (input.value === originalInput) input.value = "";
+    if (excerpt.value === originalExcerpt) excerpt.value = "";
+    showStatus("建议已显示在本页，没有发送给聊天对象。");
+  } else if (result.status === "failed") showStatus(errorMessage(result.error));
+  else if (result.status === "unavailable") showStatus("此插件未获准使用助手服务。");
+  render(controller.getSnapshot());
+});
+
+polishButton.addEventListener("click", async () => {
+  const text = input.value.trim();
+  if (!text) return;
+  const activeId = controller.getSnapshot().activeId;
+  showStatus("正在生成草稿润色建议…");
+  const result = await controller.polish(text);
+  if (controller.getSnapshot().activeId !== activeId) return;
+  if (result.status === "done") {
+    suggestion.value = result.text;
+    applySuggestion.disabled = false;
+    showStatus("润色结果是建议草稿。检查后可手动采用，不会自动提交。");
+  } else if (result.status === "failed") showStatus(errorMessage(result.error));
+  else if (result.status === "unavailable") showStatus("此插件未获准使用模型服务。");
+  render(controller.getSnapshot());
+});
+
+applySuggestion.addEventListener("click", () => {
+  input.value = suggestion.value;
+  suggestion.value = "";
+  applySuggestion.disabled = true;
+  input.focus();
+  render(controller.getSnapshot());
+  showStatus("草稿已放入输入框，仍需你手动检查和提交给助手。");
+});
+
+cancelButton.addEventListener("click", () => {
+  controller.cancel();
+  showStatus("已取消当前请求。迟到的结果会被丢弃。");
+});
+
+clearButton.addEventListener("click", async () => {
+  suggestion.value = "";
+  applySuggestion.disabled = true;
+  showStatus("正在清空当前助手…");
+  const activeId = controller.getSnapshot().activeId;
+  const result = await controller.clearAssistant();
+  if (controller.getSnapshot().activeId !== activeId) return;
+  if (result.status === "done") showStatus("当前聊天已清空，旧请求不会写回。");
+  else if (result.status === "failed") showStatus("没有收到清空确认，请重试。");
+  else if (result.status === "unavailable") showStatus("助手服务不可用，无法清空。");
+});
+
+input.addEventListener("input", () => { if (controller) render(controller.getSnapshot()); });
+input.addEventListener("keydown", event => {
+  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+    event.preventDefault();
+    document.querySelector("#composer").requestSubmit();
+  }
+});
+
+async function connect() {
+  try {
+    const context = await window.vykor.connect();
+    deps = context.deps ?? {};
+    controller = createConversationController(deps, render);
+    assistantStatus.textContent = deps.assistant?.ask ? "助手可用" : "助手未授权";
+    modelStatus.textContent = deps.model?.generate ? "模型可用" : "模型未授权";
+    if (!deps.assistant?.ask && !deps.model?.generate) showStatus("连接成功。可选 AI 服务未授权，因此当前页面保持只读。");
+    else showStatus("连接成功。分析和润色都只产生页面内建议，不会替你发送消息。");
+    context.signal?.addEventListener("abort", () => {
+      controller.cancel();
+      showStatus("宿主连接已结束，当前请求已取消。");
+    }, { once: true });
+    context.onDispose?.(() => controller.cancel());
+  } catch (error) {
+    askButton.disabled = true;
+    polishButton.disabled = true;
+    clearButton.disabled = true;
+    showStatus(`连接失败：${errorMessage(error)}`);
+  }
+}
+
+connect();
+
+  </script>
+</body>
+</html>

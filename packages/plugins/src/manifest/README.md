@@ -6,16 +6,16 @@
 
 | 文件 | 主要导出 |
 | --- | --- |
-| [schema-v1.ts](./schema-v1.ts) | `VykorPluginManifestV1Schema` |
+| [schema.ts](./schema.ts) | `pluginManifestSchema` |
 | [validate.ts](./validate.ts) | `validateNativePlugin` |
 
 ## 入口与处理步骤
 
-主要入口或定义见 [schema-v1.ts](./schema-v1.ts)。
+主要入口或定义见 [schema.ts](./schema.ts)。
 
 读取 manifest 后先检查 schema 与字段，生成验证结果，只有通过验证的数据才交给后续加载和安装。
 
-`components.desktop` 接受一个相对于插件根目录的文件路径。验证器调用[桌面组件读取器](../components/desktop.ts)检查清单、位置与资源，同包有效的 Apps 和其他位置可以继续加载。
+版本 3 将页面和设置写在根清单的 `views` 与 `settings`。验证器通过[桌面组件读取器](../components/desktop.ts)检查位置、权限和资源。[services.ts](./services.ts) 检查后台入口、服务依赖和页面协作声明。
 
 ## 状态放在哪里
 

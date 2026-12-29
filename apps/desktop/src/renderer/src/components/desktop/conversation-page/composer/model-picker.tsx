@@ -206,6 +206,7 @@ function ModelOptionList({
 
 export function ModelPicker({
   open,
+  finalFocus,
   onOpenChange,
   models,
   selectedModel,
@@ -215,6 +216,7 @@ export function ModelPicker({
   triggerClassName,
 }: {
   open: boolean
+  finalFocus?: () => false
   onOpenChange: (open: boolean) => void
   models: DesktopModel[]
   selectedModel: string | null
@@ -289,12 +291,13 @@ export function ModelPicker({
           <ChevronDown data-icon="inline-end" />
         </PopoverTrigger>
         <PopoverContent
+          finalFocus={expandedProvider ? false : finalFocus}
           role="menu"
           onKeyDown={handlePickerMenuKeyDown}
           side="top"
           align="end"
           sideOffset={8}
-          className="w-[320px] gap-0 rounded-xl p-1.5 shadow-lg ring-1 ring-black/10"
+          className="w-80 max-w-[calc(100vw-1.5rem)] gap-0 rounded-xl p-1.5 shadow-floating ring-1 ring-border"
         >
           <ModelSearchField
             autoFocus
@@ -373,7 +376,7 @@ export function ModelPicker({
         }}
       >
         <DialogContent
-          finalFocus={triggerRef}
+          finalFocus={finalFocus ?? triggerRef}
           onKeyDown={handlePickerMenuKeyDown}
           className="flex flex-col gap-0 p-1.5 sm:max-w-md"
         >

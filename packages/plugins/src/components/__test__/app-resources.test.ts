@@ -26,14 +26,12 @@ describe("app resources", () => {
 
   it.each(["outside", "junction", "file-symlink", "invalid-utf8", "large-html"])("rejects %s", async failure => {
     const plugin = await writeNativeAppFixture(join(root, "plugin"));
-    const definition = JSON.parse(await readFile(join(plugin.root, "ui/desktop.json"), "utf8"));
-    const page = definition.slots["tools.panel"][0];
-    if (failure === "outside") { await writeFile(join(root, "outside.html"), "outside"); page.html = "./../outside.html"; }
-    if (failure === "junction") { await symlink(join(plugin.root, "ui"), join(plugin.root, "alias"), process.platform === "win32" ? "junction" : "dir"); page.html = "./alias/panel.html"; }
-    if (failure === "file-symlink") { await symlink(join(plugin.root, "ui/panel.html"), join(plugin.root, "ui/link.html")); page.html = "./ui/link.html"; }
+    const page = plugin.manifest.views!.editor!;
+    if (failure === "outside") { await writeFile(join(root, "outside.html"), "outside"); page.entry = "./../outside.html"; }
+    if (failure === "junction") { await symlink(join(plugin.root, "ui"), join(plugin.root, "alias"), process.platform === "win32" ? "junction" : "dir"); page.entry = "./alias/panel.html"; }
+    if (failure === "file-symlink") { await symlink(join(plugin.root, "ui/panel.html"), join(plugin.root, "ui/link.html")); page.entry = "./ui/link.html"; }
     if (failure === "invalid-utf8") await writeFile(join(plugin.root, "ui/panel.html"), Buffer.from([0xff]));
     if (failure === "large-html") await writeFile(join(plugin.root, "ui/panel.html"), Buffer.alloc(PLUGIN_APP_RESOURCE_LIMITS.htmlBytes + 1));
-    await writeFile(join(plugin.root, "ui/desktop.json"), JSON.stringify(definition));
     expect((await loadNativeAppMetadata(plugin)).status).toBe("invalid");
   });
 });

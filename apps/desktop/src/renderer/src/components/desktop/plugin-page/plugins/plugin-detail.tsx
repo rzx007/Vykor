@@ -4,6 +4,7 @@ import { cjk } from "@streamdown/cjk"
 import { Streamdown } from "streamdown"
 import { isPluginWebUrl } from "@vykor/protocol"
 import { PluginDisplayLocations } from "./plugin-display-locations"
+import { PluginAIEditorPanel, supportsPluginAIManagement } from "./plugin-ai-editor"
 import { PluginPreferences } from "./plugin-preferences"
 import { Button } from "@renderer/components/ui/button"
 import { toast } from "@renderer/lib/toast"
@@ -86,6 +87,7 @@ export function PluginDetail({
         <>
           <PluginDisplayLocations pluginId={plugin.identity.id} />
           <PluginPreferences pluginId={plugin.identity.id} />
+          {supportsPluginAIManagement(plugin) && <PluginAIEditorPanel key={plugin.identity.id} pluginId={plugin.identity.id} pluginVersion={plugin.identity.version} />}
         </>
       )}
     </PluginDetailContent>

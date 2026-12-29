@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { validateNativePlugin } from "../../manifest/validate.js";
 import { loadNativeAgents } from "../agents.js";
 
-const fixture = fileURLToPath(new URL("../../../fixtures/native-v1/agents-hooks-mcp", import.meta.url));
+const fixture = fileURLToPath(new URL("../../../fixtures/native/agents-hooks-mcp", import.meta.url));
 
 describe("loadNativeAgents", () => {
   it("uses stable plugin ID in agent identity", async () => {

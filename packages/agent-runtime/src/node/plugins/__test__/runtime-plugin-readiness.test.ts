@@ -27,7 +27,7 @@ async function plugin(id: string, source?: string, servers?: Record<string, McpS
   roots.push(root);
   mkdirSync(join(root, ".vykor-plugin"));
   writeFileSync(join(root, ".vykor-plugin/plugin.json"), JSON.stringify({
-    schemaVersion: 1, id, name: id.split(".").at(-1), version: "1.0.0",
+    schemaVersion: 3, id, name: id.split(".").at(-1), version: "1.0.0",
     components: { ...(source ? { tools: ["./tool.mjs"] } : {}), ...(servers ? { mcpServers: ["./mcp.json"] } : {}) },
   }));
   if (source) writeFileSync(join(root, "tool.mjs"), source);
@@ -46,7 +46,7 @@ async function install(plugins: LoadedNativePlugin[], hostServers: Record<string
   vi.stubEnv("VYKOR_CONFIG_DIR", configRoot);
   const installations = plugins.map((item, index) => ({ plugin: item, record: {
     id: item.manifest.id, scope: "user" as const, enabled: true, currentVersion: "1.0.0", cachePath: item.root,
-    origin: "native" as const, ...(maintenance ? {} : { linkedSourcePath: item.root }),
+    ...(maintenance ? {} : { linkedSourcePath: item.root }),
     behaviorDigest: digests[index], requestedPermissions: [], approvedPermissions: [], installedAt: "now", updatedAt: "now",
   }, behaviorDigest: digests[index] }));
   await updateInstalledPluginStore(getInstalledPluginStorePath(), store => {

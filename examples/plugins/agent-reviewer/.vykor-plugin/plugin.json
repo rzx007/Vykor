@@ -1,8 +1,7 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 3,
   "id": "example.agent-reviewer",
-  "name": "agent-reviewer",
-  "displayName": "Agent Reviewer Test",
+  "name": "Agent Reviewer Test",
   "version": "1.0.0",
   "description": "A minimal Native Plugin that contributes one delegatable reviewer agent.",
   "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHBhdGggZD0iTTggMTRhNiA2IDAgMCAxIDYtNmgzNmE2IDYgMCAwIDEgNiA2djI3YTYgNiAwIDAgMS02IDZIMzFMMTcgNTd2LTEwaC0zYTYgNiAwIDAgMS02LTZ6IiBmaWxsPSIjZWNmZGY1IiBzdHJva2U9IiMwNTk2NjkiIHN0cm9rZS13aWR0aD0iMyIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Im0yMCAzMCA4IDggMTctMTgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzA0Nzg1NyIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2Utd2lkdGg9IjUiLz48L3N2Zz4=",
@@ -18,7 +17,9 @@
     }
   ],
   "components": {
-    "agents": ["./agents"]
+    "agents": [
+      "./agents"
+    ]
   },
   "permissions": {},
   "runtime": {

@@ -81,7 +81,7 @@ export function ComposerPicker({
       ref={pickerRef}
       role="listbox"
       aria-label={label}
-      className="absolute right-0 bottom-[calc(100%+10px)] left-0 z-40 overflow-hidden rounded-2xl bg-background/95 py-2 shadow-composer ring-1 ring-black/7 backdrop-blur dark:bg-card/95 dark:ring-white/12"
+      className="absolute right-0 bottom-[calc(100%+10px)] left-0 z-40 overflow-hidden rounded-2xl bg-background/95 py-2 shadow-floating ring-1 ring-black/7 backdrop-blur dark:bg-card/95 dark:ring-white/12"
       onWheel={(event) => event.stopPropagation()}
     >
       <div className="px-4 pt-1 pb-1.5 text-xs font-medium text-muted-foreground">{label}</div>

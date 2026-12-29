@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 3,
   "id": "example.text-inspector",
   "name": "text-inspector",
   "version": "1.2.3",
@@ -23,12 +23,38 @@
         "runtime": "node",
         "permissions": []
       }
-    ],
-    "desktop": "./ui/desktop.json"
+    ]
   },
   "permissions": {},
   "runtime": {
     "engine": "node",
     "isolation": "process"
+  },
+  "views": {
+    "text-inspector": {
+      "slot": "tools.panel",
+      "entry": "./ui/panel.html",
+      "title": "文本格式检查",
+      "mcpApp": {
+        "tools": [
+          {
+            "tool": "TextInspectorCheck",
+            "visibility": [
+              "model",
+              "app"
+            ],
+            "showResult": true
+          },
+          {
+            "tool": "TextInspectorPreview",
+            "visibility": [
+              "model",
+              "app"
+            ],
+            "showResult": true
+          }
+        ]
+      }
+    }
   }
 }

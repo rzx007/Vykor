@@ -27,7 +27,7 @@ export function SidebarNavigationButton({
         .filter(Boolean)
         .join("，")}
       className={cn(
-        "flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-sm font-[450] text-sidebar-foreground transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+        "flex h-(--sidebar-row-height) w-full items-center gap-2.5 rounded-md px-2.5 text-left text-base font-[450] text-sidebar-foreground transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
         selected && "bg-sidebar-selected"
       )}
     >
@@ -70,12 +70,12 @@ export function SidebarSectionHeader({
   running?: boolean
 }): React.JSX.Element {
   return (
-    <div className={cn("group/section flex h-7 w-full items-center px-2.5", className)}>
+    <div className={cn("group/section flex min-h-7.5 w-full items-center px-2.5", className)}>
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-sm font-normal text-sidebar-muted/70 select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-base font-normal text-sidebar-muted select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
       >
         <span>{title}</span>
         {!expanded && running ? (
@@ -87,8 +87,8 @@ export function SidebarSectionHeader({
         ) : null}
         <ChevronDown
           className={cn(
-            "size-3.5 shrink-0 text-sidebar-muted/50 opacity-0 transition-all duration-200 group-hover/section:opacity-100 group-focus-visible/section:opacity-100",
-            !expanded && "-rotate-90"
+            "size-3.5 shrink-0 text-sidebar-muted transition-[opacity,rotate] duration-150 group-hover/section:opacity-100 group-focus-within/section:opacity-100 motion-reduce:transition-none",
+            expanded ? "opacity-0 [@media(hover:none)]:opacity-100" : "-rotate-90"
           )}
         />
       </button>
@@ -98,7 +98,7 @@ export function SidebarSectionHeader({
           aria-label={actionLabel}
           title={actionLabel}
           onClick={onAction}
-          className="grid size-6 place-items-center rounded text-sidebar-muted opacity-0 transition-opacity group-hover/section:opacity-100 hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring"
+          className="grid size-6 place-items-center rounded text-sidebar-muted opacity-0 transition-opacity [@media(hover:none)]:opacity-100 group-hover/section:opacity-100 hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring"
         >
           <SquarePen className="size-3.5" />
         </button>
@@ -115,7 +115,7 @@ export function SidebarSectionLabel({
   className?: string
 }): React.JSX.Element {
   return (
-    <div className={cn("px-2.5 pb-1.5 text-sm font-normal text-sidebar-muted/70", className)}>
+    <div className={cn("flex min-h-7.5 items-center px-2.5 text-base font-normal text-sidebar-muted", className)}>
       {children}
     </div>
   )

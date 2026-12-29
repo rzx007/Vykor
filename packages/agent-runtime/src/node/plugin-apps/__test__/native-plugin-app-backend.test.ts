@@ -64,7 +64,7 @@ describe("Native app original bindings", () => {
     plugin.manifest.components.tools = [{ entry: "./tools/index.mjs", permissions: ["network:example.test"] }];
     await writeFile(plugin.manifestPath, JSON.stringify(plugin.manifest));
     if (mappedName !== "SaveDocument") {
-      const appFile = join(root, "ui/desktop.json");
+      const appFile = plugin.manifestPath;
       await writeFile(appFile, (await readFile(appFile, "utf8")).replaceAll("SaveDocument", mappedName));
     }
     await writeFile(join(root, "tools/index.mjs"), `

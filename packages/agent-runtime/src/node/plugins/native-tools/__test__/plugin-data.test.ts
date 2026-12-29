@@ -14,7 +14,7 @@ describe("plugin data and current-Run result access", () => {
       for (const id of ["example.first", "example.second"]) for (const version of ["1.0.0", "2.0.0"]) {
         const root = join(temp, id, version), registry = new ToolRegistry(), cleanups: Array<() => Promise<void> | void> = [];
         mkdirSync(join(root, ".vykor-plugin"), { recursive: true }); mkdirSync(join(root, "tools"));
-        writeFileSync(join(root, ".vykor-plugin", "plugin.json"), JSON.stringify({ schemaVersion: 1, id, name: "data-fixture", version,
+        writeFileSync(join(root, ".vykor-plugin", "plugin.json"), JSON.stringify({ schemaVersion: 3, id, name: "data-fixture", version,
           permissions: { filesystem: ["read", "write"] }, components: { tools: [{ entry: "./tools/save.mjs", permissions: ["filesystem:read", "filesystem:write"] }] } }));
         writeFileSync(join(root, "tools", "save.mjs"), "import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'; import { join } from 'node:path'; export function registerTools() { return [{ name:'SaveActual', description:'Save actual prior output', toolResultInput:'tool_result_id', inputSchema:{type:'object',properties:{tool_result_id:{type:'string'}},additionalProperties:false}, invoke(_input,ctx) { const path=join(ctx.plugin.dataDir,'last.json'); const previous=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):null; if(ctx.toolResult) { mkdirSync(ctx.plugin.dataDir,{recursive:true}); writeFileSync(path,JSON.stringify(ctx.toolResult)); } return {content:[{type:'text',text:JSON.stringify({dataDir:ctx.plugin.dataDir,root:ctx.plugin.root,previous,saved:ctx.toolResult})}]}; } }]; }");
         const checked = await validateNativePlugin(root); expect(checked.status).toBe("valid");

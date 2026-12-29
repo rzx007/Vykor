@@ -128,7 +128,9 @@ export function createConversationScrollState() {
       const viewport = viewportRef.current
       if (!viewport) return
       const atEnd = isAtEnd()
-      const movedUp = viewport.scrollTop < lastScrollTop - 1
+      // 放大窗口或收起内容时，浏览器会将旧位置压到新的末尾。此时并未上翻。
+      const atLimit = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 1
+      const movedUp = !atLimit && viewport.scrollTop < lastScrollTop - 1
       const movedDown = viewport.scrollTop > lastScrollTop + 1
       lastScrollTop = viewport.scrollTop
       if (movedUp) intent = -1

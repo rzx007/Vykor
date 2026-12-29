@@ -12,7 +12,7 @@ description: Use when creating, extending, validating, packaging, or preparing m
 - 只有可复用的提示词或操作说明：一个普通 Skill 就够了；用户明确要求插件包时，再加 Native manifest。
 - 需要调用可执行代码：添加 Native Tool 或接入真实 MCP 服务。
 - 需要从工具结果打开页面，让用户选择、确认或编辑结果：在会话标签或右侧面板的页面条目中声明 `mcpApp`。由同插件的 Native Tool 或 MCP 服务提供数据和操作。[MCP Apps 接入](references/plugin-apps.md)
-- 需要桌面侧栏工作台、会话标签、输入框按钮，或全局造型、浮窗、主题和品牌：用 `components.desktop` 声明[桌面扩展](references/desktop-extensions.md)。狐狸桌面、会话记录和侧栏工作台的市场条目要求 Vykor `>=1.2.35`。
+- 需要桌面侧栏工作台、会话标签、输入框按钮，或全局造型、浮窗、主题和品牌：用 `views` 声明[桌面扩展](references/desktop-extensions.md)。狐狸桌面、会话记录和侧栏工作台的市场条目要求 Vykor `>=1.2.35`。
 - 需要自动监听事件：按用户要求添加 Hook，不把普通交互做成自动执行。
 
 只声明用得上的组件。目的地已经明确时直接创建；否则在当前工作目录下选一个新目录。ID、外部服务、数据写入或权限存在关键歧义时才询问。不要覆盖已有目录，也不要修改已经安装的快照。

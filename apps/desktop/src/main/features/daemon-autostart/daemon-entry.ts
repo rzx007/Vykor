@@ -14,6 +14,7 @@ import {
   setHostResponseLocale,
   shouldStartManagedDaemon,
 } from "@vykor/server/daemon-host"
+import { resolveDesktopPluginWorkerPath } from "./plugin-worker-path"
 import { createDesktopComputerPairing } from "./computer-pairing"
 
 export type DesktopDaemonMode = "service" | "watchdog" | "on-demand"
@@ -54,6 +55,7 @@ export async function runDesktopDaemonEntry(mode: DesktopDaemonMode): Promise<vo
   await runRegisteredDaemon({
     version: app.getVersion(),
     launcher: "desktop",
+    pluginWorker: resolveDesktopPluginWorkerPath(app.isPackaged, app.getAppPath()),
     supervised: mode === "service",
     enableDesktopBrowser: true,
     enableBrowserDeveloper: true,

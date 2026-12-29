@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 3,
+  "id": "dev.vykor.full",
+  "name": "full-plugin",
+  "version": "1.0.0",
+  "components": {
+    "agents": [
+      "./agents"
+    ],
+    "hooks": [
+      "./hooks/hooks.json"
+    ],
+    "mcpServers": [
+      "./mcp/servers.json"
+    ]
+  }
+}

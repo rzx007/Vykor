@@ -39,8 +39,6 @@ export interface PluginInfo {
   provenance?: MarketplaceProvenance;
   identity: { id: string; name: string; version: string; displayName?: string };
   presentation?: PluginPresentation;
-  origin: "native" | "converted";
-  sourceFormat?: string;
   scope: "user" | "managed";
   enabled: boolean;
   installation: "installed" | "missing" | "invalid";

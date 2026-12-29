@@ -1,8 +1,8 @@
-import { isOptionalDesktopPermission } from "@vykor/plugin-contracts/desktop";
+import { isOptionalPluginPermission } from "@vykor/plugin-contracts/desktop";
 import type { PluginDiagnostic } from "../shared/diagnostics.js";
 import type {
   ValidatedNativePlugin,
-  VykorPluginManifestV1,
+
 } from "../shared/types.js";
 import { validateNativePlugin } from "../manifest/validate.js";
 import { isDesktopOnlyPlugin, loadNativePlugin } from "../loading/load-native-plugin.js";
@@ -10,7 +10,8 @@ import {
   assertRegularPluginCacheSnapshot,
   computePluginBehaviorDigest,
 } from "./cache.js";
-import { requestedPluginPermissions } from "./installer.js";
+import type { PluginManifest } from "../manifest/schema.js";
+import { requestedPluginPermissions, resolvePluginPermissionApproval } from "./installer.js";
 import type { InstalledPluginRecord } from "./store.js";
 
 export type InstalledNativePluginVerification =
@@ -25,7 +26,7 @@ export type InstalledNativePluginVerification =
 
 interface InvalidInstallation {
   status: "invalid";
-  rootManifest?: VykorPluginManifestV1;
+  rootManifest?: PluginManifest;
   requestedPermissions?: string[];
   diagnostics: PluginDiagnostic[];
 }
@@ -46,7 +47,7 @@ function samePermissions(
 
 function invalid(
   record: InstalledPluginRecord,
-  rootManifest: VykorPluginManifestV1 | undefined,
+  rootManifest: PluginManifest | undefined,
   code: string,
   message: string,
 ): InvalidInstallation {
@@ -110,7 +111,7 @@ async function verifyInstalledPackage(
       `actual plugin identity ${manifest.id}@${manifest.version} differs from installed identity ${record.id}@${record.currentVersion}; reinstall the plugin`,
     );
   }
-  const actualPermissions = requestedPluginPermissions(manifest, plugin.desktop);
+  const actualPermissions = requestedPluginPermissions(manifest);
   if (!samePermissions(actualPermissions, record.requestedPermissions)) {
     return { ...invalid(
       record,
@@ -171,11 +172,24 @@ export async function verifyInstalledPluginSnapshot(
 export async function isVerifiedDesktopOnlyInstallation(record: InstalledPluginRecord): Promise<boolean> {
   if (record.scope !== "user" || record.linkedSourcePath || !record.behaviorDigest) return false;
   const verified = await verifyInstalledPluginSnapshot(record);
-  return verified.status === "valid" && verified.plugin.manifest.components.desktop !== undefined &&
+  return verified.status === "valid" && verified.plugin.manifest.views !== undefined &&
     isDesktopOnlyPlugin(await loadNativePlugin(verified.plugin));
 }
 
 /** Native activation also requires every mandatory permission declared by this package. */
+export async function verifyInstalledKernelPlugin(record: InstalledPluginRecord) {
+  if (!record.kernel?.source || !record.kernel.installation || record.scope !== "user" || !record.behaviorDigest ||
+      record.linkedSourcePath || record.provenance) return;
+  const result = await validateNativePlugin(record.cachePath, { allowKernel: true });
+  const plugin = result.plugin?.kernel;
+  if (!plugin || plugin.digest !== record.behaviorDigest) return;
+  const permissions = requestedPluginPermissions(plugin.manifest);
+  if (plugin.manifest.id !== record.id || plugin.manifest.version !== record.currentVersion ||
+      !samePermissions(permissions, record.requestedPermissions) ||
+      resolvePluginPermissionApproval(permissions, record.approvedPermissions).missing.length) return;
+  return plugin;
+}
+
 export async function verifyInstalledNativePlugin(
   record: InstalledPluginRecord,
 ): Promise<InstalledNativePluginVerification> {
@@ -183,7 +197,7 @@ export async function verifyInstalledNativePlugin(
   if (verified.status === "invalid") return verified;
   const missingPermissions = record.requestedPermissions.filter(
     (permission) =>
-      !isOptionalDesktopPermission(permission) &&
+      !isOptionalPluginPermission(permission) &&
       !record.approvedPermissions.includes(permission),
   );
   if (missingPermissions.length > 0) {

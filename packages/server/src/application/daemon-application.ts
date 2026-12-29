@@ -32,7 +32,7 @@ import { getDataRoot, getGitSettingsFilePath } from "@vykor/host-config/paths";
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 import { getDefaultSessionStorePath } from "../daemon/paths.js";
-import { isVerifiedDesktopOnlyInstallation, subscribeInstalledPluginChanges } from "@vykor/plugins";
+import { isVerifiedDesktopOnlyInstallation, subscribeInstalledPluginChanges, verifyInstalledKernelPlugin } from "@vykor/plugins";
 import type { ChannelConfigStore } from "@vykor/auth";
 import { createModelCatalogService } from "@vykor/api";
 import type { TerminalProvider } from "@vykor/terminal";
@@ -166,7 +166,17 @@ import { createSkillManagementService, type SkillManagementService } from "./ski
 import { StandaloneSkillCatalog } from "./skills/standalone-skill-catalog.js";
 import { createSkillInstallCommand } from "./skills/skill-install-command.js";
 
+import { DaemonPluginKernel, type PluginKernelOptions } from "./plugin-kernel/catalog.js";
+import { PluginAI } from "./plugin-ai/service.js";
+import { catalogProviderModelIds } from "./default-services/models/catalog-provider-mapping.js";
+
 export interface DaemonApplicationOptions {
+  /** Local host policy. Multi-account hosts supply both the account and session ownership check. */
+  pluginKernel?: Omit<PluginKernelOptions, "account" | "ownsSession"> & {
+    account?: string;
+    ownsSession?(sessionId: string): boolean;
+  };
+
   /** Transferred to the application and closed with it; omitted means a private owner. */
   executionOwner?: ExecutionRuntimeOwner;
   store: SessionStore;
@@ -213,6 +223,7 @@ export interface DurableAgentApplication {
   readonly diagnosticState?: { phase: "starting" | "ready" | "failed" | "closing" | "closed"; accepting: boolean };
   readonly pluginUiHistory?: PluginUiHistoryService;
   readonly pluginLifecycle?: PluginLifecycle;
+  readonly pluginKernel?: DaemonPluginKernel;
   readonly pluginInstallLifecycle: PluginInstallLifecycle;
   readonly pluginApps?: ReturnType<typeof assemblePluginApps>;
   readonly pluginAppConversation?: PluginAppConversationService;
@@ -280,6 +291,7 @@ export class DaemonApplication implements DurableAgentApplication {
   private readonly executionOwner: ExecutionRuntimeOwner;
   readonly pluginUiHistory: PluginUiHistoryService;
   readonly pluginLifecycle: PluginLifecycle;
+  readonly pluginKernel?: DaemonPluginKernel;
   readonly pluginInstallLifecycle: PluginInstallLifecycle;
   readonly pluginApps: ReturnType<typeof assemblePluginApps>;
   readonly pluginAppConversation: PluginAppConversationService;
@@ -374,6 +386,10 @@ export class DaemonApplication implements DurableAgentApplication {
       } catch (error) {
         clearInterval(this.ownerHeartbeat);
         this.readyState = "failed";
+        void this.pluginKernel?.close().catch(error => options.log({
+          level: "error", event: "application.plugin_shutdown_failed",
+          error: error instanceof Error ? error.message : String(error),
+        }));
         options.log({
           level: "error",
           event: "application.owner_lost",
@@ -492,14 +508,57 @@ export class DaemonApplication implements DurableAgentApplication {
         isPluginMaintenancePending: id => this.control.isPluginMaintenancePending(id),
       });
       this.pluginUiHistory = new PluginUiHistoryService({ store });
+      const pluginsEnabled = () => (options.getSettings?.() ?? options.settings)?.plugins?.enabled !== false;
+      if (options.pluginKernel) {
+        const kernel = options.pluginKernel;
+        if ((kernel.account !== undefined || kernel.ownsSession !== undefined) &&
+            (!kernel.account?.trim() || !kernel.ownsSession))
+          throw new Error("插件宿主必须同时提供 account 和 ownsSession。");
+        this.pluginKernel = new DaemonPluginKernel({
+          ...kernel, account: kernel.account ?? store.libraryId,
+          ownsSession: kernel.ownsSession ?? (id => {
+            const session = store.sessions.get(id);
+            return !!session && session.status !== "archived" && session.status !== "closing" &&
+              session.storage !== "memory" && !session.parentId;
+          }),
+        },
+          pluginsEnabled,
+          ({ sessionId, messageId }) => {
+            const session = store.sessions.get(sessionId);
+            return !!session && readSessionRuntimeConfig(session).pluginsEnabled !== false &&
+              store.conversations.hasMessage(sessionId, messageId);
+          },
+          new PluginAI({
+            settings: () => options.getSettings?.() ?? options.settings,
+            run: kernel.runAI,
+            projects: () => store.projects.list().filter(p => p.archivedAt === undefined)
+              .map(p => ({ projectId: p.id, name: p.name })),
+            models: async settings => {
+              if (!settings.provider) return [];
+              const custom = settings.customProviders?.find(p => p.id === settings.provider);
+              if (custom) return custom.models.map(m => m.id);
+              const catalog = await this.modelCatalog.load();
+              return catalogProviderModelIds(catalog, settings.provider);
+            },
+            project: id => {
+              const project = store.projects.get(id);
+              return project && project.archivedAt === undefined ? { path: project.path } : undefined;
+            },
+          }));
+      }
       this.pluginInstallLifecycle = {
+        publishInstallation: this.pluginKernel?.publish,
         beforePublish: async ({ action, pluginId, previous, verifyCurrent }) => {
           const replacesInstallation = action === "disable" || action === "uninstall" ||
             (action === "install" && previous !== undefined);
-          const desktopOnly = replacesInstallation && previous && await isVerifiedDesktopOnlyInstallation(previous);
           const ownsBackend = this.control.ownsInstalledPluginBackend(pluginId) ||
             this.control.isPluginMaintenancePending(pluginId);
-          if (!ownsBackend && (!replacesInstallation || desktopOnly)) return;
+          if (!ownsBackend) {
+            if (!replacesInstallation) return;
+            // The plugin kernel drains its own calls during publish. It cannot host agent tools or MCP Apps.
+            if (previous?.kernel && this.pluginKernel && await verifyInstalledKernelPlugin(previous)) return;
+            if (previous && await isVerifiedDesktopOnlyInstallation(previous)) return;
+          }
           const lease = await this.control.acquireInstalledPluginReplacement(
             pluginId, () => this.pluginApps.revokePluginLeases(pluginId), verifyCurrent,
           );
@@ -518,7 +577,12 @@ export class DaemonApplication implements DurableAgentApplication {
             const releaseApps = await this.pluginApps.revokeScope(scope, appRuns);
             try {
               await reservation.waitForShared();
-              return await work();
+              const enabled = pluginsEnabled();
+              try {
+                return await work();
+              } finally {
+                if (scope.kind === "global" && enabled !== pluginsEnabled()) await this.pluginKernel?.refresh();
+              }
             } finally {
               releaseApps();
             }
@@ -1370,15 +1434,21 @@ export class DaemonApplication implements DurableAgentApplication {
         recoverWorkflows: () => recoverInterruptedWorkflows({ workflowHost: this.workflowHost }),
       });
       const runRecovery = () => recovery.run()
+        .then(() => this.pluginKernel?.restore())
         .then(
           () => {
             if (this.readyState === "starting") this.readyState = "ready";
           },
-          (error) => {
+          async (error) => {
             this.readyState = "failed";
             this.agentPool.stopIdleEviction();
-            clearInterval(this.ownerHeartbeat);
-            store.releaseApplicationOwner(this.ownerLease);
+            try {
+              await this.pluginKernel?.close();
+            } catch (cleanupError) {
+              throw new AggregateError([error, cleanupError], "启动失败，关闭插件后台时出错。");
+            } finally {
+              this.releaseOwnership();
+            }
             throw error;
           },
         );
@@ -1447,12 +1517,22 @@ export class DaemonApplication implements DurableAgentApplication {
    * 关机顺序有意为之：先停新活（定时、control），再拆终端和后台进程，
    * 最后放掉主人锁、关 store。中途失败都攒着，尽量拆干净再一起报。
    */
+  private releaseOwnership(): void {
+    clearInterval(this.ownerHeartbeat);
+    this.store.releaseApplicationOwner(this.ownerLease);
+  }
+
   private async closeWork(): Promise<void> {
     this.handoffTracker.close();
     this.standaloneSkillCatalog.close();
     this.releasePluginChanges?.();
     this.releaseContextUsageLiveAssembler?.();
     const failures: unknown[] = [];
+    try {
+      await this.pluginKernel?.close();
+    } catch (error) {
+      failures.push(error);
+    }
     // Stop accepting OAuth logins, abort uncommitted ones and let commit
     // regions settle before the store is released.
     try {
@@ -1523,9 +1603,8 @@ export class DaemonApplication implements DurableAgentApplication {
     } catch (error) {
       failures.push(error);
     }
-    clearInterval(this.ownerHeartbeat);
     try {
-      this.store.releaseApplicationOwner(this.ownerLease);
+      this.releaseOwnership();
     } catch (error) {
       failures.push(error);
     }

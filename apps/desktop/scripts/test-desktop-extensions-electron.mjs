@@ -36,9 +36,9 @@ try {
   const manifest = ".vykor-plugin/plugin.json"
   zip.file(manifest, await readFile(join(fixture, manifest)))
   for (const name of await readdir(join(fixture, "ui"))) zip.file("ui/" + name, await readFile(join(fixture, "ui", name)))
-  const slots = JSON.parse(await zip.file("ui/desktop.json").async("string"))
-  slots.slots["shell.floating"].push({ id: "temporary", title: "临时计时器", html: "./ui/timer.html" })
-  zip.file("ui/desktop.json", JSON.stringify(slots))
+  const plugin = JSON.parse(await zip.file(manifest).async("string"))
+  plugin.views.temporary = { slot: "shell.floating", title: "临时计时器", entry: "./ui/timer.html" }
+  zip.file(manifest, JSON.stringify(plugin))
   const probe = await build({
     stdin: {
       contents: `import { connectDesktopHost } from "./packages/plugin-view/src/index.ts";

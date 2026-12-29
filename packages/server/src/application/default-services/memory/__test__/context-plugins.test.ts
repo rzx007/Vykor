@@ -11,7 +11,7 @@ vi.mock("@vykor/agent-runtime", () => ({
       plugins: new Map([["dev.quality", {
         pluginId: "dev.quality", displayName: "Quality", description: "Review code",
         icon: "https://example.test/quality.png",
-        version: "1.0.0", scope: "user", origin: "native",
+        version: "1.0.0", scope: "user",
         skillNames: ["review"], mcpServerIds: ["secret-server"], nativeToolEntries: ["/private/entry.js"], agentNames: [],
         permissions: ["secret"], path: "/private/plugin",
       }]]),
@@ -26,7 +26,7 @@ it("projects discovery winners into a catalog with no paths, permissions or serv
   expect(result).toEqual({ plugins: [{
     pluginId: "dev.quality", displayName: "Quality", description: "Review code",
     icon: "https://example.test/quality.png",
-    version: "1.0.0", scope: "user", origin: "native", capabilities: ["skills", "tools"],
+    version: "1.0.0", scope: "user", capabilities: ["skills", "tools"],
   }] });
 });
 
@@ -57,6 +57,6 @@ it("serves the scoped catalog through the context endpoint", async () => {
   expect(await response.json()).toEqual({ plugins: [{
     pluginId: "dev.quality", displayName: "Quality", description: "Review code",
     icon: "https://example.test/quality.png",
-    version: "1.0.0", scope: "user", origin: "native", capabilities: ["skills", "tools"],
+    version: "1.0.0", scope: "user", capabilities: ["skills", "tools"],
   }] });
 });

@@ -21,6 +21,8 @@ files:
       - NOTICE.md
       - LICENSE-COMMERCIAL.md
 extraResources:
+  - from: out/main/plugin-worker.mjs
+    to: plugin-worker.mjs
   - from: out/office-engine
     to: office-engine
 asarUnpack:

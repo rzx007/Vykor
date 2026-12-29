@@ -48,6 +48,7 @@
     "@vykor/tools": "workspace:*",
     "hono": "catalog:",
     "proper-lockfile": "4.1.2",
+    "zod": "catalog:",
     "@vykor/agent-contracts": "workspace:*",
     "@vykor/host-config": "workspace:*",
     "@vykor/execution-node": "workspace:*",

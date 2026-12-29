@@ -1,3 +1,4 @@
+import { AppendPromptContext, appendPrompt, historicalPrompt } from "./composer/composer-history"
 import { ConversationFind } from "./transcript/conversation-find"
 import { ComposerExtensions } from "../shell/desktop-extensions/composer-extensions"
 import { ConversationExtensionTabs, SessionHeaderActions, TranscriptExtensionTarget } from "../shell/desktop-extensions/session-entries"
@@ -353,6 +354,27 @@ function ConversationPane({
     localPromptSubmissions,
     queuedPromptActions
   )
+  const appendToDraft = useCallback((prompt: ComposerDocument) => {
+    const state = useDesktopSessionStore.getState()
+    if (!activeSessionId || state.activeSessionId !== activeSessionId || archived || sending) return
+    setDraft(appendPrompt(selectDraftDocument(state, composerScope), prompt))
+    const editor = document.getElementById("message-composer")
+    requestAnimationFrame(() => editor?.focus())
+  }, [activeSessionId, archived, composerScope, sending, setDraft])
+
+  const recallLastPrompt = (): boolean => {
+    if (!sessionView || sessionView.session.id !== activeSessionId || openingSession) return false
+    const last = sessionView.messages.findLast((message) => message.role === "user")
+    if (!last) return false
+    const prompt = historicalPrompt(
+      sessionView.parts.filter((part) => part.messageId === last.id),
+      sessionView.inputs?.find((input) => input.id === last.inputId)?.items
+    )
+    if (!prompt.items.length) return false
+    appendToDraft(prompt)
+    return true
+  }
+
   const scrollerAgentStatus = resolveScrollerAgentStatus({
     running,
     parts: sessionView?.parts ?? [],
@@ -537,7 +559,7 @@ function ConversationPane({
                 cwd={activeSession?.cwd ?? null}
                 sessions={sessions}
               />
-              <h1 className="text-ui-small truncate font-semibold">{title}</h1>
+              <h1 className="text-base truncate font-semibold" title={title}>{title}</h1>
               {sessionView?.syncStatus === "reconnecting" ? (
                 <span className="text-ui-caption flex shrink-0 items-center gap-1 text-ui-muted">
                   <Spinner className="size-3" />
@@ -663,7 +685,7 @@ function ConversationPane({
             onOpenContextUsage={() => refreshContextUsage({ refresh: true })}
           />
         ) : (
-          <>
+          <AppendPromptContext.Provider value={archived || sending ? null : appendToDraft}>
             <ConversationExtensionTabs />
             {extensionViews?.selected && <div role="tabpanel" className="min-h-0 flex-1"><SessionViewAnchor id={extensionViews.selected} /></div>}
             <div hidden={!!extensionViews?.selected} className="relative min-h-0 min-w-0 flex-1">
@@ -835,6 +857,7 @@ function ConversationPane({
                   composerScope={composerScope}
                   key={composerScope}
                   id="message-composer"
+                  onRecall={recallLastPrompt}
                   draft={draft}
                   sending={sending}
                   running={Boolean(activeRun)}
@@ -910,7 +933,7 @@ function ConversationPane({
                 />
               </div>
             )}
-          </>
+          </AppendPromptContext.Provider>
         )}
         {statusOpen ? (
           <div

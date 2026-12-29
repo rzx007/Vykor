@@ -1,9 +1,9 @@
-import { isOptionalDesktopPermission } from "@vykor/plugin-contracts/desktop";
+import { isOptionalPluginPermission } from "@vykor/plugin-contracts/desktop";
 import { isDeepStrictEqual } from "node:util";
 import { getInstalledPluginStorePath } from "@vykor/host-config";
 import { getNativeToolRuntimeSnapshot } from "@vykor/agent-runtime";
 import {
-  installLocalNativePlugin,
+  installLocalNativePlugin, computePluginBehaviorDigest, kernelSource, verifyInstalledKernelPlugin,
   loadNativePlugin,
   readInstalledPluginStore,
   requestedPluginPermissions,
@@ -37,7 +37,7 @@ type RuntimeToolStatus = NonNullable<PluginInfo["toolRuntime"]>;
 type RuntimeStatus = PluginInfo["runtimeStatus"];
 
 function pluginPresentation(
-  manifest: import("@vykor/plugins").VykorPluginManifestV1,
+  manifest: import("@vykor/plugins").PluginManifest,
 ): NonNullable<PluginInfo["presentation"]> {
   const result: NonNullable<PluginInfo["presentation"]> = {};
   for (const key of [
@@ -95,6 +95,7 @@ function findUserPluginRecord(
 async function changeUserInstallation(
   id: string,
   beforePublish: PreparePluginPublication | undefined,
+  action: "uninstall" | "enable" | "disable",
   update: (records: InstalledPluginStoreV1["plugins"], key: string) => void,
 ): Promise<void> {
   const storePath = getInstalledPluginStorePath();
@@ -110,16 +111,18 @@ async function changeUserInstallation(
     if (!isDeepStrictEqual(find(store), previous))
       throw new Error(`Installed plugin changed during preparation: ${id}. Retry the change.`);
   };
-  const publication = await beforePublish?.(previous[1], id, async () => {
-    assertCurrent(await readInstalledPluginStore(storePath));
-  });
+  const verifyCurrent = async () => assertCurrent(await readInstalledPluginStore(storePath));
+  const publication = await beforePublish?.(previous[1], id, verifyCurrent);
   try {
-    await updateInstalledPluginStore(storePath, store => {
+    const save = () => updateInstalledPluginStore(storePath, store => {
       assertCurrent(store);
       update(store.plugins, previous[0]);
     });
+    if (previous[1].kernel && publication?.publishInstallation) {
+      await publication.publishInstallation(previous[1], save, { id, action, verifyCurrent });
+    } else await save();
   } finally {
-    publication?.release();
+    publication?.release?.();
   }
 }
 
@@ -129,15 +132,15 @@ function permissionsCovered(requested: string[], approved: string[]): boolean {
 }
 
 function pluginInventory(
-  manifest: import("@vykor/plugins").VykorPluginManifestV1,
+  manifest: import("@vykor/plugins").PluginManifest,
   loaded?: Awaited<ReturnType<typeof loadNativePlugin>>,
 ): Record<string, number> {
   const inventory: Record<string, number> = {};
   for (const [kind, values] of Object.entries(manifest.components)) {
-    inventory[kind] = kind === "desktop"
-      ? (loaded?.components.desktop?.value?.contributions.filter(entry => !entry.mcpApp).length ?? 0)
-      : values.length;
+    inventory[kind] = values.length;
   }
+  if (manifest.service) inventory.service = 1;
+  if (manifest.views) inventory.desktop = loaded?.components.desktop?.value?.contributions.filter(entry => !entry.mcpApp).length ?? Object.keys(manifest.views).length;
   const appCount = loaded?.components.apps?.value?.length;
   if (appCount) inventory.apps = appCount;
   return inventory;
@@ -189,7 +192,6 @@ async function inspectCandidate(
   const inventory = pluginInventory(validation.plugin.manifest, loaded);
   const requestedPermissions = requestedPluginPermissions(
     validation.plugin.manifest,
-    validation.plugin.desktop,
   );
   const store = await readInstalledPluginStore(getInstalledPluginStorePath());
   const previous = findUserPluginRecord(store, validation.plugin.manifest.id);
@@ -198,13 +200,10 @@ async function inspectCandidate(
       id: validation.plugin.manifest.id,
       name: validation.plugin.manifest.name,
       version: validation.plugin.manifest.version,
-      ...(validation.plugin.manifest.displayName
-        ? { displayName: validation.plugin.manifest.displayName }
-        : {}),
     },
     requestedPermissions,
     approvalRequired:
-      requestedPermissions.some(isOptionalDesktopPermission) ||
+      requestedPermissions.some(isOptionalPluginPermission) ||
       (requestedPermissions.length > 0 &&
         !permissionsCovered(
           requestedPermissions,
@@ -273,7 +272,7 @@ function assertPermissionSet(
   const approved = [...new Set(approvedPermissions)].sort();
   const missing = requested.filter(
     (permission) =>
-      !isOptionalDesktopPermission(permission) &&
+      !isOptionalPluginPermission(permission) &&
       !approved.includes(permission),
   );
   const unknown = approved.filter(
@@ -388,6 +387,7 @@ function diagnosticRuntimeStatus(
 }
 
 function runtimeStatusForPlugin(input: {
+  service?: ReturnType<import("../../plugin-kernel/catalog.js").DaemonPluginKernel["installationState"]>;
   desktop?: { enabled: boolean; winner: boolean };
   enabled: boolean;
   installation: PluginInfo["installation"];
@@ -461,6 +461,12 @@ function runtimeStatusForPlugin(input: {
     return { state: "loaded", message: "插件已加载。", action: "none" };
   }
 
+  if (input.service === "unavailable") {
+    return { state: "degraded", code: "runtime_degraded", message: "插件服务暂不可用，请检查宿主设置和授权。", action: "details" };
+  }
+  if (input.service === "registered" || input.service === "running") {
+    return { state: "loaded", message: input.service === "running" ? "插件后台正在运行。" : "后台服务已注册，按需启动。", action: "none" };
+  }
   if (input.desktop) {
     if (!input.desktop.enabled) {
       return { state: "degraded", code: "desktop_disabled", message: "桌面插件界面已全局关闭。", action: "details" };
@@ -480,16 +486,16 @@ function runtimeStatusForPlugin(input: {
 
 export function createDefaultPluginService(
   ref: DaemonSettingsRef,
-  options: { hostVersion?: string } = {},
+  options: { hostVersion?: string; pageBridge?: () => boolean } = {},
 ): PluginService {
   const desktopEnabled = () =>
     ref.current.plugins?.enabled !== false &&
     ref.current.plugins?.uiEnabled !== false;
   return {
     marketplace: createMarketplaceService(options),
-    desktopCatalog: () => desktopCatalog(desktopEnabled),
-    desktopResource: (input) => desktopResource(input, desktopEnabled),
-    async list() {
+    desktopCatalog: pageAI => desktopCatalog(desktopEnabled, options.pageBridge, pageAI),
+    desktopResource: (input) => desktopResource(input, desktopEnabled, options.pageBridge),
+    async list({ installationState }) {
       const store = await readInstalledPluginStore(
         getInstalledPluginStorePath(),
       );
@@ -497,24 +503,14 @@ export function createDefaultPluginService(
       const warnings: string[] = [];
       const winners = new Set(installedWinners(store).winners);
       for (const record of Object.values(store.plugins)) {
-        const verification = await verifyInstalledNativePlugin(record);
-        const manifest =
-          verification.status === "valid"
-            ? verification.plugin.manifest
-            : verification.rootManifest;
-        const loaded =
-          verification.status === "valid"
-            ? await loadNativePlugin(verification.plugin)
-            : undefined;
-        const liveTools = getNativeToolRuntimeSnapshot(
-          verification.status === "valid" ? verification.plugin.root : record.cachePath,
-        );
-        const diagnostics = [
-          ...verification.diagnostics,
-          ...(loaded?.diagnostics ?? []),
-        ];
-        const installation =
-          verification.status === "valid" ? "installed" : "invalid";
+        const kernel = record.kernel && await verifyInstalledKernelPlugin(record);
+        const verification = kernel ? undefined : await verifyInstalledNativePlugin(record);
+        const manifest = kernel?.manifest ?? (verification?.status === "valid"
+          ? verification.plugin.manifest : verification?.rootManifest);
+        const loaded = verification?.status === "valid" ? await loadNativePlugin(verification.plugin) : undefined;
+        const liveTools = getNativeToolRuntimeSnapshot(verification?.status === "valid" ? verification.plugin.root : record.cachePath);
+        const diagnostics = [...(verification?.diagnostics ?? []), ...(loaded?.diagnostics ?? [])];
+        const installation = kernel || verification?.status === "valid" ? "installed" : "invalid";
         const toolRuntime = manifest?.components.tools
           ? ({
               state: !record.enabled
@@ -535,16 +531,17 @@ export function createDefaultPluginService(
             } satisfies RuntimeToolStatus)
           : undefined;
         const inventory = manifest ? pluginInventory(manifest, loaded) : {};
-        const requested = verification.status === "valid"
-          ? requestedPluginPermissions(verification.plugin.manifest, verification.plugin.desktop)
-          : (verification.requestedPermissions ?? record.requestedPermissions);
+        const requested = verification?.status === "valid"
+          ? requestedPluginPermissions(verification.plugin.manifest)
+          : (verification?.requestedPermissions ?? record.requestedPermissions);
         const desktopOnly =
-          loaded?.components.desktop?.status === "loaded" &&
+          (loaded?.components.desktop?.status === "loaded" || !!kernel?.desktop) &&
           (inventory.desktop ?? 0) > 0 &&
           Object.entries(inventory).every(([kind, count]) => kind === "desktop" || !count);
         const desktop = desktopOnly ? { enabled: desktopEnabled(), winner: winners.has(record) } : undefined;
         const runtimeStatus = runtimeStatusForPlugin({
           ...(desktop && { desktop }),
+          service: kernel && installationState?.(record),
           enabled: record.enabled,
           installation,
           diagnostics,
@@ -552,23 +549,18 @@ export function createDefaultPluginService(
         });
         let activation: PluginInfo["activation"] = "inactive";
         if (record.enabled && installation === "installed") {
-          if (!desktop) activation = "reload-required";
+          if (!desktop && !kernel) activation = "reload-required";
           else if (runtimeStatus.state === "loaded") activation = "active";
-          else if (desktop.enabled && desktop.winner && runtimeStatus.state === "degraded") activation = "partial";
+          else if (desktop?.enabled && desktop.winner && runtimeStatus.state === "degraded") activation = "partial";
         }
         plugins.push({
           identity: {
             id: record.id,
             name: manifest?.name ?? record.id,
             version: manifest?.version ?? record.currentVersion,
-            ...(manifest?.displayName
-              ? { displayName: manifest.displayName }
-              : {}),
           },
           ...(manifest ? { presentation: pluginPresentation(manifest) } : {}),
-          origin: record.origin,
           ...(record.provenance ? { provenance: record.provenance } : {}),
-          ...(record.sourceFormat ? { sourceFormat: record.sourceFormat } : {}),
           scope: record.scope,
           enabled: record.enabled,
           installation,
@@ -581,7 +573,7 @@ export function createDefaultPluginService(
             approved: record.approvedPermissions,
             missing: requested.filter(
               (item) =>
-                !isOptionalDesktopPermission(item) &&
+                !isOptionalPluginPermission(item) &&
                 !record.approvedPermissions.includes(item),
             ),
           },
@@ -591,14 +583,34 @@ export function createDefaultPluginService(
       return { plugins, warnings };
     },
     async setEnabled({ id, enabled, beforePublish }) {
-      await changeUserInstallation(id, beforePublish, (records, key) => {
+      await changeUserInstallation(id, beforePublish, enabled ? "enable" : "disable", (records, key) => {
         records[key]!.enabled = enabled;
         records[key]!.updatedAt = new Date().toISOString();
       });
       return { message: `${enabled ? "Enabled" : "Disabled"} plugin '${id}'.` };
     },
+    async previewLocal({ sourcePath }) {
+      const validation = await validateNativePlugin(sourcePath, { allowKernel: true });
+      if (validation.status === "invalid") {
+        throw new Error(validation.diagnostics.map(item => item.message).join("; "));
+      }
+      if (!validation.plugin) throw new Error("Missing validated plugin");
+      const { id, name, version } = validation.plugin.manifest;
+      const source = validation.plugin.kernel ? kernelSource(validation.plugin.root) : undefined;
+      const store = await readInstalledPluginStore(getInstalledPluginStorePath());
+      if (Object.values(store.plugins).some(record => record.scope === "managed" && record.id === id)) {
+        throw new Error(`Managed plugin cannot be replaced: ${id}`);
+      }
+      const previous = findUserPluginRecord(store, id);
+      return {
+        identity: { id, name, version },
+        sourceDigest: validation.plugin.kernel?.digest ?? await computePluginBehaviorDigest(validation.plugin.root),
+        requestedPermissions: requestedPluginPermissions(validation.plugin.manifest),
+        ...(previous && (previous.provenance || previous.kernel?.source !== source) ? { replacementRequired: true } : {}),
+      };
+    },
     async installLocal(input) {
-      const result = await installLocalNativePlugin(input);
+      const result = await installLocalNativePlugin({ ...input, allowKernel: true });
       if (result.status !== "installed")
         throw new Error(
           result.diagnostics.map((item) => item.message).join("; "),
@@ -773,7 +785,7 @@ export function createDefaultPluginService(
       });
     },
     async uninstall({ id, beforePublish }) {
-      await changeUserInstallation(id, beforePublish, (records, key) => { delete records[key]; });
+      await changeUserInstallation(id, beforePublish, "uninstall", (records, key) => { delete records[key]; });
       return { message: `Uninstalled plugin '${id}' (plugin data retained).` };
     },
   };

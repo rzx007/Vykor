@@ -8,6 +8,8 @@ export const desktopExtensionKey = (key: DesktopExtensionKey): string =>
 export function sameExtensionDocument(entry: DesktopExtensionEntry, current: DesktopExtensionEntry): boolean {
   return (
     current.packageDigest === entry.packageDigest &&
+    JSON.stringify(current.pageAI) === JSON.stringify(entry.pageAI) &&
+    current.installation?.installedAt === entry.installation?.installedAt &&
     current.version === entry.version &&
     current.scope === entry.scope &&
     current.placement === entry.placement &&
@@ -79,7 +81,17 @@ export interface DesktopExtensionRequest {
 }
 export const STARTUP_APPEARANCE_SOURCE_ARGUMENT = "--vykor-appearance-source="
 
+export interface PluginMessageAction {
+  pluginId: string
+  targetId: string
+  packageDigest: string
+  id: string
+  title: string
+}
 export interface DesktopExtensionsAPI {
+  selectMessage(input: PluginMessageAction & { sessionId: string; messageId: string; connectionGeneration: number }): Promise<void>
+  pluginAI(input: import("@vykor/protocol").PluginAIRequest): Promise<import("@vykor/protocol").PluginAIEditor>
+  onPageEvent(listener: (event: { bindingId: string; data: object }) => void): () => void
   snapshot(): Promise<DesktopExtensionHostSnapshot>
   savePreference(input: { sourceKey: string; change: DesktopExtensionPreferenceChange }): Promise<DesktopExtensionHostSnapshot>
   importStartVisual(input: { sourceKey: string }): Promise<DesktopExtensionHostSnapshot>
@@ -99,6 +111,7 @@ export interface DesktopExtensionsAPI {
   onRevoked(listener: (input: { bindingId: string }) => void): () => void
 }
 export const DesktopExtensionChannels = {
+  pluginAI: "desktop-extensions:plugin-ai", selectMessage: "desktop-extensions:select-message",
   setSessionRoute: "desktop-extensions:session-route", setFrameVisible: "desktop-extensions:frame-visible",
   actionTarget: "desktop-extensions:action-target", confirmSessionAction: "desktop-extensions:confirm-session-action",
   discardSessionAction: "desktop-extensions:discard-session-action",
@@ -107,7 +120,7 @@ export const DesktopExtensionChannels = {
   localImage: "desktop-extensions:local-image", mount: "desktop-extensions:mount", handshake: "desktop-extensions:handshake",
   request: "desktop-extensions:request", release: "desktop-extensions:release",
 } as const
-export const DesktopExtensionEvents = { sessionChanged: "desktop-extensions:session-changed", changed: "desktop-extensions:changed", revoked: "desktop-extensions:revoked" } as const
+export const DesktopExtensionEvents = { page: "desktop-extensions:page", sessionChanged: "desktop-extensions:session-changed", changed: "desktop-extensions:changed", revoked: "desktop-extensions:revoked" } as const
 export type DesktopExtensionIpcMap = {
   [K in keyof typeof DesktopExtensionChannels as (typeof DesktopExtensionChannels)[K]]: {
     args: Parameters<DesktopExtensionsAPI[K]>; result: Awaited<ReturnType<DesktopExtensionsAPI[K]>>

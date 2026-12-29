@@ -1,5 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore } from "react"
-import { tinykeys, type KeybindingsMap } from "tinykeys"
+import { matchKeybindingPress, parseKeybinding } from "tinykeys"
 
 import {
   desktopShortcuts,
@@ -20,22 +20,27 @@ export function useDesktopShortcuts(actions: DesktopShortcutActions): void {
   }, [actions])
 
   useEffect(() => {
-    const keybindings: KeybindingsMap = {}
-    for (const id of Object.keys(desktopShortcuts) as DesktopShortcutId[]) {
-      if (!(id in actionsRef.current)) continue
-      for (const binding of getShortcut(id).bindings) {
-        keybindings[binding] = (event) => {
-          const target = event.target as Element | null
-          if (event.defaultPrevented || target?.closest?.(".desktop-terminal, [contenteditable='true'], .monaco-editor")) return
-          event.preventDefault()
-          actionsRef.current[id]?.()
-        }
-      }
-    }
-
-    return tinykeys(window, keybindings, {
-      // These are application commands, so they remain active while the composer is focused.
-      ignore: (event) => event.repeat || event.isComposing || event.defaultPrevented,
+    // Desktop bindings are single chords. Match them directly so keyboards that
+    // report a valid key but no physical code can still use letter shortcuts.
+    const ids = Object.keys(desktopShortcuts) as DesktopShortcutId[]
+    const shortcuts = ids.flatMap((id) => {
+      if (!(id in actionsRef.current)) return []
+      return getShortcut(id).bindings.map((binding) => ({ id, press: parseKeybinding(binding)[0] }))
     })
+    function onKeyDown(event: KeyboardEvent): void {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return
+      if (!event.key || !(event.ctrlKey || event.metaKey)) return
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest(".desktop-terminal, .monaco-editor")) return
+      const shortcut = shortcuts.find(({ press }) => matchKeybindingPress(event, press))
+      if (!shortcut) return
+      const editable = target?.closest("[contenteditable='true']")
+      if (editable && (!editable.hasAttribute("data-prompt-input") ||
+          !["searchChats", "openFiles", "openBrowser", "togglePanel"].includes(shortcut.id))) return
+      event.preventDefault()
+      actionsRef.current[shortcut.id]?.()
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
   }, [revision])
 }

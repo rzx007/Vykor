@@ -32,7 +32,7 @@ function validatePolicies(policies: readonly PluginAppToolPolicyDefinition[], wr
 }
 
 export async function loadNativeAppMetadata(plugin: ValidatedNativePlugin): Promise<PluginComponentResult<NativeAppMetadata[]>> {
-  const declaredManifest = plugin.manifest.components.desktop;
+  const declaredManifest = plugin.manifest.views && ".vykor-plugin/plugin.json";
   if (!declaredManifest) return { status: "loaded", value: [], diagnostics: [] };
   const desktop = plugin.desktop ?? await loadDesktopContributions(plugin);
   const writeDeclared = plugin.manifest.permissions?.pluginData?.includes("write") === true;

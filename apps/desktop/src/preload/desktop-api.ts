@@ -93,6 +93,13 @@ export const desktopAPI = {
     .find((arg) => arg.startsWith(STARTUP_APPEARANCE_SOURCE_ARGUMENT))
     ?.slice(STARTUP_APPEARANCE_SOURCE_ARGUMENT.length),
   desktopExtensions: {
+    selectMessage: input => invoke(ext.selectMessage, input),
+    pluginAI: input => invoke(ext.pluginAI, input),
+    onPageEvent(listener) {
+      const handle = (_event: Electron.IpcRendererEvent, event: { bindingId: string; data: object }) => listener(event)
+      ipcRenderer.on(DesktopExtensionEvents.page, handle)
+      return () => { ipcRenderer.removeListener(DesktopExtensionEvents.page, handle) }
+    },
     snapshot: () => invoke(ext.snapshot),
     savePreference: (input) => invoke(ext.savePreference, input),
     importStartVisual: (input) => invoke(ext.importStartVisual, input),

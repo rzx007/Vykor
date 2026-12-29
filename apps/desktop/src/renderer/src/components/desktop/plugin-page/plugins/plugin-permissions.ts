@@ -6,9 +6,16 @@ const permissionLabels: Record<string, string> = {
   tool: "工具权限",
   ui: "插件界面",
   desktop: "桌面扩展",
+  ai: "AI 授权",
+  kernel: "可信后台",
   pluginData: "插件自身数据",
 }
 export const uiPermissionLabels: Record<string, string> = {
+  "kernel:activate": "允许启动本机后台进程，仅安装你信任的插件",
+  "ai:model": "调用模型（另需在详情中授权）",
+  "ai:model?": "允许按需调用模型",
+  "ai:assistant": "使用独立助手（另需在详情中授权）",
+  "ai:assistant?": "允许按需使用独立助手",
   "desktop:render": "在桌面显示已声明的插件界面、造型、主题或品牌",
   "desktop:nativeComponent": "声明原生界面组件（当前宿主暂不支持执行）",
   "desktop:session.readSummary": "读取当前会话的标题、运行状态和消息数",

@@ -1,3 +1,5 @@
+import { useDesktopExtensions } from "../../../shell/desktop-extensions/context"
+import { useSessionViews } from "../../../shell/desktop-extensions/session-views"
 import { Check, Copy, GitBranchPlus } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { Button } from "@renderer/components/ui/button"
@@ -20,6 +22,9 @@ export function AssistantMessageActions({
   onCopy: (content: string) => void | Promise<void>
   onFork?: (messageId: string) => void
 }): React.JSX.Element | null {
+  const host = useDesktopExtensions()
+  const views = useSessionViews()
+  const snapshot = host?.snapshot
   if (!message) return null
   return (
     <MessageToolbar align="start" timestamp={message.updatedAt}>
@@ -32,6 +37,20 @@ export function AssistantMessageActions({
           onCopy={() => onCopy(content)}
         />
       ) : null}
+      {snapshot?.online && views?.sessionId === message.sessionId && host?.messageActions?.map(action => {
+        const entry = snapshot.entries.find(item => item.pluginId === action.pluginId &&
+          item.packageDigest === action.packageDigest && item.id === action.targetId && item.pageServices)
+        if (!entry) return null
+        const select = async () => {
+          try {
+            await window.desktop.desktopExtensions.selectMessage({ ...action, messageId: message.id,
+              sessionId: message.sessionId, connectionGeneration: snapshot.connectionGeneration })
+            if (!views.sessionSignal?.aborted) views.open(entry)
+          } catch { toast.error("当前消息或插件已不可用") }
+        }
+        return <Button key={[action.pluginId, action.targetId, action.id].join("/")} size="sm"
+          variant="ghost" disabled={disabled} onClick={() => void select()}>{action.title}</Button>
+      })}
       {onFork ? (
         <MessageActionButton
           label="从这条回复分叉"
@@ -66,7 +85,7 @@ export function MessageToolbar({
     <div
       className={cn(
         "mt-1.5 flex h-7 items-center gap-0.5 text-xs text-ui-muted",
-        "pointer-events-none opacity-0 transition-opacity",
+        "pointer-events-none opacity-0 transition-opacity motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100 has-[[data-copied]]:opacity-100",
         "group-hover/msg:pointer-events-auto group-hover/msg:opacity-100",
         "group-focus-within/msg:pointer-events-auto group-focus-within/msg:opacity-100",
         align === "end" ? "justify-end" : "justify-start"
@@ -82,12 +101,14 @@ export function MessageActionButton({
   label,
   onClick,
   disabled,
+  buttonRef,
   busy = false,
   children,
 }: {
   label: string
   onClick: () => void
   disabled?: boolean
+  buttonRef?: React.Ref<HTMLButtonElement>
   busy?: boolean
   children: React.ReactNode
 }): React.JSX.Element {
@@ -97,6 +118,7 @@ export function MessageActionButton({
       variant="ghost"
       shape="circle"
       size="icon-sm"
+      ref={buttonRef}
       title={label}
       aria-label={label}
       disabled={disabled}
@@ -159,7 +181,7 @@ export function CopyActionButton({
       disabled={disabled || copying}
       busy={copying}
     >
-      {copying ? <Spinner /> : copied ? <Check /> : <Copy />}
+      {copying ? <Spinner /> : copied ? <Check data-copied /> : <Copy />}
     </MessageActionButton>
   )
 }

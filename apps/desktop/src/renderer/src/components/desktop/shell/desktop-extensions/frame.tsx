@@ -244,6 +244,7 @@ function MountedFrame({
           else await host.close(key)
         },
         collapsed,
+        pageAI: pinned.pageAI,
         connected: !workbenchPaused && !replaced && !!entry && sameExtensionDocument(entry, pinned) &&
           (!followingSession || routeReady),
         surface: {

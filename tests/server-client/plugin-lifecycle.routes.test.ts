@@ -93,7 +93,7 @@ function lifecycleRoutes(fixture: NativePluginFixture) {
       expect(requests.at(-1)).toEqual({ path: link ? "/plugins/link-local" : "/plugins/install-local", method: "POST" });
       const records = Object.values((await readInstalledPluginStore(getInstalledPluginStorePath())).plugins);
       expect(records).toHaveLength(1);
-      expect(records[0]).toMatchObject({ id: pluginId, origin: "native", scope: "user", enabled: true });
+      expect(records[0]).toMatchObject({ id: pluginId, scope: "user", enabled: true });
       if (link) expect(records[0]!.linkedSourcePath).toBe(fixture.source);
       return records[0]!;
     },

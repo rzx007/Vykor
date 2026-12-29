@@ -19,6 +19,7 @@ let discardSessionAction: ReturnType<typeof vi.fn>
 let session: ReturnType<typeof bindFramePort>
 let changeCatalog: (snapshot: NonNullable<FrameInputs["catalog"]>) => void
 let sessionChanged: (event: { bindingId: string }) => void
+let pageEvent: Parameters<DesktopExtensionsAPI["onPageEvent"]>[0]
 
 function announce(source: Window | null, origin = "null") {
   window.dispatchEvent(new MessageEvent("message", { data: ready, source, origin }))
@@ -59,7 +60,10 @@ beforeEach(() => {
   session = bindFramePort(
     frame,
     "binding",
-    { handshake, request, discardSessionAction, onSessionChanged(listener: typeof sessionChanged) {
+    { handshake, request, discardSessionAction, onPageEvent(listener: typeof pageEvent) {
+      pageEvent = listener
+      return () => {}
+    }, onSessionChanged(listener: typeof sessionChanged) {
       sessionChanged = listener
       return () => {}
     } } as unknown as DesktopExtensionsAPI,
@@ -84,6 +88,24 @@ it("hands one port to its actual sandboxed frame after Main claims the served bi
   await flush()
   expect(handshake).toHaveBeenCalledExactlyOnceWith({ bindingId: "binding" })
   expect(send).toHaveBeenCalledOnce()
+})
+
+it("delivers the pending action only after connecting the authorized page", async () => {
+  inputs.pageAI = { model: ["generate"] }
+  const action = { event: "activation", message: "opaque" }
+  handshake.mockImplementationOnce(async () => {
+    pageEvent({ bindingId: "binding", data: action })
+    pageEvent({ bindingId: "other", data: { event: "activation", message: "foreign" } })
+    return "ready"
+  })
+  window.dispatchEvent(new MessageEvent("message", {
+    data: { type: "vykor.plugin-view.ready", version: 2 }, source: frame.contentWindow, origin: "null",
+  }))
+  await flush()
+  expect(port.postMessage.mock.calls).toEqual([
+    [{ version: 2, event: "connected", desktop: true, pageAI: inputs.pageAI }],
+    [{ version: 2, ...action }],
+  ])
 })
 
 it("drops a late handshake and closes its listener when the owning frame leaves", async () => {

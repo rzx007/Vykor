@@ -24,7 +24,7 @@ export function ContextMenuContent({
       >
         <BaseContextMenu.Popup
           className={cn(
-            "min-w-44 rounded-md border border-border/80 bg-popover p-1 text-popover-foreground shadow-lg transition-[opacity,transform] outline-none data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[starting-style]:scale-95 data-[starting-style]:opacity-0",
+            "min-w-44 rounded-md border border-border/80 bg-popover p-1 text-popover-foreground shadow-floating transition-[opacity,transform] outline-none data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[starting-style]:scale-95 data-[starting-style]:opacity-0",
             className
           )}
           {...props}

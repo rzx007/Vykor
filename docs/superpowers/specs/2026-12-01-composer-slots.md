@@ -71,4 +71,4 @@
 2. **本轮组件边界。** 有效组件声明和模块资源仍能通过校验与限权读取，但已批准 `nativeComponent` 的插件也不能在可信主页面执行。拒绝挂载不影响三个位置的 `targetId` 按钮、现有隔离视图及输入框发送。
 3. **后续隔离实现的验收目标。** 确认方案后，再验证模板插入、拒绝权限、切换会话、停用与升级，并用计时器覆盖「开始 → 缩窄 → 在更多里暂停 → 拉宽 → 切换会话再返回」。这些组件交互不计入本轮已交付能力。
 
-桌面接入点可从[已有会话按钮](../../../apps/desktop/src/renderer/src/components/desktop/shell/desktop-extensions/session-entries.tsx)、[输入框工具栏](../../../apps/desktop/src/renderer/src/components/desktop/conversation-page/composer/composer.tsx)、[桌面资源合同](../../../packages/plugin-contracts/src/manifest/desktop.ts)和[现有插件示例](../../../examples/plugins/session-records/ui/desktop.json)进入。
+桌面接入点可从[已有会话按钮](../../../apps/desktop/src/renderer/src/components/desktop/shell/desktop-extensions/session-entries.tsx)、[输入框工具栏](../../../apps/desktop/src/renderer/src/components/desktop/conversation-page/composer/composer.tsx)、[桌面资源合同](../../../packages/plugin-contracts/src/manifest/desktop.ts)和[现有插件示例](../../../examples/plugins/session-records/.vykor-plugin/plugin.json)进入。

@@ -104,6 +104,18 @@ it("publishes a settings-only change to the catalog even when the installation r
   f.service.dispose()
 })
 
+it("retires the original document after an AI grant is removed, even with identical HTML", async () => {
+  const f = fixture()
+  f.state.entries = [{ ...timer, pageAI: { model: ["generate"] } }]
+  const frame = await f.activate()
+  f.state.revision++
+  f.state.entries = [timer]
+  await f.service.snapshot(42)
+  expect(f.docs.owns(frame.bindingId, 42)).toBe(false)
+  expect(f.revoked).toHaveBeenCalledExactlyOnceWith(frame.bindingId, 42)
+  f.service.dispose()
+})
+
 it("revokes an unavailable document and announces a new catalog epoch at the same revision", async () => {
   const f = fixture()
   const frame = await f.activate()

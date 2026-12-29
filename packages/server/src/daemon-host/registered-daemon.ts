@@ -32,7 +32,7 @@ type RegisteredRuntime = {
   };
 };
 
-type OpenedRuntime = RegisteredRuntime & { token: string };
+type OpenedRuntime = RegisteredRuntime & { token: string; hostToken: string };
 
 type RegisteredRuntimeOptions = VykorDaemonOptions & {
   deferBackgroundActivation: boolean;
@@ -41,6 +41,7 @@ type RegisteredRuntimeOptions = VykorDaemonOptions & {
 export interface RegisteredDaemonOptions extends Pick<
   VykorDaemonOptions,
   | "allowedOrigins" | "host" | "outsideProjectWorkspaceRoot" | "channelsWorkspaceRoot" | "port"
+  | "pluginWorker"
   | "enableDesktopBrowser" | "enableBrowserDeveloper"
 > {
   launcher: "desktop" | "cli";
@@ -190,7 +191,9 @@ export async function runRegisteredDaemon(options: RegisteredDaemonOptions): Pro
       dataDirectoryChanged = true;
       process.env.VYKOR_DATA_DIR = location.directory;
     }
+    const hostToken = createBearerToken();
     const runtime = await start({
+      hostToken,
       host,
       port: options.port ?? 0,
       token,
@@ -199,6 +202,7 @@ export async function runRegisteredDaemon(options: RegisteredDaemonOptions): Pro
       version: options.version,
       executionSurface: "desktop_managed",
       enableDesktopBrowser: options.enableDesktopBrowser,
+      pluginWorker: options.pluginWorker,
       enableBrowserDeveloper: options.enableBrowserDeveloper,
       ...(desktopComputerToken ? { desktopComputerToken } : {}),
       ...(options.allowedOrigins ? { allowedOrigins: options.allowedOrigins } : {}),
@@ -211,7 +215,7 @@ export async function runRegisteredDaemon(options: RegisteredDaemonOptions): Pro
       await runtime.server.close();
       throw new Error("后台打开的数据库与选择的位置不一致。");
     }
-    return { ...runtime, token };
+    return { ...runtime, token, hostToken };
   }
 
   async function publish(runtime: OpenedRuntime, paired?: (registration: DaemonRegistry) => void): Promise<void> {
@@ -221,6 +225,7 @@ export async function runRegisteredDaemon(options: RegisteredDaemonOptions): Pro
       url: runtime.listen.url,
       pid: process.pid,
       token: runtime.token,
+      hostToken: runtime.hostToken,
       storePath: runtime.server.store.path,
       version: options.version,
       executionSurface: options.launcher === "desktop" ? "desktop_managed" : "cli_advanced",

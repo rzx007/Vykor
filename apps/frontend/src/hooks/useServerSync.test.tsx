@@ -931,7 +931,6 @@ test("useServerSync hydrates daemon state and sends prompt/permission replies", 
         plugins: [
           {
             identity: { id: "demo", name: "demo", version: "1.0.0" },
-            origin: "native",
             scope: "project",
             enabled: true,
             installation: "installed",

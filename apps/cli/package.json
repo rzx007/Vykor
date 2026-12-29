@@ -38,7 +38,7 @@
   },
   "scripts": {
     "build": "bun run build.ts",
-    "dev": "bun --watch src/index.ts",
+    "dev": "bun scripts/build-plugin-worker.mjs && bun --watch src/index.ts",
     "check-types": "tsc --noEmit",
     "clean": "rimraf dist",
     "test": "vitest run"
@@ -77,7 +77,6 @@
     "@vykor/permissions": "workspace:*",
     "@vykor/personalization": "workspace:*",
     "@vykor/plugins": "workspace:*",
-    "@vykor/plugin-converters": "workspace:*",
     "@vykor/prompts": "workspace:*",
     "@vykor/sandbox": "workspace:*",
     "@vykor/server": "workspace:*",

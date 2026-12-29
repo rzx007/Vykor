@@ -23,12 +23,12 @@ beforeEach(async () => {
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
-async function fixture() {
+async function fixture(manifestName = "market", displayName?: string) {
   const archive = zipPluginFixture({
     ".vykor-plugin/plugin.json": JSON.stringify({
-      schemaVersion: 1,
+      schemaVersion: 3,
       id: "example.market",
-      name: "market",
+      name: manifestName,
       version: "1.0.0",
       permissions: { network: ["https://example.com"] },
       components: { skills: ["./skills/demo"] },
@@ -39,6 +39,7 @@ async function fixture() {
   const item = {
     id: "example.market",
     name: "market",
+    displayName,
     version: "1.0.0",
     category: "productivity",
     componentTypes: ["skills"],
@@ -93,8 +94,12 @@ async function fixture() {
   };
   return { service, options, repository, source, selection };
 }
+it("rejects a v3 archive whose name matches neither the catalog title nor the package name", async () => {
+  const f = await fixture("冒名插件", "研究与写作");
+  await expect(f.service.preview(f.selection)).rejects.toThrow("实际插件身份与市场目录不一致");
+});
 it("previews real permissions, rejects unapproved install, and commits a durable idempotent receipt", async () => {
-  const f = await fixture();
+  const f = await fixture("研究与写作", "研究与写作");
   const preview = await f.service.preview(f.selection);
   expect(preview.requestedPermissions).toEqual(["network:https://example.com"]);
   expect(preview.approvalRequired).toBe(true);
@@ -212,7 +217,7 @@ it("preserves the old record and lets another plugin install while the target st
     expect(during.installOperations?.[retry.operationId]?.status).toBe("pending");
     independent = installLocalNativePlugin({
       cwd: root,
-      sourcePath: fileURLToPath(new URL("../../../../../../plugins/fixtures/native-v1/minimal-skill", import.meta.url)),
+      sourcePath: fileURLToPath(new URL("../../../../../../plugins/fixtures/native/minimal-skill", import.meta.url)),
       scope: "user", approvedPermissions: [], storePath: f.options.storePath, cacheDir: f.options.cacheDir,
     });
     await expect(Promise.race([independent, delay(10_000, "blocked", { ref: false })])).resolves.toMatchObject({ status: "installed" });

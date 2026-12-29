@@ -33,7 +33,7 @@
 
 # 插件应用（MCP Apps）
 
-根清单通过 `components.desktop` 加载 `ui/desktop.json`。右侧 `tools.panel` 条目提供离线 HTML，并在 `mcpApp.tools` 引用 `TextInspectorCheck` 和 `TextInspectorPreview`。两项都用 `showResult: true` 把模型工具的成功结果关联到此页。安装 1.2.3 版需要 Vykor 1.2.35。工具参数及权限继续由 Native Tool 的注册和执行入口负责。
+根清单的 `views` 按 ID 声明页面。右侧 `tools.panel` 条目提供离线 HTML，并在 `mcpApp.tools` 引用 `TextInspectorCheck` 和 `TextInspectorPreview`。两项都用 `showResult: true` 把模型工具的成功结果关联到此页。安装 1.2.3 版需要 Vykor 1.2.35。工具参数及权限继续由 Native Tool 的注册和执行入口负责。
 
 工具保留普通 content 文字，页面数据写 `metadata.appData: { text, findings, truncated }`；宿主把它转为 MCP `structuredContent`。普通业务工具不生成可信 appId、requestId、版本或执行状态。注册 app-only 可见性不代表获得执行权限。
 

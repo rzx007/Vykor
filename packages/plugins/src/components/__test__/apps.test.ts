@@ -31,7 +31,6 @@ describe("plugin apps metadata", () => {
       { tool: "SaveDocument", authorization: "plugin-data-write", maxArgumentsBytes: 1024 * 1024 },
     ]);
     tool.maxArgumentsBytes = 2 * 1024 * 1024;
-    await writeFile(join(root, "ui/desktop.json"), JSON.stringify(definition));
     expect((await loadNativeAppMetadata(plugin)).value![0]!.definitionDigest).not.toBe(first.value![0]!.definitionDigest);
   });
 
@@ -50,18 +49,12 @@ describe("plugin apps metadata", () => {
     expect((await validateNativePlugin(root)).status).toBe("invalid");
   });
 
-  it.each([
-    { "tools.panel": [{ ...nativePage, id: undefined }] },
-    { "tools.panel": [nativePage, nativePage] },
-    { "tools.panel": [{ ...nativePage, capabilities: ["render"] }] },
-    { "settings.extension": [nativePage] },
-    { "unknown.slot": [nativePage] },
-    { "tools.panel": nativePage },
-  ])("blocks malformed app entries before registering their tools (%j)", async slots => {
-    await writeNativeAppFixture(root, { schemaVersion: 1, slots });
-    expect((await validateNativePlugin(root)).diagnostics).toEqual([expect.objectContaining({
-      severity: "error", code: "plugin_app_invalid_definition",
-    })]);
+  it.each(["settings.extension", "unknown.slot"])("blocks malformed app slots (%s)", async slot => {
+    const plugin = await writeNativeAppFixture(root);
+    await writeFile(plugin.manifestPath, JSON.stringify({ ...plugin.manifest, views: {
+      editor: { ...plugin.manifest.views!.editor, slot },
+    } }));
+    expect((await validateNativePlugin(root)).status).toBe("invalid");
   });
 
   it("loads immutable definitions and keeps the existing app-only permission approval", async () => {
@@ -73,7 +66,7 @@ describe("plugin apps metadata", () => {
     expect(loaded.components.apps?.value).toHaveLength(1);
     expect(Object.isFrozen(loaded.components.apps?.value?.[0]?.definition.backends[0])).toBe(true);
     expect(Object.isFrozen(loaded.components.apps?.value?.[0]?.resources)).toBe(true);
-    expect(requestedPluginPermissions(plugin.manifest, plugin.desktop)).toEqual(["ui:invoke-own-tools", "ui:render"]);
+    expect(requestedPluginPermissions(plugin.manifest)).toEqual(["ui:invoke-own-tools", "ui:render"]);
   });
 
   it("only permits one page to show results for a shared native tool", async () => {
@@ -87,7 +80,6 @@ describe("plugin apps metadata", () => {
       expect.objectContaining({ id: "mirror", tools: [mappedTool] }),
     ]);
     sibling.mcpApp.tools = [{ ...mappedTool, showResult: true } as typeof mappedTool];
-    await writeFile(join(root, "ui/desktop.json"), JSON.stringify(definition));
     expect((await loadNativeAppMetadata(plugin)).status).toBe("invalid");
   });
 
@@ -99,7 +91,6 @@ describe("plugin apps metadata", () => {
     const first = await loadNativeAppMetadata(plugin);
     expect(first.status).toBe("loaded");
     expect(first.value?.[1]?.definition.backends[0]).toEqual({ id: "remote", kind: "mcp-server", server: "notes" });
-    await writeFile(join(root, "ui/desktop.json"), JSON.stringify(Object.fromEntries(Object.entries(definition).reverse())));
     expect((await loadNativeAppMetadata(plugin)).value![0]!.definitionDigest).toBe(first.value![0]!.definitionDigest);
     await writeFile(join(root, "ui/panel.html"), "changed");
     expect((await loadNativeAppMetadata(plugin)).value![0]!.definitionDigest).not.toBe(first.value![0]!.definitionDigest);

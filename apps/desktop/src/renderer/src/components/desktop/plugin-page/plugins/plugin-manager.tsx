@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router"
-import { isOptionalDesktopPermission } from "@vykor/protocol"
+import { isOptionalPluginPermission } from "@vykor/protocol"
 import { VykorApiError, type PluginArchivePreview, type PluginGitPreview } from "@rzx/client"
 import { useDesktopExtensions } from "../../shell/desktop-extensions/context"
 import { desktopExtensionKey } from "@shared/desktop-extension-types"
@@ -469,7 +469,6 @@ function InstalledPluginManager({
         plugin.identity.id,
         plugin.identity.version,
         plugin.presentation?.description,
-        plugin.sourceFormat
       ) &&
       (filter === "all" || (filter === "enabled" ? plugin.enabled : needsAttention(plugin)))
   )
@@ -777,7 +776,7 @@ function InstalledPluginManager({
             <AlertDialogDescription>
               {approval?.preview.replacementRequired
                 ? "将替换现有插件并更换安装来源，请确认此操作及以下权限。"
-                : approval?.preview.requestedPermissions.some(isOptionalDesktopPermission)
+                : approval?.preview.requestedPermissions.some(isOptionalPluginPermission)
                   ? "确认安装权限并选择要开放的会话能力。"
                   : "该插件需要以下权限才能正常工作。"}
             </AlertDialogDescription>

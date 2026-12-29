@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 3,
+  "name": "crane",
+  "version": "2.0.0",
+  "id": "pilot.crane",
+  "views": {
+    "panel": {
+      "slot": "tools.panel",
+      "title": "纸鹤摘要",
+      "entry": "./view.html",
+      "permissions": [
+        "session.readSummary",
+        "composer.insert"
+      ],
+      "inject": {
+        "bookmarks": {
+          "contract": "example.bookmarks@1",
+          "schema": "./contract.json",
+          "methods": [
+            "has"
+          ],
+          "optional": true
+        }
+      }
+    },
+    "panel-summary": {
+      "slot": "tools.panel",
+      "title": "纸鹤速览 · 收藏",
+      "entry": "./summary.html",
+      "permissions": [
+        "session.readSummary",
+        "session.readContent"
+      ],
+      "inject": {
+        "bookmarks": {
+          "contract": "example.bookmarks@1",
+          "schema": "./contract.json",
+          "methods": [
+            "has"
+          ],
+          "optional": true
+        }
+      }
+    }
+  },
+  "contributes": {
+    "vykor.message.actions@1": [
+      {
+        "id": "inspect-bookmark",
+        "title": "在纸鹤速览中查看收藏",
+        "targetId": "panel-summary",
+        "needs": "bookmarks"
+      }
+    ]
+  }
+}

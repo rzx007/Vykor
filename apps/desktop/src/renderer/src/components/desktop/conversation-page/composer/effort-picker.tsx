@@ -34,6 +34,7 @@ export function resolveEffortTiers(
 
 export function EffortPicker({
   open,
+  finalFocus,
   onOpenChange,
   tiers,
   value,
@@ -41,6 +42,7 @@ export function EffortPicker({
   triggerClassName,
 }: {
   open: boolean
+  finalFocus?: () => false
   onOpenChange: (open: boolean) => void
   tiers: string[]
   value: string | null
@@ -74,12 +76,13 @@ export function EffortPicker({
         <ChevronDown data-slot="effort-chevron" data-icon="inline-end" />
       </PopoverTrigger>
       <PopoverContent
+        finalFocus={finalFocus}
         role="menu"
         onKeyDown={handlePickerMenuKeyDown}
         side="top"
         align="end"
         sideOffset={8}
-        className="w-44 gap-0 rounded-xl p-1.5 shadow-lg ring-1 ring-black/10"
+        className="w-44 gap-0 rounded-xl p-1.5 shadow-floating ring-1 ring-border"
       >
         <PickerMenuItem selected={!value || !tiers.includes(value)} onClick={() => onSelect("")}>
           <span>默认</span>

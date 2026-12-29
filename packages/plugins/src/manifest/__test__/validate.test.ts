@@ -36,7 +36,7 @@ describe("validateNativePlugin", () => {
 
   it("rejects an empty retired declaration before checking component paths", async () => {
     await writeManifest({
-      schemaVersion: 1, id: "dev.vykor.empty", name: "empty", version: "1",
+      schemaVersion: 3, id: "dev.vykor.empty", name: "empty", version: "1",
       components: { ui: [], skills: ["./missing"] },
     });
     const result = await validateNativePlugin(root);
@@ -47,7 +47,7 @@ describe("validateNativePlugin", () => {
   it("returns a validated plugin and no diagnostics for a valid artifact", async () => {
     await mkdir(join(root, "skills"));
     await writeManifest({
-      schemaVersion: 1,
+      schemaVersion: 3,
       id: "dev.vykor.valid",
       name: "valid-plugin",
       version: "1.0.0",
@@ -76,7 +76,7 @@ describe("validateNativePlugin", () => {
   it("reports schema errors, missing components, and duplicate canonical sources", async () => {
     await mkdir(join(root, "skills"));
     await writeManifest({
-      schemaVersion: 1,
+      schemaVersion: 3,
       id: "dev.vykor.invalid",
       name: "invalid-plugin",
       version: "1.0.0",
@@ -92,7 +92,7 @@ describe("validateNativePlugin", () => {
 
   it("reports a path-boundary violation as a diagnostic instead of throwing", async () => {
     await writeManifest({
-      schemaVersion: 1,
+      schemaVersion: 3,
       id: "dev.vykor.escape",
       name: "escape-plugin",
       version: "1.0.0",

@@ -1,5 +1,5 @@
 export * from "./shared/diagnostics.js";
-export * from "./manifest/schema-v1.js";
+export { pluginId, pluginManifestSchema, type VykorPluginManifest, type PluginManifest } from "./manifest/schema.js";
 export * from "./manifest/validate.js";
 export * from "./installation/paths.js";
 export * from "./shared/types.js";
@@ -19,4 +19,9 @@ export * from "./activation/activate.js";
 export * from "./components/apps.js";
 export * from "./components/app-resources.js";
 export * from "./components/desktop.js";
-export { isOptionalDesktopPermission } from "@vykor/plugin-contracts/desktop";
+export { PluginKernel, type KernelEvent } from "./kernel/dispatcher.js";
+export { processRuntime } from "./kernel/process.js";
+export { fault, errorCode, type BuiltinContext, type ProxyMethod, type Runtime, type StateFrame } from "./kernel/context.js";
+export { assertCompatible, platformContract, type VerifiedPackage } from "./manifest/services.js";
+
+export { isOptionalPluginPermission } from "@vykor/plugin-contracts/desktop";

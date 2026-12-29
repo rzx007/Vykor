@@ -458,7 +458,6 @@ function inventory(options: {
     description: "",
     version: "1.0.0",
     scope: "user",
-    origin: "native",
     skillNames: id === pluginId ? ["review"] : [],
     mcpServerIds: [],
     nativeToolEntries: [],

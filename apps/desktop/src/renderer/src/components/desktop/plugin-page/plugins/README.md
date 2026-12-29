@@ -28,3 +28,5 @@
 市场与已安装共用 plugin-detail.tsx 的详情主体；marketplace-detail.tsx 只负责把目录展示信息与安装入口接入详情，不构造已安装状态或绕过权限判断。两处列表复用 shared/plugin-catalog.tsx，描述统一单行省略。
 
 市场详情从当前插件快照读取已安装状态；使用示例不依赖本次页面的安装回执，仍检查来源、版本、启用状态和缺失权限。
+
+插件详情使用 [plugin-ai-editor.tsx](./plugin-ai-editor.tsx) 读取并保存模型、每日用量、助手资源和后台权限。编辑表单带有当前安装的版本标记，其他窗口修改后须重新读取。已保存授权由[插件 AI 服务](../../../../../../../../../packages/server/src/application/plugin-ai/README.md)管理。

@@ -15,7 +15,7 @@ it("rejects both an intact installed package with its original approvals and a n
     await writeFile(join(root, "ui/manifest.json"), "not JSON: must not be parsed");
     const requested = ["ui:invoke-own-tools", "ui:render"];
     const record: InstalledPluginRecord = { id: plugin.manifest.id, currentVersion: plugin.manifest.version, scope: "user", enabled: true,
-      cachePath: root, behaviorDigest: await computePluginBehaviorDigest(root), origin: "native", requestedPermissions: requested,
+      cachePath: root, behaviorDigest: await computePluginBehaviorDigest(root), requestedPermissions: requested,
       approvedPermissions: requested, installedAt: "original", updatedAt: "original" };
     const checked = await verifyInstalledNativePlugin(record);
     expect(checked.status).toBe("invalid");

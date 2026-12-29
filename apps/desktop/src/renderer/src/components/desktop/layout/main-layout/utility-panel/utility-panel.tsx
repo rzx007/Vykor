@@ -84,6 +84,8 @@ type UtilityPanelProps = {
   scopeId: string
   open: boolean
   maximized: boolean
+  conversationSelected?: boolean
+  onSelectConversation?: (selected: boolean) => void
   onToggleMaximized: () => void
   onClose: () => void
   beforeCollapseRef?: React.RefObject<ImageLeaveGuard | null>
@@ -109,6 +111,8 @@ export function UtilityPanel({
   scopeId,
   open,
   maximized,
+  conversationSelected = false,
+  onSelectConversation,
   onToggleMaximized,
   onClose,
   beforeCollapseRef,
@@ -232,6 +236,7 @@ export function UtilityPanel({
     readPersistedUtilityFileTabs
   )
   const workspaceProject = useDesktopSessionStore(selectActiveWorkspaceProject)
+  const conversationTitle = useDesktopSessionStore((state) => selectActiveSessionRecord(state)?.title)
   const sessionCwd = useDesktopSessionStore((state) => selectActiveSessionRecord(state)?.cwd)
   const inSession = scopeId.startsWith("session:")
   const [localFileScope, setLocalFileScope] = useState<string>()
@@ -643,6 +648,25 @@ export function UtilityPanel({
         { id: ++terminalCommandSequenceRef.current, type: "close", terminalIds },
       ]),
   })
+  // 以实际剩余标签为准，取消保存或销毁确认时保持原来的页面。
+  const previousTabCount = useRef(visibleTabs.length)
+  const panelRef = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const previous = previousTabCount.current
+    previousTabCount.current = visibleTabs.length
+    if (!open || pendingTerminal || previous <= visibleTabs.length) return
+    if (visibleTabs.length === 0) {
+      if (maximized) onSelectConversation?.(true)
+      else onClose()
+      const editor = document.getElementById("message-composer")
+      requestAnimationFrame(() => {
+        if (editor?.isConnected) editor.focus({ preventScroll: true })
+      })
+    } else if (document.activeElement === document.body) {
+      panelRef.current?.querySelector<HTMLElement>('[data-tab][aria-pressed="true"]')?.focus()
+    }
+  }, [maximized, onClose, onSelectConversation, open, pendingTerminal, visibleTabs.length])
+
   const closeTabs = close.closeTabs
   const closeTab = (tabId: string): void => closeTabs([tabId])
   const fileCloseError = close.request?.phase === "files" ? close.request.error : null
@@ -669,6 +693,7 @@ export function UtilityPanel({
   }
 
   const selectTab = (tab: UtilityTab): void => {
+    onSelectConversation?.(false)
     if (tab.id === activeTab?.id) return
     leaveImage(() => selectTabNow(tab))
   }
@@ -811,11 +836,12 @@ export function UtilityPanel({
 
   return (
     <aside
+      ref={panelRef}
       onKeyDownCapture={(event) => {
         if (
           (event.ctrlKey || event.metaKey) &&
           event.key.toLowerCase() === "w" &&
-          activeTab?.filePath
+          !conversationSelected && activeTab?.filePath
         ) {
           event.preventDefault()
           event.stopPropagation()
@@ -906,17 +932,23 @@ export function UtilityPanel({
           activeTab={activeTab}
           availableTools={availableTools}
           maximized={maximized}
-          onAdd={(tool) => leaveImage(() => addTab(tool))}
+          conversationTitle={conversationTitle}
+          conversationSelected={conversationSelected}
+          onConversation={() => leaveImage(() => onSelectConversation?.(true))}
+          onAdd={(tool) => leaveImage(() => {
+            onSelectConversation?.(false)
+            addTab(tool)
+          })}
           onSelect={selectTab}
           onCloseTab={closeTab}
           onCloseOtherTabs={closeOtherTabs}
           onCloseTabsToRight={closeTabsToRight}
-          onToggleMaximized={onToggleMaximized}
+          onToggleMaximized={conversationSelected && !visibleTabs.length ? onClose : onToggleMaximized}
           onClosePanel={() => (beforeCollapseRef ? onClose() : leaveImage(onClose))}
         />
         {extensions?.openError?.placement === "tools.panel" && <p role="alert" className="px-3 py-2 text-xs text-destructive">{extensions.openError.message}</p>}
 
-        <div className="relative min-h-0 flex-1 bg-conversation">
+        <div inert={conversationSelected} className="relative min-h-0 flex-1 bg-conversation">
           {open && activeTab?.tool === "desktop-extension" && <SessionViewAnchor id={activeTab.id.slice("desktop-extension:".length)} />}
           {activeTab?.tool === "plugin-app" &&
             (activeTab.id.startsWith("plugin-app:") ? (
@@ -964,7 +996,7 @@ export function UtilityPanel({
               scopeId={scopeId}
               agentOperating={tab.id === agentTabId}
               active={activeTab?.id === tab.id}
-              visible={open && activeTab?.id === tab.id}
+              visible={open && !conversationSelected && activeTab?.id === tab.id}
               onUpdate={(patch) => updateBrowserTab(tab.id, patch)}
               onDetachedUpdate={(patch) => patchUtilityPanelBrowserTab(scopeId, tab.id, patch)}
             />
@@ -972,7 +1004,7 @@ export function UtilityPanel({
           {open && activeTab?.tool === "attachment" && activeTab.attachment && (
             <AttachmentDocumentPanel key={activeTab.id} source={activeTab.attachment} />
           )}
-          {activeTab?.tool === "files" && <div className="flex h-full min-h-0 flex-col">
+          {visibleTabs.some((tab) => tab.tool === "files") && <div className={cn("h-full min-h-0 flex-col", activeTab?.tool === "files" ? "flex" : "hidden")}>
             {inSession && <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1">
               <Button size="sm" variant={showSessionFiles ? "secondary" : "ghost"} onClick={() => setLocalFileScope(undefined)}>
                 会话文件
@@ -1027,7 +1059,7 @@ export function UtilityPanel({
           </div>}
           {terminalMounted && (
             <TerminalTool
-              active={activeTab?.tool === "terminal"}
+              active={!conversationSelected && activeTab?.tool === "terminal"}
               activeTerminalId={activeTab?.terminalId ?? null}
               openRequest={pendingTerminalOpenRequest}
               onOpenRequestSettled={setHandledTerminalRequestId}
@@ -1050,7 +1082,7 @@ export function UtilityPanel({
             <SideChatPanel
               key={`side-chat:${activeSessionId}`}
               sourceId={activeSessionId}
-              active={open && activeTab?.tool === "side-chat"}
+              active={open && !conversationSelected && activeTab?.tool === "side-chat"}
               retainedImageSessionId={retainedImageSessionId}
               focusRequest={toolOpenRequest?.tool === "side-chat" ? toolOpenRequest.id : undefined}
               onOpenFile={onOpenFile}
@@ -1063,7 +1095,7 @@ export function UtilityPanel({
             <AgentsTool
               key={`agents:${activeSessionId ?? "no-session"}`}
               openRequest={toolOpenRequest?.tool === "agents" ? toolOpenRequest : null}
-              active={open && activeTab?.tool === "agents"}
+              active={open && !conversationSelected && activeTab?.tool === "agents"}
               retainedImageSessionId={retainedImageSessionId}
               onOpenFile={onOpenFile}
               canOpenReview={activeWorkspaceIsGit === true}

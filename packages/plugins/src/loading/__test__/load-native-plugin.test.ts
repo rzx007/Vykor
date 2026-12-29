@@ -4,7 +4,7 @@ import { validateNativePlugin } from "../../manifest/validate.js";
 import { loadNativePlugin } from "../load-native-plugin.js";
 
 const fixture = (name: string) =>
-  fileURLToPath(new URL(`../../../fixtures/native-v1/${name}`, import.meta.url));
+  fileURLToPath(new URL(`../../../fixtures/native/${name}`, import.meta.url));
 
 describe("loadNativePlugin", () => {
   it("keeps independent components when one component is invalid", async () => {

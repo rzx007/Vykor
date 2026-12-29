@@ -46,7 +46,7 @@
 | 从侧栏打开独立工作台 | 这是后续的桌面扩展位置。当前插件页面仍通过会话应用入口打开。 |
 | 配色、字体和应用内品牌 | 用户可以在外观设置里修改配色和字体。`components.themes` 能通过清单校验，加载时标为未支持。插件品牌资源也没有接入点。[外观设置](../../../apps/desktop/src/renderer/src/components/appearance/appearance-settings.tsx) · [插件加载器](../../../packages/plugins/src/loading/load-native-plugin.ts) |
 
-在上述基线中，根清单尚无 `components.desktop` 和 `permissions.desktop`。前三批随后接入了清单、贡献目录、指定资源读取和有限 SDK，现行接口见第 5、7、12 节。[清单校验](../../../packages/plugins/src/manifest/schema-v1.ts)
+在上述基线中，根清单尚无 `components.desktop` 和 `permissions.desktop`。前三批随后接入了清单、贡献目录、指定资源读取和有限 SDK，现行接口见第 5、7、12 节。[清单校验](../../../packages/plugins/src/manifest/schema.ts)
 
 ### 与 MCP Apps 现行约定的关系
 

@@ -367,3 +367,34 @@ it("edits the original structured message without flattening Skill or resource r
   )
   expect(edited).toEqual({ version: 1, items })
 })
+
+it("recalls only a plain ArrowUp in the empty editor, leaving IME and picker keys alone", async () => {
+  const recall = vi.fn(() => true)
+  const render = async (contextPickerOpen = false, text = "") => {
+    await act(async () => root.render(createElement(RichPromptInput, {
+      id: "history", value: { version: 1, items: text ? [{ type: "text", text }] : [] },
+      rows: 2, placeholder: "", disabled: false, contextPickerOpen,
+      onChange: () => {}, onSubmit: () => {}, onRecall: recall,
+    })))
+  }
+  const up = async (init: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true, ...init })
+    await act(async () => { container.querySelector('[role="textbox"]')!.dispatchEvent(event) })
+    return event.defaultPrevented
+  }
+  await render()
+  const textbox = container.querySelector('[role="textbox"]')!
+  expect(textbox.classList.contains("text-chat")).toBe(true)
+  expect(textbox.classList.contains("text-foreground")).toBe(true)
+  await up({ isComposing: true })
+  await up({ shiftKey: true })
+  await up({ repeat: true })
+  await render(true)
+  await up()
+  await render(false, "草稿")
+  await up()
+  expect(recall).not.toHaveBeenCalled()
+  await render()
+  expect(await up()).toBe(true)
+  expect(recall).toHaveBeenCalledTimes(1)
+})

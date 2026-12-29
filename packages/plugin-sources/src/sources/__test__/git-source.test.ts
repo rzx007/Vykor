@@ -18,7 +18,7 @@ function runnerWithHead(commit = "a".repeat(40)): GitRunner {
       await mkdir(join(options.cwd, ".vykor-plugin"), { recursive: true });
       await mkdir(join(options.cwd, ".git"), { recursive: true });
       await writeFile(join(options.cwd, ".vykor-plugin", "plugin.json"), JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 3,
         id: "dev.example.git",
         name: "Git Plugin",
         version: "1.0.0",

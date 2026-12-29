@@ -10,7 +10,6 @@ const plugin: DesktopPluginInfo = {
   identity: { id: "dev.example", name: "example", displayName: "Example", version: "1" },
   enabled: true,
   installation: "installed",
-  origin: "native",
   scope: "user",
   activation: "reload-required",
   inventory: {},

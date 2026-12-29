@@ -22,7 +22,7 @@ function fixture(activePluginId?: string) {
   cleanup.push(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
   store.sessions.create({ id: "s1", cwd: dir, model: "test", metadata: { activePluginId, retained: true } });
   const owner = (pluginId: string): PluginCapabilityOwner => ({
-    pluginId, displayName: pluginId, description: "", version: "1", scope: "user", origin: "native",
+    pluginId, displayName: pluginId, description: "", version: "1", scope: "user",
     skillNames: [], agentNames: [], mcpServerIds: [], nativeToolEntries: [],
   });
   const inventory: PluginCapabilityInventory = {

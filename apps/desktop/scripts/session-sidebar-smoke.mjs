@@ -1109,12 +1109,9 @@ try {
     const html = "<!doctype html><title>获准浏览器扩展</title>"
     await mkdir(join(sourcePath, ".vykor-plugin"), { recursive: true })
     await writeFile(join(sourcePath, ".vykor-plugin/plugin.json"), JSON.stringify({
-      schemaVersion: 1, id: pluginId, name: "browser-extensions", version: "1",
-      components: { desktop: "./desktop.json" },
+      schemaVersion: 3, id: pluginId, name: "browser-extensions", version: "1",
+      views: { sample: { slot: "shell.floating", title: "Sample", entry: "./sample.html" } },
     }))
-    await writeFile(join(sourcePath, "desktop.json"), JSON.stringify({ schemaVersion: 1, slots: {
-      "shell.floating": [{ id: "sample", title: "Sample", html: "./sample.html" }],
-    } }))
     await writeFile(join(sourcePath, "sample.html"), html)
     const manage = async (path, input) => {
       const response = await fetch(daemonUrl + path, { method: "POST", headers: {

@@ -24,8 +24,11 @@ const message: DesktopSessionMessage = {
 
 let container: HTMLDivElement
 let root: ReturnType<typeof createRoot>
+const rangeBounds = Range.prototype.getBoundingClientRect
 
 beforeEach(() => {
+  // jsdom 没有布局引擎，Lexical 聚焦到文末时需要测量光标位置。
+  if (!rangeBounds) Range.prototype.getBoundingClientRect = () => new DOMRect()
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   container = document.createElement("div")
   document.body.append(container)
@@ -34,6 +37,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount())
+  if (!rangeBounds) Reflect.deleteProperty(Range.prototype, "getBoundingClientRect")
   container.remove()
   delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT
 })

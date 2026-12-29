@@ -115,13 +115,15 @@ export function SessionRow({
     >
       <button
         type="button"
+        aria-current={active ? "page" : undefined}
+        title={title}
         onClick={() => actions.onOpen(session)}
         className={cn(
-          "relative h-7.5 min-w-0 flex-1 truncate rounded-md pr-12 text-left text-sm leading-7.5 font-normal transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+          "relative h-(--sidebar-row-height) min-w-0 flex-1 truncate rounded-md pr-12 text-left text-base leading-(--sidebar-row-height) font-normal transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
           nested ? "pl-8" : "pl-2.5",
           active
             ? "bg-sidebar-selected text-sidebar-foreground"
-            : "text-sidebar-foreground/82 hover:bg-sidebar-accent hover:text-sidebar-foreground"
+            : "text-sidebar-foreground/90 group-hover/session:bg-sidebar-accent group-has-[[data-popup-open]]/session:bg-sidebar-accent hover:text-sidebar-foreground"
         )}
       >
         {pinned ? <Pin className="mr-1 inline size-3 -translate-y-px text-sidebar-muted" /> : null}
@@ -140,7 +142,7 @@ export function SessionRow({
             title={running ? "会话运行中" : "更多操作"}
             className={cn(
               "absolute right-1 grid size-6 place-items-center rounded text-sidebar-muted transition-opacity outline-none hover:bg-sidebar-accent focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring data-popup-open:bg-sidebar-accent data-popup-open:opacity-100 [&_svg]:size-3.5",
-              running ? "opacity-100" : "opacity-0 group-hover/session:opacity-100"
+              running ? "opacity-100" : "opacity-0 group-hover/session:opacity-100 group-focus-within/session:opacity-100 [@media(hover:none)]:opacity-100"
             )}
           />
         }
@@ -219,7 +221,7 @@ export function ProjectGroup({
             aria-expanded={expanded}
             onClick={onToggle}
             aria-label={project.name}
-            className="flex h-7.5 min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 pr-8 text-left text-sm font-[450] text-sidebar-foreground/90 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            className="flex h-(--sidebar-row-height) min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 pr-14 text-left text-base font-[450] text-sidebar-foreground/90 transition-colors group-hover/project:bg-sidebar-accent group-has-[[data-popup-open]]/project:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           >
             {expanded ? (
               <FolderOpen className="size-3.75 shrink-0 text-sidebar-muted" strokeWidth={1.7} />
@@ -253,7 +255,7 @@ export function ProjectGroup({
             ref={triggerRef}
             aria-label={`管理项目 ${project.name}`}
             title="更多操作"
-            className="absolute right-7 grid size-6 place-items-center rounded text-sidebar-muted opacity-0 transition-opacity outline-none group-hover/project:opacity-100 hover:bg-sidebar-accent focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring data-popup-open:bg-sidebar-accent data-popup-open:opacity-100 [&_svg]:size-3.5"
+            className="absolute right-7 grid size-6 place-items-center rounded text-sidebar-muted opacity-0 transition-opacity outline-none group-hover/project:opacity-100 group-focus-within/project:opacity-100 [@media(hover:none)]:opacity-100 hover:bg-sidebar-accent focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring data-popup-open:bg-sidebar-accent data-popup-open:opacity-100 [&_svg]:size-3.5"
           >
             <MoreHorizontal />
           </DropdownMenuTrigger>
@@ -262,7 +264,7 @@ export function ProjectGroup({
             aria-label={`在项目 ${project.name} 中新建会话`}
             title="新建会话"
             onClick={() => projectActions.onNewConversation(project)}
-            className="absolute right-1 grid size-6 place-items-center rounded text-sidebar-muted opacity-0 transition-opacity outline-none group-hover/project:opacity-100 hover:bg-sidebar-accent focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring"
+            className="absolute right-1 grid size-6 place-items-center rounded text-sidebar-muted opacity-0 transition-opacity outline-none group-hover/project:opacity-100 group-focus-within/project:opacity-100 [@media(hover:none)]:opacity-100 hover:bg-sidebar-accent focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring"
           >
             <SquarePen className="size-3.5" />
           </button>
@@ -312,7 +314,7 @@ export function ProjectGroup({
                 <button
                   type="button"
                   onClick={() => setShowAll((current) => !current)}
-                  className="flex h-7 w-full items-center rounded-md pr-2 pl-8 text-left text-xs font-normal text-sidebar-muted/65 transition-colors hover:bg-sidebar-accent hover:text-sidebar-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  className="flex h-7 w-full items-center rounded-md pr-2 pl-8 text-left text-sm font-normal text-sidebar-muted transition-colors hover:bg-sidebar-accent hover:text-sidebar-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 >
                   {showAll ? "收起" : "展开显示"}
                 </button>
@@ -339,7 +341,7 @@ export function ImSessionGroup({
 
   return (
     <section>
-      <div className="flex h-7.5 min-w-0 items-center gap-2 px-2.5 text-sm font-[450] text-sidebar-foreground/90">
+      <div className="flex h-(--sidebar-row-height) min-w-0 items-center gap-2 px-2.5 text-base font-[450] text-sidebar-foreground/90">
         <Smartphone className="size-3.75 shrink-0 text-sidebar-muted" strokeWidth={1.7} />
         <span className="truncate">{group.label}</span>
       </div>
@@ -359,7 +361,7 @@ export function ImSessionGroup({
           <button
             type="button"
             onClick={() => setShowAll((current) => !current)}
-            className="flex h-7 w-full items-center rounded-md pr-2 pl-8 text-left text-xs font-normal text-sidebar-muted/65 transition-colors hover:bg-sidebar-accent hover:text-sidebar-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            className="flex h-7 w-full items-center rounded-md pr-2 pl-8 text-left text-sm font-normal text-sidebar-muted transition-colors hover:bg-sidebar-accent hover:text-sidebar-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           >
             {showAll ? "收起" : "展开显示"}
           </button>

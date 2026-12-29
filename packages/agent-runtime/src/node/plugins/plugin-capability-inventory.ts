@@ -16,7 +16,6 @@ export interface PluginCapabilityOwner {
   /** The verified content-addressed install can be reused for ordinary Run preparation. */
   copiedInstall?: true;
   scope: InstalledPluginRecord["scope"];
-  origin: InstalledPluginRecord["origin"];
   skillNames: readonly string[];
   mcpServerIds: readonly string[];
   nativeToolEntries: readonly string[];
@@ -119,13 +118,12 @@ export function createPluginCapabilityInventory(
     plugins.set(pluginId, {
       pluginId,
       ...(plugin.manifest.icon ? { icon: plugin.manifest.icon } : {}),
-      displayName: plugin.manifest.displayName ?? plugin.manifest.name,
+      displayName: plugin.manifest.name,
       description: plugin.manifest.description ?? "",
       version: record.currentVersion,
       behaviorDigest: record.scope === "user" && !record.linkedSourcePath ? record.behaviorDigest : behaviorDigest,
       ...(record.scope === "user" && !record.linkedSourcePath && record.behaviorDigest ? { copiedInstall: true as const } : {}),
       scope: record.scope,
-      origin: record.origin,
       skillNames,
       mcpServerIds,
       nativeToolEntries: toolEntries,

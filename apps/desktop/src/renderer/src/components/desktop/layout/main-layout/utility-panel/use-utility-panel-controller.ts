@@ -74,6 +74,8 @@ export type UtilityPanelController = {
   instanceKey: string
   open: boolean
   maximized: boolean
+  conversationSelected: boolean
+  selectConversation: (selected: boolean) => void
   visibleLayout: Layout
   fileOpenRequest: Omit<ScopedFileRequest, "scopeId"> | null
   terminalOpenRequest: Omit<ScopedTerminalRequest, "scopeId"> | null
@@ -132,7 +134,6 @@ export function useUtilityPanelController({
   const pendingOpenScopeRef = useRef<string | null>(null)
   const previousActiveSessionIdRef = useRef(activeSessionId)
   const knownSessionIdsRef = useRef(new Set(sessionIds))
-  const previousLayoutRef = useRef<Layout | null>(null)
   const lastOpenLayoutRef = useRef<Layout | null>(initialState.view.layout)
   const [instanceRevision, setInstanceRevision] = useState(0)
   const [stateScopeId, setStateScopeId] = useState(scopeId)
@@ -161,11 +162,7 @@ export function useUtilityPanelController({
     deferredLayoutRef.current = null
   }, [])
   const maximizedRef = useRef(maximized)
-  // Set when a scope switch changes the maximized value, so the maximize effect
-  // applies the stored layout without animating. Assumes a user maximize and a
-  // scope switch are not batched into one render (the UI does not do this).
-  const skipMaximizeTransitionRef = useRef(false)
-  const appliedMaximizedRef = useRef(maximized)
+  const [conversationSelected, setConversationSelected] = useState(false)
 
   const runAnimatedLayoutChange = useCallback(
     (apply: () => void): void => {
@@ -227,22 +224,14 @@ export function useUtilityPanelController({
     pendingOpenScopeRef.current = null
     const nextLayout = nextView.layout ?? defaultLayout
     lastOpenLayoutRef.current = nextLayout
-    previousLayoutRef.current = null
+    setConversationSelected(false)
     setStateScopeId(scopeId)
     setLayout(nextLayout)
     setOpen(nextView.open)
-    skipMaximizeTransitionRef.current = nextView.maximized !== maximizedRef.current
     setMaximized(nextView.maximized)
 
     const frame = window.requestAnimationFrame(() => {
       const group = workspaceGroupRef.current
-      if (nextView.maximized) {
-        utilityPanelRef.current?.expand()
-        conversationPanelRef.current?.collapse()
-        group?.setLayout({ conversation: 0, utility: 100 })
-        return
-      }
-
       conversationPanelRef.current?.expand()
       if (nextView.open) {
         utilityPanelRef.current?.expand()
@@ -284,7 +273,8 @@ export function useUtilityPanelController({
 
   const restore = useCallback(
     (previousLayout?: Layout | null): void => {
-      if (window.innerWidth < 1180) onCollapseSidebar()
+      setConversationSelected(false)
+      if (window.innerWidth < 1180 && !maximizedRef.current) onCollapseSidebar()
       const group = workspaceGroupRef.current
       const panel = utilityPanelRef.current
       const nextLayout = isOpenLayout(previousLayout)
@@ -319,7 +309,7 @@ export function useUtilityPanelController({
         setLayout(currentLayout)
         persistActiveView({ layout: currentLayout })
       }
-      previousLayoutRef.current = null
+      setConversationSelected(false)
       persistActiveView({ open: false, maximized: false })
       setMaximized(false)
       setOpen(false)
@@ -350,24 +340,14 @@ export function useUtilityPanelController({
   }, [collapse, open, restore, utilityPanelRef])
 
   const toggleMaximized = useCallback((): void => {
-    if (maximizedRef.current) {
-      // 先保留目标比例，防止展开时的中间 resize 回调覆盖持久化记录。
-      previousLayoutRef.current ??= lastOpenLayoutRef.current ?? defaultLayout
-      maximizedRef.current = false
-      persistActiveView({ maximized: false })
-      setMaximized(false)
-      return
-    }
-
-    const currentLayout = workspaceGroupRef.current?.getLayout()
-    if (currentLayout?.conversation && currentLayout.utility) {
-      previousLayoutRef.current = currentLayout
-    }
-    maximizedRef.current = true
-    persistActiveView({ open: true, maximized: true })
+    // 最大化只改变覆盖层，分栏库始终保留实际宽度和拖动基准。
+    const next = !maximizedRef.current
+    maximizedRef.current = next
+    setConversationSelected(false)
+    persistActiveView({ open: true, maximized: next })
     setOpen(true)
-    setMaximized(true)
-  }, [defaultLayout, persistActiveView, workspaceGroupRef])
+    setMaximized(next)
+  }, [persistActiveView])
 
   const openFile = useCallback(
     (file: string | AttachmentSource, line?: number, sessionId?: string): void => {
@@ -445,50 +425,6 @@ export function useUtilityPanelController({
     maximizedRef.current = maximized
   }, [maximized])
 
-  useEffect(() => {
-    const skip = skipMaximizeTransitionRef.current
-    skipMaximizeTransitionRef.current = false
-    // Only apply when the maximized value actually changed. This replaces a plain
-    // mount guard so a StrictMode mount→cleanup→mount replay (which keeps refs) also
-    // skips, without suppressing genuine toggles or scope switches.
-    const changed = appliedMaximizedRef.current !== maximized
-    appliedMaximizedRef.current = maximized
-    if (skip) {
-      toggleTransitionCancelRef.current?.()
-      toggleTransitionCancelRef.current = null
-      return
-    }
-    if (!changed) return
-
-    const group = workspaceGroupRef.current
-    if (!group) return
-
-    runAnimatedLayoutChange(() => {
-      window.requestAnimationFrame(() => {
-        if (maximized) {
-          if (utilityPanelRef.current?.isCollapsed()) {
-            utilityPanelRef.current.expand()
-          }
-          conversationPanelRef.current?.collapse()
-          group.setLayout({ conversation: 0, utility: 100 })
-          return
-        }
-
-        conversationPanelRef.current?.expand()
-        // 刷新或切换会话后没有本次最大化前的内存记录，回退到已保存的分栏比例。
-        group.setLayout(previousLayoutRef.current ?? lastOpenLayoutRef.current ?? defaultLayout)
-        previousLayoutRef.current = null
-      })
-    })
-  }, [
-    conversationPanelRef,
-    defaultLayout,
-    maximized,
-    runAnimatedLayoutChange,
-    utilityPanelRef,
-    workspaceGroupRef,
-  ])
-
   const openAgentBrowser = useCallback((sessionId: string, mounted: boolean) => {
     const target = utilityPanelScopeId(sessionId, null)
     if (mounted && target === activeScopeIdRef.current) {
@@ -557,6 +493,8 @@ export function useUtilityPanelController({
     instanceKey: `${scopeId}:${instanceRevision}`,
     open,
     maximized,
+    conversationSelected: maximized && conversationSelected,
+    selectConversation: setConversationSelected,
     visibleLayout: layout ?? defaultLayout,
     fileOpenRequest: fileRequest?.scopeId === scopeId && fileRequest.localDirectory === localDirectory
       ? fileRequest

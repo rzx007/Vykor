@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 3,
+  "id": "example.review-menu",
+  "name": "review-menu",
+  "version": "1.0.0",
+  "views": {
+    "review": {
+      "slot": "conversation.view",
+      "title": "待复核",
+      "entry": "./review.html",
+      "permissions": [
+        "session.readContent"
+      ],
+      "inject": {
+        "review": {
+          "contract": "example.review@1",
+          "schema": "./contract.json",
+          "methods": [
+            "has"
+          ],
+          "optional": true
+        }
+      }
+    }
+  },
+  "contributes": {
+    "vykor.message.actions@1": [
+      {
+        "id": "inspect-review",
+        "title": "待复核",
+        "targetId": "review",
+        "needs": "review"
+      }
+    ]
+  }
+}

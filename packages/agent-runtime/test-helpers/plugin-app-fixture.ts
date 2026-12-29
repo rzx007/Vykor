@@ -25,32 +25,21 @@ export async function installAppFixture(
     pluginId = "example.app-operations";
   for (const dir of [".vykor-plugin", "ui", "tools"])
     await mkdir(join(source, dir), { recursive: true });
+  const native = kind === "native-tools";
+  const appUri = native ? `ui://${pluginId}/editor.html` : "ui://fixture/panel.html";
+  const autosavePolicy = { authorization: "plugin-data-write", maxArgumentsBytes: 2 * 1024 * 1024 };
   await writeFile(
     join(source, ".vykor-plugin/plugin.json"),
     JSON.stringify({
-      schemaVersion: 1,
+      schemaVersion: 3,
       id: pluginId,
       name: "app-operations",
       version: "1.0.0",
       ...(autosave ? { permissions: { pluginData: ["write"] } } : {}),
-      components: {
-        desktop: "./ui/desktop.json",
-        ...(kind === "native-tools"
-          ? { tools: ["./tools/index.mjs"] }
-          : { mcpServers: ["./mcp.json"] }),
-      },
-    }),
-  );
-  const native = kind === "native-tools";
-  const appUri = native ? `ui://${pluginId}/editor.html` : "ui://fixture/panel.html";
-  const autosavePolicy = { authorization: "plugin-data-write", maxArgumentsBytes: 2 * 1024 * 1024 };
-  await writeFile(join(source, "ui/desktop.json"), JSON.stringify({
-    schemaVersion: 1,
-    slots: { [placement]: [{
-      id: "editor",
+      views: { editor: { slot: placement,
       title: "Editor",
       ...(native ? {
-        html: "./ui/panel.html",
+        entry: "./ui/panel.html",
         mcpApp: { tools: [{
           tool: "SaveDocument",
           visibility: modelTool ? ["model", "app"] : ["app"],
@@ -62,8 +51,14 @@ export async function installAppFixture(
           ...(autosave ? { toolPolicies: [{ tool: "save", ...autosavePolicy }] } : {}),
         },
       }),
-    }] },
-  }));
+      } },
+      components: {
+        ...(kind === "native-tools"
+          ? { tools: ["./tools/index.mjs"] }
+          : { mcpServers: ["./mcp.json"] }),
+      },
+    }),
+  );
   await writeFile(join(source, "ui/panel.html"), html);
   const effectFile = join(root, "effects");
   const effect = `const file = ${JSON.stringify(effectFile)}; writeFileSync(file, String((existsSync(file) ? Number(readFileSync(file, "utf8")) : 0) + 1));`;

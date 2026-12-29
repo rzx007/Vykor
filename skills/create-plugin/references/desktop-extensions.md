@@ -1,57 +1,38 @@
 # 桌面扩展
 
-桌面侧栏工作台、会话标签、输入框按钮和全局外观使用 `components.desktop`。会话标签或右侧面板要接收工具结果或调用工具时，在对应页面条目添加 `mcpApp`。[MCP Apps 接入](plugin-apps.md)
-
-以下 SDK 和源码示例以 Vykor `1.2.35` 主线为基准。[市场目录](https://rzx007.github.io/vykor-plugins/marketplace.json)中的狐狸桌面、会话记录和侧栏工作台均声明宿主最低版本为 `1.2.35`。
+桌面侧栏工作台、会话标签、输入框按钮和全局外观使用 `views`。会话标签或右侧面板要接收工具结果或调用工具时，在对应页面条目添加 `mcpApp`。[MCP Apps 接入](plugin-apps.md)
 
 ## 声明一个侧栏工作台
 
-在插件根目录保存 `.vykor-plugin/plugin.json`：
+在插件根目录保存 `.vykor-plugin/plugin.json`。HTML 路径相对于插件根目录。
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 3,
   "id": "example.my-workbench",
-  "name": "my-workbench",
+  "name": "我的工作台",
   "version": "1.0.0",
-  "components": { "desktop": "./ui/desktop.json" }
-}
-```
-
-在同一插件内保存 `ui/desktop.json`。其中的 HTML 路径相对于插件根目录。
-
-```json
-{
-  "schemaVersion": 1,
-  "slots": {
-    "main.page": [
-      {
-        "id": "workbench",
-        "title": "我的工作台",
-        "html": "./ui/workbench.html",
-        "navigation": { "position": "sidebar", "icon": "layout-dashboard" }
-      }
-    ]
+  "views": {
+    "workbench": {
+      "slot": "main.page",
+      "title": "我的工作台",
+      "entry": "./ui/workbench.html",
+      "navigation": { "position": "sidebar", "icon": "layout-dashboard" }
+    }
   }
 }
 ```
 
-宿主根据 `components.desktop` 在安装时请求 `desktop:render`。批准后，用户从桌面侧栏打开隔离页面。这个例子只读窗口信息，页面的交互和布局由插件管理。
+宿主根据页面声明请求 `desktop:render`。批准后，用户从桌面侧栏打开隔离页面。
 
 ## 获取 SDK 并构建离线页面
 
-`@rzx/plugin-view` 是 Vykor 工作区包。独立插件可以从同一个固定提交取浏览器入口，它没有运行时依赖。在插件根目录下载源码。Windows PowerShell 可用 `curl.exe`。
-
-```sh
-curl --fail --location --output plugin-view.ts https://raw.githubusercontent.com/rzx007/Vykor/7824a164d2d0b243452ba95718d5a09fcf615120/packages/plugin-view/src/index.ts
-```
-
-随源码保留 Vykor 的 MIT 许可和署名。 [宿主许可](https://github.com/rzx007/Vykor/blob/7824a164d2d0b243452ba95718d5a09fcf615120/README.md#license) · [同提交的许可文本](https://github.com/rzx007/Vykor/blob/7824a164d2d0b243452ba95718d5a09fcf615120/examples/plugins/sidebar-workbench/LICENSE)
+从本技能的 `assets/plugin-view/index.mjs` 复制浏览器入口到工程，保存为 `plugin-view.mjs`。宿主提供 `window.vykor.connect()`，连接随页面关闭或授权撤销而结束。
 
 保存 `page.mjs`。连接成功后，宿主返回位置和当前视图可用的能力。
 
 ```js
-import { connectDesktopHost } from "./plugin-view.ts";
+import { connectDesktopHost } from "./plugin-view.mjs";
 
 const status = document.querySelector("#status");
 connectDesktopHost()
@@ -88,7 +69,7 @@ npm exec --yes --package=esbuild@0.25.12 -- esbuild page.mjs --bundle --platform
 node build-page.mjs
 ```
 
-打包根清单、`ui/desktop.json`、构建后的 HTML 和许可证。按[验证与交付](verification.md#打包)检查归档。页面在已批准的 Vykor 桌面窗口里连接宿主。
+打包根清单、构建后的 HTML 和许可证。按[验证与交付](verification.md#打包)检查归档。页面在已批准的 Vykor 桌面窗口里连接宿主。
 
 ## 会话、输入框和外观示例
 

@@ -1,3 +1,4 @@
+import type { DesktopShortcutId } from "../../../shell/desktop-shortcuts"
 import {
   Bot,
   GitBranch,
@@ -52,13 +53,13 @@ export type UtilityTab = {
 
 export const utilityToolMeta: Record<
   UtilityTool,
-  { icon: LucideIcon; label: string; shortcut?: string }
+  { icon: LucideIcon; label: string; shortcut?: DesktopShortcutId }
 > = {
-  review: { icon: FileText, label: "审阅", shortcut: "Ctrl+Shift+G" },
-  terminal: { icon: SquareTerminal, label: "终端", shortcut: "Ctrl+`" },
-  browser: { icon: Globe2, label: "浏览器", shortcut: "Ctrl+T" },
-  files: { icon: Folder, label: "文件", shortcut: "Ctrl+P" },
-  "side-chat": { icon: MessageCirclePlus, label: "侧边聊天", shortcut: "Ctrl+Alt+S" },
+  review: { icon: FileText, label: "审阅" },
+  terminal: { icon: SquareTerminal, label: "终端", shortcut: "openTerminal" },
+  browser: { icon: Globe2, label: "浏览器", shortcut: "openBrowser" },
+  files: { icon: Folder, label: "文件", shortcut: "openFiles" },
+  "side-chat": { icon: MessageCirclePlus, label: "侧边聊天" },
   agents: { icon: Bot, label: "子智能体" },
   workflows: { icon: GitBranch, label: "编排" },
   "plugin-app": { icon: PanelsTopLeft, label: "应用" },

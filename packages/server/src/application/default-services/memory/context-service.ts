@@ -52,7 +52,6 @@ function listPluginCatalogEntries(inventory: PluginCapabilityInventory): PluginC
     displayName: plugin.displayName,
     version: plugin.version,
     scope: plugin.scope,
-    origin: plugin.origin,
     description: plugin.description,
     capabilities: [
       ...(plugin.skillNames.length ? ["skills" as const] : []),

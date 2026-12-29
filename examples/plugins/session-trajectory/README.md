@@ -16,4 +16,4 @@ node examples/plugins/session-trajectory/build.mjs
 
 宿主按授权分页返回当前会话可读的记录。插件收到会话更新后重新读取，选择工具时才请求详情。宿主过滤内部字段，并为截断的内容提供标记。顶部轨道表示记录顺序，插件接口目前没有真实调用耗时、历史工具 Schema、子调用关系或内部上下文。
 
-[根清单](.vykor-plugin/plugin.json)指向[桌面声明](ui/desktop.json)。页面布局和样式在 [trajectory.template.html](trajectory.template.html)，交互与读取逻辑在 [trajectory.ts](trajectory.ts)。修改后重新构建离线页面和 ZIP。
+[根清单](.vykor-plugin/plugin.json)中的 `views` 声明了显示位置。页面布局和样式在 [trajectory.template.html](trajectory.template.html)，交互与读取逻辑在 [trajectory.ts](trajectory.ts)。修改后重新构建离线页面和 ZIP。

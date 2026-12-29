@@ -1,4 +1,4 @@
-import { isOptionalDesktopPermission } from "@vykor/plugin-contracts/desktop";
+import { isOptionalPluginPermission } from "@vykor/plugin-contracts/desktop";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -226,7 +226,9 @@ export class PluginMarketplaceService {
       const manifest = validation.plugin.manifest;
       if (
         manifest.id !== plugin.id ||
-        manifest.name !== plugin.name ||
+        // v3 stores the title in name. The public catalog retains the ASCII identifier for archive URLs.
+        (manifest.name !== plugin.name &&
+          (manifest.name !== plugin.displayName || manifest.id.split(".").at(-1) !== plugin.name)) ||
         manifest.version !== plugin.version
       )
         throw new Error("实际插件身份与市场目录不一致。");
@@ -247,7 +249,7 @@ export class PluginMarketplaceService {
           previous.provenance?.sourceId !== source.id ||
           previous.provenance.catalogUrl !== source.url),
       );
-      const requested = requestedPluginPermissions(manifest, validation.plugin.desktop);
+      const requested = requestedPluginPermissions(manifest);
       const id = randomUUID();
       const captured = resolved;
       const candidate: Candidate = {
@@ -278,9 +280,6 @@ export class PluginMarketplaceService {
           id: manifest.id,
           name: manifest.name,
           version: manifest.version,
-          ...(manifest.displayName
-            ? { displayName: manifest.displayName }
-            : {}),
         },
         requestedPermissions: requested,
         replacementRequired,
@@ -288,7 +287,7 @@ export class PluginMarketplaceService {
           replacementRequired ||
           requested.some(
             (x) =>
-              isOptionalDesktopPermission(x) ||
+              isOptionalPluginPermission(x) ||
               !previous?.approvedPermissions.includes(x),
           ),
         sourceName: source.name,
@@ -433,12 +432,12 @@ export class PluginMarketplaceService {
       const approved =
         supplied.every((x) => candidate.requested.includes(x)) &&
         candidate.requested.every(
-          (x) => isOptionalDesktopPermission(x) || supplied.includes(x),
+          (x) => isOptionalPluginPermission(x) || supplied.includes(x),
         );
       const reuse =
         supplied.length === 0 &&
         !sourceChanged &&
-        !candidate.requested.some(isOptionalDesktopPermission) &&
+        !candidate.requested.some(isOptionalPluginPermission) &&
         candidate.requested.every((x) =>
           current?.approvedPermissions.includes(x),
         );

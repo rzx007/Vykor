@@ -50,7 +50,7 @@ function fixture(delivery: "unmerged" | "recovered" | "same" = "unmerged", disco
   const inventory: PluginCapabilityInventory = {
     plugins: new Map(["P", "Q"].map(pluginId => [pluginId, {
       pluginId, displayName: pluginId, description: pluginId, version: "1", behaviorDigest: `${pluginId}-digest`,
-      scope: "user", origin: "native", skillNames: [], mcpServerIds: [], nativeToolEntries: [], agentNames: [],
+      scope: "user", skillNames: [], mcpServerIds: [], nativeToolEntries: [], agentNames: [],
     }])),
     skills: new Map(), agents: new Map(), mcpServers: new Map(), nativeToolEntries: new Map(), diagnostics: [],
   };

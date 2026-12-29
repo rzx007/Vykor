@@ -38,6 +38,7 @@ export interface ServiceRoutesContext {
   outputStyleService?: OutputStyleService;
   projectInitService?: ProjectInitService;
   pluginService?: PluginService;
+  pluginKernel?: import("../../application/plugin-kernel/catalog.js").DaemonPluginKernel;
   skillService?: SkillService;
   resolveStandaloneSkills?(cwd: string, projectRoot?: string): readonly import("@vykor/skills").SkillDefinition[] | undefined;
   agentPersonaService?: AgentPersonaService;
@@ -258,7 +259,7 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
       const scoped = context.sessionAccess?.isScoped(c.req.raw);
       const initial = context.desktopChangeRevision?.();
       try {
-        const catalog = await context.pluginService.desktopCatalog();
+        const catalog = await context.pluginService.desktopCatalog(context.pluginKernel?.pageAI);
         if (!scoped) return jsonResponse({ ...catalog, catalogVersion: DESKTOP_CATALOG_VERSION });
         const denied = context.sessionAccess?.checkLifetime(c.req.raw);
         if (denied) return denied;
@@ -337,13 +338,21 @@ export function createServiceRoutes(context: ServiceRoutesContext): Hono {
       const cwd = c.req.query("cwd") ?? undefined;
       if (!cwd) return errorResponse(400, "cwd is required");
       try {
-        return jsonResponse(await context.pluginService.list({ cwd }));
+        return jsonResponse(await context.pluginService.list({ cwd, installationState: context.pluginKernel?.installationState }));
       } catch (error) {
         return errorResponse(
           500,
           error instanceof Error ? error.message : String(error),
         );
       }
+    })
+    .post("/plugins/preview-local", async c => {
+      if (!context.pluginService?.previewLocal) return errorResponse(501, "Local preview is not configured");
+      const { cwd, sourcePath } = await readJson(c);
+      if (typeof cwd !== "string" || typeof sourcePath !== "string" || !sourcePath)
+        return errorResponse(400, "cwd and sourcePath are required");
+      try { return jsonResponse(await context.pluginService.previewLocal({ cwd, sourcePath })); }
+      catch (error) { return errorResponse(400, error instanceof Error ? error.message : String(error)); }
     })
     .post("/plugins/install-local", (c) =>
       installLocalPlugin(context, c, false),
@@ -771,6 +780,8 @@ async function installLocalPlugin(
     return await installPlugin(context, checks => context.pluginService!.installLocal!({
       cwd,
       sourcePath,
+      ...(typeof body.expectedSourceDigest === "string" && { expectedSourceDigest: body.expectedSourceDigest }),
+      ...(body.allowSourceChange === true && { allowSourceChange: true }),
       scope,
       approvedPermissions,
       link,

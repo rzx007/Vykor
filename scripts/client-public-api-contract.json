@@ -29,7 +29,7 @@
     "plugins": [
       "disable", "enable", "installArchive", "installGit", "installLocal", "list", "marketplaceAddSource",
       "marketplaceCancel", "marketplaceCatalog", "marketplaceInstall", "marketplaceOperation", "marketplacePreview",
-      "marketplaceRemoveSource", "marketplaceSetSourceEnabled", "previewArchive", "previewGit", "reload", "uninstall"
+      "marketplaceRemoveSource", "marketplaceSetSourceEnabled", "previewArchive", "previewGit", "previewLocal", "reload", "uninstall"
     ],
     "projects": ["archive", "checkoutBranch", "cleanupWorktree", "createBranch", "gitSettings", "gitState", "init", "inspect", "list", "listWorktrees", "rebind", "rename", "setDefaultShell", "setPinned", "setWorktreeDisposable", "updateGitIdentity"],
     "protocol": ["capabilities", "health"],

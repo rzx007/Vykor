@@ -153,7 +153,7 @@ function ExtensionManagement({ projectPath }: { projectPath: string }): React.JS
             {tab === "plugins" && pluginDetailsOpen ? null : (
               <>
                 <header className="flex flex-col gap-2">
-                  <h1 className="text-[28px] leading-tight font-medium tracking-tight">
+                  <h1 className="text-xl leading-tight font-semibold">
                     {sections[tab].title}
                   </h1>
                   <p className="text-sm leading-6 text-muted-foreground">

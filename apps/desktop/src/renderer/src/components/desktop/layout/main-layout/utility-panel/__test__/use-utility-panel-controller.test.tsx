@@ -155,7 +155,7 @@ it("opens a scoped browser request with the complete URL and a fresh request ID"
 })
 
 it("restores the saved split after reopening an already maximized workbench", () => {
-  const workspace = mount(true, { conversation: 0, utility: 100 })
+  const workspace = mount(true, { conversation: 60, utility: 40 })
   workspace.toggle()
   expect(workspace.layout()).toEqual({ conversation: 60, utility: 40 })
 })
@@ -163,7 +163,10 @@ it("restores the saved split after reopening an already maximized workbench", ()
 it("keeps the live pre-maximize split instead of replacing it with the saved fallback", () => {
   const workspace = mount(false, { conversation: 55, utility: 45 })
   workspace.toggle()
-  expect(workspace.layout()).toEqual({ conversation: 0, utility: 100 })
+  expect(workspace.controller().maximized).toBe(true)
+  expect(workspace.layout()).toEqual({ conversation: 55, utility: 45 })
+  act(() => workspace.controller().selectConversation(true))
+  expect(workspace.controller().conversationSelected).toBe(true)
   workspace.toggle()
   expect(workspace.layout()).toEqual({ conversation: 55, utility: 45 })
 })

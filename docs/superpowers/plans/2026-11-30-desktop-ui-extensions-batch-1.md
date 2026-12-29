@@ -93,7 +93,7 @@ git diff --check
 
 ## 实施与验收记录
 
-- **从哪里使用**　从「插件 → 添加 → 导入插件包」选择 ZIP，在权限预览中批准桌面扩展。安装后到「设置 → 外观」选起始页造型、主题、应用内品牌，或打开计时器。[示例声明](../../../skills/create-plugin/templates/desktop-visuals/ui/desktop.json)和[打包说明](../../../skills/create-plugin/templates/desktop-visuals/README.md)可以直接复用。
+- **从哪里使用**　从「插件 → 添加 → 导入插件包」选择 ZIP，在权限预览中批准桌面扩展。安装后到「设置 → 外观」选起始页造型、主题、应用内品牌，或打开计时器。[示例声明](../../../skills/create-plugin/templates/desktop-visuals/.vykor-plugin/plugin.json)和[打包说明](../../../skills/create-plugin/templates/desktop-visuals/README.md)可以直接复用。
 - **首次启动**　在隔离的数据目录启动真实 daemon 和 Windows Electron 主窗口。自动化为原生选择框提供临时文件路径，安装预览、批准、安装、设置保存和页面加载均走应用入口。已核对狐狸画像、Canvas 狐狸、减少动态时的静态封面、主题颜色及侧栏品牌。本机图片导入后移走原文件，起始页仍可显示。独立宠物的窗口及偏好保持一致。
 - **跨页与重启**　在新对话、已有对话、插件和设置之间切换，确认仍是同一个计时器。验证键盘移动、收起和展开，以及插件通过 SDK 写入状态。退出应用并重新启动，只恢复勾选了「重启恢复」且仍打开的浮窗，并读回先前保存的状态。
 - **升级和停用**　在浮窗打开时安装新版，即使 HTML 完全相同，原浮窗也先停止访问宿主。用户确认重载后才挂载新版本，并使用该版本自己的状态。后台停用、重新启用和卸载插件时，静置窗口内的候选及浮窗随之更新。通过设置接口关闭全局插件界面后，浮窗和入口消失，重新开启后可以再次打开。[Electron 验收用例](../../../apps/desktop/tests/plugin-apps-electron/desktop-extensions-check.ts)

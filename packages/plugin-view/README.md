@@ -15,6 +15,6 @@ const description = await host.host.describe()
 
 ## 处理步骤与状态
 
-SDK 向父页面请求专用消息端口。连接后，SDK 发送请求、交付订阅事件，并在页面关闭时释放端口。主题、视图存储、会话访问和草稿都由宿主管理，页面保存自己的临时交互状态。调用是否完成由宿主回复。
+宿主向页面注入 `window.vykor.connect()`，SDK 复用这个连接的 `desktop` 接口。直接调用 `connect()` 可取得已授权的 `deps`、消息操作和页面终止信号。连接后，SDK 发送请求、交付订阅事件，并在页面关闭时释放端口。主题、视图存储、会话访问和草稿都由宿主管理，页面保存自己的临时交互状态。调用是否完成由宿主回复。
 
 视图消息接口和页面端类型放在本包。宿主的挂载和授权实现见[桌面扩展宿主](../../apps/desktop/src/main/features/desktop-extensions/README.md)，插件构建和用法见[会话记录示例](../../examples/plugins/session-records/README.md)。

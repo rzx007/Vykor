@@ -15,7 +15,7 @@ Claude Code plugin source
   -> Runtime discover
 ```
 
-当前 CI 使用仓内样本验证转换、校验、安装、发现和加载。运行 `pnpm --filter @vykor/plugin-converters test` 可复跑。 [转换器验收测试](../packages/plugin-converters/src/__test__/acceptance.test.ts)
+以下是旧版转换器的历史回归记录。当前只支持[版本 3 原生插件](native-plugin-authoring.md)。
 
 ## 样本来源
 

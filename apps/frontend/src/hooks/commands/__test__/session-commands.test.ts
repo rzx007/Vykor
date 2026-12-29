@@ -166,7 +166,7 @@ describe("dispatchSessionCommand", () => {
   it("shows reload validation failures and permission recovery steps without claiming activation", async () => {
     const plugin: PluginInfo = {
       identity: { id: "example.text-inspector", name: "text-inspector", version: "1.0.0" },
-      origin: "native", scope: "user", enabled: true,
+      scope: "user", enabled: true,
       installation: "invalid", activation: "reload-required", inventory: {},
       runtimeStatus: { state: "failed", code: "plugin_installation_permissions_mismatch", message: "插件权限需要重新批准。", action: "approve" },
       permissions: { requested: [], approved: [], missing: [] },

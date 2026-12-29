@@ -85,7 +85,7 @@ export function createPluginAppBackendCatalogue(options: PluginAppBackendCatalog
       try {
         await options.pluginSelection.validate({
           pluginId,
-          displayName: plugin.manifest.displayName ?? plugin.manifest.name,
+          displayName: plugin.manifest.name,
           description: plugin.manifest.description ?? "",
           version: plugin.manifest.version,
           behaviorDigest: pluginDigest,
