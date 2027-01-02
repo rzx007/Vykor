@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { DesktopSessionPart, DesktopSessionView } from "@shared/session-types"
 
+import { BrowserPageLayer } from "@renderer/components/desktop/tools/browser/browser-page-layer"
 import { resetWorkspaceGitProbeCacheForTests } from "@renderer/lib/workspace-git-probe"
 import { useDesktopSessionStore } from "@renderer/stores/desktop-session"
 import { emptySessionView } from "@renderer/stores/desktop-session/store-test-fixtures"
@@ -287,21 +288,24 @@ function mountPanel(
 
   act(() => {
     mountedRoot?.render(
-      createElement(Panel, {
-        scopeId,
-        open: true,
-        maximized: false,
-        onToggleMaximized: vi.fn(),
-        onClose: vi.fn(),
-        fileOpenRequest: null,
-        reviewOpenRequest: null,
-        terminalOpenRequest: null,
-        toolOpenRequest: null,
-        onOpenFile: vi.fn(),
-        onOpenReview: vi.fn(),
-        onOpenTerminal: vi.fn(),
-        ...overrides,
-      })
+      <>
+        <Panel
+          scopeId={scopeId}
+          open
+          maximized={false}
+          onToggleMaximized={vi.fn()}
+          onClose={vi.fn()}
+          fileOpenRequest={null}
+          reviewOpenRequest={null}
+          terminalOpenRequest={null}
+          toolOpenRequest={null}
+          onOpenFile={vi.fn()}
+          onOpenReview={vi.fn()}
+          onOpenTerminal={vi.fn()}
+          {...overrides}
+        />
+        <BrowserPageLayer />
+      </>
     )
   })
 

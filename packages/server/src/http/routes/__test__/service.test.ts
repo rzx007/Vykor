@@ -344,7 +344,7 @@ describe("plugin archive routes", () => {
 
     const approval = { expectedArchiveDigest: "a".repeat(64), approvedPermissions: ["desktop:render"], allowSourceChange: true };
     expect((await routes.request("/plugins/archive/install", archiveUpload(approval, "bundle.TAR.GZ"))).status).toBe(200);
-    expect(installArchive).toHaveBeenCalledWith({ cwd: "C:/workspace", archivePath: temporaryPaths[1], ...approval });
+    expect(installArchive).toHaveBeenCalledWith({ cwd: "C:/workspace", archivePath: temporaryPaths[1], ...approval, beforePublish: expect.any(Function) });
     expect(temporaryPaths).toHaveLength(2);
     expect(new Set(temporaryPaths).size).toBe(2);
     expect(acquireGlobalMutation).not.toHaveBeenCalled();

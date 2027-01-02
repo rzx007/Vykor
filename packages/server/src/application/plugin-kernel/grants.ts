@@ -94,15 +94,16 @@ function hash(text: string) {
 export class GrantStore {
   private readonly path: string;
   private state: State;
+  private persisted: boolean;
 
   constructor(private readonly dir: string, account: string) {
     this.path = join(dir, hash(account) + ".json");
-    if (existsSync(this.path)) {
+    this.persisted = existsSync(this.path);
+    if (this.persisted) {
       this.state = JSON.parse(readFileSync(this.path, "utf8"));
       if (!this.state.secret || !Array.isArray(this.state.grants)) throw fault("invalid");
     } else {
       this.state = { secret: randomUUID(), grants: [] };
-      this.save(this.state);
     }
   }
 
@@ -129,18 +130,26 @@ export class GrantStore {
       writeFileSync(temp, JSON.stringify(next), { flag: "wx", mode: 0o600 });
       renameSync(temp, this.path);
       this.state = next;
+      this.persisted = true;
     } finally {
       rmSync(temp, { force: true });
     }
   }
 
+  // Migration validation opens the catalog read-only. Persist the account key before
+  // exposing the first identifier or path so it stays stable across restarts.
+  private get secret() {
+    if (!this.persisted) this.save(this.state);
+    return this.state.secret;
+  }
+
   resource(provider: string, message: Message) {
-    return createHmac("sha256", this.state.secret)
+    return createHmac("sha256", this.secret)
       .update(JSON.stringify([provider, message.sessionId, message.messageId])).digest("hex");
   }
 
   location(provider: string, key: string) {
-    const area = createHmac("sha256", this.state.secret).update(provider).digest("hex");
+    const area = createHmac("sha256", this.secret).update(provider).digest("hex");
     return join(this.dir, "data", area, hash(key));
   }
 }

@@ -1,4 +1,4 @@
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { describe, expect, it, vi } from "vitest"
 
 const host = vi.hoisted(() => ({
@@ -12,7 +12,7 @@ const host = vi.hoisted(() => ({
 
 vi.mock("electron", () => ({
   app: {
-    isPackaged: true, getVersion: () => "1.0.0", getPath: () => "D:/documents",
+    isPackaged: true, getAppPath: () => "resources/app.asar", getVersion: () => "1.0.0", getPath: () => "D:/documents",
     getPreferredSystemLanguages: () => ["zh-Hans-CN", "en-US"],
   },
 }))
@@ -30,6 +30,7 @@ describe("desktop daemon entry", () => {
       expect(host.setHostResponseLocale).toHaveBeenCalledWith("zh-Hans-CN")
       expect(host.runRegisteredDaemon).toHaveBeenCalledWith(expect.objectContaining({
         launcher: "desktop", version: "1.0.0", supervised,
+        pluginWorker: resolve("resources", "plugin-worker.mjs"),
         enableDesktopBrowser: true, enableBrowserDeveloper: true,
         outsideProjectWorkspaceRoot: join(process.env.VYKOR_CONFIG_DIR!, "workspaces"),
         channelsWorkspaceRoot: join(process.env.VYKOR_CONFIG_DIR!, "channels"),

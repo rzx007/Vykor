@@ -31,8 +31,11 @@ let daemonDiagnostics: () => string
 let otherPages: { root: Root; container: HTMLDivElement }[]
 let eventDiagnostics: unknown[]
 const realFetch = globalThis.fetch
+const rangeBounds = Range.prototype.getBoundingClientRect
 
 beforeEach(async () => {
+  // Lexical measures the selection after a paste. jsdom has no layout engine.
+  if (!rangeBounds) Object.defineProperty(Range.prototype, "getBoundingClientRect", { configurable: true, value: () => new DOMRect() })
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   vi.stubGlobal("desktop", undefined)
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
@@ -136,6 +139,7 @@ afterEach(async () => {
     rmSync(item.directory, { recursive: true, force: true })
   }
   if (directory) rmSync(directory, { recursive: true, force: true })
+  if (!rangeBounds) Reflect.deleteProperty(Range.prototype, "getBoundingClientRect")
   vi.restoreAllMocks()
   Reflect.deleteProperty(navigator, "locks")
   vi.unstubAllGlobals()

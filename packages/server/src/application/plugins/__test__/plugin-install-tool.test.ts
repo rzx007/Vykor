@@ -52,7 +52,7 @@ describe("PluginInstall", () => {
     expect(plugins.installArchive).toHaveBeenCalledWith({
       cwd: "C:/work", archivePath: "C:/plugin.zip", expectedArchiveDigest: "digest",
       approvedPermissions: ["filesystem:workspace:read"],
-      validateBeforeCommit: expect.any(Function),
+      validateBeforeCommit: expect.any(Function), beforePublish: expect.any(Function),
     });
     expect(onAdded).toHaveBeenCalledOnce();
     expect(result.content[0]).toMatchObject({ text: expect.stringContaining("能力就绪后可在后续对话中使用") });
@@ -108,7 +108,7 @@ describe("PluginInstall", () => {
     });
     expect(plugins.installGit).toHaveBeenCalledWith({
       cwd: "C:/work", url: "https://example.com/plugin.git", ref: "main",
-      expectedSourceDigest: "git-digest", approvedPermissions: [], validateBeforeCommit: expect.any(Function),
+      expectedSourceDigest: "git-digest", approvedPermissions: [], validateBeforeCommit: expect.any(Function), beforePublish: expect.any(Function),
     });
   });
 

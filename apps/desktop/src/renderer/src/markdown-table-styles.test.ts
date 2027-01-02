@@ -43,7 +43,8 @@ describe("Markdown table styles", () => {
   })
 
   it("keeps the chat reading rhythm for the assistant transcript", () => {
-    expect(stylesheet).toMatch(/--chat-font-size:\s*calc\(var\(--ui-font-size\) \+ 2px\);/)
+    expect(stylesheet).toMatch(/--ui-font-size-lg:\s*calc\(var\(--ui-font-size\) \+ 2px\);/)
+    expect(stylesheet).toMatch(/--chat-font-size:\s*var\(--ui-font-size-lg\);/)
     expect(stylesheet).toMatch(/--chat-line-height:\s*1\.7;/)
     expect(stylesheet).toMatch(/--code-line-height:\s*1\.5;/)
     expect(stylesheet).toMatch(

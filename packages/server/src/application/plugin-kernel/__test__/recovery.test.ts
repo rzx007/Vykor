@@ -1,9 +1,26 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { GrantStore } from "../grants.js";
 import { useDaemon, books, dir, host, install, open, provider, sample, setup } from "./helpers.js";
 
 useDaemon();
+
+it("does not write during inspection but persists the first resource and data directory across restarts", () => {
+  for (const method of ["resource", "location"] as const) {
+    const root = join(dir, method);
+    const openStore = () => new GrantStore(root, "primary");
+    const first = openStore();
+    expect(first.approvals).toEqual([]);
+    expect(existsSync(root)).toBe(false);
+    const read = (store: GrantStore) => method === "resource"
+      ? store.resource(books, { sessionId: "s", messageId: "m" })
+      : store.location(books, "data");
+    const original = read(first);
+    expect(read(openStore())).toBe(original);
+  }
+});
 
 it("recovers only snapshots across missing revisions and a real process death", async () => {
   const { saved } = await setup();
