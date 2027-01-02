@@ -70,7 +70,7 @@ async function verifyRendererCatalog(win: BrowserWindow, wait: DesktopCheck["wai
   }
 }
 
-interface DesktopCheck {
+export interface DesktopCheck {
   win: BrowserWindow
   evaluate<T>(script: string): Promise<T>
   wait<T>(label: string, read: () => Promise<T | null | undefined | false>): Promise<T>

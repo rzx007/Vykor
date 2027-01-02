@@ -82,6 +82,12 @@ vk plugin uninstall example.text-inspector
 
 同一个 ID 只有一条用户安装记录。`install-local` 会替代该 ID 之前的 link 记录；再次执行 `link` 则切回开发链接。安装、启停、卸载会使所有相关用户 Runtime 失效；有活动任务时管理操作可能返回冲突，需要等待任务结束。普通卸载移除安装记录、阻止后续加载，保留插件数据；旧快照不会立即全部删除。
 
+## 从离线插件页面下载文件
+
+在对应的 `views.<页面 ID>` 中添加 `"permissions": ["files.download"]`。用户可单独批准这项权限，未获批准时页面仍可显示。当前有焦点的普通 HTML 页面可以响应用户点击，通过 `(await window.vykor.connect()).desktop.files.download({filename, blob})` 导出文件，也可用带 `download` 属性的 Blob 或 data 链接。页面仍然离线，不能借下载权限请求网络地址。
+
+每个页面同时仅允许一项下载。用户在系统对话框中选择目标，调用成功只表示宿主已接收。完成情况在「视图 → 下载中心」查看。插件拿不到保存路径或其他任务的记录。选定位置后关闭页面仍会继续下载，停用、卸载、更换安装或撤销权限会取消对应传输。
+
 ## Desktop 插件页安装
 
 Desktop 插件页右上角“添加”菜单目前支持两个入口：

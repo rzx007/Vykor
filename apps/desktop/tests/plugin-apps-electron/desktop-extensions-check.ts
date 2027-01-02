@@ -6,6 +6,7 @@ import { app, BrowserWindow, dialog, type WebFrameMain } from "electron"
 import { VykorClient } from "@rzx/client"
 import { CURRENT_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "@vykor/protocol"
 import { checkSessionRecords, observeSessionTraffic } from "./session-records-check"
+import { checkDownloads } from "./downloads-check"
 import { checkWorkbench, observeWorkbenchResource } from "./workbench-check"
 
 const desktop = process.env.VYKOR_UI_TEST_DESKTOP!
@@ -178,7 +179,9 @@ async function run() {
   win = await expectEventually("主窗口", async () => BrowserWindow.getAllWindows().find(w => /index\.html#\/(?!pet)/.test(w.webContents.getURL())))
   if (phase === "install" || phase === "session" || phase === "workbench")
     await expectEventually("侧栏已装入测试项目", () => evaluate("document.body.innerText.includes('春天的记录')"))
-  if (phase === "appearance") {
+  if (phase === "downloads") {
+    await checkDownloads({ win, evaluate, wait: expectEventually, click, frame, profile, chooseArchive })
+  } else if (phase === "appearance") {
     await checkThemeUndo()
   } else if (phase === "workbench") {
     await checkWorkbench({ win, evaluate, wait: expectEventually, click, frame, profile, daemonRequest,

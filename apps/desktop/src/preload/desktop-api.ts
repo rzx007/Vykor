@@ -249,6 +249,15 @@ export const desktopAPI = {
       return () => ipcRenderer.removeListener(IpcEvents.windowMaximizedChanged, wrapped)
     },
   },
+  downloads: {
+    list: () => invoke(IpcChannels.downloadList),
+    action: input => invoke(IpcChannels.downloadAction, input),
+    onChanged(listener) {
+      const changed = () => listener()
+      ipcRenderer.on(IpcEvents.downloadsChanged, changed)
+      return () => { ipcRenderer.removeListener(IpcEvents.downloadsChanged, changed) }
+    },
+  },
   browser: {
     updateTab: (input: IpcInvokeMap[typeof IpcChannels.browserTabUpdate]["args"][0]) =>
       invoke(IpcChannels.browserTabUpdate, input),

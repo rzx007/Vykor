@@ -23,6 +23,7 @@ import {
   subscribeShortcutChanges,
 } from "@renderer/components/desktop/shell/desktop-shortcuts"
 import { UpdateStatusCapsule } from "@renderer/components/desktop/update/update-status-capsule"
+import { DownloadCenter } from "./download-center"
 import { useDesktopShortcuts } from "@renderer/components/desktop/shell/use-desktop-shortcuts"
 import { cn } from "@renderer/lib/utils"
 import type { DesktopAppInfo } from "@shared/ipc-channels"
@@ -90,6 +91,7 @@ export function TitleBar({
   onClose,
 }: TitleBarProps): React.JSX.Element {
   const [lastEditingTarget, setLastEditingTarget] = useState<HTMLElement | null>(null)
+  const [downloadsOpen, setDownloadsOpen] = useState(false)
   const [infoDialog, setInfoDialog] = useState<InfoDialog>(null)
   const [appInfo, setAppInfo] = useState<DesktopAppInfo | null>(null)
   const [isMac, setIsMac] = useState(false)
@@ -243,6 +245,9 @@ export function TitleBar({
                 <DropdownMenuShortcut>{shortcutLabel("togglePanel", isMac)}</DropdownMenuShortcut>
               </DropdownMenuCheckboxItem>
               <DropdownMenuSeparator />
+              {window.desktop?.downloads && (
+                <DropdownMenuItem onClick={() => setDownloadsOpen(true)}>下载中心</DropdownMenuItem>
+              )}
               <DropdownMenuItem onClick={() => onOpenUtilityTool("terminal")}>
                 打开终端
                 <DropdownMenuShortcut>{shortcutLabel("openTerminal", isMac)}</DropdownMenuShortcut>
@@ -311,6 +316,9 @@ export function TitleBar({
         </nav>
 
         <div className="titlebar-no-drag ml-auto flex h-full items-stretch">
+          <div className="flex items-center">
+            <DownloadCenter open={downloadsOpen} setOpen={setDownloadsOpen} />
+          </div>
           <UpdateStatusCapsule />
           {isMac ? null : (
             <>

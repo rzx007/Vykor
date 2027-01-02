@@ -127,6 +127,7 @@ export type DesktopAPI = {
     onMaximizedChanged: (listener: (value: boolean) => void) => () => void
     onMaterialChanged: (listener: (state: DesktopWindowMaterialState) => void) => () => void
   }
+  downloads: import("./downloads").Downloads
   browser: {
     updateTab: (
       input: IpcInvokeMap[typeof IpcChannels.browserTabUpdate]["args"][0]

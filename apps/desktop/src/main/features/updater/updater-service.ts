@@ -47,7 +47,7 @@ interface UpdaterServiceDependencies {
   checkIntervalMs: number
   logger: UpdaterLogger
   setForceQuit(value: boolean): void
-  beforeInstall?(): Promise<boolean>
+  beforeInstall?(): Promise<boolean | "cancelled">
 }
 
 export interface UpdaterService {
@@ -207,7 +207,11 @@ export function createUpdaterService(dependencies: UpdaterServiceDependencies): 
         publish({ status: "error", version: currentVersion(state), message: "无法确认电脑操作的键鼠已释放，更新已暂停。" })
       }
       const released = dependencies.beforeInstall?.()
-      if (released) return released.then(ok => { if (ok) install(); else block() }, block)
+      if (released) return released.then(result => {
+        if (result === "cancelled") installing = false
+        else if (result) install()
+        else block()
+      }, block)
       install()
     },
     suppressAutoInstall,

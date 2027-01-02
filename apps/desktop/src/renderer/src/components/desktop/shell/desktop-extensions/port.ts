@@ -206,6 +206,32 @@ export function bindFramePort(
       send({ id, error: "无效的桌面请求" })
       return
     }
+    if (data.method === "files.download") {
+      const { filename, blob } = data.params ?? {}
+      const inputs = read()
+      if (!(blob instanceof Blob) || typeof filename !== "string" || !filename.trim() || filename.length > 255 ||
+        !visible || !inputs.connected || inputs.collapsed || !inputs.surface.visible ||
+        !frame.ownerDocument.hasFocus() || frame.ownerDocument.activeElement !== frame) {
+        send({ id, error: "请在已授权的当前插件页面发起下载" })
+        return
+      }
+      // Never forward a caller-supplied URL, path or File handle to Electron.
+      const url = URL.createObjectURL(new Blob([blob], { type: "application/octet-stream" }))
+      pending.add(id)
+      try {
+        const accepted = await api.request({
+          bindingId, request: { version: 1, id, method: "files.download", params: { filename, url } },
+          context: inputs.context, surface: inputs.surface,
+        })
+        send(accepted === true ? { id, result: true } : { id, error: "下载未开始" })
+      } catch {
+        send({ id, error: "下载未获授权或页面已关闭" })
+      } finally {
+        URL.revokeObjectURL(url)
+        pending.delete(id)
+      }
+      return
+    }
     let params
     try {
       params = copyPluginAppJson(data.params ?? {}, 256 * 1024 + 64)

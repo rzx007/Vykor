@@ -130,6 +130,8 @@ export const IpcChannels = {
   windowSetMaterial: "window:set-material",
   windowSetThemeSource: "window:set-theme-source",
 
+  downloadList: "downloads:list",
+  downloadAction: "downloads:action",
   browserTabUpdate: "browser:tab:update",
   browserReadAnnotations: "browser:annotations:read",
   browserSetAnnotationMode: "browser:annotations:mode",
@@ -233,6 +235,7 @@ export const IpcEvents = {
   sessionDaemonStatusChanged: "session:daemon-status-changed",
   sessionDataDirectoryChanged: "session:data-directory-changed",
   sessionConnectionClosed: "session:connection-closed",
+  downloadsChanged: "downloads:changed",
   browserOpenRequest: "browser:open-request",
   computerInteraction: "computer:interaction",
   computerActivity: "computer:activity",
@@ -342,6 +345,8 @@ export interface IpcInvokeMap
     args: [preference: DesktopWindowMaterialPreference]
     result: DesktopWindowMaterialState
   }
+  [IpcChannels.downloadList]: { args: []; result: import("./downloads").DownloadRecord[] }
+  [IpcChannels.downloadAction]: { args: [action: import("./downloads").DownloadAction]; result: boolean }
   [IpcChannels.browserTabUpdate]: {
     args: [
       input:

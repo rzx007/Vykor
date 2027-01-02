@@ -10,7 +10,8 @@
 
 ## 主要文件
 
-- [title-bar.tsx](title-bar.tsx)
+- [title-bar.tsx](title-bar.tsx) 提供「视图 → 下载中心」入口。
+- [download-center.tsx](download-center.tsx) 订阅主进程的下载变更，按需显示任务数、进度和历史，用记录编号请求取消、打开和定位。
 - [use-desktop-window-chrome.ts](use-desktop-window-chrome.ts)
 
 ## 维护约定

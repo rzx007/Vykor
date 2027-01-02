@@ -13,7 +13,7 @@ export interface DesktopUpdaterRuntime {
   contribution: IpcContribution
 }
 
-export function startDesktopUpdater(beforeInstall: () => Promise<boolean>): DesktopUpdaterRuntime {
+export function startDesktopUpdater(beforeInstall: () => Promise<boolean | "cancelled">): DesktopUpdaterRuntime {
   autoUpdater.logger = log
   const service = createUpdaterService({
     updater: autoUpdater as Parameters<typeof createUpdaterService>[0]["updater"],

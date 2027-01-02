@@ -8,6 +8,9 @@ import { desktopSessionService } from "../session/session-service"
 import { desktopExtensionDocuments } from "../plugin-apps/document-protocol"
 import { requireDesktopPluginAppService } from "../plugin-apps/service-runtime"
 import { desktopRendererSessionAccess } from "../session/renderer-session-access"
+import { trustedRendererOrigin } from "../../core/services/renderer-origin"
+import type { DownloadCenter } from "../downloads/download-center"
+import { startPluginDownload } from "../downloads/plugin-downloads"
 import { DesktopExtensionService } from "./service"
 import { ExtensionPreferences } from "./preferences"
 
@@ -27,7 +30,7 @@ export function startupAppearanceSourceKey(): string | undefined {
   }
 }
 
-export function createDesktopExtensions(ctx: AppContext) {
+export function createDesktopExtensions(ctx: AppContext, downloads?: DownloadCenter) {
   const preferences = extensionPreferences()
   const claim = desktopRendererSessionAccess(ctx)
   const services = new Map<number, DesktopExtensionService>()
@@ -40,6 +43,11 @@ export function createDesktopExtensions(ctx: AppContext) {
       ctx.windowManager.getMain()?.webContents === contents
     const service = new DesktopExtensionService({
       preferences,
+      async download(input) {
+        if (!downloads || !isCurrentOwner(contents.id)) return false
+        const origin = trustedRendererOrigin(ctx.paths, contents.mainFrame.url)
+        return !!origin && startPluginDownload(downloads, contents, origin, input)
+      },
       defaultStorePath: defaultStorePath(),
       documents: desktopExtensionDocuments,
       primarySession: (id) => desktopSessionService.bindings.primarySession(id),

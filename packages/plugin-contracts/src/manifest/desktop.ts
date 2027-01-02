@@ -48,6 +48,7 @@ export const DESKTOP_CAPABILITIES = [
   "session.readContent",
   "navigation.revealMessage",
   "composer.insert",
+  "files.download",
 ] as const;
 export type DesktopCapability = (typeof DESKTOP_CAPABILITIES)[number];
 /** The grant allows reading declared component bytes. Desktop mounts isolated HTML views. */
@@ -151,7 +152,7 @@ export interface DesktopSlotDeclarations extends Record<DesktopComposerPlacement
   "tools.panel": DesktopSessionPage;
   "conversation.header.actions": DesktopAction;
   "settings.extension": DesktopPage;
-  "main.page": DesktopPage & { navigation: DesktopSidebarNavigation };
+  "main.page": DesktopPage<"render" | "files.download"> & { navigation: DesktopSidebarNavigation };
 }
 /** Desktop declarations grouped by the host after indexing the root manifest views. */
 export type DesktopSlots = { [P in DesktopPlacement]?: DesktopSlotDeclarations[P][] };
@@ -301,6 +302,8 @@ export interface DesktopResourceResponse extends DesktopContributionResource {
 export function desktopSlotMethods(entry: DesktopContributionEntry, bound: boolean) {
   const methods = new Set(["settings.read", "state.read", "state.write"]);
   if (entry.placement !== "start.visual") methods.add("view.open");
+  if (entry.requiredCapabilities.includes("desktop:files.download") &&
+      entry.approvedCapabilities.includes("desktop:files.download")) methods.add("files.download");
   if (entry.placement === "settings.extension") methods.add("settings.write");
   if (entry.placement === "conversation.view" || entry.placement === "tools.panel" ||
       (entry.placement === "shell.floating" && entry.followSession)) {

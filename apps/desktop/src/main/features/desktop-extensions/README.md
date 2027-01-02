@@ -10,6 +10,8 @@
 
 `icon-loader.ts` 为扩展列表读取图标，限制响应类型和字节数，向界面返回图像数据。缓存保存在 Main 内存中。插件预览、确认权限和安装由[插件管理页面](../../../renderer/src/components/desktop/plugin-page/plugins/README.md)调用 daemon。
 
+页面导出文件时，主窗口从消息通道取得 Blob，主进程复核当前安装和 `desktop:files.download` 授权，再交给[下载中心](../downloads/README.md)。下载授权独立于页面挂载，用户选定保存位置后关页可继续传输，撤权或更换安装会取消任务。
+
 新增窗口 SDK 校验放在本目录。相关回归在 [__test__/](./__test__/README.md)。
 
 `service.ts` 的 `mount` 处理隔离 HTML 页面，读取前后都核对安装身份、授权及绑定的会话。核对通过后，检查同一窗口与会话是否已打开该页面，再生成供子 frame 加载的地址。

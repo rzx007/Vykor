@@ -49,7 +49,10 @@ function fixture() {
   })
   const getResource = vi.fn(async () => ({ ...resource, bytes: Buffer.from(html) }))
   const changed = vi.fn()
+  const download = vi.fn<(input: import("../../downloads/plugin-downloads").PluginDownload) => Promise<boolean>>()
+    .mockResolvedValue(true)
   const service = new DesktopExtensionService({
+    download,
     defaultStorePath: path, documents: docs, preferences: prefs, changed, chooseFile: async () => state.file,
     getConnection: async () => ({
       client: state.client, signal: grant.signal, storePath: state.storePath,
@@ -75,7 +78,7 @@ function fixture() {
   const request = (bindingId: string, method: string, params?: unknown) =>
     service.request(42, { bindingId, request: { version: 1, id: "one", method, params }, context, surface })
   const notify = (revision?: number) => { events.emit("revision", revision) }
-  return { dir, key, docs, prefs, service, state, mount, serve, activate, request, read, getResource, changed, revoked, notify, subscribe, grant }
+  return { dir, key, docs, prefs, service, download, state, mount, serve, activate, request, read, getResource, changed, revoked, notify, subscribe, grant }
 }
 
 it("reads the cached appearance source without registering a different data location", () => {
@@ -164,6 +167,41 @@ it("clears plugin setting definitions and values when switching to another sourc
 const workbench: DesktopContributionEntry = {
   ...timer, placement: "main.page", navigation: { position: "sidebar", icon: "layout-dashboard" },
 }
+it("checks the page grant and keeps watching a chosen download after unmount", async () => {
+  const f = fixture()
+  const caps = ["desktop:render", "desktop:files.download"]
+  const entry = { ...workbench, requiredCapabilities: caps }
+  const open = async () => {
+    const snapshot = await f.service.snapshot(42)
+    return f.activate(() => f.service.mount(42, {
+      key: f.key, expectedPackageDigest: entry.packageDigest, expectedConnectionGeneration: snapshot.connectionGeneration,
+    }))
+  }
+  const save = (bindingId: string) => f.request(bindingId, "files.download", {
+    filename: "report.csv", url: "blob:https://app.example/6dad45df-81e4-4420-b2af-b6fd93c4e950",
+  })
+  f.state.entries = [entry]
+  const denied = await open()
+  await expect(save(denied.bindingId)).rejects.toThrow()
+  f.service.release(42, denied)
+  f.state.entries = [{ ...entry, approvedCapabilities: caps }]
+  const frame = await open()
+  f.service.setFrameVisible(42, { ...frame, visible: false })
+  await expect(save(frame.bindingId)).rejects.toThrow()
+  f.service.setFrameVisible(42, { ...frame, visible: true })
+  await expect(save(frame.bindingId)).resolves.toBe(true)
+  await expect(save(frame.bindingId)).rejects.toThrow()
+  expect(f.download).toHaveBeenCalledOnce()
+  const [{ page, signal }] = f.download.mock.calls[0]!
+  f.service.release(42, frame)
+  expect(page.aborted).toBe(true)
+  expect(signal.aborted).toBe(false)
+  f.state.entries = [entry]
+  f.notify(++f.state.revision)
+  await vi.waitFor(() => expect(signal.aborted).toBe(true))
+  f.service.dispose()
+})
+
 it("opens the declared workbench in window scope and revokes it on a same-source reconnection", async () => {
   const f = fixture()
   f.state.entries = [workbench, { ...workbench, id: "foreign", pluginId: "other" }]

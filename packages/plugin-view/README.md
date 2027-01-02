@@ -13,6 +13,16 @@ const host = await connectDesktopHost()
 const description = await host.host.describe()
 ```
 
+## 下载页面生成的文件
+
+在视图的 `permissions` 中声明 `files.download`，在按钮点击时调用已连接的宿主。只有当前可见且获得焦点的页面能请求下载。
+
+```ts
+await host.files.download({ filename: "report.csv", blob: new Blob([csv]) })
+```
+
+宿主接受请求后会让用户选择保存位置。调用返回时文件可能尚未写入，实际结果见下载中心。
+
 ## 处理步骤与状态
 
 宿主向页面注入 `window.vykor.connect()`，SDK 复用这个连接的 `desktop` 接口。直接调用 `connect()` 可取得已授权的 `deps`、消息操作和页面终止信号。连接后，SDK 发送请求、交付订阅事件，并在页面关闭时释放端口。主题、视图存储、会话访问和草稿都由宿主管理，页面保存自己的临时交互状态。调用是否完成由宿主回复。

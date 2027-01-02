@@ -66,6 +66,7 @@ export interface ExtensionConnection {
   checkDaemonReplacement?(): void
 }
 interface Dependencies extends SessionDependencies {
+  download?(input: import("../downloads/plugin-downloads").PluginDownload): Promise<boolean>
   pageEvent?(bindingId: string, data: object): void
   getConnection(owner: number): Promise<ExtensionConnection>
   defaultStorePath: string
@@ -118,6 +119,10 @@ export class DesktopExtensionService {
   private menu?: AbortController
   private selection?: Input<"selectMessage"> & { token: unknown; expires: number }
   private readonly bindings = new Map<string, Binding>()
+  // Closing a page ends its chooser. Selected files stay bound to the installation until done.
+  private readonly downloads = new Map<string, {
+    entry: DesktopExtensionEntry; page: AbortController; grant: AbortController
+  }>()
   private readonly sessions: WindowSessions
   private disposed = false
   private generation = 0
@@ -208,6 +213,7 @@ export class DesktopExtensionService {
   }
   private offline(connectionChanged = false, refreshing = false): void {
     this.invalidateCatalog()
+    if (!refreshing) this.cancelDownloads()
     if (this.online || connectionChanged || this.refreshing !== refreshing) {
       this.online = false
       this.refreshing = refreshing
@@ -303,6 +309,7 @@ export class DesktopExtensionService {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.cancelDownloads()
     this.menu?.abort()
     this.generation++
     if (this.retry) clearTimeout(this.retry)
@@ -333,6 +340,7 @@ export class DesktopExtensionService {
     if (this.isCurrentConnection(connection)) return
     this.stopStream()
     this.invalidateCatalog()
+    this.cancelDownloads()
     const nextKey = this.deps.preferences.sourceKey(connection.storePath)
     for (const binding of this.bindings.values()) this.retire(binding)
     if (nextKey !== this.sourceKey) {
@@ -417,7 +425,18 @@ export class DesktopExtensionService {
       entries,
     }
   }
+  private cancelDownloads() {
+    for (const { grant } of this.downloads.values()) grant.abort()
+    this.downloads.clear()
+  }
   private reconcile(entries: DesktopExtensionEntry[]): void {
+    for (const { entry, grant } of this.downloads.values()) {
+      const current = entries.find(candidate => desktopExtensionKey(candidate) === desktopExtensionKey(entry))
+      if (!current || !sameExtensionDocument(entry, current) ||
+        entry.installation?.source !== current.installation?.source ||
+        !current.requiredCapabilities.includes("desktop:files.download") ||
+        !current.approvedCapabilities.includes("desktop:files.download")) grant.abort()
+    }
     for (const binding of this.bindings.values()) {
       const current = entries.find(
         (entry) => desktopExtensionKey(entry) === desktopExtensionKey(binding.entry)
@@ -458,6 +477,7 @@ export class DesktopExtensionService {
   private retire(binding: Binding): void {
     abortSessionReads(binding)
     binding.lifetime?.abort()
+    this.downloads.get(binding.id)?.page.abort()
     this.bindings.delete(binding.id)
     this.deps.documents.revoke(binding.id)
     this.sessions.refresh()
@@ -562,6 +582,8 @@ export class DesktopExtensionService {
       ownerId: owner,
       connection: auth.connection.client,
       html,
+      allowLocalDownloads: mountedEntry.approvedCapabilities.includes("desktop:files.download") &&
+        mountedEntry.requiredCapabilities.includes("desktop:files.download"),
       sha256: resource.sha256,
     })
     this.bindings.set(mountId, {
@@ -839,7 +861,8 @@ export class DesktopExtensionService {
     const params =
       request.params === undefined ? {} : copyPluginAppJson(request.params, 256 * 1024 + 128)
     if (!params || typeof params !== "object" || Array.isArray(params)) return denied()
-    const allowed = Object.keys(desktopExtensionMethodParameters[method])
+    // The renderer replaces the public Blob with a short-lived object URL before IPC.
+    const allowed = method === "files.download" ? ["filename", "url"] : Object.keys(desktopExtensionMethodParameters[method])
     if (Object.keys(params).some((key) => !allowed.includes(key))) return denied()
     if (method === "cancel") {
       binding.calls?.get(request.id)?.abort()
@@ -866,6 +889,26 @@ export class DesktopExtensionService {
     }
     const session = checkRequest()
     switch (method) {
+      case "files.download": {
+        const { filename, url } = params
+        if (!this.deps.download || !binding.visible || !input.surface.visible || !this.granted(binding, method) ||
+          this.downloads.has(binding.id) || typeof url !== "string" ||
+          typeof filename !== "string" || !filename.trim() || filename.length > 255) return denied()
+        const page = new AbortController()
+        const grant = new AbortController()
+        this.downloads.set(binding.id, { entry: binding.entry, page, grant })
+        const finished = () => { this.downloads.delete(binding.id) }
+        let accepted = false
+        try {
+          accepted = await this.deps.download({
+            url, filename, name: binding.entry.pluginDisplayName ?? binding.entry.title ?? binding.entry.pluginId,
+            page: page.signal, signal: AbortSignal.any([grant.signal, auth.connection.signal]), finished,
+          })
+          return accepted
+        } finally {
+          if (!accepted) finished()
+        }
+      }
       case "ai.call":
       case "provide":
       case "reply":
@@ -938,6 +981,7 @@ export class DesktopExtensionService {
       case "host.describe": {
         const available = Object.entries(desktopExtensionMethodParameters).filter(([method]) => {
           if (["ai.call", "call", "provide", "reply", "cancel"].includes(method)) return false
+          if (method === "files.download") return this.granted(binding, method)
           if (method === "session.readSummary" || method === "composer.insert")
             return acceptsSession(binding.entry) && this.granted(binding, method)
           if (method === "session.readMessages" || method === "session.readTool")

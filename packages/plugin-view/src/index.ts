@@ -73,6 +73,8 @@ export interface DesktopPluginHost {
     subscribe: Subscription<DesktopSessionChange>["subscribe"];
   };
   navigation: { revealMessage(target: { messageId: string }): Promise<void> };
+  /** Resolves once the host accepts a file for the native save chooser, not when it is saved. */
+  files: { download(input: { filename: string; blob: Blob }): Promise<boolean> };
   composer: { insert(draft: { text: string }): Promise<void> };
   settings: {
     read(): Promise<Record<string, DesktopSettingValue>>;

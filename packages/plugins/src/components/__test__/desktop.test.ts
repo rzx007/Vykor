@@ -85,7 +85,7 @@ it("validates each workbench's resource, sidebar position, icon and window capab
   const navigation = { position: "sidebar", icon: "layout-dashboard" };
   const base = { title: "Workbench", html: "./ui/panel.html", navigation };
   const result = await fixture({ schemaVersion: 1, slots: { "main.page": [
-    { ...base, id: "studio" },
+    { ...base, id: "studio", capabilities: ["files.download"] },
     { id: "missing-html", title: base.title, navigation },
     { ...base, id: "missing-file", html: "./missing.html" },
     { ...base, id: "escape", html: "./../outside.html" },
@@ -93,8 +93,9 @@ it("validates each workbench's resource, sidebar position, icon and window capab
     { ...base, id: "icon", navigation: { ...navigation, icon: "missing-icon" } },
   ] } }, false, ["session.readContent"]);
   const desktop = result.plugin!.desktop!;
+  expect(requestedPluginPermissions(result.plugin!.manifest)).toContain("desktop:files.download");
   expect(desktop.contributions).toEqual([expect.objectContaining({
-    id: "studio", placement: "main.page", navigation, requiredCapabilities: ["desktop:render"],
+    id: "studio", placement: "main.page", navigation, requiredCapabilities: ["desktop:render", "desktop:files.download"],
     html: expect.objectContaining({ resourceId: "studio:html", mimeType: "text/html" }),
   })]);
   expect(desktop.diagnostics.map(({ placement, id, code }) => [placement, id, code])).toEqual([

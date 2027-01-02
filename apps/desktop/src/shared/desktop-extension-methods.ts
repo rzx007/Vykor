@@ -14,6 +14,7 @@ export const desktopExtensionMethodParameters = {
   "session.readTool": { messageId: "message ID", partId: "tool part ID" },
   "session.subscribe": { active: "optional boolean" },
   "navigation.revealMessage": { messageId: "visible message ID" },
+  "files.download": { filename: "suggested filename", blob: "Blob with file contents" },
   "composer.insert": { text: "draft text" },
   "settings.read": {},
   "settings.write": { id: "declared field", value: "declared setting value" },

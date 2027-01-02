@@ -25,6 +25,8 @@ import {
   installPluginAppDocumentProtocol,
   desktopPluginAppDocuments,
 } from "./features/plugin-apps/document-protocol"
+import { createDownloadCenter, type DownloadCenter } from "./features/downloads/download-center"
+import { downloadIpc } from "./features/downloads/ipc"
 import { createDesktopExtensions } from "./features/desktop-extensions/runtime"
 import { desktopExtensionsIpc } from "./features/desktop-extensions/ipc"
 import { DesktopPluginAppService } from "./features/plugin-apps/plugin-app-service"
@@ -36,6 +38,7 @@ import {
 let ctx: AppContext | null = null
 let ipcRegistry: IpcRegistry | null = null
 let desktopExtensions: ReturnType<typeof createDesktopExtensions> | null = null
+let downloads: DownloadCenter | undefined
 let updaterRuntime: ReturnType<typeof startDesktopUpdater> | null = null
 
 startDesktopApplication()
@@ -97,8 +100,10 @@ function startDesktopApplication(): void {
       pluginApps.observeSession(id, view)
     )
 
-    desktopExtensions = createDesktopExtensions(ctx)
+    downloads = createDownloadCenter(resolve(app.getPath("userData"), "download-history.json"))
+    desktopExtensions = createDesktopExtensions(ctx, downloads)
     ipcRegistry = new IpcRegistry(ctx)
+    ipcRegistry.register(downloadIpc(downloads))
     ipcRegistry.register(desktopExtensionsIpc(desktopExtensions.serviceFor))
     const disconnectComputer = () => {
       void desktopSessionService.disconnectComputer()
@@ -109,7 +114,13 @@ function startDesktopApplication(): void {
     powerMonitor.on("shutdown", () => {
       void desktopSessionService.closeComputerAdmission()
     })
-    updaterRuntime = startDesktopUpdater(() => desktopSessionService.closeComputerAdmission())
+    updaterRuntime = startDesktopUpdater(async () => {
+      // quitAndInstall starts the installer before Electron sends before-quit.
+      if (downloads && !(await downloads.confirmExit())) return "cancelled"
+      if (!(await desktopSessionService.closeComputerAdmission())) return false
+      downloads?.cancelAll()
+      return true
+    })
     for (const contribution of [...allIpcContributions, updaterRuntime.contribution]) {
       ipcRegistry.register(contribution)
     }
@@ -160,9 +171,13 @@ function startDesktopApplication(): void {
     if (shutdownComplete) return
     event.preventDefault()
     if (shutdown) return
-    const releasedComputer = desktopSessionService.closeComputerAdmission()
     shutdown = (async () => {
-      if (!(await releasedComputer)) {
+      if (downloads && !(await downloads.confirmExit())) {
+        setForceQuit(false)
+        ctx?.windowManager.getMain()?.show()
+        return
+      }
+      if (!(await desktopSessionService.closeComputerAdmission())) {
         updaterRuntime?.service.suppressAutoInstall()
         dialog.showErrorBox(
           "电脑操作已停止",
@@ -171,6 +186,7 @@ function startDesktopApplication(): void {
       }
       if (!isDataRootMigrationShutdown()) await flushDesktopBusinessData()
       await desktopNoteService.close()
+      await downloads?.close()
       desktopExtensions?.dispose()
       await getDesktopPluginAppService()?.dispose()
       desktopPluginAppDocuments.clear()

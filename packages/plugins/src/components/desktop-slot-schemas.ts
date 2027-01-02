@@ -104,5 +104,9 @@ export const DESKTOP_SLOT_SCHEMAS = {
   "composer.toolbar.left": composerItem,
   "composer.toolbar.right": composerItem,
   "settings.extension": page,
-  "main.page": page.extend({ navigation }),
+  "main.page": page.extend({
+    navigation,
+    capabilities: z.array(z.enum(["render", "files.download"])).max(2)
+      .refine(list => new Set(list).size === list.length).optional(),
+  }),
 };

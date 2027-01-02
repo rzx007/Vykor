@@ -25,6 +25,10 @@
 
 宿主根据页面声明请求 `desktop:render`。批准后，用户从桌面侧栏打开隔离页面。
 
+## 下载本页文件
+
+需要导出文件时，给相应页面添加 `"permissions": ["files.download"]`。用户批准后，在点击事件中调用 `host.files.download({ filename: "report.csv", blob: new Blob([csv]) })`。也可使用带 `download` 属性的本地 Blob 链接。保持页面离线，避免传入远程地址或本地路径。宿主只确认请求已接收，保存结果由用户在下载中心查看。
+
 ## 获取 SDK 并构建离线页面
 
 从本技能的 `assets/plugin-view/index.mjs` 复制浏览器入口到工程，保存为 `plugin-view.mjs`。宿主提供 `window.vykor.connect()`，连接随页面关闭或授权撤销而结束。

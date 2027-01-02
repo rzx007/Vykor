@@ -13,6 +13,8 @@ Desktop 和 CLI 可以共用独立 daemon。桌面主进程用 `@rzx/client/serv
 
 Electron + React desktop shell for Vykor.
 
+从「视图 → 下载中心」查看插件和内置浏览器的下载记录。下载时，标题栏也会显示任务数。详见[下载中心](src/main/features/downloads/README.md)。
+
 主进程启动顺序和数据根选择见 [src/main/README.md](src/main/README.md)。
 
 ## Structure

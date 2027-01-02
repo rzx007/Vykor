@@ -242,6 +242,22 @@ describe("updater service state and commands", () => {
     service.dispose()
   })
 
+  it("keeps an update ready to retry when the user wants downloads to continue", async () => {
+    const updater = new FakeUpdater()
+    const setForceQuit = vi.fn()
+    const beforeInstall = vi.fn(async (): Promise<boolean | "cancelled"> => true)
+      .mockResolvedValueOnce("cancelled")
+    const service = createService(updater, undefined, setForceQuit, beforeInstall)
+    updater.emit("update-downloaded", { version: "3.0.0" })
+    await service.install()
+    expect(service.getState()).toMatchObject({ status: "downloaded" })
+    expect(setForceQuit).not.toHaveBeenCalled()
+    expect(updater.quitAndInstall).not.toHaveBeenCalled()
+    await service.install()
+    expect(updater.quitAndInstall).toHaveBeenCalledOnce()
+    service.dispose()
+  })
+
   it("does not install or enable installation on quit when local input release could not be verified", async () => {
     const updater = new FakeUpdater()
     const setForceQuit = vi.fn()
@@ -282,7 +298,7 @@ function createService(
   updater: FakeUpdater,
   logger = { info: vi.fn(), error: vi.fn() },
   setForceQuit = vi.fn(),
-  beforeInstall?: () => Promise<boolean>,
+  beforeInstall?: () => Promise<boolean | "cancelled">,
 ) {
   return createUpdaterService({
     updater,

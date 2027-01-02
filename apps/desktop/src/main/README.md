@@ -4,6 +4,8 @@
 
 `application.ts` 创建桌面上下文、业务服务与窗口。本地便签初始化后，开始连接后台并继续加载窗口，页面随后复用这次连接。用户根选择由 host-config 在当前进程内固定；子进程继承同一根，系统服务启动参数在其他参数之前明确传入 `--data-root`（开发模式在 Electron 应用路径之后）。迁移定位损坏时启动直接停止，不创建新数据库。Electron 外壳 userData 仍由 Electron 管理。
 
+[下载中心](./features/downloads/README.md) 统一管理内置浏览器和插件附件。退出时先确认未完成的下载，再释放桌面服务。
+
 通用启动能力放在 [core/](./core/README.md)，按业务分类的能力放在 `features/`。跨模块启动测试放在本目录 `__test__/`，功能测试放在所属分类。
 
 供应商配置、默认模型和连接验证从主窗口通过 SDK 调用，见[供应商设置](../renderer/src/components/desktop/settings-page/providers/README.md)。

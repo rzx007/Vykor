@@ -21,6 +21,7 @@ export const uiPermissionLabels: Record<string, string> = {
   "desktop:session.readSummary": "读取当前会话的标题、运行状态和消息数",
   "desktop:session.readContent": "读取当前会话的可见消息和工具详情",
   "desktop:navigation.revealMessage": "定位当前会话中的原消息（同时需要读取正文）",
+  "desktop:files.download": "允许插件页面请求下载文件，每次由你选择保存位置",
   "desktop:composer.insert": "请求向当前草稿追加文字，每次由你确认",
   "ui:render": "显示插件的隔离交互界面",
   "ui:invoke-own-tools": "请求插件自身工具，按工具授权确认",

@@ -13,6 +13,7 @@ export interface IsolatedDocumentInput {
   connection: object
   html: string
   sha256: string
+  allowLocalDownloads?: boolean
 }
 
 export class WindowDocumentBudget {
@@ -82,7 +83,9 @@ export class IsolatedDocumentStore<T extends IsolatedDocumentInput = IsolatedDoc
     return new Response(this.renderHtml(doc.html), {
       headers: {
         "Content-Type": "text/html; charset=utf-8",
-        "Content-Security-Policy": ISOLATED_DOCUMENT_DOCUMENT_CSP,
+        "Content-Security-Policy": doc.allowLocalDownloads && this.scheme === DESKTOP_EXTENSION_SCHEME
+          ? ISOLATED_DOCUMENT_DOCUMENT_CSP.replace("connect-src 'none'", "connect-src blob: data:")
+          : ISOLATED_DOCUMENT_DOCUMENT_CSP,
         "Permissions-Policy":
           ISOLATED_DOCUMENT_PERMISSIONS_POLICY +
           ", usb=(), serial=(), hid=(), midi=(), bluetooth=(), accelerometer=(), gyroscope=(), magnetometer=(), display-capture=(), xr-spatial-tracking=()",

@@ -120,6 +120,9 @@ export function installPluginBridge() {
         readTool: (input: object) => request("session.readTool", input),
       },
       navigation: { revealMessage: (input: object) => request("navigation.revealMessage", input) },
+      files: {
+        download: (input: { filename: string; blob: Blob }) => request("files.download", input),
+      },
       composer: { insert: (input: object) => request("composer.insert", input) },
       settings: {
         read: () => request("settings.read", {}),
@@ -217,6 +220,17 @@ export function installPluginBridge() {
     window.removeEventListener("message", receive)
     attach(event.ports[0]!)
   }
+  // The sandbox cannot download directly. Forward only locally generated files, never fetch a remote URL.
+  window.addEventListener("click", event => {
+    if (!isDesktop || event.defaultPrevented || !(event.target instanceof Element)) return
+    const link = event.target.closest<HTMLAnchorElement>("a[download]")
+    if (!link || !["blob:", "data:"].includes(link.protocol)) return
+    event.preventDefault()
+    const filename = link.download || "download"
+    void fetch(link.href, { signal: lifetime.signal }).then(response => response.blob())
+      .then(blob => slot.desktop.files.download({ filename, blob }))
+      .catch(() => { /* The user can deny the download permission or close the page. */ })
+  })
   window.addEventListener("pagehide", close, { once: true })
   Object.defineProperty(window, "vykor", { value: Object.freeze({ connect: () => connected }) })
   window.addEventListener("message", receive)

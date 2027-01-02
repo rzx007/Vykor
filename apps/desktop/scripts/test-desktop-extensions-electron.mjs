@@ -65,6 +65,10 @@ try {
   const nextManifest = JSON.parse(await update.file(manifest).async("string"))
   update.file(manifest, JSON.stringify({ ...nextManifest, version: "1.0.1" }))
   await writeFile(join(profile, "workbench-update.zip"), await update.generateAsync({ type: "nodebuffer" }))
+  nextManifest.id = "example.downloads"
+  nextManifest.views.workbench.permissions = ["files.download"]
+  update.file(manifest, JSON.stringify(nextManifest))
+  await writeFile(join(profile, "downloads.zip"), await update.generateAsync({ type: "nodebuffer" }))
   await writeFile(join(profile, "import.png"), await readFile(join(fixture, "ui/fox.png")))
   await build({ entryPoints: [join(desktop, "tests/plugin-apps-electron/desktop-extensions-check.ts")], outfile: harness,
     bundle: true, platform: "node", format: "cjs", external: ["electron"] })
@@ -79,7 +83,8 @@ try {
     if (i === 600) throw new Error("验收后台未就绪")
     await delay(100)
   }
-  const phases = process.argv.includes("--appearance-only") ? ["appearance"] :
+  const phases = process.argv.includes("--downloads-only") ? ["downloads"] :
+    process.argv.includes("--appearance-only") ? ["appearance"] :
     process.argv.includes("--workbench-only") ? ["workbench"] :
     process.argv.includes("--session-only") ? ["session"] : ["install", "restart", "session", "workbench"]
   for (const phase of phases) {
